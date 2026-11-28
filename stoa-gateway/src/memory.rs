@@ -511,6 +511,31 @@ mod tests {
     }
 
     #[test]
+    fn regression_cab_2628_memory_budget_from_cgroup_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let v2 = dir.path().join("memory.max");
+        let v1 = dir.path().join("memory.limit_in_bytes");
+        let cgroup_limit = 256 * MIB;
+        std::fs::write(&v2, format!("{cgroup_limit}\n")).unwrap();
+
+        // CAB-2628: a pod's cgroup limit can be below the 512 MiB default budget.
+        let defaults = Config::default();
+        assert_eq!(
+            effective_limit(
+                defaults.memory_limit_mb,
+                defaults.memory_limit_explicit,
+                &v2,
+                &v1
+            ),
+            (cgroup_limit, LimitSource::CgroupV2)
+        );
+        assert_eq!(
+            effective_limit(768, true, &v2, &v1),
+            (cgroup_limit, LimitSource::CgroupV2)
+        );
+    }
+
+    #[test]
     fn backpressure_response_has_503_and_retry_after() {
         let resp = backpressure_response();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);

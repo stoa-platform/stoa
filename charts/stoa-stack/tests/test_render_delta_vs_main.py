@@ -1,4 +1,4 @@
-"""Combined render of #3130 and #3131 compared with main.
+"""Helm render compared with a pinned main baseline.
 
 Baseline is origin/main 9199b3442fb8ffdb387c5cfc0934e88e867afe0f, rendered with
 ``helm template <chart> <chart> --namespace stoa-system`` and the values files
@@ -13,7 +13,9 @@ Expected delta, and nothing else:
 - ``stoa-platform`` + ``values-staging.yaml``: ServiceMonitor
   ``stoa-control-plane-api`` environment label ``dev`` -> ``staging``
 - ``stoa-platform`` + ``values-prod.yaml``: the same label ``dev`` -> ``prod``
-- ``stoa-platform`` default and ``values-dev.yaml``: identical to main
+- ``stoa-platform`` in all four scenarios: CAB-2628 changes the
+  ``stoa-gateway`` Deployment liveness path from ``/health`` to ``/health/live``.
+  The sidecar has the same change and is disabled in these scenarios.
 - ``stoa-observability`` default, ``values-dev.yaml`` and ``values-prod.yaml``:
   identical to main
 - ``stoa-stack`` does not exist on main. Its default render equals
@@ -42,13 +44,13 @@ CONTROL_PLANE_ENVIRONMENT = re.compile(
     re.S,
 )
 
-# scenario -> sha256 of the normalized main render. Staging and prod hashes are
-# the main text, before the control-plane label moves to the overlay environment.
-MAIN_SHA256 = {
-    "stoa-platform--default": "5682526e88525a56d856b9158ffbbc6b9578c9e49c566f6e88957edfc765529a",
-    "stoa-platform--values-dev": "ef7e07635d4404b6e13c2ac14673905341cc74f86ba9cd5ed035691bc50321c2",
-    "stoa-platform--values-staging": "7d7177af98ad554a8c1f7bef8e9a94f1ce7c403d4612f035be8338bd6ab5baac",
-    "stoa-platform--values-prod": "21aabdcfa75a185a0474612e3dc479c04f9c8149f45b70ac7ac2e8359828416a",
+# SHA-256 of the normalized main render with the CAB-2628 liveness change.
+# Staging and prod still use main's "dev" control-plane label for hashing.
+EXPECTED_SHA256 = {
+    "stoa-platform--default": "12afb3d9c903fb1d4067e4e6150309a4d11bc4a9da7c12fa3c0da8cae384c80c",
+    "stoa-platform--values-dev": "62f330c822c7164d3eefcc585f07e3897a8dcf8b43f16c29ee974cc3bccce8a7",
+    "stoa-platform--values-staging": "1e81761d335dc578e8fef6d8ad1e25290861042c2ffa6d1a9e2f67b01477da89",
+    "stoa-platform--values-prod": "21d2f9799fe194a935e5e1462c138acc26ca94e7abdf41c5e883a1972fafdbfa",
     "stoa-observability--default": "0e5f8e5a4ecba43f43404a219637e6d6f5ea394081de6a8f0ae045e534af9da7",
     "stoa-observability--values-dev": "a7518f140a9e6178c1cd626bbcfb2095a71d511c0e692d5f0630377bbf9192de",
     "stoa-observability--values-prod": "6044a25eac9f0c634f268fafe884ff9a271fb9e1c917b3fa058e25c59a756b1e",
@@ -103,7 +105,7 @@ class CombinedRenderDeltaTest(unittest.TestCase):
         if built.returncode != 0:
             raise AssertionError(f"helm dependency build failed:\n{built.stderr}")
 
-    def test_renders_match_main_except_the_documented_environment_labels(self):
+    def test_renders_match_main_with_documented_deltas(self):
         for scenario, chart, values, label in SCENARIOS:
             with self.subTest(scenario=scenario):
                 rendered = normalize(render(chart, values))
@@ -118,8 +120,8 @@ class CombinedRenderDeltaTest(unittest.TestCase):
                     comparable = CONTROL_PLANE_ENVIRONMENT.sub(r"\1dev", rendered, count=1)
                 self.assertEqual(
                     digest(comparable),
-                    MAIN_SHA256[scenario],
-                    f"{scenario} no longer matches main {MAIN} except the documented label",
+                    EXPECTED_SHA256[scenario],
+                    f"{scenario} no longer matches main {MAIN} with the documented deltas",
                 )
 
     def test_umbrella_default_render_matches_its_values_file(self):

@@ -11,6 +11,7 @@ Mapper rollout so MCP tokens authenticate even before the mapper lands.
 
 import hashlib
 import hmac
+import re
 import time
 
 import httpx
@@ -35,6 +36,9 @@ _KC_PUBLIC_KEY_TTL_SEC = 300.0
 _KC_HTTP_TIMEOUT_SEC = 3.0
 # Clock-skew tolerance for exp, nbf and iat; matches the gateway's JWT validator.
 _JWT_LEEWAY_SECONDS = 30
+
+_TENANT_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
+_RESERVED_TENANT_IDS = frozenset({"default", "platform", "__platform__", "__unattributed__"})
 
 
 def _kc_issuer_url() -> str:
@@ -67,7 +71,7 @@ def _normalize_tenant_claim(value: object) -> str:
     """Match the gateway wire contract without coercing ambiguous identities."""
     if isinstance(value, list) and len(value) == 1:
         value = value[0]
-    if not isinstance(value, str) or not value or value != value.strip():
+    if not isinstance(value, str) or not _TENANT_ID_PATTERN.fullmatch(value) or value in _RESERVED_TENANT_IDS:
         raise TokenValidationError("invalid_tenant_claim")
     return value
 

@@ -1,25 +1,34 @@
 #!/usr/bin/env python3
-"""Verify signed commits policy (Gate 6A — warning only).
+"""Verify signed commits policy, based on GitHub's own commit verification.
 
-Classifies each commit as one of:
-  - bot           : author is a bot or known service account (exempt)
-  - grandfathered : human commit authored before the baseline (exempt)
-  - signed        : human commit authored at/after baseline, GPG-verified
-  - unsigned      : human commit authored at/after baseline, not verified
+Each commit is looked up through the GitHub REST API
+(``GET /repos/{repo}/commits/{sha}``) and classified as:
 
-Only `unsigned` produces a ``::warning::`` annotation. The script NEVER
-exits non-zero for policy violations — the surrounding job stays
-warning-only under Gate 6A. It exits non-zero only for usage errors or
-self-test failures.
+  - verified        : GitHub reports ``verification.verified == true``
+                      (GPG/SSH/S/MIME signature, or a commit created and
+                      signed by GitHub for an app or the web UI). Passes.
+  - grandfathered   : not verified, authored before the baseline. Passes.
+  - bot-unverified  : not verified, made by an automation identity
+                      (GitHub account type ``Bot``, ``[bot]`` name, or a
+                      known service account). Always fails: automation
+                      must create its commits through the GitHub API so
+                      GitHub signs them.
+  - unverified      : not verified, human, authored at/after the baseline.
+                      Warning in ``warn`` mode (default), failure in
+                      ``enforce`` mode.
+
+No identity is exempt by name any more: the only way for a recent commit to
+pass silently is GitHub's verification. Names and emails are only used to
+decide how strict the failure is.
+
+Exit codes: 0 ok (warnings allowed), 1 policy failure, 2 usage/API error.
 
 Usage:
   check-signed-commits.py <sha1> [<sha2> ...] [--summary-file PATH]
-      Evaluate the given commit SHAs (resolved via `git` in the current
-      repo). If ``--summary-file`` is given, the markdown table is
-      appended there (intended for ``$GITHUB_STEP_SUMMARY``); otherwise
-      it is printed to stdout. Annotations are always printed to stdout.
+                          [--mode warn|enforce]
+      Needs GITHUB_REPOSITORY and GITHUB_TOKEN (or GH_TOKEN) in the
+      environment; GITHUB_API_URL is honoured when set.
   check-signed-commits.py --self-test
-      Run the fixture suite. Exits 1 on any failure.
 """
 
 from __future__ import annotations
@@ -27,22 +36,30 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import io
+import json
+import os
 import re
-import subprocess
 import sys
+import urllib.error
+import urllib.request
+from collections.abc import Callable
 from typing import NamedTuple
 
 # Baseline: human commits authored strictly before this are grandfathered.
-# Commits authored at or after this should be GPG-signed.
-BASELINE = dt.datetime(2026, 4, 25, 0, 0, 0, tzinfo=dt.timezone.utc)
+BASELINE = dt.datetime(2026, 4, 25, 0, 0, 0, tzinfo=dt.UTC)
 
-# Service accounts (non-"[bot]" identities) treated as bots. Derived from
-# observed repo history (`git log --format='%an %ae' --all | sort -u`).
-SERVICE_ACCOUNT_EMAILS = frozenset({
-    "hegemon-worker@gostoa.dev",
-})
+# Automation identities that are not GitHub "Bot" accounts. Used only to
+# make an unverified commit fail hard; never to exempt it.
+SERVICE_ACCOUNT_EMAILS = frozenset(
+    {
+        "hegemon-worker@gostoa.dev",
+    }
+)
 
 _BOT_NAME_RE = re.compile(r"\[bot\]$")
+_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+
+VERDICTS = ("verified", "grandfathered", "bot-unverified", "unverified")
 
 
 class CommitInfo(NamedTuple):
@@ -50,227 +67,320 @@ class CommitInfo(NamedTuple):
     authored_at: dt.datetime
     author_name: str
     author_email: str
-    signed: bool
+    author_login: str | None
+    account_type: str | None  # GitHub account type of author or committer
+    verified: bool
+    reason: str
 
 
-def is_bot(name: str, email: str) -> bool:
-    if _BOT_NAME_RE.search(name):
+def is_automation(info: CommitInfo) -> bool:
+    if info.account_type == "Bot":
         return True
-    if email in SERVICE_ACCOUNT_EMAILS:
+    if _BOT_NAME_RE.search(info.author_name or ""):
         return True
-    return False
+    if info.author_login and _BOT_NAME_RE.search(info.author_login):
+        return True
+    return info.author_email in SERVICE_ACCOUNT_EMAILS
 
 
 def classify(info: CommitInfo, baseline: dt.datetime = BASELINE) -> str:
-    if is_bot(info.author_name, info.author_email):
-        return "bot"
+    if info.verified:
+        return "verified"
     if info.authored_at < baseline:
         return "grandfathered"
-    return "signed" if info.signed else "unsigned"
+    if is_automation(info):
+        return "bot-unverified"
+    return "unverified"
 
 
-def _git_metadata(sha: str) -> tuple[dt.datetime, str, str]:
-    out = subprocess.check_output(
-        ["git", "log", "-1", "--format=%aI%x1f%an%x1f%ae", sha],
-        text=True,
-    ).rstrip("\n")
-    parts = out.split("\x1f")
-    if len(parts) != 3:
-        raise RuntimeError(f"unexpected git log output for {sha}: {out!r}")
-    iso, name, email = parts
-    return dt.datetime.fromisoformat(iso), name, email
+def is_failure(verdict: str, mode: str) -> bool:
+    if verdict == "bot-unverified":
+        return True
+    return verdict == "unverified" and mode == "enforce"
 
 
-def _git_signed(sha: str) -> bool:
-    rc = subprocess.call(
-        ["git", "verify-commit", sha],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+def parse_commit(sha: str, payload: dict) -> CommitInfo:
+    commit = payload["commit"]
+    git_author = commit["author"]
+    verification = commit.get("verification") or {}
+    author = payload.get("author") or {}
+    committer = payload.get("committer") or {}
+    types = {author.get("type"), committer.get("type")}
+    account_type = "Bot" if "Bot" in types else (author.get("type") or None)
+    authored_at = dt.datetime.fromisoformat(git_author["date"].replace("Z", "+00:00"))
+    return CommitInfo(
+        sha=payload.get("sha") or sha,
+        authored_at=authored_at,
+        author_name=git_author.get("name") or "",
+        author_email=git_author.get("email") or "",
+        author_login=author.get("login"),
+        account_type=account_type,
+        verified=verification.get("verified") is True,
+        reason=verification.get("reason") or "unknown",
     )
-    return rc == 0
 
 
-def inspect(sha: str) -> CommitInfo:
-    authored_at, name, email = _git_metadata(sha)
-    return CommitInfo(sha, authored_at, name, email, _git_signed(sha))
+def github_fetch(sha: str) -> dict:
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
+    api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+    if not repo or not token:
+        raise RuntimeError("GITHUB_REPOSITORY and GITHUB_TOKEN are required")
+    if not _SHA_RE.match(sha):
+        raise RuntimeError(f"invalid commit sha: {sha!r}")
+    req = urllib.request.Request(
+        f"{api}/repos/{repo}/commits/{sha}",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 (fixed https host)
+        return json.load(resp)
 
 
-def render_summary(rows: list[tuple[CommitInfo, str]]) -> str:
+def render_summary(rows: list[tuple[CommitInfo, str]], mode: str) -> str:
     buf = io.StringIO()
     buf.write("## Commit Signature Verification\n\n")
-    buf.write("| Commit | Author | Authored | Verdict |\n")
-    buf.write("|--------|--------|----------|---------|\n")
+    buf.write("| Commit | Author | Authored | GitHub verification | Verdict |\n")
+    buf.write("|--------|--------|----------|---------------------|---------|\n")
     badge = {
-        "bot": ":robot: Bot (exempt)",
+        "verified": ":white_check_mark: Verified",
         "grandfathered": ":clock1: Grandfathered",
-        "signed": ":white_check_mark: Signed",
-        "unsigned": ":warning: Unsigned",
+        "bot-unverified": ":x: Automation commit not verified",
+        "unverified": ":x: Unverified" if mode == "enforce" else ":warning: Unverified",
     }
-    counts = {"bot": 0, "grandfathered": 0, "signed": 0, "unsigned": 0}
+    counts = dict.fromkeys(VERDICTS, 0)
     for info, verdict in rows:
         counts[verdict] += 1
-        author = info.author_name.replace("|", "\\|")
+        author = (info.author_login or info.author_name).replace("|", "\\|")
         buf.write(
-            f"| `{info.sha[:8]}` | {author} "
-            f"| {info.authored_at.isoformat()} | {badge[verdict]} |\n"
+            f"| `{info.sha[:8]}` | {author} | {info.authored_at.isoformat()} "
+            f"| {info.reason} | {badge[verdict]} |\n"
         )
-    total = sum(counts.values())
+    buf.write("\n" + ", ".join(f"{k}={v}" for k, v in counts.items()) + f" (mode={mode})\n")
     buf.write(
-        f"\n**{counts['unsigned']}/{total} post-baseline unsigned** "
-        f"(bot={counts['bot']}, grandfathered={counts['grandfathered']}, "
-        f"signed={counts['signed']})\n"
+        "\n_Commits must be verified by GitHub. Automation must create commits "
+        "through the GitHub API; human commits authored at or after "
+        f"{BASELINE.isoformat()} must be signed._\n"
     )
-    buf.write(f"\n_Baseline: human commits authored at or after {BASELINE.isoformat()} must be GPG-signed._\n")
     return buf.getvalue()
 
 
-def evaluate(commits: list[str], summary_file: str | None = None) -> int:
-    rows = [(info, classify(info)) for info in (inspect(sha) for sha in commits)]
-    summary = render_summary(rows)
+def evaluate(
+    commits: list[str],
+    summary_file: str | None = None,
+    mode: str = "warn",
+    fetch: Callable[[str], dict] = github_fetch,
+) -> int:
+    try:
+        infos = [parse_commit(sha, fetch(sha)) for sha in commits]
+    except (urllib.error.URLError, RuntimeError, KeyError, ValueError) as exc:
+        print(f"::error::Cannot read commit verification from GitHub: {exc}")
+        return 2
+    rows = [(info, classify(info)) for info in infos]
+    summary = render_summary(rows, mode)
     if summary_file:
         with open(summary_file, "a", encoding="utf-8") as fh:
             fh.write(summary)
     else:
         sys.stdout.write(summary)
 
-    unsigned = [info for info, v in rows if v == "unsigned"]
-    for info in unsigned:
-        print(
-            f"::warning::Unsigned post-baseline commit {info.sha[:8]} "
-            f"by {info.author_name} <{info.author_email}> "
-            f"at {info.authored_at.isoformat()}"
-        )
-    if unsigned:
-        print(f"::warning::{len(unsigned)} post-baseline commit(s) not GPG-signed")
-    return 0
+    failures = 0
+    for info, verdict in rows:
+        who = info.author_login or info.author_name
+        if verdict == "bot-unverified":
+            failures += 1
+            print(
+                f"::error::Automation commit {info.sha[:8]} by {who} is not verified "
+                f"by GitHub ({info.reason}); create it through the GitHub API."
+            )
+        elif verdict == "unverified":
+            level = "error" if mode == "enforce" else "warning"
+            failures += mode == "enforce"
+            print(
+                f"::{level}::Unverified commit {info.sha[:8]} by {who} "
+                f"at {info.authored_at.isoformat()} ({info.reason})"
+            )
+    return 1 if failures else 0
 
 
 # ---------------------------------------------------------------- self-test
 
-_BASELINE_FIX = BASELINE  # fixtures use the live baseline to prevent drift
+_AFTER = dt.datetime(2026, 5, 1, 12, 0, tzinfo=dt.UTC)
+_BEFORE = dt.datetime(2026, 4, 24, 23, 59, tzinfo=dt.UTC)
+
+
+def _ci(name, email, *, login=None, kind=None, verified=False, at=_AFTER, reason=None):
+    return CommitInfo(
+        "a" * 40,
+        at,
+        name,
+        email,
+        login,
+        kind,
+        verified,
+        reason or ("valid" if verified else "unsigned"),
+    )
+
 
 _FIXTURES = [
-    # (label, CommitInfo, expected verdict)
     (
-        "bot unsigned is exempt",
-        CommitInfo(
-            "aaaaaaaa",
-            dt.datetime(2026, 5, 1, 12, 0, tzinfo=dt.timezone.utc),
+        "dependabot verified passes",
+        _ci(
             "dependabot[bot]",
             "49699333+dependabot[bot]@users.noreply.github.com",
-            False,
+            login="dependabot[bot]",
+            kind="Bot",
+            verified=True,
         ),
-        "bot",
+        "verified",
     ),
     (
-        "claude[bot] unsigned is exempt",
-        CommitInfo(
-            "bbbbbbbb",
-            dt.datetime(2026, 5, 1, 12, 0, tzinfo=dt.timezone.utc),
-            "claude[bot]",
-            "209825114+claude[bot]@users.noreply.github.com",
-            False,
+        "lock bot commit created via API (verified) passes",
+        _ci(
+            "stoa-requirements-locks[bot]",
+            "x[bot]@users.noreply.github.com",
+            login="stoa-requirements-locks[bot]",
+            kind="Bot",
+            verified=True,
         ),
-        "bot",
+        "verified",
     ),
     (
-        "service account (hegemon) unsigned is exempt",
-        CommitInfo(
-            "cccccccc",
-            dt.datetime(2026, 5, 1, 12, 0, tzinfo=dt.timezone.utc),
-            "HEGEMON Worker (vmi3109794)",
-            "hegemon-worker@gostoa.dev",
-            False,
+        "lock bot unsigned git push fails",
+        _ci(
+            "stoa-requirements-locks[bot]",
+            "x[bot]@users.noreply.github.com",
+            login="stoa-requirements-locks[bot]",
+            kind="Bot",
         ),
-        "bot",
+        "bot-unverified",
     ),
     (
-        "human unsigned day before baseline is grandfathered",
-        CommitInfo(
-            "dddddddd",
-            dt.datetime(2026, 4, 24, 23, 59, tzinfo=dt.timezone.utc),
-            "Jane Dev",
-            "jane@example.com",
-            False,
-        ),
+        "[bot] name without GitHub account is not exempt",
+        _ci("dependabot[bot]", "someone@example.com"),
+        "bot-unverified",
+    ),
+    (
+        "bot account behind a human-looking name is not exempt",
+        _ci("Jane Dev", "jane@example.com", login="tool[bot]", kind="Bot"),
+        "bot-unverified",
+    ),
+    (
+        "service account unsigned fails",
+        _ci("HEGEMON Worker", "hegemon-worker@gostoa.dev"),
+        "bot-unverified",
+    ),
+    (
+        "human unsigned before baseline is grandfathered",
+        _ci("Jane Dev", "jane@example.com", at=_BEFORE),
         "grandfathered",
     ),
     (
-        "human unsigned at baseline boundary is post-baseline (warning)",
-        CommitInfo(
-            "eeeeeeee",
-            _BASELINE_FIX,
-            "Jane Dev",
-            "jane@example.com",
-            False,
-        ),
-        "unsigned",
+        "human unsigned at baseline is unverified",
+        _ci("Jane Dev", "jane@example.com", at=BASELINE),
+        "unverified",
     ),
     (
-        "human unsigned after baseline warns",
-        CommitInfo(
-            "ffffffff",
-            dt.datetime(2026, 5, 1, 12, 0, tzinfo=dt.timezone.utc),
-            "Jane Dev",
-            "jane@example.com",
-            False,
-        ),
-        "unsigned",
+        "human signature with unverified email is unverified",
+        _ci("Jane Dev", "jane@example.com", login="jane", kind="User", reason="bad_email"),
+        "unverified",
     ),
     (
-        "human signed after baseline is ok",
-        CommitInfo(
-            "99999999",
-            dt.datetime(2026, 5, 1, 12, 0, tzinfo=dt.timezone.utc),
-            "Jane Dev",
-            "jane@example.com",
-            True,
-        ),
-        "signed",
-    ),
-    (
-        "human signed before baseline is grandfathered (sig irrelevant)",
-        CommitInfo(
-            "88888888",
-            dt.datetime(2026, 4, 24, 12, 0, tzinfo=dt.timezone.utc),
-            "Jane Dev",
-            "jane@example.com",
-            True,
-        ),
-        "grandfathered",
+        "human verified passes",
+        _ci("Jane Dev", "jane@example.com", login="jane", kind="User", verified=True),
+        "verified",
     ),
 ]
 
 
+def _api_payload(verified: bool, author_type: str | None, committer_type: str | None):
+    return {
+        "sha": "b" * 40,
+        "commit": {
+            "author": {"name": "n", "email": "e@example.com", "date": "2026-11-25T10:00:00Z"},
+            "verification": {"verified": verified, "reason": "valid" if verified else "unsigned"},
+        },
+        "author": {"login": "l", "type": author_type} if author_type else None,
+        "committer": {"login": "c", "type": committer_type} if committer_type else None,
+    }
+
+
 def _self_test() -> int:
     failed = 0
+
+    def check(label: str, got, expected) -> None:
+        nonlocal failed
+        ok = got == expected
+        failed += not ok
+        print(f"{'PASS' if ok else 'FAIL'}: {label} -> {got!r} (expected {expected!r})")
+
     for label, info, expected in _FIXTURES:
-        got = classify(info, _BASELINE_FIX)
-        status = "PASS" if got == expected else "FAIL"
-        print(f"{status} [{expected}]: {label} → {got}")
-        if got != expected:
-            failed += 1
-    total = len(_FIXTURES)
+        check(label, classify(info, BASELINE), expected)
+    check("bot-unverified fails in warn mode", is_failure("bot-unverified", "warn"), True)
+    check("unverified warns in warn mode", is_failure("unverified", "warn"), False)
+    check("unverified fails in enforce mode", is_failure("unverified", "enforce"), True)
+    check("verified never fails", is_failure("verified", "enforce"), False)
+    check(
+        "parse: committer Bot marks automation",
+        parse_commit("x", _api_payload(False, None, "Bot")).account_type,
+        "Bot",
+    )
+    check(
+        "parse: verified flag read from GitHub",
+        parse_commit("x", _api_payload(True, "User", "User")).verified,
+        True,
+    )
+    check(
+        "parse: missing account is None",
+        parse_commit("x", _api_payload(False, None, None)).account_type,
+        None,
+    )
+
+    payloads = {
+        "1" * 40: _api_payload(True, "Bot", "User"),
+        "2" * 40: _api_payload(False, "User", "User"),
+        "3" * 40: _api_payload(False, "Bot", "Bot"),
+    }
+    sink = io.StringIO()
+    real_stdout, sys.stdout = sys.stdout, sink
+    try:
+        rc_ok = evaluate(["1" * 40], fetch=payloads.__getitem__)
+        rc_warn = evaluate(["1" * 40, "2" * 40], fetch=payloads.__getitem__)
+        rc_enforce = evaluate(["2" * 40], mode="enforce", fetch=payloads.__getitem__)
+        rc_bot = evaluate(["3" * 40], fetch=payloads.__getitem__)
+        rc_err = evaluate(["4" * 40], fetch=payloads.__getitem__)
+    finally:
+        sys.stdout = real_stdout
+    check("evaluate: verified only -> 0", rc_ok, 0)
+    check("evaluate: human unverified in warn mode -> 0", rc_warn, 0)
+    check("evaluate: human unverified in enforce mode -> 1", rc_enforce, 1)
+    check("evaluate: bot unverified -> 1", rc_bot, 1)
+    check("evaluate: API lookup error -> 2", rc_err, 2)
+
     if failed:
-        print(f"\n{failed}/{total} tests failed", file=sys.stderr)
+        print(f"\n{failed} self-test check(s) failed", file=sys.stderr)
         return 1
-    print(f"\nAll {total} tests passed")
+    print("\nAll self-test checks passed")
     return 0
 
 
 def _main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="check-signed-commits.py",
-        description="Gate 6A signed-commits policy (warning only).",
+        description="Signed-commits policy based on GitHub commit verification.",
     )
     parser.add_argument("commits", nargs="*", help="commit SHAs to evaluate")
+    parser.add_argument("--summary-file", help="append the markdown summary here")
     parser.add_argument(
-        "--summary-file",
-        help="path to append the markdown summary to (e.g. $GITHUB_STEP_SUMMARY)",
+        "--mode",
+        choices=("warn", "enforce"),
+        default=os.environ.get("SIGNED_COMMITS_MODE") or "warn",
+        help="warn: unverified human commits only warn; enforce: they fail",
     )
-    parser.add_argument(
-        "--self-test", action="store_true", help="run fixture suite"
-    )
+    parser.add_argument("--self-test", action="store_true", help="run fixture suite")
     args = parser.parse_args(argv)
 
     if args.self_test:
@@ -279,7 +389,7 @@ def _main(argv: list[str]) -> int:
         parser.print_usage(sys.stderr)
         print("error: no commits given", file=sys.stderr)
         return 2
-    return evaluate(args.commits, summary_file=args.summary_file)
+    return evaluate(args.commits, summary_file=args.summary_file, mode=args.mode)
 
 
 if __name__ == "__main__":

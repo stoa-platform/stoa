@@ -7,10 +7,13 @@ Existing tests only cover the Topics class and basic publish.
 This fills the 67% → ~90% gap.
 """
 
+import asyncio
+from threading import Event
 from unittest.mock import MagicMock, patch
 
 import pytest
-from kafka.errors import KafkaError
+from httpx import AsyncClient
+from kafka.errors import KafkaError, KafkaTimeoutError
 
 
 class TestKafkaServiceConnect:
@@ -54,7 +57,9 @@ class TestKafkaServiceConnect:
 
         with (
             patch("src.services.kafka_service.settings") as mock_settings,
-            patch("src.services.kafka_service.KafkaProducer", side_effect=[KafkaError("fail"), producer_mock]) as MockProducer,
+            patch(
+                "src.services.kafka_service.KafkaProducer", side_effect=[KafkaError("fail"), producer_mock]
+            ) as MockProducer,
             patch("time.sleep"),
         ):
             mock_settings.KAFKA_ENABLED = True
@@ -140,14 +145,18 @@ class TestPublish:
 
             event_id = await svc.publish("topic", "event-type", "acme", {"data": 1}, user_id="u1")
 
-        assert event_id is not None
         producer.send.assert_called_once()
+        assert event_id == producer.send.call_args.kwargs["value"]["id"]
+        assert producer.send.call_args.kwargs["key"] == "acme"
+        future.get.assert_called_once_with(timeout=10)
 
     @pytest.mark.asyncio
     async def test_publish_disabled(self):
         from src.services.kafka_service import KafkaService
 
         svc = KafkaService()
+        producer = MagicMock()
+        svc._producer = producer
 
         with patch("src.services.kafka_service.settings") as mock_settings:
             mock_settings.KAFKA_ENABLED = False
@@ -155,6 +164,7 @@ class TestPublish:
             event_id = await svc.publish("topic", "event-type", "acme", {})
 
         assert event_id is not None  # Returns a UUID even when disabled
+        producer.send.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_publish_no_producer_raises(self):
@@ -185,6 +195,40 @@ class TestPublish:
 
             with pytest.raises(KafkaError):
                 await svc.publish("topic", "event-type", "acme", {})
+
+    @pytest.mark.asyncio
+    async def test_publish_ack_timeout_does_not_block_liveness(self, async_client: AsyncClient) -> None:
+        from src.services.kafka_service import KafkaService
+
+        svc = KafkaService()
+        producer = MagicMock()
+        svc._producer = producer
+        loop = asyncio.get_running_loop()
+        ack_started = asyncio.Event()
+        release_ack = Event()
+
+        def wait_for_ack(timeout: float) -> None:
+            loop.call_soon_threadsafe(ack_started.set)
+            assert release_ack.wait(timeout=5), "The event loop did not release the acknowledgment"
+            raise KafkaTimeoutError("acknowledgment timed out")
+
+        producer.send.return_value.get.side_effect = wait_for_ack
+
+        with patch("src.services.kafka_service.settings") as mock_settings:
+            mock_settings.KAFKA_ENABLED = True
+            publish_task = asyncio.create_task(svc.publish("topic", "event-type", "acme", {}))
+            try:
+                await asyncio.wait_for(ack_started.wait(), timeout=5)
+                response = await async_client.get("/health/live")
+                assert response.status_code == 200
+                assert not publish_task.done(), "Publication completed before liveness responded"
+            finally:
+                release_ack.set()
+                with pytest.raises(KafkaTimeoutError, match="acknowledgment timed out"):
+                    await asyncio.wait_for(publish_task, timeout=5)
+
+        producer.send.assert_called_once()
+        producer.send.return_value.get.assert_called_once_with(timeout=10)
 
     @pytest.mark.asyncio
     async def test_publish_uses_custom_key(self):

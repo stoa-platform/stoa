@@ -64,6 +64,12 @@ jobs:
       - name: Run Jalon 5 floor persistence scenario
         working-directory: deploy/poc-roles-agents
         run: bash scripts/run_jalon5_floor.sh
+      - name: Dump compose logs on failure
+        if: failure()
+        working-directory: deploy/poc-roles-agents
+        run: |
+          docker compose ps -a || true
+          docker compose logs --no-color --timestamps --tail=200 || true
       - name: Clean up compose resources
         if: always()
         working-directory: deploy/poc-roles-agents

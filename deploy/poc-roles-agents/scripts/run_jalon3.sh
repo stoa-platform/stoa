@@ -14,16 +14,28 @@ export STOA_POC_CALLER_BUDGET=8
 export STOA_POC_MAX_REVOKED_CHAINS=100
 
 cleanup() {
+  local rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    echo "=== Failure (exit ${rc}): compose state and logs before teardown ===" >&2
+    docker compose ps -a >&2 || true
+    docker compose logs --no-color --timestamps --tail=200 >&2 || true
+  fi
   docker compose down -v --remove-orphans >/dev/null 2>&1 || true
   rm -rf ./.runtime
 }
 trap cleanup EXIT
 
+# Build first: signed fixtures carry a 10-minute TTL, and a cold gateway build
+# can take longer than that. Minting them after the build keeps the gateway
+# from booting on an already-expired role policy.
+echo "=== [0] Building Compose images before minting short-lived fixtures ==="
+docker compose build
+
 echo "=== [1/4] Generating ephemeral signed Jalon 3 fixtures ==="
 python3 ./scripts/gen_fixtures.py ./.runtime
 
 echo "=== [2/4] Starting isolated 4-container Docker Compose stack (chain_budget=5, caller_budget=8) ==="
-docker compose up -d --build --wait
+docker compose up -d --no-build --wait
 
 MOCK_IP="$(docker compose exec -T upstream-mock python3 -c 'import socket; print(socket.gethostbyname(socket.gethostname()))' | tr -d '\r\n')"
 echo "upstream-mock isolated IP on upstream-net: ${MOCK_IP}"

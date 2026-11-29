@@ -17,7 +17,8 @@ from src.auth.dependencies import User, get_current_user
 from src.auth.rbac import decide_tenant_access, require_tenant_access
 from src.database import get_db
 from src.models.tenant import Tenant
-from src.routers.users import router
+from src.routers.tenants import router as tenants_router
+from src.routers.users import router as users_router
 
 
 class ClaimClient(AsyncClient):
@@ -68,7 +69,8 @@ async def claim_client(monkeypatch: pytest.MonkeyPatch, signing_keys: tuple[byte
 
     monkeypatch.setattr(dependencies, "get_keycloak_public_key", public_key)
     app = FastAPI()
-    app.include_router(router)
+    app.include_router(users_router)
+    app.include_router(tenants_router)
     app.state.calls = []
 
     @app.get("/tenants/{tenant_id}")
@@ -124,12 +126,22 @@ async def test_regression_canonical_claim_ignores_client_header(
         " acme",
         "acme ",
         "acme\n",
+        "a" * 129,
+        "acme/team",
+        "acme team",
+        "acmé",
+        "-acme",
+        "default",
+        "platform",
+        "__platform__",
+        "__unattributed__",
         [],
         ["acme", "other"],
         ["acme", "acme"],
         [None],
         [""],
         [" "],
+        ["acme/team"],
         [["acme"]],
         1,
         True,
@@ -147,27 +159,50 @@ async def test_regression_malformed_claims_fail_authentication(
     assert claim_client.fixture_app.state.calls == []
 
 
+@pytest.mark.parametrize("field", ["tenant_id", "tenant"])
+@pytest.mark.parametrize("claim", ["7", "A_.:-" + "z" * 123], ids=["min-length", "max-length"])
+async def test_regression_tenant_claim_accepts_length_boundaries(
+    claim_client: ClaimClient, signing_keys: tuple[bytes, str], field: str, claim: str
+) -> None:
+    response = await claim_client.get("/v1/me", headers=signed_headers(signing_keys, **{field: claim}))
+    assert response.status_code == 200
+    assert response.json()["tenant_id"] == (claim if field == "tenant_id" else None)
+
+
 @pytest.mark.parametrize("claims", [{}, {"tenant": "acme"}])
 @pytest.mark.parametrize("role", ["viewer", "tenant-admin", "devops", "cpi-admin", "tenant-acme"])
 async def test_regression_unscoped_bootstrap_and_admin_contract(
     claim_client: ClaimClient, signing_keys: tuple[bytes, str], claims: dict, role: str
 ) -> None:
     headers = signed_headers(signing_keys, **claims, realm_access={"roles": [role]})
+    is_admin = role == "cpi-admin"
     response = await claim_client.get("/v1/me", headers=headers)
     assert response.status_code == 200
     assert response.json()["tenant_id"] is None
     response = await claim_client.post("/v1/me/tenant", headers=headers)
     assert response.status_code == 201
     assert response.json() == {"tenant_id": "personal", "display_name": "Personal", "created": False}
+    response = await claim_client.get("/v1/tenants", headers=headers)
+    assert response.status_code == (200 if is_admin else 403)
+    if is_admin:
+        assert [tenant["id"] for tenant in response.json()] == ["personal"]
     response = await claim_client.get("/global", headers=headers)
-    assert response.status_code == (200 if role == "cpi-admin" else 403)
+    assert response.status_code == (200 if is_admin else 403)
     response = await claim_client.get("/tenants/acme", headers=headers)
-    assert response.status_code == (200 if role == "cpi-admin" else 403)
-    assert claim_client.fixture_app.state.calls == (["acme"] if role == "cpi-admin" else [])
+    assert response.status_code == (200 if is_admin else 403)
+    assert claim_client.fixture_app.state.calls == (["acme"] if is_admin else [])
 
 
 @pytest.mark.parametrize("role", ["viewer", "cpi-admin"])
-@pytest.mark.parametrize("claims", [{"tenant_id": None}, {"tenant": None}, {"tenant_id": "acme", "tenant": None}])
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"tenant_id": None},
+        {"tenant": None},
+        {"tenant_id": "acme", "tenant": None},
+        {"tenant_id": None, "tenant": "acme"},
+    ],
+)
 async def test_regression_null_claims_deny_bootstrap_and_resource_access(
     claim_client: ClaimClient, signing_keys: tuple[bytes, str], role: str, claims: dict
 ) -> None:

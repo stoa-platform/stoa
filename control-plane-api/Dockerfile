@@ -46,10 +46,13 @@ RUN cd /usr/local/lib/python3.11/lib-dynload && \
 # ldd over /usr/local: libbz2 (bz2), libffi (ctypes, cffi), liblzma (lzma) and
 # libcrypt (crypt). glibc, OpenSSL, zlib, libzstd, libgcc and libstdc++ come with
 # the distroless base.
+# Versions are pinned to the trixie packages current for this base digest; a
+# Debian update makes the download fail and must be reviewed with the bump.
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime-libs
 WORKDIR /debs
 RUN apt-get update && \
-    apt-get download libbz2-1.0 libffi8 liblzma5 libcrypt1 && \
+    apt-get download libbz2-1.0=1.0.8-6 libffi8=3.4.8-2 liblzma5=5.8.1-1+deb13u2 \
+      libcrypt1=1:4.4.38-1 && \
     mkdir -p /rootfs/var/lib/dpkg/status.d && \
     for deb in ./*.deb; do \
       pkg="$(dpkg-deb --field "$deb" Package)" && \

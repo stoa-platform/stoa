@@ -49,8 +49,9 @@ services:
       start_period: 15s
 
   control-plane:
-    # ghcr.io/stoa-platform/control-plane-api:1.14.1 (linux/amd64)
-    image: ghcr.io/stoa-platform/control-plane-api@sha256:a8c01bfac64865f543f7836d6b3f1e626896817913c47715b240760bd3f58c81
+    # ghcr.io/stoa-platform/control-plane-api:dev-6130998e8447a2f783338d807513fed77d35740e
+    # (linux/amd64): first distroless build from main (CAB-2353), no shell or curl.
+    image: ghcr.io/stoa-platform/control-plane-api@sha256:0cac602facd8303a215e1d3cc1226d61495424280f74dd0c99d839202addbbb9
     platform: linux/amd64
     ports:
       - "127.0.0.1:8000:8000"
@@ -92,7 +93,14 @@ services:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      # Exec form with the image's Python: the distroless image has no shell or curl.
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)",
+        ]
       interval: 3s
       timeout: 5s
       retries: 30
@@ -105,7 +113,6 @@ services:
     build:
       context: ../stoa-gateway
       dockerfile: ../quickstart/Dockerfile.gateway
-    image: stoa-quickstart-gateway:0.9.25
     ports:
       - "127.0.0.1:8081:8080"
     environment:

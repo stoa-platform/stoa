@@ -28,7 +28,7 @@ Both `mcp-net` and `upstream-net` are configured with `internal: true`.
 ## Prerequisites
 
 - Docker with Compose v2
-- Python 3.12 with `cryptography==46.0.3` (used by `scripts/gen_fixtures.py`)
+- Python 3.12 with `cryptography==50.0.2` (used by `scripts/gen_fixtures.py`)
 
 ## Running the Verification Scenarios
 

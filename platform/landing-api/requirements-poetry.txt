@@ -1,6 +1,6 @@
 # Hash-pinned for Scorecard Pinned-Dependencies (CAB-2482).
 # Regenerate: pip-compile --generate-hashes --allow-unsafe --strip-extras with input:
-#   poetry==1.8.3
+#   poetry==2.3.4
 build==1.6.1 \
     --hash=sha256:51cc11666391ab6f092070437ac747002ff46f3e4113a3622177ee6b488bfc53 \
     --hash=sha256:ecd351a4be9d35a9eaaba244a7687143c9c7d4aea6ac964e7e7ddab20cbcf4e7
@@ -574,7 +574,7 @@ platformdirs==4.14.9 \
     --hash=sha256:c6b188e03ffd4dfe1bf8c4bcb47cd94711af244a9852dbff60297bd753684d5d \
     --hash=sha256:d0d3a23e7ff282cfa94b77f5a22b81030dcb68ba0430f90c74f4bd8d090782ea
     # via poetry, virtualenv
-poetry==1.8.3 \
+poetry==2.3.4 \
     --hash=sha256:67f4eb68288eab41e841cc71a00d26cf6bdda9533022d0189a145a34d0a35f48 \
     --hash=sha256:88191c69b08d06f9db671b793d68f40048e8904c0718404b63dcc2b5aec62d13
     # via -r poetry.in, poetry-plugin-export

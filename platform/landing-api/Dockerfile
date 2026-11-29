@@ -4,22 +4,25 @@
 # ─────────────────────────────────────────────────────────────────
 # Builder stage - install dependencies
 # ─────────────────────────────────────────────────────────────────
+# python:3.12-slim
 FROM python:3.12-slim@sha256:b18b261e1b4974b4f321451ad5251ded85abb22c2b8b262da527dda1d031ab30 AS builder
 
 WORKDIR /app
 
 # Install build dependencies
-RUN pip install --no-cache-dir poetry==1.8.3
+COPY requirements-poetry.txt ./
+RUN pip install --no-cache-dir --require-hashes -r requirements-poetry.txt
 
 # Copy dependency files
 COPY pyproject.toml poetry.lock* ./
 
 # Export to requirements.txt (no dev dependencies)
-RUN poetry export -f requirements.txt --output requirements.txt --without-hashes --without dev
+RUN poetry export -f requirements.txt --output requirements.txt --without dev
 
 # ─────────────────────────────────────────────────────────────────
 # Production stage
 # ─────────────────────────────────────────────────────────────────
+# python:3.12-slim
 FROM python:3.12-slim@sha256:b18b261e1b4974b4f321451ad5251ded85abb22c2b8b262da527dda1d031ab30
 
 WORKDIR /app
@@ -31,7 +34,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Copy requirements from builder and install
 COPY --from=builder /app/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 
 # Copy application code
 COPY src/ ./src/

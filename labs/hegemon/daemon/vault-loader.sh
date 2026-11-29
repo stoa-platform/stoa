@@ -23,10 +23,12 @@ _vault_fetch() {
   local path="$1"
   local key="$2"
 
-  local val
-  val=$(curl -sf "${VAULT_ADDR}/v1/stoa/data/${path}" \
-    -H "X-Vault-Token: ${_HEGEMON_VAULT_TOKEN}" 2>/dev/null \
-    | python3 -c "import sys,json; print(json.load(sys.stdin)['data']['data']['${key}'])" 2>/dev/null)
+  local val resp
+  # Response is parsed as JSON data only; nothing downloaded is executed.
+  resp=$(curl -sf "${VAULT_ADDR}/v1/stoa/data/${path}" \
+    -H "X-Vault-Token: ${_HEGEMON_VAULT_TOKEN}" 2>/dev/null) || resp=""
+  val=$(python3 -c "import sys,json; print(json.load(sys.stdin)['data']['data']['${key}'])" \
+    <<<"$resp" 2>/dev/null)
 
   echo "$val"
 }
@@ -42,10 +44,13 @@ _hegemon_load_secrets() {
   secret_id=$(cat "$_HEGEMON_SECRET_FILE")
 
   # Authenticate via AppRole (short-lived token, 24h TTL)
-  _HEGEMON_VAULT_TOKEN=$(curl -sf -X POST "${VAULT_ADDR}/v1/auth/approle/login" \
+  local resp
+  resp=$(curl -sf -X POST "${VAULT_ADDR}/v1/auth/approle/login" \
     -H "Content-Type: application/json" \
-    -d "{\"role_id\": \"${role_id}\", \"secret_id\": \"${secret_id}\"}" \
-    | python3 -c "import sys,json; print(json.load(sys.stdin)['auth']['client_token'])" 2>/dev/null)
+    -d "{\"role_id\": \"${role_id}\", \"secret_id\": \"${secret_id}\"}") || resp=""
+  _HEGEMON_VAULT_TOKEN=$(python3 -c "import sys,json; print(json.load(sys.stdin)['auth']['client_token'])" \
+    <<<"$resp" 2>/dev/null)
+  unset resp
 
   if [ -z "$_HEGEMON_VAULT_TOKEN" ]; then
     echo "[hegemon] Vault AppRole auth failed — falling back to env vars" >&2

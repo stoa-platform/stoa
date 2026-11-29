@@ -44,21 +44,25 @@ jobs:
         run: python3 -B scripts/ci/check_image_pinning.py --base "$BASE_SHA" --head "$HEAD_SHA"
 
   # ==========================================================================
-  # 1. Verify Signed Commits (warning only — Gate 6A policy)
+  # 1. Verify Signed Commits (GitHub verification, CAB-2689)
   # ==========================================================================
-  # Policy: bots exempt; human commits before baseline grandfathered; human
-  # commits at/after baseline must be GPG-signed (warning only at Gate 6A).
-  # Baseline and exemption rules live in .github/scripts/check-signed-commits.py.
-  # Gate 6B will flip continue-on-error off after a stabilization window.
+  # Policy: every commit is checked against GitHub's own verification
+  # (commits API), not against the author name. Unverified automation commits
+  # (GitHub Bot accounts, [bot] names, service accounts) fail the job; human
+  # commits before the baseline are grandfathered; unverified human commits
+  # after it warn, or fail when the repository variable SIGNED_COMMITS_MODE is
+  # set to "enforce". Rules live in .github/scripts/check-signed-commits.py.
   verify-signatures:
     name: Verify Signed Commits
     runs-on: ubuntu-latest
-    continue-on-error: true # Warning only (Gate 6A)
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
+          persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Self-test signed-commits checker
@@ -68,6 +72,8 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GITHUB_TOKEN: ${{ github.token }}
+          SIGNED_COMMITS_MODE: ${{ vars.SIGNED_COMMITS_MODE || 'warn' }}
         run: |
           set -u
           if [ "$EVENT_NAME" = "pull_request" ]; then

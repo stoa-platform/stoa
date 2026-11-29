@@ -34,21 +34,12 @@ jobs:
             echo "régénération manuelle : scripts/ci/regenerate-requirements-locks.sh" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Create GitHub App token
-        id: app-token
-        if: steps.check-secrets.outputs.configured == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          app-id: ${{ secrets.STOA_LOCKS_APP_ID }}
-          private-key: ${{ secrets.STOA_LOCKS_APP_PRIVATE_KEY }}
-          permission-contents: write
-
       - name: Checkout PR branch
         if: steps.check-secrets.outputs.configured == 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ github.event.pull_request.head.ref }}
-          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
 
       - name: Set up Python
         if: steps.check-secrets.outputs.configured == 'true'
@@ -64,18 +55,61 @@ jobs:
         if: steps.check-secrets.outputs.configured == 'true'
         run: bash scripts/ci/regenerate-requirements-locks.sh
 
-      - name: Commit and push updated locks
+      - name: Create GitHub App token
+        id: app-token
+        if: steps.check-secrets.outputs.configured == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.STOA_LOCKS_APP_ID }}
+          private-key: ${{ secrets.STOA_LOCKS_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Commit updated locks through the GitHub API
+        # createCommitOnBranch makes GitHub sign the commit for the app, so it
+        # shows as Verified (Verify Signed Commits relies on that). The app
+        # token is only minted for this step and never written to disk.
         if: steps.check-secrets.outputs.configured == 'true'
         env:
-          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          REPOSITORY: ${{ github.repository }}
         run: |
-          git add control-plane-api/requirements-lock.txt control-plane-api/requirements-bench.txt
-          if git diff --cached --quiet; then
+          set -euo pipefail
+          files=(control-plane-api/requirements-lock.txt control-plane-api/requirements-bench.txt)
+          if git diff --quiet -- "${files[@]}"; then
             echo "Requirements locks are already up to date."
             exit 0
           fi
-          git config user.name "${APP_SLUG}[bot]"
-          git config user.email "${APP_SLUG}[bot]@users.noreply.github.com"
-          git commit -m "chore(deps): regenerate requirements locks"
-          git push origin "HEAD:${HEAD_REF}"
+          payload="$(mktemp)"
+          python3 - "$payload" "${files[@]}" <<'PY'
+          import base64, json, os, subprocess, sys
+          out, paths = sys.argv[1], sys.argv[2:]
+          changed = subprocess.run(
+              ["git", "diff", "--name-only", "--", *paths],
+              check=True, capture_output=True, text=True,
+          ).stdout.split()
+          additions = [
+              {"path": p, "contents": base64.b64encode(open(p, "rb").read()).decode()}
+              for p in changed
+          ]
+          head = subprocess.run(
+              ["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+          ).stdout.strip()
+          query = (
+              "mutation($input: CreateCommitOnBranchInput!) {"
+              " createCommitOnBranch(input: $input) { commit { oid url } } }"
+          )
+          variables = {"input": {
+              "branch": {
+                  "repositoryNameWithOwner": os.environ["REPOSITORY"],
+                  "branchName": os.environ["HEAD_REF"],
+              },
+              "expectedHeadOid": head,
+              "message": {"headline": "chore(deps): regenerate requirements locks"},
+              "fileChanges": {"additions": additions},
+          }}
+          with open(out, "w", encoding="utf-8") as fh:
+              json.dump({"query": query, "variables": variables}, fh)
+          PY
+          gh api graphql --input "$payload" --jq '.data.createCommitOnBranch.commit.oid'
+          rm -f "$payload"

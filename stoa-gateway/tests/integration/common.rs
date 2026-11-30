@@ -124,12 +124,38 @@ impl TestApp {
             })))
             .mount(&oidc)
             .await;
-        Mock::given(method("GET")).and(path("/v1/tenants/contract-tenant/tool-permissions/artifact"))
-            .and(wiremock::matchers::header("Authorization", "Bearer fixture-service-access"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(signing::policy::artifact(
-                "contract-tenant",
-                serde_json::json!([{"mcp_server": "fixture", "tool": "phase62_echo", "allowed": true}]),
-            ))).mount(&oidc).await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/v1/tenants/contract-tenant/tool-permissions/artifact",
+            ))
+            .and(wiremock::matchers::header(
+                "Authorization",
+                "Bearer fixture-service-access",
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(signing::policy::artifact(
+                    "contract-tenant",
+                    serde_json::json!([
+                        {"mcp_server": "fixture", "tool": "phase62_echo", "allowed": true},
+                        {"mcp_server": "fixture", "tool": "billing_api_search", "allowed": true},
+                        {"mcp_server": "fixture", "tool": "weather_api", "allowed": true},
+                        {"mcp_server": "fixture", "tool": "orders_api_list", "allowed": true},
+                        {"mcp_server": "fixture", "tool": "orders_api_get", "allowed": true},
+                        {"mcp_server": "fixture", "tool": "concurrent_tool_0", "allowed": true},
+                        {"mcp_server": "fixture", "tool": "concurrent_tool_1", "allowed": true},
+                        {"mcp_server": "fixture", "tool": "concurrent_tool_2", "allowed": true},
+                        {"mcp_server": "fixture", "tool": "concurrent_tool_3", "allowed": true},
+                        {"mcp_server": "fixture", "tool": "concurrent_tool_4", "allowed": true},
+                        {"mcp_server": "fixture", "tool": "concurrent_tool_5", "allowed": true},
+                        {"mcp_server": "fixture", "tool": "concurrent_tool_6", "allowed": true},
+                        {"mcp_server": "fixture", "tool": "concurrent_tool_7", "allowed": true},
+                        {"mcp_server": "fixture", "tool": "concurrent_tool_8", "allowed": true},
+                        {"mcp_server": "fixture", "tool": "concurrent_tool_9", "allowed": true},
+                    ]),
+                )),
+            )
+            .mount(&oidc)
+            .await;
         config.keycloak_url = Some(oidc.uri());
         config.keycloak_realm = Some("stoa".into());
         config.keycloak_client_id = Some("stoa-mcp-gateway".into());

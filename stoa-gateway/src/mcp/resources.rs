@@ -387,7 +387,7 @@ pub async fn mcp_resources_read(
 ) -> Result<Json<ResourcesReadResponse>, (StatusCode, Json<Value>)> {
     let tenant_id = resolve_resource_tenant(&state, auth_user.as_ref(), &headers)
         .map_err(resource_auth_error)?;
-    debug!(tenant_id = %tenant_id, uri = %request.uri, "Reading MCP resource");
+    debug!(tenant_id = %tenant_id, reason = "resource_read");
 
     let tool_name = match request.uri.strip_prefix("stoa://tools/") {
         Some(n) => n,
@@ -436,9 +436,11 @@ pub(super) async fn read_permitted_tool_resource(
     tenant_id: &str,
     name: &str,
 ) -> Option<ToolDefinition> {
-    check_tool_permission_quiet(state, tenant_id, name, name)
-        .await
-        .ok()?;
+    if state.tool_permissions.is_some() || !state.is_standalone_dev() {
+        check_tool_permission_quiet(state, tenant_id, name, name)
+            .await
+            .ok()?;
+    }
     // Resource URIs use exact registered names, as in the catalog.
     state
         .tool_registry

@@ -208,6 +208,9 @@ pub(crate) async fn check_tool_permission_quiet(
 /// An unavailable decision yields an empty catalog.
 pub(super) async fn list_permitted_tools(state: &AppState, tenant_id: &str) -> Vec<ToolDefinition> {
     let Some(permissions) = &state.tool_permissions else {
+        if state.is_standalone_dev() {
+            return state.tool_registry.list(Some(tenant_id));
+        }
         return Vec::new();
     };
     let permission_state = permissions.permission_state_for_decision(tenant_id).await;

@@ -43,7 +43,7 @@
   - `gw-kf-004` ← `stoa-gateway` (kafka-event): `stoa.gateway.metrics` **UNTYPED**
 
 ### Keycloak IAM (`keycloak`)
-- **Type**: external | **Stack**: Keycloak 26.5.3, custom STOA theme | **Path**: `keycloak/`
+- **Type**: external | **Stack**: Keycloak 26.8.2, custom STOA theme | **Path**: `keycloak/`
 - OIDC/OAuth2 — token-exchange, DPoP, PAR. Realm: stoa. 8 clients configured
 - **Incoming** (8 contracts):
   - `cs-kc-001` ← `console` (oidc-flow): `OIDC Authorization Code + PKCE (control-plane-ui client)`

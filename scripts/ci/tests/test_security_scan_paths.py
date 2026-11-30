@@ -16,7 +16,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / ".github/scripts/security-scan-changes.py"
-COMPONENTS = ("control-plane-api", "portal", "stoa-gateway", "control-plane-ui")
+COMPONENTS = ("control-plane-api", "portal", "stoa-gateway", "control-plane-ui", "keycloak")
 
 
 def select(event: str, paths: list[str]) -> list[str]:
@@ -38,6 +38,8 @@ def test_regression_scan_metadata_passes_image_pinning_guard() -> None:
         (["stoa-gateway/src/main.rs"], ["stoa-gateway"]),
         (["portal/src/App.tsx"], ["portal"]),
         (["control-plane-ui/nginx.conf.template"], ["control-plane-ui"]),
+        (["keycloak/themes/stoa/login/theme.properties"], ["keycloak"]),
+        (["keycloak/README.md", "keycloak/docs/theme.png"], []),
         (["shared/package-lock.json"], ["portal", "control-plane-ui"]),
         (["shared/src/index.ts", "tsconfig.base.json"], ["portal", "control-plane-ui"]),
         (["other-component/Dockerfile"], []),
@@ -119,6 +121,9 @@ def test_cli_diff_add_delete_rename_and_invalid_sha(tmp_path: Path) -> None:
     added = tmp_path / "portal/src/café new.ts"
     added.parent.mkdir(parents=True)
     added.write_text("added\n", encoding="utf-8")
+    theme = tmp_path / "keycloak/themes/stoa/login/theme.properties"
+    theme.parent.mkdir(parents=True)
+    theme.write_text("parent=keycloak\n", encoding="utf-8")
     head = commit(tmp_path)
     output = tmp_path / "outputs"
     env = dict(os.environ, EVENT_NAME="pull_request", BASE_SHA=base, HEAD_SHA=head,
@@ -379,6 +384,24 @@ def test_regression_scan_never_reuses_a_cached_os_package_stage(component: str) 
     assert re.search(r"^FROM \S+ AS runtime$", dockerfile, flags=re.M)
     # OS packages are installed in the last stage: it must be the one rebuilt.
     assert "\nFROM " not in dockerfile.split(" AS runtime\n", 1)[1]
+
+
+def test_keycloak_is_scanned_from_its_own_context_with_full_gates() -> None:
+    """Keycloak is built from keycloak/ and goes through the same blocking Trivy gates."""
+    module = runpy.run_path(str(SCRIPT))
+    assert "keycloak" in module["COMPONENTS"] and "keycloak" not in module["WEB"]
+    assert select("pull_request", ["keycloak/Dockerfile"]) == ["keycloak"]
+    job = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["container-scan"]
+    build = next(step for step in job["steps"] if step.get("name") == "Build image for scanning")["with"]
+    assert build["context"] == "${{ matrix.component.context }}"
+    assert "matrix.component.name == 'keycloak'" in build["no-cache"]
+    assert "keycloak" not in build["no-cache-filters"]
+    # The scan neither changes the entrypoint nor drops the pinned official base.
+    dockerfile = (ROOT / "keycloak/Dockerfile").read_text()
+    assert 'ENTRYPOINT ["/opt/keycloak/bin/kc.sh"]' in dockerfile
+    bases = re.findall(r"^FROM (\S+)", dockerfile, flags=re.M)
+    assert bases and all(re.fullmatch(r"quay\.io/keycloak/keycloak:[\w.-]+@sha256:[0-9a-f]{64}", b)
+                         for b in bases)
 
 
 # --------------------------------------------------------------------------------------

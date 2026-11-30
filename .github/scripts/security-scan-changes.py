@@ -6,7 +6,7 @@ import os
 import subprocess
 from pathlib import Path
 
-COMPONENTS = ("control-plane-api", "portal", "stoa-gateway", "control-plane-ui")
+COMPONENTS = ("control-plane-api", "portal", "stoa-gateway", "control-plane-ui", "keycloak")
 WEB = {"portal", "control-plane-ui"}
 COMMON = {
     "LICENSE", "NOTICE", ".dockerignore", "scripts/ci/release_legal.py",

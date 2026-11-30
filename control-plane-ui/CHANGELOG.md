@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.13.2](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.1...control-plane-ui-v1.13.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* **images:** rebuild portal, control-plane-ui and tls-cert-monitor on patched Alpine ([#3273](https://github.com/stoa-platform/stoa/issues/3273)) ([26be7ea](https://github.com/stoa-platform/stoa/commit/26be7ea725446e04dbd6d48ab5a65fd85323f2e7))
+
 ## [1.13.1](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.0...control-plane-ui-v1.13.1) (2026-11-23)
 
 

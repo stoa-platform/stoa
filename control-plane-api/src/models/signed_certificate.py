@@ -13,6 +13,7 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.database import Base
+from src.tenant_id import MAX_TENANT_ID_LENGTH
 
 
 class SignedCertificate(Base):
@@ -22,7 +23,7 @@ class SignedCertificate(Base):
 
     id: Mapped[uuid_mod.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid_mod.uuid4)
     tenant_id: Mapped[str] = mapped_column(
-        String(64),
+        String(MAX_TENANT_ID_LENGTH),
         ForeignKey("tenants.id", ondelete="CASCADE"),
     )
     ca_id: Mapped[uuid_mod.UUID] = mapped_column(

@@ -26,6 +26,7 @@ from ..services.kafka_service import Topics, kafka_service
 from ..services.keycloak_service import keycloak_service
 from ..services.tenant_dr_service import TenantExportService, TenantImportService
 from ..services.tenant_provisioning_service import deprovision_tenant, provision_tenant
+from ..tenant_id import is_valid_tenant_id
 
 logger = logging.getLogger(__name__)
 
@@ -304,6 +305,9 @@ async def create_tenant(
     """
     tenant_id = tenant_data.name.lower().replace(" ", "-")
     decide_tenant_access(user, tenant_id, mode="resource")
+    # Reject non-ASCII input even if lowercasing maps it to an ASCII identifier.
+    if not tenant_data.name.isascii() or not is_valid_tenant_id(tenant_id):
+        raise HTTPException(status_code=422, detail="Invalid tenant identifier")
 
     try:
         repo = TenantRepository(db)

@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
 
 from src.database import Base
+from src.tenant_id import MAX_TENANT_ID_LENGTH
 
 
 class TenantStatus(enum.StrEnum):
@@ -36,7 +37,7 @@ class Tenant(Base):
     __tablename__ = "tenants"
 
     # Primary key - slug-style identifier (e.g., "oasis-gunters")
-    id = Column(String(64), primary_key=True)
+    id = Column(String(MAX_TENANT_ID_LENGTH), primary_key=True)
 
     # Stable identity that outlives slug reuse: a tenant deleted then recreated gets a
     # new value. Set once at creation, never accepted from the API. The database default

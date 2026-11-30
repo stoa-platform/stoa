@@ -5,6 +5,8 @@ Covers: /v1/tenants (list, get, provisioning-status, create, update, delete).
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 REPO_PATH = "src.routers.tenants.TenantRepository"
 CACHE_PATH = "src.routers.tenants.tenant_cache"
 KAFKA_PATH = "src.routers.tenants.kafka_service"
@@ -152,6 +154,32 @@ class TestGetProvisioningStatus:
 
 class TestCreateTenant:
     """Tests for POST /v1/tenants."""
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "A" * 129,
+            "-acme",
+            "acme/team",
+            "acme\n",
+            "acmé",
+            "\N{KELVIN SIGN}tenant",
+            "Default",
+            "platform",
+            "__platform__",
+            "__unattributed__",
+        ],
+    )
+    def test_create_invalid_identifier_422(self, client_as_cpi_admin, name):
+        with patch(REPO_PATH) as repo:
+            response = client_as_cpi_admin.post(
+                "/v1/tenants",
+                json={"name": name, "display_name": "Invalid Tenant", "owner_email": "owner@example.com"},
+            )
+
+        assert response.status_code == 422
+        assert response.json()["detail"] == "Invalid tenant identifier"
+        repo.assert_not_called()
 
     def test_create_success(self, client_as_cpi_admin):
         tenant = _make_tenant(id="new-tenant")

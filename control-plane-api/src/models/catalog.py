@@ -7,6 +7,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.sql import func
 
 from src.database import Base
+from src.tenant_id import MAX_TENANT_ID_LENGTH
 
 
 class SyncType(enum.StrEnum):
@@ -38,7 +39,7 @@ class APICatalog(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
 
     # Identity
-    tenant_id = Column(String(100), nullable=False, index=True)
+    tenant_id = Column(String(MAX_TENANT_ID_LENGTH), nullable=False, index=True)
     api_id = Column(String(100), nullable=False)
     api_name = Column(String(255), nullable=False)
     version = Column(String(50), nullable=False, default="1.0.0", server_default="1.0.0")
@@ -116,7 +117,7 @@ class MCPToolsCatalog(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
 
     # Identity
-    tenant_id = Column(String(100), nullable=False, index=True)
+    tenant_id = Column(String(MAX_TENANT_ID_LENGTH), nullable=False, index=True)
     tool_name = Column(String(100), nullable=False)
     display_name = Column(String(255), nullable=True)
 

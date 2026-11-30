@@ -160,8 +160,12 @@ async def test_regression_malformed_claims_fail_authentication(
 
 
 @pytest.mark.parametrize("field", ["tenant_id", "tenant"])
-@pytest.mark.parametrize("claim", ["7", "A_.:-" + "z" * 123], ids=["min-length", "max-length"])
-async def test_regression_tenant_claim_accepts_length_boundaries(
+@pytest.mark.parametrize(
+    "claim",
+    ["7", "Default", "Platform", "A_.:-" + "z" * 123],
+    ids=["min-length", "mixed-case-default", "mixed-case-platform", "max-length"],
+)
+async def test_regression_tenant_claim_preserves_valid_values(
     claim_client: ClaimClient, signing_keys: tuple[bytes, str], field: str, claim: str
 ) -> None:
     response = await claim_client.get("/v1/me", headers=signed_headers(signing_keys, **{field: claim}))

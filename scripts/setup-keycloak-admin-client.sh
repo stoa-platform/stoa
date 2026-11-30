@@ -77,7 +77,12 @@ echo "Client UUID: $CLIENT_UUID"
 # kc-admin-api client scope (audience check). Assign it idempotently so both a
 # new and an existing client keep working after the upgrade.
 echo "Ensuring client scope 'kc-admin-api' is a default scope..."
-KC_ADMIN_API_SCOPE_ID=$(kubectl exec -n stoa-system "$KEYCLOAK_POD" -- /opt/keycloak/bin/kcadm.sh get client-scopes -r stoa --fields id,name 2>/dev/null | grep -B1 '"kc-admin-api"' | grep '"id"' | cut -d'"' -f4)
+SCOPE_LIST=$(kubectl exec -n stoa-system "$KEYCLOAK_POD" -- /opt/keycloak/bin/kcadm.sh get client-scopes -r stoa --fields id,name 2>&1) || {
+  echo "ERROR: failed to list Keycloak client scopes (kubectl exec exit $?)"
+  printf '%s\n' "$SCOPE_LIST"
+  exit 1
+}
+KC_ADMIN_API_SCOPE_ID=$(printf '%s\n' "$SCOPE_LIST" | grep -B1 '"kc-admin-api"' | grep '"id"' | cut -d'"' -f4 || true)
 if [ -z "$KC_ADMIN_API_SCOPE_ID" ]; then
   echo "ERROR: client scope 'kc-admin-api' not found (Keycloak older than 26.8.2?)"
   exit 1

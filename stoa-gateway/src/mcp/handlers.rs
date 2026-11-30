@@ -181,9 +181,8 @@ pub(crate) async fn check_tool_permission(
     }
 }
 
-/// Side-effect-free variant of [`check_tool_permission`] for `tools/list` filtering:
-/// applies the same fail-closed signed-policy decision without emitting a
-/// `tool_call_denied` audit warning.
+/// Apply the same signed-policy decision as [`check_tool_permission`] without
+/// emitting a `tool_call_denied` audit warning.
 pub(crate) async fn check_tool_permission_quiet(
     state: &AppState,
     tenant_id: &str,
@@ -203,6 +202,25 @@ pub(crate) async fn check_tool_permission_quiet(
     } else {
         Err(StatusCode::FORBIDDEN)
     }
+}
+
+/// Filter the tenant catalog using one signed-policy state and the quiet call decision.
+/// An unavailable decision yields an empty catalog.
+pub(super) async fn list_permitted_tools(state: &AppState, tenant_id: &str) -> Vec<ToolDefinition> {
+    let Some(permissions) = &state.tool_permissions else {
+        return Vec::new();
+    };
+    let permission_state = permissions.permission_state_for_decision(tenant_id).await;
+    state
+        .tool_registry
+        .list(Some(tenant_id))
+        .into_iter()
+        .filter(|tool| {
+            permission_state
+                .deny_reason(&tool.name, &tool.name)
+                .is_none()
+        })
+        .collect()
 }
 
 fn require_admin_action(auth: &AuthContext, action: Action) -> Result<(), &'static str> {
@@ -439,7 +457,7 @@ pub async fn mcp_rest_tools_list(
         }
     }
 
-    let tools = state.tool_registry.list(Some(&auth.tenant_id));
+    let tools = list_permitted_tools(&state, &auth.tenant_id).await;
     Json(tools).into_response()
 }
 
@@ -514,7 +532,7 @@ pub async fn mcp_tools_list(
         }
     }
 
-    let tools = state.tool_registry.list(Some(&auth.tenant_id));
+    let tools = list_permitted_tools(&state, &auth.tenant_id).await;
 
     Json(ToolsListResponse {
         tools,

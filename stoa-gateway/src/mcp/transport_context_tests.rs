@@ -2669,33 +2669,201 @@ async fn call_tool_everywhere(
     (rest_status, a2a_status)
 }
 
-// Discovery currently projects tenant ownership, not CP execution permissions.
-async fn assert_permission_catalog(fixture: &Fixture, token: &str, name: &str, listed: bool) {
-    let (status, rest) = fixture
-        .post("/mcp/tools/list", Some(token), json!({}))
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, rpc) = fixture
-        .post(
-            "/mcp",
-            Some(token),
-            json!({
-                "jsonrpc": "2.0", "id": 8, "method": "tools/list"
-            }),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    for tools in [&rest["tools"], &rpc["result"]["tools"]] {
-        assert_eq!(
-            tools
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|tool| tool["name"] == name),
-            listed,
-            "catalog visibility for {name}: {tools}"
-        );
+async fn catalog_request(
+    router: &axum::Router,
+    token: Option<&str>,
+    path: &str,
+    rpc_method: Option<&str>,
+    params: Value,
+) -> (StatusCode, Value) {
+    let accept = if path == "/mcp/sse" {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    let (method, body) = match rpc_method {
+        Some(method) => (
+            "POST",
+            json!({"jsonrpc": "2.0", "id": 8, "method": method, "params": params}).to_string(),
+        ),
+        None if path == "/mcp/v1/tools" => ("GET", String::new()),
+        None => ("POST", params.to_string()),
+    };
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("Content-Type", "application/json")
+        .header("Accept", accept);
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
     }
+    let request = request.body(Body::from(body)).unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let content_type = response.headers()["content-type"].to_str().unwrap();
+    assert_eq!(content_type.split(';').next(), Some(accept), "{path}");
+    let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+    let body = std::str::from_utf8(&bytes).unwrap();
+    let payload = if accept == "text/event-stream" {
+        assert!(body.lines().any(|line| line == "event: message"));
+        body.lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .expect("SSE JSON-RPC response")
+    } else {
+        body
+    };
+    let response: Value = serde_json::from_str(payload).unwrap();
+    if rpc_method.is_some() {
+        assert_eq!(response["id"], 8, "{path}");
+    }
+    (status, response)
+}
+
+async fn assert_permission_catalog(
+    state: &AppState,
+    token: Option<&str>,
+    visible: &[&str],
+    hidden: &[&str],
+) {
+    let router = crate::build_router(state.clone());
+    for (path, rpc_method, key) in [
+        ("/mcp/v1/tools", None, ""),
+        ("/mcp/tools/list", None, "tools"),
+        ("/mcp/resources/list", None, "resources"),
+        ("/mcp", Some("tools/list"), "tools"),
+        ("/mcp", Some("resources/list"), "resources"),
+        ("/mcp/sse", Some("tools/list"), "tools"),
+        ("/mcp/sse", Some("resources/list"), "resources"),
+    ] {
+        let (status, response) = catalog_request(&router, token, path, rpc_method, json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{path} {rpc_method:?}");
+        let items = match rpc_method {
+            Some(_) => &response["result"][key],
+            None if key.is_empty() => &response,
+            None => &response[key],
+        };
+        let mut names: Vec<_> = items
+            .as_array()
+            .unwrap_or_else(|| panic!("missing list for {path} {rpc_method:?}: {response}"))
+            .iter()
+            .map(|item| item["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, visible, "{path} {rpc_method:?}");
+    }
+
+    for (names, allowed) in [(visible, true), (hidden, false)] {
+        for name in names {
+            let uri = format!("stoa://tools/{name}");
+            for (path, rpc_method) in [
+                ("/mcp/resources/read", None),
+                ("/mcp", Some("resources/read")),
+                ("/mcp/sse", Some("resources/read")),
+            ] {
+                let (status, response) =
+                    catalog_request(&router, token, path, rpc_method, json!({"uri": uri})).await;
+                if allowed {
+                    assert_eq!(status, StatusCode::OK, "{path} {uri}");
+                    let result = if rpc_method.is_some() {
+                        &response["result"]
+                    } else {
+                        &response
+                    };
+                    let content = &result["contents"][0];
+                    assert_eq!(content["uri"], uri, "{path}");
+                    let definition: Value =
+                        serde_json::from_str(content["text"].as_str().unwrap()).unwrap();
+                    assert_eq!(definition["name"].as_str(), Some(*name), "{path}");
+                    assert!(definition["inputSchema"].is_object(), "{path} {uri}");
+                } else {
+                    let expected_status = if rpc_method.is_some() {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::NOT_FOUND
+                    };
+                    assert_eq!(status, expected_status, "{path} {uri}");
+                    assert_eq!(response["error"]["code"], -32002, "{path} {uri}");
+                    assert!(response.get("result").is_none(), "{path} {uri}");
+                    assert!(response.get("contents").is_none(), "{path} {uri}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn permission_catalog_uses_signed_policy_and_fails_closed() {
+    use crate::control_plane::{PolicyTrustStore, ToolPermissionService};
+    use tracing::instrument::WithSubscriber;
+
+    let files = tempfile::tempdir().unwrap();
+    let mut state = AppState::new(Config {
+        environment_explicit: true,
+        audit_spool_dir: files.path().join("spool"),
+        ..Config::default()
+    });
+    state.tool_registry.register(Arc::new(EchoTool));
+    state
+        .tool_registry
+        .register(Arc::new(CountingTool(Arc::default())));
+    let hidden = ["echo_tool", "counting_tool"];
+    assert_permission_catalog(&state, None, &[], &hidden).await;
+
+    let trust = files.path().join("policy-trust.json");
+    std::fs::write(&trust, VALID_JWKS).unwrap();
+    let permissions = ToolPermissionService::new(
+        state.http_client.clone(),
+        "",
+        std::time::Duration::from_secs(60),
+    )
+    .with_local_artifacts_dir(files.path())
+    .with_trust_store(Some(PolicyTrustStore::open(trust)));
+    state.tool_permissions = Some(Arc::new(permissions));
+    assert_permission_catalog(&state, None, &[], &hidden).await;
+
+    let claims = policy::claims(
+        "local",
+        json!([
+            {"mcp_server": "a", "tool": "echo_tool", "allowed": true},
+            {"mcp_server": "a", "tool": "counting_tool", "allowed": true},
+            {"mcp_server": "b", "tool": "counting_tool", "allowed": false}
+        ]),
+    );
+    std::fs::write(files.path().join("local.jws"), policy::sign(&claims)).unwrap();
+    let (buffer, subscriber) = AuditBuffer::capture();
+    assert_permission_catalog(&state, None, &["echo_tool"], &["counting_tool"])
+        .with_subscriber(subscriber)
+        .await;
+    assert!(buffer
+        .events_since(0)
+        .iter()
+        .all(|event| event["fields"]["audit_event"] != "tool_call_denied"));
+}
+
+#[tokio::test]
+async fn permission_catalog_reads_policy_once_per_request_when_unavailable() {
+    let fixture = Fixture::new(|_| {}).await;
+    fixture
+        .state
+        .tool_registry
+        .register(Arc::new(CountingTool(Arc::default())));
+    // An unavailable policy is not cached. Every list and read must fetch it only once.
+    Mock::given(method("GET"))
+        .and(path("/v1/tenants/tenant-a/tool-permissions/artifact"))
+        .respond_with(ResponseTemplate::new(503))
+        .with_priority(1)
+        .expect(13) // Seven lists and three reads per name.
+        .mount(&fixture.server)
+        .await;
+    let token = fixture.token(json!({}));
+    assert_permission_catalog(
+        &fixture.state,
+        Some(&token),
+        &[],
+        &["echo_tool", "counting_tool"],
+    )
+    .await;
+    fixture.server.verify().await;
 }
 
 #[tokio::test]
@@ -2711,7 +2879,7 @@ async fn regression_permission_same_name_across_servers_denies_in_either_order()
         }
         override_permissions(&fixture, items).await;
         let token = fixture.token(json!({}));
-        assert_permission_catalog(&fixture, &token, "echo_tool", true).await;
+        assert_permission_catalog(&fixture.state, Some(&token), &[], &["echo_tool"]).await;
         assert_eq!(
             call_tool_everywhere(&fixture, &token, "echo_tool").await,
             (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN)
@@ -2742,8 +2910,14 @@ async fn regression_permission_case_variants_do_not_inherit_an_allow() {
         fixture.state.tool_registry.register(Arc::new(tool));
     }
     let token = fixture.token(json!({}));
+    assert_permission_catalog(
+        &fixture.state,
+        Some(&token),
+        &["echo_tool"],
+        &["Echo_Tool", "ECHO_TOOL"],
+    )
+    .await;
     for name in ["Echo_Tool", "ECHO_TOOL"] {
-        assert_permission_catalog(&fixture, &token, name, true).await;
         assert_eq!(
             call_tool_everywhere(&fixture, &token, name).await,
             (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN)
@@ -2776,8 +2950,13 @@ async fn regression_alias_allow_does_not_widen_canonical_tool_access() {
         items.extend(canonical);
         override_permissions(&fixture, items).await;
         let token = fixture.token(json!({}));
-        assert_permission_catalog(&fixture, &token, "echo_tool", true).await;
-        assert_permission_catalog(&fixture, &token, "legacy_echo", false).await;
+        assert_permission_catalog(
+            &fixture.state,
+            Some(&token),
+            &[],
+            &["echo_tool", "legacy_echo"],
+        )
+        .await;
         assert_eq!(
             call_tool_everywhere(&fixture, &token, "legacy_echo").await,
             (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN)
@@ -2801,6 +2980,13 @@ async fn regression_alias_explicit_deny_wins_and_canonical_allow_still_works() {
     )
     .await;
     let token = fixture.token(json!({}));
+    assert_permission_catalog(
+        &fixture.state,
+        Some(&token),
+        &["echo_tool"],
+        &["legacy_echo"],
+    )
+    .await;
     assert_eq!(
         call_tool_everywhere(&fixture, &token, "legacy_echo").await,
         (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN)
@@ -2842,8 +3028,12 @@ async fn regression_fallback_targets_require_tenant_tool_permission() {
             .tool_registry
             .register_alias("fallback_alias", "fallback_tool");
         let token = fixture.token(json!({}));
-        assert_permission_catalog(&fixture, &token, "fallback_tool", true).await;
-        assert_permission_catalog(&fixture, &token, "fallback_alias", false).await;
+        let (visible, hidden): (&[&str], &[&str]) = if allowed {
+            (&["echo_tool", "fallback_tool"], &["fallback_alias"])
+        } else {
+            (&["echo_tool"], &["fallback_tool", "fallback_alias"])
+        };
+        assert_permission_catalog(&fixture.state, Some(&token), visible, hidden).await;
         if !allowed {
             let (status, _) = fixture
                 .post(

@@ -91,7 +91,11 @@ pub enum PermissionState {
 impl PermissionState {
     /// Decide a call requested as `requested` that resolved to `canonical`.
     /// Both names need an explicit allow; a deny on either wins.
-    fn deny_reason(&self, requested: &str, canonical: &str) -> Option<PermissionDenyReason> {
+    pub(crate) fn deny_reason(
+        &self,
+        requested: &str,
+        canonical: &str,
+    ) -> Option<PermissionDenyReason> {
         match self {
             Self::Fresh { rules, .. } if rules.allows(requested) && rules.allows(canonical) => None,
             Self::Fresh { .. } => Some(PermissionDenyReason::PermissionAbsent),
@@ -226,21 +230,27 @@ impl ToolPermissionService {
         requested_name: &str,
         canonical_name: &str,
     ) -> Option<PermissionDenyReason> {
+        self.permission_state_for_decision(tenant_id)
+            .await
+            .deny_reason(requested_name, canonical_name)
+    }
+
+    /// Load the verified tenant state once for one or more quiet decisions.
+    pub(crate) async fn permission_state_for_decision(&self, tenant_id: &str) -> PermissionState {
         // A blank tenant is not an identity. Deny before any cache or Control Plane read.
         if tenant_id.trim().is_empty() {
-            return Some(PermissionDenyReason::PermissionAbsent);
+            return PermissionState::Unavailable {
+                reason: PermissionDenyReason::PermissionAbsent,
+            };
         }
-        let state = if self.trust_set_not_loaded() {
-            PermissionState::Unavailable {
+        if self.trust_set_not_loaded() {
+            return PermissionState::Unavailable {
                 reason: PermissionDenyReason::TrustSetNotLoaded,
-            }
-        } else {
-            let state = self.get_permission_state(tenant_id).await;
-            self.record_state(&state);
-            state
-        };
-
-        state.deny_reason(requested_name, canonical_name)
+            };
+        }
+        let state = self.get_permission_state(tenant_id).await;
+        self.record_state(&state);
+        state
     }
 
     /// Check a call requested as `requested_name` that the tool registry

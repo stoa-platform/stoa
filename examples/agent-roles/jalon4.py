@@ -13,6 +13,8 @@ from agent_pipes import agent_pair, emit, receive, send
 
 
 PAYMENT = {"account": "acct-child-example", "currency": "EUR", "limit": 20}
+LIMITS_TOOL = "stoa_security"
+LIMITS_ARGS = {"action": "get_my_limits"}
 
 
 def note(message: str) -> None:
@@ -68,19 +70,22 @@ def call(mcp_url: str, key: DpopKey, token: str, name: str, args: dict) -> tuple
 
 
 def check_limits(
-    url: str, key: DpopKey, token: str, chain: int, caller: int, depth: int
+    url: str, key: DpopKey, token: str, chain: int, caller: int
 ) -> dict:
-    status, cache_control, payload = call(url, key, token, "stoa_security", {})
+    status, cache_control, payload = call(url, key, token, LIMITS_TOOL, LIMITS_ARGS)
     assert status == 200 and "result" in payload, f"limits request failed with HTTP {status}"
     directives = [part.strip() for part in (cache_control or "").lower().split(",")]
     assert "no-store" in directives, "limits must not be cached"
     result = payload["result"]
+    assert result["isError"] is False
     view = result["structuredContent"]
     assert json.loads(result["content"][0]["text"]) == view, "MCP payloads differ"
-    assert set(view) == {"role", "allowed_tools", "argument_constraints", "budget", "delegation_depth"}
-    assert view["role"] == {"name": "reader", "policy_version": 1}
-    assert view["budget"] == {"chain_remaining": chain, "root_caller_remaining": caller}
-    assert view["delegation_depth"] == depth
+    assert set(view) == {
+        "role", "issued_policy_version", "policy_version", "allowed_tools", "argument_constraints", "budgets",
+    }
+    assert view["role"] == "reader"
+    assert view["issued_policy_version"] == view["policy_version"] == 1
+    assert view["budgets"] == {"chain_remaining": chain, "caller_remaining": caller}
     return view
 
 
@@ -114,31 +119,32 @@ def parent(gateway: str, mock_ip: str) -> None:
 
     code, _, listing = rpc(mcp, key_a, token_a, "tools/list", {})
     assert code == 200 and "result" in listing
-    projection = [tool for tool in listing["result"]["tools"] if tool["name"] == "stoa_security"]
+    projection = [tool for tool in listing["result"]["tools"] if tool["name"] == LIMITS_TOOL]
     assert len(projection) == 1
-    definition = projection[0]
-    assert "Read your current access and remaining budgets" in definition["description"]
-    assert definition["annotations"]["readOnlyHint"] is True
-    assert definition["inputSchema"]["additionalProperties"] is False
-    assert definition["outputSchema"]["type"] == "object"
-    note("UAC projects stoa_security with read-only metadata and a closed input schema")
+    schema = projection[0]["inputSchema"]
+    assert schema["type"] == "object" and schema["additionalProperties"] is False
+    assert schema["required"] == ["action"]
+    assert schema["properties"] == {"action": {"const": LIMITS_ARGS["action"]}}
+    note("The native stoa_security tool advertises a closed input schema")
 
-    initial = check_limits(mcp, key_a, token_a, 2, 3, 0)
+    initial = check_limits(mcp, key_a, token_a, 2, 3)
     assert initial["allowed_tools"] == [
-        "payments_fail", "payments_list", "payments_outbound_blocked", "payments_redirect",
+        "payments_fail", "payments_list", "payments_outbound_blocked", "payments_redirect", LIMITS_TOOL,
     ]
     check_constraints(initial, {"EUR", "USD"}, "acct-", 100.0)
-    status, _, wrong_owner = call(mcp, key_b, token_a, "stoa_security", {})
-    assert status == 401 and "error" in wrong_owner
-    status, _, other_tenant = call(mcp, key_a, token_a, "stoa_security", {"tenant_id": "other"})
-    assert status == 200 and "error" in other_tenant
+    status, _, wrong_owner = call(mcp, key_b, token_a, LIMITS_TOOL, LIMITS_ARGS)
+    assert status == 401 and wrong_owner["error"]["code"] == -32001
+    status, _, other_tenant = call(
+        mcp, key_a, token_a, LIMITS_TOOL, {**LIMITS_ARGS, "tenant_id": "other"}
+    )
+    assert status == 200 and other_tenant["error"]["code"] == -32602
     note("stoa_security rejects a tenant selector and requires the caller's DPoP proof")
 
     spend(mcp, key_a, token_a)
-    check_limits(mcp, key_a, token_a, 1, 2, 0)
-    check_limits(mcp, key_b, token_b, 2, 3, 0)
+    check_limits(mcp, key_a, token_a, 1, 2)
+    check_limits(mcp, key_b, token_b, 2, 3)
     token_a2 = bootstrap(gateway, key_a, "jalon4-caller-a")["access_token"]
-    check_limits(mcp, key_a, token_a2, 2, 2, 0)
+    check_limits(mcp, key_a, token_a2, 2, 2)
     note("per-caller no-store limits reflect a debit without sharing either budget across callers")
 
     delegate = f"{gateway}/mcp/poc/delegate"
@@ -165,9 +171,9 @@ def parent(gateway: str, mock_ip: str) -> None:
     emit({"token": delegated["access_token"]})
 
     receive(sys.stdin)
-    check_limits(mcp, key_a, token_a, 0, 1, 0)
-    check_limits(mcp, key_a, token_a2, 2, 1, 0)
-    check_limits(mcp, key_b, token_b, 2, 3, 0)
+    check_limits(mcp, key_a, token_a, 0, 1)
+    check_limits(mcp, key_a, token_a2, 2, 1)
+    check_limits(mcp, key_b, token_b, 2, 3)
     note("parent sees the child's debit on the chain and root budget across its own chains")
 
     revoke = f"{gateway}/mcp/poc/revoke"
@@ -175,9 +181,9 @@ def parent(gateway: str, mock_ip: str) -> None:
         "POST", revoke, headers_for(revoke, key_a, token_a), {"chain_id": chain_a["chain_id"]}
     )
     assert status == 200, f"revocation returned HTTP {status}"
-    status, _, revoked = call(mcp, key_a, token_a, "stoa_security", {})
-    assert status == 200 and "error" in revoked
-    check_limits(mcp, key_a, token_a2, 2, 1, 0)
+    status, _, revoked = call(mcp, key_a, token_a, LIMITS_TOOL, LIMITS_ARGS)
+    assert status == 200 and revoked["error"]["message"] == "Chain revoked"
+    check_limits(mcp, key_a, token_a2, 2, 1)
     emit({})
 
 
@@ -188,19 +194,19 @@ def child(gateway: str, mock_ip: str) -> None:
     token = receive(sys.stdin)["token"]
     mcp = f"{gateway}/mcp/poc"
 
-    view = check_limits(mcp, key, token, 1, 2, 1)
-    assert view["allowed_tools"] == ["payments_list"]
+    view = check_limits(mcp, key, token, 1, 2)
+    assert view["allowed_tools"] == ["payments_list", LIMITS_TOOL]
     check_constraints(view, {"EUR"}, "acct-child-", 25.0)
     status, _, denied = call(mcp, key, token, "payments_list", {**PAYMENT, "limit": 26})
     assert status == 200 and "error" in denied
     spend(mcp, key, token)
-    check_limits(mcp, key, token, 0, 1, 1)
-    note("child limits show canonical scope, narrowed constraints, depth and exhausted chain budget")
+    check_limits(mcp, key, token, 0, 1)
+    note("Child limits show canonical scope, narrowed constraints, and exhausted chain budget")
     emit({})
 
     receive(sys.stdin)
-    status, _, revoked = call(mcp, key, token, "stoa_security", {})
-    assert status == 200 and "error" in revoked
+    status, _, revoked = call(mcp, key, token, LIMITS_TOOL, LIMITS_ARGS)
+    assert status == 200 and revoked["error"]["message"] == "Chain revoked"
     note("revocation closes the limits view for both parent and child")
 
 

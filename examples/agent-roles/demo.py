@@ -34,6 +34,7 @@ def _load_container_deps() -> None:
         headers_for = _headers_for
 
 TOOL = "refunds_create"
+LIMITS_TOOL = "stoa_security"
 ROLE = "refund_operator"
 PARENT_LIMIT = 500
 CHILD_LIMIT = 50
@@ -106,20 +107,20 @@ def check_limits(
     customer: str | None,
     chain: int,
     caller: int,
-    depth: int,
     trace: list | None = None,
     step: str = "",
 ) -> dict:
-    status, cache_control, payload = call(mcp, key, token, "stoa_security", {})
-    assert status == 200
+    status, cache_control, payload = call(mcp, key, token, LIMITS_TOOL, {"action": "get_my_limits"})
+    assert status == 200 and "result" in payload, f"Limits request failed (HTTP {status})"
     assert "no-store" in (cache_control or "").lower()
     result = payload["result"]
+    assert result["isError"] is False
     view = result["structuredContent"]
     assert json.loads(result["content"][0]["text"]) == view
-    assert view["role"] == {"name": ROLE, "policy_version": 1}
-    assert view["allowed_tools"] == [TOOL]
-    assert view["budget"] == {"chain_remaining": chain, "root_caller_remaining": caller}
-    assert view["delegation_depth"] == depth
+    assert view["role"] == ROLE, "Unexpected signed role"
+    assert view["issued_policy_version"] == view["policy_version"] == 1
+    assert view["allowed_tools"] == [TOOL, LIMITS_TOOL]
+    assert view["budgets"] == {"chain_remaining": chain, "caller_remaining": caller}
 
     fields = view["argument_constraints"][TOOL]
     assert min(rule["max"] for rule in fields["amount_eur"]) == amount
@@ -239,7 +240,7 @@ def parent(gateway: str, mode: str = "") -> None:
 
     if not preview_mode:
         check_limits(
-            mcp, key, token, amount=PARENT_LIMIT, customer=None, chain=2, caller=3, depth=0,
+            mcp, key, token, amount=PARENT_LIMIT, customer=None, chain=2, caller=3,
             trace=trace, step="parent_limits",
         )
         reject_refund(
@@ -254,7 +255,7 @@ def parent(gateway: str, mode: str = "") -> None:
     record(trace, "delegate", status)
     if not show_mode and not preview_mode:
         show(f"2/6  Délégation · {TOOL}, {DELEGATED_CUSTOMER} uniquement, plafond {CHILD_LIMIT} €")
-    msg: dict = {"token": delegated["access_token"]}
+    msg: dict = {"token": delegated["access_token"], "depth": delegated["depth"]}
     if trace is not None:
         msg["trace"], trace = trace, []
     emit(msg)
@@ -275,7 +276,8 @@ def child(gateway: str, mode: str = "") -> None:
     trace: list | None = [] if (show_mode or preview_mode) else None
     key = DpopKey()
     emit({"jwk": key.jwk})
-    token = receive(sys.stdin)["token"]
+    delegated = receive(sys.stdin)
+    token = delegated["token"]
     mcp = f"{gateway}/mcp/poc"
     policy_denial = "Tool call rejected by role policy"
 
@@ -283,7 +285,7 @@ def child(gateway: str, mode: str = "") -> None:
         assert trace is not None
         check_limits(
             mcp, key, token, amount=CHILD_LIMIT, customer=DELEGATED_CUSTOMER,
-            chain=2, caller=3, depth=1, trace=trace, step="child_limits",
+            chain=2, caller=3, trace=trace, step="child_limits",
         )
         refund_with_evidence(mcp, key, token, CHILD_LIMIT, DELEGATED_CUSTOMER, trace=trace, step="child_refund_50")
         reject_refund_with_evidence(
@@ -311,13 +313,13 @@ def child(gateway: str, mode: str = "") -> None:
 
     view = check_limits(
         mcp, key, token, amount=CHILD_LIMIT, customer=DELEGATED_CUSTOMER,
-        chain=1, caller=2, depth=1, trace=trace, step="child_limits",
+        chain=1, caller=2, trace=trace, step="child_limits",
     )
     refund(mcp, key, token, CHILD_LIMIT, DELEGATED_CUSTOMER, trace=trace, step="child_refund")
     if not show_mode:
         show(
-            f"5/6  Mes limites · stoa_security, chaîne {view['budget']['chain_remaining']}, "
-            f"racine {view['budget']['root_caller_remaining']}, profondeur {view['delegation_depth']} "
+            f"5/6  Mes limites · stoa_security, chaîne {view['budgets']['chain_remaining']}, "
+            f"racine {view['budgets']['caller_remaining']}, profondeur {delegated['depth']} "
             f"avant remboursement de {CHILD_LIMIT} € accepté"
         )
     if trace is not None:

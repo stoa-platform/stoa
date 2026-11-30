@@ -1,18 +1,32 @@
 """Tests for Contracts Router — CAB-1452
 
 Covers: /v1/tenants/{tenant_id}/contracts (CRUD, bindings, MCP tools) and /v1/mcp/generated-tools.
-Router uses direct SQLAlchemy queries (no repository pattern), so db.execute is mocked.
 """
 
+import json
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient, MockTransport, Request, Response
+from sqlalchemy import JSON
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from src.adapters.stoa.adapter import StoaGatewayAdapter
+from src.database import Base, get_db
+from src.models.contract import Contract, ProtocolBinding
+from src.models.gateway_instance import GatewayInstance, GatewayInstanceStatus, GatewayType
 
 CACHE_PATH = "src.routers.contracts.contract_cache"
 ADAPTER_PATH = "src.routers.contracts.create_adapter_with_credentials"
 GENERATOR_PATH = "src.routers.contracts.UacToolGenerator"
+CONSUMER_QUOTA_POLICY = {
+    "type": "consumer_quota",
+    "config": {"consumers": [{"consumer_id": "reader", "rate_limit_per_minute": 5}]},
+}
 
 
 def _mock_contract(tenant_id: str = "acme") -> MagicMock:
@@ -26,6 +40,7 @@ def _mock_contract(tenant_id: str = "acme") -> MagicMock:
     c.status = "draft"
     c.openapi_spec_url = None
     c.schema_hash = None
+    c.policies = None
     c.deprecated_at = None
     c.sunset_at = None
     c.replacement_contract_id = None
@@ -235,6 +250,32 @@ class TestUpdateContract:
 
         assert resp.status_code == 200
 
+    @pytest.mark.parametrize(
+        ("changes", "expected"),
+        [
+            ({"description": "Updated"}, [CONSUMER_QUOTA_POLICY]),
+            ({"policies": [{"type": "jwt_validation", "config": {}}]}, [{"type": "jwt_validation", "config": {}}]),
+            ({"policies": []}, []),
+            ({"policies": None}, None),
+        ],
+        ids=["omitted", "replaced", "empty", "null"],
+    )
+    def test_update_contract_policies(self, app_with_tenant_admin, mock_db_session, changes, expected):
+        contract = _mock_contract()
+        contract.policies = [CONSUMER_QUOTA_POLICY]
+        contract_result = MagicMock()
+        contract_result.scalar_one_or_none.return_value = contract
+        bindings_result = MagicMock()
+        bindings_result.scalars.return_value.all.return_value = []
+        mock_db_session.execute.side_effect = [contract_result, bindings_result]
+
+        with patch(CACHE_PATH, AsyncMock()), TestClient(app_with_tenant_admin) as client:
+            response = client.patch(f"/v1/tenants/acme/contracts/{contract.id}", json=changes)
+
+        assert response.status_code == 200
+        assert contract.policies == expected
+        assert response.json()["policies"] == expected
+
     def test_update_contract_404(self, app_with_tenant_admin, mock_db_session):
         not_found = MagicMock()
         not_found.scalar_one_or_none.return_value = None
@@ -350,6 +391,80 @@ class TestEnableBinding:
         assert resp.status_code == 200
         assert resp.json()["protocol"] == "rest"
         assert resp.json()["status"] == "active"
+
+    @pytest.mark.parametrize(
+        "policy_fields",
+        [
+            pytest.param({"policies": [CONSUMER_QUOTA_POLICY]}, id="consumer-quota"),
+            pytest.param({"policies": []}, id="empty"),
+            pytest.param({}, id="omitted"),
+        ],
+    )
+    async def test_enable_binding_sends_persisted_policies(self, app_with_tenant_admin, monkeypatch, policy_fields):
+        for column in GatewayInstance.__table__.columns:
+            if isinstance(column.type, JSONB):
+                monkeypatch.setattr(column, "type", column.type.with_variant(JSON(), "sqlite"))
+
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        session_factory = async_sessionmaker(engine, expire_on_commit=False)
+
+        async def override_get_db():
+            async with session_factory.begin() as session:
+                yield session
+
+        monkeypatch.setitem(app_with_tenant_admin.dependency_overrides, get_db, override_get_db)
+        gateway_requests: list[Request] = []
+
+        def mock_gateway(request: Request) -> Response:
+            gateway_requests.append(request)
+            return Response(201, json={"name": "payment-service"})
+
+        try:
+            tables = [Contract.__table__, ProtocolBinding.__table__, GatewayInstance.__table__]
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all, tables=tables)
+            async with session_factory.begin() as session:
+                session.add(
+                    GatewayInstance(
+                        name="test-stoa",
+                        display_name="Test STOA gateway",
+                        gateway_type=GatewayType.STOA,
+                        status=GatewayInstanceStatus.ONLINE,
+                        environment="test",
+                        tenant_id="acme",
+                        base_url="http://gateway.test",
+                    )
+                )
+
+            async with (
+                AsyncClient(transport=ASGITransport(app=app_with_tenant_admin), base_url="http://test") as client,
+                AsyncClient(transport=MockTransport(mock_gateway), base_url="http://gateway.test") as gateway_client,
+            ):
+                adapter = StoaGatewayAdapter({"base_url": "http://gateway.test"})
+                monkeypatch.setattr(adapter, "_client", gateway_client)
+                with (
+                    patch(CACHE_PATH, AsyncMock()),
+                    patch(ADAPTER_PATH, AsyncMock(return_value=adapter)),
+                    patch.object(adapter, "connect", new_callable=AsyncMock),
+                    patch.object(adapter, "deploy_contract", wraps=adapter.deploy_contract) as deploy_contract,
+                ):
+                    contracts_url = "/v1/tenants/acme/contracts"
+                    created = await client.post(contracts_url, json={"name": "payment-service", **policy_fields})
+                    assert created.status_code == 201
+                    assert created.json()["policies"] == policy_fields.get("policies")
+                    contract_id = created.json()["id"]
+                    enabled = await client.post(f"{contracts_url}/{contract_id}/bindings", json={"protocol": "rest"})
+
+                assert enabled.status_code == 200
+                deploy_contract.assert_awaited_once()
+                assert len(gateway_requests) == 1
+                request = gateway_requests[0]
+                assert (request.method, request.url.path) == ("POST", "/admin/contracts")
+                for payload in (deploy_contract.await_args.args[0], json.loads(request.content)):
+                    assert ("policies" in payload) == ("policies" in policy_fields)
+                    assert payload.get("policies") == policy_fields.get("policies")
+        finally:
+            await engine.dispose()
 
     def test_enable_binding_404(self, app_with_tenant_admin, mock_db_session):
         not_found = MagicMock()

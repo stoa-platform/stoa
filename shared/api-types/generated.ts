@@ -11624,6 +11624,8 @@ export interface components {
              * @description URL to OpenAPI spec
              */
             openapi_spec_url?: string | null;
+            /** Policies */
+            policies?: components["schemas"]["ContractPolicy"][] | null;
             /**
              * Version
              * @description Contract version
@@ -11678,6 +11680,18 @@ export interface components {
             total: number;
         };
         /**
+         * ContractPolicy
+         * @description Policy attached to a contract for the gateway.
+         */
+        ContractPolicy: {
+            /** Config */
+            config: {
+                [key: string]: unknown;
+            };
+            /** Type */
+            type: string;
+        };
+        /**
          * ContractResponse
          * @description Contract information response.
          * @example {
@@ -11725,6 +11739,8 @@ export interface components {
             name: string;
             /** Openapi Spec Url */
             openapi_spec_url?: string | null;
+            /** Policies */
+            policies?: components["schemas"]["ContractPolicy"][] | null;
             /** Replacement Contract Id */
             replacement_contract_id?: string | null;
             /** Status */
@@ -11758,6 +11774,8 @@ export interface components {
             display_name?: string | null;
             /** Openapi Spec Url */
             openapi_spec_url?: string | null;
+            /** Policies */
+            policies?: components["schemas"]["ContractPolicy"][] | null;
             status?: components["schemas"]["ContractStatus"] | null;
             /** Version */
             version?: string | null;
@@ -13464,6 +13482,8 @@ export interface components {
             name: string;
             /** Openapi Spec Url */
             openapi_spec_url?: string | null;
+            /** Policies */
+            policies?: components["schemas"]["ContractPolicy"][] | null;
             /** Status */
             status: string;
             /** Sunset At */

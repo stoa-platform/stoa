@@ -130,6 +130,13 @@ class DisableBindingResponse(BaseModel):
 # ============ Contract Schemas ============
 
 
+class ContractPolicy(BaseModel):
+    """Policy attached to a contract for the gateway."""
+
+    type: str
+    config: dict
+
+
 class ContractCreate(BaseModel):
     """Request to create a new contract."""
 
@@ -144,6 +151,7 @@ class ContractCreate(BaseModel):
     openapi_spec_url: str | None = Field(
         None, max_length=512, description="URL to OpenAPI spec"
     )
+    policies: list[ContractPolicy] | None = None
 
     model_config = ConfigDict(
         json_schema_extra={
@@ -166,6 +174,7 @@ class ContractUpdate(BaseModel):
     version: str | None = Field(None, max_length=50)
     status: ContractStatus | None = None
     openapi_spec_url: str | None = Field(None, max_length=512)
+    policies: list[ContractPolicy] | None = None
 
 
 class ContractResponse(BaseModel):
@@ -179,6 +188,7 @@ class ContractResponse(BaseModel):
     version: str
     status: str
     openapi_spec_url: str | None = None
+    policies: list[ContractPolicy] | None = None
     deprecated_at: datetime | None = None
     sunset_at: datetime | None = None
     replacement_contract_id: str | None = None

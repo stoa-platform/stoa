@@ -8,6 +8,20 @@ use super::{
 };
 use crate::state::AppState;
 
+/// Validate a tenant identifier using the control plane's format and reserved names.
+pub(crate) fn is_valid_tenant_id(tenant: &str) -> bool {
+    let bytes = tenant.as_bytes();
+    (1..=128).contains(&bytes.len())
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[1..]
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.:-".contains(c))
+        && !matches!(
+            tenant,
+            "default" | "platform" | "__platform__" | "__unattributed__"
+        )
+}
+
 /// Push transports must stop at token expiry even without another request.
 /// Saturation handles extreme signed timestamps without arithmetic overflow.
 pub fn authorization_deadline(exp: i64) -> tokio::time::Instant {
@@ -22,7 +36,7 @@ pub fn authorization_deadline(exp: i64) -> tokio::time::Instant {
 pub fn require_tenant(claims: &Claims) -> Result<&str, AuthError> {
     claims
         .tenant_id()
-        .filter(|tenant| crate::telemetry::validated_tenant(Some(tenant)).is_some())
+        .filter(|tenant| is_valid_tenant_id(tenant))
         .ok_or_else(tenant_required)
 }
 

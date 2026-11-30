@@ -10,7 +10,9 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from pydantic import ValidationError
 
+from src.models.contract import Contract
 from src.schemas.tenant_dr import (
     ExportedBackendApi,
     ExportedConsumer,
@@ -166,7 +168,7 @@ def _make_mcp_tool(name="create_issue"):
     return mock
 
 
-def _make_contract(name="weather-uac"):
+def _make_contract(name="weather-uac", *, policies=None):
     mock = MagicMock()
     mock.id = uuid.uuid4()
     mock.name = name
@@ -179,6 +181,7 @@ def _make_contract(name="weather-uac"):
     mock.sunset_at = None
     mock.deprecation_reason = None
     mock.grace_period_days = None
+    mock.policies = policies
     mock.created_at = datetime(2026, 1, 1, tzinfo=UTC)
     mock.tenant_id = TENANT_ID
     return mock
@@ -318,6 +321,53 @@ class TestExportFull:
         assert result.metadata.exported_at is not None
 
 
+class TestContractRoundTrip:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "policies",
+        [
+            [
+                {
+                    "type": "consumer_quota",
+                    "config": {"consumers": [{"consumer_id": "reader", "rate_limit_per_minute": 5}]},
+                }
+            ],
+            None,
+            [],
+        ],
+        ids=["consumer-quota", "no-policies", "empty-policies"],
+    )
+    async def test_contract_policies_survive_export_and_import(self, policies):
+        tenant = _make_tenant()
+        contract = _make_contract(policies=policies)
+        export_db = AsyncMock()
+        export_db.execute = AsyncMock(
+            side_effect=[
+                _mock_scalar_one_or_none(tenant),
+                _mock_scalar_result([]),  # backend_apis
+                _mock_scalar_result([contract]),  # contracts
+                _mock_scalar_result([]),  # contract bindings
+                *[_mock_scalar_result([]) for _ in range(7)],  # remaining resource types
+            ]
+        )
+        archive = await TenantExportService(export_db).export_tenant(TENANT_ID)
+        archive_data = archive.model_dump(mode="json")
+        assert archive_data["contracts"][0]["policies"] == policies
+
+        import_db = AsyncMock()
+        import_db.execute = AsyncMock(side_effect=[_mock_scalar_one_or_none(tenant), _mock_scalar_one_or_none(None)])
+        import_db.add = MagicMock()
+        request = TenantImportRequest.model_validate({"archive": archive_data})
+        result = await TenantImportService(import_db).import_tenant(TENANT_ID, request)
+
+        assert result.success is True
+        assert result.created == {"contracts": 1}
+        import_db.add.assert_called_once()
+        imported = import_db.add.call_args.args[0]
+        assert isinstance(imported, Contract)
+        assert imported.policies == policies
+
+
 # ============ Import Tests ============
 
 
@@ -368,6 +418,32 @@ class TestImportTenantNotFound:
         request = TenantImportRequest(archive=_empty_archive())
         with pytest.raises(ValueError, match="not found"):
             await svc.import_tenant("nonexistent", request)
+
+
+class TestImportValidation:
+    @pytest.mark.asyncio
+    async def test_malformed_contract_policy_is_rejected_before_write(self):
+        archive = _empty_archive().model_dump(mode="json")
+        archive["contracts"] = [
+            {
+                "id": str(uuid.uuid4()),
+                "name": "weather-uac",
+                "version": "1.0.0",
+                "status": "draft",
+                "policies": [{"foo": 1}],
+            }
+        ]
+        db = AsyncMock()
+        db.add = MagicMock()
+        service = TenantImportService(db)
+
+        with pytest.raises(ValidationError, match=r"archive\.contracts\.0\.policies\.0"):
+            request = TenantImportRequest.model_validate({"archive": archive})
+            await service.import_tenant(TENANT_ID, request)
+
+        db.execute.assert_not_awaited()
+        db.add.assert_not_called()
+        db.flush.assert_not_awaited()
 
 
 class TestImportDryRun:

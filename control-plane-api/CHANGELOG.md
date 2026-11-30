@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.16.3](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.16.2...control-plane-api-v1.16.3) (2026-11-30)
+
+
+### Bug Fixes
+
+* **api:** widen tenant id columns to 128 characters ([#3278](https://github.com/stoa-platform/stoa/issues/3278)) ([eb29d2b](https://github.com/stoa-platform/stoa/commit/eb29d2b2dc4ffc448f2dae1dda953f82fe4df056))
+
 ## [1.16.2](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.16.1...control-plane-api-v1.16.2) (2026-11-30)
 
 

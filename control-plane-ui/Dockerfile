@@ -102,7 +102,12 @@ FROM nginxinc/nginx-unprivileged:alpine@sha256:b5047b9b76845eac124358373c6852377
 # Preserve the project distribution notices in the runtime image.
 COPY LICENSE NOTICE /usr/share/licenses/stoa/
 
-# Upgrade Alpine packages to fix CVEs (zlib CVE-2026-22184, CVE-2026-27171)
+# Upgrade Alpine packages to fix CVEs (zlib CVE-2026-22184, CVE-2026-27171;
+# libxml2 and libexpat, CAB-2353).
+# The release build reuses the GitHub Actions layer cache, so an unchanged
+# `apk upgrade` layer would keep the packages of the previous build. Change
+# APK_UPGRADE_REFRESH to force a fresh upgrade when Alpine ships new fixes.
+ARG APK_UPGRADE_REFRESH=2026-11-30
 USER root
 RUN apk upgrade --no-cache
 USER nginx

@@ -121,6 +121,7 @@ def parent(gateway: str, mock_ip: str) -> None:
     assert code == 200 and "result" in listing
     projection = [tool for tool in listing["result"]["tools"] if tool["name"] == LIMITS_TOOL]
     assert len(projection) == 1
+    assert projection[0]["description"].strip()
     schema = projection[0]["inputSchema"]
     assert schema["type"] == "object" and schema["additionalProperties"] is False
     assert schema["required"] == ["action"]
@@ -182,7 +183,8 @@ def parent(gateway: str, mock_ip: str) -> None:
     )
     assert status == 200, f"revocation returned HTTP {status}"
     status, _, revoked = call(mcp, key_a, token_a, LIMITS_TOOL, LIMITS_ARGS)
-    assert status == 200 and revoked["error"]["message"] == "Chain revoked"
+    assert status == 200 and revoked["error"]["code"] == -32003
+    assert revoked["error"]["message"] == "Chain revoked"
     check_limits(mcp, key_a, token_a2, 2, 1)
     emit({})
 
@@ -206,7 +208,8 @@ def child(gateway: str, mock_ip: str) -> None:
 
     receive(sys.stdin)
     status, _, revoked = call(mcp, key, token, LIMITS_TOOL, LIMITS_ARGS)
-    assert status == 200 and revoked["error"]["message"] == "Chain revoked"
+    assert status == 200 and revoked["error"]["code"] == -32003
+    assert revoked["error"]["message"] == "Chain revoked"
     note("revocation closes the limits view for both parent and child")
 
 

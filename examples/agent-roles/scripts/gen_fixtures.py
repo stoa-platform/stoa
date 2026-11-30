@@ -37,64 +37,6 @@ def closed_object(properties: dict) -> dict:
     }
 
 
-def write_limits_contract(contracts_dir: Path, role: str) -> None:
-    limits_contract = {
-        "name": "my-limits",
-        "version": "1.0.0",
-        "tenant_id": "acme",
-        "display_name": "My limits",
-        "description": "Current access and remaining budgets for the calling agent",
-        "classification": "H",
-        "endpoints": [
-            {
-                "path": "/my-limits",
-                "methods": ["GET"],
-                "backend_url": "stoa-local://my-limits",
-                "operation_id": "get_my_limits",
-                "input_schema": closed_object({}),
-                "output_schema": closed_object({
-                    "role": closed_object({
-                        "name": {"type": "string"},
-                        "policy_version": {"type": "integer", "minimum": 1},
-                    }),
-                    "allowed_tools": {"type": "array", "items": {"type": "string"}},
-                    "argument_constraints": {
-                        "type": "object",
-                        "additionalProperties": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "array",
-                                "items": {"type": "object"},
-                            },
-                        },
-                    },
-                    "budget": closed_object({
-                        "chain_remaining": {"type": "integer", "minimum": 0},
-                        "root_caller_remaining": {"type": "integer", "minimum": 0},
-                    }),
-                    "delegation_depth": {"type": "integer", "minimum": 0, "maximum": 3},
-                }),
-                "llm": {
-                    "summary": "Read your current access and remaining budgets",
-                    "intent": "Use before choosing a tool or delegating work",
-                    "tool_name": "stoa_security",
-                    "side_effects": "read",
-                    "safe_for_agents": True,
-                    "requires_human_approval": False,
-                    "examples": [
-                        {"input": {}, "expected_output_contains": {"role": {"name": role}}},
-                    ],
-                },
-            }
-        ],
-        "required_policies": [],
-        "status": "published",
-    }
-    (contracts_dir / "my-limits.uac.json").write_text(
-        json.dumps(limits_contract, indent=2) + "\n", encoding="utf-8"
-    )
-
-
 def write_jalon4_skill(
     skills_dir: Path, priv: Ed25519PrivateKey, kid: str, variant: str
 ) -> None:
@@ -115,16 +57,6 @@ def write_jalon4_skill(
     )
 
 
-def write_jalon4_fixtures(
-    runtime_dir: Path, priv: Ed25519PrivateKey, kid: str, variant: str
-) -> None:
-    contracts_dir = runtime_dir / "contracts"
-    write_limits_contract(contracts_dir, "reader")
-    skills_dir = contracts_dir / "skills"
-    skills_dir.mkdir()
-    write_jalon4_skill(skills_dir, priv, kid, variant)
-
-
 def write_refund_demo_fixtures(
     runtime_dir: Path,
     priv: Ed25519PrivateKey,
@@ -136,7 +68,6 @@ def write_refund_demo_fixtures(
     role = "refund_operator"
     origin = "http://upstream-mock:9000"
     contract_dir = runtime_dir / "contracts"
-    write_limits_contract(contract_dir, role)
 
     fields = {
         "customer_id": {"type": "string"},
@@ -276,8 +207,6 @@ def write_onboarding_demo_fixtures(
 ) -> None:
     tool = "legacy__account_lookup"
     role = "onboarding_operator"
-    contract_dir = runtime_dir / "contracts"
-    write_limits_contract(contract_dir, role)
 
     tool_policy = {
         **policy_identity,
@@ -613,7 +542,9 @@ allow if {
     (runtime_dir / "opa" / "policy.rego").write_text(opa_policy, encoding="utf-8")
 
     if jalon4_variant:
-        write_jalon4_fixtures(runtime_dir, priv, kid, jalon4_variant)
+        skills_dir = runtime_dir / "contracts" / "skills"
+        skills_dir.mkdir()
+        write_jalon4_skill(skills_dir, priv, kid, jalon4_variant)
 
     publish_fixtures(runtime_dir)
     if args.jalon4_suite:

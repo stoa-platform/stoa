@@ -6,12 +6,15 @@
 # `security-scripts` ConfigMap in `stoa-system`, so the image only ships the
 # tools — keeps script iteration cheap (kubectl apply on the ConfigMap, no
 # image rebuild).
-FROM alpine:3.21@sha256:ee16d92f96db08d9d2d07da48555a27f3a69d8f0759021dbc601195ed0d2b5bd
+# Alpine 3.21 reached end of support on 2026-11-01; 3.24 is the current
+# stable branch (CAB-2353).
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
 # Preserve the project distribution notices in the runtime image.
 COPY LICENSE NOTICE /usr/share/licenses/stoa/
 
-RUN apk add --no-cache openssl curl coreutils
+RUN apk upgrade --no-cache \
+    && apk add --no-cache openssl curl coreutils
 
 USER 65532
 

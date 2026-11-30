@@ -104,11 +104,6 @@ jobs:
           output-file: sbom-keycloak.spdx.json
           upload-artifact: false
 
-      - name: Attach SBOM to image
-        env:
-          IMAGE_REF: ${{ steps.image.outputs.ref }}
-        run: cosign attach sbom --sbom sbom-keycloak.spdx.json "$IMAGE_REF"
-
       - name: Sign SBOM attestation
         env:
           IMAGE_REF: ${{ steps.image.outputs.ref }}

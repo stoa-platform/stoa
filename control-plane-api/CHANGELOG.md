@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.16.2](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.16.1...control-plane-api-v1.16.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* **control-plane:** update control plane behavior ([#3277](https://github.com/stoa-platform/stoa/issues/3277)) ([fa26969](https://github.com/stoa-platform/stoa/commit/fa269690e10cc3733ac9737adf6caf6b50372a8a))
+
 ## [1.16.1](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.16.0...control-plane-api-v1.16.1) (2026-11-30)
 
 

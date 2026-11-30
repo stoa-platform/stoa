@@ -420,10 +420,9 @@ def check_limits(
     customer: str | None,
     chain: int,
     caller: int,
-    depth: int,
     label: str,
 ) -> dict[str, Any]:
-    resp = client.tools_call(LIMITS_TOOL, {})
+    resp = client.tools_call(LIMITS_TOOL, {"action": "get_my_limits"})
     if "error" in resp or "result" not in resp:
         raise SmokeError(f"{label} : appel {LIMITS_TOOL} refusé ou invalide.")
     result = resp["result"]
@@ -447,14 +446,14 @@ def check_limits(
         except ValueError:
             raise SmokeError(f"{label} : texte JSON {LIMITS_TOOL} invalide.") from None
 
-    if view.get("role") != {"name": ROLE, "policy_version": 1}:
+    if view.get("role") != ROLE:
         raise SmokeError(f"{label} : rôle signé inattendu dans {LIMITS_TOOL}.")
-    if view.get("allowed_tools") != [TOOL]:
+    if view.get("issued_policy_version") != 1 or view.get("policy_version") != 1:
+        raise SmokeError(f"{label} : version de politique inattendue dans {LIMITS_TOOL}.")
+    if view.get("allowed_tools") != [TOOL, LIMITS_TOOL]:
         raise SmokeError(f"{label} : outils autorisés inattendus dans {LIMITS_TOOL}.")
-    if view.get("budget") != {"chain_remaining": chain, "root_caller_remaining": caller}:
+    if view.get("budgets") != {"chain_remaining": chain, "caller_remaining": caller}:
         raise SmokeError(f"{label} : budget restant inattendu dans {LIMITS_TOOL}.")
-    if view.get("delegation_depth") != depth:
-        raise SmokeError(f"{label} : profondeur de délégation inattendue dans {LIMITS_TOOL}.")
 
     fields = view.get("argument_constraints", {}).get(TOOL, {})
     amount_rules = fields.get("amount_eur", [])
@@ -623,7 +622,6 @@ def run_smoke(stoactl_bin: str, runtime_root: Path, gateway_url: str) -> None:
             customer=None,
             chain=2,
             caller=3,
-            depth=0,
             label="parent",
         )
         assert_refund_rejected(parent, PARENT_LIMIT + 1, OTHER_CUSTOMER, "parent >500 EUR")
@@ -659,7 +657,6 @@ def run_smoke(stoactl_bin: str, runtime_root: Path, gateway_url: str) -> None:
                     customer=DELEGATED_CUSTOMER,
                     chain=1,
                     caller=2,
-                    depth=1,
                     label="enfant",
                 )
                 limits_note = f"catalogue {TOOL} + {LIMITS_TOOL} vérifiés"

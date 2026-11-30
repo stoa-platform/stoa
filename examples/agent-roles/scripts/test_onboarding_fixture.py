@@ -368,12 +368,7 @@ class OnboardingFixturesGenerationTest(unittest.TestCase):
                 {("legacy__account_lookup", True), ("stoa_security", True)},
             )
 
-            limits = json.loads((out_dir / "contracts" / "my-limits.uac.json").read_text(encoding="utf-8"))
-            self.assertEqual(limits["endpoints"][0]["llm"]["tool_name"], "stoa_security")
-            self.assertEqual(
-                limits["endpoints"][0]["llm"]["examples"][0]["expected_output_contains"]["role"]["name"],
-                "onboarding_operator",
-            )
+            self.assertFalse((out_dir / "contracts" / "my-limits.uac.json").exists())
             self.assertEqual(
                 json.loads((out_dir / "credentials.json").read_text(encoding="utf-8")),
                 [],

@@ -745,7 +745,6 @@ def cmd_parent_check(mock_ip: str, disallowed_netns: tuple[str, ...]) -> str:
             customer=None,
             chain=2,
             caller=3,
-            depth=0,
             label="parent",
         )
         rs.assert_refund_rejected(parent, rs.PARENT_LIMIT + 1, rs.OTHER_CUSTOMER, "parent >500 EUR")
@@ -824,7 +823,6 @@ def cmd_child_check(
                 customer=rs.DELEGATED_CUSTOMER,
                 chain=1,
                 caller=2,
-                depth=1,
                 label="enfant",
             )
         rs.assert_refund_rejected(

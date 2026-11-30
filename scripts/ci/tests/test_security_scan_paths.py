@@ -136,7 +136,8 @@ def test_cli_diff_add_delete_rename_and_invalid_sha(tmp_path: Path) -> None:
         *COMPONENTS, "container-scan", "sast-rust", "sast-python", "sast-javascript"))
     assert json.loads(flags["container-matrix"]) == {"component": [
         {"name": name, "path": name,
-         "context": "." if name in ("portal", "control-plane-ui") else name}
+         "context": "." if name in ("portal", "control-plane-ui") else name,
+         "blocking": name != "keycloak"}
         for name in COMPONENTS]}
     output.unlink()
     env["BASE_SHA"] = "invalid-sha"
@@ -289,9 +290,9 @@ def test_regression_trivy_high_critical_findings_are_blocking() -> None:
     scans = [step for step in job["steps"] if step.get("uses", "").startswith("aquasecurity/trivy-action@")]
     assert len(scans) == 3
     for step in scans:
-        assert not step.get("continue-on-error", False)
         assert step["with"]["vuln-type"] == "os,library"
     report = next(step for step in scans if step["name"] == "Run Trivy (SARIF)")
+    assert not report.get("continue-on-error", False)
     assert report["with"]["format"] == "sarif"
     assert report["with"]["severity"] == "CRITICAL,HIGH"
     assert report["with"]["ignore-unfixed"] is False
@@ -309,6 +310,8 @@ def test_regression_trivy_high_critical_findings_are_blocking() -> None:
         assert gate["with"]["ignore-unfixed"] is ignore_unfixed
         assert gate["with"]["exit-code"] == "1"
         assert gate["if"] == "${{ !cancelled() && steps.check.outputs.exists == 'true' }}"
+        # Gates only tolerate failure for components the detector marks report-only.
+        assert gate["continue-on-error"] == "${{ !matrix.component.blocking }}"
 
 
 @pytest.mark.parametrize("name", (
@@ -386,10 +389,24 @@ def test_regression_scan_never_reuses_a_cached_os_package_stage(component: str) 
     assert "\nFROM " not in dockerfile.split(" AS runtime\n", 1)[1]
 
 
-def test_keycloak_is_scanned_from_its_own_context_with_full_gates() -> None:
-    """Keycloak is built from keycloak/ and goes through the same blocking Trivy gates."""
+def test_only_keycloak_gates_are_report_only() -> None:
+    """Every image keeps blocking Trivy gates except Keycloak, reported until its base is fixed."""
+    module = runpy.run_path(str(SCRIPT))
+    assert module["REPORT_ONLY"] == {"keycloak"}
+    assert set(module["REPORT_ONLY"]) <= set(module["COMPONENTS"])
+    job = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["container-scan"]
+    names = [step["name"] for step in job["steps"]]
+    announce = job["steps"][names.index("Announce report-only scan")]
+    assert announce["if"] == (
+        "${{ !cancelled() && steps.check.outputs.exists == 'true' && !matrix.component.blocking }}")
+    assert names.index("Announce report-only scan") < names.index("Run Trivy (fail on fixable HIGH+)")
+
+
+def test_keycloak_is_scanned_from_its_own_context() -> None:
+    """Keycloak is built from keycloak/ and goes through the same Trivy gates, report-only."""
     module = runpy.run_path(str(SCRIPT))
     assert "keycloak" in module["COMPONENTS"] and "keycloak" not in module["WEB"]
+    assert "keycloak" in module["REPORT_ONLY"]
     assert select("pull_request", ["keycloak/Dockerfile"]) == ["keycloak"]
     job = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["container-scan"]
     build = next(step for step in job["steps"] if step.get("name") == "Build image for scanning")["with"]

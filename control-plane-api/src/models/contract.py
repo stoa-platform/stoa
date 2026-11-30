@@ -10,6 +10,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     Column,
     DateTime,
@@ -62,6 +63,7 @@ class Contract(Base):
     # OpenAPI/Schema reference (the source of truth)
     openapi_spec_url = Column(String(512), nullable=True)
     schema_hash = Column(String(64), nullable=True)  # For detecting schema changes
+    policies = Column(JSON(none_as_null=True), nullable=True)
 
     # Deprecation / lifecycle (CAB-1335)
     deprecated_at = Column(DateTime, nullable=True)

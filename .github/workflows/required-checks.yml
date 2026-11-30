@@ -48,10 +48,12 @@ jobs:
   # ==========================================================================
   # Policy: every commit is checked against GitHub's own verification
   # (commits API), not against the author name. Unverified automation commits
-  # (GitHub Bot accounts, [bot] names, service accounts) fail the job; human
-  # commits before the baseline are grandfathered; unverified human commits
-  # after it warn, or fail when the repository variable SIGNED_COMMITS_MODE is
-  # set to "enforce". Rules live in .github/scripts/check-signed-commits.py.
+  # (GitHub Bot accounts, [bot] names, service accounts) fail the job whatever
+  # their author date; unverified human commits warn, or fail when the
+  # repository variable SIGNED_COMMITS_MODE is set to "enforce". Author-date
+  # grandfathering (forgeable) is off for pull_request and merge_group ranges,
+  # whose commits are new by definition, and only enabled on push (CAB-2695).
+  # Rules live in .github/scripts/check-signed-commits.py.
   verify-signatures:
     name: Verify Signed Commits
     runs-on: ubuntu-latest
@@ -98,8 +100,15 @@ jobs:
             exit 0
           fi
 
+          # Fail-closed: grandfathering is opt-in and only for push events.
+          GRANDFATHER_ARGS=()
+          if [ "$EVENT_NAME" = "push" ]; then
+            GRANDFATHER_ARGS=(--allow-grandfather)
+          fi
+
           python3 .github/scripts/check-signed-commits.py \
             --summary-file "$GITHUB_STEP_SUMMARY" \
+            "${GRANDFATHER_ARGS[@]}" \
             "${COMMITS[@]}"
 
   # ==========================================================================

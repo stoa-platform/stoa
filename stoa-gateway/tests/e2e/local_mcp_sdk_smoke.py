@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -31,6 +32,34 @@ def encoded(value):
 def compact_jws(header, claims, sign):
     signed = f"{encoded(json.dumps(header).encode())}.{encoded(json.dumps(claims).encode())}"
     return f"{signed}.{encoded(sign(signed.encode()))}"
+
+
+def redact(text, sensitive_values):
+    for value in sensitive_values:
+        text = text.replace(value, "[redacted]")
+    # The gateway also generates its own signed client assertion.
+    return re.sub(
+        r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "[redacted]", text
+    )
+
+
+def report_failure(log, message, sensitive_values, stages=()):
+    print(message, file=sys.stderr)
+    for stage in stages:
+        print(redact(f"{stage.name}: {stage.detail}", sensitive_values), file=sys.stderr)
+        if stage.data is not None:
+            print(redact(str(stage.data), sensitive_values), file=sys.stderr)
+
+    # Read complete lines without moving the running gateway's file offset.
+    end = os.fstat(log.fileno()).st_size
+    start = max(0, end - 32 * 1024)
+    tail = os.pread(log.fileno(), end - start, start)
+    if start:
+        tail = tail.partition(b"\n")[2]
+    tail = tail[: tail.rfind(b"\n") + 1]
+    lines = redact(tail.decode("utf-8", errors="replace"), sensitive_values).splitlines()
+    print("Gateway log tail", file=sys.stderr)
+    print("\n".join(lines[-40:]) or "(empty)", file=sys.stderr)
 
 
 def main():
@@ -133,13 +162,12 @@ def main():
         ("127.0.0.1", 0), Peer
     ) as peer:
         service_key_path = Path(credentials) / "service-key.pem"
-        service_key_path.write_bytes(
-            key.private_bytes(
-                serialization.Encoding.PEM,
-                serialization.PrivateFormat.PKCS8,
-                serialization.NoEncryption(),
-            )
+        service_key_pem = key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
         )
+        service_key_path.write_bytes(service_key_pem)
         policy_trust_path = Path(credentials) / "policy-trust.json"
         policy_trust_path.write_text(json.dumps(policy_jwks), encoding="utf-8")
         base = f"http://127.0.0.1:{peer.server_port}"
@@ -158,6 +186,16 @@ def main():
                 "scope": "stoa:read",
             },
             lambda signed: key.sign(signed, padding.PKCS1v15(), hashes.SHA256()),
+        )
+        rejected_bearer = "dummy"
+        sensitive_values = (
+            token,
+            rejected_bearer,
+            service_access,
+            artifact,
+            jwks["keys"][0]["n"],
+            policy_jwks["keys"][0]["x"],
+            *service_key_pem.decode("ascii").splitlines(),
         )
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
@@ -186,6 +224,9 @@ def main():
                     try:
                         for _ in range(100):
                             if gateway.poll() is not None:
+                                report_failure(
+                                    log, "Gateway exited before readiness", sensitive_values
+                                )
                                 raise RuntimeError("local gateway exited before readiness")
                             try:
                                 with urllib.request.urlopen(url + "/health", timeout=1):
@@ -193,18 +234,40 @@ def main():
                             except (urllib.error.URLError, TimeoutError):
                                 time.sleep(0.1)
                         else:
+                            report_failure(log, "Gateway readiness timed out", sensitive_values)
                             raise RuntimeError("local gateway readiness timed out")
-                        rejected = asyncio.run(run_smoke(url + "/mcp/sse", "dummy", False))
-                        assert any(not result.ok for result in rejected), "unsigned bearer accepted"
+                        rejected = asyncio.run(run_smoke(url + "/mcp/sse", rejected_bearer, False))
+                        rejected_ok = any(not result.ok for result in rejected)
+                        if not rejected_ok:
+                            report_failure(log, "Unsigned bearer accepted", sensitive_values, rejected)
+                        assert rejected_ok, "unsigned bearer accepted"
                         print("Unsigned bearer rejected")
-                        results = asyncio.run(run_smoke(url + "/mcp/sse", token, True))
+                        results = asyncio.run(run_smoke(url + "/mcp/sse", token, False))
                         ok, body = _format(results)
-                        print(body)
+                        if not ok:
+                            report_failure(
+                                log,
+                                "Authenticated MCP SDK smoke failed",
+                                sensitive_values,
+                                (result for result in results if not result.ok),
+                            )
                         assert ok, "authenticated MCP SDK smoke failed"
-                        tools = next(
-                            result.data.tools for result in results if result.name == "tools/list"
+                        catalog = next(
+                            (result for result in results if result.name == "tools/list"), None
                         )
-                        assert [tool.name for tool in tools] == [tool_name], "Unexpected tool catalog"
+                        catalog_matches = (
+                            catalog is not None
+                            and [tool.name for tool in catalog.data.tools] == [tool_name]
+                        )
+                        if not catalog_matches:
+                            report_failure(
+                                log,
+                                "Unexpected tool catalog",
+                                sensitive_values,
+                                (catalog,) if catalog is not None else (),
+                            )
+                        assert catalog_matches, "Unexpected tool catalog"
+                        print(redact(body, sensitive_values))
                         print(f"Authenticated MCP SDK smoke PASS ({len(results)} stages)")
                     finally:
                         gateway.terminate()

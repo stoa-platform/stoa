@@ -2964,6 +2964,7 @@ async fn regression_permission_catalog_refuses_cp_denials_and_invalid_signatures
 #[tokio::test]
 async fn regression_permission_catalog_refuses_missing_trust() {
     let fixture = Fixture::new(|config| config.policy_trust_jwks_file = None).await;
+    assert!(fixture.state.tool_permissions.is_some());
     fixture.state.tool_registry.mark_loaded("tenant-a");
     let token = fixture.token(json!({}));
     assert_permission_catalog(&fixture.state, Some(&token), &[], &["echo_tool"]).await;

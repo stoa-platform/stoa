@@ -124,6 +124,24 @@ impl TestApp {
             })))
             .mount(&oidc)
             .await;
+        let permissions = [
+            "phase62_echo",
+            "billing_api_search",
+            "weather_api",
+            "orders_api_list",
+            "orders_api_get",
+            "meteo-api",
+            "weather-live-v2",
+            "lifecycle-tool",
+            "tool-alpha",
+            "tool-beta",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .chain((0..10).map(|i| format!("concurrent_tool_{i}")))
+        .chain((0..50).map(|i| format!("concurrent-tool-{i}")))
+        .map(|tool| serde_json::json!({"mcp_server": "fixture", "tool": tool, "allowed": true}))
+        .collect();
         Mock::given(method("GET"))
             .and(path(
                 "/v1/tenants/contract-tenant/tool-permissions/artifact",
@@ -135,23 +153,7 @@ impl TestApp {
             .respond_with(
                 ResponseTemplate::new(200).set_body_string(signing::policy::artifact(
                     "contract-tenant",
-                    serde_json::json!([
-                        {"mcp_server": "fixture", "tool": "phase62_echo", "allowed": true},
-                        {"mcp_server": "fixture", "tool": "billing_api_search", "allowed": true},
-                        {"mcp_server": "fixture", "tool": "weather_api", "allowed": true},
-                        {"mcp_server": "fixture", "tool": "orders_api_list", "allowed": true},
-                        {"mcp_server": "fixture", "tool": "orders_api_get", "allowed": true},
-                        {"mcp_server": "fixture", "tool": "concurrent_tool_0", "allowed": true},
-                        {"mcp_server": "fixture", "tool": "concurrent_tool_1", "allowed": true},
-                        {"mcp_server": "fixture", "tool": "concurrent_tool_2", "allowed": true},
-                        {"mcp_server": "fixture", "tool": "concurrent_tool_3", "allowed": true},
-                        {"mcp_server": "fixture", "tool": "concurrent_tool_4", "allowed": true},
-                        {"mcp_server": "fixture", "tool": "concurrent_tool_5", "allowed": true},
-                        {"mcp_server": "fixture", "tool": "concurrent_tool_6", "allowed": true},
-                        {"mcp_server": "fixture", "tool": "concurrent_tool_7", "allowed": true},
-                        {"mcp_server": "fixture", "tool": "concurrent_tool_8", "allowed": true},
-                        {"mcp_server": "fixture", "tool": "concurrent_tool_9", "allowed": true},
-                    ]),
+                    serde_json::Value::Array(permissions),
                 )),
             )
             .mount(&oidc)

@@ -24,7 +24,7 @@ use tracing::debug;
 
 use crate::auth::middleware::{AuthenticatedUser, OptionalAuthUser};
 use crate::auth::tenant::{require_tenant, LOCAL_DEV_TENANT};
-use crate::mcp::handlers::{check_tool_permission_quiet, list_permitted_tools};
+use crate::mcp::handlers::list_permitted_tools;
 use crate::mcp::tools::ToolDefinition;
 use crate::state::AppState;
 
@@ -436,17 +436,28 @@ pub(super) async fn read_permitted_tool_resource(
     tenant_id: &str,
     name: &str,
 ) -> Option<ToolDefinition> {
-    if state.tool_permissions.is_some() || !state.is_standalone_dev() {
-        check_tool_permission_quiet(state, tenant_id, name, name)
-            .await
-            .ok()?;
-    }
     // Resource URIs use exact registered names, as in the catalog.
-    state
-        .tool_registry
-        .list(Some(tenant_id))
-        .into_iter()
-        .find(|tool| tool.name == name)
+    let lookup = || {
+        state
+            .tool_registry
+            .list(Some(tenant_id))
+            .into_iter()
+            .find(|tool| tool.name == name)
+    };
+    let Some(permissions) = &state.tool_permissions else {
+        if state.is_standalone_dev() {
+            return lookup();
+        }
+        return None;
+    };
+    if permissions
+        .check_tool_permission_decision(tenant_id, name, name)
+        .await
+        .is_some()
+    {
+        return None;
+    }
+    lookup()
 }
 
 /// POST /mcp/resources/templates/list — List resource URI templates

@@ -115,8 +115,10 @@ def map_uac_to_stoa_contract(contract_spec: dict) -> dict:
     The gateway expects:
     {name, version, tenant_id, display_name, description, classification,
      endpoints: [{path, methods, backend_url, operation_id, input_schema, output_schema}],
-     required_policies, status, source_spec_url, spec_hash,
+     required_policies, policies?, status, source_spec_url, spec_hash,
      inbound_auth?, inbound_auth_audience?, public?}
+
+    The optional ``policies`` value is forwarded unchanged when it is not None.
 
     Caller authentication fields are optional and only sent when set:
     - ``inbound_auth`` / ``inbound_auth_audience`` (also read from the
@@ -147,6 +149,10 @@ def map_uac_to_stoa_contract(contract_spec: dict) -> dict:
         "source_spec_url": contract_spec.get("source_spec_url"),
         "spec_hash": contract_spec.get("spec_hash"),
     }
+
+    policies = contract_spec.get("policies")
+    if policies is not None:
+        payload["policies"] = policies
 
     inbound_auth = _non_empty_str(contract_spec.get("inbound_auth", contract_spec.get("inboundAuth")))
     if inbound_auth is not None:

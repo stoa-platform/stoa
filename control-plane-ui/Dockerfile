@@ -109,7 +109,7 @@ COPY LICENSE NOTICE /usr/share/licenses/stoa/
 # APK_UPGRADE_REFRESH to force a fresh upgrade when Alpine ships new fixes.
 ARG APK_UPGRADE_REFRESH=2026-11-30
 USER root
-RUN apk upgrade --no-cache
+RUN echo "apk refresh ${APK_UPGRADE_REFRESH}" && apk upgrade --no-cache
 USER nginx
 
 # Default backend URLs (overridable via K8s env vars)

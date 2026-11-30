@@ -31,7 +31,7 @@ where
     )
 }
 
-/// Reject ambiguous, empty, padded or non-string tenant claims at decoding.
+/// Decode a tenant ID from a string or a singleton array, treating null as absent.
 fn deserialize_tenant<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -48,7 +48,7 @@ where
         },
         _ => return Err(serde::de::Error::custom("invalid_tenant_claim")),
     };
-    if tenant.is_empty() || tenant != tenant.trim() {
+    if !super::tenant::is_valid_tenant_id(&tenant) {
         return Err(serde::de::Error::custom("invalid_tenant_claim"));
     }
     Ok(Some(tenant))
@@ -721,13 +721,99 @@ mod tests {
         assert!(claims.sub_account_id.is_none());
         assert!(claims.master_account_id.is_none());
     }
-    fn tenant_claims(extra: serde_json::Value) -> Claims {
+
+    fn decode_tenant_claims(extra: serde_json::Value) -> serde_json::Result<Claims> {
         let mut payload = serde_json::json!({"sub":"user", "iss":"https://issuer.example.invalid", "iat":1, "exp":9999999999_i64});
         payload
             .as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
-        serde_json::from_value(payload).unwrap()
+        serde_json::from_value(payload)
+    }
+
+    fn tenant_claims(extra: serde_json::Value) -> Claims {
+        decode_tenant_claims(extra).unwrap()
+    }
+
+    fn assert_tenant_id_accepted(tenant: &str) {
+        for claim in ["tenant_id", "tenant"] {
+            for value in [serde_json::json!(tenant), serde_json::json!([tenant])] {
+                let mut claims = tenant_claims(serde_json::json!({(claim):value}));
+                claims.validate_tenant(claim == "tenant").unwrap();
+                assert_eq!(claims.tenant_id(), Some(tenant), "claim {claim}");
+            }
+        }
+    }
+
+    fn assert_tenant_id_rejected(tenant: &str) {
+        for claim in ["tenant_id", "tenant"] {
+            for value in [serde_json::json!(tenant), serde_json::json!([tenant])] {
+                let error = decode_tenant_claims(serde_json::json!({(claim):value})).unwrap_err();
+                assert_eq!(error.to_string(), "invalid_tenant_claim", "claim {claim}");
+            }
+        }
+    }
+
+    #[test]
+    fn tenant_id_accepts_one_character() {
+        assert_tenant_id_accepted("7");
+    }
+
+    #[test]
+    fn tenant_id_accepts_128_characters() {
+        let tenant = format!("A_.:-{}", "z".repeat(123));
+        assert_tenant_id_accepted(&tenant);
+    }
+
+    #[test]
+    fn tenant_id_rejects_129_characters() {
+        assert_tenant_id_rejected(&"a".repeat(129));
+    }
+
+    #[test]
+    fn tenant_id_rejects_disallowed_character() {
+        assert_tenant_id_rejected("tenant/a");
+    }
+
+    #[test]
+    fn tenant_id_rejects_non_ascii() {
+        assert_tenant_id_rejected("café");
+    }
+
+    #[test]
+    fn tenant_id_must_start_with_an_alphanumeric_character() {
+        assert_tenant_id_rejected("-tenant");
+    }
+
+    #[test]
+    fn tenant_id_rejects_reserved_default() {
+        assert_tenant_id_rejected("default");
+    }
+
+    #[test]
+    fn tenant_id_rejects_reserved_platform() {
+        assert_tenant_id_rejected("platform");
+    }
+
+    #[test]
+    fn tenant_id_rejects_reserved_internal_platform() {
+        assert_tenant_id_rejected("__platform__");
+    }
+
+    #[test]
+    fn tenant_id_rejects_reserved_unattributed() {
+        assert_tenant_id_rejected("__unattributed__");
+    }
+
+    #[test]
+    fn null_tenant_claims_are_absent() {
+        let claims = tenant_claims(serde_json::json!({"tenant_id":null, "tenant":null}));
+        assert_eq!(claims.tenant, None);
+        assert_eq!(claims.legacy_tenant, None);
+
+        let mut claims = tenant_claims(serde_json::json!({"tenant_id":null, "tenant":"tenant-a"}));
+        claims.validate_tenant(true).unwrap();
+        assert_eq!(claims.tenant_id(), Some("tenant-a"));
     }
 
     #[test]

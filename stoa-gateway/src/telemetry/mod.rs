@@ -228,20 +228,7 @@ pub(crate) struct VerifiedTelemetryIdentity {
 
 pub(crate) fn validated_tenant(tenant: Option<&str>) -> Option<String> {
     let tenant = tenant?;
-    if tenant.is_empty()
-        || tenant.len() > 128
-        || !tenant.as_bytes()[0].is_ascii_alphanumeric()
-        || !tenant
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_.:-".contains(&c))
-        || matches!(
-            tenant,
-            "default" | "platform" | "__platform__" | "__unattributed__"
-        )
-    {
-        return None;
-    }
-    Some(tenant.to_string())
+    crate::auth::tenant::is_valid_tenant_id(tenant).then(|| tenant.to_owned())
 }
 
 pub(crate) async fn verified_request_identity(

@@ -38,7 +38,7 @@ COMPONENTS = [
      "Python 3.11, FastAPI", "archive/mcp-gateway/", "archived",
      "ARCHIVED Feb 2026 — replaced by stoa-gateway Rust"),
     ("keycloak", "Keycloak IAM", "external",
-     "Keycloak 26.5.3, custom STOA theme", "keycloak/", "active",
+     "Keycloak 26.8.2, custom STOA theme", "keycloak/", "active",
      "OIDC/OAuth2 — token-exchange, DPoP, PAR. Realm: stoa. 8 clients configured"),
     ("postgresql", "PostgreSQL", "external",
      "PostgreSQL 14+ (asyncpg)", None, "active",

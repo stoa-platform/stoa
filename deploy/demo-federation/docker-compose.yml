@@ -58,7 +58,7 @@ services:
   #   demo-org-gamma    - Tenant realm, federated via LDAP
   # ==========================================================================
   keycloak:
-    image: quay.io/keycloak/keycloak@sha256:5a236ae4dd8ece77490115bace15a11a4d15e9cbcf58a490b95a7da2cd71d32a
+    image: quay.io/keycloak/keycloak@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
     container_name: stoa-federation-keycloak
     command: start-dev --import-realm
     ports:

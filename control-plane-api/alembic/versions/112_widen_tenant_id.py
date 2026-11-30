@@ -5,9 +5,10 @@
 
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.dialects import postgresql
 
 revision = "112_widen_tenant_id"
-down_revision = "110_tenant_uuid"
+down_revision = "111_contract_policies"
 branch_labels = None
 depends_on = None
 
@@ -33,17 +34,23 @@ def downgrade() -> None:
     # Hold the ALTER COLUMN locks through validation so concurrent writes cannot race it.
     tables = ", ".join(table for table, _, _ in _TENANT_COLUMNS)
     op.execute(f"LOCK TABLE {tables} IN ACCESS EXCLUSIVE MODE")
+    dialect = postgresql.dialect()
     for table, column, old_length in _TENANT_COLUMNS:
+        tenant_table = sa.table(table, sa.column(column))
+        oversized_ids = (
+            sa.select(1).select_from(tenant_table).where(sa.func.char_length(tenant_table.c[column]) > old_length)
+        )
+        condition = oversized_ids.exists().compile(dialect=dialect, compile_kwargs={"literal_binds": True})
         op.execute(
             f"""
             DO $migration$
             BEGIN
-                IF EXISTS (SELECT 1 FROM {table} WHERE char_length({column}) > {old_length}) THEN
+                IF {condition} THEN
                     RAISE EXCEPTION 'Cannot downgrade 112_widen_tenant_id: {table}.{column} contains values longer than {old_length} characters';
                 END IF;
             END;
             $migration$
-            """  # noqa: S608 - Table names, column names, and lengths are migration constants.
+            """
         )
     for table, column, old_length in reversed(_TENANT_COLUMNS):
         op.alter_column(table, column, existing_type=sa.String(128), type_=sa.String(old_length))

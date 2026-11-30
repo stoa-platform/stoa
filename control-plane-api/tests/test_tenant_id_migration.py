@@ -38,7 +38,7 @@ def scripts() -> ScriptDirectory:
 def test_tenant_id_migration_has_existing_parent_and_is_the_only_head(scripts):
     assert len(scripts.get_heads()) == 1
     parent = scripts.get_revision(REVISION).down_revision
-    assert parent is not None
+    assert parent == "111_contract_policies"
     assert scripts.get_revision(parent).revision == parent
 
 
@@ -56,14 +56,25 @@ def test_tenant_id_migration_sql(scripts, direction):
         getattr(scripts.get_revision(REVISION).module, direction)()
     sql = output.getvalue()
 
-    assert sql.count("ALTER TABLE ") == len(OLD_WIDTHS)
-    for table, (column, old_width) in OLD_WIDTHS.items():
+    alterations = [line for line in sql.splitlines() if line.startswith("ALTER TABLE ")]
+    columns = OLD_WIDTHS.items() if direction == "upgrade" else reversed(OLD_WIDTHS.items())
+    expected_alterations = []
+    for table, (column, old_width) in columns:
         width = MAX_TENANT_ID_LENGTH if direction == "upgrade" else old_width
-        assert f"ALTER TABLE {table} ALTER COLUMN {column} TYPE VARCHAR({width});" in sql
+        expected_alterations.append(f"ALTER TABLE {table} ALTER COLUMN {column} TYPE VARCHAR({width});")
+    assert alterations == expected_alterations
 
     if direction == "downgrade":
-        guards, _, _ = sql.partition("ALTER TABLE ")
-        assert guards.startswith(f"LOCK TABLE {', '.join(OLD_WIDTHS)} IN ACCESS EXCLUSIVE MODE;")
-        for table, (column, old_width) in OLD_WIDTHS.items():
-            assert f"IF EXISTS (SELECT 1 FROM {table} WHERE char_length({column}) > {old_width}) THEN" in guards  # noqa: S608
-            assert f"RAISE EXCEPTION 'Cannot downgrade {REVISION}: {table}.{column} contains values" in guards
+        before_alterations, _, _ = sql.partition("ALTER TABLE ")
+        lock, *guards = before_alterations.split("DO $migration$")
+        assert lock.strip() == f"LOCK TABLE {', '.join(OLD_WIDTHS)} IN ACCESS EXCLUSIVE MODE;"
+        assert len(guards) == len(OLD_WIDTHS)
+        for guard, (table, (column, old_width)) in zip(guards, OLD_WIDTHS.items(), strict=True):
+            expected_guard = (
+                "BEGIN "  # noqa: S608
+                f"IF EXISTS (SELECT 1 FROM {table} WHERE char_length({table}.{column}) > {old_width}) THEN "
+                f"RAISE EXCEPTION 'Cannot downgrade {REVISION}: {table}.{column} "
+                f"contains values longer than {old_width} characters'; "
+                "END IF; END; $migration$;"
+            )
+            assert " ".join(guard.split()) == expected_guard

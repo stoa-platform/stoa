@@ -755,58 +755,65 @@ mod tests {
     }
 
     #[test]
-    fn tenant_id_accepts_one_character() {
+    fn regression_tenant_id_accepts_one_character() {
         assert_tenant_id_accepted("7");
     }
 
     #[test]
-    fn tenant_id_accepts_128_characters() {
+    fn regression_tenant_id_accepts_128_characters() {
         let tenant = format!("A_.:-{}", "z".repeat(123));
         assert_tenant_id_accepted(&tenant);
     }
 
     #[test]
-    fn tenant_id_rejects_129_characters() {
+    fn regression_tenant_id_rejects_129_characters() {
         assert_tenant_id_rejected(&"a".repeat(129));
     }
 
     #[test]
-    fn tenant_id_rejects_disallowed_character() {
+    fn regression_tenant_id_rejects_disallowed_character() {
         assert_tenant_id_rejected("tenant/a");
     }
 
     #[test]
-    fn tenant_id_rejects_non_ascii() {
+    fn regression_tenant_id_rejects_non_ascii() {
         assert_tenant_id_rejected("café");
     }
 
     #[test]
-    fn tenant_id_must_start_with_an_alphanumeric_character() {
+    fn regression_tenant_id_must_start_with_an_alphanumeric_character() {
         assert_tenant_id_rejected("-tenant");
     }
 
     #[test]
-    fn tenant_id_rejects_reserved_default() {
+    fn regression_tenant_id_rejects_reserved_default() {
         assert_tenant_id_rejected("default");
     }
 
     #[test]
-    fn tenant_id_rejects_reserved_platform() {
+    fn regression_tenant_id_rejects_reserved_platform() {
         assert_tenant_id_rejected("platform");
     }
 
     #[test]
-    fn tenant_id_rejects_reserved_internal_platform() {
+    fn regression_tenant_id_rejects_reserved_internal_platform() {
         assert_tenant_id_rejected("__platform__");
     }
 
     #[test]
-    fn tenant_id_rejects_reserved_unattributed() {
+    fn regression_tenant_id_rejects_reserved_unattributed() {
         assert_tenant_id_rejected("__unattributed__");
     }
 
     #[test]
-    fn null_tenant_claims_are_absent() {
+    fn regression_tenant_id_accepts_valid_variants_of_reserved_names() {
+        for tenant in ["Default", "Platform", "default-a", "platform-a"] {
+            assert_tenant_id_accepted(tenant);
+        }
+    }
+
+    #[test]
+    fn regression_null_tenant_claims_are_absent() {
         let claims = tenant_claims(serde_json::json!({"tenant_id":null, "tenant":null}));
         assert_eq!(claims.tenant, None);
         assert_eq!(claims.legacy_tenant, None);

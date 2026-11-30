@@ -18,6 +18,11 @@ if [ $# -ne 0 ]; then
 fi
 : "${KEYCLOAK_ADMIN_PASSWORD:?An explicit admin password is required}"
 
+if ! command -v jq >/dev/null; then
+  echo "ERROR: jq is required but was not found in PATH"
+  exit 1
+fi
+
 CLIENT_ID_NAME="control-plane-api-admin"
 
 # Find Keycloak pod
@@ -63,7 +68,7 @@ else
     -s implicitFlowEnabled=false \
     -s directAccessGrantsEnabled=false \
     -s serviceAccountsEnabled=true \
-    -s 'defaultClientScopes=["openid","profile","email"]'
+    -s 'defaultClientScopes=["openid","profile","email","kc-admin-api"]'
 
   echo "Client created successfully"
 
@@ -72,6 +77,26 @@ else
 fi
 
 echo "Client UUID: $CLIENT_UUID"
+
+# Keycloak 26.8.2+ only accepts Admin REST API tokens that carry the built-in
+# kc-admin-api client scope (audience check). Assign it idempotently so both a
+# new and an existing client keep working after the upgrade.
+echo "Ensuring client scope 'kc-admin-api' is a default scope..."
+SCOPE_LIST=$(kubectl exec -n stoa-system "$KEYCLOAK_POD" -- /opt/keycloak/bin/kcadm.sh get client-scopes -r stoa --fields id,name 2>&1) || {
+  echo "ERROR: failed to list Keycloak client scopes (kubectl exec exit $?)"
+  printf '%s\n' "$SCOPE_LIST"
+  exit 1
+}
+KC_ADMIN_API_SCOPE_ID=$(printf '%s\n' "$SCOPE_LIST" | jq -r '.[] | select(.name == "kc-admin-api") | .id') || {
+  echo "ERROR: failed to parse Keycloak client scopes as JSON"
+  exit 1
+}
+if [ -z "$KC_ADMIN_API_SCOPE_ID" ]; then
+  echo "ERROR: client scope 'kc-admin-api' not found (Keycloak older than 26.8.2?)"
+  exit 1
+fi
+kubectl exec -n stoa-system "$KEYCLOAK_POD" -- /opt/keycloak/bin/kcadm.sh update \
+  "clients/$CLIENT_UUID/default-client-scopes/$KC_ADMIN_API_SCOPE_ID" -r stoa
 
 # Get service account user ID
 echo "Getting service account user..."

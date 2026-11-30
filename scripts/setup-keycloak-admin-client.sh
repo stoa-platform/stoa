@@ -18,6 +18,11 @@ if [ $# -ne 0 ]; then
 fi
 : "${KEYCLOAK_ADMIN_PASSWORD:?An explicit admin password is required}"
 
+if ! command -v jq >/dev/null; then
+  echo "ERROR: jq is required but was not found in PATH"
+  exit 1
+fi
+
 CLIENT_ID_NAME="control-plane-api-admin"
 
 # Find Keycloak pod
@@ -82,7 +87,10 @@ SCOPE_LIST=$(kubectl exec -n stoa-system "$KEYCLOAK_POD" -- /opt/keycloak/bin/kc
   printf '%s\n' "$SCOPE_LIST"
   exit 1
 }
-KC_ADMIN_API_SCOPE_ID=$(printf '%s\n' "$SCOPE_LIST" | grep -B1 '"kc-admin-api"' | grep '"id"' | cut -d'"' -f4 || true)
+KC_ADMIN_API_SCOPE_ID=$(printf '%s\n' "$SCOPE_LIST" | jq -r '.[] | select(.name == "kc-admin-api") | .id') || {
+  echo "ERROR: failed to parse Keycloak client scopes as JSON"
+  exit 1
+}
 if [ -z "$KC_ADMIN_API_SCOPE_ID" ]; then
   echo "ERROR: client scope 'kc-admin-api' not found (Keycloak older than 26.8.2?)"
   exit 1

@@ -63,7 +63,7 @@ else
     -s implicitFlowEnabled=false \
     -s directAccessGrantsEnabled=false \
     -s serviceAccountsEnabled=true \
-    -s 'defaultClientScopes=["openid","profile","email"]'
+    -s 'defaultClientScopes=["openid","profile","email","kc-admin-api"]'
 
   echo "Client created successfully"
 
@@ -72,6 +72,18 @@ else
 fi
 
 echo "Client UUID: $CLIENT_UUID"
+
+# Keycloak 26.8.2+ only accepts Admin REST API tokens that carry the built-in
+# kc-admin-api client scope (audience check). Assign it idempotently so both a
+# new and an existing client keep working after the upgrade.
+echo "Ensuring client scope 'kc-admin-api' is a default scope..."
+KC_ADMIN_API_SCOPE_ID=$(kubectl exec -n stoa-system "$KEYCLOAK_POD" -- /opt/keycloak/bin/kcadm.sh get client-scopes -r stoa --fields id,name 2>/dev/null | grep -B1 '"kc-admin-api"' | grep '"id"' | cut -d'"' -f4)
+if [ -z "$KC_ADMIN_API_SCOPE_ID" ]; then
+  echo "ERROR: client scope 'kc-admin-api' not found (Keycloak older than 26.8.2?)"
+  exit 1
+fi
+kubectl exec -n stoa-system "$KEYCLOAK_POD" -- /opt/keycloak/bin/kcadm.sh update \
+  "clients/$CLIENT_UUID/default-client-scopes/$KC_ADMIN_API_SCOPE_ID" -r stoa
 
 # Get service account user ID
 echo "Getting service account user..."

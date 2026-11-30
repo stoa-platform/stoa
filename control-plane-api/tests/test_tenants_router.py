@@ -158,6 +158,8 @@ class TestCreateTenant:
     @pytest.mark.parametrize(
         "name",
         [
+            "",
+            "\t",
             "A" * 129,
             "-acme",
             "acme/team",

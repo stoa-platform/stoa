@@ -304,10 +304,10 @@ async def create_tenant(
     3. Return immediately — poll provisioning-status for progress
     """
     tenant_id = tenant_data.name.lower().replace(" ", "-")
-    decide_tenant_access(user, tenant_id, mode="resource")
     # Reject non-ASCII input even if lowercasing maps it to an ASCII identifier.
     if not tenant_data.name.isascii() or not is_valid_tenant_id(tenant_id):
         raise HTTPException(status_code=422, detail="Invalid tenant identifier")
+    decide_tenant_access(user, tenant_id, mode="resource")
 
     try:
         repo = TenantRepository(db)

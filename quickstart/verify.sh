@@ -109,7 +109,7 @@ admin_token="${admin_token//$'\r'/}"
 [[ -n "$kc_user" && -n "$admin_token" ]] || fail "missing demo credentials in the running containers"
 
 echo "configuring keycloak realm"
-# Keycloak 26.5.3 reads KC_CLI_PASSWORD without a console or a password argument.
+# Keycloak 26.8.2 reads KC_CLI_PASSWORD without a console or a password argument.
 docker compose exec -T keycloak sh -eu -c '
   set +x
   export KC_CLI_PASSWORD="${KC_BOOTSTRAP_ADMIN_PASSWORD:?missing bootstrap credential}"

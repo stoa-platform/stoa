@@ -118,7 +118,7 @@ def map_uac_to_stoa_contract(contract_spec: dict) -> dict:
      required_policies, policies?, status, source_spec_url, spec_hash,
      inbound_auth?, inbound_auth_audience?, public?}
 
-    The optional ``policies`` value is forwarded unchanged when it is not None.
+    When set, ``policies`` must be a list of ``{type, config}`` objects.
 
     Caller authentication fields are optional and only sent when set:
     - ``inbound_auth`` / ``inbound_auth_audience`` (also read from the
@@ -152,6 +152,16 @@ def map_uac_to_stoa_contract(contract_spec: dict) -> dict:
 
     policies = contract_spec.get("policies")
     if policies is not None:
+        if not isinstance(policies, list):
+            raise ValueError("policies must be a list of {type, config} objects")
+        for policy in policies:
+            if (
+                not isinstance(policy, dict)
+                or policy.keys() != {"type", "config"}
+                or not isinstance(policy["type"], str)
+                or not isinstance(policy["config"], dict)
+            ):
+                raise ValueError("each policy must contain a string type and an object config")
         payload["policies"] = policies
 
     inbound_auth = _non_empty_str(contract_spec.get("inbound_auth", contract_spec.get("inboundAuth")))

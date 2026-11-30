@@ -7,6 +7,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.schemas.contract import ContractPolicy
+
 # ============ Export Schemas ============
 
 
@@ -50,6 +52,7 @@ class ExportedContract(BaseModel):
     sunset_at: datetime | None = None
     deprecation_reason: str | None = None
     grace_period_days: int | None = None
+    policies: list[ContractPolicy] | None = None
     bindings: list[dict] = Field(default_factory=list)
     created_at: datetime | None = None
 

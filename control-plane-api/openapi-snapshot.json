@@ -5438,6 +5438,20 @@
             "description": "URL to OpenAPI spec",
             "title": "Openapi Spec Url"
           },
+          "policies": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ContractPolicy"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policies"
+          },
           "version": {
             "default": "1.0.0",
             "description": "Contract version",
@@ -5576,6 +5590,26 @@
         "title": "ContractListResponse",
         "type": "object"
       },
+      "ContractPolicy": {
+        "description": "Policy attached to a contract for the gateway.",
+        "properties": {
+          "config": {
+            "additionalProperties": true,
+            "title": "Config",
+            "type": "object"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "config"
+        ],
+        "title": "ContractPolicy",
+        "type": "object"
+      },
       "ContractResponse": {
         "description": "Contract information response.",
         "example": {
@@ -5691,6 +5725,20 @@
             ],
             "title": "Openapi Spec Url"
           },
+          "policies": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ContractPolicy"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policies"
+          },
           "replacement_contract_id": {
             "anyOf": [
               {
@@ -5791,6 +5839,20 @@
               }
             ],
             "title": "Openapi Spec Url"
+          },
+          "policies": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ContractPolicy"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policies"
           },
           "status": {
             "anyOf": [
@@ -9548,6 +9610,20 @@
               }
             ],
             "title": "Openapi Spec Url"
+          },
+          "policies": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ContractPolicy"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policies"
           },
           "status": {
             "title": "Status",

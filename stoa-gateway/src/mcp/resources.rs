@@ -24,6 +24,8 @@ use tracing::debug;
 
 use crate::auth::middleware::{AuthenticatedUser, OptionalAuthUser};
 use crate::auth::tenant::{require_tenant, LOCAL_DEV_TENANT};
+use crate::mcp::handlers::list_permitted_tools;
+use crate::mcp::tools::ToolDefinition;
 use crate::state::AppState;
 
 // =============================================================================
@@ -344,7 +346,7 @@ fn resolve_resource_tenant(
 
 /// POST /mcp/resources/list — List available resources
 ///
-/// Maps each registered tool visible to the caller's tenant to an MCP resource
+/// Maps each permitted tool visible to the caller's tenant to an MCP resource
 /// with `stoa://tools/{name}` URI.
 pub async fn mcp_resources_list(
     State(state): State<AppState>,
@@ -356,7 +358,7 @@ pub async fn mcp_resources_list(
         .map_err(resource_auth_error)?;
     debug!(tenant_id = %tenant_id, "Listing MCP resources");
 
-    let tools = state.tool_registry.list(Some(&tenant_id));
+    let tools = list_permitted_tools(&state, &tenant_id).await;
     let resources: Vec<Resource> = tools
         .iter()
         .map(|t| Resource {
@@ -385,10 +387,10 @@ pub async fn mcp_resources_read(
 ) -> Result<Json<ResourcesReadResponse>, (StatusCode, Json<Value>)> {
     let tenant_id = resolve_resource_tenant(&state, auth_user.as_ref(), &headers)
         .map_err(resource_auth_error)?;
-    debug!(tenant_id = %tenant_id, uri = %request.uri, "Reading MCP resource");
+    debug!(tenant_id = %tenant_id, reason = "resource_read");
 
     let tool_name = match request.uri.strip_prefix("stoa://tools/") {
-        Some(n) => n.to_string(),
+        Some(n) => n,
         None => {
             return Err((
                 StatusCode::BAD_REQUEST,
@@ -405,12 +407,9 @@ pub async fn mcp_resources_read(
         }
     };
 
-    let tools = state.tool_registry.list(Some(&tenant_id));
-    let found = tools.iter().find(|t| t.name == tool_name);
-
-    match found {
+    match read_permitted_tool_resource(&state, &tenant_id, tool_name).await {
         Some(tool) => {
-            let tool_json = serde_json::to_string_pretty(tool).unwrap_or_default();
+            let tool_json = serde_json::to_string_pretty(&tool).unwrap_or_default();
             Ok(Json(ResourcesReadResponse {
                 contents: vec![ResourceContent {
                     uri: request.uri,
@@ -430,6 +429,35 @@ pub async fn mcp_resources_read(
             })),
         )),
     }
+}
+
+pub(super) async fn read_permitted_tool_resource(
+    state: &AppState,
+    tenant_id: &str,
+    name: &str,
+) -> Option<ToolDefinition> {
+    // Resource URIs use exact registered names, as in the catalog.
+    let lookup = || {
+        state
+            .tool_registry
+            .list(Some(tenant_id))
+            .into_iter()
+            .find(|tool| tool.name == name)
+    };
+    let Some(permissions) = &state.tool_permissions else {
+        if state.is_standalone_dev() {
+            return lookup();
+        }
+        return None;
+    };
+    if permissions
+        .check_tool_permission_decision(tenant_id, name, name)
+        .await
+        .is_some()
+    {
+        return None;
+    }
+    lookup()
 }
 
 /// POST /mcp/resources/templates/list — List resource URI templates

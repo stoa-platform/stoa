@@ -124,12 +124,40 @@ impl TestApp {
             })))
             .mount(&oidc)
             .await;
-        Mock::given(method("GET")).and(path("/v1/tenants/contract-tenant/tool-permissions/artifact"))
-            .and(wiremock::matchers::header("Authorization", "Bearer fixture-service-access"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(signing::policy::artifact(
-                "contract-tenant",
-                serde_json::json!([{"mcp_server": "fixture", "tool": "phase62_echo", "allowed": true}]),
-            ))).mount(&oidc).await;
+        let permissions = [
+            "phase62_echo",
+            "billing_api_search",
+            "weather_api",
+            "orders_api_list",
+            "orders_api_get",
+            "meteo-api",
+            "weather-live-v2",
+            "lifecycle-tool",
+            "tool-alpha",
+            "tool-beta",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .chain((0..10).map(|i| format!("concurrent_tool_{i}")))
+        .chain((0..50).map(|i| format!("concurrent-tool-{i}")))
+        .map(|tool| serde_json::json!({"mcp_server": "fixture", "tool": tool, "allowed": true}))
+        .collect();
+        Mock::given(method("GET"))
+            .and(path(
+                "/v1/tenants/contract-tenant/tool-permissions/artifact",
+            ))
+            .and(wiremock::matchers::header(
+                "Authorization",
+                "Bearer fixture-service-access",
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(signing::policy::artifact(
+                    "contract-tenant",
+                    serde_json::Value::Array(permissions),
+                )),
+            )
+            .mount(&oidc)
+            .await;
         config.keycloak_url = Some(oidc.uri());
         config.keycloak_realm = Some("stoa".into());
         config.keycloak_client_id = Some("stoa-mcp-gateway".into());

@@ -92,7 +92,7 @@ Stop the stack with `docker compose down`.
 Digest pins live in `docker-compose.yml`.
 
 - PostgreSQL 16.10, Alpine variant
-- Keycloak 26.5.3 (quay.io)
+- Keycloak 26.8.2 (quay.io)
 - STOA control plane API, distroless build of `main` at 6130998e (GHCR, linux/amd64)
 - STOA gateway, built by `quickstart/Dockerfile.gateway` from this checkout (Rust 1.93, Debian bookworm, `cargo build --locked`, no Kafka, no Pingora)
 - nginx 1.27.5, Alpine variant

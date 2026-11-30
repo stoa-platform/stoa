@@ -254,7 +254,7 @@ services:
     tech: Keycloak 26
     path: null
     containerPort: 8080
-    image: quay.io/keycloak/keycloak:26.5.3
+    image: quay.io/keycloak/keycloak:26.8.2
     deploy:
       prod:
         cluster: ovh-mks

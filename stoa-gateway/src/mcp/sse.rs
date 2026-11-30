@@ -20,7 +20,10 @@ use tokio_stream::{wrappers::ReceiverStream, StreamExt};
 use tracing::{debug, error, info};
 use uuid::Uuid;
 
-use crate::mcp::handlers::{extract_auth_context, AuthContext, AuthError, ToolsCallRequest};
+use crate::mcp::handlers::{
+    extract_auth_context, list_permitted_tools, AuthContext, AuthError, ToolsCallRequest,
+};
+use crate::mcp::resources::read_permitted_tool_resource;
 use crate::mcp::session::Session;
 use crate::mcp::tools::ToolContext;
 use crate::metrics;
@@ -850,7 +853,7 @@ async fn handle_tools_list(
         return JsonRpcResponse::error(request.id.clone(), -32003, "Missing tenant context");
     }
 
-    let tools = state.tool_registry.list(Some(&ctx.tenant_id));
+    let tools = list_permitted_tools(state, &ctx.tenant_id).await;
 
     let result = json!({
         "tools": tools
@@ -963,7 +966,7 @@ async fn handle_resources_list(
     ctx: &ToolContext,
 ) -> JsonRpcResponse {
     // Map registered tools to MCP resources (each tool is also a resource)
-    let tools = state.tool_registry.list(Some(&ctx.tenant_id));
+    let tools = list_permitted_tools(state, &ctx.tenant_id).await;
     let resources: Vec<serde_json::Value> = tools
         .iter()
         .map(|t| {
@@ -1121,7 +1124,7 @@ async fn handle_logging_set_level(
 /// `resources/read` — read a resource by URI (MCP 2025-03-26)
 ///
 /// Supports `stoa://tools/{name}` URIs, returning the full tool schema as JSON.
-/// Returns ResourceNotFound (-32002) for unknown tools or unsupported URI schemes.
+/// Returns ResourceNotFound (-32002) for unknown or inaccessible tools.
 async fn handle_resources_read(
     state: &AppState,
     request: &JsonRpcRequest,
@@ -1133,7 +1136,7 @@ async fn handle_resources_read(
         .and_then(|p| p.get("uri"))
         .and_then(|v| v.as_str())
     {
-        Some(u) => u.to_string(),
+        Some(u) => u,
         None => {
             return JsonRpcResponse::error(
                 request.id.clone(),
@@ -1145,7 +1148,7 @@ async fn handle_resources_read(
 
     // Only stoa://tools/{name} URIs are supported
     let tool_name = match uri.strip_prefix("stoa://tools/") {
-        Some(n) => n.to_string(),
+        Some(n) => n,
         None => {
             return JsonRpcResponse::error(
                 request.id.clone(),
@@ -1158,13 +1161,9 @@ async fn handle_resources_read(
         }
     };
 
-    // Look up tool in registry
-    let tools = state.tool_registry.list(Some(&ctx.tenant_id));
-    let found = tools.iter().find(|t| t.name == tool_name);
-
-    match found {
+    match read_permitted_tool_resource(state, &ctx.tenant_id, tool_name).await {
         Some(tool) => {
-            let tool_json = serde_json::to_string_pretty(tool).unwrap_or_default();
+            let tool_json = serde_json::to_string_pretty(&tool).unwrap_or_default();
             let result = json!({
                 "contents": [{
                     "uri": uri,

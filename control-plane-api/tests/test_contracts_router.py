@@ -392,7 +392,15 @@ class TestEnableBinding:
         assert resp.json()["protocol"] == "rest"
         assert resp.json()["status"] == "active"
 
-    async def test_enable_binding_sends_persisted_consumer_quota(self, app_with_tenant_admin, monkeypatch):
+    @pytest.mark.parametrize(
+        "policy_fields",
+        [
+            pytest.param({"policies": [CONSUMER_QUOTA_POLICY]}, id="consumer-quota"),
+            pytest.param({"policies": []}, id="empty"),
+            pytest.param({}, id="omitted"),
+        ],
+    )
+    async def test_enable_binding_sends_persisted_policies(self, app_with_tenant_admin, monkeypatch, policy_fields):
         for column in GatewayInstance.__table__.columns:
             if isinstance(column.type, JSONB):
                 monkeypatch.setattr(column, "type", column.type.with_variant(JSON(), "sqlite"))
@@ -441,20 +449,20 @@ class TestEnableBinding:
                     patch.object(adapter, "deploy_contract", wraps=adapter.deploy_contract) as deploy_contract,
                 ):
                     contracts_url = "/v1/tenants/acme/contracts"
-                    policies = [CONSUMER_QUOTA_POLICY]
-                    created = await client.post(contracts_url, json={"name": "payment-service", "policies": policies})
+                    created = await client.post(contracts_url, json={"name": "payment-service", **policy_fields})
                     assert created.status_code == 201
-                    assert created.json()["policies"] == policies
+                    assert created.json()["policies"] == policy_fields.get("policies")
                     contract_id = created.json()["id"]
                     enabled = await client.post(f"{contracts_url}/{contract_id}/bindings", json={"protocol": "rest"})
 
                 assert enabled.status_code == 200
                 deploy_contract.assert_awaited_once()
-                assert deploy_contract.await_args.args[0]["policies"] == policies
                 assert len(gateway_requests) == 1
                 request = gateway_requests[0]
                 assert (request.method, request.url.path) == ("POST", "/admin/contracts")
-                assert json.loads(request.content)["policies"] == policies
+                for payload in (deploy_contract.await_args.args[0], json.loads(request.content)):
+                    assert ("policies" in payload) == ("policies" in policy_fields)
+                    assert payload.get("policies") == policy_fields.get("policies")
         finally:
             await engine.dispose()
 

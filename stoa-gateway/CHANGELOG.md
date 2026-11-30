@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.30](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.29...stoa-gateway-v0.9.30) (2026-11-29)
+
+
+### Bug Fixes
+
+* **gateway:** static musl binary on distroless/static (CAB-2353) ([#3252](https://github.com/stoa-platform/stoa/issues/3252)) ([2985f96](https://github.com/stoa-platform/stoa/commit/2985f96b19122c615b62c8ab0f29bb0fee4f718d))
+
 ## [0.9.29](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.28...stoa-gateway-v0.9.29) (2026-11-29)
 
 

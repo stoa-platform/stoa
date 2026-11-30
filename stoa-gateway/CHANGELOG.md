@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.32](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.31...stoa-gateway-v0.9.32) (2026-11-30)
+
+
+### Bug Fixes
+
+* **gateway:** enforce control-plane tenant ID format at JWT decoding ([#3272](https://github.com/stoa-platform/stoa/issues/3272)) ([4842f16](https://github.com/stoa-platform/stoa/commit/4842f166386da61e4391986e437742937826dd50))
+
 ## [0.9.31](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.30...stoa-gateway-v0.9.31) (2026-11-30)
 
 

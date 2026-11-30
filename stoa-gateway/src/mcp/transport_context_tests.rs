@@ -2746,7 +2746,13 @@ async fn assert_permission_catalog(
             .as_array()
             .unwrap_or_else(|| panic!("missing list for {path} {rpc_method:?}: {response}"))
             .iter()
-            .map(|item| item["name"].as_str().unwrap())
+            .map(|item| {
+                let name = item["name"].as_str().unwrap();
+                if key == "resources" {
+                    assert_eq!(item["uri"], format!("stoa://tools/{name}"), "{path}");
+                }
+                name
+            })
             .collect();
         names.sort_unstable();
         assert_eq!(names, visible, "{path} {rpc_method:?}");
@@ -2792,7 +2798,7 @@ async fn assert_permission_catalog(
 }
 
 #[tokio::test]
-async fn permission_catalog_uses_signed_policy_and_fails_closed() {
+async fn regression_permission_catalog_uses_signed_policy_and_fails_closed() {
     use crate::control_plane::{PolicyTrustStore, ToolPermissionService};
     use tracing::instrument::WithSubscriber;
 
@@ -2841,7 +2847,7 @@ async fn permission_catalog_uses_signed_policy_and_fails_closed() {
 }
 
 #[tokio::test]
-async fn permission_catalog_reads_policy_once_per_request_when_unavailable() {
+async fn regression_permission_catalog_reads_policy_once_per_request_when_unavailable() {
     let fixture = Fixture::new(|_| {}).await;
     fixture
         .state

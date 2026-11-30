@@ -172,6 +172,7 @@ def _contract_to_response(contract: Contract, bindings: list[ProtocolBinding]) -
         version=contract.version,
         status=contract.status,
         openapi_spec_url=contract.openapi_spec_url,
+        policies=contract.policies,
         deprecated_at=contract.deprecated_at,
         sunset_at=contract.sunset_at,
         replacement_contract_id=contract.replacement_contract_id,
@@ -241,6 +242,7 @@ async def create_contract(
         description=request.description,
         version=request.version,
         openapi_spec_url=request.openapi_spec_url,
+        policies=request.model_dump()["policies"],
         status="draft",
         created_by=user.id,
     )
@@ -344,6 +346,7 @@ async def get_contract(
         version=contract.version,
         status=contract.status,
         openapi_spec_url=contract.openapi_spec_url,
+        policies=contract.policies,
         deprecated_at=contract.deprecated_at,
         sunset_at=contract.sunset_at,
         replacement_contract_id=contract.replacement_contract_id,
@@ -385,6 +388,8 @@ async def update_contract(
         contract.status = request.status.value
     if request.openapi_spec_url is not None:
         contract.openapi_spec_url = request.openapi_spec_url
+    if "policies" in request.model_fields_set:
+        contract.policies = request.model_dump()["policies"]
 
     await db.flush()
 
@@ -823,6 +828,8 @@ async def enable_binding(
         "tenant_id": str(contract.tenant_id),
         "endpoints": [],
     }
+    if contract.policies is not None:
+        contract_spec["policies"] = contract.policies
 
     dispatch_errors: list[str] = []
     for gw in gateways:

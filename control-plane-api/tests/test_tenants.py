@@ -9,6 +9,7 @@ Updated to match DB-backed TenantRepository router (no more git_service).
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src.models.tenant import Tenant
@@ -113,9 +114,14 @@ class TestTenantsRouter:
 
     # ============== Create Tenant Tests ==============
 
-    def test_create_tenant_cpi_admin(self, app_with_cpi_admin, mock_db_session):
+    @pytest.mark.parametrize(
+        ("name", "tenant_id"),
+        [("New Tenant", "new-tenant"), ("A" * 65, "a" * 65), ("TENANT_.:-" + "z" * 118, "tenant_.:-" + "z" * 118)],
+        ids=["normalized", "65-characters", "128-characters"],
+    )
+    def test_create_tenant_cpi_admin(self, app_with_cpi_admin, mock_db_session, name, tenant_id):
         """Test CPI Admin can create a new tenant."""
-        created_tenant = _make_tenant("new-tenant", "New Tenant Corp", owner_email="owner@newtenant.com")
+        created_tenant = _make_tenant(tenant_id, "New Tenant Corp", owner_email="owner@newtenant.com")
 
         mock_repo = MagicMock()
         mock_repo.get_by_id = AsyncMock(return_value=None)
@@ -126,7 +132,6 @@ class TestTenantsRouter:
             patch("src.routers.tenants.provision_tenant", new_callable=AsyncMock),
             patch("src.routers.tenants.kafka_service") as mock_kafka,
         ):
-
             mock_kafka.publish = AsyncMock(return_value=True)
             mock_kafka.emit_audit_event = AsyncMock(return_value=True)
 
@@ -134,7 +139,7 @@ class TestTenantsRouter:
                 response = client.post(
                     "/v1/tenants",
                     json={
-                        "name": "New Tenant",
+                        "name": name,
                         "display_name": "New Tenant Corp",
                         "description": "A new test tenant",
                         "owner_email": "owner@newtenant.com",
@@ -143,8 +148,10 @@ class TestTenantsRouter:
 
         assert response.status_code == 200
         data = response.json()
-        assert data["id"] == "new-tenant"
+        assert data["id"] == tenant_id
         assert data["status"] == "active"
+        mock_repo.get_by_id.assert_awaited_once_with(tenant_id)
+        assert mock_repo.create.await_args.args[0].id == tenant_id
 
     def test_create_tenant_403_not_admin(self, app_with_tenant_admin, mock_db_session):
         """Test non-admin cannot create tenant."""

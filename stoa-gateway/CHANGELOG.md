@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.9.32](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.31...stoa-gateway-v0.9.32) (2026-11-30)
+
+
+### Bug Fixes
+
+* **gateway:** enforce control-plane tenant ID format at JWT decoding ([#3272](https://github.com/stoa-platform/stoa/issues/3272)) ([4842f16](https://github.com/stoa-platform/stoa/commit/4842f166386da61e4391986e437742937826dd50))
+
+## [0.9.31](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.30...stoa-gateway-v0.9.31) (2026-11-30)
+
+
+### Bug Fixes
+
+* **gateway:** filter MCP tool catalog with tool permissions ([#3270](https://github.com/stoa-platform/stoa/issues/3270)) ([40c7346](https://github.com/stoa-platform/stoa/commit/40c7346d7b69d9b8b0e0454ad987f392347eae2d))
+* **keycloak:** upgrade base image to 26.8.2 and sign the theme image (CAB-2353) ([#3274](https://github.com/stoa-platform/stoa/issues/3274)) ([7d4fd73](https://github.com/stoa-platform/stoa/commit/7d4fd7355277e5d99a47f8374fb6feec70b05e7b))
+
 ## [0.9.30](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.29...stoa-gateway-v0.9.30) (2026-11-29)
 
 

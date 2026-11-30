@@ -160,6 +160,7 @@ class TenantExportService:
                     sunset_at=contract.sunset_at,
                     deprecation_reason=contract.deprecation_reason,
                     grace_period_days=contract.grace_period_days,
+                    policies=contract.policies,
                     bindings=binding_dicts,
                     created_at=contract.created_at,
                 )
@@ -537,6 +538,9 @@ class TenantImportService:
                         sunset_at=contract.sunset_at,
                         deprecation_reason=contract.deprecation_reason,
                         grace_period_days=contract.grace_period_days,
+                        policies=[policy.model_dump() for policy in contract.policies]
+                        if contract.policies is not None
+                        else None,
                     )
                 )
                 # Import bindings

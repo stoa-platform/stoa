@@ -167,10 +167,10 @@ async def test_existing_write_permissions_are_preserved(
     assert access.sql == access.effects == []
 
 
-async def test_admin_creation_requires_target(access: SimpleNamespace) -> None:
+async def test_admin_creation_rejects_empty_identifier(access: SimpleNamespace) -> None:
     access.user = identity("cpi-admin", None)
     response = await access.client.post(ROOT, json={**CREATE, "name": ""})
-    assert response.status_code == 403
+    assert response.status_code == 422
     assert access.sql == access.effects == []
 
 

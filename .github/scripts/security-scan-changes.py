@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 import subprocess
 from datetime import date
 from pathlib import Path
@@ -17,11 +18,14 @@ AGENT_IMAGES = {
 }
 AGENT_DOCKERFILE = "Dockerfile.agent"
 FULL_SCAN_EVENTS = {"merge_group", "push", "schedule", "workflow_dispatch"}
-# CAB-2711: Keycloak HIGH gate is report-only until 2026-12-31
-# (guava 33.6.0-jre -> 33.7.2, CVE-2026-102554). CRITICAL stays
-# blocking (CAB-2588 / #3103). Remove an entry or let the date pass
-# to make the HIGH gate blocking.
-REPORT_ONLY = {"keycloak"}
+# HIGH findings tolerated by the fixable HIGH+ gate, per component and per
+# vulnerability ID, until REPORT_ONLY_UNTIL. Every other HIGH finding blocks,
+# and CRITICAL always blocks (CAB-2588 / #3103). The findings stay visible in
+# the SARIF report (GitHub Security), which never reads this list.
+# CAB-2711 / CAB-2735: guava 33.6.0-jre ships inside the Keycloak distribution
+# (fixed in 33.7.2) and cannot be replaced cleanly in the image; sqlite-libs is
+# patched in keycloak/Dockerfile and is no longer tolerated.
+REPORT_ONLY = {"keycloak": ("CVE-2026-102554",)}
 REPORT_ONLY_UNTIL = date(2026, 12, 31)
 COMMON = {
     "LICENSE", "NOTICE", ".dockerignore", "scripts/ci/release_legal.py",
@@ -69,13 +73,24 @@ def select_agent_images(event: str, paths: list[str]) -> list[str]:
     )]
 
 
+def high_exceptions(name: str) -> str:
+    """Space-separated vulnerability IDs the HIGH gate tolerates today for a scan target."""
+    if date.today() > REPORT_ONLY_UNTIL:
+        return ""
+    ids = REPORT_ONLY.get(name, ())
+    if not all(re.fullmatch(r"CVE-\d{4}-\d{4,}", vuln) for vuln in ids):
+        raise ValueError(f"Invalid report-only vulnerability ID for {name}: {ids}")
+    return " ".join(ids)
+
+
 def container_matrix(components: list[str], images: list[str]) -> dict[str, list[dict[str, str | bool]]]:
     return {"component": [
         *({"name": c, "path": c, "context": "." if c in WEB else c, "dockerfile": "Dockerfile",
-           "blocking": not (c in REPORT_ONLY and date.today() <= REPORT_ONLY_UNTIL)}
+           "blocking": True, "high_exceptions": high_exceptions(c)}
           for c in components),
         *({"name": name, "path": AGENT_IMAGES[name], "context": AGENT_IMAGES[name],
-           "dockerfile": AGENT_DOCKERFILE, "blocking": True} for name in images),
+           "dockerfile": AGENT_DOCKERFILE, "blocking": True, "high_exceptions": high_exceptions(name)}
+          for name in images),
     ]}
 
 

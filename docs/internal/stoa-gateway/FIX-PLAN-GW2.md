@@ -69,7 +69,7 @@ Ordre choisi selon les dépendances (P1-5 avant P1-6 pour que ConfigError puisse
 ### Bloc 5 — Cosmetic + tracking (P2-8 + P2-11 + P2-12)
 10. **P2-8** : supprimer `default_circuit_breaker_enabled` de `src/config/api_proxy.rs:95-97`. Remplacer l'attr serde par `#[serde(default = "crate::config::defaults::default_true")]` à la ligne 66.
 11. **P2-11** : ajouter `fn validate_path(&self) -> Result<(), ConfigError>` helper dans validate ou skip — décision low priority. **Scope** : si `STOA_CONFIG_ALLOWED_PATHS` est défini, vérifier que `policy_path`, `ip_blocklist_file`, `prompt_cache_watch_dir` commencent par un préfixe autorisé. Sinon pas d'allow-list (soft behavior, backward compat).
-12. **P2-12** — GW-2 added a TODO to track removal of the temporary `per_operation` alias. [CAB-2729](https://linear.app/hlfh-workspace/issue/CAB-2729/gateway-drop-the-deprecated-per-operation-expansion-mode-alias) / [#3305](https://github.com/stoa-platform/stoa/pull/3305) removed it. Set `STOA_TOOL_EXPANSION_MODE=per-op` for per-operation expansion.
+12. **P2-12** — GW-2 added a TODO to track removal of the temporary `per_operation` alias. CAB-2729 / #3305 removed it. Set `STOA_TOOL_EXPANSION_MODE=per-op` for per-operation expansion.
 
 ### Bloc 6 — Tests (P1-7) + docs (P0-3)
 13. **P1-7** : créer `tests/fixtures/config_minimal.yaml`, `tests/fixtures/config_production.yaml` (sans secrets), `tests/fixtures/config_federation.yaml`. Ajouter tests dans `src/config/tests.rs` listés §C.

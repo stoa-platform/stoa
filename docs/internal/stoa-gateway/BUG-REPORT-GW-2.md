@@ -341,7 +341,7 @@ Les 3 champs acceptent n'importe quel chemin : `/etc/passwd`, `../../../`. Pas d
 
 ### P2-12 — Tool expansion alias removal tracking — **FIXED**
 
-GW-2 added a TODO to track removal of the temporary `per_operation` alias. [CAB-2729](https://linear.app/hlfh-workspace/issue/CAB-2729/gateway-drop-the-deprecated-per-operation-expansion-mode-alias) / [#3305](https://github.com/stoa-platform/stoa/pull/3305) removed it and added a regression test that verifies the old value is rejected. Set `STOA_TOOL_EXPANSION_MODE=per-op` for per-operation expansion.
+GW-2 added a TODO to track removal of the temporary `per_operation` alias. CAB-2729 / #3305 removed it and added a regression test that verifies the old value is rejected. Set `STOA_TOOL_EXPANSION_MODE=per-op` for per-operation expansion.
 
 ---
 

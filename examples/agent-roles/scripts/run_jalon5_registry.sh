@@ -44,7 +44,7 @@ docker compose exec -T control-plane-mock python3 -B /app/registry_isolation.py 
 
 echo '=== Checking mock counters ==='
 control_plane_stats="$(docker compose exec -T control-plane-mock python3 -B /app/registry_isolation.py stats)"
-upstream_stats="$(docker compose exec -T upstream-mock cat /tmp/upstream_stats.json)"
+upstream_stats="$(docker compose exec -T upstream-mock python3 -c 'import sys; sys.stdout.write(open(sys.argv[1], encoding="utf-8").read())' /tmp/upstream_stats.json)"
 printf '%s\n%s\n' "$control_plane_stats" "$upstream_stats" |
   python3 -B ./registry_isolation.py counters
 

@@ -117,6 +117,42 @@ def app_with_viewer(app, mock_db_session):
     app.dependency_overrides.clear()
 
 
+@pytest.mark.parametrize("detail", [False, True])
+@pytest.mark.parametrize(
+    ("stored_error", "display_error"),
+    [
+        ("hidden-upstream-error", "Connector operation failed."),
+        ("Failed to discover tools.", "Failed to discover tools."),
+        ("Connector connection test failed.", "Connector connection test failed."),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_tenant_reads_mask_backend_credentials(app_with_tenant_admin, detail, stored_error, display_error):
+    server = _mock_server(
+        base_url="https://hidden-user:dummy-secret@mcp.example.test/hidden-path?hidden-query#hidden-fragment",
+        credential_vault_path="hidden-vault-path",
+        sync_error=stored_error,
+    )
+    with patch("src.routers.tenant_mcp_servers.ExternalMCPServerRepository") as repo:
+        repo.return_value.list_by_tenant = AsyncMock(return_value=([server], 1))
+        repo.return_value.get_by_id = AsyncMock(return_value=server)
+        path = "/v1/tenants/acme/mcp-servers"
+        with TestClient(app_with_tenant_admin) as client:
+            response = client.get(f"{path}/{server.id}" if detail else path)
+
+    assert response.status_code == 200
+    assert "hidden-" not in response.text
+    assert "dummy-secret" not in response.text
+    data = response.json()
+    payload = data if detail else data["servers"][0]
+    assert payload["base_url"] == "https://********@mcp.example.test/********?********#********"
+    assert payload["sync_error"] == display_error
+    assert payload["has_credentials"] is True
+    assert "credentials" not in payload
+    assert "credential_vault_path" not in payload
+
+
 # ============== Tests: List Servers ==============
 
 
@@ -364,6 +400,24 @@ class TestCreateTenantMCPServer:
 class TestUpdateTenantMCPServer:
     """Tests for PUT /v1/tenants/{tenant_id}/mcp-servers/{server_id}."""
 
+    def test_partial_masked_url_is_rejected_without_echoing_input(self, app_with_tenant_admin):
+        server = _mock_server()
+        with patch("src.routers.tenant_mcp_servers.ExternalMCPServerRepository") as repo:
+            repo.return_value.get_by_id = AsyncMock(return_value=server)
+            repo.return_value.update = AsyncMock()
+
+            with TestClient(app_with_tenant_admin) as client:
+                response = client.put(
+                    f"/v1/tenants/acme/mcp-servers/{server.id}",
+                    json={"display_name": "Rejected", "base_url": "https://mcp.example.test/********?hidden-query"},
+                )
+
+        assert response.status_code == 422
+        assert "hidden-query" not in response.text
+        assert server.display_name == "My Linear"
+        assert server.auth_type.value == "bearer_token"
+        repo.return_value.update.assert_not_awaited()
+
     def test_tenant_admin_can_update(self, app_with_tenant_admin, mock_db_session):
         server = _mock_server()
 
@@ -500,7 +554,11 @@ class TestTestConnection:
     def test_tenant_admin_can_test(self, app_with_tenant_admin, mock_db_session):
         server = _mock_server()
         mock_result = MagicMock(
-            success=True, latency_ms=42, error=None, server_info={"name": "linear"}, tools_discovered=5,
+            success=True,
+            latency_ms=42,
+            error=None,
+            server_info={"name": "hidden-upstream-value"},
+            tools_discovered=5,
         )
 
         with (
@@ -525,11 +583,16 @@ class TestTestConnection:
             data = resp.json()
             assert data["success"] is True
             assert data["latency_ms"] == 42
+            assert data["server_info"] is None
 
     def test_devops_can_test(self, app_with_devops, mock_db_session):
         server = _mock_server()
         mock_result = MagicMock(
-            success=True, latency_ms=10, error=None, server_info=None, tools_discovered=0,
+            success=True,
+            latency_ms=10,
+            error=None,
+            server_info=None,
+            tools_discovered=0,
         )
 
         with (
@@ -567,7 +630,11 @@ class TestTestConnection:
     def test_connection_failure(self, app_with_tenant_admin, mock_db_session):
         server = _mock_server(credential_vault_path=None, auth_type="none")
         mock_result = MagicMock(
-            success=False, latency_ms=None, error="Connection refused", server_info=None, tools_discovered=None,
+            success=False,
+            latency_ms=None,
+            error="Upstream returned hidden-backend-secret",
+            server_info=None,
+            tools_discovered=None,
         )
 
         with (
@@ -586,7 +653,9 @@ class TestTestConnection:
 
             assert resp.status_code == 200
             assert resp.json()["success"] is False
-            assert resp.json()["error"] == "Connection refused"
+            assert resp.json()["error"] == "Connector connection test failed."
+            assert "hidden-backend-secret" not in resp.text
+            assert mock_repo.update_health_status.await_args.kwargs["error"] == "Connector connection test failed."
 
 
 # ============== Tests: Sync Tools ==============
@@ -594,6 +663,25 @@ class TestTestConnection:
 
 class TestSyncTools:
     """Tests for POST /v1/tenants/{tenant_id}/mcp-servers/{server_id}/sync-tools."""
+
+    def test_discovery_error_is_logged_stored_and_returned_without_secrets(self, app_with_tenant_admin, caplog):
+        server = _mock_server(credential_vault_path=None)
+        with (
+            patch("src.routers.tenant_mcp_servers.ExternalMCPServerRepository") as repo,
+            patch("src.routers.tenant_mcp_servers.get_mcp_client_service") as mcp_client,
+        ):
+            repo.return_value.get_by_id = AsyncMock(return_value=server)
+            repo.return_value.set_sync_error = AsyncMock()
+            mcp_client.return_value.list_tools = AsyncMock(side_effect=RuntimeError("hidden-backend-secret"))
+
+            with TestClient(app_with_tenant_admin) as client:
+                response = client.post(f"/v1/tenants/acme/mcp-servers/{server.id}/sync-tools")
+
+        assert response.status_code == 500
+        assert response.json()["detail"] == "Failed to discover tools."
+        repo.return_value.set_sync_error.assert_awaited_once_with(server.id, "Failed to discover tools.")
+        assert "Failed to discover tools: RuntimeError" in caplog.text
+        assert "hidden-backend-secret" not in caplog.text
 
     def test_tenant_admin_can_sync(self, app_with_tenant_admin, mock_db_session):
         tool = _mock_tool()

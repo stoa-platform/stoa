@@ -12,7 +12,7 @@ from src.services.gitops_writer.writer import GitOpsWriter
 from tests.services._fakes import InMemoryCatalogGitClient
 
 # Deliberately fictitious credentials; never use real credentials in fixtures.
-SENSITIVE_URL = "https://fixture-user:synthetic-password@example.invalid?token=synthetic-token"
+SENSITIVE_URL = "https://fixture-user:test-password@example.invalid?token=synthetic-token"
 GIT_PATH = "tenants/log-safety/apis/petstore/api.yaml"
 
 
@@ -22,7 +22,7 @@ def _unused_session_factory() -> NoReturn:
 
 def _assert_safe(record: dict) -> None:
     rendered = repr(record)
-    for sensitive in (SENSITIVE_URL, "synthetic-password", "synthetic-token"):
+    for sensitive in (SENSITIVE_URL, "test-password", "synthetic-token"):
         assert sensitive not in rendered
     assert "exc_info" not in record
     assert "exception" not in record

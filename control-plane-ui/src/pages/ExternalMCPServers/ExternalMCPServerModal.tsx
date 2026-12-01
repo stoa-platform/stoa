@@ -8,9 +8,10 @@ import {
   FormError,
 } from '@stoa/shared/components/Field';
 import { Modal, ModalTitle } from '@stoa/shared/components/Modal';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { X } from 'lucide-react';
 import { externalMcpServersService } from '../../services/externalMcpServersApi';
+import { MASKED_CONNECTOR_VALUE } from '../../types';
 import type {
   ExternalMCPServerCreate,
   ExternalMCPServerUpdate,
@@ -39,19 +40,24 @@ const authTypeOptions: { value: ExternalMCPAuthType; label: string; description:
 ];
 
 export function ExternalMCPServerModal({ server, onClose, onSubmit }: ExternalMCPServerModalProps) {
+  const formId = useId();
   const isEdit = !!server;
+  const maskedBaseUrl = server?.base_url.includes(MASKED_CONNECTOR_VALUE)
+    ? server.base_url
+    : undefined;
 
   const [formData, setFormData] = useState<ExternalMCPServerCreate>({
     name: server?.name || '',
     display_name: server?.display_name || '',
     description: server?.description || '',
     icon: server?.icon || '',
-    base_url: server?.base_url || '',
+    base_url: maskedBaseUrl ? '' : (server?.base_url ?? ''),
     transport: server?.transport || 'sse',
     auth_type: server?.auth_type || 'none',
     tool_prefix: server?.tool_prefix || '',
     credentials: {},
   });
+  const credentialsConfigured = server?.has_credentials && server.auth_type === formData.auth_type;
 
   const [credentialApiKey, setCredentialApiKey] = useState('');
   const [credentialBearerToken, setCredentialBearerToken] = useState('');
@@ -69,6 +75,10 @@ export function ExternalMCPServerModal({ server, onClose, onSubmit }: ExternalMC
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (formData.base_url.includes(MASKED_CONNECTOR_VALUE)) {
+      setError('Enter the full base URL.');
+      return;
+    }
     setLoading(true);
     setError(null);
 
@@ -88,7 +98,15 @@ export function ExternalMCPServerModal({ server, onClose, onSubmit }: ExternalMC
         credentials,
       };
 
-      await onSubmit(submitData);
+      if (server) {
+        const { base_url, ...update } = submitData;
+        await onSubmit({
+          ...update,
+          base_url: base_url && base_url !== server.base_url ? base_url : undefined,
+        });
+      } else {
+        await onSubmit(submitData);
+      }
     } catch (err: any) {
       setError(err.message || 'Failed to save server');
     } finally {
@@ -143,6 +161,7 @@ export function ExternalMCPServerModal({ server, onClose, onSubmit }: ExternalMC
 
         {/* Form */}
         <Form
+          id={formId}
           error={error}
           onSubmit={handleSubmit}
           className="flex-1 overflow-y-auto p-6 space-y-5"
@@ -207,15 +226,15 @@ export function ExternalMCPServerModal({ server, onClose, onSubmit }: ExternalMC
           {/* Base URL */}
           <Field>
             <FieldLabel className="block text-sm font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-              Base URL <span className="text-red-500">*</span>
+              Base URL {!maskedBaseUrl && <span className="text-red-500">*</span>}
             </FieldLabel>
             <FieldInput
               type="url"
               value={formData.base_url}
               onChange={(e) => setFormData({ ...formData, base_url: e.target.value })}
               className="w-full border border-neutral-300 dark:border-neutral-600 rounded-lg px-3 py-2 bg-white dark:bg-neutral-700 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-              placeholder="https://mcp.linear.app/sse"
-              required
+              placeholder={maskedBaseUrl ?? 'https://mcp.linear.app/sse'}
+              required={!maskedBaseUrl}
             />
           </Field>
 
@@ -270,7 +289,7 @@ export function ExternalMCPServerModal({ server, onClose, onSubmit }: ExternalMC
                 value={credentialApiKey}
                 onChange={(e) => setCredentialApiKey(e.target.value)}
                 className="w-full border border-neutral-300 dark:border-neutral-600 rounded-lg px-3 py-2 bg-white dark:bg-neutral-700 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                placeholder="Enter API key"
+                placeholder={credentialsConfigured ? MASKED_CONNECTOR_VALUE : 'Enter API key'}
               />
               <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
                 Encrypted at rest. Leave empty to keep existing.
@@ -289,7 +308,7 @@ export function ExternalMCPServerModal({ server, onClose, onSubmit }: ExternalMC
                 value={credentialBearerToken}
                 onChange={(e) => setCredentialBearerToken(e.target.value)}
                 className="w-full border border-neutral-300 dark:border-neutral-600 rounded-lg px-3 py-2 bg-white dark:bg-neutral-700 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                placeholder="Enter bearer token"
+                placeholder={credentialsConfigured ? MASKED_CONNECTOR_VALUE : 'Enter bearer token'}
               />
               <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
                 Encrypted at rest. Leave empty to keep existing.
@@ -314,7 +333,7 @@ export function ExternalMCPServerModal({ server, onClose, onSubmit }: ExternalMC
                     setCredentialOAuth2({ ...credentialOAuth2, client_id: e.target.value })
                   }
                   className="w-full border border-neutral-300 dark:border-neutral-600 rounded px-3 py-2 text-sm bg-white dark:bg-neutral-600 dark:text-white"
-                  placeholder="Client ID"
+                  placeholder={credentialsConfigured ? MASKED_CONNECTOR_VALUE : 'Client ID'}
                 />
               </Field>
               <Field>
@@ -328,7 +347,7 @@ export function ExternalMCPServerModal({ server, onClose, onSubmit }: ExternalMC
                     setCredentialOAuth2({ ...credentialOAuth2, client_secret: e.target.value })
                   }
                   className="w-full border border-neutral-300 dark:border-neutral-600 rounded px-3 py-2 text-sm bg-white dark:bg-neutral-600 dark:text-white"
-                  placeholder="Client Secret"
+                  placeholder={credentialsConfigured ? MASKED_CONNECTOR_VALUE : 'Client Secret'}
                 />
               </Field>
               <Field>
@@ -430,6 +449,7 @@ export function ExternalMCPServerModal({ server, onClose, onSubmit }: ExternalMC
             </button>
             <button
               type="submit"
+              form={formId}
               disabled={loading}
               className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50"
             >

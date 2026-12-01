@@ -13789,6 +13789,12 @@ export interface components {
             environment: string | null;
             /** Gateway Instance Id */
             gateway_instance_id?: string | null;
+            /**
+             * Has Credentials
+             * @description Whether backend credentials are configured
+             * @default false
+             */
+            has_credentials: boolean;
             /** @default unknown */
             health_status: components["schemas"]["HealthStatusEnum"];
             /** Icon */
@@ -13919,6 +13925,12 @@ export interface components {
             environment: string | null;
             /** Gateway Instance Id */
             gateway_instance_id?: string | null;
+            /**
+             * Has Credentials
+             * @description Whether backend credentials are configured
+             * @default false
+             */
+            has_credentials: boolean;
             /** @default unknown */
             health_status: components["schemas"]["HealthStatusEnum"];
             /** Icon */

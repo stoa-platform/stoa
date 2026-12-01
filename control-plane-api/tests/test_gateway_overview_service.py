@@ -310,13 +310,13 @@ async def test_metrics_partial(mock_db_session):
 @pytest.mark.asyncio
 async def test_redacts_sensitive_values(mock_db_session):
     gw = _gateway()
-    cat = _catalog(api_metadata={"backend_url": "https://user:pass@users.internal/v1?token=abc"})
+    cat = _catalog(api_metadata={"backend_url": "https://user:dummy-secret@users.internal/v1?token=abc"})
     dep = _deployment(
         cat.id,
         gw.id,
         desired_state={
             "spec_hash": "sha256:redacted",
-            "backend_url": "https://user:pass@users.internal/v1?token=abc",
+            "backend_url": "https://user:dummy-secret@users.internal/v1?token=abc",
         },
     )
     pol = _policy(
@@ -331,7 +331,7 @@ async def test_redacts_sensitive_values(mock_db_session):
 
     assert "super-secret" not in rendered
     assert "Bearer abc" not in rendered
-    assert "user:pass" not in rendered
+    assert "user:dummy-secret" not in rendered
     assert "token=abc" not in rendered
 
 

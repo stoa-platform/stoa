@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.16.4](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.16.3...control-plane-api-v1.16.4) (2026-12-01)
+
+
+### Bug Fixes
+
+* **control-plane:** prompt with tenant model (CAB-2718) ([#3286](https://github.com/stoa-platform/stoa/issues/3286)) ([e1284a4](https://github.com/stoa-platform/stoa/commit/e1284a4b95cd907c4bb04b5f16842c6a3927047b))
+
 ## [1.16.3](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.16.2...control-plane-api-v1.16.3) (2026-11-30)
 
 

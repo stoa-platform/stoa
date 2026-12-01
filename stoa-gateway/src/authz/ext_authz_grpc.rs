@@ -2,6 +2,7 @@
 //! context_extensions identify the route installed by the trusted xDS server.
 use super::proto::{envoy, google};
 use crate::auth::jwt::{JwtError, JwtValidator};
+use crate::auth::tenant::is_identity_header;
 use crate::mode::decision::{Decision, DecisionEngine, DecisionInput, DecisionPrincipal};
 use axum::http;
 use envoy::config::core::v3::{
@@ -158,7 +159,7 @@ impl ExtAuthzService {
         }
         let mut remove: Vec<String> = headers
             .keys()
-            .filter(|key| identity_header(key))
+            .filter(|key| is_identity_header(key))
             .cloned()
             .collect();
         // Always overwrite optional identities too, even when the JWT has no roles/scopes.
@@ -166,7 +167,7 @@ impl ExtAuthzService {
             ["x-user-id", "x-user-roles", "x-user-scopes", "x-tenant-id"].map(str::to_owned),
         );
         headers.retain(|key, _| {
-            !identity_header(key)
+            !is_identity_header(key)
                 && !matches!(
                     key.as_str(),
                     "authorization" | "cookie" | "proxy-authorization"
@@ -215,13 +216,6 @@ impl ExtAuthzService {
         decision.headers_to_remove.extend(remove);
         response_from(decision)
     }
-}
-
-fn identity_header(key: &str) -> bool {
-    key.starts_with("x-stoa-")
-        || key.starts_with("x-ext-authz-")
-        || key.starts_with("x-user-")
-        || matches!(key, "x-tenant-id" | "x-tenant")
 }
 
 fn header(key: &str, value: &str) -> Option<HeaderValueOption> {

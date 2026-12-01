@@ -3599,3 +3599,75 @@ async fn regression_unknown_alias_never_executes() {
         );
     }
 }
+
+#[tokio::test]
+async fn regression_a2a_bridge_rejects_foreign_dynamic_tools_and_unresolved_aliases() {
+    use crate::control_plane::{PolicyTrustStore, ToolPermissionService};
+    use axum::http::HeaderMap;
+
+    let files = tempfile::tempdir().unwrap();
+    let mut state = AppState::new(Config {
+        environment_explicit: true,
+        audit_spool_dir: files.path().join("spool"),
+        ..Config::default()
+    });
+    for (name, tenant) in [("local_tool", "local"), ("foreign_tool", "tenant-b")] {
+        state.tool_registry.register(Arc::new(DynamicTool::new(
+            name,
+            "Tenant-scoped test tool",
+            "https://example.invalid",
+            "GET",
+            empty_schema(),
+            tenant,
+        )));
+    }
+    for (alias, canonical) in [
+        ("local_alias", "local_tool"),
+        ("foreign_alias", "foreign_tool"),
+        ("dangling_alias", "missing_tool"),
+    ] {
+        state.tool_registry.register_alias(alias, canonical);
+    }
+
+    let trust = files.path().join("policy-trust.json");
+    std::fs::write(&trust, VALID_JWKS).unwrap();
+    let claims = policy::claims(
+        "local",
+        json!([
+            {"mcp_server": "a", "tool": "local_tool", "allowed": true},
+            {"mcp_server": "a", "tool": "local_alias", "allowed": true},
+            {"mcp_server": "a", "tool": "foreign_tool", "allowed": true},
+            {"mcp_server": "a", "tool": "foreign_alias", "allowed": true},
+            {"mcp_server": "a", "tool": "dangling_alias", "allowed": true},
+            {"mcp_server": "a", "tool": "undeclared_alias", "allowed": true}
+        ]),
+    );
+    std::fs::write(files.path().join("local.jws"), policy::sign(&claims)).unwrap();
+    let permissions = ToolPermissionService::new(
+        state.http_client.clone(),
+        "",
+        std::time::Duration::from_secs(60),
+    )
+    .with_local_artifacts_dir(files.path())
+    .with_trust_store(Some(PolicyTrustStore::open(trust)));
+    state.tool_permissions = Some(Arc::new(permissions));
+
+    let headers = HeaderMap::new();
+    let (_, tool) = super::handlers::request_tool_context(&state, &headers, "local_alias")
+        .await
+        .unwrap();
+    assert_eq!(tool.name(), "local_tool");
+    assert_eq!(tool.tenant_id(), Some("local"));
+    for name in [
+        "foreign_tool",
+        "foreign_alias",
+        "dangling_alias",
+        "undeclared_alias",
+    ] {
+        let decision = super::handlers::request_tool_context(&state, &headers, name).await;
+        assert!(
+            matches!(decision, Err((StatusCode::NOT_FOUND, "Tool not found"))),
+            "expected the registered tenant to hide {name}"
+        );
+    }
+}

@@ -49,6 +49,7 @@ changes are covered by the version sections below and by the per-component
 
 ### Security
 
+- MCP calls require both the requested and canonical tool names to be allowed by the same federation or GuardrailPolicy allowlist snapshot. Signed agent role policies require both names too. A2A resolves tools and aliases within the authenticated tenant (CAB-2430).
 - Tenant access decisions are centralised in the control plane and applied to resources, policies, subscriptions, federation, tenant certificate authorities, billing and quota, MCP servers and tool permissions (#2878, #2918, #2921, #2936, #3009, #3018, #3021, #3022, #3024, #3025, #3029).
 - Tenant claims are validated, and tenant administrators without a tenant are rejected before repository access (#2917, #3014).
 - The gateway ignores client-supplied tenant headers in MCP transports and ext-authz input, and derives the SOAP tenant and A2A ownership from verified claims (#3010, #3011, #3013, #3016).

@@ -10337,6 +10337,12 @@
             ],
             "title": "Gateway Instance Id"
           },
+          "has_credentials": {
+            "default": false,
+            "description": "Whether backend credentials are configured",
+            "title": "Has Credentials",
+            "type": "boolean"
+          },
           "health_status": {
             "$ref": "#/components/schemas/HealthStatusEnum",
             "default": "unknown"
@@ -10663,6 +10669,12 @@
               }
             ],
             "title": "Gateway Instance Id"
+          },
+          "has_credentials": {
+            "default": false,
+            "description": "Whether backend credentials are configured",
+            "title": "Has Credentials",
+            "type": "boolean"
           },
           "health_status": {
             "$ref": "#/components/schemas/HealthStatusEnum",

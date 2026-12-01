@@ -713,6 +713,8 @@ export interface ApplicationDiffResponse {
 // External MCP Server Types
 // =============================================================================
 
+export const MASKED_CONNECTOR_VALUE = '********';
+
 export type ExternalMCPTransport = 'sse' | 'http' | 'websocket';
 export type ExternalMCPAuthType = 'none' | 'api_key' | 'bearer_token' | 'oauth2';
 export type ExternalMCPHealthStatus = 'unknown' | 'healthy' | 'degraded' | 'unhealthy';
@@ -737,6 +739,7 @@ export interface ExternalMCPServer {
   base_url: string;
   transport: ExternalMCPTransport;
   auth_type: ExternalMCPAuthType;
+  has_credentials?: boolean;
   tool_prefix?: string;
   enabled: boolean;
   is_platform?: boolean;

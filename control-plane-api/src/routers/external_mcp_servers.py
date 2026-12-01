@@ -31,6 +31,8 @@ from ..repositories.external_mcp_server import (
     ExternalMCPServerToolRepository,
 )
 from ..schemas.external_mcp_server import (
+    CONNECTION_TEST_FAILED,
+    TOOL_DISCOVERY_FAILED,
     AuthTypeEnum,
     ExternalMCPServerCreate,
     ExternalMCPServerDetailResponse,
@@ -51,6 +53,7 @@ from ..schemas.external_mcp_server import (
 )
 from ..services.mcp_client import get_mcp_client_service
 from ..services.vault_client import get_vault_client
+from ._mcp_server_validation import connector_url_update
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +76,7 @@ def _has_tenant_access(user: User, tenant_id: str | None) -> bool:
 
 def _convert_server_to_response(server: ExternalMCPServer) -> ExternalMCPServerResponse:
     """Convert SQLAlchemy model to response schema."""
+    auth_type = AuthTypeEnum(server.auth_type.value)
     return ExternalMCPServerResponse(
         id=server.id,
         name=server.name,
@@ -81,7 +85,8 @@ def _convert_server_to_response(server: ExternalMCPServer) -> ExternalMCPServerR
         icon=server.icon,
         base_url=server.base_url,
         transport=TransportTypeEnum(server.transport.value),
-        auth_type=AuthTypeEnum(server.auth_type.value),
+        auth_type=auth_type,
+        has_credentials=bool(server.credential_vault_path and auth_type != AuthTypeEnum.NONE),
         tool_prefix=server.tool_prefix,
         enabled=server.enabled,
         is_platform=server.is_platform,
@@ -102,41 +107,8 @@ def _convert_server_to_response(server: ExternalMCPServer) -> ExternalMCPServerR
 def _convert_server_to_detail_response(server: ExternalMCPServer) -> ExternalMCPServerDetailResponse:
     """Convert SQLAlchemy model to detail response schema with tools."""
     return ExternalMCPServerDetailResponse(
-        id=server.id,
-        name=server.name,
-        display_name=server.display_name,
-        description=server.description,
-        icon=server.icon,
-        base_url=server.base_url,
-        transport=TransportTypeEnum(server.transport.value),
-        auth_type=AuthTypeEnum(server.auth_type.value),
-        tool_prefix=server.tool_prefix,
-        enabled=server.enabled,
-        is_platform=server.is_platform,
-        health_status=HealthStatusEnum(server.health_status.value),
-        last_health_check=server.last_health_check,
-        last_sync_at=server.last_sync_at,
-        sync_error=server.sync_error,
-        tenant_id=server.tenant_id,
-        environment=server.environment,
-        gateway_instance_id=server.gateway_instance_id,
-        tools_count=len(server.tools) if server.tools else 0,
-        created_at=server.created_at,
-        updated_at=server.updated_at,
-        created_by=server.created_by,
-        tools=[
-            ExternalMCPServerToolResponse(
-                id=tool.id,
-                name=tool.name,
-                namespaced_name=tool.namespaced_name,
-                display_name=tool.display_name,
-                description=tool.description,
-                input_schema=tool.input_schema,
-                enabled=tool.enabled,
-                synced_at=tool.synced_at,
-            )
-            for tool in (server.tools or [])
-        ],
+        **_convert_server_to_response(server).model_dump(),
+        tools=[_convert_tool_to_response(tool) for tool in (server.tools or [])],
     )
 
 
@@ -216,6 +188,7 @@ async def create_server(
         raise HTTPException(
             status_code=403, detail="Cannot create platform-wide servers (tenant_id=null) without CPI admin role"
         )
+    connector_url_update(request.base_url)
 
     repo = ExternalMCPServerRepository(db)
 
@@ -262,8 +235,8 @@ async def create_server(
         logger.info(f"Created external MCP server '{server.name}' by {user.email}")
     except Exception as e:
         await db.rollback()
-        logger.error(f"Failed to create external MCP server: {e}")
-        raise HTTPException(status_code=500, detail="Failed to create server")
+        logger.error("Failed to create external MCP server: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to create server") from None
 
     return _convert_server_to_response(server)
 
@@ -311,6 +284,8 @@ async def update_server(
     if not _has_tenant_access(user, server.tenant_id):
         raise HTTPException(status_code=403, detail="Access denied")
 
+    base_url = connector_url_update(request.base_url, current_url=server.base_url)
+
     # Update fields
     if request.display_name is not None:
         server.display_name = request.display_name
@@ -318,8 +293,8 @@ async def update_server(
         server.description = request.description
     if request.icon is not None:
         server.icon = request.icon
-    if request.base_url is not None:
-        server.base_url = request.base_url
+    if base_url is not None:
+        server.base_url = base_url
     if request.transport is not None:
         server.transport = ExternalMCPTransport(request.transport.value)
     if request.auth_type is not None:
@@ -356,8 +331,8 @@ async def update_server(
         logger.info(f"Updated external MCP server '{server.name}' by {user.email}")
     except Exception as e:
         await db.rollback()
-        logger.error(f"Failed to update external MCP server: {e}")
-        raise HTTPException(status_code=500, detail="Failed to update server")
+        logger.error("Failed to update external MCP server: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to update server") from None
 
     return _convert_server_to_response(server)
 
@@ -389,7 +364,7 @@ async def delete_server(
             vault = get_vault_client()
             await vault.delete_credential(str(server.id))
         except Exception as e:
-            logger.warning(f"Failed to delete credentials from Vault: {e}")
+            logger.warning("Failed to delete credentials from Vault: %s", type(e).__name__)
             # Continue with deletion even if Vault cleanup fails
 
     try:
@@ -398,8 +373,8 @@ async def delete_server(
         logger.info(f"Deleted external MCP server '{server.name}' by {user.email}")
     except Exception as e:
         await db.rollback()
-        logger.error(f"Failed to delete external MCP server: {e}")
-        raise HTTPException(status_code=500, detail="Failed to delete server")
+        logger.error("Failed to delete external MCP server: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to delete server") from None
 
 
 @admin_router.post("/{server_id}/test-connection", response_model=TestConnectionResponse)
@@ -427,7 +402,7 @@ async def test_connection(
             vault = get_vault_client()
             credentials = await vault.retrieve_credential(str(server.id))
         except Exception as e:
-            logger.warning(f"Vault unavailable — testing connection without credentials: {e}")
+            logger.warning("Vault unavailable — testing connection without credentials: %s", type(e).__name__)
 
     # Test connection
     mcp_client = get_mcp_client_service()
@@ -440,18 +415,18 @@ async def test_connection(
 
     # Update health status
     health_status = ExternalMCPHealthStatus.HEALTHY if result.success else ExternalMCPHealthStatus.UNHEALTHY
+    error = None if result.success else CONNECTION_TEST_FAILED
     await repo.update_health_status(
         server_id=server.id,
         status=health_status,
-        error=result.error,
+        error=error,
     )
     await db.commit()
 
     return TestConnectionResponse(
         success=result.success,
         latency_ms=result.latency_ms,
-        error=result.error,
-        server_info=result.server_info,
+        error=error,
         tools_discovered=result.tools_discovered,
     )
 
@@ -481,7 +456,7 @@ async def sync_tools(
             vault = get_vault_client()
             credentials = await vault.retrieve_credential(str(server.id))
         except Exception as e:
-            logger.warning(f"Vault unavailable — syncing tools without credentials: {e}")
+            logger.warning("Vault unavailable — syncing tools without credentials: %s", type(e).__name__)
 
     # Discover tools — platform servers use configured gateway URL instead of sentinel
     sync_url = settings.MCP_GATEWAY_URL if server.is_platform else server.base_url
@@ -494,10 +469,10 @@ async def sync_tools(
             credentials=credentials,
         )
     except Exception as e:
-        logger.error(f"Failed to discover tools: {e}")
-        await repo.set_sync_error(server.id, str(e))
+        logger.error("Failed to discover tools: %s", type(e).__name__)
+        await repo.set_sync_error(server.id, TOOL_DISCOVERY_FAILED)
         await db.commit()
-        raise HTTPException(status_code=500, detail=f"Failed to discover tools: {e}")
+        raise HTTPException(status_code=500, detail=TOOL_DISCOVERY_FAILED) from None
 
     # Convert to tool models with namespacing
     tool_prefix = server.tool_prefix or server.name

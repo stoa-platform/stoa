@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.36](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.35...stoa-gateway-v0.9.36) (2026-12-01)
+
+
+### Bug Fixes
+
+* **gateway:** gateway tests control plane url test (CAB-2752) ([#3321](https://github.com/stoa-platform/stoa/issues/3321)) ([ce1290a](https://github.com/stoa-platform/stoa/commit/ce1290a7284e3184633b737af1971547808a0f73))
+* **gateway:** keep rate (CAB-2753) ([#3320](https://github.com/stoa-platform/stoa/issues/3320)) ([4f8ea95](https://github.com/stoa-platform/stoa/commit/4f8ea95a8b4669d913bc4bfdcc6a91462383bd24))
+
 ## [0.9.35](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.34...stoa-gateway-v0.9.35) (2026-12-01)
 
 

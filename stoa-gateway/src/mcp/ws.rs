@@ -708,6 +708,7 @@ mod tests {
             let mut original = HeaderMap::new();
             original.insert(alias, HeaderValue::from_static("client-tenant"));
             original.insert("x-tenant-hint", HeaderValue::from_static("metadata"));
+            let ignored_before = counter.get();
             let headers = build_headers_from_token(
                 &original,
                 HeaderValue::from_static("Bearer selected"),
@@ -715,6 +716,7 @@ mod tests {
             );
             assert!(!headers.contains_key("x-tenant"), "{alias}");
             assert_eq!(headers["x-tenant-hint"], "metadata");
+            assert_eq!(counter.get(), ignored_before + 1, "{alias}");
         }
     }
 

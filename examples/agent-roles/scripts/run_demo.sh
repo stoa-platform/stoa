@@ -210,7 +210,7 @@ fi
 
 stage="vérification des compteurs amont"
 [[ "$show_mode" == 0 && "$preview_mode" == 0 ]] || stage="upstream mock check"
-stats="$(step docker compose exec -T upstream-mock cat /tmp/upstream_stats.json 2>/dev/null)"
+stats="$(step docker compose exec -T upstream-mock python3 -c 'import sys; sys.stdout.write(open(sys.argv[1], encoding="utf-8").read())' /tmp/upstream_stats.json 2>/dev/null)"
 expected_refunds=2
 if [[ "$preview_mode" == 1 ]]; then
   expected_refunds=1

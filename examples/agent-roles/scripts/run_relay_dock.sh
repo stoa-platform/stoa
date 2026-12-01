@@ -198,7 +198,7 @@ stage="démarrage du broker stoactl relay serve dans relay-broker"
 : > "$runtime_root/op/broker.log"
 chmod 0600 "$runtime_root/op/broker.log"
 docker compose exec -T relay-broker \
-  env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/run/stoa-relay/op/home LC_ALL=C \
+  python3 -c 'import os, sys; os.execve(sys.argv[1], sys.argv[1:], {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/run/stoa-relay/op/home", "LC_ALL": "C"})' \
   /usr/local/bin/stoactl relay serve --config /run/stoa-relay/op/relay-config.json \
   >"$runtime_root/op/broker.log" 2>&1 &
 broker_exec_pid=$!
@@ -251,7 +251,7 @@ step docker compose exec -T relay-child \
 printf '5/6  Enfant       · netns distinct + lo seul UP + 0 IP/route externe + refus DNS/IP/docker.sock/op/parent, 80 € et C-2077 refusés, 25 € accepté (%ss)\n' "$SECONDS"
 
 stage="vérification des compteurs amont"
-stats="$(step docker compose exec -T upstream-mock cat /tmp/upstream_stats.json 2>/dev/null)"
+stats="$(step docker compose exec -T upstream-mock python3 -c 'import sys; sys.stdout.write(open(sys.argv[1], encoding="utf-8").read())' /tmp/upstream_stats.json 2>/dev/null)"
 printf '%s\n' "$stats" | step python3 -B ./scripts/relay_dock_smoke.py verify-upstream
 printf '6/6  Amont        · 2 remboursements simulés authentifiés, 0 en-tête Authorization appelant reçu (%ss)\n' "$SECONDS"
 

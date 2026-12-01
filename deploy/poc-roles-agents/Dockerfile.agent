@@ -1,15 +1,107 @@
+# syntax=docker/dockerfile:1
+
+# ==============================================================================
+# PoC agent roles image: multi-stage build onto a distroless runtime (CAB-2703)
+# ==============================================================================
+#
+# Same layout as control-plane-api/Dockerfile (CAB-2353) and
+# examples/agent-roles/Dockerfile.agent:
+#
+#   1. builder       python:3.12-slim: installs the hash-locked dependencies
+#                    (cryptography, cffi, pycparser) into /usr/local next to
+#                    CPython, then drops pip and the extension modules whose
+#                    system libraries are not shipped.
+#   2. runtime-libs  debian:trixie-slim: downloads the few shared libraries
+#                    CPython and the wheels load, and records them in
+#                    /var/lib/dpkg/status.d so image scanners still see them.
+#   3. runtime       gcr.io/distroless/cc-debian13: glibc, OpenSSL, libgcc,
+#                    libstdc++, zlib, CA certificates. No shell, no package
+#                    manager, no coreutils (no sleep, cat, env, chmod...).
+#
+# gcr.io/distroless/python3-* is not used: it ships Debian's own Python
+# (3.13 on Debian 13), not the 3.12 these scripts and CI target, and its
+# packages carry more scanner findings. cryptography and cffi are native
+# extensions, hence CPython on distroless/cc.
+#
+# Everything run in this image must be started in exec form with python3:
+# there is no /bin/sh.
+#
+# No HEALTHCHECK: the image is shared by the idle agent services and the
+# upstream mock. The default command only idles, so there is nothing to probe;
+# a service that listens on a port declares its own exec-form Python
+# healthcheck in Compose.
+# ==============================================================================
+
+# --- Stage 1: dependencies ----------------------------------------------------
 # python:3.12-slim
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS builder
 
+# pip is removed afterwards: not needed at runtime, and this keeps its vendored
+# libraries out of the scanned image.
 COPY requirements-agent.txt /tmp/requirements-agent.txt
-RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements-agent.txt \
-    && rm /tmp/requirements-agent.txt \
-    && groupadd -r -g 1000 agent \
-    && useradd -r -u 1000 -g agent -d /app agent
+RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements-agent.txt && \
+    rm /tmp/requirements-agent.txt && \
+    pip uninstall -y pip && \
+    rm -rf /usr/local/lib/python3.12/ensurepip /usr/local/bin/pip*
 
+# Drop the extension modules whose system libraries the runtime does not
+# carry: SQLite, dbm/gdbm, curses, readline, Tk, and libuuid (the uuid module
+# falls back to its pure Python implementation).
+RUN cd /usr/local/lib/python3.12/lib-dynload && \
+    rm -f _sqlite3.*.so _dbm.*.so _gdbm.*.so _curses.*.so _curses_panel.*.so \
+          readline.*.so _tkinter.*.so _uuid.*.so && \
+    mkdir -p /rootfs-app/app
+
+# --- Stage 2: shared libraries loaded by CPython and the wheels ----------------
+# ldd over /usr/local: libbz2 (bz2), libffi (ctypes), liblzma (lzma) and
+# libcrypt (crypt). glibc, OpenSSL, zlib, libzstd, libgcc and libstdc++ come with
+# the distroless base. The cffi and cryptography wheels bundle their own
+# libffi and OpenSSL.
+# Versions are pinned to the trixie packages current for this base digest; a
+# Debian update makes the download fail and must be reviewed with the bump.
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime-libs
+WORKDIR /debs
+RUN apt-get update && \
+    apt-get download libbz2-1.0=1.0.8-6 libffi8=3.4.8-2 liblzma5=5.8.1-1+deb13u2 \
+      libcrypt1=1:4.4.38-1 && \
+    mkdir -p /rootfs/var/lib/dpkg/status.d && \
+    for deb in ./*.deb; do \
+      pkg="$(dpkg-deb --field "$deb" Package)" && \
+      dpkg-deb --extract "$deb" /rootfs && \
+      dpkg-deb --field "$deb" > "/rootfs/var/lib/dpkg/status.d/$pkg" ; \
+    done && \
+    find /rootfs/usr/share/doc -type f ! -name copyright -delete && \
+    rm -rf /rootfs/usr/share/lintian /rootfs/usr/share/man /var/lib/apt/lists/*
+
+# --- Stage 3: runtime ------------------------------------------------------------
+FROM gcr.io/distroless/cc-debian13@sha256:e8343d4a7da8bb210df0c3ea29de38bbadbba6c773bed0cd8bde506fca3a5c44 AS runtime
+
+COPY --from=runtime-libs /rootfs/ /
+COPY --from=builder /usr/local/ /usr/local/
+
+# /app and the scripts stay owned by UID 1000, as before (the base has no
+# passwd entry for it, and k8s runAsNonRoot checks the number).
+COPY --from=builder --chown=1000:1000 /rootfs-app/ /
 WORKDIR /app
-COPY agent_harness.py agent_pipes.py jalon12.py jalon3.py revocation_saturation.py upstream_mock.py /app/
-RUN chown -R agent:agent /app
+COPY --chown=1000:1000 agent_harness.py agent_pipes.py jalon12.py jalon3.py revocation_saturation.py upstream_mock.py /app/
 
+# CPython lives in /usr/local (python:3.12-slim layout). The base has no
+# ld.so.cache, so libpython is found through LD_LIBRARY_PATH. HOME matches the
+# former agent user's home. SSL_CERT_FILE points Python's ssl module at the CA
+# bundle shipped by the distroless base for HTTPS calls.
+ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin \
+    LD_LIBRARY_PATH=/usr/local/lib \
+    LANG=C.UTF-8 \
+    HOME=/app \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+# Non-root, numeric UID and GID (k8s runAsNonRoot checks the number).
 USER 1000:1000
-CMD ["sleep", "infinity"]
+
+# Idle until stopped, without a shell or a sleep binary: the scenarios run their
+# scripts with "docker compose exec". PID 1 ignores signals that have no
+# handler, so SIGTERM and SIGINT are handled explicitly to stop promptly.
+ENTRYPOINT []
+CMD ["python3", "-c", "import signal, sys; signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); signal.signal(signal.SIGINT, lambda *_: sys.exit(0)); signal.pause()"]

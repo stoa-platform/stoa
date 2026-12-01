@@ -986,7 +986,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn regression_signed_null_tenant_claim_returns_forbidden() {
+    async fn regression_signed_null_tenant_claim_returns_forbidden_with_tenant_required_body() {
         use crate::auth::middleware::{auth_middleware, AuthState};
         use crate::auth::oidc::OidcProviderConfig;
         use axum::{

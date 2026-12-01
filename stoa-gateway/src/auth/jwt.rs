@@ -986,11 +986,11 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn regression_signed_null_tenant_claim_returns_forbidden() {
+    async fn regression_signed_null_tenant_claim_returns_forbidden_with_tenant_required_body() {
         use crate::auth::middleware::{auth_middleware, AuthState};
         use crate::auth::oidc::OidcProviderConfig;
         use axum::{
-            body::Body,
+            body::{to_bytes, Body},
             http::{Request, StatusCode},
             routing::get,
             Router,
@@ -1046,6 +1046,16 @@ pub(crate) mod tests {
             assert_eq!(
                 response.status(),
                 StatusCode::FORBIDDEN,
+                "claims {overrides}"
+            );
+            let body = to_bytes(response.into_body(), 1024).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                body,
+                serde_json::json!({
+                    "error": "forbidden",
+                    "message": "A tenant claim is required",
+                }),
                 "claims {overrides}"
             );
         }

@@ -70,6 +70,72 @@ def test_non_pr_events_scan_every_component(event: str) -> None:
         event, ["docs/only.md"], sast=True) == list(COMPONENTS)
 
 
+AGENT_IMAGES = {"agent-roles": "examples/agent-roles",
+                "poc-roles-agents": "deploy/poc-roles-agents"}
+
+
+def select_images(event: str, paths: list[str]) -> list[str]:
+    return runpy.run_path(str(SCRIPT))["select_agent_images"](event, paths)
+
+
+@pytest.mark.parametrize(("paths", "expected"), (
+    (["examples/agent-roles/Dockerfile.agent"], ["agent-roles"]),
+    (["examples/agent-roles/requirements-agent.txt"], ["agent-roles"]),
+    (["deploy/poc-roles-agents/Dockerfile.agent"], ["poc-roles-agents"]),
+    (["deploy/poc-roles-agents/agent_harness.py"], ["poc-roles-agents"]),
+    (["examples/agent-roles/Dockerfile.agent", "deploy/poc-roles-agents/Dockerfile.agent"],
+     ["agent-roles", "poc-roles-agents"]),
+    (["examples/agent-roles/README.md", "deploy/poc-roles-agents/docs/notes.txt"], []),
+    (["control-plane-api/src/app.py", "examples/other/Dockerfile"], []),
+    ([".github/workflows/security-scan.yml"], ["agent-roles", "poc-roles-agents"]),
+))
+def test_pr_agent_image_selection(paths: list[str], expected: list[str]) -> None:
+    assert select_images("pull_request", paths) == expected
+
+
+@pytest.mark.parametrize("event", ("merge_group", "push", "schedule", "workflow_dispatch"))
+def test_non_pr_events_scan_every_agent_image(event: str) -> None:
+    assert select_images(event, ["docs/only.md"]) == list(AGENT_IMAGES)
+
+
+def test_agent_images_join_the_container_scan_matrix(tmp_path: Path) -> None:
+    """Both Dockerfile.agent images are built and scanned by Trivy (CAB-2703)."""
+    for name, directory in AGENT_IMAGES.items():
+        assert (ROOT / directory / "Dockerfile.agent").is_file(), name
+    git(tmp_path, "init", "-b", "main")
+    seed = tmp_path / "README.md"
+    seed.write_text("seed\n", encoding="utf-8")
+    base = commit(tmp_path)
+    for directory in AGENT_IMAGES.values():
+        dockerfile = tmp_path / directory / "Dockerfile.agent"
+        dockerfile.parent.mkdir(parents=True)
+        dockerfile.write_text("FROM scratch\n", encoding="utf-8")
+    head = commit(tmp_path)
+    output = tmp_path / "outputs"
+    env = dict(os.environ, EVENT_NAME="pull_request", BASE_SHA=base, HEAD_SHA=head,
+               GITHUB_OUTPUT=str(output))
+    proc = subprocess.run(["python3", str(SCRIPT)], cwd=tmp_path, env=env,
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    flags = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert flags["container-scan"] == "true"
+    assert all(flags[name] == "false" for name in (
+        *COMPONENTS, "sast-rust", "sast-python", "sast-javascript"))
+    assert json.loads(flags["container-matrix"]) == {"component": [
+        {"name": name, "path": directory, "context": directory, "dockerfile": "Dockerfile.agent"}
+        for name, directory in AGENT_IMAGES.items()]}
+
+
+def test_container_scan_builds_the_matrix_dockerfile() -> None:
+    job = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["container-scan"]
+    build = next(step for step in job["steps"] if step.get("name") == "Build image for scanning")["with"]
+    assert build["file"] == "${{ matrix.component.path }}/${{ matrix.component.dockerfile }}"
+    assert build["context"] == "${{ matrix.component.context }}"
+    assert "matrix.component.dockerfile == 'Dockerfile.agent'" in build["no-cache"]
+    check = next(step for step in job["steps"] if step.get("id") == "check")
+    assert '"${{ matrix.component.path }}/${{ matrix.component.dockerfile }}"' in check["run"]
+
+
 @pytest.mark.parametrize(("path", "expected"), (
     ("README.md", []), ("portal/docs/guide.mdx", []),
     ("stoa-gateway/docs/example.rs", ["stoa-gateway"]),
@@ -131,7 +197,8 @@ def test_cli_diff_add_delete_rename_and_invalid_sha(tmp_path: Path) -> None:
         *COMPONENTS, "container-scan", "sast-rust", "sast-python", "sast-javascript"))
     assert json.loads(flags["container-matrix"]) == {"component": [
         {"name": name, "path": name,
-         "context": "." if name in ("portal", "control-plane-ui") else name}
+         "context": "." if name in ("portal", "control-plane-ui") else name,
+         "dockerfile": "Dockerfile"}
         for name in COMPONENTS]}
     output.unlink()
     env["BASE_SHA"] = "invalid-sha"
@@ -356,7 +423,8 @@ def test_regression_container_requires_dockerfile(tmp_path: Path, exists: bool) 
         (tmp_path / "fixture/Dockerfile").write_text("FROM scratch\n")
     output = tmp_path / "output"
     script = check["run"].replace("${{ matrix.component.path }}", "fixture").replace(
-        "${{ matrix.component.name }}", "fixture")
+        "${{ matrix.component.name }}", "fixture").replace(
+        "${{ matrix.component.dockerfile }}", "Dockerfile")
     proc = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=tmp_path,
                           env=dict(os.environ, GITHUB_OUTPUT=str(output)), capture_output=True, text=True)
     assert (proc.returncode == 0) is exists

@@ -8,6 +8,14 @@ from pathlib import Path
 
 COMPONENTS = ("control-plane-api", "portal", "stoa-gateway", "control-plane-ui")
 WEB = {"portal", "control-plane-ui"}
+# Images built from a Dockerfile.agent: container scan only (no SAST, no
+# dependency audit job of their own). Name -> build context directory.
+AGENT_IMAGES = {
+    "agent-roles": "examples/agent-roles",
+    "poc-roles-agents": "deploy/poc-roles-agents",
+}
+AGENT_DOCKERFILE = "Dockerfile.agent"
+FULL_SCAN_EVENTS = {"merge_group", "push", "schedule", "workflow_dispatch"}
 COMMON = {
     "LICENSE", "NOTICE", ".dockerignore", "scripts/ci/release_legal.py",
     ".github/workflows/security-scan.yml", ".github/scripts/security-scan-changes.py",
@@ -31,16 +39,43 @@ def web_filters() -> dict[str, list[str]]:
     ] for component in sorted(WEB)}
 
 
-def select_components(event: str, paths: list[str], *, sast: bool = False) -> list[str]:
-    if event in {"merge_group", "push", "schedule", "workflow_dispatch"}:
-        return list(COMPONENTS)
+def _relevant_paths(event: str, paths: list[str], *, sast: bool = False) -> list[str] | None:
+    """Changed paths that can affect a scan, or None when every target is scanned."""
+    if event in FULL_SCAN_EVENTS:
+        return None
     if event != "pull_request":
         raise ValueError(f"Unsupported scan event: {event}")
     # SAST still scans executable files under docs/; prose needs neither scan.
-    paths = [p for p in paths if not (
+    return [p for p in paths if not (
         p.endswith((".md", ".mdx")) or (not sast and "docs" in Path(p).parts)
         or p.startswith(".claude/")
     )]
+
+
+def select_agent_images(event: str, paths: list[str]) -> list[str]:
+    """Agent images whose build context (or a shared scan input) changed."""
+    relevant = _relevant_paths(event, paths)
+    if relevant is None:
+        return list(AGENT_IMAGES)
+    return [name for name, directory in AGENT_IMAGES.items() if any(
+        p in COMMON or p.startswith(f"{directory}/") for p in relevant
+    )]
+
+
+def container_matrix(components: list[str], images: list[str]) -> dict[str, list[dict[str, str]]]:
+    return {"component": [
+        *({"name": c, "path": c, "context": "." if c in WEB else c, "dockerfile": "Dockerfile"}
+          for c in components),
+        *({"name": name, "path": AGENT_IMAGES[name], "context": AGENT_IMAGES[name],
+           "dockerfile": AGENT_DOCKERFILE} for name in images),
+    ]}
+
+
+def select_components(event: str, paths: list[str], *, sast: bool = False) -> list[str]:
+    relevant = _relevant_paths(event, paths, sast=sast)
+    if relevant is None:
+        return list(COMPONENTS)
+    paths = relevant
     return [component for component in COMPONENTS if any(
         p in COMMON or p.startswith(f"{component}/")
         or (sast and (p in SAST_COMMON or p.startswith(".cargo/")))
@@ -62,11 +97,10 @@ def main() -> None:
         paths = [os.fsdecode(p) for p in diff.stdout.split(b"\0") if p]
     selected = select_components(event, paths)
     sast = select_components(event, paths, sast=True)
-    matrix = {"component": [
-        {"name": c, "path": c, "context": "." if c in WEB else c} for c in selected
-    ]}
+    images = select_agent_images(event, paths)
+    matrix = container_matrix(selected, images)
     outputs = {c: str(c in selected).lower() for c in COMPONENTS}
-    outputs.update({"container-scan": str(bool(selected)).lower(),
+    outputs.update({"container-scan": str(bool(selected or images)).lower(),
                     "container-matrix": json.dumps(matrix, separators=(",", ":")),
                     "web-filters": json.dumps(web_filters(), separators=(",", ":")),
                     "sast-rust": str("stoa-gateway" in sast).lower(),

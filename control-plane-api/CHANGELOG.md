@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.17.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.16.4...control-plane-api-v1.17.0) (2026-12-01)
+
+
+### Features
+
+* **control-plane:** add Prometheus counter for tenant deprovisioning failures (CAB-2734) ([#3306](https://github.com/stoa-platform/stoa/issues/3306)) ([49e0a85](https://github.com/stoa-platform/stoa/commit/49e0a8525c3716e0ea50b7f67091a2a4d0deadef))
+
+
+### Bug Fixes
+
+* **control-plane:** hide backend credentials in the connector admin (CAB-2395) ([#3299](https://github.com/stoa-platform/stoa/issues/3299)) ([e10360c](https://github.com/stoa-platform/stoa/commit/e10360c5a29edf43864a89abff4057ca91151da1))
+* **gateway:** apply ticket acceptance criteria (CAB-2729) ([#3305](https://github.com/stoa-platform/stoa/issues/3305)) ([62efacc](https://github.com/stoa-platform/stoa/commit/62efacc3fe7f54c5289d610f5fbc123d606defa3))
+
 ## [1.16.4](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.16.3...control-plane-api-v1.16.4) (2026-12-01)
 
 

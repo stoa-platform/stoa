@@ -210,6 +210,39 @@ async fn test_authenticated_mcp_tools_list() {
     assert!(response["tools"].is_array());
 }
 
+#[tokio::test]
+async fn test_authenticated_mcp_tools_list_omits_tool_denied_by_signed_policy() {
+    let app = TestApp::with_mcp_auth().await;
+    for name in ["phase62_echo", "policy_denied_tool"] {
+        app.state.tool_registry.register(Arc::new(DynamicTool::new(
+            name,
+            "Signed policy catalog test tool",
+            "http://localhost:9/noop",
+            "GET",
+            ToolSchema {
+                schema_type: "object".into(),
+                properties: HashMap::new(),
+                required: Vec::new(),
+            },
+            "contract-tenant",
+        )));
+    }
+    app.state.tool_registry.mark_loaded("contract-tenant");
+
+    let (status, body) = app
+        .post_json_with_bearer("/mcp/tools/list", "{}", app.mcp_token())
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let response: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let names: Vec<_> = response["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["phase62_echo"]);
+}
+
 // ========================================================================
 // Explicit local-dev auth path & fail-closed boundaries
 // ========================================================================

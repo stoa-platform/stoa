@@ -208,6 +208,33 @@ describe('MCPServersUnified', () => {
     expect(mockListConnectors).not.toHaveBeenCalled();
   });
 
+  it('lists platform servers when ?tab=platform', async () => {
+    mockListServers.mockResolvedValueOnce(platformListing);
+    renderComponent('/mcp-servers?tab=platform');
+
+    expect(await screen.findByRole('heading', { name: 'Platform Tools' })).toBeInTheDocument();
+  });
+
+  it('falls back to Platform for an unknown tab', async () => {
+    mockListServers.mockResolvedValueOnce(platformListing);
+    renderComponent('/mcp-servers?tab=unknown');
+
+    expect(await screen.findByRole('heading', { name: 'Platform Tools' })).toBeInTheDocument();
+  });
+
+  it('calls syncTools for a platform server when Sync Tools is clicked', async () => {
+    mockListServers.mockResolvedValue(platformListing);
+    mockSyncTools.mockResolvedValueOnce({ synced_count: 0, removed_count: 0, tools: [] });
+    renderComponent('/mcp-servers?tab=platform');
+
+    const syncButton = await screen.findByRole('button', { name: 'Sync Tools' });
+    await act(async () => {
+      fireEvent.click(syncButton);
+    });
+
+    expect(mockSyncTools).toHaveBeenCalledExactlyOnceWith(platformServer.id);
+  });
+
   it('hides Catalog and still defaults to Platform when the catalog flag is off', async ({
     onTestFinished,
   }) => {
@@ -242,6 +269,7 @@ describe('MCPServersUnified', () => {
       expect(screen.getByText('My Linear')).toBeInTheDocument();
     });
     expect(screen.getByText('Custom API')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Platform' })).toBeInTheDocument();
   });
 
   it('switches from Platform to Custom Servers on click', async () => {
@@ -273,6 +301,7 @@ describe('MCPServersUnified', () => {
   it('filters Catalog cards by category', async () => {
     renderComponent('/mcp-servers?tab=catalog');
     await screen.findAllByRole('heading', { name: 'Linear' });
+    expect(screen.getByRole('button', { name: 'Platform' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Development' }));
 

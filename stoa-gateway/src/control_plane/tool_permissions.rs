@@ -502,7 +502,7 @@ impl ToolPermissionService {
                 if let Some(suppressed_failures) =
                     self.take_suppressed_failures(PolicyWarningCause::ArtifactRefused(reason))
                 {
-                    warn!(reason = %reason, suppressed_failures, "Signed tool policy refused");
+                    warn!(tenant_id = %tenant_id, reason = %reason, suppressed_failures, "Signed tool policy refused");
                 }
                 PermissionDenyReason::PolicyArtifactInvalid
             })?;
@@ -1464,6 +1464,7 @@ pub(crate) mod tests {
             warnings[0]["fields"]["message"],
             "Signed tool policy refused"
         );
+        assert_eq!(warnings[0]["fields"]["tenant_id"], "tenant-a");
         assert!(!service.is_tool_allowed("tenant-a", "allowed").await);
     }
 
@@ -1748,6 +1749,8 @@ pub(crate) mod tests {
         for warning in &warnings {
             assert_eq!(warning["fields"]["message"], "Signed tool policy refused");
         }
+        assert_eq!(warnings[0]["fields"]["tenant_id"], "tenant-a");
+        assert_eq!(warnings[1]["fields"]["tenant_id"], "tenant-b");
         assert_ne!(
             warnings[0]["fields"]["reason"],
             warnings[1]["fields"]["reason"]

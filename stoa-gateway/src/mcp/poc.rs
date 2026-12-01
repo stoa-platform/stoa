@@ -1063,6 +1063,7 @@ async fn authorize_and_execute_poc_tool(
         return Err((-32003, "Tool call rejected by role policy"));
     }
     if let Err(err) = role_store.evaluate_call_with_raw(
+        requested_name,
         &RoleEvalInput {
             tenant_id: &claims.tenant_id,
             role: &claims.role,

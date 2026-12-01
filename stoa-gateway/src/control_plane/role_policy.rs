@@ -1022,21 +1022,23 @@ impl RolePolicyStore {
     /// `issued_policy_version`, plus any delegated tool-set and argument-constraint narrowing
     /// carried in the token, using the in-memory snapshot (no file I/O).
     pub fn evaluate_call(&self, input: &RoleEvalInput<'_>) -> Result<(), RolePolicyError> {
-        self.evaluate_call_internal(input, None)
+        self.evaluate_call_internal(input.tool_name, input, None)
     }
 
-    /// Evaluate a tool call with captured wire JSON number lexemes (fail-closed for any
-    /// `MaxNumber` argument missing a raw lexeme), using the in-memory snapshot (no file I/O).
+    /// Evaluate both tool names against one role snapshot and check numeric constraints
+    /// against the captured wire JSON lexemes.
     pub(crate) fn evaluate_call_with_raw(
         &self,
+        requested_name: &str,
         input: &RoleEvalInput<'_>,
         raw_number_args: &HashMap<String, String>,
     ) -> Result<(), RolePolicyError> {
-        self.evaluate_call_internal(input, Some(raw_number_args))
+        self.evaluate_call_internal(requested_name, input, Some(raw_number_args))
     }
 
     fn evaluate_call_internal(
         &self,
+        requested_name: &str,
         input: &RoleEvalInput<'_>,
         raw_number_args: Option<&HashMap<String, String>>,
     ) -> Result<(), RolePolicyError> {
@@ -1050,12 +1052,19 @@ impl RolePolicyStore {
             token_constraints,
         } = *input;
         self.with_role_session(tenant_id, role, issued_policy_version, |session| {
-            if !session.allows_tool(tool_name, token_allowed_tools) {
+            let alias = (requested_name != tool_name).then_some(requested_name);
+            if !session.allows_tool(tool_name, token_allowed_tools)
+                || alias.is_some_and(|name| !session.allows_tool(name, token_allowed_tools))
+            {
                 return Err(RolePolicyError::DeniedByRole);
             }
 
             let args_obj = args.as_object();
-            for (arg_name, constraint) in session.tool_constraints(tool_name, token_constraints) {
+            let canonical_constraints = session.tool_constraints(tool_name, token_constraints);
+            let alias_constraints = alias
+                .into_iter()
+                .flat_map(|name| session.tool_constraints(name, None));
+            for (arg_name, constraint) in canonical_constraints.chain(alias_constraints) {
                 let wire_lexeme =
                     raw_number_args.map(|raw_map| raw_map.get(arg_name).map(String::as_str));
                 if !constraint
@@ -2426,6 +2435,7 @@ mod tests {
         ]);
         assert!(store
             .evaluate_call_with_raw(
+                "refund_create",
                 &RoleEvalInput {
                     tenant_id: "acme",
                     role: "reader",
@@ -2443,6 +2453,7 @@ mod tests {
         assert_eq!(
             store
                 .evaluate_call_with_raw(
+                    "refund_create",
                     &RoleEvalInput {
                         tenant_id: "acme",
                         role: "reader",
@@ -2463,6 +2474,7 @@ mod tests {
         assert_eq!(
             store
                 .evaluate_call_with_raw(
+                    "refund_create",
                     &RoleEvalInput {
                         tenant_id: "acme",
                         role: "reader",
@@ -2483,6 +2495,7 @@ mod tests {
         assert_eq!(
             store
                 .evaluate_call_with_raw(
+                    "refund_create",
                     &RoleEvalInput {
                         tenant_id: "acme",
                         role: "reader",
@@ -2506,6 +2519,7 @@ mod tests {
         let tok_ok_raw = HashMap::from([("amount".to_string(), "2500e-2".to_string())]);
         assert!(store
             .evaluate_call_with_raw(
+                "refund_create",
                 &RoleEvalInput {
                     tenant_id: "acme",
                     role: "reader",
@@ -2523,6 +2537,7 @@ mod tests {
         assert_eq!(
             store
                 .evaluate_call_with_raw(
+                    "refund_create",
                     &RoleEvalInput {
                         tenant_id: "acme",
                         role: "reader",
@@ -2543,6 +2558,84 @@ mod tests {
         let tmp_path = target.with_extension(format!("tmp-{}", Uuid::new_v4()));
         fs::write(&tmp_path, content).unwrap();
         fs::rename(&tmp_path, target).unwrap();
+    }
+
+    #[test]
+    fn alias_and_canonical_name_must_both_be_allowed_by_the_signed_role_and_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let signer = RoleSigner::new();
+        let trust_path = tmp.path().join("trust.json");
+        fs::write(&trust_path, signer.trust_jwks()).unwrap();
+        let artifacts_dir = tmp.path().join("roles");
+        fs::create_dir(&artifacts_dir).unwrap();
+        let canonical = "payments_list";
+        let alias = "legacy_payments_list";
+        fs::write(
+            artifacts_dir.join("acme.roles.jws"),
+            signer.sign(
+                "acme",
+                1,
+                600,
+                json!({
+                    "alias_only": { "allowed_tools": [alias] },
+                    "canonical_only": { "allowed_tools": [canonical] },
+                    "both": {
+                        "allowed_tools": [alias, canonical],
+                        "argument_constraints": {
+                            (alias): { "limit": { "type": "max_number", "max": 10 } },
+                            (canonical): { "limit": { "type": "max_number", "max": 20 } }
+                        }
+                    }
+                }),
+            ),
+        )
+        .unwrap();
+        let store = RolePolicyStore::new(
+            &artifacts_dir,
+            tmp.path().join("floors"),
+            "stoa-poc-policy",
+            "stoa-gateway",
+            Some(PolicyTrustStore::open(&trust_path)),
+        );
+        store.reload_tenant("acme").unwrap();
+
+        let evaluate = |requested_name: &str,
+                        role: &str,
+                        token_allowed_tools: Option<&[String]>,
+                        limit: u32| {
+            store.evaluate_call_with_raw(
+                requested_name,
+                &RoleEvalInput {
+                    tenant_id: "acme",
+                    role,
+                    tool_name: canonical,
+                    args: &json!({ "limit": limit }),
+                    issued_policy_version: 1,
+                    token_allowed_tools,
+                    token_constraints: None,
+                },
+                &HashMap::from([("limit".into(), limit.to_string())]),
+            )
+        };
+        assert_eq!(evaluate(canonical, "canonical_only", None, 10), Ok(()));
+        for role in ["alias_only", "canonical_only"] {
+            assert_eq!(
+                evaluate(alias, role, None, 10),
+                Err(RolePolicyError::DeniedByRole)
+            );
+        }
+        for name in [alias, canonical] {
+            assert_eq!(
+                evaluate(alias, "both", Some(&[name.to_string()]), 10),
+                Err(RolePolicyError::DeniedByRole)
+            );
+        }
+        assert_eq!(evaluate(alias, "both", None, 10), Ok(()));
+        assert_eq!(
+            evaluate(alias, "both", None, 11),
+            Err(RolePolicyError::DeniedByConstraint)
+        );
+        assert_eq!(evaluate(canonical, "both", None, 11), Ok(()));
     }
 
     #[tokio::test]

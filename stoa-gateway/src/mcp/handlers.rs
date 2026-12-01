@@ -22,6 +22,7 @@ use tracing::{debug, error, instrument, warn, Instrument};
 
 use crate::auth::strong_auth::{filter_admin_scope, validate_privileged_claims};
 use crate::control_plane::ToolProxyClient;
+use crate::federation::context::allows_tool_call as federation_allows_tool_call;
 use crate::guardrails::{GuardrailMetricDecision, GuardrailMetricEvent};
 use crate::mcp::tools::{Tool, ToolContext, ToolDefinition, ToolRegistry};
 use crate::metering::{
@@ -259,22 +260,17 @@ impl FallbackAuthorizer for FallbackRequestAuthorizer<'_> {
                 .federation_cache
                 .get_allowed_tools(sub_id, &ctx.tenant_id, master_id)
                 .await;
-            if !allowed_tools
-                .is_some_and(|tools| tools.contains(requested) && tools.contains(tool.name()))
-            {
+            if !federation_allows_tool_call(allowed_tools.as_ref(), requested, tool.name()) {
                 metrics::record_federation_request(sub_id, master_id, "denied");
                 return Err(format!("'{requested}' is not allowed for this sub-account"));
             }
         }
-        // The requested name and the canonical name must both be allowed.
-        for name in [requested, tool.name()] {
-            if !self
-                .state
-                .guardrail_policy_store
-                .is_tool_allowed(&ctx.tenant_id, name)
-            {
-                return Err(format!("'{name}' is not permitted for this tenant"));
-            }
+        if !self.state.guardrail_policy_store.is_tool_call_allowed(
+            &ctx.tenant_id,
+            requested,
+            tool.name(),
+        ) {
+            return Err(format!("'{requested}' is not permitted for this tenant"));
         }
         check_tool_permission(self.state, &ctx.tenant_id, requested, tool.name())
             .await
@@ -816,45 +812,39 @@ async fn mcp_tools_call_inner(
             .federation_cache
             .get_allowed_tools(sub_id, &auth.tenant_id, master_id)
             .await;
-        if let Some(ref tools) = allowed_tools {
-            if !tools.contains(&request.name) || !tools.contains(tool.name()) {
-                warn!(
-                    tool = %request.name,
-                    sub_account_id = %sub_id,
-                    "Federation: tool not in sub-account allow-list"
-                );
-                metrics::record_federation_request(sub_id, master_id, "denied");
-                emit_metering_event(
-                    &state,
-                    &auth,
-                    &request.name,
-                    &format!("{:?}", tool.required_action()),
-                    EventStatus::PolicyDenied,
-                    CallTiming {
-                        start,
-                        t_gateway_ms: 0,
-                    },
-                    EventSizes {
-                        request: request_size,
-                        response: 0,
-                    },
-                );
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(ToolsCallResponse {
-                        content: vec![ToolContent::Text {
-                            text: format!(
-                                "Tool '{}' not allowed for this sub-account",
-                                request.name
-                            ),
-                        }],
-                        is_error: Some(true),
-                    }),
-                )
-                    .into_response();
-            }
+        if !federation_allows_tool_call(allowed_tools.as_ref(), &request.name, tool.name()) {
+            warn!(
+                tool = %request.name,
+                sub_account_id = %sub_id,
+                "Federation: tool not in sub-account allow-list"
+            );
+            metrics::record_federation_request(sub_id, master_id, "denied");
+            emit_metering_event(
+                &state,
+                &auth,
+                &request.name,
+                &format!("{:?}", tool.required_action()),
+                EventStatus::PolicyDenied,
+                CallTiming {
+                    start,
+                    t_gateway_ms: 0,
+                },
+                EventSizes {
+                    request: request_size,
+                    response: 0,
+                },
+            );
+            return (
+                StatusCode::FORBIDDEN,
+                Json(ToolsCallResponse {
+                    content: vec![ToolContent::Text {
+                        text: format!("Tool '{}' not allowed for this sub-account", request.name),
+                    }],
+                    is_error: Some(true),
+                }),
+            )
+                .into_response();
         }
-        // Provider failures return an empty allow-list and are denied above.
     }
 
     // Check rate limit (CAB-1371: per-sub-account isolation for federation requests)

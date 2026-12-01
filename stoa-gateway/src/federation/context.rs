@@ -25,11 +25,20 @@ impl SubAccountContext {
     /// - `Some(set)` → tool must be in the set
     /// - `None` → allow-list unavailable, deny
     pub fn is_tool_allowed(&self, tool_name: &str) -> bool {
-        match &self.allowed_tools {
-            Some(allowed) => allowed.contains(tool_name),
-            None => false,
-        }
+        allows_tool_call(self.allowed_tools.as_ref(), tool_name, tool_name)
     }
+}
+
+/// Require both names in the same sub-account allowlist. Deny if it is unavailable.
+pub(crate) fn allows_tool_call(
+    allowed_tools: Option<&HashSet<String>>,
+    requested_name: &str,
+    canonical_name: &str,
+) -> bool {
+    allowed_tools.is_some_and(|tools| {
+        tools.contains(requested_name)
+            && (requested_name == canonical_name || tools.contains(canonical_name))
+    })
 }
 
 #[cfg(test)]
@@ -56,6 +65,21 @@ mod tests {
     fn test_tool_denied() {
         let ctx = ctx_with_tools(vec!["tool_a"]);
         assert!(!ctx.is_tool_allowed("tool_c"));
+    }
+
+    #[test]
+    fn alias_and_canonical_name_must_both_be_allowed() {
+        let alias = "legacy_tool";
+        let canonical = "tool";
+        for names in [vec![alias], vec![canonical], vec![alias, canonical]] {
+            let allowed = names.len() == 2;
+            let ctx = ctx_with_tools(names);
+            assert_eq!(
+                allows_tool_call(ctx.allowed_tools.as_ref(), alias, canonical),
+                allowed
+            );
+        }
+        assert!(!allows_tool_call(None, alias, canonical));
     }
 
     #[test]

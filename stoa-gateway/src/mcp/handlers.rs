@@ -916,12 +916,11 @@ async fn mcp_tools_call_inner(
     );
 
     // CAB-1337 Phase 3: Tool allowlist check (per-tenant GuardrailPolicy)
-    // Both the requested alias and the resolved tool must be permitted.
-    if [request.name.as_str(), tool.name()].iter().any(|name| {
-        !state
-            .guardrail_policy_store
-            .is_tool_allowed(&auth.tenant_id, name)
-    }) {
+    if !state.guardrail_policy_store.is_tool_call_allowed(
+        &auth.tenant_id,
+        &request.name,
+        tool.name(),
+    ) {
         warn!(
             tenant = %auth.tenant_id,
             tool = %request.name,

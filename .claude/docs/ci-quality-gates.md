@@ -231,9 +231,15 @@ SARIF includes CRITICAL/HIGH with or without a fix (`exit-code: 0`), and its
 upload is best effort. Both failure gates run independently after earlier
 failures unless cancelled. Neither the scan job nor either failure gate uses
 `continue-on-error`. A missing Dockerfile fails the job. Dependency Scan remains
-blocking. All three Trivy invocations set `TRIVY_IGNOREFILE=/dev/null`, so
-repository ignore files cannot suppress findings in reports or blocking gates.
-No Trivy ignore file, VEX, or CVE allowlist is introduced.
+blocking. The SARIF and CRITICAL invocations set `TRIVY_IGNOREFILE=/dev/null`,
+so repository ignore files cannot suppress findings in reports or in the
+CRITICAL gate. The fixable HIGH+ gate reads a file generated for each run under
+`runner.temp` from `REPORT_ONLY` in `.github/scripts/security-scan-changes.py`:
+vulnerability IDs per scan target, all expiring on `REPORT_ONLY_UNTIL`
+(2026-12-31). Today it lists only guava in Keycloak (CVE-2026-102554, CAB-2735).
+The repository `.trivyignore`, VEX documents, and whole-image exceptions are
+never used. A target with `blocking: false` keeps the HIGH gate green through its
+exit code, so it never turns the job or "Scan results" red.
 
 ## GitOps Deploy Pipeline
 

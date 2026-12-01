@@ -126,7 +126,7 @@ def test_agent_images_join_the_container_scan_matrix(tmp_path: Path) -> None:
         *COMPONENTS, "sast-rust", "sast-python", "sast-javascript"))
     assert json.loads(flags["container-matrix"]) == {"component": [
         {"name": name, "path": directory, "context": directory, "dockerfile": "Dockerfile.agent",
-         "blocking": True}
+         "blocking": True, "high_exceptions": ""}
         for name, directory in AGENT_IMAGES.items()]}
 
 
@@ -206,7 +206,9 @@ def test_cli_diff_add_delete_rename_and_invalid_sha(tmp_path: Path) -> None:
         {"name": name, "path": name,
          "context": "." if name in ("portal", "control-plane-ui") else name,
          "dockerfile": "Dockerfile",
-         "blocking": not (name == "keycloak" and date.today() <= date(2026, 12, 31))}
+         "blocking": True,
+         "high_exceptions": "CVE-2026-102554"
+         if name == "keycloak" and date.today() <= date(2026, 12, 31) else ""}
         for name in COMPONENTS]}
     output.unlink()
     env["BASE_SHA"] = "invalid-sha"
@@ -413,7 +415,6 @@ def test_regression_cab_2735_report_only_high_gate_stays_green(blocking: bool, e
 
 @pytest.mark.parametrize("name", (
     "Run Trivy (SARIF)",
-    "Run Trivy (fail on fixable HIGH+)",
     "Run Trivy (fail on any CRITICAL)",
 ))
 def test_regression_trivy_cannot_load_repository_ignorefiles(name: str) -> None:
@@ -424,6 +425,68 @@ def test_regression_trivy_cannot_load_repository_ignorefiles(name: str) -> None:
     assert Path(step["env"]["TRIVY_IGNOREFILE"]).read_bytes() == b""
     # A nonempty action input would override the explicit environment variable.
     assert not step["with"].get("trivyignores")
+
+
+def _write_high_exceptions(tmp_path: Path, exceptions: str) -> Path:
+    """Run the workflow step that writes the HIGH gate exception file."""
+    job = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["container-scan"]
+    step = next(step for step in job["steps"] if step["name"] == "Write HIGH gate exceptions")
+    ignorefile = tmp_path / "runner-temp" / "trivy-high-exceptions"
+    ignorefile.parent.mkdir(exist_ok=True)
+    assert step["env"]["IGNOREFILE"] == "${{ runner.temp }}/trivy-high-exceptions"
+    assert step["env"]["EXCEPTIONS"] == "${{ matrix.component.high_exceptions }}"
+    proc = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=tmp_path,
+                          env=dict(os.environ, EXCEPTIONS=exceptions, IGNOREFILE=str(ignorefile)),
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    return ignorefile
+
+
+def test_regression_cab_2735_high_gate_reads_only_matrix_exceptions(tmp_path: Path) -> None:
+    """The HIGH gate ignore file is generated per run from REPORT_ONLY, never read from the repository."""
+    job = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["container-scan"]
+    names = [step["name"] for step in job["steps"]]
+    gate = job["steps"][names.index("Run Trivy (fail on fixable HIGH+)")]
+    assert gate["env"]["TRIVY_IGNOREFILE"] == "${{ runner.temp }}/trivy-high-exceptions"
+    assert not gate["with"].get("trivyignores")
+    assert names.index("Write HIGH gate exceptions") < names.index("Run Trivy (fail on fixable HIGH+)")
+    (tmp_path / ".trivyignore").write_text("CVE-2000-0001\n")
+    assert _write_high_exceptions(tmp_path, "").read_text() == ""
+    listed = _write_high_exceptions(tmp_path, "CVE-2026-102554 CVE-2026-1").read_text()
+    assert listed == "CVE-2026-102554\nCVE-2026-1\n"
+    assert "CVE-2000-0001" not in listed
+
+
+@pytest.mark.skipif(shutil.which("trivy") is None, reason="requires the Trivy executable")
+def test_regression_cab_2735_high_gate_tolerates_only_listed_ids(tmp_path: Path) -> None:
+    """guava stays tolerated until REPORT_ONLY_UNTIL; sqlite-libs (or anything else) blocks again."""
+    job = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["container-scan"]
+    gate = next(step for step in job["steps"] if step["name"] == "Run Trivy (fail on fixable HIGH+)")
+    ignorefile = _write_high_exceptions(tmp_path, "CVE-2026-102554")
+    exit_code = gate["with"]["exit-code"].replace("${{ matrix.component.blocking && '1' || '0' }}", "1")
+    env = {key: value for key, value in os.environ.items() if not key.startswith("TRIVY_")}
+    env["TRIVY_IGNOREFILE"] = str(ignorefile)
+
+    def replay(findings: list[dict[str, str]]) -> subprocess.CompletedProcess[str]:
+        report = tmp_path / "report.json"
+        report.write_text(json.dumps({"SchemaVersion": 2, "ArtifactName": "fixture",
+                                     "ArtifactType": "container_image", "Results": [
+                                         {"Target": "fixture", "Class": "lang-pkgs", "Type": "jar",
+                                          "Vulnerabilities": findings}]}))
+        return subprocess.run(["trivy", "convert", "--format", "json", "--severity", gate["with"]["severity"],
+                               "--exit-code", exit_code, str(report)],
+                              cwd=tmp_path, env=env, capture_output=True, text=True)
+
+    guava = {"VulnerabilityID": "CVE-2026-102554", "PkgName": "com.google.guava:guava",
+             "InstalledVersion": "33.6.0-jre", "FixedVersion": "33.7.2", "Severity": "HIGH"}
+    sqlite = {"VulnerabilityID": "CVE-2026-119373", "PkgName": "sqlite-libs",
+              "InstalledVersion": "3.34.1-11.el9_8", "FixedVersion": "3.34.1-12.el9_9", "Severity": "HIGH"}
+    tolerated = replay([guava])
+    assert tolerated.returncode == 0, tolerated.stderr
+    blocked = replay([guava, sqlite])
+    assert blocked.returncode == 1, blocked.stderr
+    remaining = json.loads(blocked.stdout)["Results"][0]["Vulnerabilities"]
+    assert [v["VulnerabilityID"] for v in remaining] == ["CVE-2026-119373"]
 
 
 @pytest.mark.skipif(shutil.which("trivy") is None, reason="requires the Trivy executable")
@@ -487,25 +550,46 @@ def test_regression_scan_never_reuses_a_cached_os_package_stage(component: str) 
     assert "\nFROM " not in dockerfile.split(" AS runtime\n", 1)[1]
 
 
-def test_only_keycloak_gates_are_report_only() -> None:
-    """Keycloak HIGH is report-only until 2026-12-31 (CAB-2711); CRITICAL stays blocking."""
+def test_only_keycloak_guava_is_report_only() -> None:
+    """Only guava (CVE-2026-102554) in Keycloak is tolerated until 2026-12-31 (CAB-2711 / CAB-2735)."""
     module = runpy.run_path(str(SCRIPT))
-    assert module["REPORT_ONLY"] == {"keycloak"}
+    assert module["REPORT_ONLY"] == {"keycloak": ("CVE-2026-102554",)}
     assert module["REPORT_ONLY_UNTIL"] == date(2026, 12, 31)
     assert set(module["REPORT_ONLY"]) <= set(module["COMPONENTS"])
+    # sqlite-libs is patched in the image and must not come back as an exception.
+    assert not {"CVE-2026-119373", "CVE-2026-119379", "CVE-2026-119586"} & set(
+        vuln for ids in module["REPORT_ONLY"].values() for vuln in ids)
+    # Whole images are no longer report-only: every target blocks on other HIGH findings.
+    matrix = module["container_matrix"](list(module["COMPONENTS"]), list(module["AGENT_IMAGES"]))
+    assert all(entry["blocking"] is True for entry in matrix["component"])
     job = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["container-scan"]
     names = [step["name"] for step in job["steps"]]
     announce = job["steps"][names.index("Announce report-only scan")]
     assert announce["if"] == (
-        "${{ !cancelled() && steps.check.outputs.exists == 'true' && !matrix.component.blocking }}")
+        "${{ !cancelled() && steps.check.outputs.exists == 'true' && "
+        "(!matrix.component.blocking || matrix.component.high_exceptions != '') }}")
     assert names.index("Announce report-only scan") < names.index("Run Trivy (fail on fixable HIGH+)")
+
+
+def test_report_only_exceptions_expire(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = runpy.run_path(str(SCRIPT))
+    high_exceptions = module["high_exceptions"]
+    assert high_exceptions("portal") == ""
+    expected = "CVE-2026-102554" if date.today() <= date(2026, 12, 31) else ""
+    assert high_exceptions("keycloak") == expected
+    high_exceptions.__globals__["REPORT_ONLY_UNTIL"] = date(2000, 1, 1)
+    assert high_exceptions("keycloak") == ""
+    high_exceptions.__globals__["REPORT_ONLY_UNTIL"] = date(9999, 12, 31)
+    high_exceptions.__globals__["REPORT_ONLY"] = {"keycloak": ("CVE-2026-1; rm -rf /",)}
+    with pytest.raises(ValueError):
+        high_exceptions("keycloak")
 
 
 def test_keycloak_is_scanned_from_its_own_context() -> None:
     """Keycloak is built from keycloak/ and goes through the same Trivy gates; HIGH is report-only."""
     module = runpy.run_path(str(SCRIPT))
     assert "keycloak" in module["COMPONENTS"] and "keycloak" not in module["WEB"]
-    assert "keycloak" in module["REPORT_ONLY"]
+    assert set(module["REPORT_ONLY"]["keycloak"]) == {"CVE-2026-102554"}
     assert select("pull_request", ["keycloak/Dockerfile"]) == ["keycloak"]
     job = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["container-scan"]
     build = next(step for step in job["steps"] if step.get("name") == "Build image for scanning")["with"]
@@ -516,8 +600,26 @@ def test_keycloak_is_scanned_from_its_own_context() -> None:
     dockerfile = (ROOT / "keycloak/Dockerfile").read_text()
     assert 'ENTRYPOINT ["/opt/keycloak/bin/kc.sh"]' in dockerfile
     bases = re.findall(r"^FROM (\S+)", dockerfile, flags=re.M)
-    assert bases and all(re.fullmatch(r"quay\.io/keycloak/keycloak:[\w.-]+@sha256:[0-9a-f]{64}", b)
-                         for b in bases)
+    keycloak = r"quay\.io/keycloak/keycloak:[\w.-]+@sha256:[0-9a-f]{64}"
+    ubi9 = r"registry\.access\.redhat\.com/ubi9/ubi:[\w.-]+@sha256:[0-9a-f]{64}"
+    assert bases and all(re.fullmatch(keycloak, b) or re.fullmatch(ubi9, b) for b in bases)
+    # The runtime image (last stage) is still the official Keycloak base.
+    assert re.fullmatch(keycloak, bases[-1])
+
+
+def test_regression_cab_2735_keycloak_sqlite_libs_is_patched() -> None:
+    """sqlite-libs 3.34.1-12.el9_9 is installed on a full rootfs copy and copied with its rpm database."""
+    dockerfile = (ROOT / "keycloak/Dockerfile").read_text()
+    stage = dockerfile.split(" AS sqlite-update\n", 1)[1].split("\nFROM ", 1)[0]
+    assert "ARG SQLITE_LIBS_VERSION=3.34.1-12.el9_9" in stage
+    # Upgrade on a copy of the whole Keycloak rootfs, never on an empty one
+    # (an empty installroot would replace /var/lib/rpm and hide the other packages).
+    assert re.search(r"^COPY --from=quay\.io/keycloak/keycloak:\S+ / /mnt/rootfs$", stage, flags=re.M)
+    assert "--installroot /mnt/rootfs" in stage
+    runtime = dockerfile.rsplit("\nFROM ", 1)[1]
+    assert "COPY --from=sqlite-update /mnt/rootfs/usr/lib64/libsqlite3.so.0.8.6 /usr/lib64/libsqlite3.so.0.8.6" in runtime
+    assert "COPY --from=sqlite-update /mnt/rootfs/var/lib/rpm/ /var/lib/rpm/" in runtime
+    assert len(re.findall(r"^COPY --from=sqlite-update ", runtime, flags=re.M)) == 2
 
 
 # --------------------------------------------------------------------------------------

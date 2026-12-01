@@ -603,26 +603,46 @@ jobs:
           category: 'trivy-${{ matrix.component.name }}'
 
       # Block fixable HIGH/CRITICAL findings and every CRITICAL finding
-      # (CAB-2588 / #3103). The HIGH gate may stay report-only for
-      # components with blocking == false (see REPORT_ONLY and
-      # REPORT_ONLY_UNTIL in security-scan-changes.py, CAB-2711,
-      # expires 2026-12-31). CRITICAL is always blocking.
-      # Report-only is expressed through the exit code, not continue-on-error:
-      # the findings are still printed, but the step stays green, so neither
-      # the job nor the "Scan results" aggregate turns red (CAB-2735).
+      # (CAB-2588 / #3103). The HIGH gate tolerates only the vulnerability IDs
+      # listed per target in REPORT_ONLY (security-scan-changes.py, expires
+      # REPORT_ONLY_UNTIL = 2026-12-31; CAB-2711 / CAB-2735). The exception
+      # file is generated from the matrix under runner.temp: repository ignore
+      # files are never read. CRITICAL is always blocking.
+      # A target with blocking == false is report-only through the exit code,
+      # not continue-on-error: the findings are still printed, but the step
+      # stays green, so neither the job nor "Scan results" turns red (CAB-2735).
       - name: Announce report-only scan
-        if: ${{ !cancelled() && steps.check.outputs.exists == 'true' && !matrix.component.blocking }}
+        if: ${{ !cancelled() && steps.check.outputs.exists == 'true' && (!matrix.component.blocking || matrix.component.high_exceptions != '') }}
         env:
           COMPONENT: ${{ matrix.component.name }}
+          BLOCKING: ${{ matrix.component.blocking }}
+          EXCEPTIONS: ${{ matrix.component.high_exceptions }}
         run: |
-          echo "::warning::${COMPONENT}: the fixable HIGH+ Trivy gate is report-only until 2026-12-31 (CAB-2711); CRITICAL remains blocking."
-          echo "Trivy HIGH gate for ${COMPONENT} is report-only until 2026-12-31 (CAB-2711). CRITICAL remains blocking." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$BLOCKING" != "true" ]; then
+            message="${COMPONENT}: the fixable HIGH+ Trivy gate is report-only; CRITICAL remains blocking."
+          else
+            message="${COMPONENT}: the fixable HIGH+ Trivy gate tolerates ${EXCEPTIONS} until 2026-12-31 (CAB-2735); every other HIGH and every CRITICAL blocks."
+          fi
+          echo "::warning::${message}"
+          echo "${message}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Write HIGH gate exceptions
+        if: ${{ !cancelled() && steps.check.outputs.exists == 'true' }}
+        env:
+          EXCEPTIONS: ${{ matrix.component.high_exceptions }}
+          IGNOREFILE: ${{ runner.temp }}/trivy-high-exceptions
+        run: |
+          : > "$IGNOREFILE"
+          for id in $EXCEPTIONS; do
+            printf '%s\n' "$id" >> "$IGNOREFILE"
+          done
 
       - name: Run Trivy (fail on fixable HIGH+)
         if: ${{ !cancelled() && steps.check.outputs.exists == 'true' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
         env:
-          TRIVY_IGNOREFILE: /dev/null
+          # Only the per-run REPORT_ONLY IDs written above, never .trivyignore.
+          TRIVY_IGNOREFILE: ${{ runner.temp }}/trivy-high-exceptions
         with:
           image-ref: 'stoa/${{ matrix.component.name }}:scan'
           format: 'table'

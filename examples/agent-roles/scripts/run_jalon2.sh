@@ -47,7 +47,7 @@ echo "=== [4/5] Running agent-parent and agent-child vertical proof checks ==="
 python3 -B ./jalon12.py host jalon2 "${MOCK_IP}"
 
 echo "=== [5/5] Verifying upstream-mock counters ==="
-STATS="$(docker compose exec -T upstream-mock cat /tmp/upstream_stats.json)"
+STATS="$(docker compose exec -T upstream-mock python3 -c 'import sys; sys.stdout.write(open(sys.argv[1], encoding="utf-8").read())' /tmp/upstream_stats.json)"
 echo "$STATS"
 echo "$STATS" | python3 -c '
 import json, sys

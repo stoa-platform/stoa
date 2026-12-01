@@ -243,7 +243,7 @@ step env -i \
   --gateway-url "$gateway_url"
 
 stage="vérification des compteurs amont"
-stats="$(step docker compose exec -T upstream-mock cat /tmp/upstream_stats.json 2>/dev/null)"
+stats="$(step docker compose exec -T upstream-mock python3 -c 'import sys; sys.stdout.write(open(sys.argv[1], encoding="utf-8").read())' /tmp/upstream_stats.json 2>/dev/null)"
 printf '%s\n' "$stats" | step python3 -c '
 import json
 import sys

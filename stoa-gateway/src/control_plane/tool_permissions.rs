@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
-use tracing::warn;
+use tracing::{debug, warn};
 
 /// Hard cap on the permission cache TTL and the readiness window (ADR-070 §4, A4).
 pub const MAX_POLICY_AGE: Duration = Duration::from_secs(3600);
@@ -476,7 +476,8 @@ impl ToolPermissionService {
             .verifier
             .verify(&trust, tenant_id, artifact)
             .map_err(|reason| {
-                warn!(reason = %reason, "Signed tool policy refused");
+                // Scrapes also verify artifacts. Actual load failures have a rate-limited warning.
+                debug!(reason = %reason, "Signed tool policy refused");
                 PermissionDenyReason::PolicyArtifactInvalid
             })?;
         let identity = Self::policy_identity(&verified)?;
@@ -1422,6 +1423,14 @@ pub(crate) mod tests {
         .unwrap();
         trust.reload().unwrap();
         assert_eq!(service.policy_readiness_failure(), Some("policy_stale"));
+        assert_eq!(
+            count_warnings(|| {
+                assert!(encode_policy_metrics(&service)
+                    .lines()
+                    .any(|line| line == r#"stoa_tool_policy_readiness{reason="policy_stale"} 1"#));
+            }),
+            0
+        );
         assert!(!service.is_tool_allowed("tenant-a", "allowed").await);
     }
 
@@ -1634,8 +1643,7 @@ pub(crate) mod tests {
         String::from_utf8(output).unwrap()
     }
 
-    #[test]
-    fn regression_policy_load_warnings_are_rate_limited_by_reason() {
+    fn count_warnings(action: impl FnOnce()) -> usize {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tracing_subscriber::prelude::*;
 
@@ -1653,17 +1661,29 @@ pub(crate) mod tests {
             }
         }
 
-        let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60));
         let warnings = Arc::new(AtomicUsize::new(0));
         let subscriber = tracing_subscriber::registry().with(CountWarnings(Arc::clone(&warnings)));
-        tracing::subscriber::with_default(subscriber, || {
-            svc.record_policy_load_failure("tenant-a", PermissionDenyReason::CpUnreachable);
-            svc.clone()
-                .record_policy_load_failure("tenant-b", PermissionDenyReason::CpUnreachable);
-            assert_eq!(warnings.load(Ordering::Relaxed), 1);
-            svc.record_policy_load_failure("tenant-b", PermissionDenyReason::TrustSetNotLoaded);
-            assert_eq!(warnings.load(Ordering::Relaxed), 2);
-        });
+        tracing::subscriber::with_default(subscriber, action);
+        warnings.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn regression_policy_load_warnings_are_rate_limited_by_reason() {
+        let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60));
+        assert_eq!(
+            count_warnings(|| {
+                svc.record_policy_load_failure("tenant-a", PermissionDenyReason::CpUnreachable);
+                svc.clone()
+                    .record_policy_load_failure("tenant-b", PermissionDenyReason::CpUnreachable);
+            }),
+            1
+        );
+        assert_eq!(
+            count_warnings(|| {
+                svc.record_policy_load_failure("tenant-b", PermissionDenyReason::TrustSetNotLoaded);
+            }),
+            1
+        );
         assert!(encode_policy_metrics(&svc).lines().any(|line| {
             line == r#"stoa_tool_policy_refresh_failures_total{reason="cp_unreachable"} 2"#
         }));

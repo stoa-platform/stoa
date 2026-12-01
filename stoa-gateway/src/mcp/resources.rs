@@ -387,7 +387,7 @@ pub async fn mcp_resources_read(
 ) -> Result<Json<ResourcesReadResponse>, (StatusCode, Json<Value>)> {
     let tenant_id = resolve_resource_tenant(&state, auth_user.as_ref(), &headers)
         .map_err(resource_auth_error)?;
-    debug!(tenant_id = %tenant_id, reason = "resource_read");
+    debug!(tenant_id = %tenant_id, op = "resource_read");
 
     let tool_name = match request.uri.strip_prefix("stoa://tools/") {
         Some(n) => n,

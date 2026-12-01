@@ -12,7 +12,7 @@ use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::auth::jwt::tests::{mcp_test_jwks, mcp_test_mint, policy, test_signing_pem};
-use crate::config::Config;
+use crate::config::{Config, Environment};
 use crate::control_plane::tool_permissions::tests::{permissions_response, VALID_JWKS};
 use crate::guardrails::{TenantGuardrailPolicy, TokenBudgetTracker};
 use crate::mcp::tools::dynamic_tool::DynamicTool;
@@ -452,6 +452,46 @@ async fn batch_tool_permissions_are_independent() {
         assert!(response[3].get("result").is_some());
     }
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn batch_catalog_filters_tools_and_resources_by_signed_policy() {
+    let fixture = Fixture::new(|_| {}).await;
+    assert!(fixture.state.tool_permissions.is_some());
+    fixture
+        .state
+        .tool_registry
+        .register(Arc::new(CountingTool(Arc::default())));
+    override_permissions(
+        &fixture,
+        vec![
+            permission("echo_tool", true),
+            permission("counting_tool", false),
+        ],
+    )
+    .await;
+    let token = fixture.token(json!({}));
+    let batch = json!([
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 2, "method": "resources/list"}
+    ]);
+
+    for uri in ["/mcp", "/mcp/sse"] {
+        let (status, response) = fixture.post(uri, Some(&token), batch.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        let responses = response.as_array().expect("batch response array");
+        assert_eq!(responses.len(), 2, "{uri}");
+        for (id, key) in [(1, "tools"), (2, "resources")] {
+            let item = responses.iter().find(|item| item["id"] == id).unwrap();
+            let names: Vec<_> = item["result"][key]
+                .as_array()
+                .unwrap_or_else(|| panic!("missing {key} list for {uri}: {item}"))
+                .iter()
+                .map(|entry| entry["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, ["echo_tool"], "{uri} {key}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -2877,11 +2917,27 @@ async fn regression_permission_catalog_uses_signed_policy_and_fails_closed() {
 
 #[tokio::test]
 async fn regression_permission_catalog_requires_service_outside_standalone_dev() {
-    let mut fixture = Fixture::new(|_| {}).await;
-    assert!(!fixture.state.is_standalone_dev());
-    fixture.state.tool_permissions = None;
-    let token = fixture.token(json!({}));
-    assert_permission_catalog(&fixture.state, Some(&token), &[], &["echo_tool"]).await;
+    let policy_file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        policy_file.path(),
+        crate::policy::PolicyEngineConfig::default().default_policy,
+    )
+    .unwrap();
+
+    for environment in [Environment::Staging, Environment::Prod] {
+        let fixture = Fixture::new(|config| {
+            config.environment = environment;
+            config.environment_explicit = true;
+            config.policy_enabled = true;
+            config.policy_path = Some(policy_file.path().display().to_string());
+            config.control_plane_url = None;
+        })
+        .await;
+        assert!(!fixture.state.is_standalone_dev(), "{environment:?}");
+        assert!(fixture.state.tool_permissions.is_none(), "{environment:?}");
+        let token = fixture.token(json!({}));
+        assert_permission_catalog(&fixture.state, Some(&token), &[], &["echo_tool"]).await;
+    }
 }
 
 #[tokio::test]

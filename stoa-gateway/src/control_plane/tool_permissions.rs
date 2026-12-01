@@ -12,13 +12,14 @@ use super::policy_trust::PolicyTrustStore;
 use super::ToolProxyClient;
 use chrono::{DateTime, Utc};
 use moka::sync::Cache;
+use prometheus::{proto::MetricFamily, IntCounterVec};
 use reqwest::Client;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
-use tracing::{debug, warn};
+use tracing::warn;
 
 /// Hard cap on the permission cache TTL and the readiness window (ADR-070 §4, A4).
 pub const MAX_POLICY_AGE: Duration = Duration::from_secs(3600);
@@ -145,6 +146,7 @@ pub struct ToolPermissionService {
     last_failure: Arc<RwLock<Option<PermissionDenyReason>>>,
     /// Last successful complete policy load for any tenant since boot.
     loaded_policy: Arc<RwLock<Option<LoadedPolicy>>>,
+    refresh_failures: IntCounterVec,
     /// Process-lifetime floors survive cache expiry, but not a gateway restart.
     accepted_policies: Arc<RwLock<HashMap<String, PolicyIdentity>>>,
     max_policy_age: Duration,
@@ -173,6 +175,7 @@ impl ToolPermissionService {
             cache: Arc::new(Cache::builder().max_capacity(10_000).build()),
             last_failure: Arc::new(RwLock::new(None)),
             loaded_policy: Arc::new(RwLock::new(None)),
+            refresh_failures: crate::metrics::new_tool_policy_refresh_failures(),
             accepted_policies: Arc::new(RwLock::new(HashMap::new())),
             max_policy_age: MAX_POLICY_AGE,
             local_artifacts_dir: None,
@@ -316,15 +319,27 @@ impl ToolPermissionService {
         }
     }
 
+    pub(crate) fn collect_policy_metrics(&self) -> Vec<MetricFamily> {
+        // Readiness can change between loads as policy artifacts age or trust changes.
+        crate::metrics::collect_tool_policy_metrics(
+            self.policy_readiness_failure(),
+            &self.refresh_failures,
+        )
+    }
+
     /// Load a tenant's policy now; only a complete fresh policy counts as loaded.
     pub async fn load_policy(&self, tenant_id: &str) -> Result<(), PermissionDenyReason> {
         let state = self.get_permission_state(tenant_id).await;
         self.record_state(&state);
-        match state {
-            PermissionState::Fresh { .. } => Ok(()),
-            PermissionState::Stale { .. } => Err(PermissionDenyReason::PermissionCacheExpired),
-            PermissionState::Unavailable { reason } => Err(reason),
-        }
+        let reason = match state {
+            PermissionState::Fresh { .. } => return Ok(()),
+            PermissionState::Stale { .. } => PermissionDenyReason::PermissionCacheExpired,
+            PermissionState::Unavailable { reason } => reason,
+        };
+        self.refresh_failures
+            .with_label_values(&[reason.as_str()])
+            .inc();
+        Err(reason)
     }
 
     /// Load the given tenants' policies at startup (always a fresh fetch, ADR-070
@@ -336,7 +351,7 @@ impl ToolPermissionService {
                 let mut next_refresh = Instant::now() + service.cache_ttl;
                 for tenant_id in &tenants {
                     if let Err(reason) = service.load_policy(tenant_id).await {
-                        debug!(tenant_id = %tenant_id, reason = %reason.as_str(), "Startup policy load failed");
+                        warn!(tenant_id = %tenant_id, reason = %reason.as_str(), "Tool policy refresh failed");
                         next_refresh = next_refresh.min(Instant::now() + BOOT_RETRY_INTERVAL);
                     }
                     if let Some(cached) = service.cache.get(tenant_id) {
@@ -1587,6 +1602,16 @@ pub(crate) mod tests {
         assert!(!svc.is_tool_allowed("tenant1", "other_tool").await);
     }
 
+    fn encode_policy_metrics(service: &ToolPermissionService) -> String {
+        use prometheus::Encoder;
+
+        let mut output = Vec::new();
+        prometheus::TextEncoder::new()
+            .encode(&service.collect_policy_metrics(), &mut output)
+            .unwrap();
+        String::from_utf8(output).unwrap()
+    }
+
     #[tokio::test]
     async fn regression_stale_policy_denies_and_blocks_readiness() {
         let server = MockServer::start().await;
@@ -1600,6 +1625,9 @@ pub(crate) mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
 
         // Past the cap and no longer served: readiness fails and the call is denied as stale.
+        assert!(encode_policy_metrics(&svc)
+            .lines()
+            .any(|line| line == r#"stoa_tool_policy_readiness{reason="policy_stale"} 1"#));
         assert_eq!(svc.policy_readiness_failure(), Some("policy_stale"));
         assert!(!svc.is_tool_allowed("tenant1", "ok_tool").await);
         assert_eq!(
@@ -1685,7 +1713,6 @@ pub(crate) mod tests {
                 {"mcp_server": "srv1", "tool": "ok_tool", "allowed": true}
             ]),
         );
-        std::fs::write(artifacts_dir.join("tenant-local.jws"), &signed).unwrap();
         std::fs::write(
             artifacts_dir.join("tenant-tampered.jws"),
             format!("{signed}x"),
@@ -1697,9 +1724,31 @@ pub(crate) mod tests {
             .with_trust_store(Some(test_trust_store()));
 
         assert_eq!(svc.policy_readiness_failure(), Some("policy_not_loaded"));
+        assert_eq!(
+            svc.load_policy("tenant-local").await,
+            Err(PermissionDenyReason::PermissionAbsent)
+        );
+        let metrics = encode_policy_metrics(&svc);
+        assert!(metrics
+            .lines()
+            .any(|line| { line == r#"stoa_tool_policy_readiness{reason="policy_not_loaded"} 1"# }));
+        let failed_load =
+            r#"stoa_tool_policy_refresh_failures_total{reason="permission_absent"} 1"#;
+        assert!(metrics.lines().any(|line| line == failed_load));
+
+        std::fs::write(artifacts_dir.join("tenant-local.jws"), &signed).unwrap();
         svc.load_policy("tenant-local")
             .await
             .expect("valid local signed artifact must load");
+        let metrics = encode_policy_metrics(&svc);
+        assert!(metrics
+            .lines()
+            .any(|line| line == r#"stoa_tool_policy_readiness{reason="ok"} 1"#));
+        assert!(metrics
+            .lines()
+            .any(|line| { line == r#"stoa_tool_policy_readiness{reason="policy_not_loaded"} 0"# }));
+        assert!(metrics.lines().any(|line| line == failed_load));
+
         assert_eq!(svc.policy_readiness_failure(), None);
         assert!(svc.is_tool_allowed("tenant-local", "ok_tool").await);
         assert!(!svc.is_tool_allowed("tenant-local", "other_tool").await);

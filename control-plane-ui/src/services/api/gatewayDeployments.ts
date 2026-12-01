@@ -1,20 +1,17 @@
+import type { Schemas } from '@stoa/shared/api-types';
 import { httpClient, path } from '../http';
-import type {
-  DeploymentStatusSummary,
-  GatewayDeployment,
-  PaginatedGatewayDeployments,
-} from '../../types';
+import type { GatewayDeployment, PaginatedGatewayDeployments } from '../../types';
 
 // Admin-level gateway deployments. CAB-2164 replaced the `any` surface with
 // shared schemas (`Schemas['PaginatedGatewayDeployments']`) and local UI
 // types (`GatewayDeployment` narrows `desired_state`/`actual_state` with an
-// index signature, per P2-E UI-1 W1). `getStatusSummary` remains a local
-// wrapper pending a canonical backend schema (see BACKEND-GAPS-CAB-2159.md
-// §BUG-8).
+// index signature, per P2-E UI-1 W1).
 
 export const gatewayDeploymentsClient = {
-  async getStatusSummary(): Promise<DeploymentStatusSummary> {
-    const { data } = await httpClient.get('/v1/admin/deployments/status');
+  async getStatusSummary(): Promise<Schemas['DeploymentStatusSummary']> {
+    const { data } = await httpClient.get<Schemas['DeploymentStatusSummary']>(
+      '/v1/admin/deployments/status'
+    );
     return data;
   },
 

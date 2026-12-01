@@ -56,7 +56,6 @@ import type {
   AggregatedMetrics,
   GuardrailsConfigResponse,
   GuardrailsTimeRange,
-  DeploymentStatusSummary,
   GatewayDeployment,
   GatewayGuardrailsResponse,
   GatewayHealthSummary,
@@ -773,7 +772,7 @@ class ApiService {
   }
 
   // Gateway Deployments
-  async getDeploymentStatusSummary(): Promise<DeploymentStatusSummary> {
+  async getDeploymentStatusSummary(): Promise<Schemas['DeploymentStatusSummary']> {
     return gatewayDeploymentsClient.getStatusSummary();
   }
 

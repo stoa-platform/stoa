@@ -1,9 +1,32 @@
 # STOA Keycloak - Custom theme image
 # Based on official Keycloak with STOA dark theme
 # Theme version: 2.2 - KC 26.8.2 upgrade (CVE fixes; 26.6 line ended at 26.6.4)
+# sqlite-libs patched from UBI9 until upstream ships 3.34.1-12.el9_9 (CAB-2735)
 # Login theme: parent=keycloak (v1 FreeMarker; self-contained login.ftl/template.ftl)
 # Account theme: parent=keycloak.v2 (current)
 # Mode: production (start --optimized) with PostgreSQL backend (CAB-1955)
+
+# CAB-2735: the pinned Keycloak base still ships sqlite-libs 3.34.1-11.el9_8
+# (CVE-2026-119373, CVE-2026-119379, CVE-2026-119586, fixed in 3.34.1-12.el9_9).
+# Upgrade it from the UBI9 repositories on a full copy of the Keycloak rootfs, so
+# the rpm database keeps every other package visible to Trivy, then copy only the
+# library and the rpm database into the runtime image.
+# Remove this stage once an upstream Keycloak digest ships sqlite-libs >= 3.34.1-12.el9_9.
+FROM registry.access.redhat.com/ubi9/ubi:9.9@sha256:3fe9cb1e41ae96bc810fd250c173acc5ec8e4fca154f9888c8d5f33b37d80bb4 AS sqlite-update
+
+ARG SQLITE_LIBS_VERSION=3.34.1-12.el9_9
+COPY --from=quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3 / /mnt/rootfs
+RUN set -eu; \
+    rpm --root /mnt/rootfs -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\n' | grep -v -e '^sqlite-libs ' -e '^gpg-pubkey ' | sort > /tmp/before; \
+    dnf upgrade -y --installroot /mnt/rootfs --releasever 9 --nodocs \
+        --setopt install_weak_deps=false "sqlite-libs-${SQLITE_LIBS_VERSION}"; \
+    dnf clean all --installroot /mnt/rootfs; \
+    rpm --root /mnt/rootfs -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\n' | grep -v -e '^sqlite-libs ' -e '^gpg-pubkey ' | sort > /tmp/after; \
+    # Only sqlite-libs may change (plus the imported Red Hat signing keys):
+    # the runtime image copies nothing else from this stage.
+    test "$(sha256sum < /tmp/before)" = "$(sha256sum < /tmp/after)"; \
+    test "$(rpm --root /mnt/rootfs -q --qf '%{VERSION}-%{RELEASE}' sqlite-libs)" = "${SQLITE_LIBS_VERSION}"; \
+    test -f /mnt/rootfs/usr/lib64/libsqlite3.so.0.8.6
 
 FROM quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3 AS builder
 
@@ -32,5 +55,9 @@ COPY LICENSE NOTICE /usr/share/licenses/stoa/
 
 # Copy built providers and themes
 COPY --from=builder /opt/keycloak/ /opt/keycloak/
+
+# Patched sqlite-libs and the matching rpm database (CAB-2735, see sqlite-update).
+COPY --from=sqlite-update /mnt/rootfs/usr/lib64/libsqlite3.so.0.8.6 /usr/lib64/libsqlite3.so.0.8.6
+COPY --from=sqlite-update /mnt/rootfs/var/lib/rpm/ /var/lib/rpm/
 
 ENTRYPOINT ["/opt/keycloak/bin/kc.sh"]

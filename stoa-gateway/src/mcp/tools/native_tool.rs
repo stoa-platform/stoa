@@ -1471,7 +1471,7 @@ mod tests {
         )
     }
 
-    async fn catalog_response(tool: &NativeTool, ctx: &ToolContext, args: Value) -> Value {
+    async fn catalog_response(tool: &dyn Tool, ctx: &ToolContext, args: Value) -> Value {
         let result = tool.execute(args, ctx).await.unwrap();
         let ToolContent::Text { text } = &result.content[0] else {
             panic!("expected text content");
@@ -1491,7 +1491,7 @@ mod tests {
         assert_eq!(response["count"], expected.len());
     }
 
-    async fn assert_catalog(tool: &NativeTool, ctx: &ToolContext, expected: &[&str]) {
+    async fn assert_catalog(tool: &dyn Tool, ctx: &ToolContext, expected: &[&str]) {
         for action in ["list", "search"] {
             let response = catalog_response(tool, ctx, json!({"action": action})).await;
             assert_catalog_names(&response, expected);
@@ -2409,10 +2409,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_catalog_enforces_signed_policy_without_call_denial_audits() {
+    async fn regression_native_catalog_enforces_signed_policy_without_call_denial_audits() {
         use crate::auth::jwt::tests::policy;
         use crate::control_plane::tool_permissions::tests::test_trust_store;
         use crate::control_plane::ToolPermissionService;
+        use crate::guardrails::TenantGuardrailPolicy;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tracing::instrument::WithSubscriber;
         use tracing_subscriber::prelude::*;
@@ -2440,7 +2441,8 @@ mod tests {
             json!([
                 {"mcp_server": "a", "tool": "allowed_tool", "allowed": true},
                 {"mcp_server": "a", "tool": "denied_tool", "allowed": true},
-                {"mcp_server": "b", "tool": "denied_tool", "allowed": false}
+                {"mcp_server": "b", "tool": "denied_tool", "allowed": false},
+                {"mcp_server": "a", "tool": "guardrail_blocked_tool", "allowed": true}
             ]),
         );
         let permissions = Arc::new(
@@ -2449,17 +2451,38 @@ mod tests {
                 .with_trust_store(Some(test_trust_store())),
         );
         state.tool_permissions = Some(permissions.clone());
-        for name in ["allowed_tool", "denied_tool"] {
+        for name in ["allowed_tool", "denied_tool", "guardrail_blocked_tool"] {
             state.tool_registry.register(Arc::new(make_tool(name)));
         }
-        let tool = make_catalog(&state);
+        state.guardrail_policy_store.upsert(
+            ctx.tenant_id.clone(),
+            TenantGuardrailPolicy {
+                allowed_tools: Some(["allowed_tool", "denied_tool"].map(String::from).into()),
+                ..Default::default()
+            },
+        );
+        register_native_tools(
+            &state.tool_registry,
+            create_http_client(),
+            "",
+            ToolCatalogAuthorization::from_state(&state),
+            None,
+            None,
+            None,
+        );
+        let tool = state.tool_registry.get("stoa_tools").unwrap();
         let audits = Arc::new(AtomicUsize::new(0));
         let subscriber = tracing_subscriber::registry().with(DenialAudits(audits.clone()));
         async {
             // A configured but unavailable service also denies in standalone dev.
-            assert_catalog(&tool, &ctx, &[]).await;
+            assert_catalog(tool.as_ref(), &ctx, &[]).await;
             std::fs::write(&path, &artifact).unwrap();
-            assert_catalog(&tool, &ctx, &["allowed_tool"]).await;
+            assert!(
+                permissions
+                    .is_tool_allowed(&ctx.tenant_id, "guardrail_blocked_tool")
+                    .await
+            );
+            assert_catalog(tool.as_ref(), &ctx, &["allowed_tool"]).await;
             assert_eq!(audits.load(Ordering::Relaxed), 0);
 
             // The same denial through the execution decision does emit an audit event.

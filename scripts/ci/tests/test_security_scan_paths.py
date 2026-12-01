@@ -377,14 +377,38 @@ def test_regression_trivy_high_critical_findings_are_blocking() -> None:
         gate = next(step for step in scans if step["name"] == name)
         assert gate["with"]["severity"] == severity
         assert gate["with"]["ignore-unfixed"] is ignore_unfixed
-        assert gate["with"]["exit-code"] == "1"
         assert gate["if"] == "${{ !cancelled() && steps.check.outputs.exists == 'true' }}"
+        # No gate hides a failure behind continue-on-error (CAB-2735).
+        assert not gate.get("continue-on-error", False)
         if name == "Run Trivy (fail on any CRITICAL)":
             # CRITICAL stays blocking for every component (CAB-2588 / #3103).
-            assert not gate.get("continue-on-error", False)
+            assert gate["with"]["exit-code"] == "1"
         else:
             # HIGH gate may be report-only until REPORT_ONLY_UNTIL (CAB-2711).
-            assert gate["continue-on-error"] == "${{ !matrix.component.blocking }}"
+            assert gate["with"]["exit-code"] == "${{ matrix.component.blocking && '1' || '0' }}"
+
+
+def _eval_blocking_exit_code(expression: str, blocking: bool) -> str:
+    """Evaluate the only expression shape allowed for the HIGH gate exit code."""
+    match = re.fullmatch(
+        r"\$\{\{ matrix\.component\.blocking && '(\d)' \|\| '(\d)' \}\}", expression)
+    assert match, expression
+    return match.group(1) if blocking else match.group(2)
+
+
+@pytest.mark.parametrize(("blocking", "expected"), ((True, "1"), (False, "0")))
+def test_regression_cab_2735_report_only_high_gate_stays_green(blocking: bool, expected: str) -> None:
+    """A blocking: false component must not turn the step, job or aggregate red."""
+    job = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["container-scan"]
+    gate = next(step for step in job["steps"] if step["name"] == "Run Trivy (fail on fixable HIGH+)")
+    assert _eval_blocking_exit_code(gate["with"]["exit-code"], blocking) == expected
+    assert not gate.get("continue-on-error", False)
+    assert not job.get("continue-on-error", False)
+    critical = next(step for step in job["steps"] if step["name"] == "Run Trivy (fail on any CRITICAL)")
+    assert critical["with"]["exit-code"] == "1"
+    # The aggregate still requires a successful container-scan job.
+    summary = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["scan-summary"]
+    assert 'if $run == "true" then $result == "success"' in summary["steps"][0]["run"]
 
 
 @pytest.mark.parametrize("name", (

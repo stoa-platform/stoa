@@ -607,6 +607,9 @@ jobs:
       # components with blocking == false (see REPORT_ONLY and
       # REPORT_ONLY_UNTIL in security-scan-changes.py, CAB-2711,
       # expires 2026-12-31). CRITICAL is always blocking.
+      # Report-only is expressed through the exit code, not continue-on-error:
+      # the findings are still printed, but the step stays green, so neither
+      # the job nor the "Scan results" aggregate turns red (CAB-2735).
       - name: Announce report-only scan
         if: ${{ !cancelled() && steps.check.outputs.exists == 'true' && !matrix.component.blocking }}
         env:
@@ -617,7 +620,6 @@ jobs:
 
       - name: Run Trivy (fail on fixable HIGH+)
         if: ${{ !cancelled() && steps.check.outputs.exists == 'true' }}
-        continue-on-error: ${{ !matrix.component.blocking }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
         env:
           TRIVY_IGNOREFILE: /dev/null
@@ -627,7 +629,7 @@ jobs:
           severity: 'CRITICAL,HIGH'
           vuln-type: 'os,library'
           ignore-unfixed: true
-          exit-code: '1'
+          exit-code: ${{ matrix.component.blocking && '1' || '0' }}
 
       - name: Run Trivy (fail on any CRITICAL)
         if: ${{ !cancelled() && steps.check.outputs.exists == 'true' }}

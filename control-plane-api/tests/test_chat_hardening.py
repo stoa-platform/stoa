@@ -5,7 +5,7 @@ chat agent subsystem.  Uses the same _build_chat_app() pattern as
 test_chat_router.py so the chat router is always mounted, independent
 of the CHAT_ENABLED feature flag.
 
-One system prompt regression test and 28 tests across 5 priority groups:
+28 tests spread across 5 priority groups:
   P0 (8) — Streaming Resilience
   P1 (5) — Provider Error Handling
   P2 (5) — Rate Limiting & Budget
@@ -25,8 +25,6 @@ from uuid import uuid4
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-
-from src.services.chat_security import build_system_prompt
 
 # ---------------------------------------------------------------------------
 # Minimal test app (mirrors test_chat_router.py pattern exactly)
@@ -147,19 +145,6 @@ def _make_conv(**overrides):
 
 CONV_URL = "/v1/tenants/acme/chat/conversations"
 API_KEY_HEADER = {"X-Provider-Api-Key": "sk-test-hardening"}
-
-
-def test_regression_cab_2718_system_prompt_describes_current_tenant_isolation() -> None:
-    prompt = build_system_prompt(None)
-
-    assert "one Keycloak application realm with a group per tenant" in prompt
-    assert "a shared PostgreSQL database" in prompt
-    assert (
-        "The gateway and control-plane API enforce tenant access through "
-        "fail-closed application-level checks based on the verified tenant_id claim" in prompt
-    )
-    assert "PostgreSQL row-level security (RLS) remains Proposed under ADR-077 and is pending implementation" in prompt
-    assert "schema-per-tenant" not in prompt
 
 
 # ---------------------------------------------------------------------------

@@ -591,7 +591,13 @@ def _verify_export(private_root: Path, env: dict[str, str], expected: list[Journ
 
 def _verify_upstream_stats(env: dict[str, str]) -> int:
     out = _run(
-        ["docker", "compose", "exec", "-T", "upstream-mock", "cat", "/tmp/upstream_stats.json"],
+        [
+            "docker", "compose", "exec", "-T", "upstream-mock",
+            # The agent image is distroless (no cat): read the file with Python.
+            "python3", "-c",
+            'import sys; sys.stdout.write(open(sys.argv[1], encoding="utf-8").read())',
+            "/tmp/upstream_stats.json",
+        ],
         cwd=ROOT,
         env=env,
         timeout=15,

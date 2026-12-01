@@ -536,10 +536,10 @@ jobs:
       - name: Check Dockerfile exists
         id: check
         run: |
-          if [ -f "${{ matrix.component.path }}/Dockerfile" ]; then
+          if [ -f "${{ matrix.component.path }}/${{ matrix.component.dockerfile }}" ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::error::No Dockerfile for ${{ matrix.component.name }}"
+            echo "::error::No ${{ matrix.component.dockerfile }} for ${{ matrix.component.name }}"
             exit 1
           fi
 
@@ -566,14 +566,15 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.component.context }}
-          file: ${{ matrix.component.path }}/Dockerfile
+          file: ${{ matrix.component.path }}/${{ matrix.component.dockerfile }}
           load: true
           push: false
           tags: stoa/${{ matrix.component.name }}:scan
           # Refresh OS security updates: the stage that installs OS packages is never taken from the cache
           # (a cached "apk upgrade" kept a fixed CVE in the scanned image). Builder stages stay cached.
+          # The agent images (Dockerfile.agent) are small and always rebuilt from scratch.
           # Keycloak has no named runtime stage: the whole image is rebuilt from its pinned base.
-          no-cache: ${{ matrix.component.name == 'control-plane-api' || matrix.component.name == 'keycloak' }}
+          no-cache: ${{ matrix.component.name == 'control-plane-api' || matrix.component.name == 'keycloak' || matrix.component.dockerfile == 'Dockerfile.agent' }}
           no-cache-filters: ${{ contains(fromJSON('["stoa-gateway", "portal", "control-plane-ui"]'), matrix.component.name) && 'runtime' || '' }}
           cache-from: type=gha,scope=security-scan-${{ matrix.component.name }}
           cache-to: type=gha,mode=max,scope=security-scan-${{ matrix.component.name }}

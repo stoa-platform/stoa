@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.9.35](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.34...stoa-gateway-v0.9.35) (2026-12-01)
+
+
+### Features
+
+* **gateway:** add metrics policy load tenant log failed (CAB-2537) ([#3308](https://github.com/stoa-platform/stoa/issues/3308)) ([78b9c0d](https://github.com/stoa-platform/stoa/commit/78b9c0d3040d0eaee9ef2f53c644e8a39aba807b))
+
+
+### Bug Fixes
+
+* **gateway:** apply ticket acceptance criteria (CAB-2738) ([#3310](https://github.com/stoa-platform/stoa/issues/3310)) ([1af41bc](https://github.com/stoa-platform/stoa/commit/1af41bcd8e60d1115923609b2c973b6f15b8d769))
+* **gateway:** gateway tests tenant (CAB-2737) ([#3311](https://github.com/stoa-platform/stoa/issues/3311)) ([c4e44eb](https://github.com/stoa-platform/stoa/commit/c4e44ebf18e3ac786d571c0315d884314f6e606b))
+* **gateway:** restore test permissions service (CAB-2740) ([#3312](https://github.com/stoa-platform/stoa/issues/3312)) ([5355fe9](https://github.com/stoa-platform/stoa/commit/5355fe9a63cf93f1ad70c5effc4bfc62003bdb03))
+
 ## [0.9.34](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.33...stoa-gateway-v0.9.34) (2026-12-01)
 
 

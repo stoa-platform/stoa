@@ -455,7 +455,7 @@ async fn batch_tool_permissions_are_independent() {
 }
 
 #[tokio::test]
-async fn batch_catalog_filters_tools_and_resources_by_signed_policy() {
+async fn regression_batch_catalog_filters_tools_and_resources_by_signed_policy() {
     let fixture = Fixture::new(|_| {}).await;
     assert!(fixture.state.tool_permissions.is_some());
     fixture

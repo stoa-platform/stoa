@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.9.34](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.33...stoa-gateway-v0.9.34) (2026-12-01)
+
+
+### Bug Fixes
+
+* **gateway:** after mcp filtering (CAB-2723) ([#3303](https://github.com/stoa-platform/stoa/issues/3303)) ([d5532b5](https://github.com/stoa-platform/stoa/commit/d5532b5a2167700eab115b73964dfb22a96b12e4))
+* **gateway:** apply ticket acceptance criteria (CAB-2729) ([#3305](https://github.com/stoa-platform/stoa/issues/3305)) ([62efacc](https://github.com/stoa-platform/stoa/commit/62efacc3fe7f54c5289d610f5fbc123d606defa3))
+* **gateway:** build backend identity headers from the token only (CAB-2427) ([#3294](https://github.com/stoa-platform/stoa/issues/3294)) ([0c8c983](https://github.com/stoa-platform/stoa/commit/0c8c9839847df4d2f38c8c4c168d26e9764df8bf))
+* **gateway:** changes (CAB-2726) ([#3300](https://github.com/stoa-platform/stoa/issues/3300)) ([37f4cb7](https://github.com/stoa-platform/stoa/commit/37f4cb73f1315e636a94fa7c18fb90e63375dcf3))
+* **gateway:** reject tenant existing error missing keep gateway mapping (CAB-2731) ([#3304](https://github.com/stoa-platform/stoa/issues/3304)) ([96b2cd3](https://github.com/stoa-platform/stoa/commit/96b2cd3cda55f71b2dda620758210704dbd71a02))
+* **gateway:** tenant check regression test (CAB-2717) ([#3295](https://github.com/stoa-platform/stoa/issues/3295)) ([ce064f4](https://github.com/stoa-platform/stoa/commit/ce064f4156fd08f11fbab5aeca3936a7638faf97))
+
 ## [0.9.33](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.32...stoa-gateway-v0.9.33) (2026-12-01)
 
 

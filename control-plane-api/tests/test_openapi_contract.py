@@ -18,6 +18,7 @@ When the API changes intentionally, update the snapshot:
 """
 
 import json
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -74,6 +75,18 @@ class TestOpenAPIContract:
     def _get_live_schema(self) -> dict:
         schema = app.openapi()
         return json.loads(json.dumps(schema, sort_keys=True, default=str))
+
+    @pytest.mark.parametrize("source", ["live", "snapshot"])
+    def test_regression_openapi_operation_ids_are_unique(self, source: str) -> None:
+        schema = self._get_live_schema() if source == "live" else json.loads(SNAPSHOT_PATH.read_text())
+        operation_ids = Counter(
+            operation["operationId"]
+            for path_item in schema["paths"].values()
+            for method, operation in path_item.items()
+            if method in {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
+        )
+        duplicates = sorted(operation_id for operation_id, count in operation_ids.items() if count > 1)
+        assert not duplicates, f"Duplicate operation IDs in {source} schema: {duplicates}"
 
     @pytest.mark.skip(
         reason="CI ghost drift: passes locally, fails in CI due to env-dependent route loading. CAB-2055 follow-up."

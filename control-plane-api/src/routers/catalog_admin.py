@@ -132,7 +132,9 @@ async def trigger_mcp_servers_sync(
         raise HTTPException(status_code=500, detail=f"Failed to trigger sync: {e!s}")
 
 
-@router.post("/sync/tenant/{tenant_id}", response_model=SyncTriggerResponse)
+@router.post(
+    "/sync/tenant/{tenant_id}", response_model=SyncTriggerResponse, operation_id="admin_catalog_trigger_tenant_sync"
+)
 async def trigger_tenant_sync(
     tenant_id: str,
     background_tasks: BackgroundTasks,
@@ -171,7 +173,7 @@ async def trigger_tenant_sync(
         raise HTTPException(status_code=500, detail=f"Failed to trigger sync: {e!s}")
 
 
-@router.get("/sync/status", response_model=SyncStatusResponse)
+@router.get("/sync/status", response_model=SyncStatusResponse, operation_id="admin_catalog_get_sync_status")
 async def get_sync_status(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_async_db),

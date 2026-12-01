@@ -293,6 +293,7 @@ def _convert_subscription_to_response(
 
 @subscriptions_router.post(
     "",
+    operation_id="mcp_create_subscription",
     response_model=MCPSubscriptionWithKeyResponse,
     status_code=201,
     summary="Subscribe to a server",
@@ -436,6 +437,7 @@ async def create_subscription(
 
 @subscriptions_router.get(
     "",
+    operation_id="mcp_list_my_subscriptions",
     response_model=MCPSubscriptionListResponse,
     summary="List my subscriptions",
     description="List all MCP server subscriptions for the current user.",
@@ -480,6 +482,7 @@ async def list_my_subscriptions(
 
 @subscriptions_router.get(
     "/{subscription_id}",
+    operation_id="mcp_get_subscription",
     response_model=MCPSubscriptionResponse,
     summary="Get subscription details",
     description="Get detailed information about a specific subscription including tool access.",
@@ -514,6 +517,7 @@ async def get_subscription(
 
 @subscriptions_router.delete(
     "/{subscription_id}",
+    operation_id="mcp_cancel_subscription",
     status_code=204,
     summary="Cancel subscription",
     description="Cancel a pending or active subscription. This is a subscriber action.",
@@ -562,6 +566,7 @@ async def cancel_subscription(
 
 @subscriptions_router.post(
     "/{subscription_id}/rotate-key",
+    operation_id="mcp_rotate_api_key",
     response_model=MCPKeyRotationResponse,
     summary="Rotate API key",
     description="Rotate the API key for a subscription. The old key remains valid during a grace period.",

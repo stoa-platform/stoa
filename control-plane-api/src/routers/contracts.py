@@ -696,7 +696,7 @@ async def list_contract_versions(
 # ============ Bindings Endpoints ============
 
 
-@router.get("/{contract_id}/bindings", response_model=BindingsListResponse)
+@router.get("/{contract_id}/bindings", response_model=BindingsListResponse, operation_id="list_contract_bindings")
 async def list_bindings(
     tenant_id: str,
     contract_id: uuid.UUID,

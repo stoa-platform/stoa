@@ -237,7 +237,7 @@ async fn test_explicit_local_dev_allows_rest_and_mcp_tools_list_without_idp_or_c
         &app.state.tool_registry,
         stoa_gateway::mcp::tools::native_tool::create_http_client(),
         "",
-        app.state.tool_registry.clone(),
+        stoa_gateway::mcp::handlers::ToolCatalogAuthorization::from_state(&app.state),
         Some(app.state.session_manager.clone()),
         Some(app.state.circuit_breakers.clone()),
         Some(app.state.prompt_cache.clone()),

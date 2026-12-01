@@ -384,6 +384,7 @@ fn init_tracing(config: &Config) {
 /// When a `GatewayRegistrar` is provided, the API catalog discovery uses the
 /// assigned gateway_id to scope results to this gateway's assigned APIs (CAB-1940).
 async fn register_tools(state: &AppState, registrar: Option<std::sync::Arc<GatewayRegistrar>>) {
+    use stoa_gateway::mcp::handlers::ToolCatalogAuthorization;
     use stoa_gateway::mcp::tools::{api_bridge, stoa_tools};
 
     let Some(control_plane) = state.control_plane.as_ref() else {
@@ -393,7 +394,7 @@ async fn register_tools(state: &AppState, registrar: Option<std::sync::Arc<Gatew
                 &state.tool_registry,
                 http_client,
                 "",
-                state.tool_registry.clone(),
+                ToolCatalogAuthorization::from_state(state),
                 Some(state.session_manager.clone()),
                 Some(state.circuit_breakers.clone()),
                 Some(state.prompt_cache.clone()),
@@ -413,6 +414,7 @@ async fn register_tools(state: &AppState, registrar: Option<std::sync::Arc<Gatew
             state.tool_registry.clone(),
             control_plane,
             state.cp_circuit_breaker.clone(),
+            ToolCatalogAuthorization::from_state(state),
             Some(state.session_manager.clone()),
             Some(state.circuit_breakers.clone()),
             Some(state.prompt_cache.clone()),

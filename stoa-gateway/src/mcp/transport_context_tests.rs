@@ -2281,7 +2281,7 @@ async fn a2a_tenant_context_precedes_execution() {
 }
 
 #[tokio::test]
-async fn a2a_empty_tenant_claim_is_denied_before_execution() {
+async fn regression_a2a_empty_tenant_claim_is_denied_before_execution() {
     let fixture = Fixture::new(|config| config.a2a_enabled = true).await;
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     fixture
@@ -3254,7 +3254,7 @@ async fn regression_fallback_targets_require_tenant_tool_permission() {
 }
 
 #[tokio::test]
-async fn tools_call_denies_missing_federation_allowlist() {
+async fn regression_tools_call_denies_missing_federation_allowlist() {
     let fixture = Fixture::new(|config| config.federation_enabled = true).await;
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     fixture

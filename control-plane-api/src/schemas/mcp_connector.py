@@ -3,9 +3,49 @@
 App Store pattern: browse catalog, authorize via OAuth, auto-configure server.
 """
 
+from typing import Annotated
+from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+CONNECTOR_MASK = "********"
+_PUBLIC_MCP_PATHS = {"", "/", "/mcp", "/mcp/", "/sse", "/sse/"}
+
+
+def mask_connector_url(value: str) -> str:
+    """Keep the origin and standard MCP paths visible."""
+    if value == "internal://stoa-gateway":
+        return value
+    try:
+        parts = urlsplit(value)
+        hostname, port = parts.hostname, parts.port
+    except ValueError:
+        return CONNECTOR_MASK
+    _, separator, authority = parts.netloc.rpartition("@")
+    if (
+        parts.scheme not in {"http", "https", "ws", "wss"}
+        or not hostname
+        or "%" in hostname
+        or "\\" in parts.netloc
+        or any(ord(char) <= 32 or ord(char) == 127 for char in value)
+    ):
+        return CONNECTOR_MASK
+    host = f"[{hostname}]" if authority.startswith("[") else hostname
+    if port is not None:
+        host = f"{host}:{port}"
+    return urlunsplit(
+        (
+            parts.scheme,
+            f"{CONNECTOR_MASK}@{host}" if separator else host,
+            parts.path if parts.path in _PUBLIC_MCP_PATHS else f"/{CONNECTOR_MASK}",
+            CONNECTOR_MASK if parts.query else "",
+            CONNECTOR_MASK if parts.fragment else "",
+        )
+    )
+
+
+ConnectorDisplayURL = Annotated[str, AfterValidator(mask_connector_url)]
 
 # ============== Template Schemas ==============
 
@@ -19,7 +59,7 @@ class ConnectorTemplateResponse(BaseModel):
     description: str | None = None
     icon_url: str | None = None
     category: str
-    mcp_base_url: str
+    mcp_base_url: ConnectorDisplayURL
     transport: str
     oauth_scopes: str | None = None
     oauth_pkce_required: bool = False

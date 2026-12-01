@@ -85,6 +85,39 @@ def _mock_server(**overrides):
 # ============== List Connectors ==============
 
 
+@pytest.mark.parametrize("suffix", ["", "/linear"])
+def test_catalog_masks_backend_credentials(app_with_cpi_admin, suffix):
+    template = _mock_template(
+        mcp_base_url=(
+            "https://hidden-user:dummy-secret@mcp.example.test/hidden-path?custom=hidden-token#hidden-fragment"
+        ),
+        oauth_client_id="hidden-client-id",
+    )
+    template.oauth_client_secret = "REPLACE_FROM_VAULT"
+    with (
+        patch(TEMPLATE_REPO_PATH) as template_repo,
+        patch(CONNECTOR_SERVER_REPO_PATH) as server_repo,
+        patch("src.routers.mcp_connectors.get_vault_client") as vault,
+    ):
+        template_repo.return_value.list_all = AsyncMock(return_value=[template])
+        template_repo.return_value.get_by_slug = AsyncMock(return_value=template)
+        server_repo.return_value.list_connected_template_ids = AsyncMock(return_value={})
+
+        with TestClient(app_with_cpi_admin) as client:
+            response = client.get(f"{BASE}{suffix}")
+
+    assert response.status_code == 200
+    assert "hidden-" not in response.text
+    assert "dummy-secret" not in response.text
+    assert "REPLACE_FROM_VAULT" not in response.text
+    data = response.json()
+    connector = data if suffix else data["connectors"][0]
+    assert connector["mcp_base_url"] == "https://********@mcp.example.test/********?********#********"
+    assert "oauth_client_id" not in connector
+    assert "oauth_client_secret" not in connector
+    vault.assert_not_called()
+
+
 class TestListConnectors:
     """GET /v1/admin/mcp-connectors"""
 
@@ -661,9 +694,7 @@ class TestPromoteConnector:
         ):
             MockTemplateRepo.return_value.get_by_slug = AsyncMock(return_value=template)
             # First call (dev) returns source, second (staging) is the promote service
-            MockConnServerRepo.return_value.get_by_template_and_tenant = AsyncMock(
-                return_value=source_server
-            )
+            MockConnServerRepo.return_value.get_by_template_and_tenant = AsyncMock(return_value=source_server)
             mock_service = MockOAuthService.return_value
             mock_service.promote = AsyncMock(return_value=promoted_server)
 
@@ -730,9 +761,7 @@ class TestPromoteConnector:
             patch(OAUTH_SERVICE_PATH) as MockOAuthService,
         ):
             MockTemplateRepo.return_value.get_by_slug = AsyncMock(return_value=template)
-            MockConnServerRepo.return_value.get_by_template_and_tenant = AsyncMock(
-                return_value=source_server
-            )
+            MockConnServerRepo.return_value.get_by_template_and_tenant = AsyncMock(return_value=source_server)
             mock_service = MockOAuthService.return_value
             mock_service.promote = AsyncMock(return_value=promoted_server)
 
@@ -810,9 +839,7 @@ class TestPromoteConnector:
             patch(OAUTH_SERVICE_PATH) as MockOAuthService,
         ):
             MockTemplateRepo.return_value.get_by_slug = AsyncMock(return_value=template)
-            MockConnServerRepo.return_value.get_by_template_and_tenant = AsyncMock(
-                return_value=source_server
-            )
+            MockConnServerRepo.return_value.get_by_template_and_tenant = AsyncMock(return_value=source_server)
             mock_service = MockOAuthService.return_value
             mock_service.promote = AsyncMock(return_value=promoted_server)
 
@@ -1001,7 +1028,7 @@ class TestConnectorOAuthService:
             MockClient.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             MockClient.return_value.__aexit__ = AsyncMock(return_value=False)
 
-            url, state = asyncio.get_event_loop().run_until_complete(
+            url, _state = asyncio.get_event_loop().run_until_complete(
                 service.initiate_authorize(
                     template=template,
                     user_id="user-1",
@@ -1036,16 +1063,15 @@ class TestConnectorOAuthService:
             server_repo=MagicMock(),
         )
 
-        with patch.dict("os.environ", {}, clear=False):
-            with pytest.raises(ConnectorOAuthError) as exc_info:
-                asyncio.get_event_loop().run_until_complete(
-                    service.initiate_authorize(
-                        template=template,
-                        user_id="u",
-                        tenant_id="t",
-                        redirect_uri="https://example.com/callback",
-                    )
+        with patch.dict("os.environ", {}, clear=False), pytest.raises(ConnectorOAuthError) as exc_info:
+            asyncio.get_event_loop().run_until_complete(
+                service.initiate_authorize(
+                    template=template,
+                    user_id="u",
+                    tenant_id="t",
+                    redirect_uri="https://example.com/callback",
                 )
+            )
         assert exc_info.value.status_code == 503
         assert "manual OAuth app setup" in exc_info.value.message
 

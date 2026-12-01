@@ -2963,14 +2963,31 @@ async fn regression_permission_catalog_uses_signed_policy_and_fails_closed() {
 }
 
 #[tokio::test]
-async fn regression_permission_catalog_requires_service_in_non_standalone_dev() {
-    let mut fixture = Fixture::new(|_| {}).await;
-    fixture.state.tool_permissions = None;
+async fn regression_permission_catalog_exposes_tools_without_service_only_in_standalone_dev() {
+    let cases: [(Option<&str>, &[&str], &[&str]); 2] = [
+        (None, &["echo_tool"], &[]),
+        (Some("http://127.0.0.1:1"), &[], &["echo_tool"]),
+    ];
+    for (control_plane_url, visible, hidden) in cases {
+        let mut fixture = Fixture::new(|config| {
+            config.environment = Environment::Dev;
+            config.control_plane_url = control_plane_url.map(str::to_owned);
+            config.policy_boot_tenants.clear();
+        })
+        .await;
+        fixture.state.tool_permissions = None;
 
-    assert_eq!(fixture.state.config.environment, Environment::Dev);
-    assert!(!fixture.state.is_standalone_dev());
-    let token = fixture.token(json!({}));
-    assert_permission_catalog(&fixture.state, Some(&token), &[], &["echo_tool"]).await;
+        assert_eq!(
+            fixture.state.config.control_plane_url.as_deref(),
+            control_plane_url
+        );
+        assert_eq!(
+            fixture.state.is_standalone_dev(),
+            control_plane_url.is_none()
+        );
+        let token = fixture.token(json!({}));
+        assert_permission_catalog(&fixture.state, Some(&token), visible, hidden).await;
+    }
 }
 
 #[tokio::test]

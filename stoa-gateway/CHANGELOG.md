@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.33](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.32...stoa-gateway-v0.9.33) (2026-12-01)
+
+
+### Bug Fixes
+
+* **gateway:** apply tools/call filtering to native_tool list and search (CAB-2715) ([#3287](https://github.com/stoa-platform/stoa/issues/3287)) ([21be76c](https://github.com/stoa-platform/stoa/commit/21be76cebff5c495de5ec5ead1759aee8adf6e67))
+* **gateway:** use canonical tool names in allowlists and tenant-scoped A2A lookup (CAB-2430) ([#3288](https://github.com/stoa-platform/stoa/issues/3288)) ([4445e04](https://github.com/stoa-platform/stoa/commit/4445e049421b27cc5779b9644bb132619cdd977b))
+
 ## [0.9.32](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.31...stoa-gateway-v0.9.32) (2026-11-30)
 
 

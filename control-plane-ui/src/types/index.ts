@@ -1486,21 +1486,6 @@ export interface GatewayInstanceMetrics {
   [key: string]: unknown;
 }
 
-// CAB-2164 local wrapper: deployment status summary for admin dashboard.
-// Backend returns a status breakdown aggregated across all deployments.
-export interface DeploymentStatusSummary {
-  total: number;
-  synced: number;
-  pending: number;
-  syncing: number;
-  drifted: number;
-  error: number;
-  deleting: number;
-  // TODO(WAVE-2): replace with Schemas['DeploymentStatusSummary'] once backend
-  // exposes a canonical schema (see BACKEND-GAPS-CAB-2159.md §BUG-8).
-  [key: string]: unknown;
-}
-
 // Workflow Engine types (CAB-593)
 export type WorkflowType =
   'user_registration' | 'consumer_registration' | 'tenant_owner_onboarding';

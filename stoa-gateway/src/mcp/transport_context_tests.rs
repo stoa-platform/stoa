@@ -2954,15 +2954,22 @@ async fn regression_permission_catalog_requires_service_outside_standalone_dev()
     )
     .unwrap();
 
-    for environment in [Environment::Staging, Environment::Prod] {
-        let fixture = Fixture::new(|config| {
-            config.environment = environment;
-            config.environment_explicit = true;
-            config.policy_enabled = true;
-            config.policy_path = Some(policy_file.path().display().to_string());
-            config.control_plane_url = None;
-        })
-        .await;
+    for environment in [Environment::Dev, Environment::Staging, Environment::Prod] {
+        let fixture = if environment == Environment::Dev {
+            let mut fixture = Fixture::new(|_| {}).await;
+            fixture.state.tool_permissions = None;
+            fixture
+        } else {
+            Fixture::new(|config| {
+                config.environment = environment;
+                config.environment_explicit = true;
+                config.policy_enabled = true;
+                config.policy_path = Some(policy_file.path().display().to_string());
+                config.control_plane_url = None;
+            })
+            .await
+        };
+        assert_eq!(fixture.state.config.environment, environment);
         assert!(!fixture.state.is_standalone_dev(), "{environment:?}");
         assert!(fixture.state.tool_permissions.is_none(), "{environment:?}");
         let token = fixture.token(json!({}));

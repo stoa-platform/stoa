@@ -22,7 +22,7 @@ TOP_LEVEL_FILES = ("CLAUDE.md", "AGENTS.md", "README.md")
 REQUIRED_CONTRACT_FILES = ("CLAUDE.md", "AGENTS.md")
 CLAUDE_SUBTREE_GLOB = ".claude/**/*.md"
 
-# Stale stack-version markers — always blocked (current stack: React 19, Go 1.25).
+# Stale stack-version markers — always blocked.
 # They never belong in an active context file; a genuinely historical prompt
 # must declare itself via a top-of-file banner (see HISTORICAL_BANNER_RE).
 STALE_VERSION_MARKERS = (
@@ -146,21 +146,21 @@ def _check_contextual(path: Path, lines: list[str], errors: list[str]) -> None:
         if CLAUDE_RULES_TOKEN.search(line) and not tolerated:
             errors.append(
                 f"{rel}:{lineno}: active .claude/rules reference "
-                "(superseded by CLAUDE.md hierarchy)"
+                "(superseded by AGENTS.md hierarchy)"
             )
 
 
-def _check_agents_references_claude(errors: list[str]) -> None:
+def _check_instruction_entry_points(errors: list[str]) -> None:
     for rel in REQUIRED_CONTRACT_FILES:
         path = REPO_ROOT / rel
         if not path.is_file():
             errors.append(f"{rel}: required AI context contract file is missing")
             continue
         text = path.read_text(encoding="utf-8")
-        if "CONTRIBUTING.md" not in text and "CLAUDE.md" not in text:
-            errors.append(
-                f"{rel}: must reference CONTRIBUTING.md (or CLAUDE.md)"
-            )
+        if rel == "CLAUDE.md" and text.split("\n", 1)[0] != "@AGENTS.md":
+            errors.append(f"{rel}: first line must be @AGENTS.md")
+        if rel == "AGENTS.md" and "CONTRIBUTING.md" not in text:
+            errors.append(f"{rel}: must reference CONTRIBUTING.md")
 
 
 def _advisory_line_counts(warnings: list[str]) -> None:
@@ -177,19 +177,19 @@ def _advisory_line_counts(warnings: list[str]) -> None:
 
 
 def _advisory_version_drift(warnings: list[str]) -> None:
-    claude = REPO_ROOT / "CLAUDE.md"
+    agents = REPO_ROOT / "AGENTS.md"
     readme = REPO_ROOT / "README.md"
-    if not (claude.is_file() and readme.is_file()):
+    if not (agents.is_file() and readme.is_file()):
         return
-    claude_txt = claude.read_text(encoding="utf-8")
+    agents_txt = agents.read_text(encoding="utf-8")
     readme_txt = readme.read_text(encoding="utf-8")
     for label, regex in (("React", REACT_VERSION), ("Go", GO_VERSION)):
-        c_vers = {m.group(1) for m in regex.finditer(claude_txt)}
+        a_vers = {m.group(1) for m in regex.finditer(agents_txt)}
         r_vers = {m.group(1) for m in regex.finditer(readme_txt)}
-        if c_vers and r_vers and c_vers != r_vers:
+        if a_vers and r_vers and a_vers != r_vers:
             warnings.append(
-                f"README.md: {label} version mismatch with CLAUDE.md "
-                f"(CLAUDE={sorted(c_vers)}, README={sorted(r_vers)})"
+                f"README.md: {label} version mismatch with AGENTS.md "
+                f"(AGENTS={sorted(a_vers)}, README={sorted(r_vers)})"
             )
 
 
@@ -207,7 +207,7 @@ def main() -> int:
         _check_stale_markers(path, lines, errors)
         _check_contextual(path, lines, errors)
 
-    _check_agents_references_claude(errors)
+    _check_instruction_entry_points(errors)
     _advisory_line_counts(warnings)
     _advisory_version_drift(warnings)
 

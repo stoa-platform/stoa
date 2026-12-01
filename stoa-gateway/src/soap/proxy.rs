@@ -286,7 +286,7 @@ mod tests {
             &self,
             route_tenant: &str,
             token: Option<&str>,
-            tenants: &[HeaderValue],
+            identity_headers: &[(&str, HeaderValue)],
         ) -> Response {
             let mut request = Request::builder()
                 .method("POST")
@@ -298,8 +298,8 @@ mod tests {
             if let Some(token) = token {
                 request = request.header("authorization", format!("Bearer {token}"));
             }
-            for tenant in tenants {
-                request = request.header("x-tenant-id", tenant);
+            for (name, value) in identity_headers {
+                request = request.header(*name, value);
             }
             crate::build_router(self.state.clone())
                 .oneshot(request.body(Body::from(SOAP_BODY)).unwrap())
@@ -319,22 +319,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn regression_client_tenant_headers_never_reach_soap_backend() {
+    async fn regression_client_identity_headers_never_reach_soap_backend() {
         let fixture = Fixture::new().await;
         let token = fixture.token(json!({}));
+        let other_identity_headers = [
+            "X-Tenant",
+            "X-Stoa-Tenant-Id",
+            "X-User-Id",
+            "X-User-Email",
+            "X-User-Roles",
+            "X-User-Scopes",
+            "X-Ext-Authz-User",
+        ];
         let header_cases = [
             vec![],
-            vec![HeaderValue::from_static("tenant-a")],
-            vec![HeaderValue::from_static("tenant-b")],
+            vec![("x-tenant-id", HeaderValue::from_static("tenant-a"))],
+            vec![("x-tenant-id", HeaderValue::from_static("tenant-b"))],
             vec![
-                HeaderValue::from_static("tenant-b"),
-                HeaderValue::from_static("tenant-a"),
+                ("x-tenant-id", HeaderValue::from_static("tenant-b")),
+                ("x-tenant-id", HeaderValue::from_static("tenant-a")),
             ],
-            vec![HeaderValue::from_static(" ")],
-            vec![HeaderValue::from_bytes(&[0xff]).unwrap()],
+            vec![("x-tenant-id", HeaderValue::from_static(" "))],
+            vec![("x-tenant-id", HeaderValue::from_bytes(&[0xff]).unwrap())],
+            other_identity_headers
+                .map(|name| (name, HeaderValue::from_static("from-client")))
+                .to_vec(),
         ];
-        for tenants in &header_cases {
-            let response = fixture.post("tenant-a", Some(&token), tenants).await;
+        for identity_headers in &header_cases {
+            let response = fixture
+                .post("tenant-a", Some(&token), identity_headers)
+                .await;
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(
                 axum::body::to_bytes(response.into_body(), 1024)
@@ -347,6 +361,9 @@ mod tests {
         assert_eq!(requests.len(), header_cases.len());
         for request in requests {
             assert!(!request.headers.contains_key("x-tenant-id"));
+            for name in other_identity_headers {
+                assert!(!request.headers.contains_key(name), "{name}");
+            }
             assert_eq!(request.headers["x-request-id"], "soap-request");
             assert_eq!(request.headers["x-correlation-id"], "soap-correlation");
             assert_eq!(request.headers["soapaction"], "urn:echo");
@@ -415,7 +432,7 @@ mod tests {
                 .post(
                     route_tenant,
                     token.as_deref(),
-                    &[HeaderValue::from_static("tenant-a")],
+                    &[("x-tenant-id", HeaderValue::from_static("tenant-a"))],
                 )
                 .await;
             assert_eq!(response.status(), status, "route tenant: {route_tenant}");

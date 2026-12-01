@@ -1083,20 +1083,47 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn regression_websocket_identity_never_uses_header_or_unknown() {
+    async fn regression_websocket_builds_identity_headers_from_verified_token_only() {
         use axum::{
             http::{HeaderMap, HeaderValue, StatusCode},
             response::IntoResponse,
         };
-        let (validator, issuer, _server) = validator_against_test_key().await;
+        let issuer = "https://issuer.example/realms/stoa";
+        let provider = Arc::new(OidcProvider::new(crate::auth::oidc::OidcProviderConfig {
+            issuer_url: issuer.into(),
+            ..Default::default()
+        }));
+        provider
+            .cache_test_jwks(serde_json::from_value(mcp_test_jwks()).unwrap())
+            .await;
         let mut state = crate::state::AppState::new(crate::config::Config::default());
         state.config.mcp_audience = Some("stoa-caller".to_string());
-        state.jwt_validator = Some(Arc::new(validator));
+        state.jwt_validator = Some(Arc::new(JwtValidator::new(provider)));
         for browser in [false, true] {
             let mut headers = HeaderMap::new();
-            headers.insert("X-Tenant-ID", HeaderValue::from_static("tenant-a"));
-            let missing = mint_tenant_payload(&issuer, serde_json::json!({}));
-            let scoped = mint_tenant_payload(&issuer, serde_json::json!({"tenant_id":"tenant-a"}));
+            for name in [
+                "X-Tenant-ID",
+                "X-Tenant",
+                "X-Stoa-Tenant-ID",
+                "X-User-Id",
+                "X-User-Email",
+                "X-User-Roles",
+                "X-User-Scopes",
+                "X-Ext-Authz-User",
+                "X-Stoa-Source",
+            ] {
+                headers.insert(name, HeaderValue::from_static("from-client"));
+            }
+            headers.append(
+                "X-Tenant-ID",
+                HeaderValue::from_static("another-client-value"),
+            );
+            headers.insert("X-Request-ID", HeaderValue::from_static("request-id"));
+            let missing = mint_tenant_payload(issuer, serde_json::json!({}));
+            let scoped = mint_tenant_payload(
+                issuer,
+                serde_json::json!({"tenant_id":"tenant-a", "sub":"verified-user"}),
+            );
             let name = if browser {
                 "Sec-WebSocket-Protocol"
             } else {
@@ -1118,10 +1145,29 @@ pub(crate) mod tests {
                 format!("Bearer {scoped}")
             };
             headers.insert(name, HeaderValue::from_str(&value).unwrap());
-            let (_, tenant) = crate::mcp::ws::websocket_identity(&state, &headers)
+            let (synthetic, tenant, _) = crate::mcp::ws::websocket_identity(&state, &headers)
                 .await
                 .unwrap();
             assert_eq!(tenant, "tenant-a");
+            for (name, value) in [
+                ("x-tenant-id", "tenant-a"),
+                ("x-stoa-tenant-id", "tenant-a"),
+                ("x-user-id", "verified-user"),
+            ] {
+                assert_eq!(synthetic[name], value);
+                assert_eq!(synthetic.get_all(name).iter().count(), 1);
+            }
+            for name in [
+                "x-tenant",
+                "x-user-email",
+                "x-user-roles",
+                "x-user-scopes",
+                "x-ext-authz-user",
+                "x-stoa-source",
+            ] {
+                assert!(!synthetic.contains_key(name), "{name}");
+            }
+            assert_eq!(synthetic["x-request-id"], "request-id");
         }
         assert_eq!(state.session_manager.count(), 0);
     }

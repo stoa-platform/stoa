@@ -8,6 +8,15 @@ use super::{
 };
 use crate::state::AppState;
 
+/// Match identity headers after HTTP header names have been normalized to lowercase.
+/// The legacy `X-Tenant` alias is ignored regardless of its spelling on the wire.
+pub(crate) fn is_identity_header(name: &str) -> bool {
+    name.starts_with("x-stoa-")
+        || name.starts_with("x-ext-authz-")
+        || name.starts_with("x-user-")
+        || matches!(name, "x-tenant-id" | "x-tenant")
+}
+
 /// Validate a tenant identifier using the control plane's format and reserved names.
 pub(crate) fn is_valid_tenant_id(tenant: &str) -> bool {
     let bytes = tenant.as_bytes();

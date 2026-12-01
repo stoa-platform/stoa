@@ -195,6 +195,11 @@ pub struct ToolContext {
     pub scopes: Vec<String>,
     /// Raw JWT token for forwarding to downstream services (Control Plane)
     pub raw_token: Option<String>,
+    /// Result of validating the caller's privileged claims.
+    pub admin_authorization: Result<(), &'static str>,
+    /// Federation identity from validated claims.
+    pub sub_account_id: Option<String>,
+    pub master_account_id: Option<String>,
     /// Merged skill instructions from CSS cascade resolution (CAB-1365).
     /// Concatenated instructions from all matching skills, ordered by specificity.
     pub skill_instructions: Option<String>,
@@ -220,6 +225,9 @@ impl std::fmt::Debug for ToolContext {
             .field("roles", &self.roles)
             .field("scopes", &self.scopes)
             .field("raw_token", &self.raw_token.as_ref().map(|_| "[REDACTED]"))
+            .field("admin_authorization", &self.admin_authorization)
+            .field("sub_account_id", &self.sub_account_id)
+            .field("master_account_id", &self.master_account_id)
             .field("skill_instructions", &self.skill_instructions)
             .field("progress_token", &self.progress_token)
             .field("consumer_id", &self.consumer_id)
@@ -406,6 +414,18 @@ impl ToolRegistry {
                     Some(t) => t == tid, // Tenant tool: must match
                 },
             })
+            .collect()
+    }
+
+    /// Snapshot the tools visible to a tenant so callers can inspect their execution policies.
+    pub(super) fn list_tools(&self, tenant_id: Option<&str>) -> Vec<Arc<dyn Tool>> {
+        self.tools
+            .read()
+            .values()
+            .filter(|tool| {
+                tenant_id.is_none_or(|tenant| tool.tenant_id().is_none_or(|owner| owner == tenant))
+            })
+            .cloned()
             .collect()
     }
 
@@ -1022,6 +1042,9 @@ mod tests {
             roles: vec!["reader".to_string()],
             scopes: vec![],
             raw_token: Some(secret.to_string()),
+            admin_authorization: Err("Admin action not permitted"),
+            sub_account_id: None,
+            master_account_id: None,
             skill_instructions: None,
             progress_token: None,
             consumer_id: "agent-1".to_string(),

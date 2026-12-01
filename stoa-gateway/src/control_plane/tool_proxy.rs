@@ -277,6 +277,12 @@ impl ToolProxyClient {
         &self.client
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_http_client(mut self, client: Client) -> Self {
+        self.client = client;
+        self
+    }
+
     /// True when the service client authenticates with `private_key_jwt`.
     pub fn uses_private_key_jwt(&self) -> bool {
         self.oidc

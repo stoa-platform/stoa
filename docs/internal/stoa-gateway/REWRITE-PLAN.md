@@ -55,7 +55,7 @@ Les 140 autres champs **doivent rester flat** (un YAML `port: 8080` au root doit
 | **API Proxy** (CAB-1722) | `ApiProxyConfig`, `ProxyBackendConfig` | 3 + 9 | 4 (`default_api_proxy_require_auth`, `default_proxy_backend_auth_type`, `default_proxy_backend_header`, `default_proxy_backend_timeout_secs`) + `default_true` partagé (cf. §7) | 1 explicite (ApiProxyConfig) | 3 | ~160 |
 | **LLM Router** (CAB-1487) | `LlmRouterConfig` | 5 | 0 (défauts via `#[serde(default)]` sur sous-types) | 1 explicite | 0 | ~55 |
 | **Federation upstreams** (CAB-1752) | `FederationUpstreamConfig` | 4 | 0 | 0 | 0 | ~25 |
-| **Tool expansion** (CAB-2113) | `ExpansionMode` (enum, kebab-case + alias `per_operation`) | — | 0 | derive | 1 (`expansion_mode_accepts_kebab_and_snake_alias`) | ~50 |
+| **Tool expansion** (CAB-2113) | `ExpansionMode` (kebab-case enum with `coarse` and `per-op`) | — | 0 | derive | 3 (canonical value, removed alias rejection, and default) | ~50 |
 
 ### Dépendances externes citées dans `Config`
 - `crate::mode::GatewayMode` (champ `gateway_mode`)
@@ -85,7 +85,7 @@ src/
     ├── api_proxy.rs         # ApiProxyConfig + ProxyBackendConfig + 4 default fns + impl Default + 3 tests
     ├── llm_router.rs        # LlmRouterConfig + impl Default
     ├── federation.rs        # FederationUpstreamConfig
-    ├── expansion.rs         # ExpansionMode + 1 test
+    ├── expansion.rs         # ExpansionMode and serde tests
     └── tests.rs             # #[cfg(test)] — Config-level tests (~24)
 ```
 
@@ -213,7 +213,7 @@ Les doc-comments de `MtlsConfig`, `SenderConstraintConfig` etc. affirment `STOA_
 
 ### 7.5 Tests de régression cross-file
 - `regression_keycloak_backend_url_prefers_internal` (ligne 1929) teste `Config::keycloak_backend_url()` → va avec `loader.rs` (à co-locater avec la méthode testée).
-- `expansion_mode_accepts_kebab_and_snake_alias` → va avec `expansion.rs`.
+- The tests in `expansion.rs` cover acceptance of `per-op`, rejection of the alias removed in CAB-2729 (#3305), and the `coarse` default.
 - `test_default_mtls_*` → `mtls.rs`.
 - `test_default_api_proxy_*`, `test_api_proxy_*`, `test_proxy_backend_defaults` → `api_proxy.rs`.
 - Tous les autres `test_default_*` → `tests.rs` (fichier frère de `mod.rs`).
@@ -228,7 +228,7 @@ Utilisé uniquement pour `ApiProxyConfig.backends: HashMap<String, ProxyBackendC
 
 Ordre topologique, un commit par step, `cargo check && cargo test` vert entre chaque. **Façade `src/config.rs` conservée tout du long.**
 
-1. **[S1 — expansion]** Créer `src/config/` (sous-dir). Extraire `ExpansionMode` enum + son test → `src/config/expansion.rs`. Ajouter `mod expansion; pub use expansion::ExpansionMode;` dans `src/config.rs`.
+1. **[S1 — expansion]** Create the `src/config/` directory. Extract the `ExpansionMode` enum and its tests to `src/config/expansion.rs`. Add `mod expansion; pub use expansion::ExpansionMode;` to `src/config.rs`.
    - Commit : `refactor(gateway): extract ExpansionMode (GW-2 S1)`
 
 2. **[S2 — federation]** Extraire `FederationUpstreamConfig` → `src/config/federation.rs`.

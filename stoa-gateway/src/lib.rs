@@ -971,14 +971,16 @@ async fn memory_backpressure_middleware(
     next.run(request).await
 }
 
-async fn prometheus_metrics() -> String {
+async fn prometheus_metrics(axum::extract::State(state): axum::extract::State<AppState>) -> String {
     use prometheus::Encoder;
     // Sync OTel spans counter before scrape (CAB-1831)
     metrics::sync_otel_spans_gauge();
     let encoder = prometheus::TextEncoder::new();
-    let metric_families = prometheus::gather();
+    let mut metric_families = prometheus::gather();
+    if let Some(permissions) = &state.tool_permissions {
+        metric_families.extend(permissions.collect_policy_metrics());
+    }
     let mut buffer = Vec::new();
-    let mut metric_families = metric_families;
     metrics::canonicalize_tenant_labels(&mut metric_families);
     encoder.encode(&metric_families, &mut buffer).unwrap();
     String::from_utf8(buffer).unwrap()
@@ -1350,6 +1352,37 @@ mod tests {
         let response = ready(axum::extract::State(state)).await;
 
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn tool_policy_metrics_are_exposed_on_metrics_endpoint() {
+        let mut state = AppState::new(config::Config {
+            control_plane_url: None,
+            quota_enforcement_enabled: false,
+            ..config::Config::default()
+        });
+        state.tool_permissions = Some(std::sync::Arc::new(
+            control_plane::tool_permissions::ToolPermissionService::new(
+                state.http_client.clone(),
+                "",
+                std::time::Duration::from_secs(60),
+            ),
+        ));
+        let response = build_router(state)
+            .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = std::str::from_utf8(&body).unwrap();
+        assert!(body.lines().any(|line| {
+            line == r#"stoa_tool_policy_readiness{reason="trust_set_not_loaded"} 1"#
+        }));
+        assert!(body.lines().any(|line| {
+            line == r#"stoa_tool_policy_refresh_failures_total{reason="trust_set_not_loaded"} 0"#
+        }));
     }
 
     #[tokio::test]

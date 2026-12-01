@@ -11,8 +11,9 @@ use std::collections::HashSet;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use prometheus::{
-    register_counter_vec, register_gauge, register_gauge_vec, register_histogram_vec,
-    register_int_counter, CounterVec, Gauge, GaugeVec, HistogramVec, IntCounter,
+    core::Collector, proto::MetricFamily, register_counter_vec, register_gauge, register_gauge_vec,
+    register_histogram_vec, register_int_counter, CounterVec, Gauge, GaugeVec, HistogramVec,
+    IntCounter, IntCounterVec, IntGaugeVec, Opts,
 };
 
 // === HTTP Metrics (all requests) ===
@@ -60,6 +61,56 @@ pub static MCP_TOOL_CALLS_TOTAL: Lazy<CounterVec> = Lazy::new(|| {
     )
     .expect("Failed to create stoa_mcp_tools_calls_total metric")
 });
+
+// === Tool Policy Metrics ===
+
+const TOOL_POLICY_READINESS_REASONS: [&str; 4] = [
+    "ok",
+    "policy_not_loaded",
+    "policy_stale",
+    "trust_set_not_loaded",
+];
+
+pub(crate) fn new_tool_policy_refresh_failures() -> IntCounterVec {
+    use crate::control_plane::tool_permissions::PermissionDenyReason;
+
+    let failures = IntCounterVec::new(
+        Opts::new(
+            "stoa_tool_policy_refresh_failures_total",
+            "Failed tool policy loads and refreshes (including on-demand refreshes) by cause",
+        ),
+        &["reason"],
+    )
+    .expect("Failed to create tool policy refresh failure counter");
+    for reason in PermissionDenyReason::ALL {
+        failures.with_label_values(&[reason.as_str()]);
+    }
+    failures
+}
+
+pub(crate) fn collect_tool_policy_metrics(
+    readiness_failure: Option<&str>,
+    refresh_failures: &IntCounterVec,
+) -> Vec<MetricFamily> {
+    let readiness = IntGaugeVec::new(
+        Opts::new(
+            "stoa_tool_policy_readiness",
+            "Current gateway tool policy readiness reason (1 for the active reason)",
+        ),
+        &["reason"],
+    )
+    .expect("Failed to create tool policy readiness gauge");
+    let active = readiness_failure.unwrap_or("ok");
+    for reason in TOOL_POLICY_READINESS_REASONS {
+        readiness
+            .with_label_values(&[reason])
+            .set(i64::from(reason == active));
+    }
+
+    let mut families = readiness.collect();
+    families.extend(refresh_failures.collect());
+    families
+}
 
 // === SSE Metrics ===
 
@@ -1556,7 +1607,6 @@ fn init_guardrails_metric_series(evaluations: &CounterVec, decisions: &CounterVe
 
 /// Get the total number of MCP tool calls across all labels.
 pub fn get_requests_total() -> u64 {
-    use prometheus::core::Collector;
     let families = MCP_TOOL_CALLS_TOTAL.collect();
     let mut total = 0u64;
     for family in &families {
@@ -1570,7 +1620,6 @@ pub fn get_requests_total() -> u64 {
 /// Get the error rate (errors / total) across all MCP tool calls.
 /// Returns 0.0 if no requests have been processed yet.
 pub fn get_error_rate() -> f64 {
-    use prometheus::core::Collector;
     let families = MCP_TOOL_CALLS_TOTAL.collect();
     let mut total = 0.0_f64;
     let mut errors = 0.0_f64;
@@ -1596,6 +1645,46 @@ pub fn get_error_rate() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_policy_refresh_failures_start_at_zero_for_each_reason() {
+        use crate::control_plane::tool_permissions::PermissionDenyReason;
+
+        let families = new_tool_policy_refresh_failures().collect();
+        let samples = families[0].get_metric();
+        assert_eq!(samples.len(), PermissionDenyReason::ALL.len());
+        for reason in PermissionDenyReason::ALL {
+            assert!(samples.iter().any(|sample| {
+                let labels = sample.get_label();
+                labels.len() == 1
+                    && labels[0].get_name() == "reason"
+                    && labels[0].get_value() == reason.as_str()
+                    && sample.get_counter().get_value() == 0.0
+            }));
+        }
+    }
+
+    #[test]
+    fn tool_policy_readiness_exports_one_active_reason() {
+        let failures = new_tool_policy_refresh_failures();
+        for active in TOOL_POLICY_READINESS_REASONS {
+            let failure = (active != "ok").then_some(active);
+            let families = collect_tool_policy_metrics(failure, &failures);
+            let samples = families[0].get_metric();
+            assert_eq!(samples.len(), TOOL_POLICY_READINESS_REASONS.len());
+            for sample in samples {
+                let labels = sample.get_label();
+                assert_eq!(labels.len(), 1);
+                assert_eq!(labels[0].get_name(), "reason");
+                let expected = if labels[0].get_value() == active {
+                    1.0
+                } else {
+                    0.0
+                };
+                assert_eq!(sample.get_gauge().get_value(), expected);
+            }
+        }
+    }
 
     #[test]
     fn test_record_tool_call() {

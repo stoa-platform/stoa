@@ -295,9 +295,9 @@ Le test existant (`test_git_provider_unknown_value_treated_as_gitlab`, L200) **v
 - `shadow_capture_source: Option<String>` — 4 valeurs documentées, 0 enforced
 - `supervision_default_tier: String` — "autopilot"/"copilot"/"command" uniquement par convention
 - `llm_proxy_provider: Option<String>` — "anthropic"/"mistral"/"openai" uniquement par convention
-- `tool_expansion_mode: ExpansionMode` ✓ (propre — enum + alias). Contre-exemple qui montre que c'est faisable.
+- `tool_expansion_mode: ExpansionMode` already uses a typed enum with kebab-case values.
 
-**Fix direction** : convertir progressivement en enums `#[serde(rename_all = "snake_case")]` avec alias backward compat (même pattern que `ExpansionMode`). Chaque conversion = 1 micro-PR isolée avec test de régression "valeur inconnue → deserialize Err avec message clair".
+**Fix direction** — Convert the fields to enums incrementally with `#[serde(rename_all = "snake_case")]` and add compatibility aliases where needed. Use a separate PR for each conversion with a regression test that verifies unknown values produce a clear deserialization error.
 
 ---
 
@@ -339,18 +339,9 @@ Les 3 champs acceptent n'importe quel chemin : `/etc/passwd`, `../../../`. Pas d
 
 ---
 
-### P2-12 — Serde alias `per_operation` pour `ExpansionMode` sans date de suppression trackée — **FIXED** (TODO tracker added)
-**Catégorie** : G (tests / maintenance)
-**Fichier** : `src/config/expansion.rs:17`, test L33.
+### P2-12 — Tool expansion alias removal tracking — **FIXED**
 
-```rust
-#[serde(alias = "per_operation")]
-PerOp,
-```
-
-Le doc-comment dit "kept only for the PR3 doc-drift window ... Drop with Release N+1". Pas de TODO/ticket Linear associé. À la prochaine cadence release N+1, personne ne sait ce que N était.
-
-**Fix direction** : ajouter `// TODO(CAB-XXXX): remove alias after release N+1 (target: 2026-05-15)` + créer un Linear ticket si absent. Non bloquant.
+GW-2 added a TODO to track removal of the temporary `per_operation` alias. CAB-2729 / #3305 removed it and added a regression test that verifies the old value is rejected. Set `STOA_TOOL_EXPANSION_MODE=per-op` for per-operation expansion.
 
 ---
 
@@ -422,7 +413,7 @@ Aucune fixture YAML prod (dev local, client B, client C, client A, client D) ver
 | 9 | P2-8 | `default_true` centralisé | XS (1 commit) | Nil |
 | 10 | P2-10 | `f64::INFINITY` rate_limit check | XS (inclus dans P1-6) | Nil |
 | 11 | P2-11 | Path validation (low effort defense-in-depth) | S | Low |
-| 12 | P2-12 | Supprimer alias `per_operation` avec ticket tracking | XS | Nil |
+| 12 | P2-12 | Alias removal completed in CAB-2729 (#3305) | XS | Nil |
 
 **Recommandation P0 batch** : P0-1 + P0-2 + P1-5 en 1 PR cohérent "config hardening" (surface opérationnelle critique). P0-3 en 1 commit séparé (move ou copy du rapport).
 

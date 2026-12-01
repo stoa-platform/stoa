@@ -21,7 +21,7 @@
 | `supervision_default_tier: String` | `config.rs:655` | `"autopilot"` | `supervision/mod.rs:128` (`from_config_default` takes `&str`, internally maps to `SupervisionTier` enum — already has "co-pilot" alias) | Not in chart defaults |
 | `llm_proxy_provider: Option<String>` | `config.rs:687` | `None` | **0 real** | Not in chart defaults |
 
-**Pattern to follow** — `config/expansion.rs` (`ExpansionMode`): enum with `#[serde(rename_all = "kebab-case")]` + `#[serde(alias = "snake_form")]` for backward compat.
+**Pattern to follow** — `ExpansionMode` in `config/expansion.rs` uses `#[serde(rename_all = "kebab-case")]` to derive canonical spellings. Set `STOA_TOOL_EXPANSION_MODE=per-op` for per-operation expansion.
 
 ### A.2 YAML fixtures and production values
 

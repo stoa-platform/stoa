@@ -31,15 +31,12 @@ where
     )
 }
 
-/// Decode a tenant ID from a string or a singleton array, treating null as absent.
+/// Decode a present tenant claim from a string or a singleton array.
 fn deserialize_tenant<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    let Some(value) = value else {
-        return Ok(None);
-    };
+    let value = serde_json::Value::deserialize(deserializer)?;
     let tenant = match value {
         serde_json::Value::String(s) => s,
         serde_json::Value::Array(mut items) if items.len() == 1 => match items.remove(0) {
@@ -112,7 +109,12 @@ pub struct Claims {
     pub family_name: Option<String>,
 
     /// Canonical tenant_id claim. Singleton arrays support Keycloak group mappers.
-    #[serde(default, rename = "tenant_id", deserialize_with = "deserialize_tenant")]
+    #[serde(
+        default,
+        rename = "tenant_id",
+        deserialize_with = "deserialize_tenant",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub tenant: Option<String>,
 
     /// Migration-only legacy claim; normalized by JwtValidator after verification.
@@ -813,14 +815,28 @@ mod tests {
     }
 
     #[test]
-    fn regression_null_tenant_claims_are_absent() {
-        let claims = tenant_claims(serde_json::json!({"tenant_id":null, "tenant":null}));
+    fn regression_explicit_null_tenant_claims_are_rejected() {
+        for extra in [
+            serde_json::json!({"tenant_id": null}),
+            serde_json::json!({"tenant": null}),
+            serde_json::json!({"tenant_id": null, "tenant": "tenant-a"}),
+            serde_json::json!({"tenant_id": "tenant-a", "tenant": null}),
+        ] {
+            let error = decode_tenant_claims(extra.clone()).unwrap_err();
+            assert_eq!(error.to_string(), "invalid_tenant_claim", "claims {extra}");
+        }
+    }
+
+    #[test]
+    fn regression_missing_tenant_claims_round_trip_as_absent() {
+        let claims = tenant_claims(serde_json::json!({}));
+        let wire = serde_json::to_value(claims).unwrap();
+        assert!(wire.get("tenant_id").is_none());
+        assert!(wire.get("tenant").is_none());
+
+        let claims: Claims = serde_json::from_value(wire).unwrap();
         assert_eq!(claims.tenant, None);
         assert_eq!(claims.legacy_tenant, None);
-
-        let mut claims = tenant_claims(serde_json::json!({"tenant_id":null, "tenant":"tenant-a"}));
-        claims.validate_tenant(true).unwrap();
-        assert_eq!(claims.tenant_id(), Some("tenant-a"));
     }
 
     #[test]

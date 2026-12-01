@@ -457,7 +457,8 @@ impl NativeTool {
                 let tool_name = args.get("tool_name").and_then(|v| v.as_str());
                 match tool_name {
                     Some(name) => {
-                        if let Some(tool) = registry.get_for_tenant(name, &ctx.tenant_id) {
+                        if let Some(tool) = authorization.get_permitted(&registry, ctx, name).await
+                        {
                             let def = tool.definition();
                             Ok(ToolResult::text(
                                 serde_json::to_string_pretty(&def).unwrap(),
@@ -1539,6 +1540,56 @@ mod tests {
             _ => panic!("expected text content"),
         };
         assert!(text.contains("not found"));
+    }
+
+    #[tokio::test]
+    async fn tools_schema_requires_permission_for_requested_and_canonical_names() {
+        use crate::guardrails::TenantGuardrailPolicy;
+
+        let state = catalog_state();
+        let ctx = make_ctx();
+        state.tool_registry.register(Arc::new(make_tool("visible")));
+        state.tool_registry.register(Arc::new(make_tool("hidden")));
+        state
+            .tool_registry
+            .register_alias("allowed_alias", "visible");
+        state
+            .tool_registry
+            .register_alias("blocked_alias", "visible");
+        state
+            .tool_registry
+            .register_alias("alias_of_hidden", "hidden");
+        state.guardrail_policy_store.upsert(
+            ctx.tenant_id.clone(),
+            TenantGuardrailPolicy {
+                allowed_tools: Some(
+                    ["visible", "allowed_alias", "alias_of_hidden"]
+                        .map(String::from)
+                        .into(),
+                ),
+                ..Default::default()
+            },
+        );
+
+        let tool = make_catalog(&state);
+        let response = catalog_response(
+            &tool,
+            &ctx,
+            json!({"action": "schema", "tool_name": "allowed_alias"}),
+        )
+        .await;
+        assert_eq!(response["name"], "visible");
+
+        for name in ["hidden", "blocked_alias", "alias_of_hidden"] {
+            let result = tool
+                .execute(json!({"action": "schema", "tool_name": name}), &ctx)
+                .await
+                .unwrap();
+            let ToolContent::Text { text } = &result.content[0] else {
+                panic!("expected text content");
+            };
+            assert_eq!(text, &format!("Tool '{name}' not found"));
+        }
     }
 
     #[tokio::test]

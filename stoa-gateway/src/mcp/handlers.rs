@@ -264,6 +264,11 @@ pub struct ToolCatalogAuthorization {
     standalone_dev: bool,
 }
 
+struct CatalogAccess {
+    permissions: Option<PermissionState>,
+    federation: CatalogFederationAccess,
+}
+
 enum CatalogFederationAccess {
     Unrestricted,
     SubAccount(Option<HashSet<String>>),
@@ -297,23 +302,56 @@ impl ToolCatalogAuthorization {
         registry: &ToolRegistry,
         ctx: &ToolContext,
     ) -> Vec<Arc<dyn Tool>> {
-        let tenant_id = &ctx.tenant_id;
+        let quiet = tracing::Dispatch::none();
+        let Some(access) = self.load_access(ctx, &quiet).await else {
+            return Vec::new();
+        };
+
+        tracing::dispatcher::with_default(&quiet, || {
+            registry
+                .list_tools(Some(&ctx.tenant_id))
+                .into_iter()
+                .filter(|tool| self.is_permitted(&access, ctx, tool.name(), tool.as_ref()))
+                .collect()
+        })
+    }
+
+    pub(super) async fn get_permitted(
+        &self,
+        registry: &ToolRegistry,
+        ctx: &ToolContext,
+        requested: &str,
+    ) -> Option<Arc<dyn Tool>> {
+        let quiet = tracing::Dispatch::none();
+        let access = self.load_access(ctx, &quiet).await?;
+
+        tracing::dispatcher::with_default(&quiet, || {
+            registry
+                .get_for_tenant(requested, &ctx.tenant_id)
+                .filter(|tool| self.is_permitted(&access, ctx, requested, tool.as_ref()))
+        })
+    }
+
+    async fn load_access(
+        &self,
+        ctx: &ToolContext,
+        quiet: &tracing::Dispatch,
+    ) -> Option<CatalogAccess> {
         // The execution dependencies can log tool names, identity details or policy output.
         // Catalog filtering uses their decisions without those diagnostics.
-        let quiet = tracing::Dispatch::none();
         let permissions = match &self.tool_permissions {
             Some(service) => {
                 match service
-                    .permission_state_for_decision(tenant_id)
+                    .permission_state_for_decision(&ctx.tenant_id)
                     .with_subscriber(quiet.clone())
                     .await
                 {
                     state @ PermissionState::Fresh { .. } => Some(state),
-                    _ => return Vec::new(),
+                    _ => return None,
                 }
             }
             None if self.standalone_dev => None,
-            None => return Vec::new(),
+            None => return None,
         };
 
         let federation = match (
@@ -323,31 +361,42 @@ impl ToolCatalogAuthorization {
         ) {
             (true, Some(sub_id), Some(master_id)) => CatalogFederationAccess::SubAccount(
                 self.federation_cache
-                    .get_allowed_tools(sub_id, tenant_id, master_id)
+                    .get_allowed_tools(sub_id, &ctx.tenant_id, master_id)
                     .with_subscriber(quiet.clone())
                     .await,
             ),
-            (true, Some(_), None) => return Vec::new(),
+            (true, Some(_), None) => return None,
             _ => CatalogFederationAccess::Unrestricted,
         };
 
-        tracing::dispatcher::with_default(&quiet, || {
-            registry
-                .list_tools(Some(tenant_id))
-                .into_iter()
-                .filter(|tool| {
-                    let name = tool.name();
-                    permissions
-                        .as_ref()
-                        .is_none_or(|state| state.deny_reason(name, name).is_none())
-                        && federation.allows(name)
-                        && self.guardrail_policy_store.is_tool_allowed(tenant_id, name)
-                        && require_admin_action(ctx.admin_authorization, tool.required_action())
-                            .is_ok()
-                        && check_tool_policy_with(&self.uac_enforcer, tool.as_ref(), ctx).is_ok()
-                })
-                .collect()
+        Some(CatalogAccess {
+            permissions,
+            federation,
         })
+    }
+
+    fn is_permitted(
+        &self,
+        access: &CatalogAccess,
+        ctx: &ToolContext,
+        requested: &str,
+        tool: &dyn Tool,
+    ) -> bool {
+        let canonical = tool.name();
+        let name_allowed = |name| {
+            access.federation.allows(name)
+                && self
+                    .guardrail_policy_store
+                    .is_tool_allowed(&ctx.tenant_id, name)
+        };
+        access
+            .permissions
+            .as_ref()
+            .is_none_or(|state| state.deny_reason(requested, canonical).is_none())
+            && name_allowed(canonical)
+            && (requested == canonical || name_allowed(requested))
+            && require_admin_action(ctx.admin_authorization, tool.required_action()).is_ok()
+            && check_tool_policy_with(&self.uac_enforcer, tool, ctx).is_ok()
     }
 }
 

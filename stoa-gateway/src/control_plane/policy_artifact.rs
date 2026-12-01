@@ -35,7 +35,7 @@ static KID_FORMAT: Lazy<Regex> = Lazy::new(|| {
 });
 
 /// Why an artifact was refused. Carries neither key material nor artifact content.
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PolicyArtifactError {
     #[error("artifact is not a compact JWS with a JSON object header")]
     Malformed,

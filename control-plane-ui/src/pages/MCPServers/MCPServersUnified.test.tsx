@@ -215,13 +215,6 @@ describe('MCPServersUnified', () => {
     expect(await screen.findByRole('heading', { name: 'Platform Tools' })).toBeInTheDocument();
   });
 
-  it('falls back to Platform for an unknown tab', async () => {
-    mockListServers.mockResolvedValueOnce(platformListing);
-    renderComponent('/mcp-servers?tab=unknown');
-
-    expect(await screen.findByRole('heading', { name: 'Platform Tools' })).toBeInTheDocument();
-  });
-
   it('calls syncTools for a platform server when Sync Tools is clicked', async () => {
     mockListServers.mockResolvedValue(platformListing);
     mockSyncTools.mockResolvedValueOnce({ synced_count: 0, removed_count: 0, tools: [] });

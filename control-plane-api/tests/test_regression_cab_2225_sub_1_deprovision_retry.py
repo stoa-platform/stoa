@@ -9,10 +9,18 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
+from prometheus_client import REGISTRY
 
 from src.adapters.gateway_adapter_interface import AdapterResult
 from src.models.subscription import ProvisioningStatus
 from src.services.provisioning_service import MAX_RETRIES, _deprovision_with_session, deprovision_on_revocation
+
+FAILURES_METRIC = "stoa_control_plane_deprovision_failures_total"
+
+
+def _failure_count(reason: str) -> float:
+    return REGISTRY.get_sample_value(FAILURES_METRIC, {"reason": reason}) or 0.0
 
 
 class _Subscription:
@@ -40,11 +48,15 @@ def _adapter_with_deprovision(*results: AdapterResult) -> AsyncMock:
 
 
 @pytest.mark.asyncio
-async def test_deprovision_retries_then_succeeds(mock_db_session) -> None:
+@pytest.mark.parametrize("failed_attempts", [0, MAX_RETRIES - 1])
+async def test_deprovision_succeeds_without_counting_a_failure(
+    mock_db_session: AsyncMock, failed_attempts: int
+) -> None:
     sub = _Subscription()
+    reasons = ("retries_exhausted", "adapter_unresolved")
+    before = [_failure_count(reason) for reason in reasons]
     adapter = _adapter_with_deprovision(
-        AdapterResult(success=False, error="transient"),
-        AdapterResult(success=False, error="transient"),
+        *[AdapterResult(success=False, error="transient") for _ in range(failed_attempts)],
         AdapterResult(success=True, resource_id="gw-app-1"),
     )
 
@@ -55,14 +67,16 @@ async def test_deprovision_retries_then_succeeds(mock_db_session) -> None:
         await _deprovision_with_session(mock_db_session, sub, "token", "corr-sub-1")
 
     assert sub.provisioning_status == ProvisioningStatus.DEPROVISIONED
-    assert adapter.deprovision_application.await_count == 3
+    assert adapter.deprovision_application.await_count == failed_attempts + 1
     assert ProvisioningStatus.DEPROVISIONING_FAILED not in sub.provisioning_status_writes
+    assert [_failure_count(reason) for reason in reasons] == before
 
 
 @pytest.mark.asyncio
 async def test_deprovision_retries_exhausted_marks_deprovisioning_failed(mock_db_session) -> None:
     sub = _Subscription()
     adapter = _adapter_with_deprovision(*[AdapterResult(success=False, error="transient") for _ in range(MAX_RETRIES)])
+    before = _failure_count("retries_exhausted")
 
     with (
         patch("src.services.provisioning_service._resolve_adapter", new_callable=AsyncMock, return_value=adapter),
@@ -73,6 +87,23 @@ async def test_deprovision_retries_exhausted_marks_deprovisioning_failed(mock_db
     assert sub.provisioning_status == ProvisioningStatus.DEPROVISIONING_FAILED
     assert f"Deprovision failed after {MAX_RETRIES} attempts" in sub.provisioning_error
     assert adapter.deprovision_application.await_count == MAX_RETRIES
+    assert _failure_count("retries_exhausted") == before + 1
+
+
+@pytest.mark.asyncio
+async def test_deprovision_unresolved_adapter_counts_failure_on_metrics_endpoint(
+    mock_db_session: AsyncMock, async_client: AsyncClient
+) -> None:
+    sub = _Subscription()
+    before = _failure_count("adapter_unresolved")
+
+    with patch("src.services.provisioning_service._resolve_adapter", new_callable=AsyncMock, return_value=None):
+        await _deprovision_with_session(mock_db_session, sub, "token", "corr-sub-1")
+
+    assert sub.provisioning_status == ProvisioningStatus.DEPROVISIONING_FAILED
+    response = await async_client.get("/metrics")
+    assert response.status_code == 200
+    assert f'{FAILURES_METRIC}{{reason="adapter_unresolved"}} {before + 1}' in response.text.splitlines()
 
 
 @pytest.mark.asyncio

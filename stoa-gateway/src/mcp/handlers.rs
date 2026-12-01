@@ -26,8 +26,8 @@ use crate::auth::strong_auth::{filter_admin_scope, validate_privileged_claims};
 use crate::control_plane::{
     tool_permissions::PermissionState, ToolPermissionService, ToolProxyClient,
 };
-use crate::federation::FederationCache;
 use crate::federation::context::allows_tool_call as federation_allows_tool_call;
+use crate::federation::FederationCache;
 use crate::guardrails::{GuardrailMetricDecision, GuardrailMetricEvent, GuardrailPolicyStore};
 use crate::mcp::tools::{Tool, ToolContext, ToolDefinition, ToolRegistry};
 use crate::metering::{

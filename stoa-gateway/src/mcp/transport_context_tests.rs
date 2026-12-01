@@ -2963,6 +2963,17 @@ async fn regression_permission_catalog_uses_signed_policy_and_fails_closed() {
 }
 
 #[tokio::test]
+async fn regression_permission_catalog_requires_service_in_non_standalone_dev() {
+    let mut fixture = Fixture::new(|_| {}).await;
+    fixture.state.tool_permissions = None;
+
+    assert_eq!(fixture.state.config.environment, Environment::Dev);
+    assert!(!fixture.state.is_standalone_dev());
+    let token = fixture.token(json!({}));
+    assert_permission_catalog(&fixture.state, Some(&token), &[], &["echo_tool"]).await;
+}
+
+#[tokio::test]
 async fn regression_permission_catalog_requires_service_outside_standalone_dev() {
     let policy_file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(

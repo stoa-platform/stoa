@@ -141,6 +141,9 @@ impl TestApp {
         .chain((0..10).map(|i| format!("concurrent_tool_{i}")))
         .chain((0..50).map(|i| format!("concurrent-tool-{i}")))
         .map(|tool| serde_json::json!({"mcp_server": "fixture", "tool": tool, "allowed": true}))
+        .chain([serde_json::json!({
+            "mcp_server": "fixture", "tool": "policy_denied_tool", "allowed": false
+        })])
         .collect();
         Mock::given(method("GET"))
             .and(path(

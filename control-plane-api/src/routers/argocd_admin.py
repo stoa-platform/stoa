@@ -115,7 +115,7 @@ async def get_application_diff(
         raise HTTPException(status_code=502, detail=f"ArgoCD diff failed: {e}")
 
 
-@router.get("/status", response_model=ArgoCDPlatformStatusResponse)
+@router.get("/status", response_model=ArgoCDPlatformStatusResponse, operation_id="admin_argocd_get_platform_status")
 async def get_platform_status(
     user: User = Depends(get_current_user),
 ):

@@ -109,7 +109,7 @@ async def deploy_api(
     return [_deployment_to_dict(dep) for dep in deployments]
 
 
-@router.get("", response_model=PaginatedGatewayDeployments)
+@router.get("", response_model=PaginatedGatewayDeployments, operation_id="admin_list_deployments")
 async def list_deployments(
     sync_status: str | None = Query(None, description="Filter by sync status"),
     gateway_instance_id: UUID | None = Query(None),
@@ -194,7 +194,7 @@ async def list_catalog_entries(
     return [{"id": str(r.id), "api_name": r.api_name, "tenant_id": r.tenant_id, "version": r.version} for r in rows]
 
 
-@router.get("/{deployment_id}", response_model=GatewayDeploymentResponse)
+@router.get("/{deployment_id}", response_model=GatewayDeploymentResponse, operation_id="admin_get_deployment")
 async def get_deployment(
     deployment_id: UUID,
     db: AsyncSession = Depends(get_db),

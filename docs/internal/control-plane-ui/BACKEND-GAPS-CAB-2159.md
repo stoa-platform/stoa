@@ -23,8 +23,7 @@
 >   UI alias migrated to honest `client_id: string | null` + guarded call sites.
 > - BUG-2 **RÉSOLU** backend (same PR). UI keeps only a minimal `visibility`
 >   narrowing because the backend schema declares `Record<string, unknown>`.
-> - BUG-3 **STILL OPEN (worse)** — 16+ duplicate `operationId` in the current
->   snapshot (vs 11 originally reported). `// @ts-nocheck` still required.
+> - BUG-3 **Resolved in CAB-2747.** The snapshot has unique `operationId` values.
 > - BUG-4 **PARTIEL** — `audience`, `created_at`, `updated_at` are in the
 >   schema. `status: string` remains un-typed (no literal union); `openapi_spec`
 >   stays on a separate endpoint by design.
@@ -158,9 +157,9 @@ en préfixant par scope. Ex.:
 - `list_bindings` (policy) → `policy_list_bindings`
 - `list_bindings` (contract) → `contract_list_bindings`
 
-Une fois fix backend, on pourra retirer `// @ts-nocheck`. Ne PAS retirer
-le marqueur tant que `cd shared && npm run generate:api-types && tsc`
-n'est pas vert.
+**Resolution (CAB-2747).** Explicit scoped IDs disambiguate routes that shared
+a handler name. The snapshot uses the live IDs for all published
+operations, and the shared TypeScript generator runs without `@ts-nocheck`.
 
 ---
 

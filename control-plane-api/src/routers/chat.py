@@ -450,6 +450,7 @@ async def send_message(
 
 @router.get(
     "/usage",
+    operation_id="chat_get_usage",
     response_model=ChatUsageResponse,
     summary="Get token usage for current user",
 )
@@ -465,6 +466,7 @@ async def get_usage(
 
 @router.get(
     "/usage/tenant",
+    operation_id="chat_get_tenant_usage",
     response_model=ChatTenantUsageResponse,
     summary="Get token usage for entire tenant (admin)",
 )

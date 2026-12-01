@@ -5,9 +5,27 @@ Reference: External MCP Server Registration Plan
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+from .mcp_connector import ConnectorDisplayURL
+
+CONNECTION_TEST_FAILED = "Connector connection test failed."
+TOOL_DISCOVERY_FAILED = "Failed to discover tools."
+
+
+def _mask_connector_error(value: str | None) -> str | None:
+    """Pass through known diagnostics and redact any legacy upstream error."""
+    if not value:
+        return None
+    if value in {CONNECTION_TEST_FAILED, TOOL_DISCOVERY_FAILED}:
+        return value
+    return "Connector operation failed."
+
+
+ConnectorDisplayError = Annotated[str | None, AfterValidator(_mask_connector_error)]
 
 # ============== Enums ==============
 
@@ -142,16 +160,17 @@ class ExternalMCPServerResponse(BaseModel):
     display_name: str
     description: str | None = None
     icon: str | None = None
-    base_url: str
+    base_url: ConnectorDisplayURL
     transport: TransportTypeEnum
     auth_type: AuthTypeEnum
+    has_credentials: bool = Field(False, description="Whether backend credentials are configured")
     tool_prefix: str | None = None
     enabled: bool = True
     is_platform: bool = False
     health_status: HealthStatusEnum = HealthStatusEnum.UNKNOWN
     last_health_check: datetime | None = None
     last_sync_at: datetime | None = None
-    sync_error: str | None = None
+    sync_error: ConnectorDisplayError = None
     tenant_id: str | None = None
     environment: str | None = "dev"
     gateway_instance_id: UUID | None = None
@@ -171,7 +190,7 @@ class TenantMCPServerResponse(BaseModel):
     display_name: str
     description: str | None = None
     icon: str | None = None
-    base_url: str
+    base_url: ConnectorDisplayURL
     transport: TransportTypeEnum
     auth_type: AuthTypeEnum
     has_credentials: bool = False
@@ -181,7 +200,7 @@ class TenantMCPServerResponse(BaseModel):
     health_status: HealthStatusEnum = HealthStatusEnum.UNKNOWN
     last_health_check: datetime | None = None
     last_sync_at: datetime | None = None
-    sync_error: str | None = None
+    sync_error: ConnectorDisplayError = None
     environment: str | None = "dev"
     gateway_instance_id: UUID | None = None
     tools_count: int = 0

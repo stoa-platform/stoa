@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 REPO_PATH = "src.routers.external_mcp_servers.ExternalMCPServerRepository"
@@ -86,6 +87,35 @@ def _mock_tool(**overrides):
     for k, v in {**defaults, **overrides}.items():
         setattr(mock, k, v)
     return mock
+
+
+@pytest.mark.parametrize("detail", [False, True])
+@pytest.mark.parametrize("auth_type", ["api_key", "bearer_token", "oauth2", "none"])
+def test_admin_reads_mask_backend_credentials(app_with_cpi_admin, detail, auth_type):
+    server = _mock_server(
+        base_url="https://hidden-user:dummy-secret@mcp.example.test/hidden-path?custom=hidden-token",
+        credential_vault_path="hidden-vault-path",
+        sync_error="Upstream returned hidden-backend-secret",
+    )
+    server.auth_type.value = auth_type
+    with patch(REPO_PATH) as repo, patch(VAULT_PATH) as vault:
+        repo.return_value.list_all = AsyncMock(return_value=([server], 1))
+        repo.return_value.get_by_id = AsyncMock(return_value=server)
+
+        with TestClient(app_with_cpi_admin) as client:
+            response = client.get(f"{BASE}/{server.id}" if detail else BASE)
+
+    assert response.status_code == 200
+    assert "hidden-" not in response.text
+    assert "dummy-secret" not in response.text
+    data = response.json()
+    payload = data if detail else data["servers"][0]
+    assert payload["base_url"] == "https://********@mcp.example.test/********?********"
+    assert payload["has_credentials"] is (auth_type != "none")
+    assert payload["sync_error"] == "Connector operation failed."
+    assert "credentials" not in payload
+    assert "credential_vault_path" not in payload
+    vault.assert_not_called()
 
 
 class TestListServers:
@@ -198,6 +228,27 @@ class TestGetServer:
 
 class TestUpdateServer:
     """PUT /v1/admin/external-mcp-servers/{server_id}"""
+
+    @pytest.mark.parametrize("resend_display_url", [False, True])
+    def test_update_preserves_original_url(self, app_with_cpi_admin, resend_display_url):
+        original_url = "https://mcp.example.test/hidden-path?custom=hidden-token"
+        server = _mock_server(base_url=original_url)
+        with patch(REPO_PATH) as repo, patch(VAULT_PATH) as vault:
+            repo.return_value.get_by_id = AsyncMock(return_value=server)
+            repo.return_value.update = AsyncMock(return_value=server)
+
+            with TestClient(app_with_cpi_admin) as client:
+                path = f"{BASE}/{server.id}"
+                update = {"display_name": "Updated"}
+                if resend_display_url:
+                    update["base_url"] = client.get(path).json()["base_url"]
+                response = client.put(path, json=update)
+
+        assert response.status_code == 200
+        assert response.json()["base_url"] == "https://mcp.example.test/********?********"
+        assert response.json()["display_name"] == "Updated"
+        assert server.base_url == original_url
+        vault.assert_not_called()
 
     def test_update_server_success(self, app_with_cpi_admin, mock_db_session):
         """Updates server fields."""
@@ -356,6 +407,29 @@ class TestTestConnection:
         data = response.json()
         assert data["success"] is True
         assert data["latency_ms"] == 42
+
+    @pytest.mark.parametrize("success", [False, True])
+    def test_connection_diagnostics_hide_credentials(self, app_with_cpi_admin, success):
+        server = _mock_server()
+        result = MagicMock(
+            success=success,
+            latency_ms=42,
+            error="Upstream returned hidden-backend-secret",
+            server_info={"url": "https://mcp.example.test?token=hidden-backend-secret"},
+            tools_discovered=None,
+        )
+        with patch(REPO_PATH) as repo, patch(MCP_CLIENT_PATH) as mcp_client:
+            repo.return_value.get_by_id = AsyncMock(return_value=server)
+            repo.return_value.update_health_status = AsyncMock()
+            mcp_client.return_value.test_connection = AsyncMock(return_value=result)
+
+            with TestClient(app_with_cpi_admin) as client:
+                response = client.post(f"{BASE}/{server.id}/test-connection")
+
+        assert response.status_code == 200
+        assert "hidden-backend-secret" not in response.text
+        assert response.json()["error"] == (None if success else "Connector connection test failed.")
+        assert response.json()["server_info"] is None
 
 
 class TestSyncTools:
@@ -889,14 +963,14 @@ class TestErrorPaths:
 
         assert response.status_code == 500
 
-    def test_update_server_db_failure_500(self, app_with_cpi_admin, mock_db_session):
+    def test_update_server_db_failure_500(self, app_with_cpi_admin, caplog):
         """Database failure during update returns 500."""
         server_id = uuid4()
         mock_srv = _mock_server(id=server_id)
 
         with patch(REPO_PATH) as MockRepo:
             MockRepo.return_value.get_by_id = AsyncMock(return_value=mock_srv)
-            MockRepo.return_value.update = AsyncMock(side_effect=Exception("db error"))
+            MockRepo.return_value.update = AsyncMock(side_effect=RuntimeError("db error: hidden-url-credential"))
 
             with TestClient(app_with_cpi_admin) as client:
                 response = client.put(
@@ -905,6 +979,9 @@ class TestErrorPaths:
                 )
 
         assert response.status_code == 500
+        assert "Failed to update external MCP server: RuntimeError" in caplog.text
+        assert "hidden-url-credential" not in caplog.text
+        assert "hidden-url-credential" not in response.text
 
     def test_delete_server_db_failure_500(self, app_with_cpi_admin, mock_db_session):
         """Database failure during delete returns 500."""
@@ -931,13 +1008,14 @@ class TestErrorPaths:
         ):
             MockRepo.return_value.get_by_id = AsyncMock(return_value=mock_srv)
             MockRepo.return_value.set_sync_error = AsyncMock()
-            MockMCPClient.return_value.list_tools = AsyncMock(side_effect=Exception("connection refused"))
+            MockMCPClient.return_value.list_tools = AsyncMock(side_effect=Exception("hidden-backend-secret"))
 
             with TestClient(app_with_cpi_admin) as client:
                 response = client.post(f"{BASE}/{server_id}/sync-tools")
 
         assert response.status_code == 500
-        MockRepo.return_value.set_sync_error.assert_awaited_once()
+        assert response.json() == {"detail": "Failed to discover tools."}
+        MockRepo.return_value.set_sync_error.assert_awaited_once_with(server_id, "Failed to discover tools.")
 
     def test_test_connection_404(self, app_with_cpi_admin, mock_db_session):
         """Test connection on non-existent server returns 404."""

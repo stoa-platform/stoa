@@ -20,6 +20,7 @@ import { useToastActions } from '@stoa/shared/components/Toast';
 import { useConfirm } from '@stoa/shared/components/ConfirmDialog';
 import { EmptyState } from '@stoa/shared/components/EmptyState';
 import { CardSkeleton } from '@stoa/shared/components/Skeleton';
+import { MASKED_CONNECTOR_VALUE } from '../../types';
 import type {
   ExternalMCPServerDetail as ServerDetail,
   ExternalMCPServerUpdate,
@@ -326,15 +327,19 @@ export function ExternalMCPServerDetail() {
             <p className="block text-sm font-medium text-neutral-500 dark:text-neutral-400 mb-1">
               Base URL
             </p>
-            <a
-              href={server.base_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center gap-1 text-blue-600 hover:text-blue-800 text-sm"
-            >
-              {server.base_url}
-              <ExternalLink className="h-3 w-3" />
-            </a>
+            {server.base_url.includes(MASKED_CONNECTOR_VALUE) ? (
+              <p className="break-all text-sm">{server.base_url}</p>
+            ) : (
+              <a
+                href={server.base_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-1 text-blue-600 hover:text-blue-800 text-sm"
+              >
+                {server.base_url}
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
           </div>
 
           {/* Transport & Auth */}
@@ -345,6 +350,11 @@ export function ExternalMCPServerDetail() {
             <p className="text-sm text-neutral-900 dark:text-white">
               {server.transport.toUpperCase()} / {server.auth_type.replace('_', ' ')}
             </p>
+            {server.has_credentials && (
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                Credentials {MASKED_CONNECTOR_VALUE}
+              </p>
+            )}
           </div>
 
           {/* Status */}

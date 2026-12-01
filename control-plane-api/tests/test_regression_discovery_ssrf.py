@@ -58,7 +58,7 @@ async def detect(app: FastAPI, url: str) -> httpx.Response:
         "http://unknown.example",
         "file:///etc/passwd",
         "ftp://public.example/",
-        "http://user:pass@public.example/",
+        "http://user:dummy-secret@public.example/",
     ],
 )
 async def test_regression_detect_refuses_non_public_targets(monkeypatch: pytest.MonkeyPatch, url: str) -> None:

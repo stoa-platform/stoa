@@ -28,6 +28,8 @@ from ..repositories.external_mcp_server import (
     ExternalMCPServerToolRepository,
 )
 from ..schemas.external_mcp_server import (
+    CONNECTION_TEST_FAILED,
+    TOOL_DISCOVERY_FAILED,
     AuthTypeEnum,
     ExternalMCPServerToolResponse,
     ExternalMCPServerToolUpdate,
@@ -43,6 +45,7 @@ from ..schemas.external_mcp_server import (
 )
 from ..services.mcp_client import get_mcp_client_service
 from ..services.vault_client import get_vault_client
+from ._mcp_server_validation import connector_url_update
 
 logger = logging.getLogger(__name__)
 
@@ -117,26 +120,7 @@ def _to_response(server: ExternalMCPServer, tenant_id: str) -> TenantMCPServerRe
 def _to_detail_response(server: ExternalMCPServer, tenant_id: str) -> TenantMCPServerDetailResponse:
     """Convert model to tenant-scoped detail response with tools."""
     return TenantMCPServerDetailResponse(
-        id=server.id,
-        name=_strip_scoped_name(server.name, tenant_id),
-        display_name=server.display_name,
-        description=server.description,
-        icon=server.icon,
-        base_url=server.base_url,
-        transport=TransportTypeEnum(server.transport.value),
-        auth_type=AuthTypeEnum(server.auth_type.value),
-        has_credentials=server.credential_vault_path is not None,
-        tool_prefix=server.tool_prefix,
-        enabled=server.enabled,
-        health_status=HealthStatusEnum(server.health_status.value),
-        last_health_check=server.last_health_check,
-        last_sync_at=server.last_sync_at,
-        sync_error=server.sync_error,
-        environment=server.environment,
-        gateway_instance_id=server.gateway_instance_id,
-        tools_count=len(server.tools) if server.tools else 0,
-        created_at=server.created_at,
-        updated_at=server.updated_at,
+        **_to_response(server, tenant_id).model_dump(),
         tools=[
             ExternalMCPServerToolResponse(
                 id=tool.id,
@@ -213,6 +197,7 @@ async def create_tenant_mcp_server(
 ):
     """Register a new MCP server for this tenant."""
     _require_write_access(user, tenant_id)
+    connector_url_update(request.base_url)
 
     repo = ExternalMCPServerRepository(db)
 
@@ -282,6 +267,8 @@ async def update_tenant_mcp_server(
         raise HTTPException(status_code=404, detail="MCP server not found")
     _ensure_tenant_owned(server, tenant_id)
 
+    base_url = connector_url_update(request.base_url, current_url=server.base_url)
+
     if request.display_name is not None:
         server.display_name = request.display_name
         server.name = _make_scoped_name(tenant_id, request.display_name)
@@ -289,8 +276,8 @@ async def update_tenant_mcp_server(
         server.description = request.description
     if request.icon is not None:
         server.icon = request.icon
-    if request.base_url is not None:
-        server.base_url = request.base_url
+    if base_url is not None:
+        server.base_url = base_url
     if request.transport is not None:
         server.transport = ExternalMCPTransport(request.transport.value)
     if request.auth_type is not None:
@@ -348,7 +335,7 @@ async def delete_tenant_mcp_server(
             vault = get_vault_client()
             await vault.delete_credential(str(server.id))
         except Exception as e:
-            logger.warning("Failed to delete credentials from Vault: %s", e)
+            logger.warning("Failed to delete credentials from Vault: %s", type(e).__name__)
 
     await repo.delete(server)
     await db.commit()
@@ -381,7 +368,7 @@ async def test_tenant_mcp_server_connection(
             vault = get_vault_client()
             credentials = await vault.retrieve_credential(str(server.id))
         except Exception as e:
-            logger.warning("Vault unavailable — testing connection without credentials: %s", e)
+            logger.warning("Vault unavailable — testing connection without credentials: %s", type(e).__name__)
 
     mcp_client = get_mcp_client_service()
     result = await mcp_client.test_connection(
@@ -392,14 +379,14 @@ async def test_tenant_mcp_server_connection(
     )
 
     health_status = ExternalMCPHealthStatus.HEALTHY if result.success else ExternalMCPHealthStatus.UNHEALTHY
-    await repo.update_health_status(server_id=server.id, status=health_status, error=result.error)
+    error = None if result.success else CONNECTION_TEST_FAILED
+    await repo.update_health_status(server_id=server.id, status=health_status, error=error)
     await db.commit()
 
     return TestConnectionResponse(
         success=result.success,
         latency_ms=result.latency_ms,
-        error=result.error,
-        server_info=result.server_info,
+        error=error,
         tools_discovered=result.tools_discovered,
     )
 
@@ -426,7 +413,7 @@ async def sync_tenant_mcp_server_tools(
             vault = get_vault_client()
             credentials = await vault.retrieve_credential(str(server.id))
         except Exception as e:
-            logger.warning("Vault unavailable — syncing tools without credentials: %s", e)
+            logger.warning("Vault unavailable — syncing tools without credentials: %s", type(e).__name__)
 
     mcp_client = get_mcp_client_service()
     try:
@@ -437,10 +424,10 @@ async def sync_tenant_mcp_server_tools(
             credentials=credentials,
         )
     except Exception as e:
-        logger.error("Failed to discover tools: %s", e)
-        await repo.set_sync_error(server.id, str(e))
+        logger.error("Failed to discover tools: %s", type(e).__name__)
+        await repo.set_sync_error(server.id, TOOL_DISCOVERY_FAILED)
         await db.commit()
-        raise HTTPException(status_code=500, detail=f"Failed to discover tools: {e}")
+        raise HTTPException(status_code=500, detail=TOOL_DISCOVERY_FAILED) from None
 
     tool_prefix = server.tool_prefix or server.name
     tools_to_sync = []

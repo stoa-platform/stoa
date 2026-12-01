@@ -69,7 +69,7 @@ Ordre choisi selon les dépendances (P1-5 avant P1-6 pour que ConfigError puisse
 ### Bloc 5 — Cosmetic + tracking (P2-8 + P2-11 + P2-12)
 10. **P2-8** : supprimer `default_circuit_breaker_enabled` de `src/config/api_proxy.rs:95-97`. Remplacer l'attr serde par `#[serde(default = "crate::config::defaults::default_true")]` à la ligne 66.
 11. **P2-11** : ajouter `fn validate_path(&self) -> Result<(), ConfigError>` helper dans validate ou skip — décision low priority. **Scope** : si `STOA_CONFIG_ALLOWED_PATHS` est défini, vérifier que `policy_path`, `ip_blocklist_file`, `prompt_cache_watch_dir` commencent par un préfixe autorisé. Sinon pas d'allow-list (soft behavior, backward compat).
-12. **P2-12** : ajouter `// TODO(CAB-XXXX): remove 'per_operation' alias after release post-2026-05-15 doc-drift window` au-dessus de `#[serde(alias = "per_operation")]` dans `src/config/expansion.rs:17`. Créer un Linear ticket tracking séparé en Phase 3.
+12. **P2-12** — GW-2 added a TODO to track removal of the temporary `per_operation` alias. [CAB-2729](https://linear.app/hlfh-workspace/issue/CAB-2729/gateway-drop-the-deprecated-per-operation-expansion-mode-alias) / [#3305](https://github.com/stoa-platform/stoa/pull/3305) removed it. Set `STOA_TOOL_EXPANSION_MODE=per-op` for per-operation expansion.
 
 ### Bloc 6 — Tests (P1-7) + docs (P0-3)
 13. **P1-7** : créer `tests/fixtures/config_minimal.yaml`, `tests/fixtures/config_production.yaml` (sans secrets), `tests/fixtures/config_federation.yaml`. Ajouter tests dans `src/config/tests.rs` listés §C.
@@ -163,7 +163,7 @@ Tous dans `src/config/tests.rs` ou submodule tests dédiés.
 - P0-3 (docs only)
 - P2-8 (couvert par tests existants de circuit_breaker_enabled default)
 - P2-11 (low priority, soft behavior)
-- P2-12 (tracking ticket suffit)
+- P2-12 (tracking only in GW-2, with regression coverage added in CAB-2729)
 
 **Total** : 19 nouveaux tests (plus large que la liste user car on duplique mtls/api_proxy pour le split env).
 
@@ -238,8 +238,8 @@ P2 (5 — 4 fixed, 1 deferred):
 - P2-11: policy_path + ip_blocklist_file + prompt_cache_watch_dir
         soft allow-list via STOA_CONFIG_ALLOWED_PATHS (defense-in-depth,
         no-op when env unset).
-- P2-12: ExpansionMode alias "per_operation" now tracked with
-        TODO(CAB-XXXX) deadline post-2026-05-15.
+- P2-12: Added a TODO to track removal of the tool expansion alias.
+        CAB-2729 (#3305) later removed the alias.
 
 Regression guards: 19 new tests covering env var split, CSV parsing,
 defaults alignment, Debug redact, 6 validator invariants, roundtrip,
@@ -303,6 +303,6 @@ Questions ouvertes pour l'utilisateur :
 
 1. **k8s/deployment.yaml migration** : confirmes-tu qu'on NE PAS migre dans ce commit (garde l'API Proxy off en prod) ?
 2. **P2-11 soft allow-list** : on implémente (extra ~20 LOC), ou on déferre aussi ?
-3. **CAB ticket pour P2-12** : tu crées le ticket Linear en amont, ou je laisse `TODO(CAB-XXXX)` placeholder et toi tu renommes après ?
+3. **P2-12 tracking ticket** — Resolved by CAB-2729 (#3305), which removed the alias.
 4. **Custom deserializer CSV** : on trim les espaces autour des éléments (`"a , b"` → `["a","b"]`) ou on préserve stricte (`["a "," b"]`) ? Reco : trim.
 5. **Ticket GW-3 création** : je le crée via Linear MCP en Phase 3, ou tu préfères le créer toi-même ?

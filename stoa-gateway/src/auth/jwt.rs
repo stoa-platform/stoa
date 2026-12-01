@@ -986,6 +986,72 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn regression_signed_null_tenant_claim_returns_forbidden() {
+        use crate::auth::middleware::{auth_middleware, AuthState};
+        use crate::auth::oidc::OidcProviderConfig;
+        use axum::{
+            body::Body,
+            http::{Request, StatusCode},
+            routing::get,
+            Router,
+        };
+        use tower::ServiceExt;
+
+        let issuer = "https://issuer.example/realms/stoa";
+        let provider = Arc::new(OidcProvider::new(OidcProviderConfig {
+            issuer_url: issuer.into(),
+            audience: "control-plane-api".into(),
+            ..Default::default()
+        }));
+        provider
+            .cache_test_jwks(serde_json::from_value(mcp_test_jwks()).unwrap())
+            .await;
+        let validator = Arc::new(JwtValidator::with_config(
+            provider,
+            JwtValidatorConfig {
+                allow_legacy_tenant_claim: true,
+                ..Default::default()
+            },
+        ));
+        let app = Router::new()
+            .route("/", get(|| async { StatusCode::OK }))
+            .route_layer(axum::middleware::from_fn_with_state(
+                AuthState::new(validator.clone()),
+                auth_middleware,
+            ));
+
+        for overrides in [
+            serde_json::json!({"tenant_id": null, "tenant": "tenant-a"}),
+            serde_json::json!({"tenant_id": "tenant-a", "tenant": null}),
+        ] {
+            let omitted = mcp_test_mint(issuer, overrides.clone());
+            assert_eq!(
+                validator.validate(&omitted).await.unwrap().tenant_id(),
+                Some("tenant-a")
+            );
+
+            let token = mcp_test_mint_preserving_nulls(issuer, overrides.clone());
+            let result = validator.validate(&token).await;
+            assert!(
+                matches!(result, Err(JwtError::TenantRequired)),
+                "claims {overrides}: {result:?}"
+            );
+
+            let request = Request::builder()
+                .uri("/")
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::FORBIDDEN,
+                "claims {overrides}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn regression_signed_admin_tenant_claim_rejects_reserved_ids() {
         let (validator, issuer, _server) = validator_against_test_key().await;
         for tenant_id in ["default", "platform", "__platform__", "__unattributed__"] {

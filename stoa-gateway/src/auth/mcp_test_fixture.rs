@@ -15,6 +15,19 @@ pub(crate) fn mcp_test_jwks() -> serde_json::Value {
 }
 
 pub(crate) fn mcp_test_mint(issuer: &str, overrides: serde_json::Value) -> String {
+    mcp_test_mint_with_overrides(issuer, overrides, false)
+}
+
+/// Sign a token with explicit JSON nulls in the claim overrides.
+pub(crate) fn mcp_test_mint_preserving_nulls(issuer: &str, overrides: serde_json::Value) -> String {
+    mcp_test_mint_with_overrides(issuer, overrides, true)
+}
+
+fn mcp_test_mint_with_overrides(
+    issuer: &str,
+    overrides: serde_json::Value,
+    preserve_nulls: bool,
+) -> String {
     let now = chrono::Utc::now().timestamp();
     let mut claims = serde_json::json!({
         "sub": "test-user", "exp": now + 300, "iat": now, "iss": issuer,
@@ -22,7 +35,7 @@ pub(crate) fn mcp_test_mint(issuer: &str, overrides: serde_json::Value) -> Strin
         "scope": "stoa:read stoa:write"
     });
     for (key, value) in overrides.as_object().expect("claim overrides") {
-        if value.is_null() {
+        if value.is_null() && !preserve_nulls {
             claims.as_object_mut().unwrap().remove(key);
         } else {
             claims[key] = value.clone();

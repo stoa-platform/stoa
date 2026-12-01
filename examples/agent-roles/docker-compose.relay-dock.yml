@@ -42,13 +42,16 @@ services:
       - relay-op:/run/stoa-relay/op
       - relay-parent-sock:/run/stoa-relay/parent
       - relay-child-sock:/run/stoa-relay/child
+    # Image distroless (sans shell ni coreutils) : chown/chmod via Python.
     command:
-      - sh
-      - -eu
+      - python3
       - -c
       - >-
-        chown 1000:1000 /run/stoa-relay/op /run/stoa-relay/parent /run/stoa-relay/child
-        && chmod 0700 /run/stoa-relay/op /run/stoa-relay/parent /run/stoa-relay/child
+        import os, sys;
+        [(os.chown(p, 1000, 1000), os.chmod(p, 0o700)) for p in sys.argv[1:]]
+      - /run/stoa-relay/op
+      - /run/stoa-relay/parent
+      - /run/stoa-relay/child
 
   relay-broker:
     # stoa-roles-relay-dock-local/agent:dock

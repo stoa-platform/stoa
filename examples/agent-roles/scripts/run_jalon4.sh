@@ -56,7 +56,7 @@ check_refused manifest 'skill manifest schema was not accepted'
 check_refused drift 'skill tool schema differs from the registry'
 
 echo "=== [4/4] Checking exact upstream-mock counters ==="
-stats="$(docker compose exec -T upstream-mock cat /tmp/upstream_stats.json)"
+stats="$(docker compose exec -T upstream-mock python3 -c 'import sys; sys.stdout.write(open(sys.argv[1], encoding="utf-8").read())' /tmp/upstream_stats.json)"
 printf '%s\n' "$stats"
 printf '%s\n' "$stats" | python3 -c '
 import json

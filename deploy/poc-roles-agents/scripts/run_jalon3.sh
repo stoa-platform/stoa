@@ -44,7 +44,7 @@ echo "=== [3/4] Running tool, budget, revocation, and restart checks ==="
 python3 -B ./jalon3.py host "$MOCK_IP"
 
 echo "=== [4/4] Verifying exact upstream-mock counters ==="
-STATS="$(docker compose exec -T upstream-mock cat /tmp/upstream_stats.json)"
+STATS="$(docker compose exec -T upstream-mock python3 -c 'import sys; sys.stdout.write(open(sys.argv[1], encoding="utf-8").read())' /tmp/upstream_stats.json)"
 echo "$STATS"
 echo "$STATS" | python3 -c '
 import json, sys

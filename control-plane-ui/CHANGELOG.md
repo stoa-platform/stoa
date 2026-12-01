@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.13.3](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.2...control-plane-ui-v1.13.3) (2026-12-01)
+
+
+### Bug Fixes
+
+* **control-plane:** hide backend credentials in the connector admin (CAB-2395) ([#3299](https://github.com/stoa-platform/stoa/issues/3299)) ([e10360c](https://github.com/stoa-platform/stoa/commit/e10360c5a29edf43864a89abff4057ca91151da1))
+* **deps:** bump cross-spawn to 7.1.2 in control-plane-ui (CAB-2727) ([#3297](https://github.com/stoa-platform/stoa/issues/3297)) ([7388875](https://github.com/stoa-platform/stoa/commit/7388875be9f734afaeb032dff62b0855fb7255a9))
+* **portal:** control plane restore tests after refactor (CAB-2746) ([#3318](https://github.com/stoa-platform/stoa/issues/3318)) ([a8a6860](https://github.com/stoa-platform/stoa/commit/a8a6860d69316752088a9b27f1e259f7a0f874fd))
+* **portal:** control plane type deployment status schema (CAB-2748) ([#3315](https://github.com/stoa-platform/stoa/issues/3315)) ([8e48c3b](https://github.com/stoa-platform/stoa/commit/8e48c3b19080bb1185bce5089807ab4534a3620a))
+
 ## [1.13.2](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.1...control-plane-ui-v1.13.2) (2026-11-30)
 
 

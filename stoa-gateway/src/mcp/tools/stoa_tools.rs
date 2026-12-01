@@ -16,6 +16,7 @@ use super::proxy_tool::ProxyTool;
 use super::{ToolRegistry, ToolSchema};
 use crate::cache::PromptCache;
 use crate::control_plane::{GeneratedToolDef, RemoteToolDef, ToolProxyClient};
+use crate::mcp::handlers::ToolCatalogAuthorization;
 use crate::mcp::session::SessionManager;
 use crate::resilience::{
     retry_with_backoff, CircuitBreaker, CircuitBreakerError, CircuitBreakerRegistry, RetryConfig,
@@ -151,6 +152,7 @@ pub async fn discover_and_register(
     registry: Arc<ToolRegistry>,
     cp: &Arc<ToolProxyClient>,
     cb: Arc<CircuitBreaker>,
+    catalog_authorization: ToolCatalogAuthorization,
     session_manager: Option<Arc<SessionManager>>,
     circuit_breakers: Option<Arc<CircuitBreakerRegistry>>,
     prompt_cache: Option<Arc<PromptCache>>,
@@ -158,12 +160,11 @@ pub async fn discover_and_register(
     // First, register all native tools
     let cp_url = cp.base_url();
     let http_client = create_http_client();
-    // Pass the actual registry so stoa_tools can introspect it
     register_native_tools(
         &registry,
         http_client,
         cp_url,
-        registry.clone(),
+        catalog_authorization,
         session_manager,
         circuit_breakers,
         prompt_cache,

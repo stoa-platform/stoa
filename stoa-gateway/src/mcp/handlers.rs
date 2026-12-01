@@ -16,13 +16,19 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tracing::instrument::WithSubscriber;
 use tracing::{debug, error, instrument, warn, Instrument};
 
 use crate::auth::strong_auth::{filter_admin_scope, validate_privileged_claims};
-use crate::control_plane::ToolProxyClient;
-use crate::guardrails::{GuardrailMetricDecision, GuardrailMetricEvent};
+use crate::control_plane::{
+    tool_permissions::PermissionState, ToolPermissionService, ToolProxyClient,
+};
+use crate::federation::context::allows_tool_call as federation_allows_tool_call;
+use crate::federation::FederationCache;
+use crate::guardrails::{GuardrailMetricDecision, GuardrailMetricEvent, GuardrailPolicyStore};
 use crate::mcp::tools::{Tool, ToolContext, ToolDefinition, ToolRegistry};
 use crate::metering::{
     cost::compute_cost, ErrorSnapshot, EventStatus, GatewaySnapshot, MeteringProducerTrait,
@@ -31,7 +37,7 @@ use crate::metering::{
 use crate::metrics;
 use crate::optimization::{OptimizationLevel, OptimizationSettings, TokenOptimizer};
 use crate::resilience::{CircuitBreaker, FallbackAuthorizer, FallbackCaller};
-use crate::state::{AppState, PolicyCallerCtx};
+use crate::state::{AppState, PolicyCallerCtx, UacEnforcer};
 use crate::uac::Action;
 
 const MCP_GUARDRAIL_SURFACE: &str = "mcp";
@@ -80,9 +86,9 @@ pub(super) struct AuthContext {
     pub(super) roles: Vec<String>,
     pub(super) scopes: Vec<String>,
     pub(super) raw_token: Option<String>,
-    admin_authorization: Result<(), &'static str>,
-    sub_account_id: Option<String>,
-    master_account_id: Option<String>,
+    pub(super) admin_authorization: Result<(), &'static str>,
+    pub(super) sub_account_id: Option<String>,
+    pub(super) master_account_id: Option<String>,
     pub(super) consumer_id: String,
 }
 
@@ -98,6 +104,9 @@ impl AuthContext {
             roles: self.roles.clone(),
             scopes: self.scopes.clone(),
             raw_token: self.raw_token.clone(),
+            admin_authorization: self.admin_authorization,
+            sub_account_id: self.sub_account_id.clone(),
+            master_account_id: self.master_account_id.clone(),
             consumer_id: self.consumer_id.clone(),
             from_control_plane: headers
                 .get("x-stoa-source")
@@ -130,7 +139,7 @@ pub(crate) async fn request_tool_context(
     let mut ctx = auth.tool_context(headers, request_id(headers));
     // A2A is a client surface; its source header cannot assert a trusted origin.
     ctx.from_control_plane = false;
-    require_admin_action(&auth, tool.required_action())
+    require_admin_action(auth.admin_authorization, tool.required_action())
         .map_err(|reason| (StatusCode::UNAUTHORIZED, reason))?;
     check_tool_policy(state, tool.as_ref(), &ctx)
         .map_err(|_| (StatusCode::FORBIDDEN, "Tool call rejected"))?;
@@ -143,7 +152,15 @@ pub(crate) fn check_tool_policy(
     tool: &dyn Tool,
     ctx: &ToolContext,
 ) -> Result<(), String> {
-    state.uac_enforcer.check_with_context(
+    check_tool_policy_with(&state.uac_enforcer, tool, ctx)
+}
+
+fn check_tool_policy_with(
+    enforcer: &UacEnforcer,
+    tool: &dyn Tool,
+    ctx: &ToolContext,
+) -> Result<(), String> {
+    enforcer.check_with_context(
         PolicyCallerCtx {
             resource_tenant_id: tool.tenant_id().map(str::to_string),
             user_id: ctx.user_id.clone(),
@@ -226,12 +243,161 @@ pub(super) async fn list_permitted_tools(state: &AppState, tenant_id: &str) -> V
         .collect()
 }
 
-fn require_admin_action(auth: &AuthContext, action: Action) -> Result<(), &'static str> {
+fn require_admin_action(
+    admin_authorization: Result<(), &'static str>,
+    action: Action,
+) -> Result<(), &'static str> {
     match action {
         Action::ManageTenants | Action::ManageUsers | Action::ManageContracts => {
-            auth.admin_authorization
+            admin_authorization
         }
         _ => Ok(()),
+    }
+}
+
+/// Authorization dependencies for the native tool catalog, which lives inside the registry.
+pub struct ToolCatalogAuthorization {
+    tool_permissions: Option<Arc<ToolPermissionService>>,
+    guardrail_policy_store: Arc<GuardrailPolicyStore>,
+    uac_enforcer: Arc<UacEnforcer>,
+    federation_cache: Arc<FederationCache>,
+    federation_enabled: bool,
+    standalone_dev: bool,
+}
+
+struct CatalogAccess {
+    permissions: Option<PermissionState>,
+    federation: CatalogFederationAccess,
+}
+
+enum CatalogFederationAccess {
+    Unrestricted,
+    SubAccount(Option<HashSet<String>>),
+}
+
+impl CatalogFederationAccess {
+    fn allows(&self, name: &str) -> bool {
+        match self {
+            Self::Unrestricted => true,
+            Self::SubAccount(allowlist) => {
+                allowlist.as_ref().is_some_and(|tools| tools.contains(name))
+            }
+        }
+    }
+}
+
+impl ToolCatalogAuthorization {
+    pub fn from_state(state: &AppState) -> Self {
+        Self {
+            tool_permissions: state.tool_permissions.clone(),
+            guardrail_policy_store: state.guardrail_policy_store.clone(),
+            uac_enforcer: state.uac_enforcer.clone(),
+            federation_cache: state.federation_cache.clone(),
+            federation_enabled: state.config.federation_enabled,
+            standalone_dev: state.is_standalone_dev(),
+        }
+    }
+
+    pub(super) async fn list_permitted(
+        &self,
+        registry: &ToolRegistry,
+        ctx: &ToolContext,
+    ) -> Vec<Arc<dyn Tool>> {
+        let quiet = tracing::Dispatch::none();
+        let Some(access) = self.load_access(ctx, &quiet).await else {
+            return Vec::new();
+        };
+
+        tracing::dispatcher::with_default(&quiet, || {
+            registry
+                .list_tools(Some(&ctx.tenant_id))
+                .into_iter()
+                .filter(|tool| self.is_permitted(&access, ctx, tool.name(), tool.as_ref()))
+                .collect()
+        })
+    }
+
+    pub(super) async fn get_permitted(
+        &self,
+        registry: &ToolRegistry,
+        ctx: &ToolContext,
+        requested: &str,
+    ) -> Option<Arc<dyn Tool>> {
+        let quiet = tracing::Dispatch::none();
+        let access = self.load_access(ctx, &quiet).await?;
+
+        tracing::dispatcher::with_default(&quiet, || {
+            registry
+                .get_for_tenant(requested, &ctx.tenant_id)
+                .filter(|tool| self.is_permitted(&access, ctx, requested, tool.as_ref()))
+        })
+    }
+
+    async fn load_access(
+        &self,
+        ctx: &ToolContext,
+        quiet: &tracing::Dispatch,
+    ) -> Option<CatalogAccess> {
+        // The execution dependencies can log tool names, identity details or policy output.
+        // Catalog filtering uses their decisions without those diagnostics.
+        let permissions = match &self.tool_permissions {
+            Some(service) => {
+                match service
+                    .permission_state_for_decision(&ctx.tenant_id)
+                    .with_subscriber(quiet.clone())
+                    .await
+                {
+                    state @ PermissionState::Fresh { .. } => Some(state),
+                    _ => return None,
+                }
+            }
+            None if self.standalone_dev => None,
+            None => return None,
+        };
+
+        let federation = match (
+            self.federation_enabled,
+            ctx.sub_account_id.as_deref(),
+            ctx.master_account_id.as_deref(),
+        ) {
+            (true, Some(sub_id), Some(master_id)) => CatalogFederationAccess::SubAccount(
+                self.federation_cache
+                    .get_allowed_tools(sub_id, &ctx.tenant_id, master_id)
+                    .with_subscriber(quiet.clone())
+                    .await,
+            ),
+            (true, Some(_), None) => return None,
+            _ => CatalogFederationAccess::Unrestricted,
+        };
+
+        Some(CatalogAccess {
+            permissions,
+            federation,
+        })
+    }
+
+    fn is_permitted(
+        &self,
+        access: &CatalogAccess,
+        ctx: &ToolContext,
+        requested: &str,
+        tool: &dyn Tool,
+    ) -> bool {
+        let canonical = tool.name();
+        let name_allowed = |name| {
+            access.federation.allows(name)
+                && self
+                    .guardrail_policy_store
+                    .is_tool_allowed(&ctx.tenant_id, name)
+        };
+        access
+            .permissions
+            .as_ref()
+            .is_none_or(|state| state.deny_reason(requested, canonical).is_none())
+            && name_allowed(canonical)
+            && (requested == canonical || name_allowed(requested))
+            && require_admin_action(ctx.admin_authorization, tool.required_action()).is_ok()
+            && check_tool_policy_with(&self.uac_enforcer, tool, ctx).is_ok()
     }
 }
 
@@ -259,27 +425,23 @@ impl FallbackAuthorizer for FallbackRequestAuthorizer<'_> {
                 .federation_cache
                 .get_allowed_tools(sub_id, &ctx.tenant_id, master_id)
                 .await;
-            if !allowed_tools
-                .is_some_and(|tools| tools.contains(requested) && tools.contains(tool.name()))
-            {
+            if !federation_allows_tool_call(allowed_tools.as_ref(), requested, tool.name()) {
                 metrics::record_federation_request(sub_id, master_id, "denied");
                 return Err(format!("'{requested}' is not allowed for this sub-account"));
             }
         }
-        // The requested name and the canonical name must both be allowed.
-        for name in [requested, tool.name()] {
-            if !self
-                .state
-                .guardrail_policy_store
-                .is_tool_allowed(&ctx.tenant_id, name)
-            {
-                return Err(format!("'{name}' is not permitted for this tenant"));
-            }
+        if !self.state.guardrail_policy_store.is_tool_call_allowed(
+            &ctx.tenant_id,
+            requested,
+            tool.name(),
+        ) {
+            return Err(format!("'{requested}' is not permitted for this tenant"));
         }
         check_tool_permission(self.state, &ctx.tenant_id, requested, tool.name())
             .await
             .map_err(|status| format!("'{requested}' tenant permission {}", status.as_u16()))?;
-        require_admin_action(self.auth, tool.required_action()).map_err(str::to_string)?;
+        require_admin_action(self.auth.admin_authorization, tool.required_action())
+            .map_err(str::to_string)?;
         check_tool_policy(self.state, tool, ctx)
     }
 }
@@ -816,45 +978,39 @@ async fn mcp_tools_call_inner(
             .federation_cache
             .get_allowed_tools(sub_id, &auth.tenant_id, master_id)
             .await;
-        if let Some(ref tools) = allowed_tools {
-            if !tools.contains(&request.name) || !tools.contains(tool.name()) {
-                warn!(
-                    tool = %request.name,
-                    sub_account_id = %sub_id,
-                    "Federation: tool not in sub-account allow-list"
-                );
-                metrics::record_federation_request(sub_id, master_id, "denied");
-                emit_metering_event(
-                    &state,
-                    &auth,
-                    &request.name,
-                    &format!("{:?}", tool.required_action()),
-                    EventStatus::PolicyDenied,
-                    CallTiming {
-                        start,
-                        t_gateway_ms: 0,
-                    },
-                    EventSizes {
-                        request: request_size,
-                        response: 0,
-                    },
-                );
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(ToolsCallResponse {
-                        content: vec![ToolContent::Text {
-                            text: format!(
-                                "Tool '{}' not allowed for this sub-account",
-                                request.name
-                            ),
-                        }],
-                        is_error: Some(true),
-                    }),
-                )
-                    .into_response();
-            }
+        if !federation_allows_tool_call(allowed_tools.as_ref(), &request.name, tool.name()) {
+            warn!(
+                tool = %request.name,
+                sub_account_id = %sub_id,
+                "Federation: tool not in sub-account allow-list"
+            );
+            metrics::record_federation_request(sub_id, master_id, "denied");
+            emit_metering_event(
+                &state,
+                &auth,
+                &request.name,
+                &format!("{:?}", tool.required_action()),
+                EventStatus::PolicyDenied,
+                CallTiming {
+                    start,
+                    t_gateway_ms: 0,
+                },
+                EventSizes {
+                    request: request_size,
+                    response: 0,
+                },
+            );
+            return (
+                StatusCode::FORBIDDEN,
+                Json(ToolsCallResponse {
+                    content: vec![ToolContent::Text {
+                        text: format!("Tool '{}' not allowed for this sub-account", request.name),
+                    }],
+                    is_error: Some(true),
+                }),
+            )
+                .into_response();
         }
-        // Provider failures return an empty allow-list and are denied above.
     }
 
     // Check rate limit (CAB-1371: per-sub-account isolation for federation requests)
@@ -916,12 +1072,11 @@ async fn mcp_tools_call_inner(
     );
 
     // CAB-1337 Phase 3: Tool allowlist check (per-tenant GuardrailPolicy)
-    // Both the requested alias and the resolved tool must be permitted.
-    if [request.name.as_str(), tool.name()].iter().any(|name| {
-        !state
-            .guardrail_policy_store
-            .is_tool_allowed(&auth.tenant_id, name)
-    }) {
+    if !state.guardrail_policy_store.is_tool_call_allowed(
+        &auth.tenant_id,
+        &request.name,
+        tool.name(),
+    ) {
         warn!(
             tenant = %auth.tenant_id,
             tool = %request.name,
@@ -1198,7 +1353,7 @@ async fn mcp_tools_call_inner(
 
     // Phase 2: OPA policy evaluation with real scopes/roles
     let required_action = tool.required_action();
-    if let Err(reason) = require_admin_action(&auth, required_action) {
+    if let Err(reason) = require_admin_action(auth.admin_authorization, required_action) {
         return (
             StatusCode::UNAUTHORIZED,
             [(
@@ -1749,6 +1904,17 @@ async fn refresh_tenant_tools(
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+
+    #[test]
+    fn federation_catalog_requires_an_allowlist_entry() {
+        let access = CatalogFederationAccess::SubAccount(Some(HashSet::from(["allowed".into()])));
+        assert!(access.allows("allowed"));
+        assert!(!access.allows("unlisted"));
+
+        // The current cache returns an empty set on fetch errors. An absent
+        // decision must also deny if the cache ever returns one.
+        assert!(!CatalogFederationAccess::SubAccount(None).allows("allowed"));
+    }
 
     fn verified_tenant(tenant: Option<&str>) -> Result<String, StatusCode> {
         crate::telemetry::validated_tenant(tenant).ok_or(StatusCode::FORBIDDEN)

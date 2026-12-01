@@ -573,7 +573,8 @@ jobs:
           # Refresh OS security updates: the stage that installs OS packages is never taken from the cache
           # (a cached "apk upgrade" kept a fixed CVE in the scanned image). Builder stages stay cached.
           # The agent images (Dockerfile.agent) are small and always rebuilt from scratch.
-          no-cache: ${{ matrix.component.name == 'control-plane-api' || matrix.component.dockerfile == 'Dockerfile.agent' }}
+          # Keycloak has no named runtime stage: the whole image is rebuilt from its pinned base.
+          no-cache: ${{ matrix.component.name == 'control-plane-api' || matrix.component.name == 'keycloak' || matrix.component.dockerfile == 'Dockerfile.agent' }}
           no-cache-filters: ${{ contains(fromJSON('["stoa-gateway", "portal", "control-plane-ui"]'), matrix.component.name) && 'runtime' || '' }}
           cache-from: type=gha,scope=security-scan-${{ matrix.component.name }}
           cache-to: type=gha,mode=max,scope=security-scan-${{ matrix.component.name }}
@@ -601,9 +602,22 @@ jobs:
           sarif_file: 'trivy-${{ matrix.component.name }}.sarif'
           category: 'trivy-${{ matrix.component.name }}'
 
-      # Block fixable HIGH/CRITICAL findings and every CRITICAL finding.
+      # Block fixable HIGH/CRITICAL findings and every CRITICAL finding
+      # (CAB-2588 / #3103). The HIGH gate may stay report-only for
+      # components with blocking == false (see REPORT_ONLY and
+      # REPORT_ONLY_UNTIL in security-scan-changes.py, CAB-2711,
+      # expires 2026-12-31). CRITICAL is always blocking.
+      - name: Announce report-only scan
+        if: ${{ !cancelled() && steps.check.outputs.exists == 'true' && !matrix.component.blocking }}
+        env:
+          COMPONENT: ${{ matrix.component.name }}
+        run: |
+          echo "::warning::${COMPONENT}: the fixable HIGH+ Trivy gate is report-only until 2026-12-31 (CAB-2711); CRITICAL remains blocking."
+          echo "Trivy HIGH gate for ${COMPONENT} is report-only until 2026-12-31 (CAB-2711). CRITICAL remains blocking." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Run Trivy (fail on fixable HIGH+)
         if: ${{ !cancelled() && steps.check.outputs.exists == 'true' }}
+        continue-on-error: ${{ !matrix.component.blocking }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
         env:
           TRIVY_IGNOREFILE: /dev/null

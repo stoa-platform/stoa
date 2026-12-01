@@ -115,21 +115,28 @@ impl GuardrailPolicyStore {
             .unwrap_or(global_default)
     }
 
-    /// Check whether a tool is allowed for a tenant.
-    ///
-    /// Returns `true` when:
-    /// - No tenant policy exists (no restriction)
-    /// - Policy exists but `allowed_tools` is `None` (no restriction)
-    /// - Policy exists, `allowed_tools` is `Some`, and the tool is in the list
+    /// Check whether a single tool name is allowed for a tenant.
     pub fn is_tool_allowed(&self, tenant_id: &str, tool_name: &str) -> bool {
-        let guard = self.policies.read();
-        match guard.get(tenant_id) {
-            None => true,
-            Some(t) => match &t.allowed_tools {
-                None => true,
-                Some(tools) => tools.iter().any(|t| t == tool_name),
-            },
-        }
+        self.is_tool_call_allowed(tenant_id, tool_name, tool_name)
+    }
+
+    /// Require both names in the same version of the tenant's allowlist.
+    /// An absent allowlist leaves tool names unrestricted.
+    pub fn is_tool_call_allowed(
+        &self,
+        tenant_id: &str,
+        requested_name: &str,
+        canonical_name: &str,
+    ) -> bool {
+        self.policies
+            .read()
+            .get(tenant_id)
+            .and_then(|policy| policy.allowed_tools.as_ref())
+            .is_none_or(|tools| {
+                tools.iter().any(|name| name == requested_name)
+                    && (requested_name == canonical_name
+                        || tools.iter().any(|name| name == canonical_name))
+            })
     }
 }
 
@@ -243,6 +250,32 @@ mod tests {
         assert!(store.is_tool_allowed("tenant-a", "catalog"));
         assert!(store.is_tool_allowed("tenant-a", "search"));
         assert!(!store.is_tool_allowed("tenant-a", "admin_tool"));
+    }
+
+    #[test]
+    fn regression_guardrail_policy_requires_both_tool_names() {
+        let store = GuardrailPolicyStore::new();
+        let alias = "legacy_search";
+        let canonical = "search";
+        for (names, allowed) in [
+            (vec![], false),
+            (vec![alias], false),
+            (vec![canonical], false),
+            (vec![alias, canonical], true),
+        ] {
+            store.upsert(
+                "tenant-a".into(),
+                TenantGuardrailPolicy {
+                    allowed_tools: Some(names.iter().map(|name| (*name).into()).collect()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                store.is_tool_call_allowed("tenant-a", alias, canonical),
+                allowed,
+                "allowlist: {names:?}"
+            );
+        }
     }
 
     #[test]

@@ -752,6 +752,9 @@ fn poc_tool_context(claims: &LocalAgentClaims) -> ToolContext {
         roles: vec![claims.role.clone()],
         scopes: vec![],
         raw_token: None,
+        admin_authorization: Err("Admin action not permitted"),
+        sub_account_id: None,
+        master_account_id: None,
         skill_instructions: None,
         progress_token: None,
         consumer_id: claims.sub.clone(),
@@ -1063,6 +1066,7 @@ async fn authorize_and_execute_poc_tool(
         return Err((-32003, "Tool call rejected by role policy"));
     }
     if let Err(err) = role_store.evaluate_call_with_raw(
+        requested_name,
         &RoleEvalInput {
             tenant_id: &claims.tenant_id,
             role: &claims.role,

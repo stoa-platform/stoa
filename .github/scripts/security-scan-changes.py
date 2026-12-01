@@ -4,9 +4,10 @@
 import json
 import os
 import subprocess
+from datetime import date
 from pathlib import Path
 
-COMPONENTS = ("control-plane-api", "portal", "stoa-gateway", "control-plane-ui")
+COMPONENTS = ("control-plane-api", "portal", "stoa-gateway", "control-plane-ui", "keycloak")
 WEB = {"portal", "control-plane-ui"}
 # Images built from a Dockerfile.agent: container scan only (no SAST, no
 # dependency audit job of their own). Name -> build context directory.
@@ -16,6 +17,12 @@ AGENT_IMAGES = {
 }
 AGENT_DOCKERFILE = "Dockerfile.agent"
 FULL_SCAN_EVENTS = {"merge_group", "push", "schedule", "workflow_dispatch"}
+# CAB-2711: Keycloak HIGH gate is report-only until 2026-12-31
+# (guava 33.6.0-jre -> 33.7.2, CVE-2026-102554). CRITICAL stays
+# blocking (CAB-2588 / #3103). Remove an entry or let the date pass
+# to make the HIGH gate blocking.
+REPORT_ONLY = {"keycloak"}
+REPORT_ONLY_UNTIL = date(2026, 12, 31)
 COMMON = {
     "LICENSE", "NOTICE", ".dockerignore", "scripts/ci/release_legal.py",
     ".github/workflows/security-scan.yml", ".github/scripts/security-scan-changes.py",
@@ -62,12 +69,13 @@ def select_agent_images(event: str, paths: list[str]) -> list[str]:
     )]
 
 
-def container_matrix(components: list[str], images: list[str]) -> dict[str, list[dict[str, str]]]:
+def container_matrix(components: list[str], images: list[str]) -> dict[str, list[dict[str, str | bool]]]:
     return {"component": [
-        *({"name": c, "path": c, "context": "." if c in WEB else c, "dockerfile": "Dockerfile"}
+        *({"name": c, "path": c, "context": "." if c in WEB else c, "dockerfile": "Dockerfile",
+           "blocking": not (c in REPORT_ONLY and date.today() <= REPORT_ONLY_UNTIL)}
           for c in components),
         *({"name": name, "path": AGENT_IMAGES[name], "context": AGENT_IMAGES[name],
-           "dockerfile": AGENT_DOCKERFILE} for name in images),
+           "dockerfile": AGENT_DOCKERFILE, "blocking": True} for name in images),
     ]}
 
 

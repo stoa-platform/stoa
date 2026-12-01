@@ -12,6 +12,7 @@ use super::policy_trust::PolicyTrustStore;
 use super::ToolProxyClient;
 use chrono::{DateTime, Utc};
 use moka::sync::Cache;
+use parking_lot::Mutex;
 use prometheus::{proto::MetricFamily, IntCounterVec};
 use reqwest::Client;
 use serde::Deserialize;
@@ -25,6 +26,8 @@ use tracing::warn;
 pub const MAX_POLICY_AGE: Duration = Duration::from_secs(3600);
 /// Retry interval while no policy has been loaded since boot.
 const BOOT_RETRY_INTERVAL: Duration = Duration::from_secs(5);
+/// Minimum time between policy load warnings for the same failure reason.
+const POLICY_LOAD_WARN_INTERVAL: Duration = Duration::from_secs(60);
 /// Renew early enough for a bounded clock offset and the HTTP retry.
 const POLICY_REFRESH_MARGIN: Duration = Duration::from_secs(30);
 /// Same compact-JWS limit as the Control Plane signer.
@@ -50,29 +53,35 @@ impl PermissionRules {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PermissionDenyReason {
-    PermissionAbsent,
-    PermissionCacheExpired,
-    CpUnreachable,
-    CpUnauthorized,
-    /// The pinned signer trust set is missing or was refused.
-    TrustSetNotLoaded,
-    /// The signed policy is malformed, unverifiable or expired.
-    PolicyArtifactInvalid,
+// Keep the preinitialized metric labels in sync with the enum.
+macro_rules! define_permission_deny_reasons {
+    ($($(#[$attr:meta])* $variant:ident => $label:literal),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum PermissionDenyReason {
+            $($(#[$attr])* $variant),+
+        }
+
+        impl PermissionDenyReason {
+            pub(crate) const ALL: &[Self] = &[$(Self::$variant),+];
+
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $label),+
+                }
+            }
+        }
+    };
 }
 
-impl PermissionDenyReason {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::PermissionAbsent => "permission_absent",
-            Self::PermissionCacheExpired => "permission_cache_expired",
-            Self::CpUnreachable => "cp_unreachable",
-            Self::CpUnauthorized => "cp_unauthorized",
-            Self::TrustSetNotLoaded => "trust_set_not_loaded",
-            Self::PolicyArtifactInvalid => "policy_artifact_invalid",
-        }
-    }
+define_permission_deny_reasons! {
+    PermissionAbsent => "permission_absent",
+    PermissionCacheExpired => "permission_cache_expired",
+    CpUnreachable => "cp_unreachable",
+    CpUnauthorized => "cp_unauthorized",
+    /// The pinned signer trust set is missing or was refused.
+    TrustSetNotLoaded => "trust_set_not_loaded",
+    /// The signed policy is malformed, unverifiable or expired.
+    PolicyArtifactInvalid => "policy_artifact_invalid",
 }
 
 pub enum PermissionState {
@@ -147,6 +156,7 @@ pub struct ToolPermissionService {
     /// Last successful complete policy load for any tenant since boot.
     loaded_policy: Arc<RwLock<Option<LoadedPolicy>>>,
     refresh_failures: IntCounterVec,
+    next_load_warning: Arc<Mutex<HashMap<PermissionDenyReason, Instant>>>,
     /// Process-lifetime floors survive cache expiry, but not a gateway restart.
     accepted_policies: Arc<RwLock<HashMap<String, PolicyIdentity>>>,
     max_policy_age: Duration,
@@ -176,6 +186,7 @@ impl ToolPermissionService {
             last_failure: Arc::new(RwLock::new(None)),
             loaded_policy: Arc::new(RwLock::new(None)),
             refresh_failures: crate::metrics::new_tool_policy_refresh_failures(),
+            next_load_warning: Arc::new(Mutex::new(HashMap::new())),
             accepted_policies: Arc::new(RwLock::new(HashMap::new())),
             max_policy_age: MAX_POLICY_AGE,
             local_artifacts_dir: None,
@@ -331,15 +342,11 @@ impl ToolPermissionService {
     pub async fn load_policy(&self, tenant_id: &str) -> Result<(), PermissionDenyReason> {
         let state = self.get_permission_state(tenant_id).await;
         self.record_state(&state);
-        let reason = match state {
-            PermissionState::Fresh { .. } => return Ok(()),
-            PermissionState::Stale { .. } => PermissionDenyReason::PermissionCacheExpired,
-            PermissionState::Unavailable { reason } => reason,
-        };
-        self.refresh_failures
-            .with_label_values(&[reason.as_str()])
-            .inc();
-        Err(reason)
+        match state {
+            PermissionState::Fresh { .. } => Ok(()),
+            PermissionState::Stale { .. } => Err(PermissionDenyReason::PermissionCacheExpired),
+            PermissionState::Unavailable { reason } => Err(reason),
+        }
     }
 
     /// Load the given tenants' policies at startup (always a fresh fetch, ADR-070
@@ -350,8 +357,7 @@ impl ToolPermissionService {
             loop {
                 let mut next_refresh = Instant::now() + service.cache_ttl;
                 for tenant_id in &tenants {
-                    if let Err(reason) = service.load_policy(tenant_id).await {
-                        warn!(tenant_id = %tenant_id, reason = %reason.as_str(), "Tool policy refresh failed");
+                    if service.load_policy(tenant_id).await.is_err() {
                         next_refresh = next_refresh.min(Instant::now() + BOOT_RETRY_INTERVAL);
                     }
                     if let Some(cached) = service.cache.get(tenant_id) {
@@ -375,9 +381,9 @@ impl ToolPermissionService {
     /// prior data yields `Unavailable` (deny).
     async fn get_permission_state(&self, tenant_id: &str) -> PermissionState {
         if self.trust_set_not_loaded() {
-            return PermissionState::Unavailable {
-                reason: PermissionDenyReason::TrustSetNotLoaded,
-            };
+            let reason = PermissionDenyReason::TrustSetNotLoaded;
+            self.record_policy_load_failure(tenant_id, reason);
+            return PermissionState::Unavailable { reason };
         }
         let cache_key = tenant_id.to_string();
 
@@ -416,11 +422,7 @@ impl ToolPermissionService {
                 PermissionState::Fresh { rules, fetched_at }
             }
             Err(reason) => {
-                warn!(
-                    tenant_id = %tenant_id,
-                    reason = %reason.as_str(),
-                    "Failed to fetch tool permissions"
-                );
+                self.record_policy_load_failure(tenant_id, reason);
                 // A failed refetch over an expired entry still denies, but
                 // as `Stale` (prior data exists) — distinct from a cold
                 // `Unavailable`. Both deny and both surface in readiness.
@@ -430,6 +432,23 @@ impl ToolPermissionService {
                 }
             }
         }
+    }
+
+    fn record_policy_load_failure(&self, tenant_id: &str, reason: PermissionDenyReason) {
+        self.refresh_failures
+            .with_label_values(&[reason.as_str()])
+            .inc();
+
+        let now = Instant::now();
+        let mut warnings = self.next_load_warning.lock();
+        let next_warning = warnings.entry(reason).or_insert(now);
+        if now < *next_warning {
+            return;
+        }
+        *next_warning = now + POLICY_LOAD_WARN_INTERVAL;
+        drop(warnings);
+
+        warn!(tenant_id = %tenant_id, reason = %reason.as_str(), "Tool policy load or refresh failed");
     }
 
     fn record_state(&self, state: &PermissionState) {
@@ -1372,6 +1391,9 @@ pub(crate) mod tests {
             service.policy_readiness_failure(),
             Some("trust_set_not_loaded")
         );
+        assert!(encode_policy_metrics(&service).lines().any(|line| {
+            line == r#"stoa_tool_policy_refresh_failures_total{reason="trust_set_not_loaded"} 1"#
+        }));
         assert!(server.received_requests().await.unwrap().is_empty());
     }
 
@@ -1612,6 +1634,41 @@ pub(crate) mod tests {
         String::from_utf8(output).unwrap()
     }
 
+    #[test]
+    fn regression_policy_load_warnings_are_rate_limited_by_reason() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tracing_subscriber::prelude::*;
+
+        struct CountWarnings(Arc<AtomicUsize>);
+
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CountWarnings {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                if *event.metadata().level() == tracing::Level::WARN {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60));
+        let warnings = Arc::new(AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(CountWarnings(Arc::clone(&warnings)));
+        tracing::subscriber::with_default(subscriber, || {
+            svc.record_policy_load_failure("tenant-a", PermissionDenyReason::CpUnreachable);
+            svc.clone()
+                .record_policy_load_failure("tenant-b", PermissionDenyReason::CpUnreachable);
+            assert_eq!(warnings.load(Ordering::Relaxed), 1);
+            svc.record_policy_load_failure("tenant-b", PermissionDenyReason::TrustSetNotLoaded);
+            assert_eq!(warnings.load(Ordering::Relaxed), 2);
+        });
+        assert!(encode_policy_metrics(&svc).lines().any(|line| {
+            line == r#"stoa_tool_policy_refresh_failures_total{reason="cp_unreachable"} 2"#
+        }));
+    }
+
     #[tokio::test]
     async fn regression_stale_policy_denies_and_blocks_readiness() {
         let server = MockServer::start().await;
@@ -1736,7 +1793,8 @@ pub(crate) mod tests {
             r#"stoa_tool_policy_refresh_failures_total{reason="permission_absent"} 1"#;
         assert!(metrics.lines().any(|line| line == failed_load));
 
-        std::fs::write(artifacts_dir.join("tenant-local.jws"), &signed).unwrap();
+        let artifact_path = artifacts_dir.join("tenant-local.jws");
+        std::fs::write(&artifact_path, &signed).unwrap();
         svc.load_policy("tenant-local")
             .await
             .expect("valid local signed artifact must load");
@@ -1752,6 +1810,20 @@ pub(crate) mod tests {
         assert_eq!(svc.policy_readiness_failure(), None);
         assert!(svc.is_tool_allowed("tenant-local", "ok_tool").await);
         assert!(!svc.is_tool_allowed("tenant-local", "other_tool").await);
+
+        let mut cached = svc.cache.get("tenant-local").unwrap();
+        cached.expires_at = Instant::now();
+        svc.cache.insert("tenant-local".to_owned(), cached);
+        std::fs::remove_file(artifact_path).unwrap();
+        assert_eq!(
+            svc.check_tool_permission_decision("tenant-local", "ok_tool", "ok_tool")
+                .await,
+            Some(PermissionDenyReason::PermissionCacheExpired)
+        );
+        assert!(encode_policy_metrics(&svc).lines().any(|line| {
+            line == r#"stoa_tool_policy_refresh_failures_total{reason="permission_absent"} 2"#
+        }));
+
         assert!(!svc.is_tool_allowed("tenant-tampered", "ok_tool").await);
         assert!(!svc.is_tool_allowed("../tenant-local", "ok_tool").await);
     }

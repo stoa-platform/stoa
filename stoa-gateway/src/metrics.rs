@@ -72,24 +72,17 @@ const TOOL_POLICY_READINESS_REASONS: [&str; 4] = [
 ];
 
 pub(crate) fn new_tool_policy_refresh_failures() -> IntCounterVec {
-    use crate::control_plane::tool_permissions::PermissionDenyReason::*;
+    use crate::control_plane::tool_permissions::PermissionDenyReason;
 
     let failures = IntCounterVec::new(
         Opts::new(
             "stoa_tool_policy_refresh_failures_total",
-            "Failed tool policy loads and refreshes by reason",
+            "Failed tool policy loads and refreshes (including on-demand refreshes) by cause",
         ),
         &["reason"],
     )
     .expect("Failed to create tool policy refresh failure counter");
-    for reason in [
-        PermissionAbsent,
-        PermissionCacheExpired,
-        CpUnreachable,
-        CpUnauthorized,
-        TrustSetNotLoaded,
-        PolicyArtifactInvalid,
-    ] {
+    for reason in PermissionDenyReason::ALL {
         failures.with_label_values(&[reason.as_str()]);
     }
     failures
@@ -1652,6 +1645,24 @@ pub fn get_error_rate() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_policy_refresh_failures_start_at_zero_for_each_reason() {
+        use crate::control_plane::tool_permissions::PermissionDenyReason;
+
+        let families = new_tool_policy_refresh_failures().collect();
+        let samples = families[0].get_metric();
+        assert_eq!(samples.len(), PermissionDenyReason::ALL.len());
+        for reason in PermissionDenyReason::ALL {
+            assert!(samples.iter().any(|sample| {
+                let labels = sample.get_label();
+                labels.len() == 1
+                    && labels[0].get_name() == "reason"
+                    && labels[0].get_value() == reason.as_str()
+                    && sample.get_counter().get_value() == 0.0
+            }));
+        }
+    }
 
     #[test]
     fn tool_policy_readiness_exports_one_active_reason() {

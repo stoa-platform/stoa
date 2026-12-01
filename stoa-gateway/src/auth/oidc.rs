@@ -277,6 +277,13 @@ impl OidcProvider {
         &self.config.audience
     }
 
+    #[cfg(test)]
+    pub(super) async fn cache_test_jwks(&self, jwks: Jwks) {
+        self.jwks_cache
+            .insert(self.config.issuer_url.clone(), Arc::new(jwks))
+            .await;
+    }
+
     /// Fetch OIDC configuration (with caching).
     #[instrument(name = "auth.oidc.discovery", skip_all, fields(otel.kind = "client", cache_hit))]
     pub async fn get_config(&self) -> Result<Arc<OidcConfig>, OidcError> {

@@ -16,15 +16,20 @@ use axum::{
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
         State,
     },
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
+use prometheus::IntCounter;
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
+use crate::auth::{
+    middleware::AuthError,
+    tenant::{authorization_deadline, is_identity_header, request_identity, require_tenant},
+};
 use crate::mcp::handlers::extract_auth_context;
 use crate::mcp::pending_requests::{PendingRequestTracker, ServerRequestResult};
 use crate::mcp::session::Session;
@@ -47,18 +52,14 @@ pub async fn handle_ws_upgrade(
         return (StatusCode::NOT_FOUND, "WebSocket transport is not enabled").into_response();
     }
 
-    let (synthetic_headers, tenant_id) = match websocket_identity(&state, &headers).await {
-        Ok(identity) => identity,
-        Err(error) => return error.into_response(),
-    };
-
-    // Keep the push connection bounded by the verified token's lifetime.
-    let (claims, _) =
-        match crate::auth::tenant::request_mcp_identity(&state, &synthetic_headers).await {
+    let (synthetic_headers, tenant_id, expires_at) =
+        match websocket_identity(&state, &headers).await {
             Ok(identity) => identity,
             Err(error) => return error.into_response(),
         };
-    let authorization_deadline = crate::auth::tenant::authorization_deadline(claims.exp);
+
+    // Keep the push connection bounded by the verified token's lifetime.
+    let deadline = authorization_deadline(expires_at);
 
     // Check if browser is using subprotocol auth — we need to echo back the subprotocol
     let selected_protocol = extract_subprotocol(&headers);
@@ -70,13 +71,7 @@ pub async fn handle_ws_upgrade(
     };
 
     upgrade.on_upgrade(move |socket| {
-        handle_ws_connection(
-            socket,
-            state,
-            synthetic_headers,
-            tenant_id,
-            authorization_deadline,
-        )
+        handle_ws_connection(socket, state, synthetic_headers, tenant_id, deadline)
     })
 }
 
@@ -84,13 +79,26 @@ pub async fn handle_ws_upgrade(
 pub(crate) async fn websocket_identity(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<(HeaderMap, String), crate::auth::middleware::AuthError> {
-    let token = extract_ws_token(headers)
-        .ok_or_else(|| crate::auth::middleware::AuthError::unauthorized("Missing Bearer token"))?;
-    let synthetic_headers = build_headers_from_token(headers, &token);
-    let (claims, _) = crate::auth::tenant::request_mcp_identity(state, &synthetic_headers).await?;
-    let tenant_id = crate::auth::tenant::require_tenant(&claims)?.to_string();
-    Ok((synthetic_headers, tenant_id))
+) -> Result<(HeaderMap, String, i64), AuthError> {
+    let token =
+        extract_ws_token(headers).ok_or_else(|| AuthError::unauthorized("Missing Bearer token"))?;
+    let authorization = HeaderValue::from_str(&format!("Bearer {token}"))
+        .map_err(|_| AuthError::unauthorized("Invalid token"))?;
+    let mut synthetic_headers = build_headers_from_token(
+        headers,
+        authorization,
+        &metrics::MCP_WS_IGNORED_IDENTITY_HEADERS_TOTAL,
+    );
+    let (claims, _) = request_identity(state, &synthetic_headers).await?;
+    let tenant_id = require_tenant(&claims)?;
+    let tenant = HeaderValue::from_str(tenant_id)
+        .map_err(|_| AuthError::forbidden("Invalid tenant claim"))?;
+    synthetic_headers.insert("x-tenant-id", tenant.clone());
+    synthetic_headers.insert("x-stoa-tenant-id", tenant);
+    if let Ok(subject) = HeaderValue::from_str(&claims.sub) {
+        synthetic_headers.insert("x-user-id", subject);
+    }
+    Ok((synthetic_headers, tenant_id.to_owned(), claims.exp))
 }
 
 /// Main WebSocket connection loop.
@@ -447,13 +455,24 @@ fn extract_subprotocol(headers: &HeaderMap) -> Option<String> {
         })
 }
 
-/// Preserve request headers and normalize the extracted token for JWT validation.
-/// This lets `process_single_request` reuse its existing JWT validation path.
-fn build_headers_from_token(original: &HeaderMap, token: &str) -> HeaderMap {
-    let mut headers = original.clone();
-    if let Ok(val) = format!("Bearer {token}").parse() {
-        headers.insert(header::AUTHORIZATION, val);
+/// Preserve request metadata and supply the selected Bearer token for validation.
+/// Only `websocket_identity` may add identity headers after verification.
+fn build_headers_from_token(
+    original: &HeaderMap,
+    authorization: HeaderValue,
+    ignored_identity_headers: &IntCounter,
+) -> HeaderMap {
+    let mut headers = HeaderMap::with_capacity(original.keys_len());
+    let mut ignored = 0;
+    for (name, value) in original {
+        if is_identity_header(name.as_str()) {
+            ignored += 1;
+        } else if name != header::AUTHORIZATION {
+            headers.append(name.clone(), value.clone());
+        }
     }
+    ignored_identity_headers.inc_by(ignored);
+    headers.insert(header::AUTHORIZATION, authorization);
     headers
 }
 
@@ -657,23 +676,48 @@ mod tests {
     }
 
     #[test]
-    fn test_build_headers_from_token() {
+    fn build_headers_from_token_audits_every_ignored_identity_value() {
         let mut original = HeaderMap::new();
         original.append("X-Tenant-ID", "tenant-a".parse().unwrap());
         original.append("X-Tenant-ID", "tenant-b".parse().unwrap());
+        original.insert("X-User-Id", HeaderValue::from_static("client-user"));
         original.insert("X-Request-ID", "request-1".parse().unwrap());
-        let headers = build_headers_from_token(&original, "test-token");
-        assert_eq!(headers.get_all("X-Tenant-ID").iter().count(), 2);
-        assert_eq!(headers["X-Request-ID"], "request-1");
-        assert!(!original.contains_key(header::AUTHORIZATION));
-        assert_eq!(
-            headers
-                .get(header::AUTHORIZATION)
-                .unwrap()
-                .to_str()
-                .unwrap(),
-            "Bearer test-token"
+        original.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer original"),
         );
+        let counter =
+            IntCounter::new("ignored_identity_headers", "Ignored identity headers").unwrap();
+        let headers = build_headers_from_token(
+            &original,
+            HeaderValue::from_static("Bearer selected"),
+            &counter,
+        );
+        assert!(!headers.contains_key("x-tenant-id"));
+        assert!(!headers.contains_key("x-user-id"));
+        assert_eq!(headers["X-Request-ID"], "request-1");
+        assert_eq!(headers[header::AUTHORIZATION], "Bearer selected");
+        assert_eq!(counter.get(), 3);
+    }
+
+    #[test]
+    fn x_tenant_alias_is_ignored_with_any_header_name_casing() {
+        let counter =
+            IntCounter::new("ignored_identity_headers", "Ignored identity headers").unwrap();
+        for alias in ["X-Tenant", "x-tenant", "X-TENANT", "x-TeNaNt"] {
+            let mut original = HeaderMap::new();
+            original.insert(alias, HeaderValue::from_static("client-tenant"));
+            original.insert("x-tenant-hint", HeaderValue::from_static("metadata"));
+            let ignored_before = counter.get();
+            let headers = build_headers_from_token(
+                &original,
+                HeaderValue::from_static("Bearer selected"),
+                &counter,
+            );
+            assert!(!headers.contains_key("x-tenant"), "{alias}");
+            assert_eq!(headers["x-tenant-hint"], "metadata");
+            assert_eq!(counter.get(), ignored_before + 1, "{alias}");
+        }
     }
 
     #[test]

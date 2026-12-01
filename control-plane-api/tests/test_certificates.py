@@ -2,28 +2,12 @@
 Tests for Certificate Validation Router (CAB-313)
 """
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
-from datetime import datetime, timedelta, UTC
 from fastapi.testclient import TestClient
 
-# Sample valid PEM certificate (self-signed, for testing)
-SAMPLE_CERT_PEM = """-----BEGIN CERTIFICATE-----
-MIIDazCCAlOgAwIBAgIUJ5Zz3v7Y5QH5a1e7V5TL0g0V6sUwDQYJKoZIhvcNAQEL
-BQAwRTELMAkGA1UEBhMCRlIxEzARBgNVBAgMClNvbWUtU3RhdGUxITAfBgNVBAoM
-GEludGVybmV0IFdpZGdpdHMgUHR5IEx0ZDAeFw0yNDAxMDEwMDAwMDBaFw0yNTEy
-MzEyMzU5NTlaMEUxCzAJBgNVBAYTAkZSMRMwEQYDVQQIDApTb21lLVN0YXRlMSEw
-HwYDVQQKDBhJbnRlcm5ldCBXaWRnaXRzIFB0eSBMdGQwggEiMA0GCSqGSIb3DQEB
-AQUAA4IBDwAwggEKAoIBAQDGxY+vL5Y5h5E5E5F5G5H5I5J5K5L5M5N5O5P5Q5R5
-S5T5U5V5W5X5Y5Z5a5b5c5d5e5f5g5h5i5j5k5l5m5n5o5p5q5r5s5t5u5v5w5x5
-y5z5A5B5C5D5E5F5G5H5I5J5K5L5M5N5O5P5Q5R5S5T5U5V5W5X5Y5Z5a5b5c5d5
-e5f5g5h5i5j5k5l5m5n5o5p5q5r5s5t5u5v5w5x5y5z5A5B5C5D5E5F5G5H5I5J5
-K5L5M5N5O5P5Q5R5S5T5U5V5W5X5Y5Z5a5b5c5d5e5f5g5h5i5j5k5AgMBAAGj
-UzBRMB0GA1UdDgQWBBQr5LbJ5R5R5R5R5R5R5R5R5R5R5TAfBgNVHSMEGDAWgBQr
-5LbJ5R5R5R5R5R5R5R5R5R5R5TAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEB
-CwUAA4IBAQCx5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R
-5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R
-5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R5R
------END CERTIFICATE-----"""
+from tests.certificate_helpers import make_cert_pem
 
 # Invalid PEM data
 INVALID_PEM = """-----BEGIN CERTIFICATE-----
@@ -123,12 +107,23 @@ class TestCertificateUpload:
 class TestCertificateParsing:
     """Test certificate parsing logic."""
 
-    @pytest.mark.skipif(True, reason="Requires valid certificate")
-    def test_parse_valid_certificate(self, client: TestClient):
-        """Test parsing a valid certificate."""
-        # This test requires a real valid certificate
-        # Skipped by default as it needs infrastructure
-        pass
+    def test_parse_valid_certificate(self, client: TestClient) -> None:
+        """Test parsing a valid self-signed certificate."""
+        now = datetime.now(UTC).replace(microsecond=0)
+        valid_from = now - timedelta(minutes=1)
+        valid_to = now + timedelta(days=1)
+        pem_data = make_cert_pem(not_before=valid_from, not_after=valid_to)
+
+        response = client.post("/v1/certificates/validate", json={"pem_data": pem_data})
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["valid"] is True, data["errors"]
+        certificate = data["certificate"]
+        assert certificate is not None
+        assert certificate["subject"] == "commonName=test.example.com"
+        assert datetime.fromisoformat(certificate["valid_from"]) == valid_from
+        assert datetime.fromisoformat(certificate["valid_to"]) == valid_to
 
     def test_response_structure(self, client: TestClient):
         """Test that response has correct structure."""

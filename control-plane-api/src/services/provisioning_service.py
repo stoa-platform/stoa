@@ -13,6 +13,7 @@ import logging
 from datetime import datetime
 from uuid import UUID
 
+from prometheus_client import Counter
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..adapters import AdapterRegistry
@@ -23,6 +24,14 @@ from ..repositories.plan import PlanRepository
 from .credential_resolver import CredentialResolutionError
 
 logger = logging.getLogger(__name__)
+
+DEPROVISION_FAILURES_TOTAL = Counter(
+    "stoa_control_plane_deprovision_failures_total",
+    "Total terminal gateway application deprovisioning failures",
+    ["reason"],
+)
+_DEPROVISION_RETRIES_EXHAUSTED = DEPROVISION_FAILURES_TOTAL.labels(reason="retries_exhausted")
+_DEPROVISION_ADAPTER_UNRESOLVED = DEPROVISION_FAILURES_TOTAL.labels(reason="adapter_unresolved")
 
 # Retry configuration
 MAX_RETRIES = 3
@@ -404,6 +413,7 @@ async def _deprovision_with_session(
         subscription.provisioning_status = ProvisioningStatus.DEPROVISIONING_FAILED
         subscription.provisioning_error = "Deprovision failed: no gateway adapter resolved for existing gateway_app_id"
         await db.commit()
+        _DEPROVISION_ADAPTER_UNRESOLVED.inc()
         logger.error(
             "Deprovision failed for subscription %s: no gateway adapter resolved",
             subscription.id,
@@ -453,7 +463,7 @@ async def _deprovision_with_session(
     subscription.provisioning_status = ProvisioningStatus.DEPROVISIONING_FAILED
     subscription.provisioning_error = f"Deprovision failed after {MAX_RETRIES} attempts: {last_error}"
     await db.commit()
-    # TODO(CAB-2225 SUB-1): add Prometheus counter once metrics module is finalized.
+    _DEPROVISION_RETRIES_EXHAUSTED.inc()
 
     logger.error(
         f"Deprovision failed after {MAX_RETRIES} attempts for subscription {subscription.id}: {last_error}",

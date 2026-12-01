@@ -8,6 +8,7 @@ import re
 import runpy
 import shutil
 import subprocess
+from datetime import date
 from pathlib import Path
 from typing import NamedTuple
 
@@ -16,7 +17,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / ".github/scripts/security-scan-changes.py"
-COMPONENTS = ("control-plane-api", "portal", "stoa-gateway", "control-plane-ui")
+COMPONENTS = ("control-plane-api", "portal", "stoa-gateway", "control-plane-ui", "keycloak")
 
 
 def select(event: str, paths: list[str]) -> list[str]:
@@ -38,6 +39,8 @@ def test_regression_scan_metadata_passes_image_pinning_guard() -> None:
         (["stoa-gateway/src/main.rs"], ["stoa-gateway"]),
         (["portal/src/App.tsx"], ["portal"]),
         (["control-plane-ui/nginx.conf.template"], ["control-plane-ui"]),
+        (["keycloak/themes/stoa/login/theme.properties"], ["keycloak"]),
+        (["keycloak/README.md", "keycloak/docs/theme.png"], []),
         (["shared/package-lock.json"], ["portal", "control-plane-ui"]),
         (["shared/src/index.ts", "tsconfig.base.json"], ["portal", "control-plane-ui"]),
         (["other-component/Dockerfile"], []),
@@ -119,6 +122,9 @@ def test_cli_diff_add_delete_rename_and_invalid_sha(tmp_path: Path) -> None:
     added = tmp_path / "portal/src/café new.ts"
     added.parent.mkdir(parents=True)
     added.write_text("added\n", encoding="utf-8")
+    theme = tmp_path / "keycloak/themes/stoa/login/theme.properties"
+    theme.parent.mkdir(parents=True)
+    theme.write_text("parent=keycloak\n", encoding="utf-8")
     head = commit(tmp_path)
     output = tmp_path / "outputs"
     env = dict(os.environ, EVENT_NAME="pull_request", BASE_SHA=base, HEAD_SHA=head,
@@ -131,7 +137,8 @@ def test_cli_diff_add_delete_rename_and_invalid_sha(tmp_path: Path) -> None:
         *COMPONENTS, "container-scan", "sast-rust", "sast-python", "sast-javascript"))
     assert json.loads(flags["container-matrix"]) == {"component": [
         {"name": name, "path": name,
-         "context": "." if name in ("portal", "control-plane-ui") else name}
+         "context": "." if name in ("portal", "control-plane-ui") else name,
+         "blocking": not (name == "keycloak" and date.today() <= date(2026, 12, 31))}
         for name in COMPONENTS]}
     output.unlink()
     env["BASE_SHA"] = "invalid-sha"
@@ -284,9 +291,9 @@ def test_regression_trivy_high_critical_findings_are_blocking() -> None:
     scans = [step for step in job["steps"] if step.get("uses", "").startswith("aquasecurity/trivy-action@")]
     assert len(scans) == 3
     for step in scans:
-        assert not step.get("continue-on-error", False)
         assert step["with"]["vuln-type"] == "os,library"
     report = next(step for step in scans if step["name"] == "Run Trivy (SARIF)")
+    assert not report.get("continue-on-error", False)
     assert report["with"]["format"] == "sarif"
     assert report["with"]["severity"] == "CRITICAL,HIGH"
     assert report["with"]["ignore-unfixed"] is False
@@ -304,6 +311,12 @@ def test_regression_trivy_high_critical_findings_are_blocking() -> None:
         assert gate["with"]["ignore-unfixed"] is ignore_unfixed
         assert gate["with"]["exit-code"] == "1"
         assert gate["if"] == "${{ !cancelled() && steps.check.outputs.exists == 'true' }}"
+        if name == "Run Trivy (fail on any CRITICAL)":
+            # CRITICAL stays blocking for every component (CAB-2588 / #3103).
+            assert not gate.get("continue-on-error", False)
+        else:
+            # HIGH gate may be report-only until REPORT_ONLY_UNTIL (CAB-2711).
+            assert gate["continue-on-error"] == "${{ !matrix.component.blocking }}"
 
 
 @pytest.mark.parametrize("name", (
@@ -379,6 +392,39 @@ def test_regression_scan_never_reuses_a_cached_os_package_stage(component: str) 
     assert re.search(r"^FROM \S+ AS runtime$", dockerfile, flags=re.M)
     # OS packages are installed in the last stage: it must be the one rebuilt.
     assert "\nFROM " not in dockerfile.split(" AS runtime\n", 1)[1]
+
+
+def test_only_keycloak_gates_are_report_only() -> None:
+    """Keycloak HIGH is report-only until 2026-12-31 (CAB-2711); CRITICAL stays blocking."""
+    module = runpy.run_path(str(SCRIPT))
+    assert module["REPORT_ONLY"] == {"keycloak"}
+    assert module["REPORT_ONLY_UNTIL"] == date(2026, 12, 31)
+    assert set(module["REPORT_ONLY"]) <= set(module["COMPONENTS"])
+    job = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["container-scan"]
+    names = [step["name"] for step in job["steps"]]
+    announce = job["steps"][names.index("Announce report-only scan")]
+    assert announce["if"] == (
+        "${{ !cancelled() && steps.check.outputs.exists == 'true' && !matrix.component.blocking }}")
+    assert names.index("Announce report-only scan") < names.index("Run Trivy (fail on fixable HIGH+)")
+
+
+def test_keycloak_is_scanned_from_its_own_context() -> None:
+    """Keycloak is built from keycloak/ and goes through the same Trivy gates; HIGH is report-only."""
+    module = runpy.run_path(str(SCRIPT))
+    assert "keycloak" in module["COMPONENTS"] and "keycloak" not in module["WEB"]
+    assert "keycloak" in module["REPORT_ONLY"]
+    assert select("pull_request", ["keycloak/Dockerfile"]) == ["keycloak"]
+    job = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["container-scan"]
+    build = next(step for step in job["steps"] if step.get("name") == "Build image for scanning")["with"]
+    assert build["context"] == "${{ matrix.component.context }}"
+    assert "matrix.component.name == 'keycloak'" in build["no-cache"]
+    assert "keycloak" not in build["no-cache-filters"]
+    # The scan neither changes the entrypoint nor drops the pinned official base.
+    dockerfile = (ROOT / "keycloak/Dockerfile").read_text()
+    assert 'ENTRYPOINT ["/opt/keycloak/bin/kc.sh"]' in dockerfile
+    bases = re.findall(r"^FROM (\S+)", dockerfile, flags=re.M)
+    assert bases and all(re.fullmatch(r"quay\.io/keycloak/keycloak:[\w.-]+@sha256:[0-9a-f]{64}", b)
+                         for b in bases)
 
 
 # --------------------------------------------------------------------------------------

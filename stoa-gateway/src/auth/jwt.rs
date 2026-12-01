@@ -986,6 +986,48 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn regression_signed_admin_tenant_claim_rejects_reserved_ids() {
+        let (validator, issuer, _server) = validator_against_test_key().await;
+        for tenant_id in ["default", "platform", "__platform__", "__unattributed__"] {
+            let token = mint_tenant_payload(
+                &issuer,
+                serde_json::json!({"tenant_id": tenant_id, "realm_access": {"roles": ["cpi-admin"]}}),
+            );
+            let result = validator.validate(&token).await;
+            assert!(
+                matches!(result, Err(JwtError::TenantRequired)),
+                "expected TenantRequired for {tenant_id}, got {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_signed_admin_tenant_claim_compares_reserved_ids_case_sensitively() {
+        let (validator, issuer, _server) = validator_against_test_key().await;
+        for (reserved, accepted) in [("platform", "Platform"), ("default", "DEFAULT")] {
+            let token = mint_tenant_payload(
+                &issuer,
+                serde_json::json!({"tenant_id": reserved, "realm_access": {"roles": ["cpi-admin"]}}),
+            );
+            let result = validator.validate(&token).await;
+            assert!(
+                matches!(result, Err(JwtError::TenantRequired)),
+                "expected TenantRequired for {reserved}, got {result:?}"
+            );
+
+            let token = mint_tenant_payload(
+                &issuer,
+                serde_json::json!({"tenant_id": accepted, "realm_access": {"roles": ["cpi-admin"]}}),
+            );
+            let claims = validator.validate(&token).await.unwrap_or_else(|error| {
+                panic!("expected {accepted} to be accepted, got {error:?}")
+            });
+            assert_eq!(claims.tenant_id(), Some(accepted));
+            assert!(claims.has_realm_role("cpi-admin"), "tenant {accepted}");
+        }
+    }
+
+    #[tokio::test]
     async fn regression_tenantless_tokens_rejected_on_all_http_mcp_paths() {
         use axum::{
             body::Body,

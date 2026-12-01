@@ -379,15 +379,44 @@ run_step_logged_stdin "$vault_tls_dir/server.crt" \
   docker compose \
   -f "$runtime_root/onboarding-compose.json" \
   -f "$runtime_root/staging-override.json" \
-  run --rm -T --no-deps --user 0 --entrypoint sh onboarding-vault-stage -c \
-  'umask 077 && mkdir -p /run/vault-tls && cat > /run/vault-tls/server.crt && chmod 0700 /run/vault-tls && chmod 0600 /run/vault-tls/server.crt && chown -R 1000:1000 /run/vault-tls && test -s /run/vault-tls/server.crt'
+  run --rm -T --no-deps --user 0 --entrypoint python3 onboarding-vault-stage -c '
+import os, sys
+# Image fixture distroless (sans shell ni coreutils) : staging en Python.
+os.umask(0o077)
+d, p = "/run/vault-tls", "/run/vault-tls/server.crt"
+os.makedirs(d, exist_ok=True)
+with open(p, "wb") as f:
+    f.write(sys.stdin.buffer.read())
+os.chmod(d, 0o700)
+os.chmod(p, 0o600)
+os.chown(d, 1000, 1000)
+for root, dirs, files in os.walk(d):
+    for name in dirs + files:
+        os.chown(os.path.join(root, name), 1000, 1000)
+if os.path.getsize(p) == 0:
+    sys.exit("server.crt vide")
+'
 
 run_step_logged_stdin "$vault_tls_dir/server.key" \
   docker compose \
   -f "$runtime_root/onboarding-compose.json" \
   -f "$runtime_root/staging-override.json" \
-  run --rm -T --no-deps --user 0 --entrypoint sh onboarding-vault-stage -c \
-  'umask 077 && cat > /run/vault-tls/server.key && chmod 0600 /run/vault-tls/server.key && chown 1000:1000 /run/vault-tls/server.key && test -s /run/vault-tls/server.key && test "$(stat -c "%u:%g %a" /run/vault-tls/server.key)" = "1000:1000 600" && test "$(stat -c "%u:%g %a" /run/vault-tls/server.crt)" = "1000:1000 600"'
+  run --rm -T --no-deps --user 0 --entrypoint python3 onboarding-vault-stage -c '
+import os, stat, sys
+# Image fixture distroless (sans shell ni coreutils) : staging en Python.
+os.umask(0o077)
+key, crt = "/run/vault-tls/server.key", "/run/vault-tls/server.crt"
+with open(key, "wb") as f:
+    f.write(sys.stdin.buffer.read())
+os.chmod(key, 0o600)
+os.chown(key, 1000, 1000)
+if os.path.getsize(key) == 0:
+    sys.exit("server.key vide")
+for p in (key, crt):
+    st = os.stat(p)
+    if (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (1000, 1000, 0o600):
+        sys.exit(p + " : propriétaire ou mode inattendu")
+'
 
 stage="démarrage Compose loopback (préparez les images avec --prepare)"
 run_step_logged docker compose up -d --no-build --pull never --wait --wait-timeout 45 \

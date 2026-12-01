@@ -100,8 +100,10 @@ const HIGH_RISK_SLUGS = new Set(['stripe', 'cloudflare']);
 export function MCPServersUnified() {
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedTab = searchParams.get('tab');
-  const activeTab =
-    requestedTab === 'catalog' || requestedTab === 'custom' ? requestedTab : 'platform';
+  const activeTab: TabId =
+    requestedTab === 'custom' || (requestedTab === 'catalog' && ENABLE_MCP_CATALOG)
+      ? requestedTab
+      : 'platform';
   const setActiveTab = useCallback(
     (tab: TabId) => setSearchParams({ tab }, { replace: true }),
     [setSearchParams]

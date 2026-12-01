@@ -2281,6 +2281,36 @@ async fn a2a_tenant_context_precedes_execution() {
 }
 
 #[tokio::test]
+async fn a2a_empty_tenant_claim_is_denied_before_execution() {
+    let fixture = Fixture::new(|config| config.a2a_enabled = true).await;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    fixture
+        .state
+        .tool_registry
+        .register(Arc::new(CountingTool(calls.clone())));
+    override_permissions(&fixture, vec![permission("counting_tool", true)]).await;
+
+    for tenant in ["", "   "] {
+        let token = fixture.token(json!({"tenant_id": tenant}));
+        let (status, response) =
+            a2a_probe_request(&fixture, Some(&token), "counting_tool", false).await;
+
+        assert_eq!(status, StatusCode::FORBIDDEN, "tenant={tenant:?}");
+        assert_eq!(response["error"], "forbidden");
+        assert_eq!(response["message"], "A tenant claim is required");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+    assert!(fixture
+        .state
+        .a2a_registry
+        .as_ref()
+        .unwrap()
+        .get_task("policy-probe")
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
 async fn a2a_permitted_tools_use_validated_identity() {
     let fixture = Fixture::new(|config| config.a2a_enabled = true).await;
     let token = fixture.token(json!({"sub": "verified-caller"}));
@@ -3221,6 +3251,42 @@ async fn regression_fallback_targets_require_tenant_tool_permission() {
             assert!(text.starts_with("Execution failed: HTTP 404"), "{text}");
         }
     }
+}
+
+#[tokio::test]
+async fn tools_call_denies_missing_federation_allowlist() {
+    let fixture = Fixture::new(|config| config.federation_enabled = true).await;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    fixture
+        .state
+        .tool_registry
+        .register(Arc::new(CountingTool(calls.clone())));
+    override_permissions(&fixture, vec![permission("counting_tool", true)]).await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/v1/tenants/tenant-a/federation/accounts/master1/sub-accounts/sub1",
+        ))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&fixture.server)
+        .await;
+    let token = fixture.token(json!({"sub_account_id": "sub1", "master_account_id": "master1"}));
+    let (status, response) = fixture
+        .post(
+            "/mcp/tools/call",
+            Some(&token),
+            json!({"name": "counting_tool", "arguments": {}}),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(response["isError"], true);
+    assert_eq!(
+        response["content"][0]["text"],
+        "Tool 'counting_tool' not allowed for this sub-account"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    fixture.server.verify().await;
 }
 
 #[tokio::test]

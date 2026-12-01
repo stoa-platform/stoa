@@ -1021,6 +1021,7 @@ impl RolePolicyStore {
     /// Evaluate the monotonic intersection across every policy version activated since
     /// `issued_policy_version`, plus any delegated tool-set and argument-constraint narrowing
     /// carried in the token, using the in-memory snapshot (no file I/O).
+    #[cfg(test)]
     pub fn evaluate_call(&self, input: &RoleEvalInput<'_>) -> Result<(), RolePolicyError> {
         self.evaluate_call_internal(input.tool_name, input, None)
     }

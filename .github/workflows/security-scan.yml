@@ -601,17 +601,18 @@ jobs:
           sarif_file: 'trivy-${{ matrix.component.name }}.sarif'
           category: 'trivy-${{ matrix.component.name }}'
 
-      # Block fixable HIGH/CRITICAL findings and every CRITICAL finding.
-      # Report-only components (matrix.component.blocking == false, see
-      # REPORT_ONLY in security-scan-changes.py) run the same gates and show
-      # their findings, but a failing gate does not fail the job.
+      # Block fixable HIGH/CRITICAL findings and every CRITICAL finding
+      # (CAB-2588 / #3103). The HIGH gate may stay report-only for
+      # components with blocking == false (see REPORT_ONLY and
+      # REPORT_ONLY_UNTIL in security-scan-changes.py, CAB-2711,
+      # expires 2026-12-31). CRITICAL is always blocking.
       - name: Announce report-only scan
         if: ${{ !cancelled() && steps.check.outputs.exists == 'true' && !matrix.component.blocking }}
         env:
           COMPONENT: ${{ matrix.component.name }}
         run: |
-          echo "::warning::${COMPONENT}: Trivy gates are report-only; findings below do not fail the job."
-          echo "Trivy gates for ${COMPONENT} are report-only (non-blocking)." >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::${COMPONENT}: the fixable HIGH+ Trivy gate is report-only until 2026-12-31 (CAB-2711); CRITICAL remains blocking."
+          echo "Trivy HIGH gate for ${COMPONENT} is report-only until 2026-12-31 (CAB-2711). CRITICAL remains blocking." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run Trivy (fail on fixable HIGH+)
         if: ${{ !cancelled() && steps.check.outputs.exists == 'true' }}
@@ -629,7 +630,6 @@ jobs:
 
       - name: Run Trivy (fail on any CRITICAL)
         if: ${{ !cancelled() && steps.check.outputs.exists == 'true' }}
-        continue-on-error: ${{ !matrix.component.blocking }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
         env:
           TRIVY_IGNOREFILE: /dev/null

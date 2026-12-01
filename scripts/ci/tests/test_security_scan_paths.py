@@ -8,6 +8,7 @@ import re
 import runpy
 import shutil
 import subprocess
+from datetime import date
 from pathlib import Path
 from typing import NamedTuple
 
@@ -137,7 +138,7 @@ def test_cli_diff_add_delete_rename_and_invalid_sha(tmp_path: Path) -> None:
     assert json.loads(flags["container-matrix"]) == {"component": [
         {"name": name, "path": name,
          "context": "." if name in ("portal", "control-plane-ui") else name,
-         "blocking": name != "keycloak"}
+         "blocking": not (name == "keycloak" and date.today() <= date(2026, 12, 31))}
         for name in COMPONENTS]}
     output.unlink()
     env["BASE_SHA"] = "invalid-sha"
@@ -310,8 +311,12 @@ def test_regression_trivy_high_critical_findings_are_blocking() -> None:
         assert gate["with"]["ignore-unfixed"] is ignore_unfixed
         assert gate["with"]["exit-code"] == "1"
         assert gate["if"] == "${{ !cancelled() && steps.check.outputs.exists == 'true' }}"
-        # Gates only tolerate failure for components the detector marks report-only.
-        assert gate["continue-on-error"] == "${{ !matrix.component.blocking }}"
+        if name == "Run Trivy (fail on any CRITICAL)":
+            # CRITICAL stays blocking for every component (CAB-2588 / #3103).
+            assert not gate.get("continue-on-error", False)
+        else:
+            # HIGH gate may be report-only until REPORT_ONLY_UNTIL (CAB-2711).
+            assert gate["continue-on-error"] == "${{ !matrix.component.blocking }}"
 
 
 @pytest.mark.parametrize("name", (
@@ -390,9 +395,10 @@ def test_regression_scan_never_reuses_a_cached_os_package_stage(component: str) 
 
 
 def test_only_keycloak_gates_are_report_only() -> None:
-    """Every image keeps blocking Trivy gates except Keycloak, reported until its base is fixed."""
+    """Keycloak HIGH is report-only until 2026-12-31 (CAB-2711); CRITICAL stays blocking."""
     module = runpy.run_path(str(SCRIPT))
     assert module["REPORT_ONLY"] == {"keycloak"}
+    assert module["REPORT_ONLY_UNTIL"] == date(2026, 12, 31)
     assert set(module["REPORT_ONLY"]) <= set(module["COMPONENTS"])
     job = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["container-scan"]
     names = [step["name"] for step in job["steps"]]
@@ -403,7 +409,7 @@ def test_only_keycloak_gates_are_report_only() -> None:
 
 
 def test_keycloak_is_scanned_from_its_own_context() -> None:
-    """Keycloak is built from keycloak/ and goes through the same Trivy gates, report-only."""
+    """Keycloak is built from keycloak/ and goes through the same Trivy gates; HIGH is report-only."""
     module = runpy.run_path(str(SCRIPT))
     assert "keycloak" in module["COMPONENTS"] and "keycloak" not in module["WEB"]
     assert "keycloak" in module["REPORT_ONLY"]

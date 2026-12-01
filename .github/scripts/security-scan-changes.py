@@ -4,14 +4,17 @@
 import json
 import os
 import subprocess
+from datetime import date
 from pathlib import Path
 
 COMPONENTS = ("control-plane-api", "portal", "stoa-gateway", "control-plane-ui", "keycloak")
 WEB = {"portal", "control-plane-ui"}
-# Scanned and reported (SARIF + tables) without failing the job. The official
-# Keycloak base still carries CRITICAL findings; fixing them needs a base upgrade,
-# which is out of scope here (CAB-2711). Remove an entry to make its gates blocking.
+# CAB-2711: Keycloak HIGH gate is report-only until 2026-12-31
+# (guava 33.6.0-jre -> 33.7.2, CVE-2026-102554). CRITICAL stays
+# blocking (CAB-2588 / #3103). Remove an entry or let the date pass
+# to make the HIGH gate blocking.
 REPORT_ONLY = {"keycloak"}
+REPORT_ONLY_UNTIL = date(2026, 12, 31)
 COMMON = {
     "LICENSE", "NOTICE", ".dockerignore", "scripts/ci/release_legal.py",
     ".github/workflows/security-scan.yml", ".github/scripts/security-scan-changes.py",
@@ -68,7 +71,7 @@ def main() -> None:
     sast = select_components(event, paths, sast=True)
     matrix = {"component": [
         {"name": c, "path": c, "context": "." if c in WEB else c,
-         "blocking": c not in REPORT_ONLY} for c in selected
+         "blocking": not (c in REPORT_ONLY and date.today() <= REPORT_ONLY_UNTIL)} for c in selected
     ]}
     outputs = {c: str(c in selected).lower() for c in COMPONENTS}
     outputs.update({"container-scan": str(bool(selected)).lower(),

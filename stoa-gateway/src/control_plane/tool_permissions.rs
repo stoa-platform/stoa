@@ -7,7 +7,7 @@
 //! Only an explicit allow in a complete fresh policy permits a tool call.
 //! After boot nothing is allowed, and readiness stays down, until a fresh policy loads (ADR-070).
 
-use super::policy_artifact::{PolicyArtifactVerifier, VerifiedPolicyArtifact};
+use super::policy_artifact::{PolicyArtifactError, PolicyArtifactVerifier, VerifiedPolicyArtifact};
 use super::policy_trust::PolicyTrustStore;
 use super::ToolProxyClient;
 use chrono::{DateTime, Utc};
@@ -20,14 +20,14 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
-use tracing::{debug, warn};
+use tracing::warn;
 
 /// Hard cap on the permission cache TTL and the readiness window (ADR-070 §4, A4).
 pub const MAX_POLICY_AGE: Duration = Duration::from_secs(3600);
 /// Retry interval while no policy has been loaded since boot.
 const BOOT_RETRY_INTERVAL: Duration = Duration::from_secs(5);
-/// Minimum time between policy load warnings for the same failure reason.
-const POLICY_LOAD_WARN_INTERVAL: Duration = Duration::from_secs(60);
+/// Minimum time between policy warnings for the same cause.
+const POLICY_WARN_INTERVAL: Duration = Duration::from_secs(60);
 /// Renew early enough for a bounded clock offset and the HTTP retry.
 const POLICY_REFRESH_MARGIN: Duration = Duration::from_secs(30);
 /// Same compact-JWS limit as the Control Plane signer.
@@ -141,6 +141,17 @@ impl PolicyIdentity {
     }
 }
 
+#[derive(PartialEq, Eq, Hash)]
+enum PolicyWarningCause {
+    LoadFailure(PermissionDenyReason),
+    ArtifactRefused(PolicyArtifactError),
+}
+
+struct PolicyWarningWindow {
+    next_warning: Instant,
+    suppressed_failures: u64,
+}
+
 /// Service that checks tenant tool permissions by fetching from CP-API
 /// and caching locally with a configurable TTL.
 #[derive(Clone)]
@@ -156,7 +167,7 @@ pub struct ToolPermissionService {
     /// Last successful complete policy load for any tenant since boot.
     loaded_policy: Arc<RwLock<Option<LoadedPolicy>>>,
     refresh_failures: IntCounterVec,
-    next_load_warning: Arc<Mutex<HashMap<PermissionDenyReason, Instant>>>,
+    warning_windows: Arc<Mutex<HashMap<PolicyWarningCause, PolicyWarningWindow>>>,
     /// Process-lifetime floors survive cache expiry, but not a gateway restart.
     accepted_policies: Arc<RwLock<HashMap<String, PolicyIdentity>>>,
     max_policy_age: Duration,
@@ -186,7 +197,7 @@ impl ToolPermissionService {
             last_failure: Arc::new(RwLock::new(None)),
             loaded_policy: Arc::new(RwLock::new(None)),
             refresh_failures: crate::metrics::new_tool_policy_refresh_failures(),
-            next_load_warning: Arc::new(Mutex::new(HashMap::new())),
+            warning_windows: Arc::new(Mutex::new(HashMap::new())),
             accepted_policies: Arc::new(RwLock::new(HashMap::new())),
             max_policy_age: MAX_POLICY_AGE,
             local_artifacts_dir: None,
@@ -439,16 +450,27 @@ impl ToolPermissionService {
             .with_label_values(&[reason.as_str()])
             .inc();
 
-        let now = Instant::now();
-        let mut warnings = self.next_load_warning.lock();
-        let next_warning = warnings.entry(reason).or_insert(now);
-        if now < *next_warning {
-            return;
+        if let Some(suppressed_failures) =
+            self.take_suppressed_failures(PolicyWarningCause::LoadFailure(reason))
+        {
+            warn!(tenant_id = %tenant_id, reason = %reason.as_str(), suppressed_failures, "Tool policy load or refresh failed");
         }
-        *next_warning = now + POLICY_LOAD_WARN_INTERVAL;
-        drop(warnings);
+    }
 
-        warn!(tenant_id = %tenant_id, reason = %reason.as_str(), "Tool policy load or refresh failed");
+    /// Count a suppressed warning, or return the count to report when a warning is due.
+    fn take_suppressed_failures(&self, cause: PolicyWarningCause) -> Option<u64> {
+        let mut warnings = self.warning_windows.lock();
+        let now = Instant::now();
+        let window = warnings.entry(cause).or_insert(PolicyWarningWindow {
+            next_warning: now,
+            suppressed_failures: 0,
+        });
+        if now < window.next_warning {
+            window.suppressed_failures = window.suppressed_failures.saturating_add(1);
+            return None;
+        }
+        window.next_warning = now + POLICY_WARN_INTERVAL;
+        Some(std::mem::take(&mut window.suppressed_failures))
     }
 
     fn record_state(&self, state: &PermissionState) {
@@ -476,8 +498,12 @@ impl ToolPermissionService {
             .verifier
             .verify(&trust, tenant_id, artifact)
             .map_err(|reason| {
-                // Scrapes also verify artifacts. Actual load failures have a rate-limited warning.
-                debug!(reason = %reason, "Signed tool policy refused");
+                // Readiness scrapes can repeatedly verify the same refused artifact.
+                if let Some(suppressed_failures) =
+                    self.take_suppressed_failures(PolicyWarningCause::ArtifactRefused(reason))
+                {
+                    warn!(reason = %reason, suppressed_failures, "Signed tool policy refused");
+                }
                 PermissionDenyReason::PolicyArtifactInvalid
             })?;
         let identity = Self::policy_identity(&verified)?;
@@ -1400,21 +1426,21 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn regression_cached_policy_is_reverified_after_explicit_trust_reload() {
-        let server = MockServer::start().await;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("trust.json");
         std::fs::write(&path, VALID_JWKS).unwrap();
         let trust = PolicyTrustStore::open(&path);
-        let service = authenticated_service(&server, Duration::from_secs(60))
-            .await
+        std::fs::write(
+            dir.path().join("tenant-a.jws"),
+            policy::artifact(
+                "tenant-a",
+                serde_json::json!([{"mcp_server":"s1", "tool":"allowed", "allowed":true}]),
+            ),
+        )
+        .unwrap();
+        let service = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60))
+            .with_local_artifacts_dir(dir.path())
             .with_trust_store(Some(trust.clone()));
-        Mock::given(method("GET"))
-            .and(path_regex("/tool-permissions/artifact$"))
-            .respond_with(permissions_response(
-                serde_json::json!([{"mcp_server_id":"s1", "tool_name":"allowed", "allowed":true}]),
-            ))
-            .mount(&server)
-            .await;
         assert!(service.is_tool_allowed("tenant-a", "allowed").await);
         std::fs::write(
             &path,
@@ -1422,14 +1448,21 @@ pub(crate) mod tests {
         )
         .unwrap();
         trust.reload().unwrap();
-        assert_eq!(service.policy_readiness_failure(), Some("policy_stale"));
-        assert_eq!(
-            count_warnings(|| {
-                assert!(encode_policy_metrics(&service)
+        let warnings = capture_policy_warnings(|| {
+            for _ in 0..2 {
+                let metrics = encode_policy_metrics(&service);
+                assert!(metrics
                     .lines()
                     .any(|line| line == r#"stoa_tool_policy_readiness{reason="policy_stale"} 1"#));
-            }),
-            0
+                assert!(metrics.lines().any(|line| {
+                    line == r#"stoa_tool_policy_refresh_failures_total{reason="policy_artifact_invalid"} 0"#
+                }));
+            }
+        });
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            warnings[0]["fields"]["message"],
+            "Signed tool policy refused"
         );
         assert!(!service.is_tool_allowed("tenant-a", "allowed").await);
     }
@@ -1643,50 +1676,82 @@ pub(crate) mod tests {
         String::from_utf8(output).unwrap()
     }
 
-    fn count_warnings(action: impl FnOnce()) -> usize {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use tracing_subscriber::prelude::*;
-
-        struct CountWarnings(Arc<AtomicUsize>);
-
-        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CountWarnings {
-            fn on_event(
-                &self,
-                event: &tracing::Event<'_>,
-                _: tracing_subscriber::layer::Context<'_, S>,
-            ) {
-                if *event.metadata().level() == tracing::Level::WARN {
-                    self.0.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-        }
-
-        let warnings = Arc::new(AtomicUsize::new(0));
-        let subscriber = tracing_subscriber::registry().with(CountWarnings(Arc::clone(&warnings)));
+    fn capture_policy_warnings(action: impl FnOnce()) -> Vec<serde_json::Value> {
+        let logs = crate::control_plane::tool_proxy::tests::LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(logs.clone())
+            .finish();
         tracing::subscriber::with_default(subscriber, action);
-        warnings.load(Ordering::Relaxed)
+        let output = logs.0.lock();
+        std::str::from_utf8(&output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .filter(|event: &serde_json::Value| event["level"] == "WARN")
+            .collect()
     }
 
     #[test]
     fn regression_policy_load_warnings_are_rate_limited_by_reason() {
         let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60));
-        assert_eq!(
-            count_warnings(|| {
+        let warnings = capture_policy_warnings(|| {
+            svc.record_policy_load_failure("tenant-a", PermissionDenyReason::CpUnreachable);
+            svc.clone()
+                .record_policy_load_failure("tenant-b", PermissionDenyReason::CpUnreachable);
+            svc.record_policy_load_failure("tenant-c", PermissionDenyReason::CpUnreachable);
+            svc.record_policy_load_failure("tenant-b", PermissionDenyReason::TrustSetNotLoaded);
+        });
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(warnings[0]["fields"]["reason"], "cp_unreachable");
+        assert_eq!(warnings[0]["fields"]["suppressed_failures"], 0);
+        assert_eq!(warnings[1]["fields"]["reason"], "trust_set_not_loaded");
+        assert_eq!(warnings[1]["fields"]["suppressed_failures"], 0);
+
+        let cause = PolicyWarningCause::LoadFailure(PermissionDenyReason::CpUnreachable);
+        for expected in [2, 0] {
+            svc.warning_windows
+                .lock()
+                .get_mut(&cause)
+                .unwrap()
+                .next_warning = Instant::now();
+            let warnings = capture_policy_warnings(|| {
                 svc.record_policy_load_failure("tenant-a", PermissionDenyReason::CpUnreachable);
-                svc.clone()
-                    .record_policy_load_failure("tenant-b", PermissionDenyReason::CpUnreachable);
-            }),
-            1
-        );
-        assert_eq!(
-            count_warnings(|| {
-                svc.record_policy_load_failure("tenant-b", PermissionDenyReason::TrustSetNotLoaded);
-            }),
-            1
-        );
+            });
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(warnings[0]["fields"]["suppressed_failures"], expected);
+        }
         assert!(encode_policy_metrics(&svc).lines().any(|line| {
-            line == r#"stoa_tool_policy_refresh_failures_total{reason="cp_unreachable"} 2"#
+            line == r#"stoa_tool_policy_refresh_failures_total{reason="cp_unreachable"} 5"#
         }));
+    }
+
+    #[test]
+    fn regression_artifact_refusals_warn_once_per_verification_cause() {
+        let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60))
+            .with_trust_store(Some(test_trust_store()));
+        let artifact = policy::artifact("tenant-a", serde_json::json!([]));
+        let warnings = capture_policy_warnings(|| {
+            for (tenant, artifact) in [
+                ("tenant-a", "not-a-jws"),
+                ("tenant-b", "not-a-jws"),
+                ("tenant-b", artifact.as_str()),
+            ] {
+                assert_eq!(
+                    svc.verify_artifact(tenant, artifact).unwrap_err(),
+                    PermissionDenyReason::PolicyArtifactInvalid
+                );
+            }
+        });
+        assert_eq!(warnings.len(), 2);
+        for warning in &warnings {
+            assert_eq!(warning["fields"]["message"], "Signed tool policy refused");
+        }
+        assert_ne!(
+            warnings[0]["fields"]["reason"],
+            warnings[1]["fields"]["reason"]
+        );
     }
 
     #[tokio::test]

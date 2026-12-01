@@ -31282,7 +31282,7 @@
     "/v1/admin/argocd/status": {
       "get": {
         "description": "Get aggregated platform status for all ArgoCD applications. cpi-admin only.",
-        "operationId": "get_platform_status",
+        "operationId": "admin_argocd_get_platform_status",
         "responses": {
           "200": {
             "content": {
@@ -31686,7 +31686,7 @@
     "/v1/admin/catalog/sync/status": {
       "get": {
         "description": "Get the status of the last catalog sync operation.\n\nReturns information about the most recent sync including:\n- Sync type (full/tenant/api)\n- Status (running/success/failed)\n- Items synced count\n- Duration\n- Any errors encountered\n\nRequires: cpi-admin or tenant-admin role",
-        "operationId": "get_sync_status",
+        "operationId": "admin_catalog_get_sync_status",
         "responses": {
           "200": {
             "content": {
@@ -31713,7 +31713,7 @@
     "/v1/admin/catalog/sync/tenant/{tenant_id}": {
       "post": {
         "description": "Trigger catalog synchronization for a specific tenant.\n\nRequires: cpi-admin or tenant-admin role",
-        "operationId": "trigger_tenant_sync",
+        "operationId": "admin_catalog_trigger_tenant_sync",
         "parameters": [
           {
             "in": "path",
@@ -31828,7 +31828,7 @@
     "/v1/admin/deployments": {
       "get": {
         "description": "List all gateway deployments.",
-        "operationId": "list_deployments",
+        "operationId": "admin_list_deployments",
         "parameters": [
           {
             "description": "Filter by sync status",
@@ -32223,7 +32223,7 @@
       },
       "get": {
         "description": "Get deployment details with gateway info.",
-        "operationId": "get_deployment",
+        "operationId": "admin_get_deployment",
         "parameters": [
           {
             "in": "path",
@@ -32608,7 +32608,7 @@
     "/v1/admin/external-mcp-servers": {
       "get": {
         "description": "List all external MCP servers.\n\nCPI admins see all servers.\nTenant admins see platform-wide servers and their tenant's servers.\nSupports environment filtering for multi-dataplane deployments.",
-        "operationId": "list_servers",
+        "operationId": "admin_external_mcp_list_servers",
         "parameters": [
           {
             "description": "Filter to enabled servers only",
@@ -32698,7 +32698,7 @@
       },
       "post": {
         "description": "Create a new external MCP server.\n\nCredentials are stored securely in Vault.",
-        "operationId": "create_server",
+        "operationId": "admin_external_mcp_create_server",
         "requestBody": {
           "content": {
             "application/json": {
@@ -32745,7 +32745,7 @@
     "/v1/admin/external-mcp-servers/{server_id}": {
       "delete": {
         "description": "Delete an external MCP server and its credentials.",
-        "operationId": "delete_server",
+        "operationId": "admin_external_mcp_delete_server",
         "parameters": [
           {
             "in": "path",
@@ -32785,7 +32785,7 @@
       },
       "get": {
         "description": "Get external MCP server details with tools.",
-        "operationId": "get_server",
+        "operationId": "admin_external_mcp_get_server",
         "parameters": [
           {
             "in": "path",
@@ -34944,7 +34944,7 @@
     "/v1/admin/mcp/subscriptions/stats": {
       "get": {
         "description": "Get MCP subscription statistics.",
-        "operationId": "get_subscription_stats",
+        "operationId": "admin_mcp_get_subscription_stats",
         "parameters": [
           {
             "in": "query",
@@ -34999,7 +34999,7 @@
     "/v1/admin/mcp/subscriptions/tenant/{tenant_id}": {
       "get": {
         "description": "List all MCP subscriptions for a tenant.\n\nUsed by tenant admins to view and manage their tenant's subscriptions.",
-        "operationId": "list_tenant_subscriptions",
+        "operationId": "admin_mcp_list_tenant_subscriptions",
         "parameters": [
           {
             "in": "path",
@@ -35086,7 +35086,7 @@
     "/v1/admin/mcp/subscriptions/{subscription_id}/approve": {
       "post": {
         "description": "Approve a pending MCP subscription.\n\nGenerates an API key and activates the subscription.\nReturns the API key (shown only once!).",
-        "operationId": "approve_subscription",
+        "operationId": "admin_mcp_approve_subscription",
         "parameters": [
           {
             "in": "path",
@@ -35145,7 +35145,7 @@
     "/v1/admin/mcp/subscriptions/{subscription_id}/reactivate": {
       "post": {
         "description": "Reactivate a suspended MCP subscription.",
-        "operationId": "reactivate_subscription",
+        "operationId": "admin_mcp_reactivate_subscription",
         "parameters": [
           {
             "in": "path",
@@ -35194,7 +35194,7 @@
     "/v1/admin/mcp/subscriptions/{subscription_id}/revoke": {
       "post": {
         "description": "Revoke an MCP subscription.\n\nPermanently revokes a subscription. The API key will no longer work.",
-        "operationId": "revoke_subscription",
+        "operationId": "admin_mcp_revoke_subscription",
         "parameters": [
           {
             "in": "path",
@@ -35253,7 +35253,7 @@
     "/v1/admin/mcp/subscriptions/{subscription_id}/suspend": {
       "post": {
         "description": "Temporarily suspend an MCP subscription.\n\nCan be reactivated later.",
-        "operationId": "suspend_subscription",
+        "operationId": "admin_mcp_suspend_subscription",
         "parameters": [
           {
             "in": "path",
@@ -40151,7 +40151,7 @@
     "/v1/internal/gateways/register": {
       "post": {
         "description": "Gateway self-registration endpoint.\n\nCalled by STOA gateways at startup. Creates or updates the gateway instance\nrecord based on the deterministic name derived from hostname + mode + environment.\n\nReturns the assigned gateway ID for subsequent heartbeat calls.",
-        "operationId": "register_gateway",
+        "operationId": "internal_register_gateway",
         "parameters": [
           {
             "in": "header",
@@ -41539,7 +41539,7 @@
     "/v1/mcp/subscriptions": {
       "get": {
         "description": "List all MCP server subscriptions for the current user.",
-        "operationId": "list_my_subscriptions",
+        "operationId": "mcp_list_my_subscriptions",
         "parameters": [
           {
             "description": "Filter by subscription status",
@@ -41627,7 +41627,7 @@
       },
       "post": {
         "description": "Create a subscription to an MCP server. Returns an API key (shown only once!).",
-        "operationId": "create_subscription",
+        "operationId": "mcp_create_subscription",
         "requestBody": {
           "content": {
             "application/json": {
@@ -41689,7 +41689,7 @@
     "/v1/mcp/subscriptions/{subscription_id}": {
       "delete": {
         "description": "Cancel a pending or active subscription. This is a subscriber action.",
-        "operationId": "cancel_subscription",
+        "operationId": "mcp_cancel_subscription",
         "parameters": [
           {
             "in": "path",
@@ -41744,7 +41744,7 @@
       },
       "get": {
         "description": "Get detailed information about a specific subscription including tool access.",
-        "operationId": "get_subscription",
+        "operationId": "mcp_get_subscription",
         "parameters": [
           {
             "in": "path",
@@ -41805,7 +41805,7 @@
     "/v1/mcp/subscriptions/{subscription_id}/rotate-key": {
       "post": {
         "description": "Rotate the API key for a subscription. The old key remains valid during a grace period.",
-        "operationId": "rotate_api_key",
+        "operationId": "mcp_rotate_api_key",
         "parameters": [
           {
             "in": "path",
@@ -45647,7 +45647,7 @@
     "/v1/service-accounts/{account_id}/regenerate-secret": {
       "post": {
         "description": "Generate a new client secret. The old secret will be invalidated immediately.",
-        "operationId": "regenerate_secret",
+        "operationId": "service_account_regenerate_secret",
         "parameters": [
           {
             "in": "path",
@@ -48408,7 +48408,7 @@
     "/v1/tenants/{tenant_id}/applications": {
       "get": {
         "description": "List all applications for a tenant (paginated).",
-        "operationId": "list_applications",
+        "operationId": "tenant_list_applications",
         "parameters": [
           {
             "in": "path",
@@ -48477,7 +48477,7 @@
       },
       "post": {
         "description": "Create a new application (Keycloak client).",
-        "operationId": "create_application",
+        "operationId": "tenant_create_application",
         "parameters": [
           {
             "in": "path",
@@ -48535,7 +48535,7 @@
     "/v1/tenants/{tenant_id}/applications/{app_id}": {
       "delete": {
         "description": "Delete application.",
-        "operationId": "delete_application",
+        "operationId": "tenant_delete_application",
         "parameters": [
           {
             "in": "path",
@@ -48583,7 +48583,7 @@
       },
       "get": {
         "description": "Get application by ID.",
-        "operationId": "get_application",
+        "operationId": "tenant_get_application",
         "parameters": [
           {
             "in": "path",
@@ -48638,7 +48638,7 @@
       },
       "put": {
         "description": "Update application.",
-        "operationId": "update_application",
+        "operationId": "tenant_update_application",
         "parameters": [
           {
             "in": "path",
@@ -48705,7 +48705,7 @@
     "/v1/tenants/{tenant_id}/applications/{app_id}/regenerate-secret": {
       "post": {
         "description": "Regenerate application client secret.",
-        "operationId": "regenerate_secret",
+        "operationId": "tenant_regenerate_secret",
         "parameters": [
           {
             "in": "path",
@@ -50659,7 +50659,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/usage": {
       "get": {
-        "operationId": "get_usage",
+        "operationId": "chat_get_usage",
         "parameters": [
           {
             "in": "path",
@@ -50877,7 +50877,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/usage/tenant": {
       "get": {
-        "operationId": "get_tenant_usage",
+        "operationId": "chat_get_tenant_usage",
         "parameters": [
           {
             "in": "path",
@@ -51300,7 +51300,7 @@
     "/v1/tenants/{tenant_id}/contracts/{contract_id}/bindings": {
       "get": {
         "description": "List all protocol bindings for a contract.\n\nReturns all 5 protocols (REST, MCP, GraphQL, gRPC, Kafka) with their status.\nUsed by the Protocol Switcher UI component.",
-        "operationId": "list_bindings",
+        "operationId": "list_contract_bindings",
         "parameters": [
           {
             "in": "path",
@@ -54864,7 +54864,7 @@
       },
       "post": {
         "description": "Create an LLM budget for a tenant (one per tenant).",
-        "operationId": "create_budget",
+        "operationId": "llm_create_budget",
         "parameters": [
           {
             "in": "path",

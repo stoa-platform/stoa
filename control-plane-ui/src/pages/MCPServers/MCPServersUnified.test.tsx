@@ -1,10 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import type { PersonaRole } from '../../test/helpers';
-import { createAuthMock } from '../../test/helpers';
+import { createAuthMock, mockExternalMCPServer, renderWithProviders } from '../../test/helpers';
 import { useAuth } from '../../contexts/AuthContext';
 
+const featureFlags = vi.hoisted(() => ({ enableMcpCatalog: true }));
 const mockListConnectors = vi.fn();
 const mockAuthorize = vi.fn();
 const mockDisconnect = vi.fn();
@@ -31,7 +31,7 @@ vi.mock('../../contexts/EnvironmentContext', () => ({
 
 vi.mock('../../config', () => ({
   config: {
-    features: { enableMcpCatalog: true },
+    features: featureFlags,
   },
 }));
 
@@ -61,7 +61,7 @@ vi.mock('@stoa/shared/components/Toast', () => ({
 
 const mockConfirm = vi.fn().mockResolvedValue(false);
 vi.mock('@stoa/shared/components/ConfirmDialog', () => ({
-  useConfirm: () => [mockConfirm, () => null],
+  useConfirm: () => [mockConfirm, null],
 }));
 
 vi.mock('@stoa/shared/components/EmptyState', () => ({
@@ -160,12 +160,19 @@ const mockServers = [
   },
 ];
 
-function renderComponent(initialEntries: string[] = ['/mcp-servers']) {
-  return render(
-    <MemoryRouter initialEntries={initialEntries}>
-      <MCPServersUnified />
-    </MemoryRouter>
-  );
+const platformServer = mockExternalMCPServer({
+  id: 'srv-platform',
+  name: 'platform-tools',
+  display_name: 'Platform Tools',
+  is_platform: true,
+});
+const platformListing = {
+  servers: [platformServer, ...mockServers],
+  total_count: mockServers.length + 1,
+};
+
+function renderComponent(route = '/mcp-servers') {
+  return renderWithProviders(<MCPServersUnified />, { route });
 }
 
 describe('MCPServersUnified', () => {
@@ -182,92 +189,111 @@ describe('MCPServersUnified', () => {
     });
   });
 
-  it('renders page header and both tabs', async () => {
+  it('renders the page header and all three tabs with Catalog enabled', async () => {
     renderComponent();
-    expect(screen.getByText('MCP Servers')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Catalog/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Custom Servers/i })).toBeInTheDocument();
+    await screen.findByTestId('empty-state');
+    expect(screen.getByRole('heading', { name: 'MCP Servers' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Platform' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Catalog' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Custom Servers' })).toBeInTheDocument();
   });
 
-  // TODO: fix after MCPServersUnified refactor — Catalog tab rendering changed
-  it.skip('renders Catalog tab by default with connector cards', async () => {
+  it('defaults to Platform and lists only platform servers', async () => {
+    mockListServers.mockResolvedValueOnce(platformListing);
     renderComponent();
-    await waitFor(() => {
-      expect(screen.getAllByText('Linear').length).toBeGreaterThanOrEqual(1);
+
+    expect(await screen.findByRole('heading', { name: 'Platform Tools' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'My Linear' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Custom API' })).not.toBeInTheDocument();
+    expect(mockListConnectors).not.toHaveBeenCalled();
+  });
+
+  it('hides Catalog and still defaults to Platform when the catalog flag is off', async ({
+    onTestFinished,
+  }) => {
+    featureFlags.enableMcpCatalog = false;
+    // The feature flag is read when the page module is evaluated.
+    vi.resetModules();
+    onTestFinished(() => {
+      featureFlags.enableMcpCatalog = true;
+      vi.resetModules();
     });
-    expect(screen.getAllByText('GitHub').length).toBeGreaterThanOrEqual(1);
+
+    const { MCPServersUnified: MCPServersWithoutCatalog } = await import('./MCPServersUnified');
+    mockListServers.mockResolvedValueOnce(platformListing);
+    renderWithProviders(<MCPServersWithoutCatalog />, { route: '/mcp-servers' });
+
+    expect(await screen.findByRole('heading', { name: 'Platform Tools' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Catalog' })).not.toBeInTheDocument();
+  });
+
+  it('renders connector cards after switching to Catalog', async () => {
+    renderComponent();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Catalog' }));
+
+    expect(await screen.findByRole('heading', { name: 'GitHub' })).toBeInTheDocument();
+    expect(screen.getAllByRole('heading', { name: 'Linear' })[0]).toBeInTheDocument();
   });
 
   it('opens Custom Servers tab when ?tab=custom', async () => {
-    renderComponent(['/mcp-servers?tab=custom']);
+    renderComponent('/mcp-servers?tab=custom');
     await waitFor(() => {
       expect(screen.getByText('My Linear')).toBeInTheDocument();
     });
     expect(screen.getByText('Custom API')).toBeInTheDocument();
   });
 
-  it.skip('switches to Custom Servers tab on click', async () => {
+  it('switches from Platform to Custom Servers on click', async () => {
+    mockListServers.mockResolvedValueOnce(platformListing);
     renderComponent();
-    await waitFor(() => {
-      expect(screen.getAllByText('Linear').length).toBeGreaterThanOrEqual(1);
-    });
+    await screen.findByRole('heading', { name: 'Platform Tools' });
 
-    fireEvent.click(screen.getByRole('button', { name: /Custom Servers/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Custom Servers' }));
 
-    await waitFor(() => {
-      expect(screen.getByText('My Linear')).toBeInTheDocument();
-    });
-    expect(screen.getByText('Custom API')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'My Linear' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Custom API' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Platform Tools' })).not.toBeInTheDocument();
   });
 
-  it.skip('shows Add Server button only on Custom tab', async () => {
+  it('shows Add Server only on Custom Servers', async () => {
+    mockListServers.mockResolvedValueOnce(platformListing);
     renderComponent();
-    await waitFor(() => {
-      expect(screen.getAllByText('Linear').length).toBeGreaterThanOrEqual(1);
-    });
-    expect(screen.queryByText('Add Server')).not.toBeInTheDocument();
+    await screen.findByRole('heading', { name: 'Platform Tools' });
+    expect(screen.queryByRole('button', { name: 'Add Server' })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Custom Servers/i }));
-    await waitFor(() => {
-      expect(screen.getByText('Add Server')).toBeInTheDocument();
-    });
+    fireEvent.click(screen.getByRole('button', { name: 'Catalog' }));
+    await screen.findByRole('heading', { name: 'GitHub' });
+    expect(screen.queryByRole('button', { name: 'Add Server' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Custom Servers' }));
+    expect(await screen.findByRole('button', { name: 'Add Server' })).toBeInTheDocument();
   });
 
-  it.skip('category filter works in Catalog tab', async () => {
-    renderComponent();
-    await waitFor(() => {
-      expect(screen.getAllByText('Linear').length).toBeGreaterThanOrEqual(1);
-    });
-    // Filter by Development — only GitHub should remain
+  it('filters Catalog cards by category', async () => {
+    renderComponent('/mcp-servers?tab=catalog');
+    await screen.findAllByRole('heading', { name: 'Linear' });
+
     fireEvent.click(screen.getByRole('button', { name: 'Development' }));
-    expect(screen.getByText('GitHub')).toBeInTheDocument();
-    expect(screen.queryByText('Linear')).not.toBeInTheDocument();
+
+    expect(screen.getByRole('heading', { name: 'GitHub' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Linear' })).not.toBeInTheDocument();
   });
 
-  it.skip('calls authorize API on Connect click', async () => {
-    mockAuthorize.mockResolvedValue({ authorize_url: 'https://auth.example.com', state: 'xyz' });
+  it('calls authorize and redirects on Connect click', async ({ onTestFinished }) => {
+    const redirectAfter = window.location.href;
+    const authorizeUrl = new URL('#connector-authorize', redirectAfter).href;
+    mockAuthorize.mockResolvedValueOnce({ authorize_url: authorizeUrl, state: 'xyz' });
+    onTestFinished(() => window.history.replaceState(null, '', redirectAfter));
 
-    const originalLocation = window.location;
-    Object.defineProperty(window, 'location', {
-      writable: true,
-      value: { ...originalLocation, href: 'http://localhost/' },
+    renderComponent('/mcp-servers?tab=catalog');
+    const connectButton = await screen.findByRole('button', { name: 'Connect' });
+    await act(async () => {
+      fireEvent.click(connectButton);
     });
 
-    renderComponent();
-    await waitFor(() => {
-      expect(screen.getAllByText('GitHub').length).toBeGreaterThanOrEqual(1);
-    });
-
-    const connectButtons = screen.getAllByText('Connect');
-    fireEvent.click(connectButtons[0]);
-
-    await waitFor(() => {
-      expect(mockAuthorize).toHaveBeenCalledWith('github', {
-        redirect_after: 'http://localhost/',
-      });
-    });
-
-    Object.defineProperty(window, 'location', { writable: true, value: originalLocation });
+    expect(mockAuthorize).toHaveBeenCalledWith('github', { redirect_after: redirectAfter });
+    expect(window.location.href).toBe(authorizeUrl);
   });
 
   it('Test button calls testConnection on Custom tab', async () => {
@@ -277,7 +303,7 @@ describe('MCPServersUnified', () => {
       latency_ms: 42,
     });
 
-    renderComponent(['/mcp-servers?tab=custom']);
+    renderComponent('/mcp-servers?tab=custom');
     await waitFor(() => {
       expect(screen.getByText('My Linear')).toBeInTheDocument();
     });
@@ -290,17 +316,15 @@ describe('MCPServersUnified', () => {
     });
   });
 
-  it.skip('shows error state on Catalog tab', async () => {
+  it('shows error state on Catalog tab', async () => {
     mockListConnectors.mockRejectedValue(new Error('Network error'));
-    renderComponent();
-    await waitFor(() => {
-      expect(screen.getByText('Network error')).toBeInTheDocument();
-    });
+    renderComponent('/mcp-servers?tab=catalog');
+    expect(await screen.findByText('Network error')).toBeInTheDocument();
   });
 
   it('shows error state on Custom Servers tab', async () => {
     mockListServers.mockRejectedValue(new Error('Server error'));
-    renderComponent(['/mcp-servers?tab=custom']);
+    renderComponent('/mcp-servers?tab=custom');
     await waitFor(() => {
       expect(screen.getByText('Server error')).toBeInTheDocument();
     });
@@ -308,30 +332,28 @@ describe('MCPServersUnified', () => {
 
   it('shows empty state when no custom servers', async () => {
     mockListServers.mockResolvedValue({ servers: [], total_count: 0 });
-    renderComponent(['/mcp-servers?tab=custom']);
+    renderComponent('/mcp-servers?tab=custom');
     await waitFor(() => {
       expect(screen.getByTestId('empty-state')).toBeInTheDocument();
     });
   });
 
-  it.skip('shows environment badge for connected connectors', async () => {
-    renderComponent();
-    await waitFor(() => {
-      expect(screen.getAllByText('Linear').length).toBeGreaterThanOrEqual(1);
-    });
-    expect(screen.getAllByText('Development').length).toBeGreaterThan(0);
+  it('shows the environment badge on the connected connector card', async () => {
+    renderComponent('/mcp-servers?tab=catalog');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Project Management' }));
+
+    expect(screen.getByText('Development', { selector: 'span' })).toBeInTheDocument();
   });
 
-  it.skip('shows promote button for connected dev connectors', async () => {
-    renderComponent();
-    await waitFor(() => {
-      expect(screen.getAllByText('Linear').length).toBeGreaterThanOrEqual(1);
-    });
-    expect(screen.getAllByTitle('Promote to Staging').length).toBeGreaterThanOrEqual(1);
+  it('shows promote button for connected dev connectors', async () => {
+    renderComponent('/mcp-servers?tab=catalog');
+    const [promoteButton] = await screen.findAllByTitle('Promote to Staging');
+    expect(promoteButton).toBeEnabled();
   });
 
-  it.skip('calls promote API on promote click', async () => {
-    mockPromote.mockResolvedValue({
+  it('calls promote API on promote click', async () => {
+    mockPromote.mockResolvedValueOnce({
       slug: 'linear',
       source_environment: 'dev',
       target_environment: 'staging',
@@ -340,45 +362,36 @@ describe('MCPServersUnified', () => {
       credentials_cloned: true,
     });
 
-    renderComponent();
-    await waitFor(() => {
-      expect(screen.getAllByTitle('Promote to Staging').length).toBeGreaterThanOrEqual(1);
+    renderComponent('/mcp-servers?tab=catalog');
+    const [promoteButton] = await screen.findAllByTitle('Promote to Staging');
+    await act(async () => {
+      fireEvent.click(promoteButton);
     });
 
-    fireEvent.click(screen.getAllByTitle('Promote to Staging')[0]);
-
-    await waitFor(() => {
-      expect(mockPromote).toHaveBeenCalledWith('linear', {
-        target_environment: 'staging',
-        confirm: false,
-      });
+    expect(mockPromote).toHaveBeenCalledWith('linear', {
+      target_environment: 'staging',
+      confirm: false,
     });
   });
 
-  it.skip('renders environment filter dropdown', async () => {
-    renderComponent();
-    await waitFor(() => {
-      expect(screen.getByDisplayValue('All environments')).toBeInTheDocument();
-    });
+  it('defaults the Catalog environment filter to all environments', async () => {
+    renderComponent('/mcp-servers?tab=catalog');
+    const environmentFilter = await screen.findByRole('combobox', { name: 'Environment' });
+    expect(environmentFilter).toHaveDisplayValue('All environments');
   });
 
-  it.skip('passes environment filter to API', async () => {
-    renderComponent();
-    await waitFor(() => {
-      expect(screen.getAllByText('Linear').length).toBeGreaterThanOrEqual(1);
-    });
+  it('passes environment filter to API', async () => {
+    renderComponent('/mcp-servers?tab=catalog');
+    const environmentFilter = await screen.findByRole('combobox', { name: 'Environment' });
 
-    fireEvent.change(screen.getByDisplayValue('All environments'), {
-      target: { value: 'staging' },
-    });
+    fireEvent.change(environmentFilter, { target: { value: 'staging' } });
 
-    await waitFor(() => {
-      expect(mockListConnectors).toHaveBeenCalledWith(undefined, 'staging');
-    });
+    expect(await screen.findByRole('combobox', { name: 'Environment' })).toHaveValue('staging');
+    expect(mockListConnectors).toHaveBeenLastCalledWith(undefined, 'staging');
   });
 
   it('shows gateway instance ID for bound servers', async () => {
-    renderComponent(['/mcp-servers?tab=custom']);
+    renderComponent('/mcp-servers?tab=custom');
     await waitFor(() => {
       expect(screen.getByText('My Linear')).toBeInTheDocument();
     });

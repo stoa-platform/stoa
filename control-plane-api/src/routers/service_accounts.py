@@ -178,9 +178,10 @@ async def delete_service_account(
 
 @router.post(
     "/{account_id}/regenerate-secret",
+    operation_id="service_account_regenerate_secret",
     response_model=ServiceAccountSecretRegenerated,
     summary="Regenerate service account secret",
-    description="Generate a new client secret. The old secret will be invalidated immediately."
+    description="Generate a new client secret. The old secret will be invalidated immediately.",
 )
 async def regenerate_secret(
     account_id: str,

@@ -135,7 +135,7 @@ admin_router = APIRouter(prefix="/v1/admin/external-mcp-servers", tags=["Externa
 SECRET_STORE_UNAVAILABLE_DETAIL = "Secret store unavailable; credentials were not saved. Retry later."
 
 
-@admin_router.get("", response_model=ExternalMCPServerListResponse)
+@admin_router.get("", response_model=ExternalMCPServerListResponse, operation_id="admin_external_mcp_list_servers")
 async def list_servers(
     enabled_only: bool = Query(False, description="Filter to enabled servers only"),
     environment: str | None = Query(None, description="Filter by environment (dev/staging/production)"),
@@ -170,7 +170,9 @@ async def list_servers(
     )
 
 
-@admin_router.post("", response_model=ExternalMCPServerResponse, status_code=201)
+@admin_router.post(
+    "", response_model=ExternalMCPServerResponse, status_code=201, operation_id="admin_external_mcp_create_server"
+)
 async def create_server(
     request: ExternalMCPServerCreate,
     user: User = Depends(get_current_user),
@@ -241,7 +243,9 @@ async def create_server(
     return _convert_server_to_response(server)
 
 
-@admin_router.get("/{server_id}", response_model=ExternalMCPServerDetailResponse)
+@admin_router.get(
+    "/{server_id}", response_model=ExternalMCPServerDetailResponse, operation_id="admin_external_mcp_get_server"
+)
 async def get_server(
     server_id: UUID,
     user: User = Depends(get_current_user),
@@ -337,7 +341,7 @@ async def update_server(
     return _convert_server_to_response(server)
 
 
-@admin_router.delete("/{server_id}", status_code=204)
+@admin_router.delete("/{server_id}", status_code=204, operation_id="admin_external_mcp_delete_server")
 async def delete_server(
     server_id: UUID,
     user: User = Depends(get_current_user),

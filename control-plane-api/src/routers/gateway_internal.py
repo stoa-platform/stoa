@@ -422,7 +422,9 @@ def _registration_topology(
 # --- Endpoints ---
 
 
-@router.post("/register", response_model=GatewayInstanceResponse, status_code=201)
+@router.post(
+    "/register", response_model=GatewayInstanceResponse, status_code=201, operation_id="internal_register_gateway"
+)
 async def register_gateway(
     payload: GatewayRegistration,
     x_gateway_key: str = Header(..., alias="X-Gateway-Key"),

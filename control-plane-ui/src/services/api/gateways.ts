@@ -19,8 +19,7 @@ import type {
 // Admin gateway instances (Control Plane Agnostique) + observability + policies.
 // CAB-2164 hardened the typing surface: every response is typed against a
 // shared `Schemas[...]` alias or a local wrapper that lives in
-// `src/types/index.ts`. The four wrappers (GatewayGuardrailsResponse,
-// GatewayInstanceMetrics, DeploymentStatusSummary, plus listTools return)
+// `src/types/index.ts`. GatewayGuardrailsResponse and GatewayInstanceMetrics
 // carry TODO(WAVE-2) markers pointing at BACKEND-GAPS-CAB-2159.md entries.
 
 export const gatewaysClient = {

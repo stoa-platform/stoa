@@ -92,7 +92,7 @@ async def delete_provider(
 # ---- Budget endpoints ----
 
 
-@router.post("/budget", response_model=LlmBudgetResponse, status_code=201)
+@router.post("/budget", response_model=LlmBudgetResponse, status_code=201, operation_id="llm_create_budget")
 async def create_budget(
     tenant_id: str,
     request: LlmBudgetCreate,

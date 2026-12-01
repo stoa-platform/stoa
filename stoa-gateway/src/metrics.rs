@@ -11,8 +11,8 @@ use std::collections::HashSet;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use prometheus::{
-    register_counter_vec, register_gauge, register_gauge_vec, register_histogram_vec, CounterVec,
-    Gauge, GaugeVec, HistogramVec,
+    register_counter_vec, register_gauge, register_gauge_vec, register_histogram_vec,
+    register_int_counter, CounterVec, Gauge, GaugeVec, HistogramVec, IntCounter,
 };
 
 // === HTTP Metrics (all requests) ===
@@ -701,6 +701,15 @@ pub fn track_sse_disconnect(tenant: &str, duration_secs: f64) {
 }
 
 // === WebSocket Metrics (CAB-1345) ===
+
+/// Audit count of ignored client identity header values, including duplicates.
+pub(crate) static MCP_WS_IGNORED_IDENTITY_HEADERS_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
+    register_int_counter!(
+        "stoa_mcp_ws_ignored_identity_headers_total",
+        "Client identity header values ignored during MCP WebSocket authentication"
+    )
+    .expect("Failed to create stoa_mcp_ws_ignored_identity_headers_total metric")
+});
 
 pub static MCP_WS_CONNECTIONS_ACTIVE: Lazy<Gauge> = Lazy::new(|| {
     register_gauge!(
@@ -1477,6 +1486,7 @@ pub fn init_all_metrics() {
     Lazy::force(&MCP_SSE_CONNECTION_DURATION);
     Lazy::force(&MCP_SSE_CONNECTIONS_ACTIVE);
     Lazy::force(&MCP_SESSIONS_ACTIVE);
+    Lazy::force(&MCP_WS_IGNORED_IDENTITY_HEADERS_TOTAL);
     Lazy::force(&RATE_LIMIT_HITS);
     Lazy::force(&RATE_LIMIT_BUCKETS);
     Lazy::force(&CIRCUIT_BREAKER_STATE);

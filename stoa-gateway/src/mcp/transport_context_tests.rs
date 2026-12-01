@@ -3601,7 +3601,7 @@ async fn regression_unknown_alias_never_executes() {
 }
 
 #[tokio::test]
-async fn a2a_bridge_rejects_foreign_dynamic_tools_and_unresolved_aliases() {
+async fn regression_a2a_bridge_rejects_foreign_dynamic_tools_and_unresolved_aliases() {
     use crate::control_plane::{PolicyTrustStore, ToolPermissionService};
     use axum::http::HeaderMap;
 
@@ -3611,17 +3611,18 @@ async fn a2a_bridge_rejects_foreign_dynamic_tools_and_unresolved_aliases() {
         audit_spool_dir: files.path().join("spool"),
         ..Config::default()
     });
-    state.tool_registry.register(Arc::new(EchoTool));
-    state.tool_registry.register(Arc::new(DynamicTool::new(
-        "foreign_tool",
-        "Different tenant's test tool",
-        "https://example.invalid",
-        "GET",
-        empty_schema(),
-        "tenant-b",
-    )));
+    for (name, tenant) in [("local_tool", "local"), ("foreign_tool", "tenant-b")] {
+        state.tool_registry.register(Arc::new(DynamicTool::new(
+            name,
+            "Tenant-scoped test tool",
+            "https://example.invalid",
+            "GET",
+            empty_schema(),
+            tenant,
+        )));
+    }
     for (alias, canonical) in [
-        ("local_alias", "echo_tool"),
+        ("local_alias", "local_tool"),
         ("foreign_alias", "foreign_tool"),
         ("dangling_alias", "missing_tool"),
     ] {
@@ -3633,7 +3634,7 @@ async fn a2a_bridge_rejects_foreign_dynamic_tools_and_unresolved_aliases() {
     let claims = policy::claims(
         "local",
         json!([
-            {"mcp_server": "a", "tool": "echo_tool", "allowed": true},
+            {"mcp_server": "a", "tool": "local_tool", "allowed": true},
             {"mcp_server": "a", "tool": "local_alias", "allowed": true},
             {"mcp_server": "a", "tool": "foreign_tool", "allowed": true},
             {"mcp_server": "a", "tool": "foreign_alias", "allowed": true},
@@ -3655,7 +3656,8 @@ async fn a2a_bridge_rejects_foreign_dynamic_tools_and_unresolved_aliases() {
     let (_, tool) = super::handlers::request_tool_context(&state, &headers, "local_alias")
         .await
         .unwrap();
-    assert_eq!(tool.name(), "echo_tool");
+    assert_eq!(tool.name(), "local_tool");
+    assert_eq!(tool.tenant_id(), Some("local"));
     for name in [
         "foreign_tool",
         "foreign_alias",

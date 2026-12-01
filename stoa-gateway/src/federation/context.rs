@@ -68,15 +68,21 @@ mod tests {
     }
 
     #[test]
-    fn alias_and_canonical_name_must_both_be_allowed() {
+    fn regression_sub_account_requires_both_tool_names() {
         let alias = "legacy_tool";
         let canonical = "tool";
-        for names in [vec![alias], vec![canonical], vec![alias, canonical]] {
-            let allowed = names.len() == 2;
+        for (names, allowed) in [
+            (vec![], false),
+            (vec![alias], false),
+            (vec![canonical], false),
+            (vec![alias, canonical], true),
+        ] {
             let ctx = ctx_with_tools(names);
             assert_eq!(
                 allows_tool_call(ctx.allowed_tools.as_ref(), alias, canonical),
-                allowed
+                allowed,
+                "allowlist: {:?}",
+                ctx.allowed_tools
             );
         }
         assert!(!allows_tool_call(None, alias, canonical));

@@ -250,9 +250,32 @@ mod tests {
         assert!(store.is_tool_allowed("tenant-a", "catalog"));
         assert!(store.is_tool_allowed("tenant-a", "search"));
         assert!(!store.is_tool_allowed("tenant-a", "admin_tool"));
-        assert!(store.is_tool_call_allowed("tenant-a", "catalog", "search"));
-        assert!(!store.is_tool_call_allowed("tenant-a", "admin_tool", "search"));
-        assert!(!store.is_tool_call_allowed("tenant-a", "catalog", "admin_tool"));
+    }
+
+    #[test]
+    fn regression_guardrail_policy_requires_both_tool_names() {
+        let store = GuardrailPolicyStore::new();
+        let alias = "legacy_search";
+        let canonical = "search";
+        for (names, allowed) in [
+            (vec![], false),
+            (vec![alias], false),
+            (vec![canonical], false),
+            (vec![alias, canonical], true),
+        ] {
+            store.upsert(
+                "tenant-a".into(),
+                TenantGuardrailPolicy {
+                    allowed_tools: Some(names.iter().map(|name| (*name).into()).collect()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                store.is_tool_call_allowed("tenant-a", alias, canonical),
+                allowed,
+                "allowlist: {names:?}"
+            );
+        }
     }
 
     #[test]

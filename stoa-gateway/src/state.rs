@@ -871,7 +871,7 @@ impl AppState {
         // Start route reload watch loop (CAB-1828)
         if !self.config.standalone
             && self.config.route_reload_enabled
-            && self.config.control_plane_url.is_some()
+            && self.config.normalized_control_plane_url().is_some()
         {
             let reload_state = self.clone();
             let interval_secs = self.config.route_reload_interval_secs;
@@ -1309,6 +1309,33 @@ mod tests {
             captured.contains("startup_policy_inputs_missing"),
             "expected startup_policy_inputs_missing error: {captured}"
         );
+    }
+
+    #[tokio::test]
+    async fn regression_route_reload_watch_requires_non_blank_control_plane_url() {
+        use crate::control_plane::tool_proxy::tests::LogBuffer;
+
+        for (url, should_start) in [("", false), ("  ", false), ("http://127.0.0.1:1", true)] {
+            let state = AppState::new(Config {
+                standalone: false,
+                route_reload_enabled: true,
+                control_plane_url: Some(url.to_string()),
+                ..Config::default()
+            });
+            let logs = LogBuffer::default();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(logs.clone())
+                .with_ansi(false)
+                .finish();
+            tracing::subscriber::with_default(subscriber, || state.start_background_tasks());
+
+            let captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+            assert_eq!(
+                captured.contains("Route reload watch loop started"),
+                should_start,
+                "unexpected route reload startup for control-plane URL {url:?}: {captured}"
+            );
+        }
     }
 
     #[tokio::test]

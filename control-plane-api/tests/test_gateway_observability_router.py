@@ -12,10 +12,9 @@ from typing import get_args
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
-from fastapi import Depends
-from fastapi.testclient import TestClient
 import pytest
-
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 _GUARDRAILS_ENV = {
     "STOA_GUARDRAILS_PII_ENABLED": "true",
@@ -277,8 +276,19 @@ class TestGatewayObservabilityRouter:
 
     # ============== GET /metrics/guardrails/events ==============
 
-    def test_guardrails_events_accepts_range_filter(self, app_with_tenant_admin, mock_db_session):
-        """Guardrails events accepts Live Calls-aligned range and maps it to OpenSearch."""
+    def test_regression_cab_2763_guardrails_events_openapi_schema(self, app: FastAPI) -> None:
+        schema = app.openapi()
+        operation = schema["paths"]["/v1/admin/gateways/metrics/guardrails/events"]["get"]
+        response_schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+        assert response_schema == {"$ref": "#/components/schemas/GuardrailsEventsResponse"}
+
+        schemas = schema["components"]["schemas"]
+        assert schemas["GuardrailsEventsResponse"]["properties"]["events"]["items"] == {
+            "$ref": "#/components/schemas/GuardrailEvent"
+        }
+
+    def test_guardrails_events_returns_payload_and_applies_range_filter(self, app_with_tenant_admin: FastAPI) -> None:
+        """Guardrails events maps OpenSearch hits and applies the requested range and tenant filters."""
         mock_client = MagicMock()
         mock_client.search = AsyncMock(
             return_value={
@@ -299,14 +309,26 @@ class TestGatewayObservabilityRouter:
             }
         )
 
-        with patch("src.opensearch.opensearch_integration.get_opensearch_client", AsyncMock(return_value=mock_client)):
-            with TestClient(app_with_tenant_admin) as client:
-                response = client.get("/v1/admin/gateways/metrics/guardrails/events?range=6h&limit=5")
+        with (
+            patch("src.opensearch.opensearch_integration.get_opensearch_client", AsyncMock(return_value=mock_client)),
+            TestClient(app_with_tenant_admin) as client,
+        ):
+            response = client.get("/v1/admin/gateways/metrics/guardrails/events?range=6h&limit=5")
 
         assert response.status_code == 200
-        data = response.json()
-        assert data["total"] == 1
-        assert data["events"][0]["trace_id"] == "trace-1"
+        assert response.json() == {
+            "events": [
+                {
+                    "timestamp": "2026-05-10T00:00:00Z",
+                    "trace_id": "trace-1",
+                    "span_id": "span-1",
+                    "tool": "tool-a",
+                    "action": "blocked",
+                    "reason": "injection",
+                }
+            ],
+            "total": 1,
+        }
 
         body = mock_client.search.await_args.kwargs["body"]
         assert body["size"] == 5

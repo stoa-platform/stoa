@@ -4,7 +4,6 @@ import type {
   AggregatedMetrics,
   GuardrailsConfigResponse,
   GuardrailsTimeRange,
-  GatewayGuardrailsResponse,
   GatewayHealthSummary,
   GatewayInstance,
   GatewayInstanceCreate,
@@ -18,8 +17,7 @@ import type {
 // Admin gateway instances (Control Plane Agnostique) + observability + policies.
 // CAB-2164 hardened the typing surface: every response is typed against a
 // shared `Schemas[...]` alias or a local wrapper that lives in
-// `src/types/index.ts`. GatewayGuardrailsResponse still has a TODO(WAVE-2)
-// marker pointing at BACKEND-GAPS-CAB-2159.md.
+// `src/types/index.ts`.
 
 export const gatewaysClient = {
   // Instances
@@ -95,11 +93,12 @@ export const gatewaysClient = {
   async getGuardrailsEvents(
     limit = 20,
     range?: GuardrailsTimeRange
-  ): Promise<GatewayGuardrailsResponse> {
+  ): Promise<Schemas['GuardrailsEventsResponse']> {
     // P1-11 residu: use axios params option rather than inline template string.
-    const { data } = await httpClient.get('/v1/admin/gateways/metrics/guardrails/events', {
-      params: range ? { limit, range } : { limit },
-    });
+    const { data } = await httpClient.get<Schemas['GuardrailsEventsResponse']>(
+      '/v1/admin/gateways/metrics/guardrails/events',
+      { params: range ? { limit, range } : { limit } }
+    );
     return data;
   },
 

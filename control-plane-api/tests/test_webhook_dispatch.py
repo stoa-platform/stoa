@@ -1,6 +1,10 @@
 """Tests for WebhookService dispatch + delivery logic (CAB-1291)"""
+
+import asyncio
 import json
+from collections.abc import Coroutine
 from datetime import datetime
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -18,6 +22,14 @@ from src.services.webhook_service import (
     emit_subscription_key_rotated,
     emit_subscription_revoked,
 )
+
+
+def _skip_delivery(coro: Coroutine[Any, Any, None]) -> asyncio.Future[None]:
+    """Stand in for a completed task without running the delivery coroutine."""
+    coro.close()
+    completed = asyncio.get_running_loop().create_future()
+    completed.set_result(None)
+    return completed
 
 
 def _mock_db():
@@ -245,14 +257,17 @@ class TestDispatchEvent:
         svc.list_webhooks = AsyncMock(return_value=[wh])
         sub = _mock_subscription()
 
-        with patch("src.services.webhook_service.WebhookDelivery") as MockDelivery, \
-             patch("src.services.webhook_service.asyncio.create_task"):
+        with (
+            patch("src.services.webhook_service.WebhookDelivery") as MockDelivery,
+            patch("src.services.webhook_service.asyncio.create_task", side_effect=_skip_delivery) as create_task,
+        ):
             mock_delivery = MagicMock()
             MockDelivery.return_value = mock_delivery
             result = await svc.dispatch_event("subscription.created", sub)
 
         assert len(result) == 1
         db.add.assert_called_once()
+        create_task.assert_called_once()
 
 
 # ── dispatch_deployment_event ──
@@ -275,12 +290,15 @@ class TestDispatchDeploymentEvent:
         svc.list_webhooks = AsyncMock(return_value=[wh])
         dep = _mock_deployment()
 
-        with patch("src.services.webhook_service.WebhookDelivery") as MockDelivery, \
-             patch("src.services.webhook_service.asyncio.create_task"):
+        with (
+            patch("src.services.webhook_service.WebhookDelivery") as MockDelivery,
+            patch("src.services.webhook_service.asyncio.create_task", side_effect=_skip_delivery) as create_task,
+        ):
             MockDelivery.return_value = MagicMock()
             result = await svc.dispatch_deployment_event("deployment.started", dep)
 
         assert len(result) == 1
+        create_task.assert_called_once()
 
 
 # ── get_delivery_history ──
@@ -351,10 +369,11 @@ class TestRetryDelivery:
         wh = _mock_webhook()
         svc.get_webhook = AsyncMock(return_value=wh)
 
-        with patch("src.services.webhook_service.asyncio.create_task"):
+        with patch("src.services.webhook_service.asyncio.create_task", side_effect=_skip_delivery) as create_task:
             result = await svc.retry_delivery(uuid4())
         assert result is delivery
         assert delivery.attempt_count == 0
+        create_task.assert_called_once()
 
 
 # ── Emit helpers ──

@@ -176,7 +176,7 @@ class QuotaUsageRepository:
     async def get_stats(self, tenant_id: str) -> dict:
         """Aggregate stats: total requests, top 10 consumers, near-limit list."""
         daily_start = self._current_daily_start()
-        monthly_start = self._current_monthly_start()
+        monthly_start = daily_start.replace(day=1)
 
         # Total daily requests
         daily_result = await self.session.execute(
@@ -189,32 +189,34 @@ class QuotaUsageRepository:
         )
         total_daily = daily_result.scalar_one()
 
-        # Total monthly requests
-        monthly_result = await self.session.execute(
-            select(func.coalesce(func.sum(QuotaUsage.request_count_monthly), 0)).where(
-                and_(
-                    QuotaUsage.tenant_id == tenant_id,
-                    QuotaUsage.period_start_monthly == monthly_start,
-                )
+        # Each daily row carries the running monthly count. Keep the latest row per consumer.
+        monthly_rows = (
+            select(
+                QuotaUsage.consumer_id,
+                QuotaUsage.request_count_monthly,
+                func.row_number()
+                .over(partition_by=QuotaUsage.consumer_id, order_by=QuotaUsage.period_start_daily.desc())
+                .label("row_number"),
             )
+            .where(QuotaUsage.tenant_id == tenant_id, QuotaUsage.period_start_monthly == monthly_start)
+            .subquery()
         )
-        total_monthly = monthly_result.scalar_one()
 
-        # Top 10 consumers by monthly requests
-        top_result = await self.session.execute(
-            select(QuotaUsage.consumer_id, QuotaUsage.request_count_monthly)
-            .where(
-                and_(
-                    QuotaUsage.tenant_id == tenant_id,
-                    QuotaUsage.period_start_daily == daily_start,
-                )
+        # The window sum includes all consumers before the top-ten limit is applied.
+        monthly_result = await self.session.execute(
+            select(
+                monthly_rows.c.consumer_id,
+                monthly_rows.c.request_count_monthly,
+                func.sum(monthly_rows.c.request_count_monthly).over().label("total_monthly"),
             )
-            .order_by(QuotaUsage.request_count_monthly.desc())
+            .where(monthly_rows.c.row_number == 1)
+            .order_by(monthly_rows.c.request_count_monthly.desc())
             .limit(10)
         )
+        top_rows = monthly_result.all()
+        total_monthly = top_rows[0].total_monthly if top_rows else 0
         top_consumers = [
-            {"consumer_id": row.consumer_id, "request_count_monthly": row.request_count_monthly}
-            for row in top_result.all()
+            {"consumer_id": row.consumer_id, "request_count_monthly": row.request_count_monthly} for row in top_rows
         ]
 
         return {

@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/stoa-platform/stoa/compare/portal-v1.5.0...portal-v1.6.0) (2026-12-02)
+
+
+### Features
+
+* **portal:** add tests dashboard components (CAB-2775) ([#3351](https://github.com/stoa-platform/stoa/issues/3351)) ([cb4b953](https://github.com/stoa-platform/stoa/commit/cb4b9534eb7342dea03c7a109b736d22e446bf67))
+
 ## [1.5.0](https://github.com/stoa-platform/stoa/compare/portal-v1.4.2...portal-v1.5.0) (2026-12-02)
 
 

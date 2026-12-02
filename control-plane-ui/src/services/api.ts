@@ -61,7 +61,6 @@ import type {
   GatewayHealthSummary,
   GatewayInstance,
   GatewayInstanceCreate,
-  GatewayInstanceMetrics,
   GatewayInstanceUpdate,
   GatewayModeStats,
   GatewayOverviewResponse,
@@ -895,7 +894,7 @@ class ApiService {
     return gatewaysClient.getHealthSummary();
   }
 
-  async getGatewayInstanceMetrics(id: string): Promise<GatewayInstanceMetrics> {
+  async getGatewayInstanceMetrics(id: string): Promise<Schemas['GatewayInstanceMetricsResponse']> {
     return gatewaysClient.getInstanceMetrics(id);
   }
 

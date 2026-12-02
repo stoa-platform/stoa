@@ -1471,21 +1471,6 @@ export interface GatewayGuardrailsResponse {
   [key: string]: unknown;
 }
 
-// CAB-2164 local wrapper: per-instance metrics mirror the aggregate health
-// slice but for a single gateway. Backend endpoint is not yet modelled as a
-// canonical schema.
-export interface GatewayInstanceMetrics {
-  gateway_id: string;
-  requests_total?: number;
-  errors_total?: number;
-  latency_p50_ms?: number;
-  latency_p95_ms?: number;
-  latency_p99_ms?: number;
-  // TODO(WAVE-2): replace with Schemas['GatewayInstanceMetrics'] once backend
-  // exposes a canonical schema (see BACKEND-GAPS-CAB-2159.md §BUG-7).
-  [key: string]: unknown;
-}
-
 // Workflow Engine types (CAB-593)
 export type WorkflowType =
   'user_registration' | 'consumer_registration' | 'tenant_owner_onboarding';

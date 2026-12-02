@@ -14536,6 +14536,46 @@ export interface components {
              */
             ui_url?: string | null;
         };
+        /** GatewayInstanceMetricsResponse */
+        GatewayInstanceMetricsResponse: {
+            /** Display Name */
+            display_name: string;
+            /**
+             * Gateway Id
+             * Format: uuid
+             */
+            gateway_id: string;
+            /** Gateway Type */
+            gateway_type: string;
+            /** Last Health Check */
+            last_health_check: string | null;
+            /** Name */
+            name: string;
+            /** Recent Errors */
+            recent_errors: components["schemas"]["GatewayInstanceRecentError"][];
+            /** Status */
+            status: string;
+            sync: components["schemas"]["GatewayInstanceSyncSummary"];
+        };
+        /** GatewayInstanceRecentError */
+        GatewayInstanceRecentError: {
+            /**
+             * Api Catalog Id
+             * Format: uuid
+             */
+            api_catalog_id: string;
+            /** Attempts */
+            attempts: number;
+            /**
+             * Deployment Id
+             * Format: uuid
+             */
+            deployment_id: string;
+            /** Error */
+            error: string | null;
+            /** Last Attempt */
+            last_attempt: string | null;
+        };
         /**
          * GatewayInstanceResponse
          * @description Schema for gateway instance in API responses.
@@ -14670,6 +14710,25 @@ export interface components {
             visibility?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /** GatewayInstanceSyncSummary */
+        GatewayInstanceSyncSummary: {
+            /** Deleting */
+            deleting: number;
+            /** Drifted */
+            drifted: number;
+            /** Error */
+            error: number;
+            /** Pending */
+            pending: number;
+            /** Sync Percentage */
+            sync_percentage: number;
+            /** Synced */
+            synced: number;
+            /** Syncing */
+            syncing: number;
+            /** Total Deployments */
+            total_deployments: number;
         };
         /**
          * GatewayInstanceUpdate
@@ -24794,7 +24853,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["GatewayInstanceMetricsResponse"];
                 };
             };
             /** @description Validation Error */

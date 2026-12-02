@@ -12091,6 +12091,113 @@
         "title": "GatewayInstanceCreate",
         "type": "object"
       },
+      "GatewayInstanceMetricsResponse": {
+        "properties": {
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "gateway_id": {
+            "format": "uuid",
+            "title": "Gateway Id",
+            "type": "string"
+          },
+          "gateway_type": {
+            "title": "Gateway Type",
+            "type": "string"
+          },
+          "last_health_check": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Health Check"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "recent_errors": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayInstanceRecentError"
+            },
+            "title": "Recent Errors",
+            "type": "array"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "sync": {
+            "$ref": "#/components/schemas/GatewayInstanceSyncSummary"
+          }
+        },
+        "required": [
+          "gateway_id",
+          "name",
+          "display_name",
+          "gateway_type",
+          "status",
+          "last_health_check",
+          "sync",
+          "recent_errors"
+        ],
+        "title": "GatewayInstanceMetricsResponse",
+        "type": "object"
+      },
+      "GatewayInstanceRecentError": {
+        "properties": {
+          "api_catalog_id": {
+            "format": "uuid",
+            "title": "Api Catalog Id",
+            "type": "string"
+          },
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "deployment_id": {
+            "format": "uuid",
+            "title": "Deployment Id",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "last_attempt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Attempt"
+          }
+        },
+        "required": [
+          "deployment_id",
+          "api_catalog_id",
+          "error",
+          "attempts",
+          "last_attempt"
+        ],
+        "title": "GatewayInstanceRecentError",
+        "type": "object"
+      },
       "GatewayInstanceResponse": {
         "description": "Schema for gateway instance in API responses.",
         "properties": {
@@ -12415,6 +12522,54 @@
           "updated_at"
         ],
         "title": "GatewayInstanceResponse",
+        "type": "object"
+      },
+      "GatewayInstanceSyncSummary": {
+        "properties": {
+          "deleting": {
+            "title": "Deleting",
+            "type": "integer"
+          },
+          "drifted": {
+            "title": "Drifted",
+            "type": "integer"
+          },
+          "error": {
+            "title": "Error",
+            "type": "integer"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          },
+          "sync_percentage": {
+            "title": "Sync Percentage",
+            "type": "number"
+          },
+          "synced": {
+            "title": "Synced",
+            "type": "integer"
+          },
+          "syncing": {
+            "title": "Syncing",
+            "type": "integer"
+          },
+          "total_deployments": {
+            "title": "Total Deployments",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pending",
+          "syncing",
+          "synced",
+          "drifted",
+          "error",
+          "deleting",
+          "total_deployments",
+          "sync_percentage"
+        ],
+        "title": "GatewayInstanceSyncSummary",
         "type": "object"
       },
       "GatewayInstanceUpdate": {
@@ -33800,7 +33955,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayInstanceMetricsResponse"
+                }
               }
             },
             "description": "Successful Response"

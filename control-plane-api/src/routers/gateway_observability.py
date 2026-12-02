@@ -45,6 +45,37 @@ class GuardrailsConfigResponse(BaseModel):
     updated_at: datetime
 
 
+class GatewayInstanceSyncSummary(BaseModel):
+    pending: int
+    syncing: int
+    synced: int
+    drifted: int
+    error: int
+    deleting: int
+    total_deployments: int
+    sync_percentage: float
+
+
+class GatewayInstanceRecentError(BaseModel):
+    deployment_id: UUID
+    api_catalog_id: UUID
+    error: str | None
+    attempts: int
+    # Keep the ISO strings emitted by the service, including their UTC offsets.
+    last_attempt: str | None
+
+
+class GatewayInstanceMetricsResponse(BaseModel):
+    gateway_id: UUID
+    name: str
+    display_name: str
+    gateway_type: str
+    status: str
+    last_health_check: str | None
+    sync: GatewayInstanceSyncSummary
+    recent_errors: list[GatewayInstanceRecentError]
+
+
 def _tenant_filter(user) -> str | None:
     """Return tenant_id for filtering: None for cpi-admin (sees all), user's tenant otherwise."""
     if "cpi-admin" in user.roles:
@@ -233,12 +264,12 @@ async def get_health_history(
     return result
 
 
-@router.get("/{gateway_id}/metrics")
+@router.get("/{gateway_id}/metrics", response_model=GatewayInstanceMetricsResponse)
 async def get_gateway_metrics(
     gateway_id: UUID,
     db: AsyncSession = Depends(get_db),
     user=Depends(require_role(["cpi-admin", "tenant-admin"])),
-):
+) -> dict:
     """Per-gateway detailed metrics.
 
     cpi-admin sees any gateway; tenant-admin only sees own tenant's gateways.

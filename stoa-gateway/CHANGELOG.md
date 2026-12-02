@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.41](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.40...stoa-gateway-v0.9.41) (2026-12-02)
+
+
+### Bug Fixes
+
+* **gateway:** skip route loop control plane url (CAB-2765) ([#3338](https://github.com/stoa-platform/stoa/issues/3338)) ([7cf42f7](https://github.com/stoa-platform/stoa/commit/7cf42f7632db2d2e99dc32438bacd1d1230bc979))
+
 ## [0.9.40](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.39...stoa-gateway-v0.9.40) (2026-12-02)
 
 

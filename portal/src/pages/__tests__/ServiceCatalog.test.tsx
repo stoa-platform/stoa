@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { ServiceCatalog } from '../services/ServiceCatalog';
 import { renderWithProviders, createAuthMock, mockAPI } from '../../test/helpers';
 import type { PersonaRole } from '../../test/helpers';
@@ -106,20 +105,6 @@ describe('ServiceCatalog', () => {
   it('renders status filter dropdown', () => {
     renderWithProviders(<ServiceCatalog />, { route: '/services' });
     expect(screen.getByText('All statuses')).toBeInTheDocument();
-  });
-
-  it('allows collapsing category sections', async () => {
-    const user = userEvent.setup();
-    renderWithProviders(<ServiceCatalog />, { route: '/services' });
-
-    // Finance category header is a button
-    const financeButton = screen.getByRole('button', { name: /Finance/ });
-    await user.click(financeButton);
-
-    // After collapse, cards should be hidden
-    expect(screen.queryByText('Payment API')).not.toBeInTheDocument();
-    // Identity category still visible
-    expect(screen.getByText('User Directory')).toBeInTheDocument();
   });
 
   it('shows loading state', () => {

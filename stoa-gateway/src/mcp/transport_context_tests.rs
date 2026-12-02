@@ -76,6 +76,7 @@ impl Fixture {
             keycloak_client_key_path: Some(key_path.display().to_string()),
             policy_trust_jwks_file: Some(trust_path.display().to_string()),
             mcp_audience: Some("control-plane-api".into()),
+            mcp_server_id: Some("test-server".into()),
             control_plane_url: Some(server.uri()),
             audit_spool_dir: spool.path().join("spool"),
             websocket_enabled: true,
@@ -798,7 +799,7 @@ async fn permissions_request_uses_service_account() {
             .tool_permissions
             .as_ref()
             .unwrap()
-            .is_tool_allowed("tenant-a", "echo_tool")
+            .is_tool_allowed("tenant-a", Some("test-server"), "echo_tool")
             .await
     );
     let requests = fixture.server.received_requests().await.unwrap();
@@ -866,7 +867,7 @@ async fn tool_call_requires_permissions_service_credentials() {
                 .tool_permissions
                 .as_ref()
                 .unwrap()
-                .is_tool_allowed("tenant-a", "echo_tool")
+                .is_tool_allowed("tenant-a", Some("test-server"), "echo_tool")
                 .await
         );
         assert!(fixture
@@ -890,7 +891,7 @@ async fn tool_call_requires_permissions_service_credentials() {
             .tool_permissions
             .as_ref()
             .unwrap()
-            .is_tool_allowed("tenant-a", "echo_tool")
+            .is_tool_allowed("tenant-a", Some("test-server"), "echo_tool")
             .await
     );
 }
@@ -1879,14 +1880,18 @@ async fn service_account_reads_cp_permissions_end_to_end() {
         .await
         .unwrap();
     assert_eq!(other_tenant.status(), reqwest::StatusCode::FORBIDDEN);
+    const CP_FIXTURE_SERVER_ID: &str = "a0000000-0000-0000-0000-000000000001";
     let fixture = Fixture::new(|config| {
         config.keycloak_url = Some(cp.to_string());
         config.control_plane_url = Some(cp.to_string());
+        config.mcp_server_id = Some(CP_FIXTURE_SERVER_ID.into());
     })
     .await;
     let permissions = fixture.state.tool_permissions.as_ref().unwrap();
     assert!(
-        permissions.is_tool_allowed("tenant-a", "echo_tool").await,
+        permissions
+            .is_tool_allowed("tenant-a", Some(CP_FIXTURE_SERVER_ID), "echo_tool")
+            .await,
         "legitimate tool permission lookup failed: {:?}",
         permissions.readiness_failure_reason()
     );
@@ -1909,13 +1914,17 @@ async fn service_account_reads_cp_permissions_end_to_end() {
     let permissions = fixture.state.tool_permissions.as_ref().unwrap();
     assert!(
         !permissions
-            .is_tool_allowed("tenant-a", "blocked_tool")
+            .is_tool_allowed("tenant-a", Some(CP_FIXTURE_SERVER_ID), "blocked_tool")
             .await
     );
-    assert!(permissions.is_tool_allowed("tenant-a", "tool_1").await);
+    assert!(
+        permissions
+            .is_tool_allowed("tenant-a", Some(CP_FIXTURE_SERVER_ID), "tool_1")
+            .await
+    );
     assert!(
         !permissions
-            .is_tool_allowed("tenant-a", "unlisted_tool")
+            .is_tool_allowed("tenant-a", Some(CP_FIXTURE_SERVER_ID), "unlisted_tool")
             .await
     );
     for method in [reqwest::Method::POST, reqwest::Method::DELETE] {
@@ -2918,6 +2927,7 @@ async fn regression_permission_catalog_uses_signed_policy_and_fails_closed() {
     let files = tempfile::tempdir().unwrap();
     let mut state = AppState::new(Config {
         environment_explicit: true,
+        mcp_server_id: Some("a".into()),
         audit_spool_dir: files.path().join("spool"),
         ..Config::default()
     });
@@ -2954,12 +2964,81 @@ async fn regression_permission_catalog_uses_signed_policy_and_fails_closed() {
         "local",
         json!([
             {"mcp_server": "a", "tool": "echo_tool", "allowed": true},
-            {"mcp_server": "a", "tool": "counting_tool", "allowed": true},
-            {"mcp_server": "b", "tool": "counting_tool", "allowed": false}
+            {"mcp_server": "b", "tool": "counting_tool", "allowed": true},
+            {"mcp_server": "a", "tool": "counting_tool", "allowed": false}
         ]),
     );
     std::fs::write(files.path().join("local.jws"), policy::sign(&claims)).unwrap();
-    assert_permission_catalog(&state, None, &["echo_tool"], &["counting_tool"]).await;
+    for (server_id, tool_server_ids, visible, hidden) in [
+        (
+            Some("a"),
+            &[][..],
+            &["echo_tool"][..],
+            &["counting_tool"][..],
+        ),
+        (
+            Some("b"),
+            &[][..],
+            &["counting_tool"][..],
+            &["echo_tool"][..],
+        ),
+        (None, &[][..], &[][..], &["counting_tool", "echo_tool"][..]),
+        (
+            Some("  "),
+            &[][..],
+            &[][..],
+            &["counting_tool", "echo_tool"][..],
+        ),
+        (
+            None,
+            &[("echo_tool", "a"), ("counting_tool", "b")][..],
+            &["counting_tool", "echo_tool"][..],
+            &[][..],
+        ),
+    ] {
+        state.config.mcp_server_id = server_id.map(str::to_owned);
+        state.config.mcp_tool_server_ids = tool_server_ids
+            .iter()
+            .map(|&(tool, server)| (tool.into(), server.into()))
+            .collect();
+        assert_permission_catalog(&state, None, visible, hidden).await;
+        let router = crate::build_router(state.clone());
+        for name in ["counting_tool", "echo_tool"] {
+            let allowed = visible.contains(&name);
+            let expected = if allowed {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            };
+            let params = json!({"name": name, "arguments": {}});
+            let rest = Request::post("/mcp/tools/call")
+                .header("Content-Type", "application/json")
+                .body(Body::from(params.to_string()))
+                .unwrap();
+            let response = router.clone().oneshot(rest).await.unwrap();
+            assert_eq!(response.status(), expected, "{server_id:?} {name}");
+
+            let rpc = Request::post("/mcp")
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .body(Body::from(
+                    json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": params})
+                        .to_string(),
+                ))
+                .unwrap();
+            let response = router.clone().oneshot(rpc).await.unwrap();
+            let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+            let payload: Value = serde_json::from_slice(&bytes).unwrap();
+            if allowed {
+                assert!(
+                    payload.get("result").is_some(),
+                    "{server_id:?} {name}: {payload}"
+                );
+            } else {
+                assert_denied(&payload, name);
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -3159,22 +3238,98 @@ async fn regression_permission_catalog_reads_policy_once_per_request_when_unavai
 }
 
 #[tokio::test]
-async fn regression_permission_same_name_across_servers_denies_in_either_order() {
-    for reverse in [false, true] {
-        let fixture = Fixture::new(|config| config.a2a_enabled = true).await;
-        let mut items = vec![
-            json!({"mcp_server_id": "server-a", "tool_name": "echo_tool", "allowed": true}),
-            json!({"mcp_server_id": "server-b", "tool_name": "echo_tool", "allowed": false}),
-        ];
-        if reverse {
-            items.reverse();
-        }
-        override_permissions(&fixture, items).await;
+async fn regression_permission_same_name_uses_the_serving_mcp_server() {
+    for server_id in [Some("server-a"), Some("server-b"), None] {
+        let fixture = Fixture::new(|config| {
+            config.a2a_enabled = true;
+            config.mcp_server_id = server_id.map(str::to_owned);
+        })
+        .await;
+        override_permissions(
+            &fixture,
+            vec![
+                json!({"mcp_server_id": "server-a", "tool_name": "echo_tool", "allowed": true}),
+                json!({"mcp_server_id": "server-b", "tool_name": "echo_tool", "allowed": false}),
+            ],
+        )
+        .await;
         let token = fixture.token(json!({}));
-        assert_permission_catalog(&fixture.state, Some(&token), &[], &["echo_tool"]).await;
+        let (visible, hidden, expected) = if server_id == Some("server-a") {
+            (&["echo_tool"][..], &[][..], StatusCode::OK)
+        } else {
+            (&[][..], &["echo_tool"][..], StatusCode::FORBIDDEN)
+        };
+        assert_permission_catalog(&fixture.state, Some(&token), visible, hidden).await;
         assert_eq!(
             call_tool_everywhere(&fixture, &token, "echo_tool").await,
-            (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN)
+            (expected, expected),
+        );
+    }
+}
+
+#[tokio::test]
+async fn regression_permission_catalog_resolves_servers_per_tool() {
+    let fixture = Fixture::new(|config| {
+        config.a2a_enabled = true;
+        config.mcp_server_id = None;
+        config.mcp_tool_server_ids = [
+            ("echo_tool".into(), "server-a".into()),
+            ("counting_tool".into(), "server-b".into()),
+            ("legacy_echo".into(), "server-b".into()),
+        ]
+        .into();
+    })
+    .await;
+    fixture
+        .state
+        .tool_registry
+        .register(Arc::new(CountingTool(Arc::default())));
+    fixture
+        .state
+        .tool_registry
+        .register_alias("legacy_echo", "echo_tool");
+    fixture
+        .state
+        .tool_registry
+        .register(Arc::new(DynamicTool::new(
+            "unmapped_tool",
+            "Unmapped tool",
+            fixture.server.uri(),
+            "GET",
+            empty_schema(),
+            "tenant-a",
+        )));
+    override_permissions(
+        &fixture,
+        vec![
+            json!({"mcp_server_id": "server-a", "tool_name": "echo_tool", "allowed": true}),
+            json!({"mcp_server_id": "server-b", "tool_name": "echo_tool", "allowed": false}),
+            json!({"mcp_server_id": "server-a", "tool_name": "legacy_echo", "allowed": true}),
+            json!({"mcp_server_id": "server-b", "tool_name": "legacy_echo", "allowed": false}),
+            json!({"mcp_server_id": "server-a", "tool_name": "counting_tool", "allowed": false}),
+            json!({"mcp_server_id": "server-b", "tool_name": "counting_tool", "allowed": true}),
+            json!({"mcp_server_id": "server-a", "tool_name": "unmapped_tool", "allowed": true}),
+        ],
+    )
+    .await;
+    let token = fixture.token(json!({}));
+    assert_permission_catalog(
+        &fixture.state,
+        Some(&token),
+        &["counting_tool", "echo_tool"],
+        &["legacy_echo", "unmapped_tool"],
+    )
+    .await;
+    for (name, status) in [
+        ("echo_tool", StatusCode::OK),
+        ("legacy_echo", StatusCode::OK),
+        ("counting_tool", StatusCode::OK),
+        ("unmapped_tool", StatusCode::FORBIDDEN),
+    ] {
+        assert_eq!(
+            call_tool_everywhere(&fixture, &token, name).await,
+            (status, status),
+            "{name}"
         );
     }
 }
@@ -3811,6 +3966,7 @@ async fn regression_a2a_bridge_rejects_foreign_dynamic_tools_and_unresolved_alia
     let files = tempfile::tempdir().unwrap();
     let mut state = AppState::new(Config {
         environment_explicit: true,
+        mcp_server_id: Some("a".into()),
         audit_spool_dir: files.path().join("spool"),
         ..Config::default()
     });

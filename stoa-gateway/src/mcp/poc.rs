@@ -866,7 +866,17 @@ async fn handle_poc_tools_list(
             })
         })
         .collect();
-    tools.push(poc_security_definition());
+    if check_tool_permission_quiet(
+        state,
+        &claims.tenant_id,
+        POC_SECURITY_TOOL,
+        POC_SECURITY_TOOL,
+    )
+    .await
+    .is_ok()
+    {
+        tools.push(poc_security_definition());
+    }
     JsonRpcResponse::success(request_id, json!({ "tools": tools }))
 }
 
@@ -1253,7 +1263,17 @@ async fn handle_poc_tool_call(
     };
 
     let result = if call_req.name == POC_SECURITY_TOOL {
-        handle_poc_my_limits(state, claims, &call_req.arguments.value).await
+        match check_tool_permission(
+            state,
+            &claims.tenant_id,
+            POC_SECURITY_TOOL,
+            POC_SECURITY_TOOL,
+        )
+        .await
+        {
+            Ok(()) => handle_poc_my_limits(state, claims, &call_req.arguments.value).await,
+            Err(_) => Err((-32003, "Tool call rejected")),
+        }
     } else {
         authorize_and_execute_poc_tool(state, claims, &call_req.name, call_req.arguments).await
     };
@@ -1382,6 +1402,15 @@ mod tests {
         }
 
         fn sign_tool_policy(&self, tenant: &str, tools: &[&str]) -> String {
+            self.sign_tool_policy_with_security_server(tenant, tools, "poc-payments")
+        }
+
+        fn sign_tool_policy_with_security_server(
+            &self,
+            tenant: &str,
+            tools: &[&str],
+            security_server: &str,
+        ) -> String {
             let now = chrono::Utc::now();
             let h = URL_SAFE_NO_PAD.encode(
                 serde_json::to_vec(&json!({
@@ -1391,10 +1420,13 @@ mod tests {
                 }))
                 .unwrap(),
             );
-            let perms: Vec<Value> = tools
+            let mut perms: Vec<Value> = tools
                 .iter()
                 .map(|t| json!({"mcp_server": "poc-payments", "tool": t, "allowed": true}))
                 .collect();
+            perms.push(
+                json!({"mcp_server": security_server, "tool": POC_SECURITY_TOOL, "allowed": true}),
+            );
             let p = URL_SAFE_NO_PAD.encode(
                 serde_json::to_vec(&json!({
                     "iss": "stoa-poc-policy",
@@ -1576,6 +1608,7 @@ mod tests {
             policy_boot_tenants: vec!["acme".to_string()],
             policy_trust_jwks_file: Some(trust_file),
             policy_local_artifacts_dir: Some(policies_dir.to_string_lossy().to_string()),
+            mcp_server_id: Some("poc-payments".into()),
             policy_expected_issuer: "stoa-poc-policy".to_string(),
             policy_audience: "stoa-gateway".to_string(),
             poc_agents_enabled: true,
@@ -1798,7 +1831,7 @@ mod tests {
         // Tenant tool permissions allow all 4 fixture tools; OPA & role policy restrict further!
         std::fs::write(
             policies_dir.join("acme.jws"),
-            signer.sign_tool_policy(
+            signer.sign_tool_policy_with_security_server(
                 "acme",
                 &[
                     "payments_list",
@@ -1806,6 +1839,7 @@ mod tests {
                     "payments_redirect",
                     "payments_outbound_blocked",
                 ],
+                "poc-access",
             ),
         )
         .unwrap();
@@ -1956,6 +1990,15 @@ allow if {
             policy_boot_tenants: vec!["acme".to_string()],
             policy_trust_jwks_file: Some(trust_file),
             policy_local_artifacts_dir: Some(policies_dir.to_string_lossy().to_string()),
+            mcp_tool_server_ids: [
+                ("payments_list", "poc-payments"),
+                ("payments_opa_denied", "poc-payments"),
+                ("payments_redirect", "poc-payments"),
+                ("payments_outbound_blocked", "poc-payments"),
+                (POC_SECURITY_TOOL, "poc-access"),
+            ]
+            .map(|(tool, server)| (tool.into(), server.into()))
+            .into(),
             policy_expected_issuer: "stoa-poc-policy".to_string(),
             policy_audience: "stoa-gateway".to_string(),
             poc_agents_enabled: true,
@@ -2518,6 +2561,7 @@ allow if {
             policy_boot_tenants: vec!["acme".to_string()],
             policy_trust_jwks_file: Some(trust_file),
             policy_local_artifacts_dir: Some(policies_dir.to_string_lossy().to_string()),
+            mcp_server_id: Some("poc-payments".into()),
             policy_expected_issuer: "stoa-poc-policy".to_string(),
             policy_audience: "stoa-gateway".to_string(),
             poc_agents_enabled: true,
@@ -3038,6 +3082,7 @@ allow if {
             policy_boot_tenants: vec!["acme".to_string()],
             policy_trust_jwks_file: Some(trust_file),
             policy_local_artifacts_dir: Some(policies_dir.to_string_lossy().to_string()),
+            mcp_server_id: Some("poc-payments".into()),
             policy_expected_issuer: "stoa-poc-policy".to_string(),
             policy_audience: "stoa-gateway".to_string(),
             poc_agents_enabled: true,
@@ -3299,6 +3344,7 @@ allow if {
             policy_boot_tenants: vec!["acme".to_string()],
             policy_trust_jwks_file: Some(trust_file),
             policy_local_artifacts_dir: Some(policies_dir.to_string_lossy().to_string()),
+            mcp_server_id: Some("poc-payments".into()),
             policy_expected_issuer: "stoa-poc-policy".to_string(),
             policy_audience: "stoa-gateway".to_string(),
             poc_agents_enabled: true,
@@ -3486,6 +3532,7 @@ allow if {
             policy_boot_tenants: vec!["acme".to_string()],
             policy_trust_jwks_file: Some(trust_file),
             policy_local_artifacts_dir: Some(policies_dir.to_string_lossy().to_string()),
+            mcp_server_id: Some("poc-payments".into()),
             policy_expected_issuer: "stoa-poc-policy".to_string(),
             policy_audience: "stoa-gateway".to_string(),
             poc_agents_enabled: true,
@@ -3851,6 +3898,7 @@ allow if {
             policy_boot_tenants: vec!["acme".to_string()],
             policy_trust_jwks_file: Some(trust_file),
             policy_local_artifacts_dir: Some(policies_dir.to_string_lossy().to_string()),
+            mcp_server_id: Some("poc-payments".into()),
             policy_expected_issuer: "stoa-poc-policy".to_string(),
             policy_audience: "stoa-gateway".to_string(),
             poc_agents_enabled: true,
@@ -4283,6 +4331,7 @@ allow if {
             policy_boot_tenants: vec!["acme".to_string()],
             policy_trust_jwks_file: Some(trust_file),
             policy_local_artifacts_dir: Some(policies_dir.to_string_lossy().to_string()),
+            mcp_server_id: Some("poc-payments".into()),
             policy_expected_issuer: "stoa-poc-policy".to_string(),
             policy_audience: "stoa-gateway".to_string(),
             poc_agents_enabled: true,
@@ -4608,6 +4657,7 @@ allow if {
             policy_boot_tenants: vec!["acme".to_string()],
             policy_trust_jwks_file: Some(trust_file),
             policy_local_artifacts_dir: Some(policies_dir.to_string_lossy().to_string()),
+            mcp_server_id: Some("poc-payments".into()),
             policy_expected_issuer: "stoa-poc-policy".to_string(),
             policy_audience: "stoa-gateway".to_string(),
             poc_agents_enabled: true,
@@ -4919,6 +4969,7 @@ allow if {
             policy_boot_tenants: vec!["acme".to_string(), "beta".to_string()],
             policy_trust_jwks_file: Some(trust_file),
             policy_local_artifacts_dir: Some(policies_dir.to_string_lossy().to_string()),
+            mcp_server_id: Some("poc-payments".into()),
             policy_expected_issuer: "stoa-poc-policy".to_string(),
             policy_audience: "stoa-gateway".to_string(),
             poc_agents_enabled: true,

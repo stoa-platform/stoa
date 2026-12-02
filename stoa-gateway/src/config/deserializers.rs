@@ -8,6 +8,8 @@
 //! form keeps working.
 
 use serde::de::{self, Deserializer, SeqAccess, Visitor};
+use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// Deserialize a `Vec<String>` from either a CSV string, a JSON array
@@ -81,6 +83,25 @@ where
     }
 
     deserializer.deserialize_any(StringListVisitor)
+}
+
+/// Deserialize a mapping from YAML or a JSON object supplied in an environment variable.
+pub fn string_map<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Input {
+        Map(BTreeMap<String, String>),
+        Json(String),
+    }
+
+    match Input::deserialize(deserializer)? {
+        Input::Map(entries) => Ok(entries),
+        Input::Json(json) if json.trim().is_empty() => Ok(BTreeMap::new()),
+        Input::Json(json) => serde_json::from_str(&json).map_err(de::Error::custom),
+    }
 }
 
 #[cfg(test)]

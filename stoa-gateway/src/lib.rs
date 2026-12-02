@@ -909,6 +909,12 @@ async fn ready(
         None if state.is_standalone_dev() => None,
         None => Some("permission_service_missing"),
         Some(_) if state.config.policy_boot_tenants.is_empty() => Some("boot_tenants_missing"),
+        Some(_) if state.config.serves_mcp_tools() && !state.config.has_mcp_tool_server_ids() => {
+            Some(
+                control_plane::tool_permissions::PermissionDenyReason::ServerIdNotConfigured
+                    .as_str(),
+            )
+        }
         Some(perm_svc) => perm_svc.policy_readiness_failure(),
     };
     if let Some(reason) = policy_failure {
@@ -1401,6 +1407,7 @@ mod tests {
         let config = config::Config {
             control_plane_url: Some(server.uri()),
             policy_boot_tenants: vec!["tenant1".into()],
+            mcp_server_id: Some("srv1".into()),
             quota_enforcement_enabled: false,
             ..config::Config::default()
         };
@@ -1419,7 +1426,16 @@ mod tests {
         assert_eq!(permissions.load_policy("tenant1").await, Ok(()));
         let response = ready(axum::extract::State(state.clone())).await;
         assert_eq!(response.status(), StatusCode::OK);
-        assert!(permissions.is_tool_allowed("tenant1", "ok_tool").await);
+        assert!(
+            permissions
+                .is_tool_allowed("tenant1", Some("srv1"), "ok_tool")
+                .await
+        );
+
+        state.config.mcp_server_id = None;
+        let response = ready(axum::extract::State(state.clone())).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        state.config.mcp_server_id = Some("srv1".into());
 
         // No startup tenants: a loaded policy does not bypass the gate.
         state.config.policy_boot_tenants.clear();
@@ -1446,6 +1462,7 @@ mod tests {
         let mut state = AppState::new(config::Config {
             control_plane_url: Some(server.uri()),
             policy_boot_tenants: vec!["tenant1".into()],
+            mcp_server_id: Some("srv1".into()),
             quota_enforcement_enabled: false,
             ..config::Config::default()
         });

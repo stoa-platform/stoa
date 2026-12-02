@@ -100,7 +100,8 @@ def main() -> None:
         "issued_at": now.isoformat().replace("+00:00", "Z"),
         "expires_at": (now + timedelta(minutes=10)).isoformat().replace("+00:00", "Z"),
         "permissions": [
-            {"mcp_server": "poc-payments", "tool": t, "allowed": True} for t in tenant_tools
+            *({"mcp_server": "poc-payments", "tool": t, "allowed": True} for t in tenant_tools),
+            {"mcp_server": "poc-access", "tool": "stoa_security", "allowed": True},
         ],
     }
     (runtime_dir / "policies" / "acme.jws").write_text(

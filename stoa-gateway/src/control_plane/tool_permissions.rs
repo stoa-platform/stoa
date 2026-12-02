@@ -16,7 +16,7 @@ use parking_lot::Mutex;
 use prometheus::{proto::MetricFamily, IntCounterVec};
 use reqwest::Client;
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -44,12 +44,14 @@ struct PermissionItem {
 
 #[derive(Debug, Clone)]
 pub struct PermissionRules {
-    overrides: HashMap<String, bool>,
+    overrides: HashMap<String, HashMap<String, bool>>,
 }
 
 impl PermissionRules {
-    fn allows(&self, tool: &str) -> bool {
-        self.overrides.get(tool).copied().unwrap_or(false)
+    fn allows(&self, server_id: &str, requested: &str, canonical: &str) -> bool {
+        self.overrides.get(server_id).is_some_and(|tools| {
+            tools.get(requested) == Some(&true) && tools.get(canonical) == Some(&true)
+        })
     }
 }
 
@@ -74,6 +76,7 @@ macro_rules! define_permission_deny_reasons {
 }
 
 define_permission_deny_reasons! {
+    ServerIdNotConfigured => "server_id_not_configured",
     PermissionAbsent => "permission_absent",
     PermissionCacheExpired => "permission_cache_expired",
     CpUnreachable => "cp_unreachable",
@@ -103,11 +106,12 @@ impl PermissionState {
     /// Both names need an explicit allow; a deny on either wins.
     pub(crate) fn deny_reason(
         &self,
+        server_id: &str,
         requested: &str,
         canonical: &str,
     ) -> Option<PermissionDenyReason> {
         match self {
-            Self::Fresh { rules, .. } if rules.allows(requested) && rules.allows(canonical) => None,
+            Self::Fresh { rules, .. } if rules.allows(server_id, requested, canonical) => None,
             Self::Fresh { .. } => Some(PermissionDenyReason::PermissionAbsent),
             Self::Stale { .. } => Some(PermissionDenyReason::PermissionCacheExpired),
             Self::Unavailable { reason } => Some(*reason),
@@ -240,8 +244,13 @@ impl ToolPermissionService {
     ///
     /// Requires an explicit allow in a complete fresh policy.
     /// Missing permissions and stale or unavailable policy deny.
-    pub async fn is_tool_allowed(&self, tenant_id: &str, tool_name: &str) -> bool {
-        self.is_tool_call_allowed(tenant_id, tool_name, tool_name)
+    pub async fn is_tool_allowed(
+        &self,
+        tenant_id: &str,
+        server_id: Option<&str>,
+        tool_name: &str,
+    ) -> bool {
+        self.is_tool_call_allowed(tenant_id, server_id, tool_name, tool_name)
             .await
     }
 
@@ -252,12 +261,16 @@ impl ToolPermissionService {
     pub async fn check_tool_permission_decision(
         &self,
         tenant_id: &str,
+        server_id: Option<&str>,
         requested_name: &str,
         canonical_name: &str,
     ) -> Option<PermissionDenyReason> {
+        let Some(server_id) = server_id.map(str::trim).filter(|id| !id.is_empty()) else {
+            return Some(PermissionDenyReason::ServerIdNotConfigured);
+        };
         self.permission_state_for_decision(tenant_id)
             .await
-            .deny_reason(requested_name, canonical_name)
+            .deny_reason(server_id, requested_name, canonical_name)
     }
 
     /// Load the verified tenant state once for one or more quiet decisions.
@@ -287,11 +300,12 @@ impl ToolPermissionService {
     pub async fn is_tool_call_allowed(
         &self,
         tenant_id: &str,
+        server_id: Option<&str>,
         requested_name: &str,
         canonical_name: &str,
     ) -> bool {
         match self
-            .check_tool_permission_decision(tenant_id, requested_name, canonical_name)
+            .check_tool_permission_decision(tenant_id, server_id, requested_name, canonical_name)
             .await
         {
             None => true,
@@ -299,6 +313,7 @@ impl ToolPermissionService {
                 warn!(
                     audit_event = "tool_call_denied",
                     tenant_id = %tenant_id,
+                    mcp_server_id = ?server_id,
                     tool_name = %canonical_name,
                     requested_name = %requested_name,
                     reason = %reason.as_str(),
@@ -700,17 +715,15 @@ impl ToolPermissionService {
         if items.len() > 5000 {
             return Err(PermissionDenyReason::PolicyArtifactInvalid);
         }
-        let mut seen = HashSet::new();
-        let mut overrides = HashMap::new();
+        let mut overrides: HashMap<_, HashMap<_, _>> = HashMap::new();
         for item in items {
-            if item.mcp_server.trim().is_empty()
-                || item.tool.trim().is_empty()
-                || !seen.insert((item.mcp_server, item.tool.clone()))
-            {
+            if item.mcp_server.trim().is_empty() || item.tool.trim().is_empty() {
                 return Err(PermissionDenyReason::PolicyArtifactInvalid);
             }
-            let entry = overrides.entry(item.tool).or_insert(true);
-            *entry &= item.allowed;
+            let tools = overrides.entry(item.mcp_server).or_default();
+            if tools.insert(item.tool, item.allowed).is_some() {
+                return Err(PermissionDenyReason::PolicyArtifactInvalid);
+            }
         }
         let remaining = (verified.expires_at - Utc::now())
             .to_std()
@@ -741,6 +754,9 @@ pub(crate) mod tests {
     use crate::auth::jwt::tests::policy;
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const S1: Option<&str> = Some("s1");
+    const SRV1: Option<&str> = Some("srv1");
 
     pub(crate) async fn authenticated_service(
         server: &MockServer,
@@ -812,12 +828,12 @@ pub(crate) mod tests {
         let svc = ToolPermissionService::new(Client::new(), &server.uri(), Duration::from_secs(60))
             .with_auth(Arc::new(secret_client))
             .with_trust_store(Some(test_trust_store()));
-        assert!(!svc.is_tool_allowed("tenant1", "allowed_tool").await);
+        assert!(!svc.is_tool_allowed("tenant1", S1, "allowed_tool").await);
         assert_eq!(svc.readiness_failure_reason(), Some("cp_unauthorized"));
         assert!(server.received_requests().await.unwrap().is_empty());
 
         let svc = authenticated_service(&server, Duration::from_secs(60)).await;
-        assert!(svc.is_tool_allowed("tenant1", "allowed_tool").await);
+        assert!(svc.is_tool_allowed("tenant1", S1, "allowed_tool").await);
     }
 
     #[tokio::test]
@@ -831,8 +847,8 @@ pub(crate) mod tests {
             .mount(&server)
             .await;
         let svc = authenticated_service(&server, Duration::from_secs(60)).await;
-        assert!(svc.is_tool_allowed("tenant1", "allowed_tool").await);
-        assert!(!svc.is_tool_allowed("tenant1", "unlisted_tool").await);
+        assert!(svc.is_tool_allowed("tenant1", S1, "allowed_tool").await);
+        assert!(!svc.is_tool_allowed("tenant1", S1, "unlisted_tool").await);
     }
 
     pub(crate) fn test_trust_store() -> Arc<PolicyTrustStore> {
@@ -876,7 +892,7 @@ pub(crate) mod tests {
 
         let svc = authenticated_service(&server, Duration::from_secs(60)).await;
 
-        assert!(!svc.is_tool_allowed("tenant1", "any_tool").await);
+        assert!(!svc.is_tool_allowed("tenant1", SRV1, "any_tool").await);
     }
 
     // regression for CAB-2227
@@ -893,7 +909,7 @@ pub(crate) mod tests {
 
         let svc = authenticated_service(&server, Duration::from_secs(60)).await;
 
-        assert!(!svc.is_tool_allowed("tenant1", "unknown_tool").await);
+        assert!(!svc.is_tool_allowed("tenant1", SRV1, "unknown_tool").await);
     }
 
     // regression for CAB-2227
@@ -902,7 +918,7 @@ pub(crate) mod tests {
         let server = MockServer::start().await;
         let mut svc = authenticated_service(&server, Duration::from_secs(60)).await;
         svc.base_url = "http://127.0.0.1:1".to_string();
-        assert!(!svc.is_tool_allowed("tenant1", "any_tool").await);
+        assert!(!svc.is_tool_allowed("tenant1", SRV1, "any_tool").await);
         assert!(server
             .received_requests()
             .await
@@ -930,12 +946,12 @@ pub(crate) mod tests {
         let svc = authenticated_service(&server, Duration::from_millis(1)).await;
 
         // Cold fetch from a healthy CP populates the cache.
-        assert!(svc.is_tool_allowed("tenant1", "ok_tool").await);
+        assert!(svc.is_tool_allowed("tenant1", SRV1, "ok_tool").await);
         tokio::time::sleep(Duration::from_millis(20)).await;
 
         // Cache expired AND the refetch fails: the gateway must stay
         // fail-closed and deny (Stale).
-        assert!(!svc.is_tool_allowed("tenant1", "ok_tool").await);
+        assert!(!svc.is_tool_allowed("tenant1", SRV1, "ok_tool").await);
     }
 
     // regression for CAB-2227
@@ -957,12 +973,12 @@ pub(crate) mod tests {
         let svc = authenticated_service(&server, Duration::from_millis(1)).await;
 
         // Cold fetch — allowed.
-        assert!(svc.is_tool_allowed("tenant1", "ok_tool").await);
+        assert!(svc.is_tool_allowed("tenant1", SRV1, "ok_tool").await);
         tokio::time::sleep(Duration::from_millis(20)).await;
 
         // Cache expired but CP is reachable: an expired entry must trigger a
         // refetch, not a spurious deny. The legitimate call still succeeds.
-        assert!(svc.is_tool_allowed("tenant1", "ok_tool").await);
+        assert!(svc.is_tool_allowed("tenant1", SRV1, "ok_tool").await);
     }
 
     #[tokio::test]
@@ -979,9 +995,9 @@ pub(crate) mod tests {
 
         let svc = authenticated_service(&server, Duration::from_secs(60)).await;
 
-        assert!(!svc.is_tool_allowed("tenant1", "blocked_tool").await);
-        assert!(svc.is_tool_allowed("tenant1", "ok_tool").await);
-        assert!(!svc.is_tool_allowed("tenant1", "unknown_tool").await);
+        assert!(!svc.is_tool_allowed("tenant1", SRV1, "blocked_tool").await);
+        assert!(svc.is_tool_allowed("tenant1", SRV1, "ok_tool").await);
+        assert!(!svc.is_tool_allowed("tenant1", SRV1, "unknown_tool").await);
     }
 
     #[tokio::test]
@@ -998,32 +1014,58 @@ pub(crate) mod tests {
 
         let svc = authenticated_service(&server, Duration::from_secs(60)).await;
 
-        assert!(!svc.is_tool_allowed("tenant1", "cached_tool").await);
-        assert!(!svc.is_tool_allowed("tenant1", "cached_tool").await);
+        assert!(!svc.is_tool_allowed("tenant1", S1, "cached_tool").await);
+        assert!(!svc.is_tool_allowed("tenant1", S1, "cached_tool").await);
     }
 
     #[tokio::test]
-    async fn regression_complete_signed_policy_keeps_cross_server_deny_precedence() {
-        let server = MockServer::start().await;
-        let service = authenticated_service(&server, Duration::from_secs(60)).await;
+    async fn regression_complete_signed_policy_keeps_server_decisions_independent() {
+        let files = tempfile::tempdir().unwrap();
+        let service = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60))
+            .with_local_artifacts_dir(files.path())
+            .with_trust_store(Some(test_trust_store()));
         let mut items = Vec::new();
         for index in 0..120 {
-            items.push(serde_json::json!({"mcp_server_id": "first",
-                "tool_name": format!("allowed_{index}"), "allowed": true}));
+            items.push(serde_json::json!({"mcp_server": "first",
+                "tool": format!("allowed_{index}"), "allowed": true}));
         }
         items.extend([
-            serde_json::json!({"mcp_server_id": "first", "tool_name": "blocked", "allowed": true}),
-            serde_json::json!({"mcp_server_id": "second", "tool_name": "blocked", "allowed": false}),
+            serde_json::json!({"mcp_server": "first", "tool": "blocked", "allowed": true}),
+            serde_json::json!({"mcp_server": "second", "tool": "blocked", "allowed": false}),
         ]);
-        Mock::given(method("GET"))
-            .and(path("/v1/tenants/tenant-a/tool-permissions/artifact"))
-            .respond_with(permissions_response(serde_json::json!(items)))
-            .expect(1)
-            .mount(&server)
-            .await;
-        assert!(!service.is_tool_allowed("tenant-a", "blocked").await);
-        assert!(service.is_tool_allowed("tenant-a", "allowed_119").await);
-        assert!(!service.is_tool_allowed("tenant-a", "unlisted").await);
+        std::fs::write(
+            files.path().join("tenant-a.jws"),
+            policy::artifact("tenant-a", serde_json::json!(items)),
+        )
+        .unwrap();
+        assert!(
+            service
+                .is_tool_allowed("tenant-a", Some("first"), "blocked")
+                .await
+        );
+        assert!(
+            !service
+                .is_tool_allowed("tenant-a", Some("second"), "blocked")
+                .await
+        );
+        for server_id in [None, Some(" ")] {
+            assert_eq!(
+                service
+                    .check_tool_permission_decision("tenant-a", server_id, "blocked", "blocked")
+                    .await,
+                Some(PermissionDenyReason::ServerIdNotConfigured)
+            );
+        }
+        assert!(
+            service
+                .is_tool_allowed("tenant-a", Some("first"), "allowed_119")
+                .await
+        );
+        assert!(
+            !service
+                .is_tool_allowed("tenant-a", Some("first"), "unlisted")
+                .await
+        );
     }
 
     #[tokio::test]
@@ -1090,7 +1132,7 @@ pub(crate) mod tests {
                 .mount(&server)
                 .await;
             assert!(
-                !service.is_tool_allowed("tenant-a", "allowed").await,
+                !service.is_tool_allowed("tenant-a", S1, "allowed").await,
                 "{case}"
             );
             assert_eq!(
@@ -1118,11 +1160,11 @@ pub(crate) mod tests {
             )
             .mount(&server)
             .await;
-        assert!(service.is_tool_allowed("tenant-a", "allowed").await);
+        assert!(service.is_tool_allowed("tenant-a", S1, "allowed").await);
         assert_eq!(service.policy_readiness_failure(), None);
         tokio::time::sleep(Duration::from_millis(2050)).await;
         assert_eq!(service.policy_readiness_failure(), Some("policy_stale"));
-        assert!(!service.is_tool_allowed("tenant-a", "allowed").await);
+        assert!(!service.is_tool_allowed("tenant-a", S1, "allowed").await);
     }
 
     #[tokio::test]
@@ -1177,7 +1219,7 @@ pub(crate) mod tests {
         })
         .await
         .expect("renew while the original policy is still valid");
-        assert!(service.is_tool_allowed("tenant-a", "allowed").await);
+        assert!(service.is_tool_allowed("tenant-a", S1, "allowed").await);
         assert_eq!(service.policy_readiness_failure(), None);
     }
 
@@ -1211,7 +1253,7 @@ pub(crate) mod tests {
         service.load_policy("tenant-a").await.unwrap();
         tokio::time::sleep(Duration::from_millis(2050)).await;
         assert_eq!(service.policy_readiness_failure(), None);
-        assert!(service.is_tool_allowed("tenant-a", "allowed").await);
+        assert!(service.is_tool_allowed("tenant-a", S1, "allowed").await);
     }
 
     async fn assert_policies_from_two_replicas(newer_version: bool) {
@@ -1259,8 +1301,8 @@ pub(crate) mod tests {
                 .load_policy("tenant-a")
                 .await
                 .expect("valid policies from either replica must load");
-            assert!(service.is_tool_allowed("tenant-a", "allowed").await);
-            assert!(!service.is_tool_allowed("tenant-a", "unlisted").await);
+            assert!(service.is_tool_allowed("tenant-a", S1, "allowed").await);
+            assert!(!service.is_tool_allowed("tenant-a", S1, "unlisted").await);
             assert_eq!(service.policy_readiness_failure(), None);
         }
         replica_a.verify().await;
@@ -1298,7 +1340,7 @@ pub(crate) mod tests {
                 .expect(1)
                 .mount(&server)
                 .await;
-            assert!(!service.is_tool_allowed("tenant-a", "allowed").await);
+            assert!(!service.is_tool_allowed("tenant-a", S1, "allowed").await);
             assert_eq!(service.policy_readiness_failure(), None);
             service.cache.invalidate(&"tenant-a".to_owned());
             claims["permissions"][0]["allowed"] = serde_json::json!(true);
@@ -1318,7 +1360,7 @@ pub(crate) mod tests {
                 .mount(&server)
                 .await;
             assert!(
-                !service.is_tool_allowed("tenant-a", "allowed").await,
+                !service.is_tool_allowed("tenant-a", S1, "allowed").await,
                 "{case}"
             );
         }
@@ -1364,7 +1406,7 @@ pub(crate) mod tests {
                 .mount(&server)
                 .await;
             assert!(
-                !service.is_tool_allowed("tenant-a", "allowed").await,
+                !service.is_tool_allowed("tenant-a", S1, "allowed").await,
                 "{case}"
             );
         }
@@ -1392,7 +1434,7 @@ pub(crate) mod tests {
         });
         let result = tokio::time::timeout(
             Duration::from_secs(2),
-            service.is_tool_allowed("tenant-a", "allowed"),
+            service.is_tool_allowed("tenant-a", S1, "allowed"),
         )
         .await;
         task.abort();
@@ -1413,7 +1455,7 @@ pub(crate) mod tests {
             service.load_policy("tenant-a").await,
             Err(PermissionDenyReason::TrustSetNotLoaded)
         );
-        assert!(!service.is_tool_allowed("tenant-a", "allowed").await);
+        assert!(!service.is_tool_allowed("tenant-a", S1, "allowed").await);
         assert_eq!(
             service.policy_readiness_failure(),
             Some("trust_set_not_loaded")
@@ -1441,7 +1483,7 @@ pub(crate) mod tests {
         let service = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60))
             .with_local_artifacts_dir(dir.path())
             .with_trust_store(Some(trust.clone()));
-        assert!(service.is_tool_allowed("tenant-a", "allowed").await);
+        assert!(service.is_tool_allowed("tenant-a", S1, "allowed").await);
         std::fs::write(
             &path,
             VALID_JWKS.replace("cp-policy-202611-1", "cp-policy-202611-2"),
@@ -1465,7 +1507,7 @@ pub(crate) mod tests {
             "Signed tool policy refused"
         );
         assert_eq!(warnings[0]["fields"]["tenant_id"], "tenant-a");
-        assert!(!service.is_tool_allowed("tenant-a", "allowed").await);
+        assert!(!service.is_tool_allowed("tenant-a", S1, "allowed").await);
     }
 
     #[tokio::test]
@@ -1498,7 +1540,11 @@ pub(crate) mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        assert!(service.is_tool_allowed("tenant-a", "allowed").await);
+        assert!(
+            service
+                .is_tool_allowed("tenant-a", Some("fixture"), "allowed")
+                .await
+        );
         let requests = server.received_requests().await.unwrap();
         assert_eq!(
             requests.iter().filter(|r| r.url.path() == "/token").count(),
@@ -1528,13 +1574,13 @@ pub(crate) mod tests {
             .await
             .with_trust_store(Some(trust.clone()));
         assert_eq!(svc.readiness_failure_reason(), Some("trust_set_not_loaded"));
-        assert!(!svc.is_tool_allowed("tenant1", "ok_tool").await);
+        assert!(!svc.is_tool_allowed("tenant1", SRV1, "ok_tool").await);
         assert!(server.received_requests().await.unwrap().is_empty());
 
         std::fs::write(dir.path().join("trust.json"), VALID_JWKS).unwrap();
         assert_eq!(trust.reload(), Ok(1));
         assert_eq!(svc.readiness_failure_reason(), None);
-        assert!(svc.is_tool_allowed("tenant1", "ok_tool").await);
+        assert!(svc.is_tool_allowed("tenant1", SRV1, "ok_tool").await);
     }
 
     #[tokio::test]
@@ -1547,7 +1593,7 @@ pub(crate) mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        assert!(!service.is_tool_allowed("tenant-a", "allowed").await);
+        assert!(!service.is_tool_allowed("tenant-a", S1, "allowed").await);
         assert_eq!(service.readiness_failure_reason(), Some("cp_unauthorized"));
         assert_eq!(
             server
@@ -1583,10 +1629,10 @@ pub(crate) mod tests {
                 .await;
             let svc = authenticated_service(&server, Duration::from_secs(60)).await;
             assert!(
-                !svc.is_tool_call_allowed("tenant1", "old_tool", "new_tool")
+                !svc.is_tool_call_allowed("tenant1", S1, "old_tool", "new_tool")
                     .await
             );
-            assert!(svc.is_tool_allowed("tenant1", "old_tool").await);
+            assert!(svc.is_tool_allowed("tenant1", S1, "old_tool").await);
         }
     }
 
@@ -1603,15 +1649,15 @@ pub(crate) mod tests {
             .await;
         let svc = authenticated_service(&server, Duration::from_secs(60)).await;
         assert!(
-            !svc.is_tool_call_allowed("tenant1", "old_tool", "new_tool")
+            !svc.is_tool_call_allowed("tenant1", S1, "old_tool", "new_tool")
                 .await
         );
         // The canonical name keeps working under its own allow.
         assert!(
-            svc.is_tool_call_allowed("tenant1", "new_tool", "new_tool")
+            svc.is_tool_call_allowed("tenant1", S1, "new_tool", "new_tool")
                 .await
         );
-        assert!(svc.is_tool_allowed("tenant1", "new_tool").await);
+        assert!(svc.is_tool_allowed("tenant1", S1, "new_tool").await);
     }
 
     /// Serve `reply` to exactly one `GET /v1/tenants/*/tool-permissions/artifact` request.
@@ -1644,7 +1690,7 @@ pub(crate) mod tests {
             svc.load_policy("tenant1").await,
             Err(PermissionDenyReason::CpUnreachable)
         );
-        assert!(!svc.is_tool_allowed("tenant1", "any_tool").await);
+        assert!(!svc.is_tool_allowed("tenant1", SRV1, "any_tool").await);
         assert_eq!(svc.policy_readiness_failure(), Some("policy_not_loaded"));
     }
 
@@ -1663,8 +1709,8 @@ pub(crate) mod tests {
 
         assert_eq!(svc.load_policy("tenant1").await, Ok(()));
         assert_eq!(svc.policy_readiness_failure(), None);
-        assert!(svc.is_tool_allowed("tenant1", "ok_tool").await);
-        assert!(!svc.is_tool_allowed("tenant1", "other_tool").await);
+        assert!(svc.is_tool_allowed("tenant1", SRV1, "ok_tool").await);
+        assert!(!svc.is_tool_allowed("tenant1", SRV1, "other_tool").await);
     }
 
     fn encode_policy_metrics(service: &ToolPermissionService) -> String {
@@ -1774,7 +1820,7 @@ pub(crate) mod tests {
             .lines()
             .any(|line| line == r#"stoa_tool_policy_readiness{reason="policy_stale"} 1"#));
         assert_eq!(svc.policy_readiness_failure(), Some("policy_stale"));
-        assert!(!svc.is_tool_allowed("tenant1", "ok_tool").await);
+        assert!(!svc.is_tool_allowed("tenant1", SRV1, "ok_tool").await);
         assert_eq!(
             svc.readiness_failure_reason(),
             Some("permission_cache_expired")
@@ -1795,7 +1841,7 @@ pub(crate) mod tests {
         .await
         .expect("startup loader must load the policy");
         // The first call is served from the warmed cache: still one fetch.
-        assert!(svc.is_tool_allowed("tenant1", "ok_tool").await);
+        assert!(svc.is_tool_allowed("tenant1", SRV1, "ok_tool").await);
     }
 
     #[test]
@@ -1815,8 +1861,8 @@ pub(crate) mod tests {
             .mount(&server)
             .await;
         let svc = authenticated_service(&server, Duration::from_secs(60)).await;
-        assert!(!svc.is_tool_allowed("", "ok_tool").await);
-        assert!(!svc.is_tool_allowed("   ", "ok_tool").await);
+        assert!(!svc.is_tool_allowed("", SRV1, "ok_tool").await);
+        assert!(!svc.is_tool_allowed("   ", SRV1, "ok_tool").await);
         assert!(
             server.received_requests().await.unwrap().is_empty(),
             "a blank tenant must not be authorized from a Control Plane allow"
@@ -1841,10 +1887,10 @@ pub(crate) mod tests {
             .mount(&server)
             .await;
         let svc = authenticated_service(&server, Duration::from_secs(60)).await;
-        assert!(svc.is_tool_allowed("tenant-a", "ok_tool").await);
-        assert!(svc.is_tool_allowed("tenant-a", "ok_tool").await);
-        assert!(!svc.is_tool_allowed("tenant-b", "ok_tool").await);
-        assert!(!svc.is_tool_allowed("tenant-b", "ok_tool").await);
+        assert!(svc.is_tool_allowed("tenant-a", SRV1, "ok_tool").await);
+        assert!(svc.is_tool_allowed("tenant-a", SRV1, "ok_tool").await);
+        assert!(!svc.is_tool_allowed("tenant-b", SRV1, "ok_tool").await);
+        assert!(!svc.is_tool_allowed("tenant-b", SRV1, "ok_tool").await);
     }
 
     #[tokio::test]
@@ -1896,15 +1942,18 @@ pub(crate) mod tests {
         assert!(metrics.lines().any(|line| line == failed_load));
 
         assert_eq!(svc.policy_readiness_failure(), None);
-        assert!(svc.is_tool_allowed("tenant-local", "ok_tool").await);
-        assert!(!svc.is_tool_allowed("tenant-local", "other_tool").await);
+        assert!(svc.is_tool_allowed("tenant-local", SRV1, "ok_tool").await);
+        assert!(
+            !svc.is_tool_allowed("tenant-local", SRV1, "other_tool")
+                .await
+        );
 
         let mut cached = svc.cache.get("tenant-local").unwrap();
         cached.expires_at = Instant::now();
         svc.cache.insert("tenant-local".to_owned(), cached);
         std::fs::remove_file(artifact_path).unwrap();
         assert_eq!(
-            svc.check_tool_permission_decision("tenant-local", "ok_tool", "ok_tool")
+            svc.check_tool_permission_decision("tenant-local", SRV1, "ok_tool", "ok_tool")
                 .await,
             Some(PermissionDenyReason::PermissionCacheExpired)
         );
@@ -1912,7 +1961,13 @@ pub(crate) mod tests {
             line == r#"stoa_tool_policy_refresh_failures_total{reason="permission_absent"} 2"#
         }));
 
-        assert!(!svc.is_tool_allowed("tenant-tampered", "ok_tool").await);
-        assert!(!svc.is_tool_allowed("../tenant-local", "ok_tool").await);
+        assert!(
+            !svc.is_tool_allowed("tenant-tampered", SRV1, "ok_tool")
+                .await
+        );
+        assert!(
+            !svc.is_tool_allowed("../tenant-local", SRV1, "ok_tool")
+                .await
+        );
     }
 }

@@ -16,13 +16,14 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::instrument::WithSubscriber;
 use tracing::{debug, error, instrument, warn, Instrument};
 
 use crate::auth::strong_auth::{filter_admin_scope, validate_privileged_claims};
+use crate::config::Config;
 use crate::control_plane::{
     tool_permissions::PermissionState, ToolPermissionService, ToolProxyClient,
 };
@@ -189,7 +190,12 @@ pub(crate) async fn check_tool_permission(
         .as_ref()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     if permissions
-        .is_tool_call_allowed(tenant_id, requested_name, canonical_name)
+        .is_tool_call_allowed(
+            tenant_id,
+            state.config.mcp_tool_server_id(canonical_name),
+            requested_name,
+            canonical_name,
+        )
         .await
     {
         Ok(())
@@ -211,7 +217,12 @@ pub(crate) async fn check_tool_permission_quiet(
         .as_ref()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     if permissions
-        .check_tool_permission_decision(tenant_id, requested_name, canonical_name)
+        .check_tool_permission_decision(
+            tenant_id,
+            state.config.mcp_tool_server_id(canonical_name),
+            requested_name,
+            canonical_name,
+        )
         .await
         .is_none()
     {
@@ -230,15 +241,23 @@ pub(super) async fn list_permitted_tools(state: &AppState, tenant_id: &str) -> V
         }
         return Vec::new();
     };
+    if !state.config.has_mcp_tool_server_ids() {
+        return Vec::new();
+    }
     let permission_state = permissions.permission_state_for_decision(tenant_id).await;
     state
         .tool_registry
         .list(Some(tenant_id))
         .into_iter()
         .filter(|tool| {
-            permission_state
-                .deny_reason(&tool.name, &tool.name)
-                .is_none()
+            state
+                .config
+                .mcp_tool_server_id(&tool.name)
+                .is_some_and(|id| {
+                    permission_state
+                        .deny_reason(id, &tool.name, &tool.name)
+                        .is_none()
+                })
         })
         .collect()
 }
@@ -258,6 +277,8 @@ fn require_admin_action(
 /// Authorization dependencies for the native tool catalog, which lives inside the registry.
 pub struct ToolCatalogAuthorization {
     tool_permissions: Option<Arc<ToolPermissionService>>,
+    mcp_server_id: Option<String>,
+    mcp_tool_server_ids: BTreeMap<String, String>,
     guardrail_policy_store: Arc<GuardrailPolicyStore>,
     uac_enforcer: Arc<UacEnforcer>,
     federation_cache: Arc<FederationCache>,
@@ -290,6 +311,8 @@ impl ToolCatalogAuthorization {
     pub fn from_state(state: &AppState) -> Self {
         Self {
             tool_permissions: state.tool_permissions.clone(),
+            mcp_server_id: state.config.mcp_server_id.clone(),
+            mcp_tool_server_ids: state.config.mcp_tool_server_ids.clone(),
             guardrail_policy_store: state.guardrail_policy_store.clone(),
             uac_enforcer: state.uac_enforcer.clone(),
             federation_cache: state.federation_cache.clone(),
@@ -390,11 +413,14 @@ impl ToolCatalogAuthorization {
                     .guardrail_policy_store
                     .is_tool_allowed(&ctx.tenant_id, name)
         };
-        access
-            .permissions
-            .as_ref()
-            .is_none_or(|state| state.deny_reason(requested, canonical).is_none())
-            && name_allowed(canonical)
+        access.permissions.as_ref().is_none_or(|state| {
+            Config::resolve_mcp_tool_server_id(
+                self.mcp_server_id.as_deref(),
+                &self.mcp_tool_server_ids,
+                canonical,
+            )
+            .is_some_and(|id| state.deny_reason(id, requested, canonical).is_none())
+        }) && name_allowed(canonical)
             && (requested == canonical || name_allowed(requested))
             && require_admin_action(ctx.admin_authorization, tool.required_action()).is_ok()
             && check_tool_policy_with(&self.uac_enforcer, tool, ctx).is_ok()

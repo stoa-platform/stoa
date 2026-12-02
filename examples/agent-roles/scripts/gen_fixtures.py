@@ -368,13 +368,10 @@ def main() -> None:
     tool_policy_payload = {
         **policy_identity,
         "permissions": [
-            {"mcp_server": "poc-payments", "tool": t, "allowed": True} for t in tenant_tools
+            *({"mcp_server": "poc-payments", "tool": t, "allowed": True} for t in tenant_tools),
+            {"mcp_server": "poc-access", "tool": "stoa_security", "allowed": True},
         ],
     }
-    if jalon4_variant:
-        tool_policy_payload["permissions"].append(
-            {"mcp_server": "poc-access", "tool": "stoa_security", "allowed": True}
-        )
     (runtime_dir / "policies" / "acme.jws").write_text(
         sign_jws(priv, "stoa-tool-policy+jws", kid, tool_policy_payload) + "\n",
         encoding="utf-8",

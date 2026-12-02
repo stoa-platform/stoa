@@ -14,6 +14,7 @@ use figment::{
     providers::{Env, Format, Serialized, Yaml},
     Figment,
 };
+use std::collections::BTreeMap;
 use thiserror::Error;
 use tracing::info;
 
@@ -109,6 +110,12 @@ pub enum ConfigError {
     )]
     McpAudienceRequired,
 
+    #[error("configure either STOA_MCP_SERVER_ID or STOA_MCP_TOOL_SERVER_IDS")]
+    ConflictingMcpToolServerIds,
+
+    #[error("STOA_MCP_TOOL_SERVER_IDS requires non-blank tool names and server IDs")]
+    InvalidMcpToolServerIds,
+
     #[error("ext_authz in prod requires STOA_EXT_AUTHZ_AUDIENCE and non-empty STOA_EXT_AUTHZ_REQUIRED_SCOPES")]
     ExtAuthzProfileRequired,
 
@@ -121,10 +128,48 @@ fn non_empty_trimmed(value: &Option<String>) -> Option<&str> {
     value.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
+fn normalize_mcp_server_id(id: &str) -> String {
+    let id = id.trim();
+    match uuid::Uuid::parse_str(id) {
+        Ok(uuid) => uuid.to_string(),
+        Err(_) => id.to_owned(),
+    }
+}
+
 impl Config {
     /// Control plane URL after trimming whitespace and treating blank as unset.
     pub fn normalized_control_plane_url(&self) -> Option<&str> {
         non_empty_trimmed(&self.control_plane_url)
+    }
+
+    pub(crate) fn serves_mcp_tools(&self) -> bool {
+        self.gateway_mode.supports_mcp() || self.poc_agents_enabled
+    }
+
+    pub(crate) fn has_mcp_tool_server_ids(&self) -> bool {
+        non_empty_trimmed(&self.mcp_server_id).is_some() || !self.mcp_tool_server_ids.is_empty()
+    }
+
+    pub(crate) fn mcp_tool_server_id(&self, canonical_name: &str) -> Option<&str> {
+        Self::resolve_mcp_tool_server_id(
+            self.mcp_server_id.as_deref(),
+            &self.mcp_tool_server_ids,
+            canonical_name,
+        )
+    }
+
+    pub(crate) fn resolve_mcp_tool_server_id<'a>(
+        default_id: Option<&'a str>,
+        tool_ids: &'a BTreeMap<String, String>,
+        canonical_name: &str,
+    ) -> Option<&'a str> {
+        let id = if tool_ids.is_empty() {
+            default_id?
+        } else {
+            tool_ids.get(canonical_name)?.as_str()
+        };
+        let id = id.trim();
+        (!id.is_empty()).then_some(id)
     }
 
     /// Return the Keycloak backend URL for service-to-service calls.
@@ -217,6 +262,11 @@ impl Config {
         ]));
 
         let mut config: Config = figment.extract()?;
+        config.mcp_server_id =
+            non_empty_trimmed(&config.mcp_server_id).map(normalize_mcp_server_id);
+        for id in config.mcp_tool_server_ids.values_mut() {
+            *id = normalize_mcp_server_id(id);
+        }
         config.environment_explicit = explicit_figment
             .find_value("environment")
             .ok()
@@ -317,6 +367,18 @@ impl Config {
             .is_none_or(|audience| audience.trim().is_empty());
         if mcp_audience_missing && self.environment == super::Environment::Prod {
             return Err(ConfigError::McpAudienceRequired);
+        }
+
+        if !self.mcp_tool_server_ids.is_empty() && non_empty_trimmed(&self.mcp_server_id).is_some()
+        {
+            return Err(ConfigError::ConflictingMcpToolServerIds);
+        }
+        if self
+            .mcp_tool_server_ids
+            .iter()
+            .any(|(name, id)| name.trim().is_empty() || name.trim() != name || id.trim().is_empty())
+        {
+            return Err(ConfigError::InvalidMcpToolServerIds);
         }
 
         if self.ext_authz_grpc_addr.is_some() {
@@ -563,6 +625,48 @@ mod tests {
             let config = Config::load().expect("load");
             assert_eq!(config.mcp_audience.as_deref(), Some("stoa-mcp"));
             config.validate().expect("audience set");
+            Ok(())
+        });
+    }
+
+    #[test]
+    #[allow(clippy::result_large_err)] // figment::Jail closure returns Result<(), figment::Error>
+    fn test_tool_server_ids_from_environment() {
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            jail.set_env(
+                "STOA_MCP_SERVER_ID",
+                "  29DC96D7-EAC0-4DC4-A775-B8B8DD1322A5  ",
+            );
+            let config = Config::load().expect("load default server ID");
+            assert_eq!(
+                config.mcp_tool_server_id("example"),
+                Some("29dc96d7-eac0-4dc4-a775-b8b8dd1322a5")
+            );
+
+            jail.set_env("STOA_MCP_SERVER_ID", " ");
+            jail.set_env(
+                "STOA_MCP_TOOL_SERVER_IDS",
+                r#"{"Case_Sensitive":" POC-Slug ","other":"29DC96D7-EAC0-4DC4-A775-B8B8DD1322A5"}"#,
+            );
+            let config = Config::load().expect("load tool server IDs");
+            assert_eq!(
+                config.mcp_tool_server_id("Case_Sensitive"),
+                Some("POC-Slug")
+            );
+            assert_eq!(
+                config.mcp_tool_server_id("other"),
+                Some("29dc96d7-eac0-4dc4-a775-b8b8dd1322a5")
+            );
+            assert_eq!(config.mcp_tool_server_id("case_sensitive"), None);
+            config.validate().expect("blank default with a tool map");
+
+            jail.set_env("STOA_MCP_SERVER_ID", "default-server");
+            let config = Config::load().expect("load conflicting server settings");
+            assert!(matches!(
+                config.validate(),
+                Err(ConfigError::ConflictingMcpToolServerIds)
+            ));
             Ok(())
         });
     }

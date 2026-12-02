@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.17.4](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.17.3...control-plane-api-v1.17.4) (2026-12-02)
+
+
+### Bug Fixes
+
+* **control-plane:** apply ticket acceptance criteria (CAB-2763) ([#3345](https://github.com/stoa-platform/stoa/issues/3345)) ([ebe60dd](https://github.com/stoa-platform/stoa/commit/ebe60dd2a0e986e3be7ce301a486c281fcefbf90))
+* **control-plane:** apply ticket acceptance criteria (CAB-2774) ([#3350](https://github.com/stoa-platform/stoa/issues/3350)) ([3fa222b](https://github.com/stoa-platform/stoa/commit/3fa222bb78c3b65bc57ba19f07749b1b25a5995f))
+
 ## [1.17.3](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.17.2...control-plane-api-v1.17.3) (2026-12-02)
 
 

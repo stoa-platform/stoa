@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.39](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.38...stoa-gateway-v0.9.39) (2026-12-02)
+
+
+### Bug Fixes
+
+* **gateway:** apply ticket acceptance criteria (CAB-2759) ([#3332](https://github.com/stoa-platform/stoa/issues/3332)) ([aef98b0](https://github.com/stoa-platform/stoa/commit/aef98b06005abd86ede7c0e1c489e8103b521daa))
+
 ## [0.9.38](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.37...stoa-gateway-v0.9.38) (2026-12-02)
 
 

@@ -2,7 +2,7 @@ name: Regression Guard
 
 on:
   pull_request:
-    types: [opened, synchronize]
+    types: [opened, synchronize, edited]
   merge_group:
 
 permissions:
@@ -14,6 +14,7 @@ jobs:
     name: Regression Test Guard
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    if: github.event.action != 'edited' || github.event.changes.title || github.event.changes.body
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -24,7 +25,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
           BASE_REF: ${{ github.base_ref }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
@@ -46,6 +46,7 @@ jobs:
           fi
 
           # Detect if this PR is a bug fix
+          PR_TITLE=$(gh pr view "$PR_NUMBER" --json title -q '.title' 2>/dev/null || echo "")
           PR_BODY=$(gh pr view "$PR_NUMBER" --json body -q '.body' 2>/dev/null || echo "")
 
           IS_FIX="false"

@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/stoa-platform/stoa/compare/portal-v1.4.2...portal-v1.5.0) (2026-12-02)
+
+
+### Features
+
+* **portal:** add tests usage components (CAB-2770) ([#3340](https://github.com/stoa-platform/stoa/issues/3340)) ([4af7e98](https://github.com/stoa-platform/stoa/commit/4af7e983f26b3b39b5c59d3502fd7d8a67cd78e9))
+
 ## [1.4.2](https://github.com/stoa-platform/stoa/compare/portal-v1.4.1...portal-v1.4.2) (2026-11-30)
 
 

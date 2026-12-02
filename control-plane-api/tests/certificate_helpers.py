@@ -11,10 +11,10 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
 
-def make_cert_pem(not_before: datetime, not_after: datetime) -> str:
+def make_cert_pem(not_before: datetime, not_after: datetime, *, common_name: str = "test.example.com") -> str:
     """Generate a self-signed test certificate and return its public PEM."""
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test.example.com")])
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
     cert = (
         x509.CertificateBuilder()
         .subject_name(subject)

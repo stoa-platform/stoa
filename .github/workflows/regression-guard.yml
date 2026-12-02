@@ -14,7 +14,6 @@ jobs:
     name: Regression Test Guard
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.event.action != 'edited' || github.event.changes.title || github.event.changes.body
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -46,8 +45,14 @@ jobs:
           fi
 
           # Detect if this PR is a bug fix
-          PR_TITLE=$(gh pr view "$PR_NUMBER" --json title -q '.title' 2>/dev/null || echo "")
-          PR_BODY=$(gh pr view "$PR_NUMBER" --json body -q '.body' 2>/dev/null || echo "")
+          if ! PR_TITLE=$(gh pr view "$PR_NUMBER" --json title -q '.title'); then
+            echo "::error::Failed to read PR title via gh pr view (PR #${PR_NUMBER})"
+            exit 1
+          fi
+          if ! PR_BODY=$(gh pr view "$PR_NUMBER" --json body -q '.body'); then
+            echo "::error::Failed to read PR body via gh pr view (PR #${PR_NUMBER})"
+            exit 1
+          fi
 
           IS_FIX="false"
 

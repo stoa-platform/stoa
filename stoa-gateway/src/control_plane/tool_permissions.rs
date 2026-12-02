@@ -2014,7 +2014,10 @@ pub(crate) mod tests {
             {"mcp_server": "first", "tool": "query", "allowed": true},
             {"mcp_server": "second", "tool": "other", "allowed": true}
         ]));
-        assert_eq!(local_decision(&service, "first", "query", "query").await, None);
+        assert_eq!(
+            local_decision(&service, "first", "query", "query").await,
+            None
+        );
         // "second" has rules but no entry for this tool; "third" has no rules at all.
         for server_id in ["second", "third"] {
             assert_eq!(
@@ -2041,7 +2044,10 @@ pub(crate) mod tests {
                 "server {server_id}"
             );
         }
-        assert_eq!(local_decision(&service, "first", "new_tool", "new_tool").await, None);
+        assert_eq!(
+            local_decision(&service, "first", "new_tool", "new_tool").await,
+            None
+        );
     }
 
     #[tokio::test]
@@ -2049,7 +2055,10 @@ pub(crate) mod tests {
         let (_files, service) = local_policy_service(serde_json::json!([
             {"mcp_server": "Srv-A", "tool": "Read_File", "allowed": true}
         ]));
-        assert_eq!(local_decision(&service, "Srv-A", "Read_File", "Read_File").await, None);
+        assert_eq!(
+            local_decision(&service, "Srv-A", "Read_File", "Read_File").await,
+            None
+        );
         for (server_id, requested, canonical) in [
             ("Srv-A", "read_file", "read_file"),
             ("Srv-A", "READ_FILE", "READ_FILE"),

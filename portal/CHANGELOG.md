@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.3](https://github.com/stoa-platform/stoa/compare/portal-v1.6.2...portal-v1.6.3) (2026-12-02)
+
+
+### Bug Fixes
+
+* **portal:** expose service (CAB-2802) ([#3380](https://github.com/stoa-platform/stoa/issues/3380)) ([d23cbb2](https://github.com/stoa-platform/stoa/commit/d23cbb2306366cb5ac85f3634abbd3019b25cfbd))
+
 ## [1.6.2](https://github.com/stoa-platform/stoa/compare/portal-v1.6.1...portal-v1.6.2) (2026-12-02)
 
 

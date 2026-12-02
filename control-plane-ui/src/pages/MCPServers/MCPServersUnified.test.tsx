@@ -208,24 +208,45 @@ describe('MCPServersUnified', () => {
     expect(mockListConnectors).not.toHaveBeenCalled();
   });
 
-  it('hides Catalog and still defaults to Platform when the catalog flag is off', async ({
-    onTestFinished,
-  }) => {
-    featureFlags.enableMcpCatalog = false;
-    // The feature flag is read when the page module is evaluated.
-    vi.resetModules();
-    onTestFinished(() => {
-      featureFlags.enableMcpCatalog = true;
-      vi.resetModules();
-    });
-
-    const { MCPServersUnified: MCPServersWithoutCatalog } = await import('./MCPServersUnified');
+  it('lists platform servers when ?tab=platform', async () => {
     mockListServers.mockResolvedValueOnce(platformListing);
-    renderWithProviders(<MCPServersWithoutCatalog />, { route: '/mcp-servers' });
+    renderComponent('/mcp-servers?tab=platform');
 
     expect(await screen.findByRole('heading', { name: 'Platform Tools' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Catalog' })).not.toBeInTheDocument();
   });
+
+  it('calls syncTools for a platform server when Sync Tools is clicked', async () => {
+    mockListServers.mockResolvedValue(platformListing);
+    mockSyncTools.mockResolvedValueOnce({ synced_count: 0, removed_count: 0, tools: [] });
+    renderComponent('/mcp-servers?tab=platform');
+
+    const syncButton = await screen.findByRole('button', { name: 'Sync Tools' });
+    await act(async () => {
+      fireEvent.click(syncButton);
+    });
+
+    expect(mockSyncTools).toHaveBeenCalledExactlyOnceWith(platformServer.id);
+  });
+
+  it.for(['/mcp-servers', '/mcp-servers?tab=catalog'])(
+    'shows Platform and hides Catalog at %s when the catalog flag is off',
+    async (route, { onTestFinished }) => {
+      featureFlags.enableMcpCatalog = false;
+      // The feature flag is read when the page module is evaluated.
+      vi.resetModules();
+      onTestFinished(() => {
+        featureFlags.enableMcpCatalog = true;
+        vi.resetModules();
+      });
+
+      const { MCPServersUnified: MCPServersWithoutCatalog } = await import('./MCPServersUnified');
+      mockListServers.mockResolvedValue(platformListing);
+      renderWithProviders(<MCPServersWithoutCatalog />, { route });
+
+      expect(await screen.findByRole('heading', { name: 'Platform Tools' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Catalog' })).not.toBeInTheDocument();
+    }
+  );
 
   it('renders connector cards after switching to Catalog', async () => {
     renderComponent();
@@ -242,6 +263,7 @@ describe('MCPServersUnified', () => {
       expect(screen.getByText('My Linear')).toBeInTheDocument();
     });
     expect(screen.getByText('Custom API')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Platform' })).toBeInTheDocument();
   });
 
   it('switches from Platform to Custom Servers on click', async () => {
@@ -273,6 +295,7 @@ describe('MCPServersUnified', () => {
   it('filters Catalog cards by category', async () => {
     renderComponent('/mcp-servers?tab=catalog');
     await screen.findAllByRole('heading', { name: 'Linear' });
+    expect(screen.getByRole('button', { name: 'Platform' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Development' }));
 

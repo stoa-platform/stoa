@@ -298,7 +298,7 @@ class MCPSyncService:
         git_server_paths = set()
 
         try:
-            # 1. Get all servers from GitLab
+            # 1. Get all servers from the configured Git provider
             all_servers = await self.git_service.list_all_mcp_servers()
 
             for server_data in all_servers:

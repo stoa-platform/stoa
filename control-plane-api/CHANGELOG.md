@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.17.1](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.17.0...control-plane-api-v1.17.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **control-plane:** control plane make admin tenant routes (CAB-2747) ([#3316](https://github.com/stoa-platform/stoa/issues/3316)) ([26f918e](https://github.com/stoa-platform/stoa/commit/26f918e17d1c6ebd7f1cb229083ec247a9c9f82f))
+
 ## [1.17.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.16.4...control-plane-api-v1.17.0) (2026-12-01)
 
 

@@ -34,6 +34,7 @@ changes are covered by the version sections below and by the per-component
 - Accessibility improvements across the Console and the Developer Portal, including form labels bound to their controls (#2870, #2895).
 
 ### Fixed
+- Gateways evaluate signed MCP permissions by serving server and exact tool name. A deny on server B no longer blocks the same name on server A when A explicitly allows it. Configure `STOA_MCP_SERVER_ID` or `STOA_MCP_TOOL_SERVER_IDS` before rollout (CAB-2749).
 - Mask backend credentials and sensitive diagnostics in MCP connector administration. To edit a masked URL, enter its full replacement or leave the field blank to keep it (CAB-2395).
 - The gateway can start locally in development without a control plane or identity provider. When `STOA_ENVIRONMENT=dev` is set and no Keycloak or control-plane URL is configured, MCP tool listing is available under a restricted local identity. Staging and production stay fail-closed. `STOA_ENVIRONMENT` accepts only the literals `dev`, `staging`, and `prod`.
 

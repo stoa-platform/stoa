@@ -18,6 +18,16 @@ services:
       STOA_POLICY_TRUST_JWKS_FILE: "/etc/stoa/poc/trust-jwks.json"
       STOA_POLICY_LOCAL_ARTIFACTS_DIR: "/etc/stoa/poc/policies"
       STOA_POLICY_BOOT_TENANTS: "acme"
+      STOA_MCP_TOOL_SERVER_IDS: >-
+        {
+        "payments_list": "poc-payments",
+        "payments_opa_denied": "poc-payments",
+        "payments_redirect": "poc-payments",
+        "payments_outbound_blocked": "poc-payments",
+        "payments_fail": "poc-payments",
+        "payments_hidden": "poc-payments",
+        "stoa_security": "poc-access"
+        }
       STOA_POLICY_EXPECTED_ISSUER: "stoa-poc-policy"
       STOA_POLICY_AUDIENCE: "stoa-gateway"
       STOA_POC_AGENTS_ENABLED: "true"

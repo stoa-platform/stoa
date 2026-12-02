@@ -207,6 +207,21 @@ version floor and do not survive a restart. Use authenticated transport and
 environment-specific issuer/audience values when connecting to the Control Plane.
 Artifacts are limited to 1 MiB and at most one hour of signed validity.
 
+Use `STOA_MCP_SERVER_ID` for a single catalog server, or set
+`STOA_MCP_TOOL_SERVER_IDS` to a JSON object mapping each exact canonical tool name
+to its server ID. In YAML, use the `mcp_tool_server_ids` mapping. Use one setting
+per gateway. An alias uses its canonical tool's server and needs an explicit
+allow for both names on that server. Missing scope denies the tool. A gateway
+serving MCP with signed permissions and no configured scope also fails `/ready`
+and logs `server_id_not_configured`.
+
+Each catalog exposes one tool per exact name. Keep the catalogs separately
+addressable when two servers expose the same tool name.
+
+Use the server UUID from the Control Plane catalog. The gateway trims IDs and
+canonicalizes UUIDs at startup. Local signed PoC fixtures use case-sensitive slugs
+such as `poc-payments` and `poc-access`.
+
 Before rollout, provision the Control Plane signing key and key identifier,
 mount the corresponding gateway trust file, and configure startup policy tenants.
 The signing endpoint and an initial signed policy must be available to the gateway.

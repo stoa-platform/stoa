@@ -211,6 +211,7 @@ def main():
             "STOA_KEYCLOAK_CLIENT_ID": "mcp-smoke",
             "STOA_KEYCLOAK_CLIENT_KEY_PATH": str(service_key_path),
             "STOA_MCP_AUDIENCE": "mcp-smoke",
+            "STOA_MCP_SERVER_ID": "smoke",
             "STOA_CONTROL_PLANE_URL": base,
             "STOA_POLICY_TRUST_JWKS_FILE": str(policy_trust_path),
             "STOA_POLICY_EXPECTED_ISSUER": policy_issuer,

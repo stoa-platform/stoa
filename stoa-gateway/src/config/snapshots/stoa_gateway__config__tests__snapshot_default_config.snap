@@ -5,6 +5,8 @@ expression: "Config::default()"
 {
   "port": 8080,
   "host": "0.0.0.0",
+  "mcp_server_id": null,
+  "mcp_tool_server_ids": {},
   "allow_legacy_tenant_claim": false,
   "jwt_secret": null,
   "jwt_issuer": null,

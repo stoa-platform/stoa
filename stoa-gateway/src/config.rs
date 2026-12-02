@@ -6,6 +6,7 @@
 //! - Backward compatible with existing envy-based env vars
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -52,6 +53,16 @@ pub struct Config {
 
     #[serde(default = "default_host")]
     pub host: String,
+
+    /// Signed-policy server ID for a gateway serving a single MCP catalog.
+    /// Env: STOA_MCP_SERVER_ID.
+    #[serde(default)]
+    pub mcp_server_id: Option<String>,
+
+    /// Signed-policy server IDs keyed by exact canonical tool names.
+    /// Env: STOA_MCP_TOOL_SERVER_IDS (JSON object). Unmapped tools are denied.
+    #[serde(default, deserialize_with = "self::deserializers::string_map")]
+    pub mcp_tool_server_ids: BTreeMap<String, String>,
 
     // === Authentication ===
     /// Temporary compatibility with signed legacy `tenant` claims only.
@@ -1143,6 +1154,7 @@ impl fmt::Debug for Config {
             .field("jwt_issuer", &self.jwt_issuer)
             .field("keycloak_url", &self.keycloak_url)
             .field("mcp_audience", &self.mcp_audience)
+            .field("mcp_server_id", &self.mcp_server_id)
             .field("keycloak_client_key_path", &self.keycloak_client_key_path)
             .field("keycloak_client_key_id", &self.keycloak_client_key_id)
             .field(

@@ -451,7 +451,12 @@ pub(super) async fn read_permitted_tool_resource(
         return None;
     };
     if permissions
-        .check_tool_permission_decision(tenant_id, name, name)
+        .check_tool_permission_decision(
+            tenant_id,
+            state.config.mcp_tool_server_id(name),
+            name,
+            name,
+        )
         .await
         .is_some()
     {

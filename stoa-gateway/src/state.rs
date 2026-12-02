@@ -653,6 +653,16 @@ impl AppState {
                 })
         };
 
+        if tool_permissions.is_some()
+            && config.serves_mcp_tools()
+            && !config.has_mcp_tool_server_ids()
+        {
+            tracing::warn!(
+                reason = crate::control_plane::tool_permissions::PermissionDenyReason::ServerIdNotConfigured.as_str(),
+                "Set STOA_MCP_SERVER_ID or STOA_MCP_TOOL_SERVER_IDS to authorize signed tool permissions"
+            );
+        }
+
         // Dedicated local RS256 + DPoP auth for autonomous agent-roles PoC (separated from OIDC).
         let local_agent_auth = if config.poc_agents_enabled {
             let auth = crate::auth::local_agent_token::LocalAgentAuth::new()

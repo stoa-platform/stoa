@@ -1048,7 +1048,7 @@ pub(crate) mod tests {
                 .is_tool_allowed("tenant-a", Some("second"), "blocked")
                 .await
         );
-        for server_id in [None, Some(" ")] {
+        for server_id in [None, Some(""), Some(" ")] {
             assert_eq!(
                 service
                     .check_tool_permission_decision("tenant-a", server_id, "blocked", "blocked")
@@ -1632,6 +1632,11 @@ pub(crate) mod tests {
                 !svc.is_tool_call_allowed("tenant1", S1, "old_tool", "new_tool")
                     .await
             );
+            assert_eq!(
+                svc.check_tool_permission_decision("tenant1", S1, "old_tool", "new_tool")
+                    .await,
+                Some(PermissionDenyReason::PermissionAbsent)
+            );
             assert!(svc.is_tool_allowed("tenant1", S1, "old_tool").await);
         }
     }
@@ -1651,6 +1656,11 @@ pub(crate) mod tests {
         assert!(
             !svc.is_tool_call_allowed("tenant1", S1, "old_tool", "new_tool")
                 .await
+        );
+        assert_eq!(
+            svc.check_tool_permission_decision("tenant1", S1, "old_tool", "new_tool")
+                .await,
+            Some(PermissionDenyReason::PermissionAbsent)
         );
         // The canonical name keeps working under its own allow.
         assert!(
@@ -1969,5 +1979,91 @@ pub(crate) mod tests {
             !svc.is_tool_allowed("../tenant-local", SRV1, "ok_tool")
                 .await
         );
+    }
+
+    /// Service reading one local signed artifact for `tenant-a`, with no Control Plane.
+    fn local_policy_service(
+        items: serde_json::Value,
+    ) -> (tempfile::TempDir, ToolPermissionService) {
+        let files = tempfile::tempdir().unwrap();
+        std::fs::write(
+            files.path().join("tenant-a.jws"),
+            policy::artifact("tenant-a", items),
+        )
+        .unwrap();
+        let service = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60))
+            .with_local_artifacts_dir(files.path())
+            .with_trust_store(Some(test_trust_store()));
+        (files, service)
+    }
+
+    async fn local_decision(
+        service: &ToolPermissionService,
+        server_id: &str,
+        requested: &str,
+        canonical: &str,
+    ) -> Option<PermissionDenyReason> {
+        service
+            .check_tool_permission_decision("tenant-a", Some(server_id), requested, canonical)
+            .await
+    }
+
+    #[tokio::test]
+    async fn regression_tool_allow_on_one_server_never_applies_to_another() {
+        let (_files, service) = local_policy_service(serde_json::json!([
+            {"mcp_server": "first", "tool": "query", "allowed": true},
+            {"mcp_server": "second", "tool": "other", "allowed": true}
+        ]));
+        assert_eq!(local_decision(&service, "first", "query", "query").await, None);
+        // "second" has rules but no entry for this tool; "third" has no rules at all.
+        for server_id in ["second", "third"] {
+            assert_eq!(
+                local_decision(&service, server_id, "query", "query").await,
+                Some(PermissionDenyReason::PermissionAbsent),
+                "server {server_id}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_alias_needs_its_own_allow_on_the_same_server() {
+        let (_files, service) = local_policy_service(serde_json::json!([
+            {"mcp_server": "first", "tool": "new_tool", "allowed": true},
+            {"mcp_server": "second", "tool": "old_tool", "allowed": true}
+        ]));
+        // On "first" the canonical name is allowed but the alias is unlisted.
+        // On "second" the alias is allowed but the canonical name is unlisted;
+        // the canonical allow on "first" must not carry over.
+        for server_id in ["first", "second"] {
+            assert_eq!(
+                local_decision(&service, server_id, "old_tool", "new_tool").await,
+                Some(PermissionDenyReason::PermissionAbsent),
+                "server {server_id}"
+            );
+        }
+        assert_eq!(local_decision(&service, "first", "new_tool", "new_tool").await, None);
+    }
+
+    #[tokio::test]
+    async fn regression_tool_and_server_names_match_case_sensitively() {
+        let (_files, service) = local_policy_service(serde_json::json!([
+            {"mcp_server": "Srv-A", "tool": "Read_File", "allowed": true}
+        ]));
+        assert_eq!(local_decision(&service, "Srv-A", "Read_File", "Read_File").await, None);
+        for (server_id, requested, canonical) in [
+            ("Srv-A", "read_file", "read_file"),
+            ("Srv-A", "READ_FILE", "READ_FILE"),
+            ("srv-a", "Read_File", "Read_File"),
+            ("SRV-A", "Read_File", "Read_File"),
+            // A case variant never passes as an alias of the allowed name.
+            ("Srv-A", "read_file", "Read_File"),
+            ("Srv-A", "Read_File", "read_file"),
+        ] {
+            assert_eq!(
+                local_decision(&service, server_id, requested, canonical).await,
+                Some(PermissionDenyReason::PermissionAbsent),
+                "{server_id}/{requested} -> {canonical}"
+            );
+        }
     }
 }

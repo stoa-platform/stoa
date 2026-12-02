@@ -11,6 +11,7 @@ use axum::{
     extract::{Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
+    Json,
 };
 use futures::StreamExt as _;
 use reqwest::Client;
@@ -19,8 +20,42 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
 
+use crate::guardrails::BudgetStatus;
 use crate::llm::{CostCalculator, LlmProvider, TokenUsage};
 use crate::state::AppState;
+
+fn llm_budget_key(subscription_id: &str) -> String {
+    format!("llm:{subscription_id}")
+}
+
+fn token_budget_exceeded(api_format: LlmApiFormat, retry_after: u64) -> Response {
+    let message = "Token budget exceeded";
+    let body = match api_format {
+        LlmApiFormat::Anthropic => serde_json::json!({
+            "type": "error",
+            "error": {"type": "rate_limit_error", "message": message}
+        }),
+        LlmApiFormat::OpenAiCompat => serde_json::json!({
+            "error": {
+                "message": message,
+                "type": "rate_limit_error",
+                "code": "token_budget_exceeded"
+            }
+        }),
+    };
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [
+            (header::RETRY_AFTER, HeaderValue::from(retry_after.max(1))),
+            (
+                header::HeaderName::from_static("x-stoa-budget-exceeded"),
+                HeaderValue::from_static("true"),
+            ),
+        ],
+        Json(body),
+    )
+        .into_response()
+}
 
 /// Dedicated HTTP client for LLM proxy (long timeouts, large bodies).
 fn llm_client(timeout: Duration) -> &'static Client {
@@ -41,7 +76,7 @@ fn llm_client(timeout: Duration) -> &'static Client {
 /// Flow:
 /// 1. Detect API format from request path (Anthropic vs OpenAI-compatible)
 /// 2. Extract and validate STOA API key (X-API-Key or Authorization: Bearer)
-/// 3. Replace auth with real upstream API key (format-aware header injection)
+/// 3. Check the subscription's token budget and inject upstream authentication
 /// 4. Forward request to upstream (provider-aware URL routing)
 /// 5. Stream response back to client
 /// 6. Async: extract token usage (format-aware) and POST to CP API for metering
@@ -91,6 +126,18 @@ pub async fn llm_proxy_handler(State(state): State<AppState>, request: Request<B
         format = ?api_format,
         "LLM proxy: consumer authenticated"
     );
+
+    let token_budget = state
+        .token_budget
+        .clone()
+        .map(|tracker| (tracker, llm_budget_key(&subscription_id)));
+    if let Some((tracker, key)) = &token_budget {
+        // The tracker resets expired windows on write. Let the next request reach that write.
+        let remaining_secs = tracker.window_remaining_secs(key);
+        if remaining_secs > 0 && tracker.check_budget(key) == BudgetStatus::Exceeded {
+            return token_budget_exceeded(api_format, remaining_secs);
+        }
+    }
 
     // Step 3: Resolve upstream — subscription-aware Azure routing or static fallback (CAB-1615)
     let resolved = resolve_upstream(&state, api_format, &subscription_id, &request_path);
@@ -260,20 +307,18 @@ pub async fn llm_proxy_handler(State(state): State<AppState>, request: Request<B
 
         // Collect chunks for metering while streaming to client
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(64);
-        let metering_tenant = tenant_id.clone();
-        let metering_sub = subscription_id.clone();
-        let metering_path = request_path.clone();
+        let metering_tenant = tenant_id;
+        let metering_sub = subscription_id;
+        let metering_path = request_path;
+        let budget_enabled = token_budget.is_some();
 
-        // Spawn a task to forward bytes and collect them for metering
-        let collected = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
-        let collected_writer = collected.clone();
-
-        tokio::spawn(async move {
+        let forwarding = tokio::spawn(async move {
             let mut stream = byte_stream;
+            let mut collected = Vec::new();
             while let Some(chunk) = stream.next().await {
                 match chunk {
                     Ok(bytes) => {
-                        collected_writer.lock().await.extend_from_slice(&bytes);
+                        collected.extend_from_slice(&bytes);
                         if tx.send(Ok(bytes.to_vec())).await.is_err() {
                             break; // Client disconnected
                         }
@@ -285,6 +330,9 @@ pub async fn llm_proxy_handler(State(state): State<AppState>, request: Request<B
                     }
                 }
             }
+
+            // Hold the response open for budget accounting only when the budget is enabled.
+            (collected, budget_enabled.then_some(tx))
         });
 
         // Convert mpsc receiver to a Stream for axum
@@ -298,30 +346,21 @@ pub async fn llm_proxy_handler(State(state): State<AppState>, request: Request<B
 
         // Clone cost tracking context for the async metering task (CAB-1487 wiring)
         let sse_cost_calculator = state.cost_calculator.clone();
-        let sse_request_model = request_model.clone();
+        let sse_request_model = request_model;
         let sse_provider = resolved_provider;
 
-        // Spawn async metering (non-blocking, fire-and-forget)
         tokio::spawn(async move {
-            // Wait a bit for stream to complete
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            // Wait up to 5 min for the stream to finish (check every 500ms)
-            for _ in 0..600 {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                // Try to lock — if the stream task is done, it won't hold the lock
-                let data = collected.lock().await;
-                if data.is_empty() {
-                    continue;
-                }
-                // Check if the stream looks complete (ends with double newline or data: [DONE])
-                let tail = String::from_utf8_lossy(&data[data.len().saturating_sub(100)..]);
-                if tail.contains("data: [DONE]")
-                    || tail.contains("\"stop_reason\"")
-                    || tail.ends_with("\n\n")
-                {
+            // A blank line terminates each SSE event. Meter only after forwarding ends.
+            match forwarding.await {
+                Ok((data, response_sender)) => {
                     let elapsed = start.elapsed();
                     let body_str = String::from_utf8_lossy(&data);
                     if let Some(usage) = extract_sse_usage(&body_str) {
+                        if let Some((tracker, key)) = &token_budget {
+                            tracker.record_usage(key, usage.budget_total());
+                        }
+                        // Close the response after updating the budget and before CP metering.
+                        drop(response_sender);
                         info!(
                             tenant_id = %metering_tenant,
                             subscription_id = %metering_sub,
@@ -354,8 +393,8 @@ pub async fn llm_proxy_handler(State(state): State<AppState>, request: Request<B
                         })
                         .await;
                     }
-                    break;
                 }
+                Err(e) => warn!(error = %e, "LLM proxy: forwarding task failed"),
             }
         });
 
@@ -375,6 +414,9 @@ pub async fn llm_proxy_handler(State(state): State<AppState>, request: Request<B
 
         // Extract usage from JSON response
         if let Some(usage) = extract_json_usage(&body_bytes) {
+            if let Some((tracker, key)) = &token_budget {
+                tracker.record_usage(key, usage.budget_total());
+            }
             info!(
                 tenant_id = %tenant_id,
                 subscription_id = %subscription_id,
@@ -593,6 +635,15 @@ pub struct LlmUsage {
     pub cache_read_input_tokens: u64,
     /// Tokens written to Anthropic prompt cache (more expensive than regular input).
     pub cache_creation_input_tokens: u64,
+}
+
+impl LlmUsage {
+    fn budget_total(&self) -> u64 {
+        self.input_tokens
+            .saturating_add(self.output_tokens)
+            .saturating_add(self.cache_read_input_tokens)
+            .saturating_add(self.cache_creation_input_tokens)
+    }
 }
 
 /// Anthropic response usage block.
@@ -836,6 +887,160 @@ async fn record_usage_to_cp(params: &MeteringParams<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn budget_test_state(upstream: &MockServer, enabled: bool, limit: u64) -> AppState {
+        AppState::new(crate::config::Config {
+            llm_proxy_enabled: true,
+            llm_proxy_skip_validation: true,
+            llm_proxy_upstream_url: upstream.uri(),
+            llm_proxy_api_key: Some("test-upstream-key".to_string()),
+            token_budget_enabled: enabled,
+            token_budget_default_limit: limit,
+            token_budget_window_hours: 1,
+            ..Default::default()
+        })
+    }
+
+    async fn call_llm_proxy(state: &AppState, path: &str) -> Response {
+        let request = Request::post(path)
+            .header("x-api-key", "test-consumer-key")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"model":"test-model"}"#))
+            .unwrap();
+        llm_proxy_handler(State(state.clone()), request).await
+    }
+
+    async fn response_json(response: Response) -> serde_json::Value {
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn regression_budget_rejects_both_api_formats_before_calling_upstream() {
+        let upstream = MockServer::start().await;
+        let state = budget_test_state(&upstream, true, 10);
+        let tracker = state.token_budget.as_ref().unwrap();
+        tracker.record_usage("llm:local-dogfood", 11);
+
+        let anthropic = json!({
+            "type": "error",
+            "error": {"type": "rate_limit_error", "message": "Token budget exceeded"}
+        });
+        let openai = json!({"error": {
+            "message": "Token budget exceeded", "type": "rate_limit_error", "code": "token_budget_exceeded"
+        }});
+        for (path, expected) in [
+            ("/v1/messages", anthropic),
+            ("/v1/chat/completions", openai),
+        ] {
+            let response = call_llm_proxy(&state, path).await;
+            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(response.headers()["x-stoa-budget-exceeded"], "true");
+            let retry_after: u64 = response.headers()[header::RETRY_AFTER]
+                .to_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!((1..=3600).contains(&retry_after));
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+            assert_eq!(response_json(response).await, expected);
+        }
+
+        assert!(upstream.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn regression_budget_warning_forwards_json_and_accounts_for_all_token_types() {
+        let upstream = MockServer::start().await;
+        let body = json!({"usage": {
+            "input_tokens": 2, "output_tokens": 3,
+            "cache_read_input_tokens": 5, "cache_creation_input_tokens": 7
+        }});
+        Mock::given(path("/v1/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&body))
+            .expect(1)
+            .mount(&upstream)
+            .await;
+
+        let state = budget_test_state(&upstream, true, 10);
+        let tracker = state.token_budget.as_ref().unwrap();
+        tracker.record_usage("llm:local-dogfood", 8);
+
+        let response = call_llm_proxy(&state, "/v1/messages").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key("x-stoa-budget-exceeded"));
+        assert_eq!(response_json(response).await, body);
+        assert_eq!(tracker.usage_pct("llm:local-dogfood"), 250.0);
+        assert_eq!(
+            tracker.check_budget("llm:another-subscription"),
+            BudgetStatus::OK
+        );
+        assert_eq!(tracker.check_budget("local-dogfood"), BudgetStatus::OK);
+    }
+
+    #[tokio::test]
+    async fn budget_records_usage_from_sse() {
+        let upstream = MockServer::start().await;
+        let stream = concat!(
+            "event: message_start\n",
+            r#"data: {"type":"message_start","message":{"usage":{"input_tokens":2,"cache_read_input_tokens":5,"cache_creation_input_tokens":7}}}"#,
+            "\n\nevent: message_delta\n",
+            r#"data: {"type":"message_delta","usage":{"output_tokens":3}}"#,
+            "\n\n"
+        );
+        Mock::given(path("/v1/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream"))
+            .expect(1)
+            .mount(&upstream)
+            .await;
+
+        let state = budget_test_state(&upstream, true, 10);
+        let tracker = state.token_budget.as_ref().unwrap();
+        let response = call_llm_proxy(&state, "/v1/messages").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/event-stream"
+        );
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), stream.as_bytes());
+        assert_eq!(tracker.usage_pct("llm:local-dogfood"), 170.0);
+    }
+
+    #[tokio::test]
+    async fn budget_allows_requests_when_disabled_or_window_expired() {
+        let upstream = MockServer::start().await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "usage": {"prompt_tokens": 2, "completion_tokens": 3}
+            })))
+            .expect(3)
+            .mount(&upstream)
+            .await;
+
+        let disabled = budget_test_state(&upstream, false, 1);
+        assert!(disabled.token_budget.is_none());
+        for _ in 0..2 {
+            let response = call_llm_proxy(&disabled, "/v1/chat/completions").await;
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+
+        let mut expired = budget_test_state(&upstream, true, 10);
+        let expired_tracker =
+            std::sync::Arc::new(crate::guardrails::TokenBudgetTracker::new(10, 0));
+        expired_tracker.record_usage("llm:local-dogfood", 10);
+        expired.token_budget = Some(expired_tracker.clone());
+        let response = call_llm_proxy(&expired, "/v1/chat/completions").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(expired_tracker.usage_pct("llm:local-dogfood"), 50.0);
+    }
 
     #[test]
     fn test_extract_json_usage() {

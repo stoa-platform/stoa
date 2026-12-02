@@ -2,7 +2,7 @@ name: Regression Guard
 
 on:
   pull_request:
-    types: [opened, synchronize]
+    types: [opened, synchronize, edited]
   merge_group:
 
 permissions:
@@ -24,7 +24,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
           BASE_REF: ${{ github.base_ref }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
@@ -46,7 +45,14 @@ jobs:
           fi
 
           # Detect if this PR is a bug fix
-          PR_BODY=$(gh pr view "$PR_NUMBER" --json body -q '.body' 2>/dev/null || echo "")
+          if ! PR_TITLE=$(gh pr view "$PR_NUMBER" --json title -q '.title'); then
+            echo "::error::Failed to read PR title via gh pr view (PR #${PR_NUMBER})"
+            exit 1
+          fi
+          if ! PR_BODY=$(gh pr view "$PR_NUMBER" --json body -q '.body'); then
+            echo "::error::Failed to read PR body via gh pr view (PR #${PR_NUMBER})"
+            exit 1
+          fi
 
           IS_FIX="false"
 

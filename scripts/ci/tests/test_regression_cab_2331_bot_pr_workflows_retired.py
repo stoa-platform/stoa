@@ -85,4 +85,4 @@ def test_required_checks_keep_automatic_triggers_without_orphan_dispatch() -> No
     assert "workflow_dispatch" not in on_required
     assert "workflow_dispatch" not in on_guard
     assert {"push", "pull_request"} <= set(on_required)
-    assert on_guard["pull_request"]["types"] == ["opened", "synchronize"]
+    assert on_guard["pull_request"]["types"] == ["opened", "synchronize", "edited"]

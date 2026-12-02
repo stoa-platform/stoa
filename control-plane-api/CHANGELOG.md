@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.17.6](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.17.5...control-plane-api-v1.17.6) (2026-12-02)
+
+
+### Bug Fixes
+
+* **control-plane:** control plane keep webhook tasks log (CAB-2792) ([#3375](https://github.com/stoa-platform/stoa/issues/3375)) ([3c39964](https://github.com/stoa-platform/stoa/commit/3c3996416579b4dbee972b2dc9c30e28b9819fe1))
+* **control-plane:** usage admin (CAB-2800) ([#3377](https://github.com/stoa-platform/stoa/issues/3377)) ([2cb16e8](https://github.com/stoa-platform/stoa/commit/2cb16e84c0820a872e51ac45259365d7aa347329))
+
 ## [1.17.5](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.17.4...control-plane-api-v1.17.5) (2026-12-02)
 
 

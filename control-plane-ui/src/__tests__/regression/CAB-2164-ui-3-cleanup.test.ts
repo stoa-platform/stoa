@@ -18,9 +18,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import type { Schemas } from '@stoa/shared/api-types';
 import type {
   AggregatedMetrics,
-  GatewayGuardrailsEvent,
   GatewayHealthSummary,
   GatewayInstance,
   GatewayInstanceCreate,
@@ -97,13 +97,13 @@ describe('regression/CAB-2164', () => {
       expectTypeOf<AggregatedMetrics>().toHaveProperty('rate_limiting');
     });
 
-    it('GatewayGuardrailsEvent carries the consumer-observed shape', () => {
-      expectTypeOf<GatewayGuardrailsEvent>().toHaveProperty('timestamp');
-      expectTypeOf<GatewayGuardrailsEvent>().toHaveProperty('trace_id');
-      expectTypeOf<GatewayGuardrailsEvent>().toHaveProperty('span_id');
-      expectTypeOf<GatewayGuardrailsEvent>().toHaveProperty('tool');
-      expectTypeOf<GatewayGuardrailsEvent>().toHaveProperty('action');
-      expectTypeOf<GatewayGuardrailsEvent>().toHaveProperty('reason');
+    it('GuardrailEvent carries the consumer-observed shape', () => {
+      expectTypeOf<Schemas['GuardrailEvent']>().toHaveProperty('timestamp');
+      expectTypeOf<Schemas['GuardrailEvent']>().toHaveProperty('trace_id');
+      expectTypeOf<Schemas['GuardrailEvent']>().toHaveProperty('span_id');
+      expectTypeOf<Schemas['GuardrailEvent']>().toHaveProperty('tool');
+      expectTypeOf<Schemas['GuardrailEvent']>().toHaveProperty('action');
+      expectTypeOf<Schemas['GuardrailEvent']>().toHaveProperty('reason');
     });
 
     it('GatewayHealthSummary + GatewayModeStats are exposed from types/index', () => {

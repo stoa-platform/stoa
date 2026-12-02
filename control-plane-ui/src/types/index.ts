@@ -1450,27 +1450,6 @@ export type GuardrailsMetricField =
   | 'content_filter_blocks'
   | 'rate_limit_blocks';
 
-// CAB-2164 local wrapper: guardrails event stream consumed by
-// `GuardrailsDashboard.tsx`. Backend does not publish a canonical schema —
-// these fields reflect the observed runtime contract.
-export interface GatewayGuardrailsEvent {
-  timestamp: string;
-  trace_id: string;
-  span_id: string;
-  tool: string;
-  action: string;
-  reason: string;
-  [key: string]: unknown;
-}
-
-export interface GatewayGuardrailsResponse {
-  events: GatewayGuardrailsEvent[];
-  total: number;
-  // TODO(WAVE-2): replace with Schemas['...'] once backend exposes a canonical
-  // guardrails-events schema (see BACKEND-GAPS-CAB-2159.md §BUG-6).
-  [key: string]: unknown;
-}
-
 // CAB-2164 local wrapper: per-instance metrics mirror the aggregate health
 // slice but for a single gateway. Backend endpoint is not yet modelled as a
 // canonical schema.

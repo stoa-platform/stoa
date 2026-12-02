@@ -57,7 +57,6 @@ import type {
   GuardrailsConfigResponse,
   GuardrailsTimeRange,
   GatewayDeployment,
-  GatewayGuardrailsResponse,
   GatewayHealthSummary,
   GatewayInstance,
   GatewayInstanceCreate,
@@ -887,7 +886,7 @@ class ApiService {
   async getGuardrailsEvents(
     limit = 20,
     range?: GuardrailsTimeRange
-  ): Promise<GatewayGuardrailsResponse> {
+  ): Promise<Schemas['GuardrailsEventsResponse']> {
     return gatewaysClient.getGuardrailsEvents(limit, range);
   }
 

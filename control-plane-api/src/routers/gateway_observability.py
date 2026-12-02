@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.auth.dependencies import User
 from src.auth.rbac import require_role
 from src.database import get_db
 from src.services.gateway_metrics_service import GatewayMetricsService
@@ -43,6 +44,20 @@ class GuardrailsConfigResponse(BaseModel):
     opa_policy_enabled: bool
     source: GuardrailsConfigSource
     updated_at: datetime
+
+
+class GuardrailEvent(BaseModel):
+    timestamp: str
+    trace_id: str
+    span_id: str
+    tool: str
+    action: str
+    reason: str
+
+
+class GuardrailsEventsResponse(BaseModel):
+    events: list[GuardrailEvent]
+    total: int
 
 
 def _tenant_filter(user) -> str | None:
@@ -118,13 +133,13 @@ async def get_aggregated_metrics(
     return await svc.get_aggregated_metrics(tenant_id=_tenant_filter(user), time_range=time_range)
 
 
-@router.get("/metrics/guardrails/events")
+@router.get("/metrics/guardrails/events", response_model=GuardrailsEventsResponse)
 async def get_guardrails_events(
     limit: int = 50,
     time_range: TimeRange = Query("1h", alias="range"),
     time_range_minutes: int | None = None,
-    user=Depends(require_role(["cpi-admin", "tenant-admin"])),
-):
+    user: User = Depends(require_role(["cpi-admin", "tenant-admin"])),
+) -> GuardrailsEventsResponse:
     """Recent guardrails events (blocked, redacted, flagged) from OpenSearch spans.
 
     Returns per-event: timestamp, tool, action, reason, trace_id.
@@ -133,7 +148,7 @@ async def get_guardrails_events(
 
     client = await get_opensearch_client()
     if not client:
-        return {"events": [], "total": 0}
+        return GuardrailsEventsResponse(events=[], total=0)
 
     tenant_id = _tenant_filter(user)
     range_minutes = {"1h": 60, "6h": 360, "24h": 1440, "7d": 10080}[time_range]
@@ -174,19 +189,19 @@ async def get_guardrails_events(
         for hit in hits:
             src = hit["_source"]
             events.append(
-                {
-                    "timestamp": src.get("startTime", ""),
-                    "trace_id": src.get("traceId", ""),
-                    "span_id": src.get("spanId", ""),
-                    "tool": src.get("span.attributes.guardrails@tool", "unknown"),
-                    "action": src.get("span.attributes.guardrails@action", "unknown"),
-                    "reason": src.get("span.attributes.guardrails@reason", ""),
-                }
+                GuardrailEvent(
+                    timestamp=src.get("startTime", ""),
+                    trace_id=src.get("traceId", ""),
+                    span_id=src.get("spanId", ""),
+                    tool=src.get("span.attributes.guardrails@tool", "unknown"),
+                    action=src.get("span.attributes.guardrails@action", "unknown"),
+                    reason=src.get("span.attributes.guardrails@reason", ""),
+                )
             )
-        return {"events": events, "total": len(events)}
+        return GuardrailsEventsResponse(events=events, total=len(events))
     except Exception:
         logger.exception("Failed to fetch guardrails events")
-        return {"events": [], "total": 0}
+        return GuardrailsEventsResponse(events=[], total=0)
 
 
 @router.get("/health-summary")

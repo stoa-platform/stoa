@@ -15130,6 +15130,28 @@ export interface components {
             /** Total Items */
             total_items: number;
         };
+        /** GuardrailEvent */
+        GuardrailEvent: {
+            /** Action */
+            action: string;
+            /** Reason */
+            reason: string;
+            /** Span Id */
+            span_id: string;
+            /** Timestamp */
+            timestamp: string;
+            /** Tool */
+            tool: string;
+            /** Trace Id */
+            trace_id: string;
+        };
+        /** GuardrailsEventsResponse */
+        GuardrailsEventsResponse: {
+            /** Events */
+            events: components["schemas"]["GuardrailEvent"][];
+            /** Total */
+            total: number;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -24504,7 +24526,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["GuardrailsEventsResponse"];
                 };
             };
             /** @description Validation Error */

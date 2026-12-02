@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.38](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.37...stoa-gateway-v0.9.38) (2026-12-02)
+
+
+### Features
+
+* **gateway:** add tool policy (CAB-2756) ([#3328](https://github.com/stoa-platform/stoa/issues/3328)) ([814bf4e](https://github.com/stoa-platform/stoa/commit/814bf4e7dd7c0d0ba2c62ece26d8f6ca30b4fe00))
+
 ## [0.9.37](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.36...stoa-gateway-v0.9.37) (2026-12-01)
 
 

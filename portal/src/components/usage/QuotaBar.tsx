@@ -3,8 +3,8 @@
  *
  * Displays subscription usage as a visual progress bar with color coding:
  * - Green: < 60% usage
- * - Yellow: 60-80% usage
- * - Red: > 80% usage
+ * - Amber: 60-79% usage
+ * - Red: >= 80% usage
  */
 
 interface QuotaBarProps {

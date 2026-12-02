@@ -330,7 +330,7 @@ async def list_git_servers(
         if not git.is_connected():
             await git.connect()
 
-        servers = await git.list_all_mcp_servers()  # TODO(CAB-1889): add list_all_mcp_servers to GitProvider ABC
+        servers = await git.list_all_mcp_servers()
 
         return {
             "total": len(servers),

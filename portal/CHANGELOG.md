@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.6.1](https://github.com/stoa-platform/stoa/compare/portal-v1.6.0...portal-v1.6.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **portal:** remove module (CAB-2781) ([#3353](https://github.com/stoa-platform/stoa/issues/3353)) ([95761f3](https://github.com/stoa-platform/stoa/commit/95761f3352f21f436113ba9d551384d7a3e3686e))
+
+## [1.6.0](https://github.com/stoa-platform/stoa/compare/portal-v1.5.0...portal-v1.6.0) (2026-12-02)
+
+
+### Features
+
+* **portal:** add tests dashboard components (CAB-2775) ([#3351](https://github.com/stoa-platform/stoa/issues/3351)) ([cb4b953](https://github.com/stoa-platform/stoa/commit/cb4b9534eb7342dea03c7a109b736d22e446bf67))
+
 ## [1.5.0](https://github.com/stoa-platform/stoa/compare/portal-v1.4.2...portal-v1.5.0) (2026-12-02)
 
 

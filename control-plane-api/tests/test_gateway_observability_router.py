@@ -382,8 +382,11 @@ class TestGatewayObservabilityRouter:
 
     # ============== GET /{gateway_id}/metrics ==============
 
-    def test_get_gateway_metrics_success(self, app_with_cpi_admin, mock_db_session):
-        """GET /{gateway_id}/metrics returns per-gateway metrics."""
+    @pytest.mark.parametrize("last_health_check", ["2026-02-18T10:00:00+00:00", None])
+    def test_get_gateway_metrics_success(
+        self, app_with_cpi_admin, mock_db_session, last_health_check: str | None
+    ) -> None:
+        """GET /{gateway_id}/metrics preserves the full per-gateway payload."""
         gw_id = uuid4()
         mock_gw_metrics = {
             "gateway_id": str(gw_id),
@@ -391,9 +394,33 @@ class TestGatewayObservabilityRouter:
             "display_name": "Kong DB-less",
             "gateway_type": "kong",
             "status": "online",
-            "last_health_check": "2026-02-18T10:00:00",
-            "sync": {"synced": 5, "total_deployments": 5, "sync_percentage": 100.0},
-            "recent_errors": [],
+            "last_health_check": last_health_check,
+            "sync": {
+                "pending": 1,
+                "syncing": 0,
+                "synced": 5,
+                "drifted": 0,
+                "error": 2,
+                "deleting": 0,
+                "total_deployments": 8,
+                "sync_percentage": 62.5,
+            },
+            "recent_errors": [
+                {
+                    "deployment_id": str(uuid4()),
+                    "api_catalog_id": str(uuid4()),
+                    "error": "Connection timed out",
+                    "attempts": 3,
+                    "last_attempt": "2026-02-18T09:00:00+00:00",
+                },
+                {
+                    "deployment_id": str(uuid4()),
+                    "api_catalog_id": str(uuid4()),
+                    "error": None,
+                    "attempts": 0,
+                    "last_attempt": None,
+                },
+            ],
         }
 
         with patch("src.routers.gateway_observability.GatewayMetricsService") as MockSvc:
@@ -403,9 +430,7 @@ class TestGatewayObservabilityRouter:
                 response = client.get(f"/v1/admin/gateways/{gw_id}/metrics")
 
         assert response.status_code == 200
-        data = response.json()
-        assert data["name"] == "kong-standalone"
-        assert data["status"] == "online"
+        assert response.json() == mock_gw_metrics
 
     def test_get_gateway_metrics_404(self, app_with_cpi_admin, mock_db_session):
         """GET /{gateway_id}/metrics returns 404 when gateway not found."""
@@ -418,7 +443,7 @@ class TestGatewayObservabilityRouter:
                 response = client.get(f"/v1/admin/gateways/{gw_id}/metrics")
 
         assert response.status_code == 404
-        assert "not found" in response.json()["detail"].lower()
+        assert response.json() == {"detail": "Gateway instance not found"}
 
     def test_get_gateway_metrics_invalid_uuid(self, app_with_cpi_admin, mock_db_session):
         """GET /{gateway_id}/metrics returns 422 for invalid UUID."""

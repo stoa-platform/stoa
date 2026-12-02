@@ -1,3 +1,4 @@
+import type { Schemas } from '@stoa/shared/api-types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { mockHttpClient } = vi.hoisted(() => ({
@@ -224,6 +225,25 @@ describe('UI-2 S2d domain clients', () => {
     const metrics = { requests_total: 42 };
     const guardrails = { items: [{ id: 'evt-1' }] };
     const healthSummary = { healthy: 1 };
+    const instanceMetrics = {
+      gateway_id: 'gw-1',
+      name: 'gateway-1',
+      display_name: 'Gateway 1',
+      gateway_type: 'stoa',
+      status: 'online',
+      last_health_check: null,
+      sync: {
+        pending: 0,
+        syncing: 0,
+        synced: 1,
+        drifted: 0,
+        error: 0,
+        deleting: 0,
+        total_deployments: 1,
+        sync_percentage: 100,
+      },
+      recent_errors: [],
+    } satisfies Schemas['GatewayInstanceMetricsResponse'];
     const policies = [{ id: 'policy-1' }];
     const policy = { id: 'policy-1' };
     const binding = { id: 'binding-1' };
@@ -237,7 +257,7 @@ describe('UI-2 S2d domain clients', () => {
       .mockResolvedValueOnce({ data: metrics })
       .mockResolvedValueOnce({ data: guardrails })
       .mockResolvedValueOnce({ data: healthSummary })
-      .mockResolvedValueOnce({ data: metrics })
+      .mockResolvedValueOnce({ data: instanceMetrics })
       .mockResolvedValueOnce({ data: policies });
     mockHttpClient.post
       .mockResolvedValueOnce({ data: gateway })
@@ -283,7 +303,7 @@ describe('UI-2 S2d domain clients', () => {
     await expect(gatewaysClient.getAggregatedMetrics()).resolves.toBe(metrics);
     await expect(gatewaysClient.getGuardrailsEvents(15)).resolves.toBe(guardrails);
     await expect(gatewaysClient.getHealthSummary()).resolves.toBe(healthSummary);
-    await expect(gatewaysClient.getInstanceMetrics('gw-1')).resolves.toBe(metrics);
+    await expect(gatewaysClient.getInstanceMetrics('gw-1')).resolves.toBe(instanceMetrics);
     await expect(
       gatewaysClient.listPolicies({
         tenant_id: 'tenant-1',

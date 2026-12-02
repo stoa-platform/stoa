@@ -7,7 +7,6 @@ import type {
   GatewayHealthSummary,
   GatewayInstance,
   GatewayInstanceCreate,
-  GatewayInstanceMetrics,
   GatewayInstanceUpdate,
   GatewayModeStats,
   GatewayOverviewResponse,
@@ -18,8 +17,7 @@ import type {
 // Admin gateway instances (Control Plane Agnostique) + observability + policies.
 // CAB-2164 hardened the typing surface: every response is typed against a
 // shared `Schemas[...]` alias or a local wrapper that lives in
-// `src/types/index.ts`. GatewayInstanceMetrics still carries a TODO(WAVE-2)
-// marker pointing at BACKEND-GAPS-CAB-2159.md.
+// `src/types/index.ts`.
 
 export const gatewaysClient = {
   // Instances
@@ -109,8 +107,10 @@ export const gatewaysClient = {
     return data;
   },
 
-  async getInstanceMetrics(id: string): Promise<GatewayInstanceMetrics> {
-    const { data } = await httpClient.get(path('v1', 'admin', 'gateways', id, 'metrics'));
+  async getInstanceMetrics(id: string): Promise<Schemas['GatewayInstanceMetricsResponse']> {
+    const { data } = await httpClient.get<Schemas['GatewayInstanceMetricsResponse']>(
+      path('v1', 'admin', 'gateways', id, 'metrics')
+    );
     return data;
   },
 

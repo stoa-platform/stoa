@@ -6,18 +6,24 @@ import { formatCompactNumber, formatNumber, formatRelativeTime } from './format'
 
 describe('formatNumber', () => {
   it.each([
+    [0, '0'],
     [999, '999'],
     [1_000, '1.0k'],
     [1_500, '1.5k'],
     [1_000_000, '1.0M'],
+    [1_500_000, '1.5M'],
   ])('formats %i as %s', (value, expected) => {
     expect(formatNumber(value)).toBe(expected);
   });
 });
 
 describe('formatCompactNumber', () => {
-  it('formats 1234 as 1.2K', () => {
-    expect(formatCompactNumber(1_234)).toBe('1.2K');
+  it.each([
+    [999, '999'],
+    [1_234, '1.2K'],
+    [1_000_000, '1M'],
+  ])('formats %i as %s', (value, expected) => {
+    expect(formatCompactNumber(value)).toBe(expected);
   });
 });
 

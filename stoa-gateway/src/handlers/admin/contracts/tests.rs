@@ -741,6 +741,50 @@ mod transactional {
         );
     }
 
+    #[tokio::test]
+    async fn regression_restore_uses_latest_contract_route() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::config::Config {
+            contract_state_path: Some(dir.path().join("contracts.json")),
+            ..Default::default()
+        };
+        let state = crate::state::AppState::new(config.clone());
+        let binders = super::super::RealBinders::from_state(&state);
+        let mut spec = valid_contract("catalog", "demo");
+        spec.endpoints[0].path = "/original".into();
+
+        let created = perform_upsert(
+            state.contract_registry.clone(),
+            &binders,
+            false,
+            spec.clone(),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+
+        spec.endpoints[0].path = "/replacement".into();
+        let updated = perform_upsert(state.contract_registry.clone(), &binders, false, spec).await;
+        assert_eq!(updated.status(), StatusCode::OK);
+
+        let restored = crate::state::AppState::new(config);
+        super::super::restore_contracts(&restored).await.unwrap();
+
+        let replacement_path = "/apis/demo/catalog/replacement";
+        let route = restored
+            .route_registry
+            .find_by_path(replacement_path)
+            .expect("replacement route should be restored");
+        assert_eq!(route.path_prefix, replacement_path);
+        assert_eq!(route.contract_key.as_deref(), Some("demo:catalog"));
+        assert!(
+            restored
+                .route_registry
+                .find_by_path("/apis/demo/catalog/original")
+                .is_none(),
+            "original route should not be restored"
+        );
+    }
+
     // ── P1-1: upsert_contract_rest_bind_failure_does_not_persist_contract ─
     #[tokio::test]
     async fn regression_upsert_rest_bind_failure_does_not_persist() {

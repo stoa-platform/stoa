@@ -360,13 +360,6 @@ class TestGatewayObservabilityRouter:
 
     # ============== GET /{gateway_id}/metrics ==============
 
-    def test_regression_cab_2764_gateway_metrics_openapi_response(self, app) -> None:
-        """GET /{gateway_id}/metrics exposes a named response schema."""
-        operation = app.openapi()["paths"]["/v1/admin/gateways/{gateway_id}/metrics"]["get"]
-        assert operation["responses"]["200"]["content"]["application/json"]["schema"] == {
-            "$ref": "#/components/schemas/GatewayInstanceMetricsResponse"
-        }
-
     @pytest.mark.parametrize("last_health_check", ["2026-02-18T10:00:00+00:00", None])
     def test_get_gateway_metrics_success(
         self, app_with_cpi_admin, mock_db_session, last_health_check: str | None

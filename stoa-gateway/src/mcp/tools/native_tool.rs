@@ -2433,15 +2433,22 @@ mod tests {
         }
 
         let mut state = catalog_state();
+        state.config.mcp_tool_server_ids = [
+            ("allowed_tool".into(), "b".into()),
+            ("denied_tool".into(), "a".into()),
+            ("guardrail_blocked_tool".into(), "a".into()),
+        ]
+        .into();
         let ctx = make_ctx();
         let files = tempfile::tempdir().unwrap();
         let path = files.path().join("test-tenant.jws");
         let artifact = policy::artifact(
             &ctx.tenant_id,
             json!([
-                {"mcp_server": "a", "tool": "allowed_tool", "allowed": true},
-                {"mcp_server": "a", "tool": "denied_tool", "allowed": true},
-                {"mcp_server": "b", "tool": "denied_tool", "allowed": false},
+                {"mcp_server": "a", "tool": "allowed_tool", "allowed": false},
+                {"mcp_server": "b", "tool": "allowed_tool", "allowed": true},
+                {"mcp_server": "b", "tool": "denied_tool", "allowed": true},
+                {"mcp_server": "a", "tool": "denied_tool", "allowed": false},
                 {"mcp_server": "a", "tool": "guardrail_blocked_tool", "allowed": true}
             ]),
         );
@@ -2479,7 +2486,7 @@ mod tests {
             std::fs::write(&path, &artifact).unwrap();
             assert!(
                 permissions
-                    .is_tool_allowed(&ctx.tenant_id, "guardrail_blocked_tool")
+                    .is_tool_allowed(&ctx.tenant_id, Some("a"), "guardrail_blocked_tool")
                     .await
             );
             assert_catalog(tool.as_ref(), &ctx, &["allowed_tool"]).await;
@@ -2488,7 +2495,7 @@ mod tests {
             // The same denial through the execution decision does emit an audit event.
             assert!(
                 !permissions
-                    .is_tool_allowed(&ctx.tenant_id, "denied_tool")
+                    .is_tool_allowed(&ctx.tenant_id, Some("a"), "denied_tool")
                     .await
             );
             assert_eq!(audits.load(Ordering::Relaxed), 1);
@@ -2504,6 +2511,7 @@ mod tests {
         use crate::control_plane::ToolPermissionService;
 
         let mut state = catalog_state();
+        state.config.mcp_server_id = Some("a".into());
         let ctx = make_ctx();
         let files = tempfile::tempdir().unwrap();
         let path = files.path().join("test-tenant.jws");

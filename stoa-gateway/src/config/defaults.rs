@@ -352,6 +352,8 @@ impl Default for Config {
             admin_accepted_amr: default_admin_accepted_amr(),
             port: default_port(),
             host: default_host(),
+            mcp_server_id: None,
+            mcp_tool_server_ids: Default::default(),
             allow_legacy_tenant_claim: false,
             jwt_secret: None,
             jwt_issuer: None,

@@ -1,9 +1,14 @@
 # Roll out explicit tool permissions
 
 The control plane and ADR-070 gateway deny tools without an explicit allow.
-Deleting a permission now revokes access. For calls without a server ID, at
-least one matching allow is required and any matching deny takes precedence.
-Prefer server-scoped calls when different servers expose the same tool name.
+Deleting a permission now revokes access. Set `STOA_MCP_SERVER_ID` to the catalog
+server UUID when a gateway serves one MCP server. For a shared catalog, use
+`STOA_MCP_TOOL_SERVER_IDS` to map exact canonical tool names to their catalog
+server UUIDs. Replicas serving the same catalog require identical scope settings.
+Each decision requires an explicit allow for the resolved server and exact tool
+name. Missing scope denies access, with `server_id_not_configured` in the gateway
+logs. Unscoped Control Plane checks still require at least one matching allow
+and give any matching deny precedence.
 
 ## Inventory and approval (before deploying the check change)
 
@@ -23,9 +28,12 @@ manifest instead of an unconditional Alembic data migration.
    proceeding. Obtain owner sign-off for each tenant, including tenants that
    intentionally have no allows. This signed inventory is the completeness gate;
    SQL cannot infer a missing tenant or tool from an incomplete manifest.
-4. Freeze permission/catalog changes through seeding and rollout. Schedule the
-   application change only after the SQL assertions below pass. Do not deploy
-   first: tenants without rows would immediately lose access.
+4. Freeze permission and catalog changes through seeding and rollout. Confirm
+   the server assignments and review same-name tools with different decisions
+   across servers. During a mixed-version rollout, older gateways give a deny
+   on any server precedence. Upgraded gateways follow the row for the serving
+   server, so a tool allowed on A and denied on B can already run on A. Schedule
+   the gateway upgrade after the SQL assertions below pass.
 
 ## Seed and assert
 
@@ -95,12 +103,12 @@ through the normal deployment), and refresh signed policy artifacts through the
 existing policy delivery procedure. Direct SQL does not invalidate API caches.
 Verify one intended allow and one unlisted/explicitly denied tool per tenant via
 the control plane and gateway, including both cold and warm cache checks. For
-unscoped calls, review duplicate tool names with conflicting server permissions.
-Release the change freeze only after these checks succeed.
+duplicate tool names, verify the allow and deny on their respective MCP servers.
+Release the change freeze once every replica runs the scoped check and these
+checks succeed.
 
 If verification fails, halt rollout and restore the previous application through
-the standard rollback procedure. Retain seed rows for investigation; reverting
-the application restores its previous default-allow behavior and therefore needs
-security review. Do not bulk-delete seed rows: rows may since have been reviewed
+the standard rollback procedure. Retain seed rows for investigation and review
+the permission behavior of the target version before rolling back. Do not bulk-delete seed rows: rows may since have been reviewed
 or changed, and deletion under the new check revokes access. Future tenants and
 new tools must receive explicit reviewed allows before use.

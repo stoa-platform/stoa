@@ -60,7 +60,7 @@ To read the current session's limits, send this JSON-RPC request to `POST /mcp/p
 
 The result includes `structuredContent` and the same JSON as text content. It reports the role from the signed token, the issued and current policy versions, the canonical names of the effective tools, and their argument constraints. A child sees only its resource-scoped grant and the introspection tool. Each argument's array lists rules that must all match. A number subject to `max_number` must be finite and within the gateway's exact numeric domain.
 
-Introspection requires an active chain and returns remaining chain and caller budgets without debiting either. The response uses `Cache-Control: no-store`. Calls are checked against the policies and budgets in effect when they arrive.
+Introspection requires an active chain and a signed tool allow for `stoa_security` on `poc-access`. It returns remaining chain and caller budgets without debiting either. The response uses `Cache-Control: no-store`. Calls are checked against the policies and budgets in effect when they arrive.
 
 ## Restart Behavior
 

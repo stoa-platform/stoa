@@ -173,6 +173,7 @@ impl TestApp {
         std::fs::write(&trust_path, signing::policy::JWKS).unwrap();
         config.policy_trust_jwks_file = Some(trust_path.display().to_string());
         config.mcp_audience = Some("control-plane-api".into());
+        config.mcp_server_id = Some("fixture".into());
         config.control_plane_url = Some(oidc.uri());
         let mut app = Self::with_config(config);
         app.mcp_token = Some(token);

@@ -17,6 +17,8 @@ services:
       - STOA_LOG_FORMAT=json
       - STOA_CONTROL_PLANE_URL=https://api.gostoa.dev
       - STOA_CONTROL_PLANE_API_KEY=stoa-gateway-api-key-ovh-prod-2026
+      - STOA_MCP_SERVER_ID
+      - STOA_MCP_TOOL_SERVER_IDS
       - STOA_AUTO_REGISTER=true
       - STOA_INSTANCE_NAME=stoa-gateway-staging
       - STOA_ADVERTISE_URL=https://staging-gw-vps.gostoa.dev

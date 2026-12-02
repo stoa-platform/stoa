@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.13.5](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.4...control-plane-ui-v1.13.5) (2026-12-02)
+
+
+### Bug Fixes
+
+* **portal:** control plane redirect (CAB-2760) ([#3331](https://github.com/stoa-platform/stoa/issues/3331)) ([3e9b1b9](https://github.com/stoa-platform/stoa/commit/3e9b1b90bf5efa905f4fe5f14c2f77f6d035d849))
+
+## [1.13.4](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.3...control-plane-ui-v1.13.4) (2026-12-02)
+
+
+### Bug Fixes
+
+* **portal:** control plane mcp links (CAB-2757) ([#3326](https://github.com/stoa-platform/stoa/issues/3326)) ([5a8c004](https://github.com/stoa-platform/stoa/commit/5a8c004903e0691715b477a865489833ffd22680))
+
 ## [1.13.3](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.2...control-plane-ui-v1.13.3) (2026-12-01)
 
 

@@ -1105,48 +1105,68 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn regression_tenantless_tokens_rejected_on_all_http_mcp_paths() {
+        use crate::auth::oidc::OidcProviderConfig;
         use axum::{
-            body::Body,
+            body::{to_bytes, Body},
             http::{Request, StatusCode},
         };
         use tower::ServiceExt;
-        let (validator, issuer, _server) = validator_against_test_key().await;
+
+        let issuer = "https://issuer.example/realms/stoa";
+        let provider = Arc::new(OidcProvider::new(OidcProviderConfig {
+            issuer_url: issuer.into(),
+            audience: "stoa-caller".into(),
+            ..Default::default()
+        }));
+        provider
+            .cache_test_jwks(serde_json::from_value(mcp_test_jwks()).unwrap())
+            .await;
         let mut state = crate::state::AppState::new(crate::config::Config::default());
         state.config.mcp_audience = Some("stoa-caller".to_string());
-        state.jwt_validator = Some(Arc::new(validator));
+        state.jwt_validator = Some(Arc::new(JwtValidator::new(provider)));
         let app = crate::build_router(state.clone());
-        let token = mint_tenant_payload(&issuer, serde_json::json!({}));
-        for (method, path, body) in [
-            ("GET", "/mcp/v1/tools", ""),
-            ("POST", "/mcp/tools/list", "{}"),
+        let token = mint_tenant_payload(issuer, serde_json::json!({}));
+        let message = "A tenant claim is required";
+        let forbidden = serde_json::json!({"error": "forbidden", "message": message});
+        let rpc_error = serde_json::json!({"code": -32001, "message": message});
+        let rpc_forbidden = serde_json::json!({"jsonrpc": "2.0", "id": 1, "error": rpc_error});
+        let batch_forbidden = serde_json::json!({"jsonrpc": "2.0", "id": null, "error": rpc_error});
+        for (method, path, request_body, expected) in [
+            ("GET", "/mcp/v1/tools", "", &forbidden),
+            ("POST", "/mcp/tools/list", "{}", &forbidden),
             (
                 "POST",
                 "/mcp/tools/call",
                 r#"{"name":"tool","arguments":{}}"#,
+                &forbidden,
             ),
             (
                 "POST",
                 "/mcp/v1/tools/invoke",
                 r#"{"tool":"tool","arguments":{}}"#,
+                &forbidden,
             ),
-            ("GET", "/mcp/sse", ""),
-            ("DELETE", "/mcp/sse?sessionId=other", ""),
+            ("GET", "/mcp/sse", "", &forbidden),
+            ("DELETE", "/mcp/sse?sessionId=other", "", &forbidden),
             (
                 "POST",
                 "/mcp",
                 r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                &rpc_forbidden,
             ),
             (
                 "POST",
                 "/mcp/sse",
                 r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+                &rpc_forbidden,
             ),
             (
                 "POST",
                 "/mcp",
                 r#"[{"jsonrpc":"2.0","id":1,"method":"tools/list"}]"#,
+                &batch_forbidden,
             ),
-            ("GET", "/mcp/events?tenant_id=other", ""),
+            ("GET", "/mcp/events?tenant_id=other", "", &forbidden),
         ] {
             let response = app
                 .clone()
@@ -1157,12 +1177,19 @@ pub(crate) mod tests {
                         .header("Authorization", format!("Bearer {token}"))
                         .header("X-Tenant-ID", "tenant-a")
                         .header("Content-Type", "application/json")
-                        .body(Body::from(body))
+                        .body(Body::from(request_body))
                         .unwrap(),
                 )
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
+            let body = to_bytes(response.into_body(), 1024).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body)
+                .unwrap_or_else(|error| panic!("{method} {path}: invalid JSON response: {error}"));
+            assert_eq!(
+                &body, expected,
+                "{method} {path}, request body {request_body:?}"
+            );
         }
         assert_eq!(state.session_manager.count(), 0);
     }

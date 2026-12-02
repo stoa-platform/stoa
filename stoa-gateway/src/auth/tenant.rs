@@ -203,6 +203,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use axum::{
+        body::to_bytes,
         http::{HeaderValue, StatusCode},
         response::IntoResponse,
     };
@@ -218,13 +219,18 @@ mod tests {
         assert_eq!(state.session_manager.count(), 0);
     }
 
-    #[test]
-    fn regression_error_status_preserves_tenant_denial() {
+    #[tokio::test]
+    async fn regression_error_status_preserves_tenant_denial() {
+        let response = token_error(JwtError::TenantRequired).into_response();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(
-            token_error(JwtError::TenantRequired)
-                .into_response()
-                .status(),
-            StatusCode::FORBIDDEN
+            body,
+            serde_json::json!({
+                "error": "forbidden",
+                "message": "A tenant claim is required",
+            })
         );
         assert_eq!(
             token_error(JwtError::InvalidSignature)

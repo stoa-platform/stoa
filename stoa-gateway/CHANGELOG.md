@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.40](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.39...stoa-gateway-v0.9.40) (2026-12-02)
+
+
+### Bug Fixes
+
+* **gateway:** key tool permissions by server and tool name (CAB-2749) ([#3335](https://github.com/stoa-platform/stoa/issues/3335)) ([8b23eaa](https://github.com/stoa-platform/stoa/commit/8b23eaa3ca3c1cc47a45d9ee1ae5adc2a347ea59))
+
 ## [0.9.39](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.38...stoa-gateway-v0.9.39) (2026-12-02)
 
 

@@ -921,7 +921,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn budget_rejects_both_api_formats_before_calling_upstream() {
+    async fn regression_budget_rejects_both_api_formats_before_calling_upstream() {
         let upstream = MockServer::start().await;
         let state = budget_test_state(&upstream, true, 10);
         let tracker = state.token_budget.as_ref().unwrap();
@@ -955,7 +955,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn budget_warning_forwards_json_and_accounts_for_all_token_types() {
+    async fn regression_budget_warning_forwards_json_and_accounts_for_all_token_types() {
         let upstream = MockServer::start().await;
         let body = json!({"usage": {
             "input_tokens": 2, "output_tokens": 3,

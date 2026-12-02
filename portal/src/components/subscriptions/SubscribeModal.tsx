@@ -77,7 +77,7 @@ const plans: Record<SubscriptionPlan, PlanInfo> = {
     name: 'Premium',
     description: 'For production workloads',
     icon: Crown,
-    features: ['100,000 requests/day', 'Priority support', '99.9% SLA'],
+    features: ['100,000 requests/day', 'Priority support'],
     color: 'text-purple-700',
     bgColor: 'bg-purple-50',
     borderColor: 'border-purple-200',

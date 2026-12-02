@@ -6,6 +6,7 @@ import { SubNav } from '../../components/SubNav';
 import { observabilityTabs } from '../../components/subNavGroups';
 import { TimeRangeSelector } from '@stoa/shared/components/TimeRangeSelector';
 import type { TimeRange } from '@stoa/shared/components/TimeRangeSelector';
+import type { Schemas } from '@stoa/shared/api-types';
 import {
   RefreshCw,
   ShieldAlert,
@@ -20,7 +21,6 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import type {
   AggregatedMetrics,
-  GatewayGuardrailsEvent,
   GuardrailsConfigResponse,
   GuardrailsMetricField,
   GuardrailsState,
@@ -271,7 +271,7 @@ export function GuardrailsDashboard() {
   const navigate = useNavigate();
   const [config, setConfig] = useState<GuardrailsConfigResponse | null>(null);
   const [metrics, setMetrics] = useState<AggregatedMetrics | null>(null);
-  const [events, setEvents] = useState<GatewayGuardrailsEvent[]>([]);
+  const [events, setEvents] = useState<Schemas['GuardrailEvent'][]>([]);
   const [loading, setLoading] = useState(true);
   const [configLoading, setConfigLoading] = useState(true);
   const [configUnavailable, setConfigUnavailable] = useState(false);

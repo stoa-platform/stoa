@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.2](https://github.com/stoa-platform/stoa/compare/portal-v1.6.1...portal-v1.6.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* **portal:** apply ticket acceptance criteria (CAB-2803) ([#3378](https://github.com/stoa-platform/stoa/issues/3378)) ([bab20c4](https://github.com/stoa-platform/stoa/commit/bab20c421b6ae4ffb590af5080aae93d574901f9))
+
 ## [1.6.1](https://github.com/stoa-platform/stoa/compare/portal-v1.6.0...portal-v1.6.1) (2026-12-02)
 
 

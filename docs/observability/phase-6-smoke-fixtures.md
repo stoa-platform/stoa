@@ -1,9 +1,9 @@
 # Phase 6 Smoke Fixtures
 
 These fixtures are the only approved Phase 6.6 guardrails smoke payloads.
-They are synthetic markers, not customer prompts, and contain no emails, phone
-numbers, payment numbers, government identifiers, real person names, or customer
-records.
+Use synthetic markers only. Include no real customer prompts or customer records
+and no real PII such as email addresses, phone numbers, payment card numbers,
+government identifiers, or real names.
 
 Prod runs must use the synthetic tenant and route name `guardrails-probe`.
 Operators review this file before each prod smoke.

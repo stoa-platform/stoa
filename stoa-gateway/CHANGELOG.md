@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.43](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.42...stoa-gateway-v0.9.43) (2026-12-02)
+
+
+### Bug Fixes
+
+* **gateway:** proxy mode route path (CAB-2778) ([#3358](https://github.com/stoa-platform/stoa/issues/3358)) ([639c280](https://github.com/stoa-platform/stoa/commit/639c2804a9e22cf8335421456bb80cf03cc4722b))
+
 ## [0.9.42](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.41...stoa-gateway-v0.9.42) (2026-12-02)
 
 

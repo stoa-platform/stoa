@@ -1,0 +1,325 @@
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import * as router from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { config } from '../../config';
+import { useAuth } from '../../contexts/AuthContext';
+import { apiService } from '../../services/api';
+import { createAuthMock } from '../../test/helpers';
+import type { AggregatedMetrics } from '../../types';
+import { observabilityPath } from '../../utils/navigation';
+import { GatewayObservabilityDashboard } from './GatewayObservabilityDashboard';
+
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: vi.fn() }));
+vi.mock('../../services/api', () => ({
+  apiService: { getGatewayAggregatedMetrics: vi.fn(), getBusinessMetrics: vi.fn() },
+}));
+vi.mock(import('react-router-dom'), async (importOriginal) => ({ ...(await importOriginal()) }));
+
+const getGatewayMetrics = vi.mocked(apiService.getGatewayAggregatedMetrics);
+const getBusinessMetrics = vi.mocked(apiService.getBusinessMetrics);
+const mockUseAuth = vi.mocked(useAuth);
+
+const metrics: AggregatedMetrics = {
+  overall_status: 'healthy',
+  health: {
+    total_gateways: 20,
+    online: 14,
+    degraded: 3,
+    offline: 2,
+    maintenance: 1,
+    health_percentage: 70,
+  },
+  sync: {
+    total_deployments: 50,
+    synced: 30,
+    pending: 8,
+    syncing: 5,
+    drifted: 4,
+    error: 2,
+    deleting: 1,
+    sync_percentage: 60,
+  },
+};
+
+type BusinessMetrics = Awaited<ReturnType<typeof apiService.getBusinessMetrics>>;
+
+const businessMetrics: BusinessMetrics = {
+  active_tenants: 5,
+  new_tenants_30d: 2,
+  tenant_growth: 40,
+  apdex_score: 0.96,
+  total_tokens: 1000,
+  total_calls: 100,
+};
+
+const dashboard = <GatewayObservabilityDashboard />;
+
+function renderDashboard() {
+  return render(dashboard, { wrapper: router.MemoryRouter });
+}
+
+async function renderSettledDashboard() {
+  await act(async () => {
+    renderDashboard();
+  });
+}
+
+async function advanceRefreshClock(milliseconds: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(milliseconds);
+  });
+}
+
+function expectMetricsRequests(count: number) {
+  expect(getGatewayMetrics).toHaveBeenCalledTimes(count);
+  expect(getBusinessMetrics).toHaveBeenCalledTimes(count);
+}
+
+describe('GatewayObservabilityDashboard', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.resetAllMocks();
+    mockUseAuth.mockReturnValue(createAuthMock('cpi-admin'));
+    getGatewayMetrics.mockResolvedValue(metrics);
+    getBusinessMetrics.mockResolvedValue(businessMetrics);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('keeps the skeletons visible until both requests settle', async () => {
+    const gatewayResponse = Promise.resolve(metrics);
+    getGatewayMetrics.mockReturnValueOnce(gatewayResponse);
+    let resolveBusinessMetrics!: (value: BusinessMetrics) => void;
+    getBusinessMetrics.mockReturnValueOnce(
+      new Promise<BusinessMetrics>((resolve) => {
+        resolveBusinessMetrics = resolve;
+      })
+    );
+
+    const { container } = renderDashboard();
+    await act(() => gatewayResponse);
+
+    expectMetricsRequests(1);
+    expect(container.querySelector('div[aria-hidden="true"]')).toBeInTheDocument();
+    expect(screen.queryByText('Deployment Sync Status')).toBeNull();
+    expect(screen.queryByText('No metrics data available')).toBeNull();
+
+    await act(async () => {
+      resolveBusinessMetrics(businessMetrics);
+    });
+
+    expect(container.querySelector('div[aria-hidden="true"]')).toBeNull();
+    expect(screen.getByText('Deployment Sync Status')).toBeInTheDocument();
+  });
+
+  it('shows the metrics in their labeled cards and progress indicators', async () => {
+    await renderSettledDashboard();
+
+    const health = within(
+      screen.getByRole('heading', { name: 'Gateway Health', level: 2 }).parentElement!
+    );
+    const sync = within(
+      screen.getByRole('heading', { name: 'Deployment Sync Status' }).parentElement!
+    );
+
+    expect(within(health.getByLabelText('Total')).getByText('20')).toBeVisible();
+    expect(within(health.getByLabelText('Online')).getByText('14')).toBeVisible();
+    expect(within(health.getByLabelText('Degraded')).getByText('3')).toBeVisible();
+    expect(within(health.getByLabelText('Offline')).getByText('2')).toBeVisible();
+    expect(within(health.getByLabelText('Maintenance')).getByText('1')).toBeVisible();
+    expect(within(sync.getByLabelText('Total')).getByText('50')).toBeVisible();
+    expect(within(sync.getByLabelText('Synced')).getByText('30')).toBeVisible();
+    expect(within(sync.getByLabelText('Pending')).getByText('8')).toBeVisible();
+    expect(within(sync.getByLabelText('Syncing')).getByText('5')).toBeVisible();
+    expect(within(sync.getByLabelText('Drifted')).getByText('4')).toBeVisible();
+    expect(within(sync.getByLabelText('Error')).getByText('2')).toBeVisible();
+    expect(within(sync.getByLabelText('Deleting')).getByText('1')).toBeVisible();
+    expect(screen.getByText('Gateway Health', { selector: 'p' }).parentElement).toHaveTextContent(
+      '70%'
+    );
+    expect(screen.getByText('Sync Coverage').parentElement).toHaveTextContent('60%');
+  });
+
+  it('shows zero deleting deployments when the API omits the count', async () => {
+    const { deleting: _deleting, ...sync } = metrics.sync;
+    getGatewayMetrics.mockResolvedValueOnce({ ...metrics, sync } as AggregatedMetrics);
+
+    await renderSettledDashboard();
+
+    expect(within(screen.getByLabelText('Deleting')).getByText('0')).toBeVisible();
+  });
+
+  it.each([
+    ['healthy', 'HEALTHY'],
+    ['degraded', 'DEGRADED'],
+    ['critical', 'CRITICAL'],
+    ['unknown', 'UNKNOWN'],
+  ])('shows %s status as %s', async (overall_status, label) => {
+    getGatewayMetrics.mockResolvedValueOnce({ ...metrics, overall_status });
+
+    await renderSettledDashboard();
+
+    expect(screen.getByText(label)).toBeVisible();
+  });
+
+  // CAB-2796: The dashboard currently throws when it receives an unrecognized status.
+  it.fails('shows UNKNOWN for an unrecognized gateway status', async () => {
+    getGatewayMetrics.mockResolvedValueOnce({ ...metrics, overall_status: 'unrecognized' });
+
+    await renderSettledDashboard();
+
+    expect(screen.getByText('UNKNOWN')).toBeVisible();
+  });
+
+  it.each([
+    [0.94, '0.94', 'Excellent'],
+    [0.93, '0.93', 'Good'],
+    [0.85, '0.85', 'Good'],
+    [0.84, '0.84', 'Fair'],
+    [0.7, '0.70', 'Fair'],
+    [0.69, '0.69', 'Poor'],
+  ])('shows APDEX %s as %s (%s)', async (apdex_score, formattedScore, label) => {
+    getBusinessMetrics.mockResolvedValueOnce({ ...businessMetrics, apdex_score });
+
+    await renderSettledDashboard();
+
+    expect(screen.getByText('APDEX Score')).toBeVisible();
+    expect(screen.getByText(formattedScore)).toBeVisible();
+    expect(screen.getByText(label)).toBeVisible();
+  });
+
+  // CAB-2796: The truthiness check currently discards a valid score of zero.
+  it.fails('shows APDEX 0.00 as Poor', async () => {
+    getBusinessMetrics.mockResolvedValueOnce({ ...businessMetrics, apdex_score: 0 });
+
+    await renderSettledDashboard();
+
+    expect(screen.getByText('0.00')).toBeVisible();
+    expect(screen.getByText('Poor')).toBeVisible();
+  });
+
+  it('shows the default APDEX score when the API omits it', async () => {
+    const { apdex_score: _score, ...payload } = businessMetrics;
+    getBusinessMetrics.mockResolvedValueOnce(payload as BusinessMetrics);
+
+    await renderSettledDashboard();
+
+    expect(screen.getByText('0.92')).toBeVisible();
+    expect(screen.getByText('Good')).toBeVisible();
+  });
+
+  it('keeps gateway metrics and uses the default APDEX when business metrics fail', async () => {
+    getBusinessMetrics.mockRejectedValueOnce(new Error('Business metrics unavailable'));
+
+    await renderSettledDashboard();
+
+    expect(screen.getByText('HEALTHY')).toBeVisible();
+    expect(within(screen.getByLabelText('Online')).getByText('14')).toBeVisible();
+    expect(screen.getByText('0.92')).toBeVisible();
+    expect(screen.getByText('Good')).toBeVisible();
+    expect(screen.queryByRole('button', { name: '×' })).toBeNull();
+    expect(screen.queryByText('No metrics data available')).toBeNull();
+  });
+
+  it.each([
+    [
+      'Gateway metrics unavailable',
+      { response: { data: { detail: 'Gateway metrics unavailable' } } },
+    ],
+    ['Failed to load metrics', new Error('Network error')],
+  ])('shows the empty state and allows dismissing "%s"', async (message, error) => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    getGatewayMetrics.mockRejectedValueOnce(error);
+
+    await renderSettledDashboard();
+
+    expect(consoleError).toHaveBeenCalledWith('Failed to load gateway aggregated metrics:', error);
+    expect(screen.getByText(message)).toBeVisible();
+    expect(screen.getByText('No metrics data available')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: '×' }));
+
+    expect(screen.queryByText(message)).toBeNull();
+    expect(screen.getByText('No metrics data available')).toBeVisible();
+  });
+
+  it('refreshes both metrics and displays their updated values', async () => {
+    await renderSettledDashboard();
+    getGatewayMetrics.mockResolvedValueOnce({ ...metrics, overall_status: 'critical' });
+    getBusinessMetrics.mockResolvedValueOnce({ ...businessMetrics, apdex_score: 0.81 });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    });
+
+    expectMetricsRequests(2);
+    expect(screen.getByText('CRITICAL')).toBeVisible();
+    expect(screen.getByText('0.81')).toBeVisible();
+  });
+
+  // CAB-2796: Manual refresh currently bypasses the authentication readiness check.
+  it.fails('does not request metrics on manual refresh before auth is ready', async () => {
+    mockUseAuth.mockReturnValue({ ...createAuthMock('cpi-admin'), isReady: false });
+    await renderSettledDashboard();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    });
+
+    expectMetricsRequests(0);
+  });
+
+  it('starts loading when auth becomes ready and pauses auto-refresh when it is no longer ready', async () => {
+    const auth = createAuthMock('cpi-admin');
+    mockUseAuth.mockReturnValue({ ...auth, isReady: false });
+    const { rerender } = renderDashboard();
+
+    await advanceRefreshClock(60_000);
+    expectMetricsRequests(0);
+
+    mockUseAuth.mockReturnValue(auth);
+    await act(async () => {
+      rerender(<GatewayObservabilityDashboard />);
+    });
+
+    expectMetricsRequests(1);
+    expect(screen.getByText('HEALTHY')).toBeVisible();
+
+    mockUseAuth.mockReturnValue({ ...auth, isReady: false });
+    rerender(<GatewayObservabilityDashboard />);
+    await advanceRefreshClock(60_000);
+    expectMetricsRequests(1);
+  });
+
+  it('auto-refreshes every 30 seconds and stops on unmount', async () => {
+    const { unmount } = renderDashboard();
+
+    await advanceRefreshClock(29_999);
+    expectMetricsRequests(1);
+    await advanceRefreshClock(1);
+    expectMetricsRequests(2);
+    await advanceRefreshClock(30_000);
+    expectMetricsRequests(3);
+
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    await advanceRefreshClock(60_000);
+    expectMetricsRequests(3);
+  });
+
+  it('opens the Gateway Overview dashboard from Grafana Expert', async () => {
+    const navigate = vi.fn();
+    vi.spyOn(router, 'useNavigate').mockReturnValue(navigate);
+    await renderSettledDashboard();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Grafana Expert' }));
+
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(
+      observabilityPath(`${config.services.grafana.url}/d/stoa-gateway-overview`)
+    );
+  });
+});

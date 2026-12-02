@@ -50,7 +50,6 @@ def test_spec_ac6_guardrails_reader_keeps_legacy_queries_and_adds_new_counters()
         assert legacy_metric in queries, f"AC6: legacy metric reader removed too early: {legacy_metric}"
 
 
-@pytest.mark.skip(reason="TODO Phase 6.4 - cp-api reader")
 def test_spec_ac8_phase66_smoke_fixtures_are_committed_and_synthetic_only() -> None:
     fixture_doc = REPO_ROOT / "docs/observability/phase-6-smoke-fixtures.md"
 
@@ -65,7 +64,7 @@ def test_spec_ac8_phase66_smoke_fixtures_are_committed_and_synthetic_only() -> N
         assert forbidden not in lower, f"AC8 red: fixture doc contains forbidden real-data marker {forbidden!r}"
 
 
-@pytest.mark.skip(reason="TODO Phase 6.4 - cp-api reader")
+@pytest.mark.skip(reason="The separate legacy metric removal plan has yet to be written")
 def test_spec_ac9_legacy_metric_removal_requires_separate_plan_marker() -> None:
     removal_plan = REPO_ROOT / "docs/internal/plans/2026-05-11-guardrails-legacy-metric-removal.md"
 

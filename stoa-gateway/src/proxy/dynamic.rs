@@ -852,7 +852,7 @@ async fn forward_request(
         }
     };
 
-    // Copy headers, excluding hop-by-hop headers
+    // Copy headers, leaving traceparent to inject_traceparent.
     req_builder = copy_headers(req_builder, &headers);
 
     // Inject W3C traceparent header for distributed tracing propagation.
@@ -900,7 +900,7 @@ async fn forward_request(
     }
 }
 
-/// Copy headers excluding hop-by-hop headers.
+/// Copy request headers except hop-by-hop headers and the injected traceparent.
 ///
 /// reqwest 0.12 and axum 0.7 share the same `http` 1.0 types,
 /// so HeaderName/HeaderValue can be cloned directly (no conversion needed).
@@ -909,7 +909,7 @@ fn copy_headers(
     headers: &HeaderMap<HeaderValue>,
 ) -> reqwest::RequestBuilder {
     for (name, value) in headers.iter() {
-        if !is_hop_by_hop(name.as_str()) {
+        if name.as_str() != "traceparent" && !is_hop_by_hop(name.as_str()) {
             builder = builder.header(name.clone(), value.clone());
         }
     }
@@ -1084,7 +1084,7 @@ fn is_blocked_ip(ip: IpAddr) -> bool {
 /// CAB-1455 Phase 2: when an incoming RequestTraceContext is provided,
 /// propagates the same trace_id with a fresh span_id (new hop in the chain).
 ///
-/// Fallback (OTel disabled, no incoming context): generates random traceparent
+/// Without a valid OTel span or incoming context, generates a random traceparent
 /// using thread-local SmallRng to avoid `getrandom()` syscalls per request.
 fn inject_traceparent(
     builder: reqwest::RequestBuilder,
@@ -1100,11 +1100,13 @@ fn inject_traceparent(
         let mut inject_map = std::collections::HashMap::new();
         propagator.inject_context(&cx, &mut inject_map);
 
-        let mut b = builder;
-        for (key, value) in inject_map {
-            b = b.header(key, value);
+        if inject_map.contains_key("traceparent") {
+            let mut b = builder;
+            for (key, value) in inject_map {
+                b = b.header(key, value);
+            }
+            return b;
         }
-        return b;
     }
 
     // CAB-1455 Phase 2: propagate incoming trace_id with a fresh span_id so
@@ -1125,7 +1127,7 @@ fn inject_traceparent(
         return builder.header("traceparent", traceparent);
     }
 
-    // Fallback: random traceparent (no OTel, no incoming context)
+    // Fallback: random traceparent when neither context is available.
     // Optimized: single 24-byte RNG fill + direct hex write into pre-sized
     // buffer. Avoids 2 separate String allocations. (CAB-1332)
     let traceparent = TRACE_RNG.with(|rng| {
@@ -1802,6 +1804,55 @@ mod tests {
             "span_id must differ from incoming (new hop)"
         );
         assert_eq!(parts[3], "01", "flags sampled");
+    }
+
+    #[test]
+    fn regression_copy_headers_then_inject_yields_single_traceparent() {
+        let ctx = crate::trace_context::RequestTraceContext {
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".into(),
+            parent_span_id: "00f067aa0ba902b7".into(),
+            traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".into(),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("traceparent", ctx.traceparent.parse().unwrap());
+        headers.insert("tracestate", HeaderValue::from_static("vendor=value"));
+        headers.insert("x-custom", HeaderValue::from_static("keep-me"));
+
+        let client = reqwest::Client::new();
+        let builder = copy_headers(client.get("http://example.com"), &headers);
+        let request = inject_traceparent(builder, Some(&ctx)).build().unwrap();
+        let headers = request.headers();
+        assert_eq!(headers.get_all("traceparent").iter().count(), 1);
+
+        let traceparent = headers["traceparent"].to_str().unwrap();
+        let parts: Vec<_> = traceparent.split('-').collect();
+        assert_eq!(parts.len(), 4);
+        assert_eq!(parts[1], ctx.trace_id);
+        assert_ne!(parts[2], ctx.parent_span_id);
+        assert_eq!(headers["tracestate"], "vendor=value");
+        assert_eq!(headers["x-custom"], "keep-me");
+    }
+
+    #[test]
+    fn regression_malformed_incoming_traceparent_not_forwarded() {
+        use opentelemetry::{propagation::TextMapPropagator, trace::TraceContextExt};
+        use opentelemetry_sdk::propagation::TraceContextPropagator;
+        use std::collections::HashMap;
+
+        let mut headers = HeaderMap::new();
+        headers.insert("traceparent", HeaderValue::from_static("garbage"));
+
+        let client = reqwest::Client::new();
+        let builder = copy_headers(client.get("http://example.com"), &headers);
+        let request = inject_traceparent(builder, None).build().unwrap();
+        let headers = request.headers();
+        assert_eq!(headers.get_all("traceparent").iter().count(), 1);
+
+        let traceparent = headers["traceparent"].to_str().unwrap();
+        assert_eq!(traceparent.len(), 55);
+        let carrier = HashMap::from([("traceparent".to_owned(), traceparent.to_owned())]);
+        let context = TraceContextPropagator::new().extract(&carrier);
+        assert!(context.span().span_context().is_valid());
     }
 
     #[tokio::test]

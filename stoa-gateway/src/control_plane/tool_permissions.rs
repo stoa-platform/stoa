@@ -790,6 +790,72 @@ pub(crate) mod tests {
     };
 
     #[test]
+    fn permission_rules_allows_denies_missing_or_empty_server_rules() {
+        let rules = PermissionRules {
+            overrides: HashMap::from([("empty".to_string(), HashMap::new())]),
+        };
+
+        assert!(!rules.allows("missing", "alias", "tool"));
+        assert!(!rules.allows("empty", "alias", "tool"));
+    }
+
+    #[test]
+    fn permission_rules_allows_requires_explicit_allows_for_both_names() {
+        let cases = [
+            ("canonical missing", HashMap::from([("alias", true)]), false),
+            (
+                "canonical denied",
+                HashMap::from([("alias", true), ("tool", false)]),
+                false,
+            ),
+            ("alias missing", HashMap::from([("tool", true)]), false),
+            (
+                "alias denied",
+                HashMap::from([("alias", false), ("tool", true)]),
+                false,
+            ),
+            (
+                "both allowed",
+                HashMap::from([("alias", true), ("tool", true)]),
+                true,
+            ),
+        ];
+
+        for (case, tools, expected) in cases {
+            let rules = PermissionRules {
+                overrides: HashMap::from([(
+                    "server".to_string(),
+                    tools
+                        .into_iter()
+                        .map(|(name, allowed)| (name.to_string(), allowed))
+                        .collect(),
+                )]),
+            };
+
+            assert_eq!(rules.allows("server", "alias", "tool"), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn permission_rules_allows_ignores_allows_on_other_servers() {
+        let rules = PermissionRules {
+            overrides: HashMap::from([
+                (
+                    "alias-only".to_string(),
+                    HashMap::from([("alias".to_string(), true)]),
+                ),
+                (
+                    "both-allowed".to_string(),
+                    HashMap::from([("alias".to_string(), true), ("tool".to_string(), true)]),
+                ),
+            ]),
+        };
+
+        assert!(!rules.allows("alias-only", "alias", "tool"));
+        assert!(rules.allows("both-allowed", "alias", "tool"));
+    }
+
+    #[test]
     fn policy_identity_permits_higher_version_for_same_tenant() {
         let next = PolicyIdentity {
             version: 3,

@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { CertificateHealthBadge } from './CertificateHealthBadge';
-import '../__tests__/regression/CAB-2843-certificate-health-badge.test';
 
 function futureDate(days: number): string {
   const d = new Date();

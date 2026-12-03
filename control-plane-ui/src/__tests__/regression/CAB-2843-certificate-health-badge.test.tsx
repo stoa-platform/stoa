@@ -16,8 +16,12 @@ describe('regression/CAB-2843: certificate health badge thresholds', () => {
   });
 
   it.each([
+    { days: 0, label: 'Expired' },
+    { days: 1, label: 'Critical' },
     { days: 7, label: 'Critical' },
     { days: 8, label: 'Expiring' },
+    { days: 30, label: 'Expiring' },
+    { days: 31, label: 'Expiring Soon' },
     { days: 90, label: 'Expiring Soon' },
     { days: 91, label: 'Valid' },
   ])('shows "$label" with $days days remaining', ({ days, label }) => {

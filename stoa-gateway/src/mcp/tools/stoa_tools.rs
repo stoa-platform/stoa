@@ -3,7 +3,7 @@
 //! Phase 1: Native tools call CP API directly (no Python mcp-gateway).
 //!
 //! Flow:
-//!   1. Register native tools (12 STOA tools, direct CP API calls)
+//!   1. Register native tools
 //!   2. Try `GET /v1/mcp/tools` on Control Plane → dynamic registration for unknown tools
 //!   3. Try `GET /v1/mcp/generated-tools` → UAC-generated tools (CAB-606)
 //!   4. Background task refreshes every 60s from CP (only registers non-native tools)
@@ -11,7 +11,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::native_tool::{create_http_client, has_native_implementation, register_native_tools};
+use super::native_tool::{
+    create_http_client, has_native_implementation, register_native_tools, POC_SECURITY_TOOL,
+};
 use super::proxy_tool::ProxyTool;
 use super::{ToolRegistry, ToolSchema};
 use crate::cache::PromptCache;
@@ -26,13 +28,33 @@ use crate::uac::Action;
 /// Default refresh interval for tool discovery
 const TOOL_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
+// The Control Plane can relay older gateway catalogs without identifying the backend.
+// Keep these names out of proxy registration until an implementation is explicitly supported.
+// Security introspection remains reserved for the PoC router.
+const RETIRED_TOOL_NAMES: [&str; 6] = [
+    "stoa_platform_info",
+    "stoa_metrics",
+    "stoa_logs",
+    "stoa_alerts",
+    "stoa_uac",
+    POC_SECURITY_TOOL,
+];
+
 /// Convert a remote tool definition into a ProxyTool and register it.
-/// Only used for tools that don't have native implementations.
-fn register_remote_tool(registry: &ToolRegistry, def: &RemoteToolDef, cp: &Arc<ToolProxyClient>) {
-    // Skip if we have a native implementation
+/// Returns whether the definition was accepted.
+fn register_remote_tool(
+    registry: &ToolRegistry,
+    def: &RemoteToolDef,
+    cp: &Arc<ToolProxyClient>,
+) -> bool {
     if has_native_implementation(&def.name) {
         tracing::debug!(tool = %def.name, "Skipping remote registration — native implementation exists");
-        return;
+        return false;
+    }
+
+    if RETIRED_TOOL_NAMES.contains(&def.name.as_str()) {
+        tracing::debug!(tool = %def.name, "Skipping retired tool from remote catalog");
+        return false;
     }
 
     let tool_schema = ToolSchema {
@@ -53,6 +75,7 @@ fn register_remote_tool(registry: &ToolRegistry, def: &RemoteToolDef, cp: &Arc<T
     )));
 
     tracing::info!(tool = %def.name, "Registered remote tool (proxy fallback)");
+    true
 }
 
 /// Register a UAC-generated tool definition as a ProxyTool (CAB-606).
@@ -144,7 +167,7 @@ fn infer_action(tool_name: &str) -> Action {
 
 /// Register native tools and try to discover additional tools from CP.
 ///
-/// Native tools (12 STOA tools) are always registered and call CP API directly.
+/// Native tools are always registered and call CP API directly when needed.
 /// Additional tools discovered from CP are registered as ProxyTool (fallback).
 /// Phase 6: CP discovery is wrapped with circuit breaker + retry for resilience.
 /// CAB-606: Also discovers UAC-generated tools from the generated-tools endpoint.
@@ -170,8 +193,6 @@ pub async fn discover_and_register(
         prompt_cache,
     );
 
-    tracing::info!("Native tools registered (12 STOA tools, direct CP API calls)");
-
     // Then, try to discover additional tools from CP (with circuit breaker + retry)
     let defs_result = discover_with_resilience(cp, &cb).await;
 
@@ -179,8 +200,7 @@ pub async fn discover_and_register(
         Ok(defs) => {
             let mut proxy_count = 0;
             for def in &defs {
-                if !has_native_implementation(&def.name) {
-                    register_remote_tool(&registry, def, cp);
+                if register_remote_tool(&registry, def, cp) {
                     proxy_count += 1;
                 }
             }
@@ -246,10 +266,9 @@ pub fn start_tool_refresh_task(
                 Ok(defs) => {
                     let mut new_count = 0;
                     for def in &defs {
-                        if !has_native_implementation(&def.name)
-                            && registry.get(&def.name).is_none()
+                        if registry.get(&def.name).is_none()
+                            && register_remote_tool(&registry, def, &cp)
                         {
-                            register_remote_tool(&registry, def, &cp);
                             new_count += 1;
                         }
                     }
@@ -313,17 +332,18 @@ pub async fn refresh_tools_for_tenant(
     };
     let mut new_count = 0;
     for def in &defs {
-        if !has_native_implementation(&def.name) && registry.get(&def.name).is_none() {
-            register_remote_tool(registry, def, cp);
+        if registry.get(&def.name).is_none() && register_remote_tool(registry, def, cp) {
             new_count += 1;
         }
     }
 
-    // CAB-606: Discover tenant-specific generated tools
+    // CAB-606: Generated tools also use the Control Plane invocation proxy.
     match cp.discover_generated_tools(tenant_id).await {
         Ok(gen_tools) => {
             for def in &gen_tools {
-                if !registry.exists(&def.tool_name) {
+                if !RETIRED_TOOL_NAMES.contains(&def.tool_name.as_str())
+                    && !registry.exists(&def.tool_name)
+                {
                     register_generated_tool(registry, def, cp, tenant_id);
                     new_count += 1;
                 }
@@ -347,9 +367,9 @@ pub async fn refresh_tools_for_tenant(
 
 // ─── Legacy Fallback (kept for compatibility) ─────────────────────
 
-/// Register the 12 STOA tools with ProxyTool (legacy fallback).
+/// Register the static STOA proxy catalog (legacy fallback).
 ///
-/// Used when `STOA_NATIVE_TOOLS_ENABLED=false` to proxy through Python mcp-gateway.
+/// Used when `STOA_NATIVE_TOOLS_ENABLED=false` to proxy calls through the Control Plane.
 pub fn register_static_tools(registry: &ToolRegistry, cp: Arc<ToolProxyClient>) {
     use serde_json::json;
 
@@ -362,16 +382,7 @@ pub fn register_static_tools(registry: &ToolRegistry, cp: Arc<ToolProxyClient>) 
         }
     }
 
-    // 1. stoa_platform_info
-    registry.register(Arc::new(ProxyTool::new(
-        "stoa_platform_info",
-        "Get STOA platform version, status, and available features",
-        schema(json!({}), vec![]),
-        Action::Read,
-        cp.clone(),
-    )));
-
-    // 2. stoa_platform_health
+    // stoa_platform_health
     registry.register(Arc::new(ProxyTool::new(
         "stoa_platform_health",
         "Health check all platform components (Gateway, Keycloak, Database, Kafka)",
@@ -389,7 +400,7 @@ pub fn register_static_tools(registry: &ToolRegistry, cp: Arc<ToolProxyClient>) 
         cp.clone(),
     )));
 
-    // 3. stoa_tools
+    // stoa_tools
     registry.register(Arc::new(ProxyTool::new(
         "stoa_tools",
         "Tool discovery: list, schema, search",
@@ -405,7 +416,7 @@ pub fn register_static_tools(registry: &ToolRegistry, cp: Arc<ToolProxyClient>) 
         cp.clone(),
     )));
 
-    // 4. stoa_tenants
+    // stoa_tenants
     registry.register(Arc::new(ProxyTool::new(
         "stoa_tenants",
         "List accessible tenants (admin only)",
@@ -419,7 +430,7 @@ pub fn register_static_tools(registry: &ToolRegistry, cp: Arc<ToolProxyClient>) 
         cp.clone(),
     )));
 
-    // 5. stoa_catalog
+    // stoa_catalog
     registry.register(Arc::new(ProxyTool::new(
         "stoa_catalog",
         "API catalog: list, get, search, versions, categories",
@@ -440,7 +451,7 @@ pub fn register_static_tools(registry: &ToolRegistry, cp: Arc<ToolProxyClient>) 
         cp.clone(),
     )));
 
-    // 6. stoa_api_spec
+    // stoa_api_spec
     registry.register(Arc::new(ProxyTool::new(
         "stoa_api_spec",
         "API specification: openapi, docs, endpoints",
@@ -458,7 +469,7 @@ pub fn register_static_tools(registry: &ToolRegistry, cp: Arc<ToolProxyClient>) 
         cp.clone(),
     )));
 
-    // 7. stoa_subscription
+    // stoa_subscription
     registry.register(Arc::new(ProxyTool::new(
         "stoa_subscription",
         "Subscriptions: list, get, create, cancel, credentials, rotate_key",
@@ -475,102 +486,6 @@ pub fn register_static_tools(registry: &ToolRegistry, cp: Arc<ToolProxyClient>) 
             vec!["action"],
         ),
         Action::Read,
-        cp.clone(),
-    )));
-
-    // 8. stoa_metrics
-    registry.register(Arc::new(ProxyTool::new(
-        "stoa_metrics",
-        "API metrics: usage, latency, errors, quota",
-        schema(
-            json!({
-                "action": {"type": "string", "enum": ["usage", "latency", "errors", "quota"]},
-                "api_id": {"type": "string"},
-                "subscription_id": {"type": "string"},
-                "time_range": {"type": "string", "enum": ["1h", "24h", "7d", "30d", "custom"], "default": "24h"},
-                "endpoint": {"type": "string"},
-                "error_code": {"type": "integer"}
-            }),
-            vec!["action"],
-        ),
-        Action::ViewMetrics,
-        cp.clone(),
-    )));
-
-    // 9. stoa_logs
-    registry.register(Arc::new(ProxyTool::new(
-        "stoa_logs",
-        "API logs: search, recent",
-        schema(
-            json!({
-                "action": {"type": "string", "enum": ["search", "recent"]},
-                "api_id": {"type": "string"},
-                "query": {"type": "string"},
-                "level": {"type": "string", "enum": ["debug", "info", "warn", "error"]},
-                "time_range": {"type": "string", "enum": ["1h", "24h", "7d"], "default": "24h"},
-                "limit": {"type": "integer", "default": 100}
-            }),
-            vec!["action"],
-        ),
-        Action::ViewLogs,
-        cp.clone(),
-    )));
-
-    // 10. stoa_alerts
-    registry.register(Arc::new(ProxyTool::new(
-        "stoa_alerts",
-        "Alerts: list, acknowledge",
-        schema(
-            json!({
-                "action": {"type": "string", "enum": ["list", "acknowledge"]},
-                "alert_id": {"type": "string"},
-                "api_id": {"type": "string"},
-                "severity": {"type": "string", "enum": ["info", "warning", "critical"]},
-                "status": {"type": "string", "enum": ["active", "acknowledged", "resolved"], "default": "active"},
-                "comment": {"type": "string"}
-            }),
-            vec!["action"],
-        ),
-        Action::Read,
-        cp.clone(),
-    )));
-
-    // 11. stoa_uac
-    registry.register(Arc::new(ProxyTool::new(
-        "stoa_uac",
-        "UAC contracts: list, get, validate, sla",
-        schema(
-            json!({
-                "action": {"type": "string", "enum": ["list", "get", "validate", "sla"]},
-                "contract_id": {"type": "string"},
-                "api_id": {"type": "string"},
-                "subscription_id": {"type": "string"},
-                "status": {"type": "string", "enum": ["active", "expired", "pending"]},
-                "time_range": {"type": "string", "enum": ["7d", "30d", "90d"], "default": "30d"}
-            }),
-            vec!["action"],
-        ),
-        Action::Read,
-        cp.clone(),
-    )));
-
-    // 12. stoa_security
-    registry.register(Arc::new(ProxyTool::new(
-        "stoa_security",
-        "Security: audit_log, check_permissions, list_policies",
-        schema(
-            json!({
-                "action": {"type": "string", "enum": ["audit_log", "check_permissions", "list_policies"]},
-                "api_id": {"type": "string"},
-                "user_id": {"type": "string"},
-                "action_type": {"type": "string", "enum": ["read", "write", "admin"]},
-                "policy_type": {"type": "string", "enum": ["rate_limit", "ip_whitelist", "oauth", "jwt"]},
-                "time_range": {"type": "string", "enum": ["24h", "7d", "30d", "90d"], "default": "7d"},
-                "limit": {"type": "integer", "default": 100}
-            }),
-            vec!["action"],
-        ),
-        Action::ViewAudit,
         cp.clone(),
     )));
 
@@ -627,6 +542,130 @@ mod tests {
     }
 
     // ─── register_remote_tool ──────────────────────────────────
+
+    #[test]
+    fn regression_rejects_retired_remote_names_with_changed_descriptions() {
+        let registry = ToolRegistry::new();
+        let cp = Arc::new(ToolProxyClient::new("http://localhost:8000", None));
+        for (name, description) in [
+            (
+                "stoa_platform_info",
+                "Get STOA platform version, status, and available features",
+            ),
+            ("stoa_metrics", "API metrics: usage, latency, errors, quota"),
+            ("stoa_logs", "API logs: search, recent"),
+            ("stoa_alerts", "Alerts: list, acknowledge"),
+            ("stoa_uac", "UAC contracts: list, get, validate, sla"),
+            (
+                "stoa_security",
+                "Security: audit_log, check_permissions, list_policies",
+            ),
+        ] {
+            for description in [description.to_string(), format!("{description} ")] {
+                let mut def = make_remote_def(name);
+                def.description = description;
+                assert!(!register_remote_tool(&registry, &def, &cp), "{name}");
+            }
+            assert!(registry.get(name).is_none(), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_cp_discovery_keeps_retired_tools_out_of_both_catalogs() {
+        use crate::config::{Config, Environment};
+        use crate::state::AppState;
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let cp_server = MockServer::start().await;
+        let retired = [
+            "stoa_platform_info",
+            "stoa_metrics",
+            "stoa_logs",
+            "stoa_alerts",
+            "stoa_uac",
+            "stoa_security",
+        ];
+        let remote_tools: Vec<_> = retired
+            .into_iter()
+            .chain(["custom_weather_api"])
+            .map(make_remote_def)
+            .collect();
+        let generated_tools: Vec<_> = retired
+            .into_iter()
+            .chain(["contract:read"])
+            .map(make_generated_def)
+            .collect();
+
+        Mock::given(method("GET"))
+            .and(path("/v1/mcp/tools"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "tools": remote_tools,
+            })))
+            .expect(3)
+            .mount(&cp_server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/mcp/generated-tools"))
+            .and(query_param("tenant_id", "tenant-a"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "tenant_id": "tenant-a",
+                "total": generated_tools.len(),
+                "tools": generated_tools,
+            })))
+            .expect(2)
+            .mount(&cp_server)
+            .await;
+
+        let cp = Arc::new(ToolProxyClient::new(&cp_server.uri(), None));
+        for native_tools_enabled in [true, false] {
+            let state = AppState::new(Config {
+                environment: Environment::Dev,
+                environment_explicit: true,
+                native_tools_enabled,
+                ..Config::default()
+            });
+            let registry = &state.tool_registry;
+            let cb = &state.cp_circuit_breaker;
+            let assert_retired_absent = || {
+                let tools = registry.list(Some("tenant-a"));
+                for name in retired {
+                    assert!(
+                        !tools.iter().any(|tool| tool.name == name),
+                        "{name}, native_tools_enabled={native_tools_enabled}",
+                    );
+                    assert!(registry.get_for_tenant(name, "tenant-a").is_none());
+                }
+            };
+            if native_tools_enabled {
+                discover_and_register(
+                    registry.clone(),
+                    &cp,
+                    cb.clone(),
+                    ToolCatalogAuthorization::from_state(&state),
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(registry.get("custom_weather_api").is_some());
+            } else {
+                register_static_tools(registry, cp.clone());
+            }
+            assert_retired_absent();
+
+            let new_count = refresh_tools_for_tenant(registry, &cp, cb.clone(), "tenant-a")
+                .await
+                .unwrap();
+            assert_eq!(new_count, if native_tools_enabled { 1 } else { 2 });
+            assert!(registry.get("custom_weather_api").is_some());
+            assert!(registry
+                .get_for_tenant("contract:read", "tenant-a")
+                .is_some());
+            assert_retired_absent();
+        }
+    }
 
     fn make_remote_def(name: &str) -> RemoteToolDef {
         RemoteToolDef {

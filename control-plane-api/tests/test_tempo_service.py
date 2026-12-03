@@ -144,6 +144,35 @@ class TestTraceMapping:
         assert root_info["method"] == "POST"
         assert root_info["status_code"] == 201
 
+    def test_regression_map_spans_preserves_child_http_metadata(self) -> None:
+        root_span = {
+            "name": "ingress",
+            "spanId": "s1",
+            "startTimeUnixNano": "1000000000",
+            "endTimeUnixNano": "1100000000",
+        }
+        child_span = {
+            "name": "backend",
+            "spanId": "s2",
+            "parentSpanId": "s1",
+            "startTimeUnixNano": "1010000000",
+            "endTimeUnixNano": "1050000000",
+            "attributes": [
+                {"key": "http.method", "value": {"stringValue": "POST"}},
+                {"key": "http.status_code", "value": {"intValue": 201}},
+                {"key": "http.request.retried", "value": {"boolValue": False}},
+                {"key": "db.system", "value": {"stringValue": "postgresql"}},
+            ],
+        }
+
+        spans, _ = _map_spans({"batches": [{"scopeSpans": [{"spans": [root_span, child_span]}]}]})
+
+        metadata = next(span for span in spans if span.name == "backend").metadata
+        assert metadata == {"method": "POST", "status_code": 201, "request.retried": False}
+        assert isinstance(metadata["method"], str)
+        assert isinstance(metadata["status_code"], int)
+        assert metadata["request.retried"] is False
+
     def test_map_spans_empty_batches(self):
         spans, root_info = _map_spans({"batches": []})
         assert spans == []

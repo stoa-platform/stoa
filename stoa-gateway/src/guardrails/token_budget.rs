@@ -296,6 +296,13 @@ mod tests {
     }
 
     #[test]
+    fn test_budget_status_just_below_warning_is_ok() {
+        let b = TenantBudget::new(1000);
+        b.tokens_used.store(799, Ordering::Relaxed);
+        assert_eq!(b.status(), BudgetStatus::OK);
+    }
+
+    #[test]
     fn test_budget_status_warning_at_80pct() {
         let b = TenantBudget::new(1000);
         b.tokens_used.store(800, Ordering::Relaxed);
@@ -405,6 +412,56 @@ mod tests {
                                                         // Next record should reset counter
         t.record_usage("tenant-reset", 10);
         assert_eq!(t.check_budget("tenant-reset"), BudgetStatus::OK);
+    }
+
+    #[test]
+    fn regression_tracker_window_reset_discards_previous_usage() {
+        let t = TokenBudgetTracker::new(1000, 60);
+        t.record_usage("tenant-reset", 900);
+        let budget = t.get_or_create("tenant-reset");
+        budget.window_start.store(0, Ordering::SeqCst);
+
+        t.record_usage("tenant-reset", 10);
+
+        assert_eq!(t.usage_pct("tenant-reset"), 1.0);
+        assert_eq!(t.check_budget("tenant-reset"), BudgetStatus::OK);
+    }
+
+    #[test]
+    fn test_tracker_window_reset_restarts_window_clock() {
+        let t = TokenBudgetTracker::new(1000, 60);
+        t.record_usage("tenant-reset", 900);
+        let budget = t.get_or_create("tenant-reset");
+        budget.window_start.store(0, Ordering::SeqCst);
+
+        t.record_usage("tenant-reset", 10);
+
+        let remaining = t.window_remaining_secs("tenant-reset");
+        assert!(remaining > 55, "expected > 55s remaining, got {remaining}");
+    }
+
+    #[test]
+    fn test_tracker_expired_window_keeps_usage_until_next_write() {
+        let t = TokenBudgetTracker::new(1000, 60);
+        t.record_usage("tenant-expired", 1000);
+        let budget = t.get_or_create("tenant-expired");
+        budget.window_start.store(0, Ordering::SeqCst);
+
+        assert_eq!(t.window_remaining_secs("tenant-expired"), 0);
+        assert_eq!(t.check_budget("tenant-expired"), BudgetStatus::Exceeded);
+    }
+
+    #[test]
+    fn test_tracker_records_accumulate_within_window() {
+        let t = TokenBudgetTracker::new(1000, 60);
+        t.record_usage("tenant-accumulate", 300);
+        t.record_usage("tenant-accumulate", 500);
+
+        assert_eq!(
+            t.check_budget("tenant-accumulate"),
+            BudgetStatus::Warning { pct: 80 }
+        );
+        assert_eq!(t.usage_pct("tenant-accumulate"), 80.0);
     }
 
     #[test]

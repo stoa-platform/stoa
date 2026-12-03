@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi.testclient import TestClient
 
 from src.models.catalog import APICatalog
 
@@ -245,6 +246,26 @@ class TestUpdateAPI:
                 )
 
         assert resp.status_code == 200
+
+    def test_regression_cab_2902_update_clears_tags(self, client_as_tenant_admin: TestClient) -> None:
+        mock_api = _mock_catalog_api(tags=["weather"])
+        mock_api.api_metadata["tags"] = ["weather"]
+
+        with patch(CATALOG_REPO_PATH) as MockRepo, patch(KAFKA_PATH) as mock_kafka:
+            MockRepo.return_value.get_api_by_id = AsyncMock(return_value=mock_api)
+            mock_kafka.emit_api_updated = AsyncMock()
+            mock_kafka.emit_audit_event = AsyncMock()
+            resp = client_as_tenant_admin.put(
+                "/v1/tenants/acme/apis/weather-api",
+                json={"tags": []},
+            )
+
+        assert resp.status_code == 200
+        assert resp.json()["tags"] == []
+        assert mock_api.tags == []
+        assert mock_api.api_metadata["tags"] == []
+        mock_kafka.emit_api_updated.assert_awaited_once()
+        assert mock_kafka.emit_api_updated.await_args.kwargs["api_data"]["tags"] == []
 
     def test_update_not_found(self, app_with_tenant_admin, client_as_tenant_admin):
         with patch(CATALOG_REPO_PATH) as MockRepo:

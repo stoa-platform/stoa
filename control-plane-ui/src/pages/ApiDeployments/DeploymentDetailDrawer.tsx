@@ -260,10 +260,12 @@ export function DeploymentDetailDrawer({
               </div>
             </div>
             <button
+              type="button"
               onClick={onClose}
+              aria-label="Close deployment details"
               className="rounded-lg p-1 text-muted hover:bg-neutral-100 dark:hover:bg-neutral-700 hover:text-neutral-600 dark:hover:text-neutral-300"
             >
-              <X className="h-5 w-5" />
+              <X className="h-5 w-5" aria-hidden="true" />
             </button>
           </div>
 

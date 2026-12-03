@@ -2466,6 +2466,83 @@ pub(crate) mod tests {
         }
     }
 
+    /// Serve `reply` on the artifact path of `tenant` only.
+    async fn serve_tenant_policy(
+        server: &MockServer,
+        tenant: &str,
+        reply: impl wiremock::Respond + 'static,
+    ) {
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/v1/tenants/{tenant}/tool-permissions/artifact"
+            )))
+            .respond_with(reply)
+            .mount(server)
+            .await;
+    }
+
+    /// Service with `tenant-a` answering a valid policy and `tenant-b` a 503.
+    async fn one_tenant_failing_service(server: &MockServer) -> ToolPermissionService {
+        serve_tenant_policy(server, "tenant-a", ok_tool_policy()).await;
+        serve_tenant_policy(server, "tenant-b", ResponseTemplate::new(503)).await;
+        authenticated_service(server, Duration::from_secs(60)).await
+    }
+
+    #[tokio::test]
+    async fn regression_policy_refresh_deadline_uses_jittered_ttl_after_successful_load() {
+        let server = MockServer::start().await;
+        serve_tenant_policy(&server, "tenant-a", ok_tool_policy()).await;
+        let svc = authenticated_service(&server, Duration::from_secs(60)).await;
+
+        let before = Instant::now();
+        let deadline = svc.refresh_policies(&["tenant-a".to_owned()], 1.0).await;
+        let after = Instant::now();
+
+        // 60s TTL shortened by the full 20% jitter, not the 5s boot retry.
+        let expected_delay = Duration::from_secs(48);
+        assert!((before + expected_delay..=after + expected_delay).contains(&deadline));
+        assert_eq!(svc.policy_readiness_failure(), None);
+        assert_eq!(svc.readiness_failure_reason(), None);
+    }
+
+    #[tokio::test]
+    async fn regression_policy_refresh_deadline_retries_when_last_tenant_fails() {
+        let server = MockServer::start().await;
+        let svc = one_tenant_failing_service(&server).await;
+
+        let before = Instant::now();
+        let deadline = svc
+            .refresh_policies(&["tenant-a".to_owned(), "tenant-b".to_owned()], 1.0)
+            .await;
+        let after = Instant::now();
+
+        // 5s boot retry shortened by the full 20% jitter.
+        let retry_delay = Duration::from_secs(4);
+        assert!((before + retry_delay..=after + retry_delay).contains(&deadline));
+        // One loaded policy keeps readiness open; the last decision is the failure.
+        assert_eq!(svc.policy_readiness_failure(), None);
+        assert_eq!(svc.readiness_failure_reason(), Some("cp_unreachable"));
+    }
+
+    #[tokio::test]
+    async fn regression_policy_refresh_deadline_retries_when_first_tenant_fails() {
+        let server = MockServer::start().await;
+        let svc = one_tenant_failing_service(&server).await;
+
+        let before = Instant::now();
+        let deadline = svc
+            .refresh_policies(&["tenant-b".to_owned(), "tenant-a".to_owned()], 1.0)
+            .await;
+        let after = Instant::now();
+
+        // A later success does not lift the retry bound set by the earlier failure.
+        let retry_delay = Duration::from_secs(4);
+        assert!((before + retry_delay..=after + retry_delay).contains(&deadline));
+        assert_eq!(svc.policy_readiness_failure(), None);
+        // Last decision wins: the trailing success clears the recorded failure.
+        assert_eq!(svc.readiness_failure_reason(), None);
+    }
+
     /// Accept a freshly signed policy expiring `signed_validity` from now and
     /// return how long it stays cached (`expires_at - fetched_at`).
     fn cached_policy_lifetime(cache_ttl: Duration, signed_validity: chrono::Duration) -> Duration {

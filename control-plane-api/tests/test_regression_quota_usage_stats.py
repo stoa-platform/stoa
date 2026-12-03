@@ -73,6 +73,31 @@ async def test_regression_quota_stats_use_latest_current_month_row(
     }
 
 
+async def test_regression_cab_2846_monthly_total_includes_consumers_outside_top_ten(
+    quota_session: AsyncSession, frozen_today: date
+) -> None:
+    tenant_id = "test-tenant"
+    consumers_by_count = {count: uuid4() for count in range(1, 12)}
+    quota_session.add_all(
+        QuotaUsage(
+            consumer_id=consumer_id,
+            tenant_id=tenant_id,
+            period_start_daily=frozen_today,
+            period_start_monthly=frozen_today.replace(day=1),
+            request_count_monthly=monthly_count,
+        )
+        for monthly_count, consumer_id in consumers_by_count.items()
+    )
+    await quota_session.commit()
+
+    stats = await QuotaUsageRepository(quota_session).get_stats(tenant_id)
+
+    assert stats["total_requests_month"] == 66
+    assert stats["top_consumers"] == [
+        {"consumer_id": consumers_by_count[count], "request_count_monthly": count} for count in range(11, 1, -1)
+    ]
+
+
 async def test_regression_cab_2825_get_or_create_rolls_over_existing_daily_row(
     quota_session: AsyncSession, frozen_today: date
 ) -> None:

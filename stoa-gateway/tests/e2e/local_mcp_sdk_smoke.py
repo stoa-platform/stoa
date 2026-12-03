@@ -78,7 +78,7 @@ def main():
         ]
     }
     tenant = "smoke-tenant"
-    tool_name = "stoa_platform_info"
+    tool_name = "stoa_tools"
     service_access = "smoke-service-access"
     policy_key = ed25519.Ed25519PrivateKey.generate()
     policy_issuer = "stoa-control-plane"

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
-use tracing::{debug, warn};
+use tracing::debug;
 
 use super::{Tool, ToolContext, ToolError, ToolRegistry, ToolResult, ToolSchema};
 use crate::cache::PromptCache;
@@ -289,18 +289,12 @@ impl Tool for NativeTool {
         }
         // Route to specific tool handler
         match self.tool_name.as_str() {
-            "stoa_platform_info" => self.handle_platform_info().await,
             "stoa_platform_health" => self.handle_platform_health().await,
             "stoa_tools" => self.handle_tools(&args, ctx).await,
             "stoa_tenants" => self.handle_tenants(ctx).await,
             "stoa_catalog" => self.handle_catalog(&args, ctx).await,
             "stoa_api_spec" => self.handle_api_spec(&args, ctx).await,
             "stoa_subscription" => self.handle_subscription(&args, ctx).await,
-            "stoa_metrics" => self.handle_metrics_stub(&args).await,
-            "stoa_logs" => self.handle_logs_stub(&args).await,
-            "stoa_alerts" => self.handle_alerts_stub(&args).await,
-            "stoa_uac" => self.handle_uac_stub(&args).await,
-            "stoa_security" => self.handle_security_stub(&args).await,
             "stoa_cache_load" => self.handle_cache_load(&args).await,
             "stoa_cache_get" => self.handle_cache_get(&args).await,
             "stoa_cache_invalidate" => self.handle_cache_invalidate().await,
@@ -318,31 +312,6 @@ impl Tool for NativeTool {
 
 impl NativeTool {
     // ─── Local Handlers (no HTTP) ─────────────────────────────────
-
-    async fn handle_platform_info(&self) -> Result<ToolResult, ToolError> {
-        let info = json!({
-            "platform": "STOA",
-            "gateway": "stoa-gateway (Rust)",
-            "version": env!("CARGO_PKG_VERSION"),
-            "mcp_protocol": "2025-11-25",
-            "features": [
-                "MCP SSE Transport",
-                "OAuth 2.1 (RFC 9728)",
-                "JWT Authentication",
-                "API Key Authentication",
-                "Multi-tenant Isolation",
-                "Tool Discovery",
-                "Prometheus Metrics",
-                "Tool Annotations (MCP 2025-03-26)",
-                "Batch Requests",
-                "Elicitation"
-            ],
-            "status": "operational"
-        });
-        Ok(ToolResult::text(
-            serde_json::to_string_pretty(&info).unwrap(),
-        ))
-    }
 
     async fn handle_platform_health(&self) -> Result<ToolResult, ToolError> {
         let session_count = self
@@ -773,112 +742,6 @@ impl NativeTool {
         }
     }
 
-    // ─── Stub Handlers (not implemented in Python either) ─────────
-
-    async fn handle_metrics_stub(&self, args: &Value) -> Result<ToolResult, ToolError> {
-        let action = args
-            .get("action")
-            .and_then(|v| v.as_str())
-            .unwrap_or("usage");
-
-        warn!(action = %action, "stoa_metrics called — returning stub response");
-
-        let stub = json!({
-            "status": "coming_soon",
-            "message": format!("Metrics action '{}' is not yet implemented. This feature is planned for Phase 3 (Kafka Metering).", action),
-            "action": action,
-            "placeholder": true
-        });
-        Ok(ToolResult::text(
-            serde_json::to_string_pretty(&stub).unwrap(),
-        ))
-    }
-
-    async fn handle_logs_stub(&self, args: &Value) -> Result<ToolResult, ToolError> {
-        let action = args
-            .get("action")
-            .and_then(|v| v.as_str())
-            .unwrap_or("search");
-
-        warn!(action = %action, "stoa_logs called — returning stub response");
-
-        let stub = json!({
-            "status": "coming_soon",
-            "message": format!("Logs action '{}' is not yet implemented. This feature is planned for Phase 3.", action),
-            "action": action,
-            "placeholder": true
-        });
-        Ok(ToolResult::text(
-            serde_json::to_string_pretty(&stub).unwrap(),
-        ))
-    }
-
-    async fn handle_alerts_stub(&self, args: &Value) -> Result<ToolResult, ToolError> {
-        let action = args
-            .get("action")
-            .and_then(|v| v.as_str())
-            .unwrap_or("list");
-
-        warn!(action = %action, "stoa_alerts called — returning stub response");
-
-        let stub = json!({
-            "status": "coming_soon",
-            "message": format!("Alerts action '{}' is not yet implemented. This feature is planned for Phase 3.", action),
-            "action": action,
-            "alerts": [],
-            "placeholder": true
-        });
-        Ok(ToolResult::text(
-            serde_json::to_string_pretty(&stub).unwrap(),
-        ))
-    }
-
-    async fn handle_uac_stub(&self, args: &Value) -> Result<ToolResult, ToolError> {
-        let action = args
-            .get("action")
-            .and_then(|v| v.as_str())
-            .unwrap_or("list");
-
-        warn!(action = %action, "stoa_uac called — returning stub response");
-
-        let stub = json!({
-            "status": "coming_soon",
-            "message": format!("UAC action '{}' is not yet implemented. This feature is planned for Phase 2 (OPA + UAC).", action),
-            "action": action,
-            "contracts": [],
-            "placeholder": true
-        });
-        Ok(ToolResult::text(
-            serde_json::to_string_pretty(&stub).unwrap(),
-        ))
-    }
-
-    async fn handle_security_stub(&self, args: &Value) -> Result<ToolResult, ToolError> {
-        let action = args
-            .get("action")
-            .and_then(|v| v.as_str())
-            .unwrap_or("audit_log");
-        if action == MY_LIMITS_ACTION {
-            return Err(ToolError::PermissionDenied(
-                "A PoC agent session is required".to_string(),
-            ));
-        }
-
-        warn!(action = %action, "stoa_security called — returning stub response");
-
-        let stub = json!({
-            "status": "coming_soon",
-            "message": format!("Security action '{}' is not yet implemented. This feature is planned for Phase 2.", action),
-            "action": action,
-            "policies": [],
-            "audit_log": [],
-            "placeholder": true
-        });
-        Ok(ToolResult::text(
-            serde_json::to_string_pretty(&stub).unwrap(),
-        ))
-    }
-
     // ─── Prompt Cache Tools (CAB-1123 Phase 2) ──────────────────
 
     async fn handle_cache_load(&self, args: &Value) -> Result<ToolResult, ToolError> {
@@ -956,18 +819,12 @@ pub fn create_http_client() -> Client {
 pub fn has_native_implementation(tool_name: &str) -> bool {
     matches!(
         tool_name,
-        "stoa_platform_info"
-            | "stoa_platform_health"
+        "stoa_platform_health"
             | "stoa_tools"
             | "stoa_tenants"
             | "stoa_catalog"
             | "stoa_api_spec"
             | "stoa_subscription"
-            | "stoa_metrics"
-            | "stoa_logs"
-            | "stoa_alerts"
-            | "stoa_uac"
-            | "stoa_security"
             | "stoa_cache_load"
             | "stoa_cache_get"
             | "stoa_cache_invalidate"
@@ -995,31 +852,7 @@ pub fn register_native_tools(
         required: required.iter().map(|s| s.to_string()).collect(),
     };
 
-    // 1. stoa_platform_info
-    registry.register(Arc::new(
-        NativeTool::new(
-            "stoa_platform_info",
-            "Get STOA platform version, status, and available features",
-            schema(json!({}), vec![]),
-            Action::Read,
-            client.clone(),
-            url,
-        )
-        .with_output_schema(json!({
-            "type": "object",
-            "properties": {
-                "platform": {"type": "string"},
-                "gateway": {"type": "string"},
-                "version": {"type": "string"},
-                "mcp_protocol": {"type": "string"},
-                "features": {"type": "array", "items": {"type": "string"}},
-                "status": {"type": "string", "enum": ["operational", "degraded", "down"]}
-            },
-            "required": ["platform", "version", "status"]
-        })),
-    ));
-
-    // 2. stoa_platform_health
+    // stoa_platform_health
     let mut health_tool = NativeTool::new(
         "stoa_platform_health",
         "Health check all platform components (Gateway, Keycloak, Database, Kafka)",
@@ -1045,7 +878,7 @@ pub fn register_native_tools(
     }
     registry.register(Arc::new(health_tool));
 
-    // 3. stoa_tools (needs registry reference)
+    // stoa_tools (needs registry reference)
     registry.register(Arc::new(
         NativeTool::new(
             "stoa_tools",
@@ -1065,7 +898,7 @@ pub fn register_native_tools(
         .with_catalog(registry, catalog_authorization),
     ));
 
-    // 4. stoa_tenants
+    // stoa_tenants
     registry.register(Arc::new(
         NativeTool::new(
             "stoa_tenants",
@@ -1098,7 +931,7 @@ pub fn register_native_tools(
         })),
     ));
 
-    // 5. stoa_catalog
+    // stoa_catalog
     registry.register(Arc::new(NativeTool::new(
         "stoa_catalog",
         "API catalog: list, get, search, versions, categories. Returns paginated API listings with filtering support.",
@@ -1120,7 +953,7 @@ pub fn register_native_tools(
         url,
     )));
 
-    // 6. stoa_api_spec
+    // stoa_api_spec
     registry.register(Arc::new(NativeTool::new(
         "stoa_api_spec",
         "API specification: openapi, docs, endpoints",
@@ -1139,7 +972,7 @@ pub fn register_native_tools(
         url,
     )));
 
-    // 7. stoa_subscription
+    // stoa_subscription
     registry.register(Arc::new(NativeTool::new(
         "stoa_subscription",
         "Subscriptions: list, get, create, cancel, credentials, rotate_key",
@@ -1160,108 +993,7 @@ pub fn register_native_tools(
         url,
     )));
 
-    // 8. stoa_metrics (stub)
-    registry.register(Arc::new(NativeTool::new(
-        "stoa_metrics",
-        "API metrics: usage, latency, errors, quota",
-        schema(
-            json!({
-                "action": {"type": "string", "enum": ["usage", "latency", "errors", "quota"]},
-                "api_id": {"type": "string"},
-                "subscription_id": {"type": "string"},
-                "time_range": {"type": "string", "enum": ["1h", "24h", "7d", "30d", "custom"], "default": "24h"},
-                "endpoint": {"type": "string"},
-                "error_code": {"type": "integer"}
-            }),
-            vec!["action"],
-        ),
-        Action::ViewMetrics,
-        client.clone(),
-        url,
-    )));
-
-    // 9. stoa_logs (stub)
-    registry.register(Arc::new(NativeTool::new(
-        "stoa_logs",
-        "API logs: search, recent",
-        schema(
-            json!({
-                "action": {"type": "string", "enum": ["search", "recent"]},
-                "api_id": {"type": "string"},
-                "query": {"type": "string"},
-                "level": {"type": "string", "enum": ["debug", "info", "warn", "error"]},
-                "time_range": {"type": "string", "enum": ["1h", "24h", "7d"], "default": "24h"},
-                "limit": {"type": "integer", "default": 100}
-            }),
-            vec!["action"],
-        ),
-        Action::ViewLogs,
-        client.clone(),
-        url,
-    )));
-
-    // 10. stoa_alerts (stub)
-    registry.register(Arc::new(NativeTool::new(
-        "stoa_alerts",
-        "Alerts: list, acknowledge",
-        schema(
-            json!({
-                "action": {"type": "string", "enum": ["list", "acknowledge"]},
-                "alert_id": {"type": "string"},
-                "api_id": {"type": "string"},
-                "severity": {"type": "string", "enum": ["info", "warning", "critical"]},
-                "status": {"type": "string", "enum": ["active", "acknowledged", "resolved"], "default": "active"},
-                "comment": {"type": "string"}
-            }),
-            vec!["action"],
-        ),
-        Action::Read,
-        client.clone(),
-        url,
-    )));
-
-    // 11. stoa_uac (stub)
-    registry.register(Arc::new(NativeTool::new(
-        "stoa_uac",
-        "UAC contracts: list, get, validate, sla",
-        schema(
-            json!({
-                "action": {"type": "string", "enum": ["list", "get", "validate", "sla"]},
-                "contract_id": {"type": "string"},
-                "api_id": {"type": "string"},
-                "subscription_id": {"type": "string"},
-                "status": {"type": "string", "enum": ["active", "expired", "pending"]},
-                "time_range": {"type": "string", "enum": ["7d", "30d", "90d"], "default": "30d"}
-            }),
-            vec!["action"],
-        ),
-        Action::Read,
-        client.clone(),
-        url,
-    )));
-
-    // 12. stoa_security (stub)
-    registry.register(Arc::new(NativeTool::new(
-        "stoa_security",
-        "Security: audit_log, check_permissions, list_policies",
-        schema(
-            json!({
-                "action": {"type": "string", "enum": ["audit_log", "check_permissions", "list_policies"]},
-                "api_id": {"type": "string"},
-                "user_id": {"type": "string"},
-                "action_type": {"type": "string", "enum": ["read", "write", "admin"]},
-                "policy_type": {"type": "string", "enum": ["rate_limit", "ip_whitelist", "oauth", "jwt"]},
-                "time_range": {"type": "string", "enum": ["24h", "7d", "30d", "90d"], "default": "7d"},
-                "limit": {"type": "integer", "default": 100}
-            }),
-            vec!["action"],
-        ),
-        Action::ViewAudit,
-        client.clone(),
-        url,
-    )));
-
-    // 13. stoa_cache_load (CAB-1123)
+    // stoa_cache_load (CAB-1123)
     let mut cache_load = NativeTool::new(
         "stoa_cache_load",
         "Load prompt patterns into the gateway cache for reuse across agent sessions",
@@ -1291,7 +1023,7 @@ pub fn register_native_tools(
     }
     registry.register(Arc::new(cache_load));
 
-    // 14. stoa_cache_get (CAB-1123)
+    // stoa_cache_get (CAB-1123)
     let mut cache_get = NativeTool::new(
         "stoa_cache_get",
         "Retrieve a cached prompt pattern by key",
@@ -1310,7 +1042,7 @@ pub fn register_native_tools(
     }
     registry.register(Arc::new(cache_get));
 
-    // 15. stoa_cache_invalidate (CAB-1123)
+    // stoa_cache_invalidate (CAB-1123)
     let mut cache_invalidate = NativeTool::new(
         "stoa_cache_invalidate",
         "Clear all cached prompt patterns",
@@ -1324,7 +1056,7 @@ pub fn register_native_tools(
     }
     registry.register(Arc::new(cache_invalidate));
 
-    tracing::info!(tool_count = 15, "Native tools registered");
+    tracing::info!("Native tools registered");
 }
 
 #[cfg(test)]
@@ -1389,21 +1121,96 @@ mod tests {
 
     // ─── has_native_implementation ─────────────────────────────
 
+    #[tokio::test]
+    async fn regression_mcp_catalog_omits_retired_tools_in_both_modes() {
+        use crate::control_plane::ToolProxyClient;
+        use crate::mcp::handlers::{
+            mcp_tools_call, mcp_tools_list, ToolsCallRequest, ToolsListRequest,
+        };
+        use crate::mcp::tools::stoa_tools::register_static_tools;
+        use axum::body::to_bytes;
+        use axum::extract::State;
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::response::IntoResponse;
+        use axum::Json;
+
+        let retired = [
+            "stoa_platform_info",
+            "stoa_metrics",
+            "stoa_logs",
+            "stoa_alerts",
+            "stoa_uac",
+            POC_SECURITY_TOOL,
+        ];
+        for name in retired {
+            assert!(!has_native_implementation(name), "{name}");
+        }
+
+        for native_tools_enabled in [true, false] {
+            let state = AppState::new(Config {
+                environment: Environment::Dev,
+                environment_explicit: true,
+                native_tools_enabled,
+                ..Config::default()
+            });
+            if state.config.native_tools_enabled {
+                register_native_tools(
+                    &state.tool_registry,
+                    create_http_client(),
+                    "",
+                    ToolCatalogAuthorization::from_state(&state),
+                    None,
+                    None,
+                    None,
+                );
+            } else {
+                let cp = Arc::new(ToolProxyClient::new("http://localhost:8000", None));
+                register_static_tools(&state.tool_registry, cp);
+            }
+
+            let response = mcp_tools_list(
+                State(state.clone()),
+                HeaderMap::new(),
+                Json(ToolsListRequest {}),
+            )
+            .await
+            .into_response();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+            let catalog: Value = serde_json::from_slice(&body).unwrap();
+            let tools = catalog["tools"].as_array().unwrap();
+            assert!(tools.iter().any(|tool| tool["name"] == "stoa_catalog"));
+
+            for name in retired {
+                assert!(!tools.iter().any(|tool| tool["name"] == name), "{name}");
+                let arguments = if name == POC_SECURITY_TOOL {
+                    json!({"action": MY_LIMITS_ACTION})
+                } else {
+                    json!({})
+                };
+                let response = mcp_tools_call(
+                    State(state.clone()),
+                    HeaderMap::new(),
+                    Json(ToolsCallRequest {
+                        name: name.into(),
+                        arguments,
+                    }),
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::NOT_FOUND, "{name}");
+            }
+        }
+    }
+
     #[test]
     fn has_native_impl_for_all_known_tools() {
         let known = [
-            "stoa_platform_info",
             "stoa_platform_health",
             "stoa_tools",
             "stoa_tenants",
             "stoa_catalog",
             "stoa_api_spec",
             "stoa_subscription",
-            "stoa_metrics",
-            "stoa_logs",
-            "stoa_alerts",
-            "stoa_uac",
-            "stoa_security",
             "stoa_cache_load",
             "stoa_cache_get",
             "stoa_cache_invalidate",
@@ -1417,24 +1224,6 @@ mod tests {
     fn has_native_impl_false_for_unknown() {
         assert!(!has_native_implementation("custom_tool"));
         assert!(!has_native_implementation(""));
-    }
-
-    // ─── handle_platform_info ──────────────────────────────────
-
-    #[tokio::test]
-    async fn platform_info_returns_valid_json() {
-        let tool = make_tool("stoa_platform_info");
-        let result = tool.handle_platform_info().await.unwrap();
-
-        let text = match &result.content[0] {
-            crate::mcp::tools::ToolContent::Text { text } => text,
-            _ => panic!("expected text content"),
-        };
-        let v: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(v["platform"], "STOA");
-        assert_eq!(v["status"], "operational");
-        assert!(v["features"].as_array().unwrap().len() > 5);
-        assert!(!v["version"].as_str().unwrap().is_empty());
     }
 
     // ─── handle_platform_health ────────────────────────────────
@@ -1676,106 +1465,7 @@ mod tests {
         assert!(text.contains("Unknown action"));
     }
 
-    // ─── Stub handlers ────────────────────────────────────────
-
-    #[tokio::test]
-    async fn metrics_stub_returns_coming_soon() {
-        let tool = make_tool("stoa_metrics");
-        let args = json!({"action": "usage"});
-        let result = tool.handle_metrics_stub(&args).await.unwrap();
-
-        let text = match &result.content[0] {
-            crate::mcp::tools::ToolContent::Text { text } => text,
-            _ => panic!("expected text content"),
-        };
-        let v: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(v["status"], "coming_soon");
-        assert_eq!(v["action"], "usage");
-        assert_eq!(v["placeholder"], true);
-    }
-
-    #[tokio::test]
-    async fn logs_stub_returns_coming_soon() {
-        let tool = make_tool("stoa_logs");
-        let args = json!({"action": "search"});
-        let result = tool.handle_logs_stub(&args).await.unwrap();
-
-        let text = match &result.content[0] {
-            crate::mcp::tools::ToolContent::Text { text } => text,
-            _ => panic!("expected text content"),
-        };
-        let v: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(v["status"], "coming_soon");
-    }
-
-    #[tokio::test]
-    async fn alerts_stub_returns_coming_soon() {
-        let tool = make_tool("stoa_alerts");
-        let args = json!({"action": "list"});
-        let result = tool.handle_alerts_stub(&args).await.unwrap();
-
-        let text = match &result.content[0] {
-            crate::mcp::tools::ToolContent::Text { text } => text,
-            _ => panic!("expected text content"),
-        };
-        let v: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(v["status"], "coming_soon");
-        assert!(v["alerts"].as_array().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn uac_stub_returns_coming_soon() {
-        let tool = make_tool("stoa_uac");
-        let args = json!({"action": "list"});
-        let result = tool.handle_uac_stub(&args).await.unwrap();
-
-        let text = match &result.content[0] {
-            crate::mcp::tools::ToolContent::Text { text } => text,
-            _ => panic!("expected text content"),
-        };
-        let v: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(v["status"], "coming_soon");
-    }
-
-    #[tokio::test]
-    async fn security_stub_returns_coming_soon() {
-        let tool = make_tool("stoa_security");
-        let args = json!({"action": "audit_log"});
-        let result = tool.handle_security_stub(&args).await.unwrap();
-
-        let text = match &result.content[0] {
-            crate::mcp::tools::ToolContent::Text { text } => text,
-            _ => panic!("expected text content"),
-        };
-        let v: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(v["status"], "coming_soon");
-        assert_eq!(v["action"], "audit_log");
-    }
-
-    #[tokio::test]
-    async fn security_my_limits_requires_a_poc_session() {
-        let tool = make_tool(POC_SECURITY_TOOL);
-        let args = json!({"action": MY_LIMITS_ACTION});
-        assert!(is_my_limits_action(&args));
-        assert!(matches!(
-            tool.handle_security_stub(&args).await,
-            Err(ToolError::PermissionDenied(_))
-        ));
-    }
-
     // ─── execute routing ──────────────────────────────────────
-
-    #[tokio::test]
-    async fn execute_routes_to_platform_info() {
-        let tool = make_tool("stoa_platform_info");
-        let ctx = make_ctx();
-        let result = tool.execute(json!({}), &ctx).await.unwrap();
-        let text = match &result.content[0] {
-            crate::mcp::tools::ToolContent::Text { text } => text,
-            _ => panic!("expected text content"),
-        };
-        assert!(text.contains("STOA"));
-    }
 
     #[tokio::test]
     async fn execute_unknown_tool_returns_error() {

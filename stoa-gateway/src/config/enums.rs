@@ -42,12 +42,8 @@ impl fmt::Display for GitProvider {
     }
 }
 
-/// Tracing verbosity level.
-///
-/// Informational only: `tracing` itself is driven by `RUST_LOG`
-/// (`EnvFilter::try_from_default_env`) in `main.rs`. This field documents the
-/// operator-intended level and appears in the health / debug snapshots.
-/// Env: `STOA_LOG_LEVEL`.
+/// Fallback tracing verbosity level set by `STOA_LOG_LEVEL` (default: `info`).
+/// A valid `RUST_LOG` filter takes precedence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum LogLevel {
@@ -57,6 +53,30 @@ pub enum LogLevel {
     Info,
     Warn,
     Error,
+}
+
+impl LogLevel {
+    /// Canonical lowercase string form (matches the serde `rename_all` output).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Trace => "trace",
+            Self::Debug => "debug",
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Error => "error",
+        }
+    }
+
+    /// Filter directive used when `RUST_LOG` does not provide a valid filter.
+    pub fn fallback_directive(level: Option<Self>) -> &'static str {
+        level.unwrap_or_default().as_str()
+    }
+}
+
+impl fmt::Display for LogLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// Log output format.
@@ -200,6 +220,14 @@ pub enum LlmProxyProvider {
 mod tests {
     use super::*;
 
+    const LOG_LEVELS: [LogLevel; 5] = [
+        LogLevel::Trace,
+        LogLevel::Debug,
+        LogLevel::Info,
+        LogLevel::Warn,
+        LogLevel::Error,
+    ];
+
     #[test]
     fn git_provider_parses_canonical_values() {
         assert_eq!(
@@ -258,6 +286,50 @@ mod tests {
     fn log_level_rejects_uppercase() {
         // No implicit case-folding alias (D.1 strict).
         assert!(serde_json::from_str::<LogLevel>("\"WARN\"").is_err());
+    }
+
+    #[test]
+    fn log_level_as_str_matches_serde_form() {
+        for level in LOG_LEVELS {
+            assert_eq!(
+                serde_json::to_string(&level).unwrap(),
+                format!("\"{}\"", level.as_str())
+            );
+            assert_eq!(level.to_string(), level.as_str());
+        }
+    }
+
+    #[test]
+    fn fallback_directive_defaults_to_info() {
+        assert_eq!(LogLevel::fallback_directive(None), "info");
+        assert_eq!(LogLevel::fallback_directive(Some(LogLevel::Info)), "info");
+    }
+
+    #[test]
+    fn fallback_directive_honours_configured_level() {
+        assert_eq!(LogLevel::fallback_directive(Some(LogLevel::Debug)), "debug");
+        assert_eq!(LogLevel::fallback_directive(Some(LogLevel::Error)), "error");
+    }
+
+    #[test]
+    fn fallback_directive_parses_as_env_filter() {
+        for level in LOG_LEVELS {
+            let directive = LogLevel::fallback_directive(Some(level));
+            assert!(tracing_subscriber::EnvFilter::try_new(directive).is_ok());
+        }
+    }
+
+    #[test]
+    fn regression_default_log_filter_disables_gateway_debug() {
+        use tracing_subscriber::{layer::SubscriberExt, EnvFilter, Registry};
+
+        let config = crate::config::Config::default();
+        let filter = EnvFilter::new(LogLevel::fallback_directive(config.log_level));
+        let subscriber = Registry::default().with(filter);
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(tracing::enabled!(target: "stoa_gateway", tracing::Level::INFO));
+            assert!(!tracing::enabled!(target: "stoa_gateway", tracing::Level::DEBUG));
+        });
     }
 
     #[test]

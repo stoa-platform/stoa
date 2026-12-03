@@ -61,6 +61,16 @@ describe('gateway deployment display', () => {
 
   describe('deploymentModeValue', () => {
     it.each<[string, Partial<GatewayInstance>, string | null]>([
+      [
+        'uses sidecar for Sidecar mode on a generic STOA gateway',
+        { mode: 'sidecar', gateway_type: 'stoa', deployment_mode: 'edge' },
+        'sidecar',
+      ],
+      [
+        'uses sidecar for the Sidecar gateway type in Edge MCP mode',
+        { mode: 'edge-mcp', gateway_type: 'stoa_sidecar', deployment_mode: 'edge' },
+        'sidecar',
+      ],
       ['uses edge for Edge MCP mode', { mode: 'edge-mcp', deployment_mode: 'connect' }, 'edge'],
       [
         'uses edge for the Edge MCP gateway type',

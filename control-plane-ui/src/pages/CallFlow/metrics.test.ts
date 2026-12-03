@@ -2,11 +2,22 @@ import { describe, expect, it } from 'vitest';
 import { buildLiveCallsQueries, isRenderableRouteLabel, MODE_FILTER, ROUTE_LABEL } from './metrics';
 
 describe('isRenderableRouteLabel', () => {
-  it.each(['', ' ', '   ', '\t\n'])('returns false for empty or whitespace-only label %j', (label) => {
-    expect(isRenderableRouteLabel(label)).toBe(false);
-  });
+  it.each(['', ' ', '   ', '\t\n'])(
+    'returns false for empty or whitespace-only label %j',
+    (label) => {
+      expect(isRenderableRouteLabel(label)).toBe(false);
+    }
+  );
 
-  it.each(['unknown', 'UNKNOWN', 'Unknown', ' unknown ', '(unlabelled)', '(UNLABELLED)', ' (Unlabelled) '])(
+  it.each([
+    'unknown',
+    'UNKNOWN',
+    'Unknown',
+    ' unknown ',
+    '(unlabelled)',
+    '(UNLABELLED)',
+    ' (Unlabelled) ',
+  ])(
     'returns false for placeholder label %j regardless of case or surrounding whitespace',
     (label) => {
       expect(isRenderableRouteLabel(label)).toBe(false);

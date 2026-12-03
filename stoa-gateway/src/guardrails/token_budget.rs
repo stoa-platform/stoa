@@ -415,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    fn regression_tracker_window_reset_discards_previous_usage() {
+    fn regression_tracker_window_reset_discards_previous_usage_on_write() {
         let t = TokenBudgetTracker::new(1000, 60);
         t.record_usage("tenant-reset", 900);
         let budget = t.get_or_create("tenant-reset");
@@ -423,7 +423,8 @@ mod tests {
 
         t.record_usage("tenant-reset", 10);
 
-        assert_eq!(t.usage_pct("tenant-reset"), 1.0);
+        let pct = t.usage_pct("tenant-reset");
+        assert!((pct - 1.0).abs() < 0.01, "expected ~1%, got {pct}");
         assert_eq!(t.check_budget("tenant-reset"), BudgetStatus::OK);
     }
 
@@ -461,7 +462,8 @@ mod tests {
             t.check_budget("tenant-accumulate"),
             BudgetStatus::Warning { pct: 80 }
         );
-        assert_eq!(t.usage_pct("tenant-accumulate"), 80.0);
+        let pct = t.usage_pct("tenant-accumulate");
+        assert!((pct - 80.0).abs() < 0.01, "expected ~80%, got {pct}");
     }
 
     #[test]

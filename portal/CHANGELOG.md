@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.4](https://github.com/stoa-platform/stoa/compare/portal-v1.6.3...portal-v1.6.4) (2026-12-03)
+
+
+### Bug Fixes
+
+* **portal:** expose tools filter (CAB-2867) ([#3449](https://github.com/stoa-platform/stoa/issues/3449)) ([0ff0cea](https://github.com/stoa-platform/stoa/commit/0ff0ceae8e271182159a73e8cadc46be5dde80d0))
+
 ## [1.6.3](https://github.com/stoa-platform/stoa/compare/portal-v1.6.2...portal-v1.6.3) (2026-12-02)
 
 

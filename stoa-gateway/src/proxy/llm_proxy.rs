@@ -920,6 +920,39 @@ mod tests {
         serde_json::from_slice(&body).unwrap()
     }
 
+    #[test]
+    fn budget_total_sums_all_token_types_and_saturates() {
+        let usage = LlmUsage {
+            input_tokens: 2,
+            output_tokens: 3,
+            cache_read_input_tokens: 5,
+            cache_creation_input_tokens: 7,
+        };
+        assert_eq!(usage.budget_total(), 17);
+
+        let overflowing_usage = LlmUsage {
+            input_tokens: u64::MAX,
+            ..usage
+        };
+        assert_eq!(overflowing_usage.budget_total(), u64::MAX);
+    }
+
+    #[tokio::test]
+    async fn regression_budget_rejects_at_exact_limit_before_calling_upstream() {
+        let upstream = MockServer::start().await;
+        let limit = 10;
+        let state = budget_test_state(&upstream, true, limit);
+        let tracker = state.token_budget.as_ref().unwrap();
+        tracker.record_usage("llm:local-dogfood", limit);
+
+        let response = call_llm_proxy(&state, "/v1/chat/completions").await;
+
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()["x-stoa-budget-exceeded"], "true");
+        assert!(response.headers().contains_key(header::RETRY_AFTER));
+        assert!(upstream.received_requests().await.unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn regression_budget_rejects_both_api_formats_before_calling_upstream() {
         let upstream = MockServer::start().await;

@@ -5,7 +5,8 @@
 
 import { type ReactNode } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderHook, screen, waitFor } from '@testing-library/react';
+import { renderHook, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 
@@ -95,6 +96,22 @@ describe('regression/CAB-1917 catalog load error', () => {
     expect(screen.getByRole('button', { name: 'Try Again' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'No APIs Found' })).not.toBeInTheDocument();
     expect(screen.queryByRole('list', { name: 'API catalog' })).not.toBeInTheDocument();
+  });
+
+  it('loads the catalog after clicking Try Again following an HTTP 500', async () => {
+    server.use(
+      http.get(CATALOG_URL, () => new HttpResponse(null, { status: 500 }), { once: true })
+    );
+    const user = userEvent.setup();
+
+    renderWithProviders(<APICatalog />, { route: '/apis' });
+
+    expect(await screen.findByRole('heading', { name: 'Failed to load APIs' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Try Again' }));
+
+    const catalog = await screen.findByRole('list', { name: 'API catalog' });
+    expect(within(catalog).getByText('weather-api')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Failed to load APIs' })).not.toBeInTheDocument();
   });
 
   it('shows the catalog error state when the network request fails', async () => {

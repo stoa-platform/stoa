@@ -11,14 +11,15 @@ Covers:
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import FastAPI
 
 # ---------------------------------------------------------------------------
-# 1. Legacy deploy endpoint — deprecation headers
+# 1. Legacy deploy endpoint — deprecation headers and OpenAPI metadata
 # ---------------------------------------------------------------------------
 
 
 class TestRegression_LegacyDeployDeprecation:
-    """CAB-1917: deploy_to_environment must return Deprecation headers."""
+    """Cover legacy deploy deprecation in the HTTP response and OpenAPI schema."""
 
     def test_deploy_returns_deprecation_header(self, client_as_tenant_admin):
         with patch("src.routers.api_gateway_assignments.DeploymentOrchestrationService") as mock_svc_cls:
@@ -34,6 +35,14 @@ class TestRegression_LegacyDeployDeprecation:
         assert resp.status_code == 201
         assert resp.headers.get("Deprecation") == "true"
         assert resp.headers.get("Sunset") == "2026-06-01"
+        assert resp.headers.get("Link") == '</v1/tenants/{tenant_id}/promotions>; rel="successor-version"'
+
+    def test_regression_cab_2880_only_legacy_deploy_is_deprecated_in_openapi(self, app: FastAPI) -> None:
+        paths = app.openapi()["paths"]
+        deploy_path = "/v1/tenants/{tenant_id}/apis/{api_id}/deploy"
+
+        assert paths[deploy_path]["post"]["deprecated"] is True
+        assert paths[f"{deploy_path}/validate"]["post"].get("deprecated", False) is False
 
 
 # ---------------------------------------------------------------------------

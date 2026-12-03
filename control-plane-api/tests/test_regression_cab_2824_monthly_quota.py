@@ -33,5 +33,8 @@ class TestCheckQuota:
 
         assert exc_info.value.status_code == 429
         assert exc_info.value.headers is not None
-        assert int(exc_info.value.headers["Retry-After"]) > 0
+        assert exc_info.value.headers["Retry-After"] == "1339200"
+        assert exc_info.value.detail["resets_at"] == "2026-07-01T00:00:00"
+        assert exc_info.value.detail["detail"] == "Monthly request limit exceeded"
         repo.increment.assert_not_called()
+        repo.increment.assert_not_awaited()

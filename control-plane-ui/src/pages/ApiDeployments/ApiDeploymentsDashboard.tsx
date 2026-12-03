@@ -262,9 +262,10 @@ export function ApiDeploymentsDashboard() {
         <div className="flex items-center gap-2">
           <button
             onClick={loadData}
+            aria-label="Refresh deployments"
             className="p-2 rounded-lg border border-neutral-300 dark:border-neutral-600 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-700"
           >
-            <RefreshCw className="h-4 w-4" />
+            <RefreshCw className="h-4 w-4" aria-hidden="true" />
           </button>
           <button
             onClick={() => setShowDeployDialog(true)}

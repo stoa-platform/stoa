@@ -558,6 +558,47 @@ describe('Promotions', () => {
         });
       });
     });
+
+    it.each([
+      {
+        rejection: new Error('Active promotion already exists'),
+        message: 'Active promotion already exists',
+      },
+      {
+        rejection: { response: { data: { detail: 'Target gateway offline' } } },
+        message: 'Target gateway offline',
+      },
+      { rejection: {}, message: 'Failed to create promotion' },
+    ])('shows "$message" when creating a promotion fails', async ({ rejection, message }) => {
+      setupMocks('cpi-admin');
+      vi.mocked(apiService.createPromotion).mockRejectedValueOnce(rejection);
+      renderWithProviders(<Promotions />);
+
+      const user = userEvent.setup();
+      const newPromotionButton = screen.getByRole('button', { name: 'New Promotion' });
+      await waitFor(() => expect(newPromotionButton).toBeEnabled());
+      await user.click(newPromotionButton);
+
+      const dialog = within(screen.getByRole('dialog', { name: 'Create Promotion' }));
+      await user.selectOptions(dialog.getByTestId('promotion-api-select'), 'api-1');
+
+      const sourceDeployment = dialog.getByTestId('source-deployment-select');
+      await within(sourceDeployment).findByRole('option', { name: /STOA Gateway Dev/ });
+      await user.selectOptions(sourceDeployment, 'deploy-1');
+
+      await user.click(await dialog.findByRole('checkbox', { name: /STOA Gateway Staging/ }));
+      await user.type(dialog.getByPlaceholderText(/Why are you promoting/), 'Ready for staging');
+
+      const listPromotions = vi.mocked(apiService.listPromotions);
+      expect(listPromotions).toHaveBeenCalled();
+      const listCallsBeforeSubmit = listPromotions.mock.calls.length;
+      await user.click(dialog.getByRole('button', { name: 'Create Promotion' }));
+
+      expect(await dialog.findByText(message, { exact: true })).toBeVisible();
+      expect(dialog.getByRole('heading', { name: 'Create Promotion' })).toBeVisible();
+      expect(dialog.getByRole('button', { name: 'Create Promotion' })).toBeEnabled();
+      expect(listPromotions).toHaveBeenCalledTimes(listCallsBeforeSubmit);
+    });
   });
 
   describe('Pipeline indicator', () => {

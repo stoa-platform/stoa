@@ -34,6 +34,22 @@ const POLICY_REFRESH_MARGIN: Duration = Duration::from_secs(30);
 const MAX_POLICY_BYTES: usize = 1024 * 1024;
 const MAX_TRACKED_TENANTS: usize = 10_000;
 
+/// Shorten `base` by up to 20%. A sample of 0 keeps the full delay and 1
+/// applies the full clamped fraction, rounded down to whole nanoseconds.
+/// A NaN input leaves the delay unchanged.
+/// If a deadline applies, the caller should cap the result at the time remaining.
+#[allow(
+    dead_code,
+    reason = "The policy refresher will use this in a follow-up."
+)]
+fn jittered(base: Duration, fraction: f64, sample: f64) -> Duration {
+    let reduction = fraction.clamp(0.0, 0.2) * sample.clamp(0.0, 1.0);
+    let base_nanos = base.as_nanos();
+    // The integer cap preserves the 20% bound even for large durations.
+    let reduction_nanos = ((base_nanos as f64 * reduction) as u128).min(base_nanos / 5);
+    base - Duration::from_nanos_u128(reduction_nanos)
+}
+
 /// A single tool permission entry from CP-API.
 #[derive(Debug, Clone, Deserialize)]
 struct PermissionItem {
@@ -757,6 +773,51 @@ pub(crate) mod tests {
 
     const S1: Option<&str> = Some("s1");
     const SRV1: Option<&str> = Some("srv1");
+
+    #[test]
+    fn regression_jittered_delay_stays_within_bounds() {
+        let base = Duration::from_secs(10);
+        let minimum = Duration::from_secs(9);
+
+        assert_eq!(jittered(base, 0.1, 0.0), base);
+        assert_eq!(jittered(base, 0.1, 1.0), minimum);
+        assert_eq!(jittered(base, 0.1, 0.5), Duration::from_millis(9_500));
+        for sample in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            assert!((minimum..=base).contains(&jittered(base, 0.1, sample)));
+        }
+    }
+
+    #[test]
+    fn regression_jittered_clamps_fraction_and_sample() {
+        let base = Duration::from_secs(10);
+        let minimum = Duration::from_secs(8);
+
+        assert_eq!(jittered(base, 0.5, 1.0), minimum);
+        assert_eq!(jittered(base, -0.5, 1.0), base);
+        assert_eq!(jittered(base, 0.2, 2.0), minimum);
+        assert_eq!(jittered(base, 0.2, -1.0), base);
+        assert_eq!(jittered(base, f64::NAN, 1.0), base);
+        assert_eq!(jittered(base, 0.2, f64::NAN), base);
+    }
+
+    #[test]
+    fn regression_jittered_handles_zero_and_maximum_delay() {
+        assert_eq!(jittered(Duration::ZERO, 0.2, 1.0), Duration::ZERO);
+        assert_eq!(jittered(Duration::MAX, 0.0, 1.0), Duration::MAX);
+        assert_eq!(jittered(Duration::MAX, 0.2, 0.0), Duration::MAX);
+        assert_eq!(
+            jittered(Duration::MAX, 0.2, 1.0),
+            Duration::MAX - Duration::MAX / 5
+        );
+    }
+
+    #[test]
+    fn regression_jittered_rounds_the_reduction_down() {
+        let base = Duration::from_nanos(8);
+
+        assert_eq!(jittered(base, 0.1, 1.0), base);
+        assert_eq!(jittered(base, 0.2, 1.0), Duration::from_nanos(7));
+    }
 
     pub(crate) async fn authenticated_service(
         server: &MockServer,

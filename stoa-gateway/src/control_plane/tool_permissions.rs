@@ -789,6 +789,26 @@ pub(crate) mod tests {
         version: 2,
     };
 
+    #[test]
+    fn permission_deny_reason_labels_are_stable() {
+        use PermissionDenyReason::*;
+
+        let cases = [
+            (ServerIdNotConfigured, "server_id_not_configured"),
+            (PermissionAbsent, "permission_absent"),
+            (PermissionCacheExpired, "permission_cache_expired"),
+            (CpUnreachable, "cp_unreachable"),
+            (CpUnauthorized, "cp_unauthorized"),
+            (TrustSetNotLoaded, "trust_set_not_loaded"),
+            (PolicyArtifactInvalid, "policy_artifact_invalid"),
+        ];
+
+        assert_eq!(cases.len(), PermissionDenyReason::ALL.len());
+        for (reason, expected_label) in cases {
+            assert_eq!(reason.as_str(), expected_label, "{reason:?}");
+        }
+    }
+
     fn rules_with_alias_permission(alias_allowed: bool) -> PermissionRules {
         PermissionRules {
             overrides: HashMap::from([(

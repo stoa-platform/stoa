@@ -741,6 +741,61 @@ mod transactional {
         );
     }
 
+    mod restore_rejects {
+        use std::io;
+
+        use super::valid_contract;
+        use crate::handlers::admin::contracts::restore_contracts;
+
+        #[tokio::test]
+        async fn regression_duplicate_snapshot_contracts_without_binding() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("contracts.json");
+            let first = valid_contract("catalog", "demo");
+            let mut duplicate = valid_contract("catalog", "demo");
+            duplicate.endpoints[0].path = "/duplicate".into();
+            std::fs::write(&path, serde_json::to_string(&[first, duplicate]).unwrap()).unwrap();
+
+            let state = crate::state::AppState::new(crate::config::Config {
+                contract_state_path: Some(path),
+                ..Default::default()
+            });
+            let initial_tool_count = state.tool_registry.count();
+            let err = restore_contracts(&state).await.unwrap_err();
+
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(err.to_string(), "duplicate contract in snapshot");
+            assert_eq!(state.route_registry.count(), 0);
+            assert_eq!(state.contract_registry.count(), 0);
+            assert_eq!(state.tool_registry.count(), initial_tool_count);
+        }
+
+        #[tokio::test]
+        async fn regression_invalid_later_entry_before_binding_earlier_valid_contract() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("contracts.json");
+            let first = valid_contract("catalog", "demo");
+            let mut invalid = valid_contract("inventory", "demo");
+            invalid.endpoints.clear();
+            std::fs::write(&path, serde_json::to_string(&[first, invalid]).unwrap()).unwrap();
+
+            let state = crate::state::AppState::new(crate::config::Config {
+                contract_state_path: Some(path),
+                ..Default::default()
+            });
+            let err = restore_contracts(&state).await.unwrap_err();
+
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(err.to_string(), "invalid contract in snapshot");
+            assert!(state
+                .route_registry
+                .find_by_path("/apis/demo/catalog/tx")
+                .is_none());
+            assert_eq!(state.route_registry.count(), 0);
+            assert_eq!(state.contract_registry.count(), 0);
+        }
+    }
+
     #[tokio::test]
     async fn regression_restore_uses_latest_contract_route() {
         let dir = tempfile::tempdir().unwrap();

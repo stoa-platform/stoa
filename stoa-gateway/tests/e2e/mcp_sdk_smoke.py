@@ -169,20 +169,17 @@ async def run_smoke(
                             )
                         )
 
-                    # 3. One concrete tool invocation (no external deps).
-                    #    `stoa_platform_info` is a self-describing health tool.
-                    #    Requires a bearer for the same CAB-2121 reason as
-                    #    discovery; the local harness tests discovery only.
+                    # 3. Read the gateway tool catalog with the caller's permissions.
                     if call_tool and bearer is not None:
-                        info = await session.call_tool(
-                            "stoa_platform_info", arguments={}
+                        catalog = await session.call_tool(
+                            "stoa_tools", arguments={"action": "list"}
                         )
                         results.append(
                             StageResult(
-                                "tools/call:stoa_platform_info",
-                                not info.is_error,
-                                "ok" if not info.is_error else "tool returned isError",
-                                info,
+                                "tools/call:stoa_tools",
+                                not catalog.is_error,
+                                "ok" if not catalog.is_error else "tool returned isError",
+                                catalog,
                             )
                         )
 

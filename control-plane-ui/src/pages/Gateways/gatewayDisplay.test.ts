@@ -2,7 +2,15 @@
 
 import { describe, expect, it } from 'vitest';
 import type { GatewayInstance } from '../../types';
-import { deploymentLabel, deploymentModeValue, externalUrl } from './gatewayDisplay';
+import {
+  deploymentLabel,
+  deploymentModeValue,
+  externalUrl,
+  gatewayExternalLinks,
+  targetLabel,
+  topologyLabel,
+  type GatewayUrls,
+} from './gatewayDisplay';
 
 describe('gateway deployment display', () => {
   describe('deploymentLabel', () => {
@@ -121,5 +129,86 @@ describe('externalUrl', () => {
     const gateway: Partial<GatewayInstance> = { base_url: '  https://example.com/api \n' };
 
     expect(externalUrl(gateway.base_url)).toBe('https://example.com/api');
+  });
+});
+
+describe('gateway target, topology, and external links', () => {
+  describe('targetLabel', () => {
+    it.each<[string, Partial<GatewayInstance>, string]>([
+      ['labels STOA', { target_gateway_type: 'stoa' }, 'STOA'],
+      ['labels Kong', { target_gateway_type: 'kong' }, 'Kong'],
+      ['labels webMethods', { target_gateway_type: 'webmethods' }, 'webMethods'],
+      ['labels Gravitee', { target_gateway_type: 'gravitee' }, 'Gravitee'],
+      ['labels Agent Gateway', { target_gateway_type: 'agentgateway' }, 'Agent Gateway'],
+      [
+        'preserves an unknown target',
+        { target_gateway_type: 'custom-gateway' as GatewayInstance['target_gateway_type'] },
+        'custom-gateway',
+      ],
+      ['falls back for an omitted target', {}, 'Default target'],
+      ['falls back for an explicit null target', { target_gateway_type: null }, 'Default target'],
+    ])('%s', (_name, gateway, expected) => {
+      expect(targetLabel(gateway as GatewayInstance, 'Default target')).toBe(expected);
+    });
+  });
+
+  describe('topologyLabel', () => {
+    it.each<[string, Partial<GatewayInstance>, string | null]>([
+      ['labels native edge', { topology: 'native-edge' }, 'Native edge'],
+      ['labels a remote agent', { topology: 'remote-agent' }, 'Remote link'],
+      ['labels a same-pod sidecar', { topology: 'same-pod' }, 'Same-pod sidecar'],
+      [
+        'preserves an unknown topology',
+        { topology: 'custom-topology' as GatewayInstance['topology'] },
+        'custom-topology',
+      ],
+      ['returns null for an omitted topology', {}, null],
+      ['returns null for an explicit null topology', { topology: null }, null],
+    ])('%s', (_name, gateway, expected) => {
+      expect(topologyLabel(gateway as GatewayInstance)).toBe(expected);
+    });
+  });
+
+  describe('gatewayExternalLinks', () => {
+    const runtime = { label: 'Runtime', href: 'https://example.com/runtime' };
+    const ui = { label: 'Third-party UI', href: 'https://example.com/ui' };
+    const target = { label: 'Target', href: 'https://example.com/target' };
+    const urls: GatewayUrls = {
+      publicUrl: runtime.href,
+      uiUrl: ui.href,
+      targetUrl: target.href,
+      baseUrl: null,
+      primaryUrl: runtime.href,
+    };
+
+    it.each<[string, Partial<GatewayUrls>, { label: string; href: string }[]]>([
+      ['keeps distinct links in Runtime, Third-party UI, Target order', {}, [runtime, ui, target]],
+      ['drops null hrefs', { publicUrl: null, targetUrl: null }, [ui]],
+      [
+        'returns no links when all three hrefs are null',
+        { publicUrl: null, uiUrl: null, targetUrl: null },
+        [],
+      ],
+      [
+        'keeps Runtime when all three hrefs match',
+        { uiUrl: runtime.href, targetUrl: runtime.href },
+        [runtime],
+      ],
+      [
+        'keeps Runtime over a matching Third-party UI and retains a distinct Target',
+        { uiUrl: runtime.href },
+        [runtime, target],
+      ],
+      [
+        'keeps Runtime over a matching Target without moving Third-party UI',
+        { targetUrl: runtime.href },
+        [runtime, ui],
+      ],
+      ['keeps Third-party UI over a matching Target', { targetUrl: ui.href }, [runtime, ui]],
+    ])('%s', (_name, overrides, expected) => {
+      const links = gatewayExternalLinks({ ...urls, ...overrides });
+
+      expect(links.map(({ label, href }) => ({ label, href }))).toEqual(expected);
+    });
   });
 });

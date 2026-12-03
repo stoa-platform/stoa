@@ -789,6 +789,26 @@ pub(crate) mod tests {
         version: 2,
     };
 
+    #[test]
+    fn permission_deny_reason_labels_are_stable() {
+        use PermissionDenyReason::*;
+
+        let cases = [
+            (ServerIdNotConfigured, "server_id_not_configured"),
+            (PermissionAbsent, "permission_absent"),
+            (PermissionCacheExpired, "permission_cache_expired"),
+            (CpUnreachable, "cp_unreachable"),
+            (CpUnauthorized, "cp_unauthorized"),
+            (TrustSetNotLoaded, "trust_set_not_loaded"),
+            (PolicyArtifactInvalid, "policy_artifact_invalid"),
+        ];
+
+        assert_eq!(cases.len(), PermissionDenyReason::ALL.len());
+        for (reason, expected_label) in cases {
+            assert_eq!(reason.as_str(), expected_label, "{reason:?}");
+        }
+    }
+
     fn rules_with_alias_permission(alias_allowed: bool) -> PermissionRules {
         PermissionRules {
             overrides: HashMap::from([(
@@ -2109,6 +2129,49 @@ pub(crate) mod tests {
         assert!(encode_policy_metrics(&svc).lines().any(|line| {
             line == r#"stoa_tool_policy_refresh_failures_total{reason="cp_unreachable"} 5"#
         }));
+    }
+
+    const CP_UNREACHABLE_WARNING: PolicyWarningCause =
+        PolicyWarningCause::LoadFailure(PermissionDenyReason::CpUnreachable);
+
+    #[test]
+    fn policy_warning_window_rearms_after_reporting_suppressed_failures() {
+        let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60));
+        svc.warning_windows.lock().insert(
+            CP_UNREACHABLE_WARNING,
+            PolicyWarningWindow {
+                next_warning: Instant::now(),
+                suppressed_failures: 2,
+            },
+        );
+
+        assert_eq!(
+            svc.take_suppressed_failures(CP_UNREACHABLE_WARNING),
+            Some(2)
+        );
+        assert_eq!(svc.take_suppressed_failures(CP_UNREACHABLE_WARNING), None);
+        assert_eq!(
+            svc.warning_windows.lock()[&CP_UNREACHABLE_WARNING].suppressed_failures,
+            1
+        );
+    }
+
+    #[test]
+    fn policy_warning_window_saturates_suppressed_failures() {
+        let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60));
+        svc.warning_windows.lock().insert(
+            CP_UNREACHABLE_WARNING,
+            PolicyWarningWindow {
+                next_warning: Instant::now() + POLICY_WARN_INTERVAL,
+                suppressed_failures: u64::MAX,
+            },
+        );
+
+        assert_eq!(svc.take_suppressed_failures(CP_UNREACHABLE_WARNING), None);
+        assert_eq!(
+            svc.warning_windows.lock()[&CP_UNREACHABLE_WARNING].suppressed_failures,
+            u64::MAX
+        );
     }
 
     #[test]

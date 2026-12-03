@@ -199,6 +199,7 @@ export function ServiceCatalog() {
             <section key={group.name} className="space-y-3">
               <button
                 onClick={() => toggleCategory(group.name)}
+                aria-expanded={!isCollapsed}
                 className="flex items-center gap-2 w-full text-left group"
               >
                 {isCollapsed ? (

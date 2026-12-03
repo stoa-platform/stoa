@@ -4,7 +4,8 @@
  * Tests for the subscriptions management page with server and tool subscriptions.
  */
 
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll } from 'vitest';
@@ -13,8 +14,8 @@ import {
   createAuthMock,
   mockServerSubscription,
   type PersonaRole,
-} from '../../test/helpers';
-import { MySubscriptions } from '../subscriptions/MySubscriptions';
+} from '../../../test/helpers';
+import { MySubscriptions } from '../../subscriptions/MySubscriptions';
 
 const server = setupServer(
   http.get('*/v1/subscriptions/my', () =>
@@ -24,13 +25,13 @@ const server = setupServer(
 
 // Mock AuthContext at module level
 const mockAuth = vi.fn();
-vi.mock('../../contexts/AuthContext', () => ({
+vi.mock('../../../contexts/AuthContext', () => ({
   useAuth: () => mockAuth(),
 }));
 
 // Mock services
 const mockGetMyServerSubscriptions = vi.fn();
-vi.mock('../../services/mcpServers', () => ({
+vi.mock('../../../services/mcpServers', () => ({
   mcpServersService: {
     getMyServerSubscriptions: () => mockGetMyServerSubscriptions(),
   },
@@ -40,7 +41,7 @@ vi.mock('../../services/mcpServers', () => ({
 const mockSubscriptionsData = vi.fn();
 const mockRevokeMutation = vi.fn();
 
-vi.mock('../../hooks/useSubscriptions', () => ({
+vi.mock('../../../hooks/useSubscriptions', () => ({
   useSubscriptions: () => ({
     data: mockSubscriptionsData(),
     isLoading: false,
@@ -70,7 +71,7 @@ vi.mock('@stoa/shared/components/Toast', () => ({
 }));
 
 // Mock subscription components
-vi.mock('../../components/subscriptions/ExportConfigModal', () => ({
+vi.mock('../../../components/subscriptions/ExportConfigModal', () => ({
   ExportConfigModal: ({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) =>
     isOpen ? (
       <div data-testid="export-config-modal">
@@ -80,7 +81,7 @@ vi.mock('../../components/subscriptions/ExportConfigModal', () => ({
 }));
 
 // Mock skeletons
-vi.mock('../../components/skeletons', () => ({
+vi.mock('../../../components/skeletons', () => ({
   StatCardWithIconSkeleton: () => <div data-testid="stat-skeleton">Loading...</div>,
   ServerCardSkeletonGrid: () => <div data-testid="card-skeleton-grid">Loading...</div>,
 }));
@@ -110,6 +111,26 @@ describe('MySubscriptions', () => {
       expect(screen.getByText('MCP Servers')).toBeInTheDocument();
       expect(screen.getByText('Individual Tools')).toBeInTheDocument();
     });
+  });
+
+  it('selects only the Individual Tools tab when activated with Enter', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<MySubscriptions />);
+
+    const tabList = await screen.findByRole('tablist', { name: 'Subscription tabs' });
+    const tabs = within(tabList);
+    const serversTab = tabs.getByRole('tab', { name: 'MCP Servers' });
+    const toolsTab = tabs.getByRole('tab', { name: 'Individual Tools' });
+    const apiTab = tabs.getByRole('tab', { name: 'API Subscriptions' });
+    expect(tabs.getAllByRole('tab', { selected: true })).toEqual([serversTab]);
+
+    toolsTab.focus();
+    expect(toolsTab).toHaveFocus();
+    await user.keyboard('{Enter}');
+
+    expect(tabs.getAllByRole('tab', { selected: true })).toEqual([toolsTab]);
+    expect(serversTab).toHaveAttribute('aria-selected', 'false');
+    expect(apiTab).toHaveAttribute('aria-selected', 'false');
   });
 
   it('renders stats cards', async () => {

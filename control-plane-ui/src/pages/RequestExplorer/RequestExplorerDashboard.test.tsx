@@ -1,8 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { RequestExplorerDashboard } from './RequestExplorerDashboard';
 import { createAuthMock } from '../../test/helpers';
 import { useAuth } from '../../contexts/AuthContext';
+import { usePrometheusQuery } from '../../hooks/usePrometheus';
 import type { PersonaRole } from '../../test/helpers';
 
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: vi.fn() }));
@@ -13,20 +15,26 @@ vi.mock('../../components/SubNav', () => ({
 
 // Mock dependencies
 vi.mock('../../hooks/usePrometheus', () => ({
-  usePrometheusQuery: vi.fn(() => ({
-    data: null,
-    loading: false,
-    error: null,
-    refetch: vi.fn(),
-  })),
+  usePrometheusQuery: vi.fn(),
   scalarValue: vi.fn(() => null),
   groupByLabel: vi.fn(() => ({})),
 }));
 
 describe('RequestExplorerDashboard', () => {
+  const refetchByQuery = new Map<string, Mock<() => Promise<void>>>();
+
   beforeEach(() => {
     vi.clearAllMocks();
+    refetchByQuery.clear();
     vi.mocked(useAuth).mockReturnValue(createAuthMock('cpi-admin'));
+    vi.mocked(usePrometheusQuery).mockImplementation((query) => {
+      let refetch = refetchByQuery.get(query);
+      if (!refetch) {
+        refetch = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+        refetchByQuery.set(query, refetch);
+      }
+      return { data: null, loading: false, error: null, refetch };
+    });
   });
 
   it('renders the page title', () => {
@@ -41,22 +49,28 @@ describe('RequestExplorerDashboard', () => {
     ).toBeInTheDocument();
   });
 
-  it('renders time range selector with default 1h selected', () => {
+  it('shows and queries Total Requests for the default 1h range', () => {
     render(<RequestExplorerDashboard />);
-    const buttons = screen.getAllByRole('button');
-    const oneHourButton = buttons.find((btn) => btn.textContent === '1h');
-    expect(oneHourButton).toHaveClass('bg-white');
+
+    expect(screen.getByRole('button', { name: '1h' })).toBeVisible();
+    expect(screen.getByText('Total Requests (1h)')).toBeVisible();
+    expect(vi.mocked(usePrometheusQuery).mock.calls.map(([query]) => query)).toContain(
+      'sum(increase(stoa_http_requests_total[1h]))'
+    );
   });
 
-  it('changes time range when button clicked', () => {
+  it('updates the Total Requests label and query when 24h is selected', async () => {
+    const user = userEvent.setup();
     render(<RequestExplorerDashboard />);
-    const buttons = screen.getAllByRole('button');
-    const twentyFourHourButton = buttons.find((btn) => btn.textContent === '24h');
 
-    if (twentyFourHourButton) {
-      fireEvent.click(twentyFourHourButton);
-      expect(twentyFourHourButton).toHaveClass('bg-white');
-    }
+    vi.mocked(usePrometheusQuery).mockClear();
+    await user.click(screen.getByRole('button', { name: '24h' }));
+
+    expect(screen.getByText('Total Requests (24h)')).toBeVisible();
+    expect(screen.queryByText('Total Requests (1h)')).not.toBeInTheDocument();
+    expect(vi.mocked(usePrometheusQuery).mock.calls.map(([query]) => query)).toContain(
+      'sum(increase(stoa_http_requests_total[24h]))'
+    );
   });
 
   it('renders refresh button', () => {
@@ -90,11 +104,20 @@ describe('RequestExplorerDashboard', () => {
     expect(errorLink.closest('a')).toHaveAttribute('href', '/errors');
   });
 
-  it('calls refetch when refresh button clicked', () => {
+  it('refetches every active query when Refresh is clicked', async () => {
+    const user = userEvent.setup();
     render(<RequestExplorerDashboard />);
-    const refreshButton = screen.getByText('Refresh');
-    fireEvent.click(refreshButton);
-    expect(refreshButton).toBeInTheDocument();
+
+    expect(refetchByQuery.size).toBeGreaterThan(0);
+    for (const [query, refetch] of refetchByQuery) {
+      expect(refetch, query).not.toHaveBeenCalled();
+    }
+
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+
+    for (const [query, refetch] of refetchByQuery) {
+      expect(refetch, query).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('displays last refresh time', () => {

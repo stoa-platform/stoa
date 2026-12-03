@@ -3,7 +3,7 @@
 """Exercise quota usage repository operations against an in-memory database."""
 
 from collections.abc import AsyncIterator
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -15,15 +15,16 @@ from src.models.quota_usage import QuotaUsage
 from src.repositories import quota_usage
 from src.repositories.quota_usage import QuotaUsageRepository
 
+FROZEN_NOW = datetime(2026, 3, 10, 14, 23, 45, tzinfo=UTC)
+
 
 @pytest.fixture
 def frozen_today(monkeypatch: pytest.MonkeyPatch) -> date:
-    now = datetime(2026, 3, 10, tzinfo=UTC)
     clock = Mock(wraps=datetime)
-    clock.now.return_value = now
-    clock.utcnow.return_value = now.replace(tzinfo=None)
+    clock.now.return_value = FROZEN_NOW
+    clock.utcnow.return_value = FROZEN_NOW.replace(tzinfo=None)
     monkeypatch.setattr(quota_usage, "datetime", clock)
-    return now.date()
+    return FROZEN_NOW.date()
 
 
 @pytest.fixture
@@ -43,8 +44,9 @@ async def test_regression_cab_2830_increment_creates_todays_usage(
 ) -> None:
     consumer_id = uuid4()
 
-    usage = await QuotaUsageRepository(quota_session).increment(consumer_id, "acme", bandwidth_bytes=128)
+    await QuotaUsageRepository(quota_session).increment(consumer_id, "acme", bandwidth_bytes=128)
 
+    usage = (await quota_session.scalars(select(QuotaUsage))).one()
     assert usage.consumer_id == consumer_id
     assert usage.tenant_id == "acme"
     assert usage.period_start_daily == frozen_today
@@ -56,7 +58,8 @@ async def test_regression_cab_2830_increment_creates_todays_usage(
 
 
 async def test_regression_cab_2830_increment_accumulates_requests_and_bandwidth(
-    quota_session: AsyncSession, frozen_today: date
+    quota_session: AsyncSession,
+    frozen_today: date,
 ) -> None:
     repository = QuotaUsageRepository(quota_session)
     consumer_id = uuid4()
@@ -161,7 +164,7 @@ async def test_regression_cab_2830_reset_clears_counters_and_records_time(
     assert usage.request_count_monthly == 0
     assert usage.bandwidth_bytes_daily == 0
     assert usage.bandwidth_bytes_monthly == 0
-    assert usage.last_reset_at == datetime.combine(frozen_today, time.min)
+    assert usage.last_reset_at == FROZEN_NOW.replace(tzinfo=None)
 
 
 async def test_regression_cab_2830_list_by_tenant_paginates_todays_usage_in_daily_order(

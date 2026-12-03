@@ -135,6 +135,7 @@ pub async fn llm_proxy_handler(State(state): State<AppState>, request: Request<B
         // The tracker resets expired windows on write. Let the next request reach that write.
         let remaining_secs = tracker.window_remaining_secs(key);
         if remaining_secs > 0 && tracker.check_budget(key) == BudgetStatus::Exceeded {
+            crate::metrics::record_token_budget_exceeded(&tenant_id);
             return token_budget_exceeded(api_format, remaining_secs);
         }
     }
@@ -358,6 +359,7 @@ pub async fn llm_proxy_handler(State(state): State<AppState>, request: Request<B
                     if let Some(usage) = extract_sse_usage(&body_str) {
                         if let Some((tracker, key)) = &token_budget {
                             tracker.record_usage(key, usage.budget_total());
+                            record_budget_metrics(&metering_tenant, &usage);
                         }
                         // Close the response after updating the budget and before CP metering.
                         drop(response_sender);
@@ -416,6 +418,7 @@ pub async fn llm_proxy_handler(State(state): State<AppState>, request: Request<B
         if let Some(usage) = extract_json_usage(&body_bytes) {
             if let Some((tracker, key)) = &token_budget {
                 tracker.record_usage(key, usage.budget_total());
+                record_budget_metrics(&tenant_id, &usage);
             }
             info!(
                 tenant_id = %tenant_id,
@@ -643,6 +646,17 @@ impl LlmUsage {
             .saturating_add(self.output_tokens)
             .saturating_add(self.cache_read_input_tokens)
             .saturating_add(self.cache_creation_input_tokens)
+    }
+}
+
+fn record_budget_metrics(tenant_id: &str, usage: &LlmUsage) {
+    for (direction, tokens) in [
+        ("input", usage.input_tokens),
+        ("output", usage.output_tokens),
+        ("cache_read", usage.cache_read_input_tokens),
+        ("cache_creation", usage.cache_creation_input_tokens),
+    ] {
+        crate::metrics::record_token_budget_usage(tenant_id, direction, tokens);
     }
 }
 
@@ -887,9 +901,47 @@ async fn record_usage_to_cp(params: &MeteringParams<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::api_key::ApiKeyValidator;
+    use crate::metrics::{TOKEN_BUDGET_EXCEEDED_TOTAL, TOKEN_BUDGET_TOKENS_TOTAL};
     use serde_json::json;
     use wiremock::matchers::path;
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    // All budget tests using the dogfood tenant share these Prometheus counters.
+    static DOGFOOD_BUDGET_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    const ANTHROPIC_USAGE_STREAM: &str = concat!(
+        "event: message_start\n",
+        r#"data: {"type":"message_start","message":{"usage":{"input_tokens":2,"cache_read_input_tokens":5,"cache_creation_input_tokens":7}}}"#,
+        "\n\nevent: message_delta\n",
+        r#"data: {"type":"message_delta","usage":{"output_tokens":3}}"#,
+        "\n\n"
+    );
+
+    fn budget_counters() -> [f64; 5] {
+        let tenant = "local-dogfood";
+        [
+            TOKEN_BUDGET_TOKENS_TOTAL
+                .with_label_values(&[tenant, "input"])
+                .get(),
+            TOKEN_BUDGET_TOKENS_TOTAL
+                .with_label_values(&[tenant, "output"])
+                .get(),
+            TOKEN_BUDGET_TOKENS_TOTAL
+                .with_label_values(&[tenant, "cache_read"])
+                .get(),
+            TOKEN_BUDGET_TOKENS_TOTAL
+                .with_label_values(&[tenant, "cache_creation"])
+                .get(),
+            TOKEN_BUDGET_EXCEEDED_TOTAL
+                .with_label_values(&[tenant])
+                .get(),
+        ]
+    }
+
+    fn budget_counter_deltas(before: [f64; 5]) -> [f64; 5] {
+        let after = budget_counters();
+        std::array::from_fn(|i| after[i] - before[i])
+    }
 
     fn budget_test_state(upstream: &MockServer, enabled: bool, limit: u64) -> AppState {
         AppState::new(crate::config::Config {
@@ -922,6 +974,7 @@ mod tests {
 
     #[tokio::test]
     async fn regression_budget_rejects_both_api_formats_before_calling_upstream() {
+        let _guard = DOGFOOD_BUDGET_TEST_LOCK.lock().await;
         let upstream = MockServer::start().await;
         let state = budget_test_state(&upstream, true, 10);
         let tracker = state.token_budget.as_ref().unwrap();
@@ -938,6 +991,7 @@ mod tests {
             ("/v1/messages", anthropic),
             ("/v1/chat/completions", openai),
         ] {
+            let before = budget_counters();
             let response = call_llm_proxy(&state, path).await;
             assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
             assert_eq!(response.headers()["x-stoa-budget-exceeded"], "true");
@@ -949,6 +1003,7 @@ mod tests {
             assert!((1..=3600).contains(&retry_after));
             assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
             assert_eq!(response_json(response).await, expected);
+            assert_eq!(budget_counter_deltas(before), [0.0, 0.0, 0.0, 0.0, 1.0]);
         }
 
         assert!(upstream.received_requests().await.unwrap().is_empty());
@@ -956,7 +1011,17 @@ mod tests {
 
     #[tokio::test]
     async fn regression_budget_warning_forwards_json_and_accounts_for_all_token_types() {
+        let _guard = DOGFOOD_BUDGET_TEST_LOCK.lock().await;
         let upstream = MockServer::start().await;
+        Mock::given(path("/v1/subscriptions/validate-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "valid": true,
+                "tenant_id": "local-dogfood",
+                "subscription_id": "test-subscription"
+            })))
+            .expect(1)
+            .mount(&upstream)
+            .await;
         let body = json!({"usage": {
             "input_tokens": 2, "output_tokens": 3,
             "cache_read_input_tokens": 5, "cache_creation_input_tokens": 7
@@ -967,15 +1032,24 @@ mod tests {
             .mount(&upstream)
             .await;
 
-        let state = budget_test_state(&upstream, true, 10);
+        let mut state = budget_test_state(&upstream, true, 10);
+        state.config.llm_proxy_skip_validation = false;
+        state.api_key_validator =
+            std::sync::Arc::new(ApiKeyValidator::new(&crate::config::Config {
+                control_plane_url: Some(upstream.uri()),
+                standalone: false,
+                ..Default::default()
+            }));
         let tracker = state.token_budget.as_ref().unwrap();
-        tracker.record_usage("llm:local-dogfood", 8);
+        tracker.record_usage("llm:test-subscription", 8);
 
+        let before = budget_counters();
         let response = call_llm_proxy(&state, "/v1/messages").await;
         assert_eq!(response.status(), StatusCode::OK);
         assert!(!response.headers().contains_key("x-stoa-budget-exceeded"));
         assert_eq!(response_json(response).await, body);
-        assert_eq!(tracker.usage_pct("llm:local-dogfood"), 250.0);
+        assert_eq!(budget_counter_deltas(before), [2.0, 3.0, 5.0, 7.0, 0.0]);
+        assert_eq!(tracker.usage_pct("llm:test-subscription"), 250.0);
         assert_eq!(
             tracker.check_budget("llm:another-subscription"),
             BudgetStatus::OK
@@ -984,23 +1058,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn budget_records_usage_from_sse() {
+    async fn regression_budget_records_usage_from_sse() {
+        let _guard = DOGFOOD_BUDGET_TEST_LOCK.lock().await;
         let upstream = MockServer::start().await;
-        let stream = concat!(
-            "event: message_start\n",
-            r#"data: {"type":"message_start","message":{"usage":{"input_tokens":2,"cache_read_input_tokens":5,"cache_creation_input_tokens":7}}}"#,
-            "\n\nevent: message_delta\n",
-            r#"data: {"type":"message_delta","usage":{"output_tokens":3}}"#,
-            "\n\n"
-        );
         Mock::given(path("/v1/messages"))
-            .respond_with(ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(ANTHROPIC_USAGE_STREAM, "text/event-stream"),
+            )
             .expect(1)
             .mount(&upstream)
             .await;
 
         let state = budget_test_state(&upstream, true, 10);
         let tracker = state.token_budget.as_ref().unwrap();
+        let before = budget_counters();
         let response = call_llm_proxy(&state, "/v1/messages").await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
@@ -1010,12 +1082,54 @@ mod tests {
         let body = axum::body::to_bytes(response.into_body(), 1024)
             .await
             .unwrap();
-        assert_eq!(body.as_ref(), stream.as_bytes());
+        assert_eq!(body.as_ref(), ANTHROPIC_USAGE_STREAM.as_bytes());
         assert_eq!(tracker.usage_pct("llm:local-dogfood"), 170.0);
+        assert_eq!(budget_counter_deltas(before), [2.0, 3.0, 5.0, 7.0, 0.0]);
+    }
+
+    #[tokio::test]
+    async fn regression_budget_counters_stay_unchanged_for_sse_when_disabled() {
+        let _guard = DOGFOOD_BUDGET_TEST_LOCK.lock().await;
+        let upstream = MockServer::start().await;
+        Mock::given(path("/v1/messages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(ANTHROPIC_USAGE_STREAM, "text/event-stream"),
+            )
+            .expect(1)
+            .mount(&upstream)
+            .await;
+
+        let metering_started = std::sync::Arc::new(tokio::sync::Notify::new());
+        let notify = metering_started.clone();
+        Mock::given(path("/v1/usage/record"))
+            .respond_with(move |_: &wiremock::Request| {
+                notify.notify_one();
+                ResponseTemplate::new(204)
+            })
+            .expect(1)
+            .mount(&upstream)
+            .await;
+
+        let mut state = budget_test_state(&upstream, false, 1);
+        state.config.llm_proxy_metering_url = Some(upstream.uri());
+        let before = budget_counters();
+        let response = call_llm_proxy(&state, "/v1/messages").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), ANTHROPIC_USAGE_STREAM.as_bytes());
+        // With the budget disabled, EOF can arrive before the metering task extracts usage.
+        tokio::time::timeout(Duration::from_secs(5), metering_started.notified())
+            .await
+            .expect("SSE usage metering did not start");
+        assert_eq!(budget_counter_deltas(before), [0.0; 5]);
     }
 
     #[tokio::test]
     async fn budget_allows_requests_when_disabled_or_window_expired() {
+        let _guard = DOGFOOD_BUDGET_TEST_LOCK.lock().await;
         let upstream = MockServer::start().await;
         Mock::given(path("/v1/chat/completions"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -1027,10 +1141,12 @@ mod tests {
 
         let disabled = budget_test_state(&upstream, false, 1);
         assert!(disabled.token_budget.is_none());
+        let before = budget_counters();
         for _ in 0..2 {
             let response = call_llm_proxy(&disabled, "/v1/chat/completions").await;
             assert_eq!(response.status(), StatusCode::OK);
         }
+        assert_eq!(budget_counter_deltas(before), [0.0; 5]);
 
         let mut expired = budget_test_state(&upstream, true, 10);
         let expired_tracker =

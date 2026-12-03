@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { ToolSchemaViewer, SchemaJsonViewer } from './ToolSchemaViewer';
 import { mockTool } from '../../test/mocks';
 
@@ -65,6 +66,56 @@ describe('ToolSchemaViewer', () => {
     render(<ToolSchemaViewer schema={emptySchema} />);
 
     expect(screen.getByText('This tool has no input parameters.')).toBeInTheDocument();
+  });
+
+  it('expands and collapses the fields of an object property', async () => {
+    const user = userEvent.setup();
+    render(
+      <ToolSchemaViewer
+        schema={{
+          type: 'object',
+          properties: {
+            filter: { type: 'object', properties: { status: { type: 'string' } } },
+          },
+        }}
+      />
+    );
+
+    const filter = screen.getByText('filter');
+    expect(screen.queryByText('status')).not.toBeInTheDocument();
+
+    await user.click(filter);
+    expect(screen.getByText('status')).toBeVisible();
+
+    await user.click(filter);
+    expect(screen.queryByText('status')).not.toBeInTheDocument();
+  });
+
+  it('shows the object[] type and expands and collapses fields of array items', async () => {
+    const user = userEvent.setup();
+    render(
+      <ToolSchemaViewer
+        schema={{
+          type: 'object',
+          properties: {
+            entries: {
+              type: 'array',
+              items: { type: 'object', properties: { identifier: { type: 'string' } } },
+            },
+          },
+        }}
+      />
+    );
+
+    const entries = screen.getByText('entries');
+    expect(screen.getByText('object[]')).toBeVisible();
+    expect(screen.queryByText('identifier')).not.toBeInTheDocument();
+
+    await user.click(entries);
+    expect(screen.getByText('identifier')).toBeVisible();
+
+    await user.click(entries);
+    expect(screen.queryByText('identifier')).not.toBeInTheDocument();
   });
 });
 

@@ -606,4 +606,183 @@ mod tests {
         let keys = api_keys_received(tool.as_ref(), "t1", &upstream).await;
         assert_eq!(keys, [api_key_for(key)]);
     }
+
+    // ---------------------------------------------------------------------
+    // Known limits (CAB-2854, follow-up of CAB-2634).
+    //
+    // These tests record the current tool-name collision behaviour inside a
+    // single tenant. They are a baseline, not a specification: a later fix
+    // that rejects or disambiguates collisions is expected to change them.
+    // ---------------------------------------------------------------------
+
+    fn collision_endpoint(path: &str, operation_id: Option<&str>) -> UacEndpoint {
+        UacEndpoint {
+            path: path.to_string(),
+            methods: vec!["GET".to_string()],
+            backend_url: format!("https://backend.acme.com/v1{path}"),
+            method: None,
+            description: None,
+            operation_id: operation_id.map(str::to_string),
+            input_schema: None,
+            output_schema: None,
+            llm: None,
+        }
+    }
+
+    fn collision_contract(name: &str, endpoints: Vec<UacEndpoint>) -> UacContractSpec {
+        let mut spec = UacContractSpec::new(name, "acme");
+        spec.status = ContractStatus::Published;
+        spec.endpoints = endpoints;
+        spec
+    }
+
+    fn lookup_llm_contract(name: &str, path: &str) -> UacContractSpec {
+        let mut endpoint = collision_endpoint(path, None);
+        endpoint.llm = Some(EndpointLlm {
+            summary: format!("Look up {name}."),
+            intent: format!("Use to read {name} without changing state."),
+            tool_name: "lookup".to_string(),
+            side_effects: EndpointSideEffects::Read,
+            safe_for_agents: true,
+            requires_human_approval: false,
+            examples: vec![EndpointLlmExample {
+                input: serde_json::json!({}),
+                expected_output_contains: None,
+            }],
+        });
+        collision_contract(name, vec![endpoint])
+    }
+
+    #[tokio::test]
+    async fn known_limit_shared_llm_tool_name_last_bind_wins() {
+        // Known limit: two contracts in one tenant with the same llm.tool_name silently overwrite each other.
+        let registry = Arc::new(ToolRegistry::new());
+        let binder = McpBinder::new(registry.clone());
+
+        let orders = lookup_llm_contract("orders", "/orders");
+        let billing = lookup_llm_contract("billing", "/billing");
+
+        binder.bind(&orders).await.expect("bind orders");
+        binder.bind(&billing).await.expect("bind billing");
+
+        assert_eq!(registry.count(), 1);
+        let tool = registry.get("lookup").expect("shared tool registered");
+        let description = tool.description();
+        assert!(description.contains("billing"), "got: {description}");
+        assert!(description.contains("/billing"), "got: {description}");
+        assert!(!description.contains("orders"), "got: {description}");
+    }
+
+    #[tokio::test]
+    async fn known_limit_unbind_removes_tool_shared_with_other_contract() {
+        // Known limit: unbinding one contract removes a tool name that another bound contract still relies on.
+        let registry = Arc::new(ToolRegistry::new());
+        let binder = McpBinder::new(registry.clone());
+
+        binder
+            .bind(&lookup_llm_contract("orders", "/orders"))
+            .await
+            .expect("bind orders");
+        binder
+            .bind(&lookup_llm_contract("billing", "/billing"))
+            .await
+            .expect("bind billing");
+        assert!(registry.exists("lookup"));
+
+        let removed = binder.unbind("acme:orders").await.expect("unbind orders");
+
+        assert_eq!(removed, 1);
+        assert!(!registry.exists("lookup"));
+        assert_eq!(registry.count(), 0);
+    }
+
+    #[tokio::test]
+    async fn known_limit_operation_id_collides_with_index_fallback() {
+        // Known limit: an explicit operation_id can equal the "{contract}-{index}" fallback of another endpoint.
+        let registry = Arc::new(ToolRegistry::new());
+        let binder = McpBinder::new(registry.clone());
+
+        let contract = collision_contract(
+            "pay",
+            vec![
+                collision_endpoint("/first", Some("pay-1")),
+                collision_endpoint("/second", None),
+            ],
+        );
+
+        assert!(contract.validate().is_empty(), "{:?}", contract.validate());
+
+        let defs = McpBinder::generate_tool_definitions(&contract);
+        assert_eq!(defs.len(), 2);
+        assert_eq!(defs[0].name, "uac:acme:pay:pay-1");
+        assert_eq!(defs[1].name, "uac:acme:pay:pay-1");
+
+        let output = binder.bind(&contract).await.expect("bind");
+        match output {
+            BindingOutput::Tools(bound) => assert_eq!(bound.len(), 2),
+            _ => panic!("expected BindingOutput::Tools"),
+        }
+        assert_eq!(registry.count(), 1);
+        let tool = registry.get("uac:acme:pay:pay-1").expect("tool registered");
+        assert!(tool.description().contains("/second"));
+    }
+
+    #[tokio::test]
+    async fn known_limit_rebind_removes_tools_of_contract_sharing_prefix() {
+        // Known limit: contract "pay" has prefix "uac:acme:pay:", which also matches the tools of contract "pay:v2".
+        let registry = Arc::new(ToolRegistry::new());
+        let binder = McpBinder::new(registry.clone());
+
+        let pay = collision_contract("pay", vec![collision_endpoint("/charge", Some("charge"))]);
+        let pay_v2 = collision_contract(
+            "pay:v2",
+            vec![collision_endpoint("/refund", Some("refund"))],
+        );
+
+        binder.bind(&pay).await.expect("bind pay");
+        binder.bind(&pay_v2).await.expect("bind pay:v2");
+        assert_eq!(registry.count(), 2);
+        assert!(registry.exists("uac:acme:pay:charge"));
+        assert!(registry.exists("uac:acme:pay:v2:refund"));
+
+        binder.bind(&pay).await.expect("re-bind pay");
+
+        assert_eq!(registry.count(), 1);
+        assert!(registry.exists("uac:acme:pay:charge"));
+        assert!(!registry.exists("uac:acme:pay:v2:refund"));
+    }
+
+    #[tokio::test]
+    async fn known_limit_control_distinct_names_stay_isolated() {
+        // Positive control: distinct contract and tool names keep their tools apart through bind and unbind.
+        let registry = Arc::new(ToolRegistry::new());
+        let binder = McpBinder::new(registry.clone());
+
+        let orders = collision_contract(
+            "orders",
+            vec![collision_endpoint("/orders", Some("list_orders"))],
+        );
+        let billing = collision_contract(
+            "billing",
+            vec![collision_endpoint("/invoices", Some("list_invoices"))],
+        );
+
+        binder.bind(&orders).await.expect("bind orders");
+        binder.bind(&billing).await.expect("bind billing");
+        assert_eq!(registry.count(), 2);
+
+        // Re-binding one contract leaves the other untouched.
+        binder.bind(&orders).await.expect("re-bind orders");
+        assert_eq!(registry.count(), 2);
+        assert!(registry.exists("uac:acme:billing:list_invoices"));
+
+        let removed = binder.unbind("acme:orders").await.expect("unbind orders");
+        assert_eq!(removed, 1);
+        assert_eq!(registry.count(), 1);
+        assert!(!registry.exists("uac:acme:orders:list_orders"));
+        let billing_tool = registry
+            .get("uac:acme:billing:list_invoices")
+            .expect("billing tool survives");
+        assert!(billing_tool.description().contains("/invoices"));
+    }
 }

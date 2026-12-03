@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.17.7](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.17.6...control-plane-api-v1.17.7) (2026-12-03)
+
+
+### Bug Fixes
+
+* **control-plane:** control plane fix (CAB-2852) ([#3441](https://github.com/stoa-platform/stoa/issues/3441)) ([824224d](https://github.com/stoa-platform/stoa/commit/824224d8373b08a50073563cd12016ba0f02484d))
+
 ## [1.17.6](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.17.5...control-plane-api-v1.17.6) (2026-12-02)
 
 

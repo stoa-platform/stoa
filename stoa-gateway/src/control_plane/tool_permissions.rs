@@ -2111,6 +2111,49 @@ pub(crate) mod tests {
         }));
     }
 
+    const CP_UNREACHABLE_WARNING: PolicyWarningCause =
+        PolicyWarningCause::LoadFailure(PermissionDenyReason::CpUnreachable);
+
+    #[test]
+    fn policy_warning_window_rearms_after_reporting_suppressed_failures() {
+        let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60));
+        svc.warning_windows.lock().insert(
+            CP_UNREACHABLE_WARNING,
+            PolicyWarningWindow {
+                next_warning: Instant::now(),
+                suppressed_failures: 2,
+            },
+        );
+
+        assert_eq!(
+            svc.take_suppressed_failures(CP_UNREACHABLE_WARNING),
+            Some(2)
+        );
+        assert_eq!(svc.take_suppressed_failures(CP_UNREACHABLE_WARNING), None);
+        assert_eq!(
+            svc.warning_windows.lock()[&CP_UNREACHABLE_WARNING].suppressed_failures,
+            1
+        );
+    }
+
+    #[test]
+    fn policy_warning_window_saturates_suppressed_failures() {
+        let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60));
+        svc.warning_windows.lock().insert(
+            CP_UNREACHABLE_WARNING,
+            PolicyWarningWindow {
+                next_warning: Instant::now() + POLICY_WARN_INTERVAL,
+                suppressed_failures: u64::MAX,
+            },
+        );
+
+        assert_eq!(svc.take_suppressed_failures(CP_UNREACHABLE_WARNING), None);
+        assert_eq!(
+            svc.warning_windows.lock()[&CP_UNREACHABLE_WARNING].suppressed_failures,
+            u64::MAX
+        );
+    }
+
     #[test]
     fn regression_artifact_refusals_warn_once_per_verification_cause() {
         let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60))

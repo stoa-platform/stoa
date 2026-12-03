@@ -157,6 +157,11 @@ describe('gateway target, topology, and external links', () => {
         [runtime],
       ],
       [
+        'keeps Runtime over a matching Third-party UI and retains a distinct Target',
+        { uiUrl: runtime.href },
+        [runtime, target],
+      ],
+      [
         'keeps Runtime over a matching Target without moving Third-party UI',
         { targetUrl: runtime.href },
         [runtime, ui],

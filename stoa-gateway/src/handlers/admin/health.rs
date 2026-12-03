@@ -56,14 +56,22 @@ pub async fn admin_health(State(state): State<AppState>) -> Json<AdminHealthResp
 
 #[cfg(test)]
 mod tests {
+    use std::{sync::Arc, time::Duration};
+
     use axum::{
         body::Body,
         http::{Request, StatusCode},
+        Router,
     };
     use tower::ServiceExt;
+    use wiremock::{MockServer, ResponseTemplate};
 
     use crate::config::Config;
-    use crate::handlers::admin::test_helpers::{build_admin_router, create_test_state};
+    use crate::control_plane::tool_permissions::{
+        tests::{authenticated_service, ok_tool_policy, serve_policy_once},
+        PermissionDenyReason, ToolPermissionService,
+    };
+    use crate::handlers::admin::test_helpers::{auth_req, build_admin_router, create_test_state};
     use crate::state::AppState;
 
     #[tokio::test]
@@ -184,5 +192,59 @@ mod tests {
             .unwrap();
         let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(data["status"], "degraded");
+    }
+
+    #[tokio::test]
+    async fn regression_admin_health_degraded_without_tool_policy_trust_set() {
+        let mut state = create_test_state(Some("secret"));
+        state.tool_permissions = Some(Arc::new(ToolPermissionService::new(
+            state.http_client.clone(),
+            "",
+            Duration::from_secs(60),
+        )));
+
+        assert_admin_health_status(build_admin_router(state), "degraded").await;
+    }
+
+    #[tokio::test]
+    async fn regression_admin_health_ok_after_tool_policy_load() {
+        let server = MockServer::start().await;
+        serve_policy_once(&server, ok_tool_policy()).await;
+        let permissions = authenticated_service(&server, Duration::from_secs(60)).await;
+        assert_eq!(permissions.load_policy("tenant1").await, Ok(()));
+
+        let mut state = create_test_state(Some("secret"));
+        state.tool_permissions = Some(Arc::new(permissions));
+        assert_admin_health_status(build_admin_router(state), "ok").await;
+    }
+
+    #[tokio::test]
+    async fn regression_admin_health_recovers_after_tool_policy_load_failure() {
+        let server = MockServer::start().await;
+        serve_policy_once(&server, ResponseTemplate::new(503)).await;
+        let permissions = Arc::new(authenticated_service(&server, Duration::from_secs(60)).await);
+        let mut state = create_test_state(Some("secret"));
+        state.tool_permissions = Some(Arc::clone(&permissions));
+        let app = build_admin_router(state);
+
+        assert_eq!(
+            permissions.load_policy("tenant1").await,
+            Err(PermissionDenyReason::CpUnreachable)
+        );
+        assert_admin_health_status(app.clone(), "degraded").await;
+
+        serve_policy_once(&server, ok_tool_policy()).await;
+        assert_eq!(permissions.load_policy("tenant1").await, Ok(()));
+        assert_admin_health_status(app, "ok").await;
+    }
+
+    async fn assert_admin_health_status(app: Router, expected: &str) {
+        let response = app.oneshot(auth_req("GET", "/health")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(data["status"], expected);
     }
 }

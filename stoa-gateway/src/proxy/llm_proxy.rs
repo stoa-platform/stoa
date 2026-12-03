@@ -990,6 +990,106 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn token_budget_exceeded_clamps_zero_retry_after_to_one() {
+        let response = token_budget_exceeded(LlmApiFormat::Anthropic, 0);
+
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+        assert_eq!(response.headers()["x-stoa-budget-exceeded"], "true");
+        assert_eq!(
+            response_json(response).await,
+            json!({
+                "type": "error",
+                "error": {"type": "rate_limit_error", "message": "Token budget exceeded"}
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn token_budget_exceeded_passes_retry_after_through_unchanged() {
+        let response = token_budget_exceeded(LlmApiFormat::OpenAiCompat, 1800);
+
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "1800");
+        assert_eq!(response.headers()["x-stoa-budget-exceeded"], "true");
+        assert_eq!(
+            response_json(response).await,
+            json!({"error": {
+                "message": "Token budget exceeded",
+                "type": "rate_limit_error",
+                "code": "token_budget_exceeded"
+            }})
+        );
+    }
+
+    #[test]
+    fn extract_json_usage_openai_with_cached_tokens_pins_current_fields() {
+        let body = json!({
+            "id": "chatcmpl-1",
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 20,
+                "total_tokens": 120,
+                "prompt_tokens_details": {"cached_tokens": 40}
+            }
+        })
+        .to_string();
+
+        let usage = extract_json_usage(body.as_bytes()).expect("OpenAI usage");
+
+        // Pins current behaviour: `prompt_tokens_details.cached_tokens` is ignored.
+        // OpenAI's `prompt_tokens` already includes cached tokens, so the budget is
+        // not under-counted, but cached tokens are not surfaced as `cache_read`.
+        assert_eq!(usage.input_tokens, 100);
+        assert_eq!(usage.output_tokens, 20);
+        assert_eq!(usage.cache_read_input_tokens, 0);
+        assert_eq!(usage.cache_creation_input_tokens, 0);
+        assert_eq!(usage.budget_total(), 100 + 20);
+    }
+
+    #[test]
+    fn extract_json_usage_anthropic_without_cache_fields_defaults_to_zero() {
+        let body = json!({
+            "type": "message",
+            "usage": {"input_tokens": 12, "output_tokens": 8}
+        })
+        .to_string();
+
+        let usage = extract_json_usage(body.as_bytes()).expect("Anthropic usage");
+
+        assert_eq!(usage.input_tokens, 12);
+        assert_eq!(usage.output_tokens, 8);
+        assert_eq!(usage.cache_read_input_tokens, 0);
+        assert_eq!(usage.cache_creation_input_tokens, 0);
+        assert_eq!(usage.budget_total(), 20);
+    }
+
+    #[test]
+    fn extract_sse_usage_anthropic_multiple_message_deltas_keeps_last_cumulative_value() {
+        let stream = concat!(
+            "event: message_start\n",
+            r#"data: {"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}"#,
+            "\n\nevent: message_delta\n",
+            r#"data: {"type":"message_delta","usage":{"output_tokens":5}}"#,
+            "\n\nevent: message_delta\n",
+            r#"data: {"type":"message_delta","usage":{"output_tokens":15}}"#,
+            "\n\nevent: message_stop\n",
+            r#"data: {"type":"message_stop"}"#,
+            "\n\n"
+        );
+
+        let usage = extract_sse_usage(stream).expect("Anthropic SSE usage");
+
+        // Anthropic `message_delta.usage.output_tokens` is cumulative, so the last
+        // value wins rather than being summed (5 + 15).
+        assert_eq!(usage.input_tokens, 10);
+        assert_eq!(usage.output_tokens, 15);
+        assert_eq!(usage.cache_read_input_tokens, 0);
+        assert_eq!(usage.cache_creation_input_tokens, 0);
+        assert_eq!(usage.budget_total(), 25);
+    }
+
+    #[tokio::test]
     async fn regression_budget_rejects_at_exact_limit_before_calling_upstream() {
         let _guard = DOGFOOD_BUDGET_TEST_LOCK.lock().await;
         let upstream = MockServer::start().await;

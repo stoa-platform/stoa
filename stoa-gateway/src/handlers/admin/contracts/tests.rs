@@ -785,6 +785,66 @@ mod transactional {
         );
     }
 
+    /// Regression for CAB-2855: replacing one contract must not drop an
+    /// untouched second contract from the snapshot used by restore.
+    #[tokio::test]
+    async fn regression_restore_keeps_untouched_contract_after_replacing_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::config::Config {
+            contract_state_path: Some(dir.path().join("contracts.json")),
+            ..Default::default()
+        };
+        let state = crate::state::AppState::new(config.clone());
+        let binders = super::super::RealBinders::from_state(&state);
+
+        let mut first = valid_contract("catalog", "demo");
+        first.endpoints[0].path = "/original".into();
+        let mut second = valid_contract("inventory", "demo");
+        second.endpoints[0].path = "/stable".into();
+
+        let created = perform_upsert(
+            state.contract_registry.clone(),
+            &binders,
+            false,
+            first.clone(),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created =
+            perform_upsert(state.contract_registry.clone(), &binders, false, second).await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+
+        first.endpoints[0].path = "/replacement".into();
+        let updated = perform_upsert(state.contract_registry.clone(), &binders, false, first).await;
+        assert_eq!(updated.status(), StatusCode::OK);
+
+        let restored = crate::state::AppState::new(config);
+        super::super::restore_contracts(&restored).await.unwrap();
+
+        let stable_path = "/apis/demo/inventory/stable";
+        let untouched = restored
+            .route_registry
+            .find_by_path(stable_path)
+            .expect("untouched contract route should be restored");
+        assert_eq!(untouched.path_prefix, stable_path);
+        assert_eq!(untouched.contract_key.as_deref(), Some("demo:inventory"));
+
+        let replacement_path = "/apis/demo/catalog/replacement";
+        let replaced = restored
+            .route_registry
+            .find_by_path(replacement_path)
+            .expect("replacement route should be restored");
+        assert_eq!(replaced.path_prefix, replacement_path);
+        assert_eq!(replaced.contract_key.as_deref(), Some("demo:catalog"));
+        assert!(
+            restored
+                .route_registry
+                .find_by_path("/apis/demo/catalog/original")
+                .is_none(),
+            "original route of the replaced contract should not be restored"
+        );
+    }
+
     // ── P1-1: upsert_contract_rest_bind_failure_does_not_persist_contract ─
     #[tokio::test]
     async fn regression_upsert_rest_bind_failure_does_not_persist() {

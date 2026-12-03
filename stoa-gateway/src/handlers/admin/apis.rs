@@ -414,6 +414,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_upsert_api_rejects_blocked_backend_without_storing_route() {
+        let state = create_test_state(Some("secret"));
+        let app = build_admin_router(state);
+        let mut payload = valid_api_payload();
+        payload["backend_url"] = serde_json::json!("http://10.0.0.1/internal");
+        let route_path = format!("/apis/{}", payload["id"].as_str().unwrap());
+
+        let response = app
+            .clone()
+            .oneshot(auth_json_req("POST", "/apis", payload))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            json["error"],
+            "backend_url targets a private/internal IP range"
+        );
+
+        let response = app.oneshot(auth_req("GET", &route_path)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
     async fn test_upsert_api_reports_all_missing_fields_at_once() {
         let state = create_test_state(Some("secret"));
         let app = build_admin_router(state);

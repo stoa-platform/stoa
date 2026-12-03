@@ -310,6 +310,65 @@ mod tests {
         assert!(empty.is_empty());
     }
 
+    #[tokio::test]
+    async fn test_read_snapshot_without_state_path_is_empty() {
+        let reg = ContractRegistry::new();
+
+        let specs = reg.read_snapshot().await.expect("read snapshot");
+        assert!(specs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_read_snapshot_missing_file_is_empty() {
+        let dir = tempfile::tempdir().expect("create snapshot directory");
+        let reg = ContractRegistry::with_state_path(Some(dir.path().join("contracts.json")));
+
+        let specs = reg.read_snapshot().await.expect("read missing snapshot");
+        assert!(specs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_persist_change_sorts_by_canonical_key_and_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().expect("create snapshot directory");
+        let reg = ContractRegistry::with_state_path(Some(dir.path().join("contracts.json")));
+        reg.upsert(make_contract("zeta", "acme"));
+
+        reg.persist_change("acme:alpha", Some(make_contract("alpha", "acme")))
+            .await
+            .expect("persist snapshot");
+
+        let specs = reg.read_snapshot().await.expect("read snapshot");
+        let names: Vec<_> = specs.iter().map(|spec| spec.name.as_str()).collect();
+        assert_eq!(names, ["alpha", "zeta"]);
+
+        let entries: Vec<_> = fs::read_dir(dir.path())
+            .expect("list snapshot directory")
+            .map(|entry| entry.expect("read directory entry").file_name())
+            .collect();
+        assert_eq!(entries, [std::ffi::OsString::from("contracts.json")]);
+    }
+
+    #[tokio::test]
+    async fn test_persist_change_failure_removes_temp_file() {
+        let dir = tempfile::tempdir().expect("create snapshot directory");
+        let path = dir.path().join("contracts.json");
+        fs::create_dir(&path).expect("create directory at snapshot path");
+        let reg = ContractRegistry::with_state_path(Some(path));
+
+        let result = reg
+            .persist_change("acme:alpha", Some(make_contract("alpha", "acme")))
+            .await;
+        assert!(result.is_err());
+
+        for entry in fs::read_dir(dir.path()).expect("list snapshot directory") {
+            let name = entry.expect("read directory entry").file_name();
+            assert!(
+                !name.to_string_lossy().starts_with(".contracts-"),
+                "temporary snapshot remains: {name:?}"
+            );
+        }
+    }
+
     #[test]
     fn test_classification_preserved() {
         let reg = ContractRegistry::new();

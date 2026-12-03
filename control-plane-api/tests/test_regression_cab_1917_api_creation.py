@@ -200,6 +200,27 @@ class TestRegression_OpenAPISpecValidation:
 
         assert resp.status_code == 200
 
+    def test_regression_cab_2856_unsupported_openapi_version_rejected(self, client_as_tenant_admin):
+        spec = '{"openapi": "4.0.0", "info": {"title": "Test", "version": "1.0"}, "paths": {}}'
+        with patch("src.routers.apis.git_service") as mock_git:
+            mock_git._project = True
+            mock_git.list_apis = AsyncMock(return_value=[])
+
+            resp = client_as_tenant_admin.post(
+                "/v1/tenants/acme/apis",
+                json={
+                    "name": "test-api",
+                    "display_name": "Test API",
+                    "backend_url": "https://api.example.com",
+                    "openapi_spec": spec,
+                },
+            )
+
+        assert resp.status_code == 400
+        detail = resp.json()["detail"]
+        assert "Unsupported OpenAPI version" in detail
+        assert "4.0.0" in detail
+
     def test_invalid_json_spec_rejected(self, client_as_tenant_admin):
         with patch("src.routers.apis.git_service") as mock_git:
             mock_git._project = True

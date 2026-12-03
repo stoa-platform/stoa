@@ -789,6 +789,99 @@ pub(crate) mod tests {
         version: 2,
     };
 
+    fn rules_with_alias_permission(alias_allowed: bool) -> PermissionRules {
+        PermissionRules {
+            overrides: HashMap::from([(
+                "srv1".to_owned(),
+                HashMap::from([
+                    ("tool-alias".to_owned(), alias_allowed),
+                    ("canonical-tool".to_owned(), true),
+                ]),
+            )]),
+        }
+    }
+
+    #[test]
+    fn deny_reason_allows_fresh_rules_with_both_names_allowed() {
+        let state = PermissionState::Fresh {
+            rules: rules_with_alias_permission(true),
+            fetched_at: Instant::now(),
+        };
+
+        assert_eq!(
+            state.deny_reason("srv1", "tool-alias", "canonical-tool"),
+            None
+        );
+    }
+
+    #[test]
+    fn deny_reason_rejects_fresh_rules_when_either_name_lacks_an_allow() {
+        let state = PermissionState::Fresh {
+            rules: rules_with_alias_permission(true),
+            fetched_at: Instant::now(),
+        };
+
+        assert_eq!(
+            state.deny_reason("srv1", "unknown-alias", "canonical-tool"),
+            Some(PermissionDenyReason::PermissionAbsent)
+        );
+        assert_eq!(
+            state.deny_reason("srv1", "tool-alias", "unknown-canonical-tool"),
+            Some(PermissionDenyReason::PermissionAbsent)
+        );
+    }
+
+    #[test]
+    fn deny_reason_rejects_fresh_rules_with_an_explicit_alias_deny() {
+        let state = PermissionState::Fresh {
+            rules: rules_with_alias_permission(false),
+            fetched_at: Instant::now(),
+        };
+
+        assert_eq!(
+            state.deny_reason("srv1", "tool-alias", "canonical-tool"),
+            Some(PermissionDenyReason::PermissionAbsent)
+        );
+    }
+
+    #[test]
+    fn deny_reason_rejects_fresh_rules_for_an_unknown_server() {
+        let state = PermissionState::Fresh {
+            rules: rules_with_alias_permission(true),
+            fetched_at: Instant::now(),
+        };
+
+        assert_eq!(
+            state.deny_reason("srv2", "tool-alias", "canonical-tool"),
+            Some(PermissionDenyReason::PermissionAbsent)
+        );
+    }
+
+    #[test]
+    fn deny_reason_rejects_stale_rules_even_with_both_names_allowed() {
+        let state = PermissionState::Stale {
+            rules: rules_with_alias_permission(true),
+            expired_at: Instant::now(),
+        };
+
+        assert_eq!(
+            state.deny_reason("srv1", "tool-alias", "canonical-tool"),
+            Some(PermissionDenyReason::PermissionCacheExpired)
+        );
+    }
+
+    #[test]
+    fn deny_reason_preserves_the_unavailable_reason() {
+        let state = PermissionState::Unavailable {
+            reason: PermissionDenyReason::CpUnreachable,
+        };
+
+        assert_eq!(
+            state.deny_reason("srv1", "tool-alias", "canonical-tool"),
+            Some(PermissionDenyReason::CpUnreachable)
+        );
+    }
+
     #[test]
     fn policy_identity_permits_higher_version_for_same_tenant() {
         let next = PolicyIdentity {

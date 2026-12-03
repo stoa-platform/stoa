@@ -2402,4 +2402,62 @@ pub(crate) mod tests {
             );
         }
     }
+
+    /// Accept a freshly signed policy expiring `signed_validity` from now and
+    /// return how long it stays cached (`expires_at - fetched_at`).
+    fn cached_policy_lifetime(cache_ttl: Duration, signed_validity: chrono::Duration) -> Duration {
+        let service = ToolPermissionService::new(Client::new(), "", cache_ttl)
+            .with_trust_store(Some(test_trust_store()));
+        let mut claims = policy::claims(
+            "tenant-a",
+            serde_json::json!([{"mcp_server": "s1", "tool": "allowed", "allowed": true}]),
+        );
+        claims["expires_at"] = serde_json::json!((Utc::now() + signed_validity).to_rfc3339());
+        let artifact = policy::sign(&claims);
+        let verified = service.verify_artifact("tenant-a", &artifact).unwrap();
+        let cached = service.parse_and_accept_artifact(artifact, verified).unwrap();
+        cached.expires_at - cached.fetched_at
+    }
+
+    #[test]
+    fn regression_cached_policy_expiry_uses_cache_ttl_when_signed_expiry_is_far() {
+        let lifetime =
+            cached_policy_lifetime(Duration::from_secs(60), chrono::Duration::minutes(15));
+        assert_eq!(lifetime, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn regression_cached_policy_expiry_short_cache_ttl_wins() {
+        let lifetime =
+            cached_policy_lifetime(Duration::from_secs(1), chrono::Duration::minutes(15));
+        assert_eq!(lifetime, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn regression_cached_policy_expiry_subtracts_refresh_margin() {
+        let lifetime =
+            cached_policy_lifetime(Duration::from_secs(600), chrono::Duration::seconds(120));
+        assert!(
+            lifetime > Duration::from_secs(89) && lifetime <= Duration::from_secs(90),
+            "lifetime {lifetime:?} must be the signed validity minus the 30s margin"
+        );
+    }
+
+    #[test]
+    fn regression_cached_policy_expiry_within_margin_is_capped_by_boot_retry() {
+        let lifetime =
+            cached_policy_lifetime(Duration::from_secs(60), chrono::Duration::seconds(20));
+        assert_eq!(lifetime, BOOT_RETRY_INTERVAL);
+        assert_eq!(lifetime, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn regression_cached_policy_expiry_never_outlives_remaining_validity() {
+        let lifetime =
+            cached_policy_lifetime(Duration::from_secs(60), chrono::Duration::seconds(3));
+        assert!(
+            lifetime > Duration::from_secs(2) && lifetime <= Duration::from_secs(3),
+            "lifetime {lifetime:?} must be the remaining signed validity, not the 5s retry"
+        );
+    }
 }

@@ -773,6 +773,45 @@ pub(crate) mod tests {
 
     const S1: Option<&str> = Some("s1");
     const SRV1: Option<&str> = Some("srv1");
+    const ACCEPTED_POLICY: PolicyIdentity = PolicyIdentity {
+        tenant_uuid: uuid::Uuid::from_u128(1),
+        version: 2,
+    };
+
+    #[test]
+    fn policy_identity_permits_higher_version_for_same_tenant() {
+        let next = PolicyIdentity {
+            version: 3,
+            ..ACCEPTED_POLICY
+        };
+
+        assert!(ACCEPTED_POLICY.permits(next));
+    }
+
+    #[test]
+    fn policy_identity_permits_equal_version_for_same_tenant() {
+        assert!(ACCEPTED_POLICY.permits(ACCEPTED_POLICY));
+    }
+
+    #[test]
+    fn policy_identity_rejects_lower_version_for_same_tenant() {
+        let next = PolicyIdentity {
+            version: 1,
+            ..ACCEPTED_POLICY
+        };
+
+        assert!(!ACCEPTED_POLICY.permits(next));
+    }
+
+    #[test]
+    fn policy_identity_rejects_higher_version_for_different_tenant() {
+        let next = PolicyIdentity {
+            tenant_uuid: uuid::Uuid::from_u128(2),
+            version: 3,
+        };
+
+        assert!(!ACCEPTED_POLICY.permits(next));
+    }
 
     #[test]
     fn regression_jittered_delay_stays_within_bounds() {

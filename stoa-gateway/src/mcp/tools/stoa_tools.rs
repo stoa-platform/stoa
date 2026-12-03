@@ -11,7 +11,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::native_tool::{create_http_client, has_native_implementation, register_native_tools};
+use super::native_tool::{
+    create_http_client, has_native_implementation, register_native_tools, POC_SECURITY_TOOL,
+};
 use super::proxy_tool::ProxyTool;
 use super::{ToolRegistry, ToolSchema};
 use crate::cache::PromptCache;
@@ -26,6 +28,18 @@ use crate::uac::Action;
 /// Default refresh interval for tool discovery
 const TOOL_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
+// The Control Plane can relay older gateway catalogs without identifying the backend.
+// Keep these names out of proxy registration until an implementation is explicitly supported.
+// Security introspection remains reserved for the PoC router.
+const RETIRED_TOOL_NAMES: [&str; 6] = [
+    "stoa_platform_info",
+    "stoa_metrics",
+    "stoa_logs",
+    "stoa_alerts",
+    "stoa_uac",
+    POC_SECURITY_TOOL,
+];
+
 /// Convert a remote tool definition into a ProxyTool and register it.
 /// Returns whether the definition was accepted.
 fn register_remote_tool(
@@ -38,23 +52,8 @@ fn register_remote_tool(
         return false;
     }
 
-    // The CP catalog can echo an older gateway's definitions during a rollout.
-    // Skip the retired definitions while leaving their names available for new tools.
-    if matches!(
-        (def.name.as_str(), def.description.as_str()),
-        (
-            "stoa_platform_info",
-            "Get STOA platform version, status, and available features"
-        ) | ("stoa_metrics", "API metrics: usage, latency, errors, quota")
-            | ("stoa_logs", "API logs: search, recent")
-            | ("stoa_alerts", "Alerts: list, acknowledge")
-            | ("stoa_uac", "UAC contracts: list, get, validate, sla")
-            | (
-                "stoa_security",
-                "Security: audit_log, check_permissions, list_policies"
-            )
-    ) {
-        tracing::debug!(tool = %def.name, "Skipping retired definition from remote catalog");
+    if RETIRED_TOOL_NAMES.contains(&def.name.as_str()) {
+        tracing::debug!(tool = %def.name, "Skipping retired tool from remote catalog");
         return false;
     }
 
@@ -338,11 +337,13 @@ pub async fn refresh_tools_for_tenant(
         }
     }
 
-    // CAB-606: Discover tenant-specific generated tools
+    // CAB-606: Generated tools also use the Control Plane invocation proxy.
     match cp.discover_generated_tools(tenant_id).await {
         Ok(gen_tools) => {
             for def in &gen_tools {
-                if !registry.exists(&def.tool_name) {
+                if !RETIRED_TOOL_NAMES.contains(&def.tool_name.as_str())
+                    && !registry.exists(&def.tool_name)
+                {
                     register_generated_tool(registry, def, cp, tenant_id);
                     new_count += 1;
                 }
@@ -543,7 +544,7 @@ mod tests {
     // ─── register_remote_tool ──────────────────────────────────
 
     #[test]
-    fn regression_discovery_ignores_legacy_catalog_entries() {
+    fn regression_rejects_retired_remote_names_with_changed_descriptions() {
         let registry = ToolRegistry::new();
         let cp = Arc::new(ToolProxyClient::new("http://localhost:8000", None));
         for (name, description) in [
@@ -560,16 +561,110 @@ mod tests {
                 "Security: audit_log, check_permissions, list_policies",
             ),
         ] {
-            let mut def = make_remote_def(name);
-            def.description = description.into();
-            assert!(!register_remote_tool(&registry, &def, &cp), "{name}");
+            for description in [description.to_string(), format!("{description} ")] {
+                let mut def = make_remote_def(name);
+                def.description = description;
+                assert!(!register_remote_tool(&registry, &def, &cp), "{name}");
+            }
             assert!(registry.get(name).is_none(), "{name}");
         }
+    }
 
-        let mut def = make_remote_def("stoa_metrics");
-        def.description = "Read live request counters for the current tenant".into();
-        assert!(register_remote_tool(&registry, &def, &cp));
-        assert!(registry.get(&def.name).is_some());
+    #[tokio::test]
+    async fn regression_cp_discovery_keeps_retired_tools_out_of_both_catalogs() {
+        use crate::config::{Config, Environment};
+        use crate::state::AppState;
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let cp_server = MockServer::start().await;
+        let retired = [
+            "stoa_platform_info",
+            "stoa_metrics",
+            "stoa_logs",
+            "stoa_alerts",
+            "stoa_uac",
+            "stoa_security",
+        ];
+        let remote_tools: Vec<_> = retired
+            .into_iter()
+            .chain(["custom_weather_api"])
+            .map(make_remote_def)
+            .collect();
+        let generated_tools: Vec<_> = retired
+            .into_iter()
+            .chain(["contract:read"])
+            .map(make_generated_def)
+            .collect();
+
+        Mock::given(method("GET"))
+            .and(path("/v1/mcp/tools"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "tools": remote_tools,
+            })))
+            .expect(3)
+            .mount(&cp_server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/mcp/generated-tools"))
+            .and(query_param("tenant_id", "tenant-a"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "tenant_id": "tenant-a",
+                "total": generated_tools.len(),
+                "tools": generated_tools,
+            })))
+            .expect(2)
+            .mount(&cp_server)
+            .await;
+
+        let cp = Arc::new(ToolProxyClient::new(&cp_server.uri(), None));
+        for native_tools_enabled in [true, false] {
+            let state = AppState::new(Config {
+                environment: Environment::Dev,
+                environment_explicit: true,
+                native_tools_enabled,
+                ..Config::default()
+            });
+            let registry = &state.tool_registry;
+            let cb = &state.cp_circuit_breaker;
+            let assert_retired_absent = || {
+                let tools = registry.list(Some("tenant-a"));
+                for name in retired {
+                    assert!(
+                        !tools.iter().any(|tool| tool.name == name),
+                        "{name}, native_tools_enabled={native_tools_enabled}",
+                    );
+                    assert!(registry.get_for_tenant(name, "tenant-a").is_none());
+                }
+            };
+            if native_tools_enabled {
+                discover_and_register(
+                    registry.clone(),
+                    &cp,
+                    cb.clone(),
+                    ToolCatalogAuthorization::from_state(&state),
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(registry.get("custom_weather_api").is_some());
+            } else {
+                register_static_tools(registry, cp.clone());
+            }
+            assert_retired_absent();
+
+            let new_count = refresh_tools_for_tenant(registry, &cp, cb.clone(), "tenant-a")
+                .await
+                .unwrap();
+            assert_eq!(new_count, if native_tools_enabled { 1 } else { 2 });
+            assert!(registry.get("custom_weather_api").is_some());
+            assert!(registry
+                .get_for_tenant("contract:read", "tenant-a")
+                .is_some());
+            assert_retired_absent();
+        }
     }
 
     fn make_remote_def(name: &str) -> RemoteToolDef {

@@ -1183,12 +1183,17 @@ mod tests {
 
             for name in retired {
                 assert!(!tools.iter().any(|tool| tool["name"] == name), "{name}");
+                let arguments = if name == POC_SECURITY_TOOL {
+                    json!({"action": MY_LIMITS_ACTION})
+                } else {
+                    json!({})
+                };
                 let response = mcp_tools_call(
                     State(state.clone()),
                     HeaderMap::new(),
                     Json(ToolsCallRequest {
                         name: name.into(),
-                        arguments: json!({}),
+                        arguments,
                     }),
                 )
                 .await;

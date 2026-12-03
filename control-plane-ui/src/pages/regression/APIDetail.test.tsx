@@ -1,16 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { createAuthMock, renderWithProviders, mockAPI, type PersonaRole } from '../test/helpers';
-import { useAuth } from '../contexts/AuthContext';
+import { createAuthMock, renderWithProviders, mockAPI, type PersonaRole } from '../../test/helpers';
+import { useAuth } from '../../contexts/AuthContext';
+import type { APIOpenAPISpec } from '../../types';
 
 // ── Module mocks (hoisted) ────────────────────────────────────────────────────
 
-vi.mock('../contexts/AuthContext', () => ({
+vi.mock('../../contexts/AuthContext', () => ({
   useAuth: vi.fn(),
 }));
 
-vi.mock('../contexts/EnvironmentContext', () => ({
+vi.mock('../../contexts/EnvironmentContext', () => ({
   useEnvironment: vi.fn(() => ({
     activeEnvironment: 'dev',
     activeConfig: { name: 'dev', label: 'Development', mode: 'full', color: 'green' },
@@ -32,7 +33,7 @@ const mockUseEnvironmentMode = vi.fn(() => ({
   isReadOnly: false,
 }));
 
-vi.mock('../hooks/useEnvironmentMode', () => ({
+vi.mock('../../hooks/useEnvironmentMode', () => ({
   useEnvironmentMode: () => mockUseEnvironmentMode(),
 }));
 
@@ -45,7 +46,7 @@ vi.mock('react-router-dom', async () => {
   };
 });
 
-vi.mock('../services/api', () => ({
+vi.mock('../../services/api', () => ({
   apiService: {
     getApi: vi.fn(),
     getApiOpenApiSpec: vi.fn(),
@@ -100,8 +101,8 @@ vi.mock('@stoa/shared/components/Button', () => ({
 
 const mockNavigate = vi.fn();
 
-const { apiService } = await import('../services/api');
-import { APIDetail } from './APIDetail';
+const { apiService } = await import('../../services/api');
+import { APIDetail } from '../APIDetail';
 
 // ── Mock data ─────────────────────────────────────────────────────────────────
 
@@ -119,6 +120,19 @@ const baseApi = mockAPI({
   tags: ['payments'],
   portal_promoted: false,
 });
+
+const baseOpenApiSpec: APIOpenAPISpec = {
+  spec: {
+    openapi: '3.0.3',
+    info: { title: 'Payment API', version: '2.0.0' },
+    paths: { '/payments': { post: { responses: { '200': { description: 'ok' } } } } },
+  },
+  source: 'git',
+  git_path: 'tenants/oasis-gunters/apis/payment-api/openapi.yaml',
+  git_commit_sha: 'a'.repeat(40),
+  format: 'openapi',
+  is_authoritative: true,
+};
 
 const baseLifecycleState = {
   catalog_id: 'api-1',
@@ -165,18 +179,7 @@ function setupMocks(role: PersonaRole = 'cpi-admin') {
     isReadOnly: false,
   });
   vi.mocked(apiService.getApi).mockResolvedValue(baseApi);
-  vi.mocked(apiService.getApiOpenApiSpec).mockResolvedValue({
-    spec: {
-      openapi: '3.0.3',
-      info: { title: 'Payment API', version: '2.0.0' },
-      paths: { '/payments': { post: { responses: { '200': { description: 'ok' } } } } },
-    },
-    source: 'git',
-    git_path: 'tenants/oasis-gunters/apis/payment-api/openapi.yaml',
-    git_commit_sha: 'a'.repeat(40),
-    format: 'openapi',
-    is_authoritative: true,
-  });
+  vi.mocked(apiService.getApiOpenApiSpec).mockResolvedValue(baseOpenApiSpec);
   vi.mocked(apiService.getApiVersions).mockResolvedValue([]);
   vi.mocked(apiService.listDeployments).mockResolvedValue({
     items: [],
@@ -348,6 +351,27 @@ describe('APIDetail', () => {
         expect(screen.getByText(/"openapi": "3.0.3"/)).toBeInTheDocument();
       });
       expect(apiService.getApiOpenApiSpec).toHaveBeenCalledWith('oasis-gunters', 'payment-api');
+    });
+
+    it('warns when the Spec tab shows a generated fallback', async () => {
+      setupMocks();
+      vi.mocked(apiService.getApiOpenApiSpec).mockResolvedValueOnce({
+        ...baseOpenApiSpec,
+        source: 'generated_fallback',
+        is_authoritative: false,
+      });
+      renderAPIDetail();
+      const user = userEvent.setup();
+
+      await user.click(await screen.findByRole('button', { name: 'Spec' }));
+
+      expect(await screen.findByText('Generated fallback')).toBeVisible();
+      expect(
+        screen.getByText(
+          'This view is not backed by the canonical Git OpenAPI file. The Git source must be restored for runtime reconciliation.'
+        )
+      ).toBeVisible();
+      expect(screen.queryByText('Authoritative')).not.toBeInTheDocument();
     });
 
     it('switches to Versions tab on click', async () => {

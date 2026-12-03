@@ -328,6 +328,67 @@ class TestGetTransactionStats:
         assert result.by_status_code[200] == 800
 
     @pytest.mark.asyncio
+    async def test_regression_cab_2888_maps_span_aggregations(
+        self, service: MonitoringService, mock_client: MagicMock
+    ) -> None:
+        mock_client.search.return_value = {
+            "hits": {"total": {"value": 101}},
+            "aggregations": {
+                "success_count": {"doc_count": 94},
+                "error_count": {"doc_count": 7},
+                "timeout_count": {"doc_count": 1},
+                "latency_stats": {"avg": 12_345_600},
+                "latency_percentiles": {"values": {"95.0": 35_678_900, "99.0": None}},
+                "by_tool": {
+                    "buckets": [
+                        {
+                            "key": "mcp.tools.call",
+                            "doc_count": 31,
+                            "avg_latency": {"value": 12_345_600},
+                            "errors": {"doc_count": 2},
+                        },
+                        {
+                            "key": "unknown",
+                            "doc_count": 70,
+                            "avg_latency": {"value": 12_345_600},
+                            "errors": {"doc_count": 5},
+                        },
+                    ]
+                },
+                "by_span_name": {
+                    "buckets": [
+                        {
+                            "key": "mcp.tools.call",
+                            "doc_count": 61,
+                            "avg_latency": {"value": 10_245_600},
+                            "errors": {"doc_count": 4},
+                        },
+                        {
+                            "key": "proxy.dynamic",
+                            "doc_count": 40,
+                            "avg_latency": {"value": 15_548_100},
+                            "errors": {"doc_count": 3},
+                        },
+                    ]
+                },
+                "by_status_code": {"buckets": []},
+            },
+        }
+
+        result = await service.get_transaction_stats_from_spans(time_range_minutes=30)
+
+        assert result is not None
+        assert result.total_requests == 101
+        assert result.avg_latency_ms == 12.35
+        assert result.p95_latency_ms == 35.68
+        assert result.p99_latency_ms == 0
+        assert result.requests_per_minute == 3.37
+        assert result.by_api == {
+            "mcp.tools.call": {"total": 31, "errors": 2, "success": 29, "avg_latency_ms": 12.3},
+            "proxy.dynamic": {"total": 40, "errors": 3, "success": 37, "avg_latency_ms": 15.5},
+        }
+
+    @pytest.mark.asyncio
     async def test_returns_none_on_error(self, service, mock_client):
         mock_client.search.side_effect = Exception("timeout")
 

@@ -74,6 +74,18 @@ class TestTraceMapping:
         assert summary.total_duration_ms == 150
         assert summary.spans_count == 4
 
+    @pytest.mark.parametrize(
+        ("match_count", "expected_spans_count"),
+        [(3, 3), (0, 9)],
+        ids=["match-count-takes-precedence", "zero-falls-back-to-span-count"],
+    )
+    def test_regression_map_trace_to_summary_span_count_precedence(
+        self, match_count: int, expected_spans_count: int
+    ) -> None:
+        trace = {"traceID": "abc123", "spanSets": [{"matchCount": match_count}], "spanCount": 9}
+
+        assert _map_trace_to_summary(trace).spans_count == expected_spans_count
+
     def test_map_trace_to_summary_no_space_in_name(self):
         trace = {
             "traceID": "def456",

@@ -2415,7 +2415,9 @@ pub(crate) mod tests {
         claims["expires_at"] = serde_json::json!((Utc::now() + signed_validity).to_rfc3339());
         let artifact = policy::sign(&claims);
         let verified = service.verify_artifact("tenant-a", &artifact).unwrap();
-        let cached = service.parse_and_accept_artifact(artifact, verified).unwrap();
+        let cached = service
+            .parse_and_accept_artifact(artifact, verified)
+            .unwrap();
         cached.expires_at - cached.fetched_at
     }
 

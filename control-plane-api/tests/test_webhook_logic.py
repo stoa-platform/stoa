@@ -1,10 +1,11 @@
-"""Tests for WebhookService pure logic methods (CAB-1291)"""
+"""Tests for webhook filtering and service logic."""
 import json
 from datetime import datetime
 from unittest.mock import MagicMock
 
 import pytest
 
+from src.models.webhook import TenantWebhook
 from src.services.webhook_service import (
     MAX_RETRY_ATTEMPTS,
     RETRY_DELAYS,
@@ -58,6 +59,46 @@ def _mock_deployment(**overrides):
     for k, v in defaults.items():
         setattr(dep, k, v)
     return dep
+
+
+class TestMatchesEvent:
+    def test_subscribed_event_matches(self) -> None:
+        webhook = TenantWebhook(enabled=True, events=["subscription.created"])
+
+        assert webhook.matches_event("subscription.created") is True
+
+    def test_unsubscribed_event_does_not_match(self) -> None:
+        webhook = TenantWebhook(enabled=True, events=["subscription.created"])
+
+        assert webhook.matches_event("subscription.revoked") is False
+
+    @pytest.mark.parametrize("event_type", ["subscription.created", "deployment.failed"])
+    def test_wildcard_matches(self, event_type: str) -> None:
+        webhook = TenantWebhook(enabled=True, events=["*"])
+
+        assert webhook.matches_event(event_type) is True
+
+    def test_disabled_webhook_does_not_match_wildcard(self) -> None:
+        webhook = TenantWebhook(enabled=False, events=["*"])
+
+        assert webhook.matches_event("subscription.created") is False
+
+    @pytest.mark.parametrize("events", [[], None], ids=["empty", "none"])
+    def test_no_events_does_not_match(self, events: list[str] | None) -> None:
+        webhook = TenantWebhook(enabled=True, events=events)
+
+        assert webhook.matches_event("subscription.created") is False
+
+    def test_prefix_does_not_match(self) -> None:
+        webhook = TenantWebhook(enabled=True, events=["subscription"])
+
+        assert webhook.matches_event("subscription.created") is False
+
+    def test_unset_enabled_does_not_match_before_flush(self) -> None:
+        webhook = TenantWebhook(events=["*"])
+
+        assert webhook.enabled is None
+        assert webhook.matches_event("subscription.created") is False
 
 
 class TestConstants:

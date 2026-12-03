@@ -9,6 +9,7 @@ import pytest
 from src.adapters.gateway_adapter_interface import AdapterResult
 from src.models.gateway_deployment import DeploymentSyncStatus
 from src.models.gateway_instance import GatewayInstanceStatus
+from src.services.kafka_service import Topics
 
 
 class TestSyncEngine:
@@ -443,12 +444,24 @@ class TestSyncEngine:
             assert "mismatch" in deployment.sync_error
 
     @pytest.mark.asyncio
-    async def test_drift_detect_api_missing(self):
-        """SYNCED deployment whose API is gone from gateway is marked DRIFTED."""
+    @pytest.mark.parametrize(
+        ("seconds_since_sync", "expected_status"),
+        [
+            pytest.param(None, DeploymentSyncStatus.DRIFTED, id="no-sync-timestamp"),
+            pytest.param(59, DeploymentSyncStatus.SYNCED, id="within-grace-window"),
+            pytest.param(60, DeploymentSyncStatus.DRIFTED, id="at-grace-boundary"),
+        ],
+    )
+    async def test_regression_cab_2904_missing_api_grace_window(
+        self, seconds_since_sync: int | None, expected_status: DeploymentSyncStatus
+    ) -> None:
+        """A missing API is marked as drift when the recent-sync grace window expires."""
+        now = datetime(2026, 1, 1, tzinfo=UTC)
         deployment = self._make_deployment(
             sync_status=DeploymentSyncStatus.SYNCED,
             gateway_resource_id="gw-api-gone",
             desired_state={"spec_hash": "abc123", "tenant_id": "acme"},
+            last_sync_success=None if seconds_since_sync is None else now - timedelta(seconds=seconds_since_sync),
         )
         gateway = self._make_gateway(id=deployment.gateway_instance_id)
 
@@ -462,7 +475,7 @@ class TestSyncEngine:
         mock_gw_repo = MagicMock()
         mock_gw_repo.get_by_id = AsyncMock(return_value=gateway)
 
-        # Gateway returns empty list — API was deleted externally
+        # The gateway does not list the deployed API.
         adapter = self._make_adapter(list_apis_result=[])
 
         mock_factory = MagicMock(
@@ -479,9 +492,10 @@ class TestSyncEngine:
             patch(
                 "src.workers.sync_engine.create_adapter_with_credentials", new_callable=AsyncMock, return_value=adapter
             ),
+            patch("src.workers.sync_engine.datetime") as mock_datetime,
             patch("src.workers.sync_engine.kafka_service") as mock_kafka,
         ):
-
+            mock_datetime.now.return_value = now
             mock_kafka.publish = AsyncMock()
 
             from src.workers.sync_engine import SyncEngine
@@ -490,8 +504,24 @@ class TestSyncEngine:
 
             await engine._detect_drift()
 
-            assert deployment.sync_status == DeploymentSyncStatus.DRIFTED
+        adapter.list_apis.assert_awaited_once_with()
+        assert deployment.sync_status == expected_status
+        if expected_status == DeploymentSyncStatus.SYNCED:
+            mock_repo.update.assert_not_called()
+            mock_kafka.publish.assert_not_called()
+        else:
             assert "not found on gateway" in deployment.sync_error
+            mock_repo.update.assert_awaited_once_with(deployment)
+            mock_kafka.publish.assert_awaited_once_with(
+                topic=Topics.GATEWAY_EVENTS,
+                event_type="drift-detected",
+                tenant_id="acme",
+                payload={
+                    "deployment_id": str(deployment.id),
+                    "gateway_instance_id": str(deployment.gateway_instance_id),
+                    "drift_type": "api_missing",
+                },
+            )
 
     @pytest.mark.asyncio
     async def test_reconcile_skips_offline_gateway(self):

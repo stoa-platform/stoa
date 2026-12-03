@@ -51,12 +51,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
+      # Cache the Trivy DB at the action's default cache-dir (not ~/.cache/trivy).
+      # A daily key lets later jobs reuse today's database; skip-db-update then
+      # avoids a fresh registry pull on every subsequent step (HTTP 429, CAB-2895).
+      # Do not grant actions: write (CAB-2331). Restore still works with
+      # actions: read; a job may save the cache when the default token allows it.
+      - name: Set Trivy DB cache date
+        id: trivy-date
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
       - name: Cache Trivy DB
+        id: trivy-db
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
-          path: ~/.cache/trivy
-          key: ${{ runner.os }}-trivy-${{ github.run_id }}
-          restore-keys: ${{ runner.os }}-trivy-
+          path: ${{ github.workspace }}/.cache/trivy
+          key: ${{ runner.os }}-trivy-db-${{ steps.trivy-date.outputs.date }}
+          restore-keys: |
+            ${{ runner.os }}-trivy-db-
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -81,6 +92,11 @@ jobs:
         env:
           # Never suppress findings through the repository's .trivyignore.
           TRIVY_IGNOREFILE: /dev/null
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: ${{ steps.trivy-db.outputs.cache-hit }}
+          # Never skip the Java DB on the first step: a restored daily cache
+          # may only contain the vulnerability DB (CAB-2895).
         with:
           image-ref: ${{ env.SCAN_TAG }}
           format: 'sarif'
@@ -89,6 +105,8 @@ jobs:
           vuln-type: 'os,library'
           ignore-unfixed: false
           exit-code: '0'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
 
       - name: Upload to GitHub Security
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
@@ -102,6 +120,10 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
         env:
           TRIVY_IGNOREFILE: /dev/null
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: 'true'
+          TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
         with:
           image-ref: ${{ env.SCAN_TAG }}
           format: 'table'
@@ -109,12 +131,18 @@ jobs:
           vuln-type: 'os,library'
           ignore-unfixed: true
           exit-code: '1'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
 
       - name: Run Trivy (fail on any CRITICAL)
         if: ${{ !cancelled() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
         env:
           TRIVY_IGNOREFILE: /dev/null
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: 'true'
+          TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
         with:
           image-ref: ${{ env.SCAN_TAG }}
           format: 'table'
@@ -122,6 +150,8 @@ jobs:
           vuln-type: 'os,library'
           ignore-unfixed: false
           exit-code: '1'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
 
   # ==========================================================================
   # main: build, push, scan the pushed digest, then sign and attest it.
@@ -144,12 +174,23 @@ jobs:
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
+      # Cache the Trivy DB at the action's default cache-dir (not ~/.cache/trivy).
+      # A daily key lets later jobs reuse today's database; skip-db-update then
+      # avoids a fresh registry pull on every subsequent step (HTTP 429, CAB-2895).
+      # Do not grant actions: write (CAB-2331). Restore still works with
+      # actions: read; a job may save the cache when the default token allows it.
+      - name: Set Trivy DB cache date
+        id: trivy-date
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
       - name: Cache Trivy DB
+        id: trivy-db
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
-          path: ~/.cache/trivy
-          key: ${{ runner.os }}-trivy-${{ github.run_id }}
-          restore-keys: ${{ runner.os }}-trivy-
+          path: ${{ github.workspace }}/.cache/trivy
+          key: ${{ runner.os }}-trivy-db-${{ steps.trivy-date.outputs.date }}
+          restore-keys: |
+            ${{ runner.os }}-trivy-db-
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -202,6 +243,11 @@ jobs:
         env:
           # Never suppress findings through the repository's .trivyignore.
           TRIVY_IGNOREFILE: /dev/null
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: ${{ steps.trivy-db.outputs.cache-hit }}
+          # Never skip the Java DB on the first step: a restored daily cache
+          # may only contain the vulnerability DB (CAB-2895).
         with:
           image-ref: ${{ steps.image.outputs.ref }}
           format: 'sarif'
@@ -210,6 +256,8 @@ jobs:
           vuln-type: 'os,library'
           ignore-unfixed: false
           exit-code: '0'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
 
       - name: Upload to GitHub Security
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
@@ -224,6 +272,10 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
         env:
           TRIVY_IGNOREFILE: /dev/null
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: 'true'
+          TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
         with:
           image-ref: ${{ steps.image.outputs.ref }}
           format: 'table'
@@ -231,12 +283,18 @@ jobs:
           vuln-type: 'os,library'
           ignore-unfixed: true
           exit-code: '1'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
 
       - name: Run Trivy on digest (fail on any CRITICAL)
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
         env:
           TRIVY_IGNOREFILE: /dev/null
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: 'true'
+          TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
         with:
           image-ref: ${{ steps.image.outputs.ref }}
           format: 'table'
@@ -244,6 +302,8 @@ jobs:
           vuln-type: 'os,library'
           ignore-unfixed: false
           exit-code: '1'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
 
       - name: Sign image with Cosign (keyless)
         env:

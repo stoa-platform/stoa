@@ -2125,7 +2125,10 @@ pub(crate) mod tests {
             },
         );
 
-        assert_eq!(svc.take_suppressed_failures(CP_UNREACHABLE_WARNING), Some(2));
+        assert_eq!(
+            svc.take_suppressed_failures(CP_UNREACHABLE_WARNING),
+            Some(2)
+        );
         assert_eq!(svc.take_suppressed_failures(CP_UNREACHABLE_WARNING), None);
         assert_eq!(
             svc.warning_windows.lock()[&CP_UNREACHABLE_WARNING].suppressed_failures,

@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.13.8](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.7...control-plane-ui-v1.13.8) (2026-12-03)
+
+
+### Bug Fixes
+
+* **control-plane-ui:** add accessible label to API deployments refresh button (CAB-2866) ([#3451](https://github.com/stoa-platform/stoa/issues/3451)) ([c27b8b4](https://github.com/stoa-platform/stoa/commit/c27b8b4a1bd2442dacbf6b951c644531ba66eed2))
+* **control-plane-ui:** hide tenants empty state when loading fails (CAB-2865) ([#3455](https://github.com/stoa-platform/stoa/issues/3455)) ([b78ab04](https://github.com/stoa-platform/stoa/commit/b78ab0475fbd167d3fefbce823708719c2b0e25e))
+
 ## [1.13.7](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.6...control-plane-ui-v1.13.7) (2026-12-03)
 
 

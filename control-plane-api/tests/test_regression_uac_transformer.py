@@ -1,0 +1,29 @@
+"""Regression tests for the UAC transformer."""
+
+from src.services.uac_transformer import _extract_base_url, transform_openapi_to_uac
+
+
+def test_regression_cab_2634_point_9_known_limit_templated_backend_url() -> None:
+    """Known limit for CAB-2634 point 9: backend_url includes the literal path template."""
+    base_url = "https://backend.example.com"
+    path = "/pets/{petId}"
+    spec = {
+        "openapi": "3.0.3",
+        "info": {"title": "Petstore API", "version": "1.0.0"},
+        "servers": [{"url": base_url}],
+        "paths": {
+            path: {
+                "get": {
+                    "operationId": "getPet",
+                    "parameters": [{"name": "petId", "in": "path", "required": True, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "Pet found"}},
+                }
+            }
+        },
+    }
+
+    contract = transform_openapi_to_uac(spec, tenant_id="acme")
+    endpoint = next(endpoint for endpoint in contract.endpoints if endpoint.path == path)
+
+    assert endpoint.backend_url == "https://backend.example.com/pets/{petId}"
+    assert _extract_base_url(endpoint.backend_url, endpoint.path) == base_url

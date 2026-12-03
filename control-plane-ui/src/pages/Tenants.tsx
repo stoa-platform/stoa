@@ -65,7 +65,7 @@ export function Tenants() {
         aria-label="Tenants"
         data-testid="tenants-grid"
       >
-        {tenants.length === 0 ? (
+        {!error && tenants.length === 0 ? (
           <div className="col-span-full bg-white dark:bg-neutral-800 rounded-lg shadow">
             <EmptyState
               variant="users"

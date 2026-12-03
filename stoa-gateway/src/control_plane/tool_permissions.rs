@@ -785,12 +785,12 @@ pub(crate) mod tests {
         version: 2,
     };
 
-    fn rules_allowing_both_names() -> PermissionRules {
+    fn rules_with_alias_permission(alias_allowed: bool) -> PermissionRules {
         PermissionRules {
             overrides: HashMap::from([(
                 "srv1".to_owned(),
                 HashMap::from([
-                    ("tool-alias".to_owned(), true),
+                    ("tool-alias".to_owned(), alias_allowed),
                     ("canonical-tool".to_owned(), true),
                 ]),
             )]),
@@ -800,7 +800,7 @@ pub(crate) mod tests {
     #[test]
     fn deny_reason_allows_fresh_rules_with_both_names_allowed() {
         let state = PermissionState::Fresh {
-            rules: rules_allowing_both_names(),
+            rules: rules_with_alias_permission(true),
             fetched_at: Instant::now(),
         };
 
@@ -810,7 +810,7 @@ pub(crate) mod tests {
     #[test]
     fn deny_reason_rejects_fresh_rules_when_either_name_lacks_an_allow() {
         let state = PermissionState::Fresh {
-            rules: rules_allowing_both_names(),
+            rules: rules_with_alias_permission(true),
             fetched_at: Instant::now(),
         };
 
@@ -825,9 +825,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn deny_reason_rejects_fresh_rules_with_an_explicit_alias_deny() {
+        let state = PermissionState::Fresh {
+            rules: rules_with_alias_permission(false),
+            fetched_at: Instant::now(),
+        };
+
+        assert_eq!(
+            state.deny_reason("srv1", "tool-alias", "canonical-tool"),
+            Some(PermissionDenyReason::PermissionAbsent)
+        );
+    }
+
+    #[test]
+    fn deny_reason_rejects_fresh_rules_for_an_unknown_server() {
+        let state = PermissionState::Fresh {
+            rules: rules_with_alias_permission(true),
+            fetched_at: Instant::now(),
+        };
+
+        assert_eq!(
+            state.deny_reason("srv2", "tool-alias", "canonical-tool"),
+            Some(PermissionDenyReason::PermissionAbsent)
+        );
+    }
+
+    #[test]
     fn deny_reason_rejects_stale_rules_even_with_both_names_allowed() {
         let state = PermissionState::Stale {
-            rules: rules_allowing_both_names(),
+            rules: rules_with_alias_permission(true),
             expired_at: Instant::now(),
         };
 

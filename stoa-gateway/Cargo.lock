@@ -4726,7 +4726,7 @@ dependencies = [
 
 [[package]]
 name = "stoa-gateway"
-version = "0.9.46"
+version = "0.9.47"
 dependencies = [
  "arc-swap",
  "async-trait",

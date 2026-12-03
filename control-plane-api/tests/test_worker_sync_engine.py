@@ -1,17 +1,17 @@
 """Tests for SyncEngine worker (CAB-1388)."""
+
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
 
-from src.workers.sync_engine import (
-    CONSUMER_GROUP,
-    SyncEngine,
-)
-from src.models.gateway_deployment import DeploymentSyncStatus
+from src.adapters.gateway_adapter_interface import AdapterResult, GatewayAdapterInterface
+from src.models.gateway_deployment import DeploymentSyncStatus, PolicySyncStatus
 from src.models.gateway_instance import GatewayInstanceStatus
-
+from src.models.gateway_policy import GatewayPolicy, PolicyType
+from src.services.sync_step_tracker import SyncStepTracker
+from src.workers.sync_engine import CONSUMER_GROUP, SyncEngine
 
 # ── Helpers ──
 
@@ -60,6 +60,21 @@ def _mock_gateway(**kwargs):
     g.base_url = kwargs.get("base_url", "http://gw:8080")
     g.auth_config = kwargs.get("auth_config", {})
     return g
+
+
+def _mock_policy_repo(*policy_names: str) -> AsyncMock:
+    policy_repo = AsyncMock()
+    policy_repo.get_policies_for_deployment.return_value = [
+        GatewayPolicy(id=uuid4(), name=name, policy_type=PolicyType.RATE_LIMIT, config={}, priority=100)
+        for name in policy_names
+    ]
+    return policy_repo
+
+
+async def _run_policy_sync(deployment: MagicMock, adapter: AsyncMock, policy_repo: AsyncMock) -> None:
+    session = _mock_session()
+    with patch("src.repositories.gateway_policy.GatewayPolicyRepository", return_value=policy_repo):
+        await SyncEngine()._handle_sync(deployment, adapter, AsyncMock(), session, SyncStepTracker())
 
 
 # ── Constants ──
@@ -352,6 +367,13 @@ class TestReconcileOne:
 
 
 class TestHandleSync:
+    @pytest.fixture
+    def policy_adapter(self) -> AsyncMock:
+        adapter = AsyncMock(spec=GatewayAdapterInterface)
+        adapter.sync_api.return_value = AdapterResult(success=True, resource_id="synced-resource")
+        adapter.upsert_policy.return_value = AdapterResult(success=True)
+        return adapter
+
     async def test_success_marks_synced(self):
         engine = SyncEngine()
         session = _mock_session()
@@ -364,8 +386,6 @@ class TestHandleSync:
         mock_result = MagicMock(success=True, data={"synced": True}, resource_id="res-1", error=None)
         adapter.sync_api = AsyncMock(return_value=mock_result)
         adapter.upsert_policy = AsyncMock()
-
-        from src.services.sync_step_tracker import SyncStepTracker
 
         tracker = SyncStepTracker()
 
@@ -391,13 +411,79 @@ class TestHandleSync:
         mock_result = MagicMock(success=False, data=None, resource_id=None, error="Gateway refused")
         adapter.sync_api = AsyncMock(return_value=mock_result)
 
-        from src.services.sync_step_tracker import SyncStepTracker
-
         tracker = SyncStepTracker()
         await engine._handle_sync(dep, adapter, repo, session, tracker)
 
         assert dep.sync_status == DeploymentSyncStatus.ERROR
         assert "Gateway refused" in dep.sync_error
+
+    async def test_no_bound_policies_clear_previous_policy_status(self, policy_adapter: AsyncMock) -> None:
+        dep = _mock_deployment()
+        dep.policy_sync_status = PolicySyncStatus.PARTIAL
+        dep.policy_sync_error = "Previous policy failure"
+
+        await _run_policy_sync(dep, policy_adapter, _mock_policy_repo())
+
+        assert dep.policy_sync_status is None
+        assert dep.policy_sync_error is None
+        policy_adapter.upsert_policy.assert_not_awaited()
+
+    async def test_two_applied_policies_mark_policy_sync_as_synced(self, policy_adapter: AsyncMock) -> None:
+        dep = _mock_deployment()
+        dep.policy_sync_status = PolicySyncStatus.ERROR
+        dep.policy_sync_error = "Previous policy lookup failure"
+
+        await _run_policy_sync(dep, policy_adapter, _mock_policy_repo("tenant-limit", "api-limit"))
+
+        assert dep.policy_sync_status == PolicySyncStatus.SYNCED
+        assert dep.policy_sync_error is None
+        assert [call.args[0]["name"] for call in policy_adapter.upsert_policy.await_args_list] == [
+            "tenant-limit",
+            "api-limit",
+        ]
+
+    async def test_policy_upsert_exception_marks_policy_sync_as_partial(self, policy_adapter: AsyncMock) -> None:
+        dep = _mock_deployment()
+        error = "Gateway rejected tenant limit"
+        policy_adapter.upsert_policy.side_effect = [RuntimeError(error), AdapterResult(success=True)]
+
+        await _run_policy_sync(dep, policy_adapter, _mock_policy_repo("tenant-limit", "api-limit"))
+
+        assert dep.policy_sync_status == PolicySyncStatus.PARTIAL
+        assert error in dep.policy_sync_error
+        assert policy_adapter.upsert_policy.await_count == 2
+
+    async def test_policy_lookup_exception_marks_policy_sync_as_error(self, policy_adapter: AsyncMock) -> None:
+        dep = _mock_deployment()
+        policy_repo = _mock_policy_repo()
+        policy_repo.get_policies_for_deployment.side_effect = RuntimeError("Policy lookup failed")
+
+        await _run_policy_sync(dep, policy_adapter, policy_repo)
+
+        assert dep.policy_sync_status == PolicySyncStatus.ERROR
+        assert dep.policy_sync_error == "Policy lookup failed"
+        policy_adapter.upsert_policy.assert_not_awaited()
+
+    async def test_bound_policy_uses_gateway_resource_id(self, policy_adapter: AsyncMock) -> None:
+        dep = _mock_deployment(gateway_resource_id="previous-resource")
+
+        await _run_policy_sync(dep, policy_adapter, _mock_policy_repo("api-limit"))
+
+        assert dep.gateway_resource_id == "synced-resource"
+        policy_adapter.upsert_policy.assert_awaited_once()
+        assert policy_adapter.upsert_policy.await_args.args[0]["api_id"] == dep.gateway_resource_id
+
+    async def test_api_sync_failure_preserves_previous_policy_status(self, policy_adapter: AsyncMock) -> None:
+        dep = _mock_deployment()
+        dep.policy_sync_status = PolicySyncStatus.PENDING
+        policy_adapter.sync_api.return_value = AdapterResult(success=False, error="Gateway refused API")
+        policy_repo = _mock_policy_repo("api-limit")
+
+        await _run_policy_sync(dep, policy_adapter, policy_repo)
+
+        assert dep.policy_sync_status == PolicySyncStatus.PENDING
+        policy_repo.get_policies_for_deployment.assert_not_awaited()
+        policy_adapter.upsert_policy.assert_not_awaited()
 
 
 # ── _handle_delete ──

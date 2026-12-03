@@ -203,6 +203,7 @@ def _map_spans(trace_data: dict) -> tuple[list[TransactionSpan], dict]:
                 "service": service,
             }
 
+    root_info["started_at"] = _ns_to_iso(first_start)
     return result_spans, root_info
 
 
@@ -314,7 +315,7 @@ async def get_trace(trace_id: str) -> APITransaction | None:
         path = root_info.get("path", "")
         status_code = root_info.get("status_code", 200)
         service = root_info.get("service", "unknown")
-        total_ms = spans[-1].start_offset_ms + spans[-1].duration_ms if spans else 0
+        total_ms = max(span.start_offset_ms + span.duration_ms for span in spans)
 
         _cb_record_success()
         return APITransaction(
@@ -326,7 +327,7 @@ async def get_trace(trace_id: str) -> APITransaction | None:
             status_code=status_code,
             status=_status_from_code(status_code),
             status_text="",
-            started_at=spans[0].metadata.get("started_at", "") if spans else "",
+            started_at=root_info["started_at"],
             total_duration_ms=total_ms,
             spans=spans,
         )

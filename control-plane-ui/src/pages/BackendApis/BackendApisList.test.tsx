@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { createAuthMock, mockBackendApi, renderWithProviders } from '../../test/helpers';
 import { useAuth } from '../../contexts/AuthContext';
 import type { PersonaRole } from '../../test/helpers';
@@ -111,6 +112,37 @@ describe('BackendApisList', () => {
       expect(screen.getAllByText('Active').length).toBeGreaterThanOrEqual(1);
     });
     expect(screen.getAllByText('Draft').length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('resets pagination when filtering by Draft from page two', async () => {
+    const user = userEvent.setup();
+    const items = Array.from({ length: 21 }, (_, index) => {
+      const number = index + 1;
+      return mockBackendApi({
+        id: `bapi-${number}`,
+        name: `backend-api-${number}`,
+        display_name: `Backend API ${number}`,
+        status: index === 0 ? 'draft' : 'active',
+      });
+    });
+    mockListBackendApis.mockResolvedValueOnce({
+      items,
+      total: items.length,
+      page: 1,
+      page_size: 50,
+    });
+    renderComponent();
+
+    await user.click(await screen.findByRole('button', { name: 'Next' }));
+    expect(screen.getByText('Backend API 21')).toBeInTheDocument();
+    expect(screen.queryByText('Backend API 1')).not.toBeInTheDocument();
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Status' }), 'draft');
+
+    expect(screen.getByText('Backend API 1')).toBeInTheDocument();
+    expect(screen.queryByText('Backend API 21')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Previous' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Next' })).not.toBeInTheDocument();
   });
 
   it('shows auth type labels', async () => {

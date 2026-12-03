@@ -427,6 +427,57 @@ def test_regression_trivy_cannot_load_repository_ignorefiles(name: str) -> None:
     assert not step["with"].get("trivyignores")
 
 
+TRIVY_DB_CACHE_DIR = "${{ github.workspace }}/.cache/trivy"
+TRIVY_DB_CACHE_KEY = "${{ runner.os }}-trivy-db-${{ steps.trivy-date.outputs.date }}"
+TRIVY_DB_REPOSITORY = (
+    "mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2")
+TRIVY_JAVA_DB_REPOSITORY = (
+    "mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1")
+TRIVY_WORKFLOWS = (
+    (".github/workflows/security-scan.yml", "container-scan"),
+    (".github/workflows/required-checks.yml", "sbom-generation"),
+    (".github/workflows/security-scheduled.yml", "trivy-images"),
+    (".github/workflows/build-tls-cert-monitor.yml", "scan"),
+    (".github/workflows/build-tls-cert-monitor.yml", "publish"),
+)
+
+
+def _trivy_job(path: str, job_name: str) -> dict:
+    return yaml.safe_load((ROOT / path).read_text())["jobs"][job_name]
+
+
+def _trivy_steps(job: dict) -> list[dict]:
+    return [step for step in job["steps"]
+            if str(step.get("uses", "")).startswith("aquasecurity/trivy-action@")]
+
+
+@pytest.mark.parametrize(("path", "job_name"), TRIVY_WORKFLOWS)
+def test_regression_trivy_db_is_cached_daily_and_reused(path: str, job_name: str) -> None:
+    """The DB is restored once per day at the action cache-dir; later steps skip updates (CAB-2895)."""
+    job = _trivy_job(path, job_name)
+    assert job["permissions"]["actions"] == "write"
+    date_step = next(step for step in job["steps"] if step.get("id") == "trivy-date")
+    assert "date -u +%Y-%m-%d" in date_step["run"]
+    cache = next(step for step in job["steps"] if step.get("id") == "trivy-db")
+    assert cache["with"]["path"] == TRIVY_DB_CACHE_DIR
+    assert cache["with"]["key"] == TRIVY_DB_CACHE_KEY
+    assert "github.run_id" not in cache["with"]["key"]
+    assert "${{ runner.os }}-trivy-db-" in cache["with"]["restore-keys"]
+    scans = _trivy_steps(job)
+    assert scans, path
+    first, *later = scans
+    for step in scans:
+        assert step["with"]["cache"] == "false"
+        assert step["with"]["cache-dir"] == TRIVY_DB_CACHE_DIR
+        assert step["env"]["TRIVY_DB_REPOSITORY"] == TRIVY_DB_REPOSITORY
+        assert step["env"]["TRIVY_JAVA_DB_REPOSITORY"] == TRIVY_JAVA_DB_REPOSITORY
+    assert first["env"]["TRIVY_SKIP_DB_UPDATE"] == "${{ steps.trivy-db.outputs.cache-hit }}"
+    assert first["env"]["TRIVY_SKIP_JAVA_DB_UPDATE"] == "${{ steps.trivy-db.outputs.cache-hit }}"
+    for step in later:
+        assert step["env"]["TRIVY_SKIP_DB_UPDATE"] == "true"
+        assert step["env"]["TRIVY_SKIP_JAVA_DB_UPDATE"] == "true"
+
+
 @pytest.mark.skipif(shutil.which("trivy") is None, reason="requires the Trivy executable")
 @pytest.mark.parametrize("fixed_version", ("", "1.1"))
 def test_regression_trivy_critical_ignorefile_bypass(tmp_path: Path, fixed_version: str) -> None:

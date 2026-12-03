@@ -61,6 +61,7 @@ jobs:
     permissions:
       contents: read
       security-events: write  # upload-sarif
+      actions: write  # save the Trivy DB cache
     strategy:
       matrix:
         # Anonymous GHCR GETs verified 2026-11-01: header/body SHA-256 and digest GET agree.
@@ -87,23 +88,53 @@ jobs:
             exit 1
           fi
 
+      # Cache the Trivy DB at the action's default cache-dir (not ~/.cache/trivy).
+      # A daily key lets later jobs reuse today's database; skip-db-update then
+      # avoids a fresh registry pull on every subsequent step (HTTP 429, CAB-2895).
+      - name: Set Trivy DB cache date
+        id: trivy-date
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Trivy DB
+        id: trivy-db
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ github.workspace }}/.cache/trivy
+          key: ${{ runner.os }}-trivy-db-${{ steps.trivy-date.outputs.date }}
+          restore-keys: |
+            ${{ runner.os }}-trivy-db-
+
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: ${{ steps.trivy-db.outputs.cache-hit }}
+          TRIVY_SKIP_JAVA_DB_UPDATE: ${{ steps.trivy-db.outputs.cache-hit }}
         with:
           image-ref: '${{ matrix.image_ref }}'
           format: 'table'
           severity: 'CRITICAL,HIGH'
           ignore-unfixed: true
           exit-code: '0'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
 
       - name: Run Trivy (SARIF for GitHub Security)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: 'true'
+          TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
         with:
           image-ref: '${{ matrix.image_ref }}'
           format: 'sarif'
           output: 'trivy-results.sarif'
           severity: 'CRITICAL,HIGH'
           ignore-unfixed: true
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
         continue-on-error: true
 
       - name: Upload Trivy results to GitHub Security

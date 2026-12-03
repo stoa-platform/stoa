@@ -10,6 +10,7 @@ Auth: get_current_user (any authenticated user)
 
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 
@@ -210,6 +211,21 @@ class TestMonitoringRouterWithTempo:
 
         mock_search.assert_called_once()
         assert mock_search.call_args.kwargs.get("limit") == 5
+
+    @pytest.mark.parametrize("limit", [0, 201])
+    def test_regression_cab_2911_rejects_invalid_limit(
+        self, client_as_tenant_admin: TestClient, limit: int
+    ) -> None:
+        with (
+            patch("src.routers.monitoring._get_monitoring_service", return_value=None) as get_opensearch_service,
+            self._patch_tempo_search(raise_error=True) as tempo_search,
+        ):
+            response = client_as_tenant_admin.get("/v1/monitoring/transactions", params={"limit": limit})
+
+        assert response.status_code == 422
+        assert ["query", "limit"] in [error["loc"] for error in response.json()["detail"]]
+        get_opensearch_service.assert_not_called()
+        tempo_search.assert_not_called()
 
     def test_list_transactions_with_cursor(self, app_with_tenant_admin):
         """GET /transactions?cursor=X passes cursor for pagination."""

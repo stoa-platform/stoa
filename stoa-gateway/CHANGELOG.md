@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.49](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.48...stoa-gateway-v0.9.49) (2026-12-03)
+
+
+### Bug Fixes
+
+* **gateway:** default log filter to info, add STOA_LOG_LEVEL allowlist (CAB-2917) ([#3489](https://github.com/stoa-platform/stoa/issues/3489)) ([ca90cd8](https://github.com/stoa-platform/stoa/commit/ca90cd82e3025ed6876e53ee54d4d08425ff978b))
+
 ## [0.9.48](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.47...stoa-gateway-v0.9.48) (2026-12-03)
 
 

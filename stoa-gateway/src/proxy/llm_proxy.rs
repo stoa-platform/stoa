@@ -991,6 +991,7 @@ mod tests {
 
     #[tokio::test]
     async fn regression_budget_rejects_at_exact_limit_before_calling_upstream() {
+        let _guard = DOGFOOD_BUDGET_TEST_LOCK.lock().await;
         let upstream = MockServer::start().await;
         let limit = 10;
         let state = budget_test_state(&upstream, true, limit);

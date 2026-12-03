@@ -103,7 +103,7 @@ class TestParseCanonicalPath:
             parse_canonical_path("apis/petstore/api.yaml")
 
     def test_empty_api_name_segment_rejected(self) -> None:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="non-canonical"):
             parse_canonical_path("tenants/example/apis//api.yaml")
 
     def test_wrong_filename_rejected(self) -> None:

@@ -845,6 +845,57 @@ mod transactional {
         );
     }
 
+    #[tokio::test]
+    async fn regression_restore_keeps_remaining_route_after_contract_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::config::Config {
+            contract_state_path: Some(dir.path().join("contracts.json")),
+            ..Default::default()
+        };
+        let state = crate::state::AppState::new(config.clone());
+        let binders = super::super::RealBinders::from_state(&state);
+
+        let mut catalog = valid_contract("catalog", "demo");
+        catalog.endpoints[0].path = "/items".into();
+        let mut inventory = valid_contract("inventory", "demo");
+        inventory.endpoints[0].path = "/stock".into();
+
+        let created =
+            perform_upsert(state.contract_registry.clone(), &binders, false, catalog).await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created =
+            perform_upsert(state.contract_registry.clone(), &binders, false, inventory).await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+
+        let deleted_path = "/apis/demo/catalog/items";
+        assert!(
+            state.route_registry.find_by_path(deleted_path).is_some(),
+            "catalog route should resolve before deletion"
+        );
+        let deleted = perform_delete(
+            state.contract_registry.clone(),
+            &binders,
+            "demo:catalog".into(),
+        )
+        .await;
+        assert_eq!(deleted.status(), StatusCode::OK);
+
+        let restored = crate::state::AppState::new(config);
+        super::super::restore_contracts(&restored).await.unwrap();
+
+        let remaining_path = "/apis/demo/inventory/stock";
+        let route = restored
+            .route_registry
+            .find_by_path(remaining_path)
+            .expect("inventory route should be restored");
+        assert_eq!(route.path_prefix, remaining_path);
+        assert_eq!(route.contract_key.as_deref(), Some("demo:inventory"));
+        assert!(
+            restored.route_registry.find_by_path(deleted_path).is_none(),
+            "deleted catalog route should be absent after restore"
+        );
+    }
+
     // ── P1-1: upsert_contract_rest_bind_failure_does_not_persist_contract ─
     #[tokio::test]
     async fn regression_upsert_rest_bind_failure_does_not_persist() {

@@ -26,6 +26,9 @@ use tracing::warn;
 pub const MAX_POLICY_AGE: Duration = Duration::from_secs(3600);
 /// Retry interval while no policy has been loaded since boot.
 const BOOT_RETRY_INTERVAL: Duration = Duration::from_secs(5);
+/// Maximum fraction removed from the refresh and retry delays.
+const MAX_JITTER_DIVISOR: u32 = 5;
+const POLICY_REFRESH_JITTER: f64 = 1.0 / MAX_JITTER_DIVISOR as f64;
 /// Minimum time between policy warnings for the same cause.
 const POLICY_WARN_INTERVAL: Duration = Duration::from_secs(60);
 /// Renew early enough for a bounded clock offset and the HTTP retry.
@@ -33,6 +36,18 @@ const POLICY_REFRESH_MARGIN: Duration = Duration::from_secs(30);
 /// Same compact-JWS limit as the Control Plane signer.
 const MAX_POLICY_BYTES: usize = 1024 * 1024;
 const MAX_TRACKED_TENANTS: usize = 10_000;
+
+/// Shorten `base` by up to 20%. A sample of 0 keeps the full delay and 1
+/// applies the full clamped fraction, rounded down to whole nanoseconds.
+/// A NaN input leaves the delay unchanged.
+/// If a deadline applies, the caller should cap the result at the time remaining.
+fn jittered(base: Duration, fraction: f64, sample: f64) -> Duration {
+    let reduction = fraction.clamp(0.0, 0.2) * sample.clamp(0.0, 1.0);
+    let base_nanos = base.as_nanos();
+    // The integer cap preserves the 20% bound even for large durations.
+    let reduction_nanos = ((base_nanos as f64 * reduction) as u128).min(base_nanos / 5);
+    base - Duration::from_nanos_u128(reduction_nanos)
+}
 
 /// A single tool permission entry from CP-API.
 #[derive(Debug, Clone, Deserialize)]
@@ -381,21 +396,29 @@ impl ToolPermissionService {
         let service = Arc::clone(self);
         tokio::spawn(async move {
             loop {
-                let mut next_refresh = Instant::now() + service.cache_ttl;
-                for tenant_id in &tenants {
-                    if service.load_policy(tenant_id).await.is_err() {
-                        next_refresh = next_refresh.min(Instant::now() + BOOT_RETRY_INTERVAL);
-                    }
-                    if let Some(cached) = service.cache.get(tenant_id) {
-                        next_refresh = next_refresh.min(cached.expires_at);
-                    }
-                }
-                if service.policy_readiness_failure().is_some() {
-                    next_refresh = next_refresh.min(Instant::now() + BOOT_RETRY_INTERVAL);
-                }
+                let next_refresh = service.refresh_policies(&tenants, rand::random()).await;
                 tokio::time::sleep_until(next_refresh.into()).await;
             }
         });
+    }
+
+    async fn refresh_policies(&self, tenants: &[String], sample: f64) -> Instant {
+        let refresh_delay = jittered(self.cache_ttl, POLICY_REFRESH_JITTER, sample);
+        let retry_delay = jittered(BOOT_RETRY_INTERVAL, POLICY_REFRESH_JITTER, sample);
+        let mut next_refresh = Instant::now() + refresh_delay;
+        for tenant_id in tenants {
+            if self.load_policy(tenant_id).await.is_err() {
+                next_refresh = next_refresh.min(Instant::now() + retry_delay);
+            }
+            if let Some(cached) = self.cache.get(tenant_id) {
+                // Keep the cache expiry as a hard deadline.
+                next_refresh = next_refresh.min(cached.expires_at);
+            }
+        }
+        if self.policy_readiness_failure().is_some() {
+            next_refresh = next_refresh.min(Instant::now() + retry_delay);
+        }
+        next_refresh
     }
 
     /// Get (or fetch) the explicit permission state for a tenant.
@@ -757,6 +780,122 @@ pub(crate) mod tests {
 
     const S1: Option<&str> = Some("s1");
     const SRV1: Option<&str> = Some("srv1");
+    const ACCEPTED_POLICY: PolicyIdentity = PolicyIdentity {
+        tenant_uuid: uuid::Uuid::from_u128(1),
+        version: 2,
+    };
+
+    #[test]
+    fn policy_identity_permits_higher_version_for_same_tenant() {
+        let next = PolicyIdentity {
+            version: 3,
+            ..ACCEPTED_POLICY
+        };
+
+        assert!(ACCEPTED_POLICY.permits(next));
+    }
+
+    #[test]
+    fn policy_identity_permits_equal_version_for_same_tenant() {
+        assert!(ACCEPTED_POLICY.permits(ACCEPTED_POLICY));
+    }
+
+    #[test]
+    fn policy_identity_rejects_lower_version_for_same_tenant() {
+        let next = PolicyIdentity {
+            version: 1,
+            ..ACCEPTED_POLICY
+        };
+
+        assert!(!ACCEPTED_POLICY.permits(next));
+    }
+
+    #[test]
+    fn policy_identity_rejects_higher_version_for_different_tenant() {
+        let next = PolicyIdentity {
+            tenant_uuid: uuid::Uuid::from_u128(2),
+            version: 3,
+        };
+
+        assert!(!ACCEPTED_POLICY.permits(next));
+    }
+
+    #[test]
+    fn regression_jittered_delay_stays_within_bounds() {
+        let base = Duration::from_secs(10);
+        let minimum = Duration::from_secs(9);
+
+        assert_eq!(jittered(base, 0.1, 0.0), base);
+        assert_eq!(jittered(base, 0.1, 1.0), minimum);
+        assert_eq!(jittered(base, 0.1, 0.5), Duration::from_millis(9_500));
+        for sample in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            assert!((minimum..=base).contains(&jittered(base, 0.1, sample)));
+        }
+    }
+
+    #[test]
+    fn regression_jittered_clamps_fraction_and_sample() {
+        let base = Duration::from_secs(10);
+        let minimum = Duration::from_secs(8);
+
+        assert_eq!(jittered(base, 0.5, 1.0), minimum);
+        assert_eq!(jittered(base, -0.5, 1.0), base);
+        assert_eq!(jittered(base, 0.2, 2.0), minimum);
+        assert_eq!(jittered(base, 0.2, -1.0), base);
+        assert_eq!(jittered(base, f64::NAN, 1.0), base);
+        assert_eq!(jittered(base, 0.2, f64::NAN), base);
+    }
+
+    #[test]
+    fn regression_jittered_handles_zero_and_maximum_delay() {
+        assert_eq!(jittered(Duration::ZERO, 0.2, 1.0), Duration::ZERO);
+        assert_eq!(jittered(Duration::MAX, 0.0, 1.0), Duration::MAX);
+        assert_eq!(jittered(Duration::MAX, 0.2, 0.0), Duration::MAX);
+        assert_eq!(
+            jittered(Duration::MAX, 0.2, 1.0),
+            Duration::MAX - Duration::MAX / 5
+        );
+    }
+
+    #[test]
+    fn regression_jittered_rounds_the_reduction_down() {
+        let base = Duration::from_nanos(8);
+
+        assert_eq!(jittered(base, 0.1, 1.0), base);
+        assert_eq!(jittered(base, 0.2, 1.0), Duration::from_nanos(7));
+    }
+
+    #[tokio::test]
+    async fn regression_policy_refresh_deadline_jitters_ttl_and_boot_retry() {
+        for (ttl, expected_delay) in [
+            (Duration::from_secs(1), Duration::from_millis(800)),
+            (Duration::from_secs(60), Duration::from_secs(4)),
+        ] {
+            let svc = ToolPermissionService::new(Client::new(), "", ttl);
+            let before = Instant::now();
+            let deadline = svc.refresh_policies(&[], 1.0).await;
+            let after = Instant::now();
+            assert!((before + expected_delay..=after + expected_delay).contains(&deadline));
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_policy_refresh_deadline_respects_cache_expiry() {
+        let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60))
+            .with_trust_store(Some(test_trust_store()));
+        let tenant_id = "tenant-a";
+        let artifact = policy::artifact(tenant_id, serde_json::json!([]));
+        let verified = svc.verify_artifact(tenant_id, &artifact).unwrap();
+        let mut cached = svc.parse_and_accept_artifact(artifact, verified).unwrap();
+        let expires_at = Instant::now() + Duration::from_secs(2);
+        cached.expires_at = expires_at;
+        svc.cache.insert(tenant_id.to_owned(), cached);
+
+        for sample in [0.0, 0.5, 1.0] {
+            let deadline = svc.refresh_policies(&[tenant_id.to_owned()], sample).await;
+            assert_eq!(deadline, expires_at);
+        }
+    }
 
     pub(crate) async fn authenticated_service(
         server: &MockServer,

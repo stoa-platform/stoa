@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.45](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.44...stoa-gateway-v0.9.45) (2026-12-03)
+
+
+### Features
+
+* **gateway:** add jittered refresh delay helper (CAB-2809) ([#3394](https://github.com/stoa-platform/stoa/issues/3394)) ([20dcde4](https://github.com/stoa-platform/stoa/commit/20dcde405bcd1a598aa32e1fd0525a0eae723519))
+
 ## [0.9.44](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.43...stoa-gateway-v0.9.44) (2026-12-03)
 
 

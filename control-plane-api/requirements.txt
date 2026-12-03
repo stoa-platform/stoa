@@ -1,5 +1,5 @@
 fastapi==0.136.3
-uvicorn[standard]==0.54.0
+uvicorn[standard]==0.55.0
 python-keycloak==7.1.1
 pydantic[email]==2.14.4
 # GHSA (MEDIUM) — NestedSecretsSettingsSource suit les liens symboliques HORS
@@ -9,11 +9,11 @@ pydantic-settings==2.16.3
 # JWT verification (RS256 access tokens, DPoP proofs). The crypto extra reuses
 # the cryptography pin below; no ecdsa/rsa/pyasn1 transitive dependencies.
 PyJWT[crypto]==2.15.1
-passlib[bcrypt]==1.7.4
+passlib[bcrypt]==1.9.5
 # CVE-2026-53539 (HIGH) — DoS via crafted form-urlencoded bodies. Corrigé en
 # 0.0.30 ; on prend le dernier correctif de la série 0.0.x.
 python-multipart==0.0.34
-httpx==0.28.1
+httpx==0.29.0
 kafka-python==2.3.3
 python-snappy==0.7.3
 python-gitlab==8.6.0
@@ -22,7 +22,7 @@ PyGithub>=2.9.1
 pyyaml==6.0.4
 sse-starlette==3.7.1
 aiocache==0.12.3
-cachetools>=5.3.0
+cachetools>=8.0.4
 prometheus-client==0.26.0
 structlog==25.5.0
 # Database

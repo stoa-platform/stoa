@@ -1122,6 +1122,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_budget_records_usage_from_openai_sse() {
+        let _guard = DOGFOOD_BUDGET_TEST_LOCK.lock().await;
+        let stream = concat!(
+            r#"data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":null}],"usage":null}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl-1","choices":[],"usage":{"prompt_tokens":11,"completion_tokens":14,"total_tokens":25}}"#,
+            "\n\ndata: [DONE]\n\n"
+        );
+        let upstream = MockServer::start().await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream"))
+            .expect(1)
+            .mount(&upstream)
+            .await;
+
+        let state = budget_test_state(&upstream, true, 100);
+        let tracker = state.token_budget.as_ref().unwrap();
+        let response = call_llm_proxy(&state, "/v1/chat/completions").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/event-stream"
+        );
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), stream.as_bytes());
+        assert_eq!(tracker.usage_pct("llm:local-dogfood"), 25.0);
+    }
+
+    #[tokio::test]
     async fn regression_budget_counters_stay_unchanged_for_sse_when_disabled() {
         let _guard = DOGFOOD_BUDGET_TEST_LOCK.lock().await;
         let upstream = MockServer::start().await;

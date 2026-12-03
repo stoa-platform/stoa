@@ -195,6 +195,10 @@ pub struct ToolPermissionService {
     local_artifacts_dir: Option<PathBuf>,
 }
 
+fn normalize_base_url(base_url: &str) -> &str {
+    base_url.trim().trim_end_matches('/')
+}
+
 impl ToolPermissionService {
     /// Create a new service.
     ///
@@ -207,7 +211,7 @@ impl ToolPermissionService {
         }
         Self {
             client,
-            base_url: base_url.trim_end_matches('/').to_string(),
+            base_url: normalize_base_url(base_url).to_string(),
             auth: None,
             trust: None,
             verifier: PolicyArtifactVerifier::new("stoa-control-plane", "stoa-gateway"),
@@ -908,6 +912,31 @@ pub(crate) mod tests {
         };
 
         assert!(!ACCEPTED_POLICY.permits(next));
+    }
+
+    #[test]
+    fn regression_base_url_trims_whitespace_and_trailing_slashes() {
+        let client = Client::new();
+        let ttl = Duration::from_secs(60);
+        let expected = "http://cp.example.com";
+        for base_url in [
+            "http://cp.example.com/",
+            " http://cp.example.com/ ",
+            "\thttp://cp.example.com///\n",
+        ] {
+            let service = ToolPermissionService::new(client.clone(), base_url, ttl);
+            assert_eq!(service.base_url, expected, "input: {base_url:?}");
+        }
+    }
+
+    #[test]
+    fn regression_base_url_normalizes_blank_values_to_empty() {
+        let client = Client::new();
+        let ttl = Duration::from_secs(60);
+        for base_url in ["", " \t\n", "///", " /// "] {
+            let service = ToolPermissionService::new(client.clone(), base_url, ttl);
+            assert!(service.base_url.is_empty(), "input: {base_url:?}");
+        }
     }
 
     #[test]

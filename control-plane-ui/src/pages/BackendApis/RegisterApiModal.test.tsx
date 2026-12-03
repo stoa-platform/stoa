@@ -143,6 +143,45 @@ describe.each<PersonaRole>(['cpi-admin', 'tenant-admin', 'devops', 'viewer'])(
       });
     });
 
+    it('re-enables registration after rejection and retries with retained values', async () => {
+      let rejectFirstRequest!: (error: Error) => void;
+      const firstRequest = new Promise<never>((_, reject) => {
+        rejectFirstRequest = reject;
+      });
+      mockCreateBackendApi.mockReturnValueOnce(firstRequest).mockResolvedValueOnce({});
+
+      const user = userEvent.setup();
+      render(<RegisterApiModal {...defaultProps} />);
+
+      const name = screen.getByPlaceholderText('petstore-api');
+      const backendUrl = screen.getByPlaceholderText('https://api.example.com/v1');
+      await user.type(name, 'my-api');
+      await user.type(backendUrl, 'https://api.test.com');
+
+      await user.click(screen.getByRole('button', { name: 'Register API' }));
+      expect(mockCreateBackendApi).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: 'Registering...' })).toBeDisabled();
+
+      rejectFirstRequest(new Error('Network error'));
+      expect(await screen.findByText('Network error')).toBeInTheDocument();
+
+      const retryButton = screen.getByRole('button', { name: 'Register API' });
+      expect(retryButton).toBeEnabled();
+      expect(name).toHaveValue('my-api');
+      expect(backendUrl).toHaveValue('https://api.test.com');
+      expect(defaultProps.onCreated).not.toHaveBeenCalled();
+
+      await user.click(retryButton);
+
+      expect(mockCreateBackendApi).toHaveBeenCalledTimes(2);
+      expect(mockCreateBackendApi).toHaveBeenNthCalledWith(
+        2,
+        'tenant-1',
+        expect.objectContaining({ name: 'my-api', backend_url: 'https://api.test.com' })
+      );
+      await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
+    });
+
     it('calls onCreated after successful submit', async () => {
       const user = userEvent.setup();
       render(<RegisterApiModal {...defaultProps} />);

@@ -123,10 +123,38 @@ describe('DeploymentDetailDrawer', () => {
     render(
       <DeploymentDetailDrawer deployment={makeDeployment()} onClose={onClose} onAction={vi.fn()} />
     );
-    const closeButtons = screen.getAllByRole('button');
-    // The X button is the first one in the header
-    await userEvent.click(closeButtons[0]);
-    expect(onClose).toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: /close deployment details/i }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('exposes the close button with an accessible name and type="button"', () => {
+    render(
+      <DeploymentDetailDrawer deployment={makeDeployment()} onClose={vi.fn()} onAction={vi.fn()} />
+    );
+    const closeButton = screen.getByRole('button', { name: 'Close deployment details' });
+    expect(closeButton).toHaveAttribute('type', 'button');
+  });
+
+  it('hides the close icon from assistive technology', () => {
+    render(
+      <DeploymentDetailDrawer deployment={makeDeployment()} onClose={vi.fn()} onAction={vi.fn()} />
+    );
+    const closeButton = screen.getByRole('button', { name: /close deployment details/i });
+    const icon = closeButton.querySelector('svg');
+    expect(icon).not.toBeNull();
+    expect(icon).toHaveAttribute('aria-hidden', 'true');
+  });
+
+  it('calls onClose when Enter is pressed on the focused close button', async () => {
+    const onClose = vi.fn();
+    render(
+      <DeploymentDetailDrawer deployment={makeDeployment()} onClose={onClose} onAction={vi.fn()} />
+    );
+    const closeButton = screen.getByRole('button', { name: /close deployment details/i });
+    closeButton.focus();
+    expect(closeButton).toHaveFocus();
+    await userEvent.keyboard('{Enter}');
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('renders sync timeline with three steps', () => {

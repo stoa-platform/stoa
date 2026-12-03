@@ -314,8 +314,8 @@ pub struct Config {
     pub policy_audience: String,
 
     // === Observability ===
-    /// Informational log level (tracing itself is driven by `RUST_LOG`).
-    /// Env: STOA_LOG_LEVEL (values: trace | debug | info | warn | error)
+    /// Fallback tracing filter level. A valid `RUST_LOG` filter takes precedence.
+    /// Env: `STOA_LOG_LEVEL` (values: trace | debug | info | warn | error, default: info).
     #[serde(default = "default_log_level")]
     pub log_level: Option<LogLevel>,
 

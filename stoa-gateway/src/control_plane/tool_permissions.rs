@@ -2410,7 +2410,9 @@ pub(crate) mod tests {
         reply: impl wiremock::Respond + 'static,
     ) {
         Mock::given(method("GET"))
-            .and(path(format!("/v1/tenants/{tenant}/tool-permissions/artifact")))
+            .and(path(format!(
+                "/v1/tenants/{tenant}/tool-permissions/artifact"
+            )))
             .respond_with(reply)
             .mount(server)
             .await;

@@ -474,7 +474,8 @@ def test_regression_trivy_db_is_cached_daily_and_reused(path: str, job_name: str
         assert step["env"]["TRIVY_DB_REPOSITORY"] == TRIVY_DB_REPOSITORY
         assert step["env"]["TRIVY_JAVA_DB_REPOSITORY"] == TRIVY_JAVA_DB_REPOSITORY
     assert first["env"]["TRIVY_SKIP_DB_UPDATE"] == "${{ steps.trivy-db.outputs.cache-hit }}"
-    assert first["env"]["TRIVY_SKIP_JAVA_DB_UPDATE"] == "${{ steps.trivy-db.outputs.cache-hit }}"
+    # A restored cache may lack the Java DB; the first step must be allowed to fetch it.
+    assert first["env"].get("TRIVY_SKIP_JAVA_DB_UPDATE") not in ("true", True)
     for step in later:
         assert step["env"]["TRIVY_SKIP_DB_UPDATE"] == "true"
         assert step["env"]["TRIVY_SKIP_JAVA_DB_UPDATE"] == "true"

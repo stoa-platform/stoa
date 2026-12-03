@@ -111,7 +111,8 @@ jobs:
           TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
           TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
           TRIVY_SKIP_DB_UPDATE: ${{ steps.trivy-db.outputs.cache-hit }}
-          TRIVY_SKIP_JAVA_DB_UPDATE: ${{ steps.trivy-db.outputs.cache-hit }}
+          # Never skip the Java DB on the first step: a restored daily cache
+          # may only contain the vulnerability DB (CAB-2895).
         with:
           image-ref: '${{ matrix.image_ref }}'
           format: 'table'

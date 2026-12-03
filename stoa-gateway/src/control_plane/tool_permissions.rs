@@ -808,7 +808,10 @@ pub(crate) mod tests {
             fetched_at: Instant::now(),
         };
 
-        assert_eq!(state.deny_reason("srv1", "tool-alias", "canonical-tool"), None);
+        assert_eq!(
+            state.deny_reason("srv1", "tool-alias", "canonical-tool"),
+            None
+        );
     }
 
     #[test]

@@ -1092,6 +1092,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_budget_records_openai_json_usage() {
+        let _guard = DOGFOOD_BUDGET_TEST_LOCK.lock().await;
+        let upstream = MockServer::start().await;
+        let body = json!({
+            "usage": {"prompt_tokens": 2, "completion_tokens": 3}
+        });
+        let completions_path = "/v1/chat/completions";
+        Mock::given(path(completions_path))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&body))
+            .expect(1)
+            .mount(&upstream)
+            .await;
+
+        let state = budget_test_state(&upstream, true, 10);
+        let tracker = state.token_budget.as_ref().unwrap();
+        let response = call_llm_proxy(&state, completions_path).await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response_json(response).await, body);
+        assert_eq!(tracker.usage_pct("llm:local-dogfood"), 50.0);
+    }
+
+    #[tokio::test]
     async fn regression_budget_records_usage_from_sse() {
         let _guard = DOGFOOD_BUDGET_TEST_LOCK.lock().await;
         let upstream = MockServer::start().await;
@@ -1119,6 +1142,39 @@ mod tests {
         assert_eq!(body.as_ref(), ANTHROPIC_USAGE_STREAM.as_bytes());
         assert_eq!(tracker.usage_pct("llm:local-dogfood"), 170.0);
         assert_eq!(budget_counter_deltas(before), [2.0, 3.0, 5.0, 7.0, 0.0]);
+    }
+
+    #[tokio::test]
+    async fn regression_budget_records_usage_from_openai_sse() {
+        let _guard = DOGFOOD_BUDGET_TEST_LOCK.lock().await;
+        let stream = concat!(
+            r#"data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":null}],"usage":null}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl-1","choices":[],"usage":{"prompt_tokens":11,"completion_tokens":14,"total_tokens":25}}"#,
+            "\n\ndata: [DONE]\n\n"
+        );
+        let upstream = MockServer::start().await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream"))
+            .expect(1)
+            .mount(&upstream)
+            .await;
+
+        let state = budget_test_state(&upstream, true, 100);
+        let tracker = state.token_budget.as_ref().unwrap();
+        let response = call_llm_proxy(&state, "/v1/chat/completions").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/event-stream"
+        );
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), stream.as_bytes());
+        assert_eq!(tracker.usage_pct("llm:local-dogfood"), 25.0);
     }
 
     #[tokio::test]

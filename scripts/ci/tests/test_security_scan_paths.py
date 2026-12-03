@@ -455,7 +455,9 @@ def _trivy_steps(job: dict) -> list[dict]:
 def test_regression_trivy_db_is_cached_daily_and_reused(path: str, job_name: str) -> None:
     """The DB is restored once per day at the action cache-dir; later steps skip updates (CAB-2895)."""
     job = _trivy_job(path, job_name)
-    assert job["permissions"]["actions"] == "write"
+    # CAB-2331: GITHUB_TOKEN must not be granted actions: write.
+    permissions = job.get("permissions") or {}
+    assert permissions.get("actions") != "write", path
     date_step = next(step for step in job["steps"] if step.get("id") == "trivy-date")
     assert "date -u +%Y-%m-%d" in date_step["run"]
     cache = next(step for step in job["steps"] if step.get("id") == "trivy-db")

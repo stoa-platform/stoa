@@ -61,7 +61,6 @@ jobs:
     permissions:
       contents: read
       security-events: write  # upload-sarif
-      actions: write  # save the Trivy DB cache
     strategy:
       matrix:
         # Anonymous GHCR GETs verified 2026-11-01: header/body SHA-256 and digest GET agree.
@@ -91,6 +90,8 @@ jobs:
       # Cache the Trivy DB at the action's default cache-dir (not ~/.cache/trivy).
       # A daily key lets later jobs reuse today's database; skip-db-update then
       # avoids a fresh registry pull on every subsequent step (HTTP 429, CAB-2895).
+      # Do not grant actions: write (CAB-2331). Restore still works with
+      # actions: read; a job may save the cache when the default token allows it.
       - name: Set Trivy DB cache date
         id: trivy-date
         run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"

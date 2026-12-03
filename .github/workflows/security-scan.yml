@@ -525,7 +525,7 @@ jobs:
     permissions:
       contents: read
       security-events: write  # upload-sarif
-      actions: write  # save the Trivy DB cache; upload-sarif also reads run metadata
+      actions: read  # upload-sarif reads workflow run metadata
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.scan-changes.outputs.container-matrix) }}
@@ -546,6 +546,8 @@ jobs:
       # Cache the Trivy DB at the action's default cache-dir (not ~/.cache/trivy).
       # A daily key lets later jobs reuse today's database; skip-db-update then
       # avoids a fresh registry pull on every subsequent step (HTTP 429, CAB-2895).
+      # Do not grant actions: write (CAB-2331). Restore still works with
+      # actions: read; a job may save the cache when the default token allows it.
       - name: Set Trivy DB cache date
         if: steps.check.outputs.exists == 'true'
         id: trivy-date

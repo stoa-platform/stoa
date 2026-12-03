@@ -1,4 +1,4 @@
-import { fireEvent, screen } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuth } from '@/contexts/AuthContext';
 import { useAdminUsers } from '@/hooks/useAdminUsers';
@@ -40,9 +40,13 @@ describe('regression/CAB-2857', () => {
   it('resets to page one when the status changes from All statuses to Suspended', () => {
     renderWithProviders(<AdminUsers />);
 
-    const [, nextPage] = screen.getAllByRole('button');
+    const pagination = screen.getByText('Page 1 of 2').parentElement!;
+    const [nextPage] = within(pagination)
+      .getAllByRole('button')
+      .filter((button) => !button.hasAttribute('disabled'));
     fireEvent.click(nextPage);
-    expect(mockUseAdminUsers.mock.lastCall?.[0]).toMatchObject({ page: 2 });
+    expect(screen.getByText('Page 2 of 2')).toBeInTheDocument();
+    expect(mockUseAdminUsers.mock.lastCall?.[0]).toMatchObject({ status: undefined, page: 2 });
 
     fireEvent.change(screen.getByRole('combobox', { name: 'Status' }), {
       target: { value: 'suspended' },

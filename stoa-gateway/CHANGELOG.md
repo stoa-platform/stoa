@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.46](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.45...stoa-gateway-v0.9.46) (2026-12-03)
+
+
+### Bug Fixes
+
+* **gateway:** empty control plane url (CAB-2816) ([#3403](https://github.com/stoa-platform/stoa/issues/3403)) ([da46b04](https://github.com/stoa-platform/stoa/commit/da46b040de08daf02598f107ea39c75240c77166))
+
 ## [0.9.45](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.44...stoa-gateway-v0.9.45) (2026-12-03)
 
 

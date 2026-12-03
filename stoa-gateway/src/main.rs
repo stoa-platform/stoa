@@ -342,8 +342,11 @@ fn create_tcp_listener(addr: SocketAddr) -> Result<TcpListener, Box<dyn std::err
 /// CAB-1831: OTel is always compiled in. When `STOA_OTEL_ENDPOINT` is set,
 /// spans are exported via OTLP. Otherwise, tracing works locally (no-op export).
 fn init_tracing(config: &Config) {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,stoa_gateway=debug"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        EnvFilter::new(stoa_gateway::config::LogLevel::fallback_directive(
+            config.log_level,
+        ))
+    });
 
     // JSON formatter with service field for cross-component log correlation (CAB-1455)
     let fmt_layer = fmt::layer()

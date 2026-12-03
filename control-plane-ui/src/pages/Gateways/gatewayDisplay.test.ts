@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { GatewayInstance } from '../../types';
-import { deploymentLabel, deploymentModeValue } from './gatewayDisplay';
+import { deploymentLabel, deploymentModeValue, externalUrl } from './gatewayDisplay';
 
 describe('gateway deployment display', () => {
   describe('deploymentLabel', () => {
@@ -84,5 +84,42 @@ describe('gateway deployment display', () => {
     ])('%s', (_name, gateway, expected) => {
       expect(deploymentModeValue(gateway as GatewayInstance)).toBe(expected);
     });
+  });
+});
+
+describe('externalUrl', () => {
+  it.each([undefined, null, 42, false, {}, '', ' \t\n '])(
+    'returns null for empty or non-URL input %j',
+    (value) => {
+      expect(externalUrl(value)).toBeNull();
+    }
+  );
+
+  it.each(['example.com/api', '//example.com/api', 'ftp://example.com/api'])(
+    'returns null for %s without an HTTP(S) scheme',
+    (baseUrl) => {
+      const gateway: Partial<GatewayInstance> = { base_url: baseUrl };
+
+      expect(externalUrl(gateway.base_url)).toBeNull();
+    }
+  );
+
+  it.each([
+    'http://localhost:8080/api',
+    'http://127.0.0.1:8080/api',
+    'http://0.0.0.0:8080/api',
+    'https://example.svc/api',
+    'https://example.cluster.local/api',
+    'https://example.svc.cluster.local/api',
+  ])('returns null for the internal URL %s', (baseUrl) => {
+    const gateway: Partial<GatewayInstance> = { base_url: baseUrl };
+
+    expect(externalUrl(gateway.base_url)).toBeNull();
+  });
+
+  it('trims surrounding whitespace from a public HTTPS URL', () => {
+    const gateway: Partial<GatewayInstance> = { base_url: '  https://example.com/api \n' };
+
+    expect(externalUrl(gateway.base_url)).toBe('https://example.com/api');
   });
 });

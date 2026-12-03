@@ -789,6 +789,26 @@ pub(crate) mod tests {
         version: 2,
     };
 
+    #[test]
+    fn permission_deny_reason_labels_are_stable() {
+        use PermissionDenyReason::*;
+
+        let cases = [
+            (ServerIdNotConfigured, "server_id_not_configured"),
+            (PermissionAbsent, "permission_absent"),
+            (PermissionCacheExpired, "permission_cache_expired"),
+            (CpUnreachable, "cp_unreachable"),
+            (CpUnauthorized, "cp_unauthorized"),
+            (TrustSetNotLoaded, "trust_set_not_loaded"),
+            (PolicyArtifactInvalid, "policy_artifact_invalid"),
+        ];
+
+        assert_eq!(cases.len(), PermissionDenyReason::ALL.len());
+        for (reason, expected_label) in cases {
+            assert_eq!(reason.as_str(), expected_label, "{reason:?}");
+        }
+    }
+
     fn rules_with_alias_permission(alias_allowed: bool) -> PermissionRules {
         PermissionRules {
             overrides: HashMap::from([(
@@ -2111,6 +2131,49 @@ pub(crate) mod tests {
         }));
     }
 
+    const CP_UNREACHABLE_WARNING: PolicyWarningCause =
+        PolicyWarningCause::LoadFailure(PermissionDenyReason::CpUnreachable);
+
+    #[test]
+    fn policy_warning_window_rearms_after_reporting_suppressed_failures() {
+        let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60));
+        svc.warning_windows.lock().insert(
+            CP_UNREACHABLE_WARNING,
+            PolicyWarningWindow {
+                next_warning: Instant::now(),
+                suppressed_failures: 2,
+            },
+        );
+
+        assert_eq!(
+            svc.take_suppressed_failures(CP_UNREACHABLE_WARNING),
+            Some(2)
+        );
+        assert_eq!(svc.take_suppressed_failures(CP_UNREACHABLE_WARNING), None);
+        assert_eq!(
+            svc.warning_windows.lock()[&CP_UNREACHABLE_WARNING].suppressed_failures,
+            1
+        );
+    }
+
+    #[test]
+    fn policy_warning_window_saturates_suppressed_failures() {
+        let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60));
+        svc.warning_windows.lock().insert(
+            CP_UNREACHABLE_WARNING,
+            PolicyWarningWindow {
+                next_warning: Instant::now() + POLICY_WARN_INTERVAL,
+                suppressed_failures: u64::MAX,
+            },
+        );
+
+        assert_eq!(svc.take_suppressed_failures(CP_UNREACHABLE_WARNING), None);
+        assert_eq!(
+            svc.warning_windows.lock()[&CP_UNREACHABLE_WARNING].suppressed_failures,
+            u64::MAX
+        );
+    }
+
     #[test]
     fn regression_artifact_refusals_warn_once_per_verification_cause() {
         let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60))
@@ -2478,5 +2541,65 @@ pub(crate) mod tests {
         assert_eq!(svc.policy_readiness_failure(), None);
         // Last decision wins: the trailing success clears the recorded failure.
         assert_eq!(svc.readiness_failure_reason(), None);
+    }
+
+    /// Accept a freshly signed policy expiring `signed_validity` from now and
+    /// return how long it stays cached (`expires_at - fetched_at`).
+    fn cached_policy_lifetime(cache_ttl: Duration, signed_validity: chrono::Duration) -> Duration {
+        let service = ToolPermissionService::new(Client::new(), "", cache_ttl)
+            .with_trust_store(Some(test_trust_store()));
+        let mut claims = policy::claims(
+            "tenant-a",
+            serde_json::json!([{"mcp_server": "s1", "tool": "allowed", "allowed": true}]),
+        );
+        claims["expires_at"] = serde_json::json!((Utc::now() + signed_validity).to_rfc3339());
+        let artifact = policy::sign(&claims);
+        let verified = service.verify_artifact("tenant-a", &artifact).unwrap();
+        let cached = service
+            .parse_and_accept_artifact(artifact, verified)
+            .unwrap();
+        cached.expires_at - cached.fetched_at
+    }
+
+    #[test]
+    fn regression_cached_policy_expiry_uses_cache_ttl_when_signed_expiry_is_far() {
+        let lifetime =
+            cached_policy_lifetime(Duration::from_secs(60), chrono::Duration::minutes(15));
+        assert_eq!(lifetime, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn regression_cached_policy_expiry_short_cache_ttl_wins() {
+        let lifetime =
+            cached_policy_lifetime(Duration::from_secs(1), chrono::Duration::minutes(15));
+        assert_eq!(lifetime, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn regression_cached_policy_expiry_subtracts_refresh_margin() {
+        let lifetime =
+            cached_policy_lifetime(Duration::from_secs(600), chrono::Duration::seconds(120));
+        assert!(
+            lifetime > Duration::from_secs(89) && lifetime <= Duration::from_secs(90),
+            "lifetime {lifetime:?} must be the signed validity minus the 30s margin"
+        );
+    }
+
+    #[test]
+    fn regression_cached_policy_expiry_within_margin_is_capped_by_boot_retry() {
+        let lifetime =
+            cached_policy_lifetime(Duration::from_secs(60), chrono::Duration::seconds(20));
+        assert_eq!(lifetime, BOOT_RETRY_INTERVAL);
+        assert_eq!(lifetime, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn regression_cached_policy_expiry_never_outlives_remaining_validity() {
+        let lifetime =
+            cached_policy_lifetime(Duration::from_secs(60), chrono::Duration::seconds(3));
+        assert!(
+            lifetime > Duration::from_secs(2) && lifetime <= Duration::from_secs(3),
+            "lifetime {lifetime:?} must be the remaining signed validity, not the 5s retry"
+        );
     }
 }

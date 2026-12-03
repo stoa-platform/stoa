@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.13.7](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.6...control-plane-ui-v1.13.7) (2026-12-03)
+
+
+### Bug Fixes
+
+* **portal:** control plane (CAB-2833) ([#3417](https://github.com/stoa-platform/stoa/issues/3417)) ([b21098c](https://github.com/stoa-platform/stoa/commit/b21098cdf52f10e8fc43982586bce2455ebe3695))
+
 ## [1.13.6](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.5...control-plane-ui-v1.13.6) (2026-12-02)
 
 

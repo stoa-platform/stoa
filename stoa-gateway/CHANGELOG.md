@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.44](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.43...stoa-gateway-v0.9.44) (2026-12-03)
+
+
+### Bug Fixes
+
+* **gateway:** contract routes gateway (CAB-2799) ([#3383](https://github.com/stoa-platform/stoa/issues/3383)) ([aa4fe10](https://github.com/stoa-platform/stoa/commit/aa4fe102627db37ffbaed4ec86b435bba7111884))
+
 ## [0.9.43](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.42...stoa-gateway-v0.9.43) (2026-12-02)
 
 

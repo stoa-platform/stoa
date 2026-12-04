@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.sql import Insert
 
 from src.models.catalog import APICatalog
 
@@ -176,6 +177,56 @@ paths:
         assert resp.status_code == 200
         event_payload = mock_kafka.emit_api_created.call_args.kwargs["api_data"]
         assert event_payload["openapi_spec"]["paths"]["/quotes"]["get"]["operationId"] == "listQuotes"
+
+    def test_create_persists_yaml_swagger_as_mapping(
+        self, client_as_tenant_admin: TestClient, mock_db_session: AsyncMock
+    ) -> None:
+        swagger_yaml = """
+swagger: "2.0"
+info:
+  title: Quotes API
+  version: 1.0.0
+paths:
+  /quotes:
+    get:
+      operationId: listQuotes
+      responses:
+        "200":
+          description: OK
+"""
+        expected_spec = {
+            "swagger": "2.0",
+            "info": {"title": "Quotes API", "version": "1.0.0"},
+            "paths": {"/quotes": {"get": {"operationId": "listQuotes", "responses": {"200": {"description": "OK"}}}}},
+        }
+
+        with (
+            patch("src.routers.apis.settings.GITOPS_CREATE_API_ENABLED", False),
+            patch(CATALOG_REPO_PATH),
+            patch(KAFKA_PATH) as mock_kafka,
+        ):
+            mock_kafka.emit_api_created = AsyncMock(return_value="evt-1")
+            mock_kafka.emit_audit_event = AsyncMock(return_value="evt-2")
+            resp = client_as_tenant_admin.post(
+                "/v1/tenants/acme/apis",
+                json={
+                    "name": "quotes-api",
+                    "display_name": "Quotes API",
+                    "backend_url": "https://quotes.example.com",
+                    "openapi_spec": swagger_yaml,
+                },
+            )
+
+        assert resp.status_code == 200
+        (catalog_insert,) = [
+            call.args[0]
+            for call in mock_db_session.execute.await_args_list
+            if isinstance(call.args[0], Insert) and call.args[0].table.name == APICatalog.__tablename__
+        ]
+        assert catalog_insert.compile().params["openapi_spec"] == expected_spec
+        mock_kafka.emit_api_created.assert_awaited_once()
+        event_payload = mock_kafka.emit_api_created.await_args.kwargs["api_data"]
+        assert event_payload["openapi_spec"] == expected_spec
 
     def test_create_duplicate_returns_409(self, app_with_tenant_admin, client_as_tenant_admin):
         from src.database import get_db

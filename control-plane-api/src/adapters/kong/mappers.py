@@ -50,8 +50,13 @@ def map_policy_to_kong_plugin(policy_spec: dict, service_name: str) -> dict:
     if policy_type == "rate_limit":
         max_requests = config.get("maxRequests", 100)
         interval = config.get("intervalSeconds", 60)
+        if not isinstance(interval, int) or isinstance(interval, bool) or interval <= 0:
+            raise ValueError("intervalSeconds must be a positive integer")
+
         unit = {1: "second", 60: "minute", 3600: "hour", 86400: "day"}.get(interval)
         if unit is None:
+            # A minute window can allow bursts larger than a shorter requested window.
+            # The minimum of one raises proportional rates below one request per minute.
             unit = "minute"
             max_requests = max(1, max_requests * 60 // interval)
         return {

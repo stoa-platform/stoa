@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.50](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.49...stoa-gateway-v0.9.50) (2026-12-03)
+
+
+### Features
+
+* **gateway:** forward a single traceparent upstream (CAB-2919) ([#3494](https://github.com/stoa-platform/stoa/issues/3494)) ([0afeb5b](https://github.com/stoa-platform/stoa/commit/0afeb5b8430afe4df043f1801264f0ec44e2c6f2))
+
 ## [0.9.49](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.48...stoa-gateway-v0.9.49) (2026-12-03)
 
 

@@ -17,7 +17,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "demo_users.py"
-ADMIN_PASSWORD = "stub-master-admin-password"
+# Generated per run so no credential-like literal lives in the source.
+STUB_ADMIN_SECRET = "stub-admin-" + uuid.uuid4().hex
 TOKEN = "stub-access-token"
 ROLES = {"tenant-admin": "role-tenant-admin", "viewer": "role-viewer"}
 EXPECTED = {"demo-admin": "tenant-admin", "demo-consumer": "viewer"}
@@ -65,7 +66,7 @@ class StubHandler(BaseHTTPRequestHandler):
             state.calls.append((self.command, path))
             if path == "/realms/master/protocol/openid-connect/token" and self.command == "POST":
                 form = urllib.parse.parse_qs(raw.decode())
-                if state.reject_login or form.get("password") != [ADMIN_PASSWORD]:
+                if state.reject_login or form.get("password") != [STUB_ADMIN_SECRET]:
                     return self._reply(401, {"error": "invalid_grant"})
                 return self._reply(200, {"access_token": TOKEN})
             if self.headers.get("Authorization") != "Bearer " + TOKEN:
@@ -143,7 +144,7 @@ class DemoUsersTest(unittest.TestCase):
         }
         env.update(
             KEYCLOAK_URL=f"http://127.0.0.1:{self.server.server_address[1]}",
-            KEYCLOAK_ADMIN_PASSWORD=ADMIN_PASSWORD,
+            KEYCLOAK_ADMIN_PASSWORD=STUB_ADMIN_SECRET,
             DEMO_TENANT_ID="demo-tenant",
             PYTHONDONTWRITEBYTECODE="1",
             HOME=self.tmp.name,
@@ -197,9 +198,9 @@ class DemoUsersTest(unittest.TestCase):
             self.assertTrue(policy_compliant(password, username), "policy violation")
             self.assertEqual(self.state.passwords[user["id"]], password)
             self.assertEqual(combined.count(password), 1)
-        self.assertNotIn(ADMIN_PASSWORD, combined)
+        self.assertNotIn(STUB_ADMIN_SECRET, combined)
         self.assertNotEqual(printed["demo-admin"], printed["demo-consumer"])
-        self.assert_no_password_in_files([*printed.values(), ADMIN_PASSWORD])
+        self.assert_no_password_in_files([*printed.values(), STUB_ADMIN_SECRET])
 
     def test_rerun_leaves_existing_accounts_unchanged(self):
         _, printed = self.first_run()
@@ -239,7 +240,7 @@ class DemoUsersTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(PASSWORD_LINE.findall(result.stdout), [])
         self.assertNotIn("password: ", result.stdout + result.stderr)
-        self.assertNotIn(ADMIN_PASSWORD, result.stdout + result.stderr)
+        self.assertNotIn(STUB_ADMIN_SECRET, result.stdout + result.stderr)
         self.assertEqual(self.state.users, {})
         self.assertEqual(self.state.passwords, {})
 

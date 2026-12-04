@@ -185,6 +185,32 @@ async fn initialize_returns_json_when_accept_is_json_only() {
 }
 
 #[tokio::test]
+async fn initialize_returns_json_for_wildcard_accept() {
+    let app = TestApp::new();
+    let request_id = 7;
+    let (status, headers, body) = app
+        .post_raw("/mcp/sse", &initialize_body(request_id), Some("*/*"), None)
+        .await;
+
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(
+        content_type(&headers).split(';').next(),
+        Some("application/json")
+    );
+    regression_assert_initialize_result(&body, request_id);
+}
+
+fn regression_assert_initialize_result(body: &str, request_id: i64) {
+    let parsed: Value = serde_json::from_str(body).expect("body must parse as JSON");
+    assert_eq!(parsed["jsonrpc"], "2.0");
+    assert_eq!(parsed["id"], json!(request_id));
+    assert!(
+        parsed["result"].is_object(),
+        "expected initialize result: {body}"
+    );
+}
+
+#[tokio::test]
 async fn initialize_returns_json_when_accept_absent() {
     let app = TestApp::with_mcp_auth().await;
     let (status, headers, body) = app

@@ -278,6 +278,17 @@ describe('APIs', () => {
     });
   });
 
+  it('shows the catalog error when the tenant API list request fails', async () => {
+    vi.mocked(useAuth).mockReturnValue(createAuthMock('viewer'));
+    const errorMessage = 'Unable to load the tenant API catalog';
+    vi.mocked(apiService.getApis).mockRejectedValueOnce(new Error(errorMessage));
+
+    renderAPIs();
+
+    expect(await screen.findByText(errorMessage)).toBeVisible();
+    expect(apiService.getApis).toHaveBeenCalledWith('oasis-gunters', 'dev');
+  });
+
   it('renders status filter dropdown', async () => {
     renderAPIs();
     expect(await screen.findByText('All Status')).toBeInTheDocument();

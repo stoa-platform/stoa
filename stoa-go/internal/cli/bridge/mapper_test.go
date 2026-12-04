@@ -624,5 +624,22 @@ func TestBaseURL(t *testing.T) {
 	}
 }
 
+// regression for CAB-2932: BaseURL preserves server declaration order.
+func TestBaseURLUsesFirstDeclaredServer(t *testing.T) {
+	const spec = `{
+  "openapi": "3.0.0",
+  "info": { "title": "Test API", "version": "1.0.0" },
+  "servers": [{ "url": "/v2" }, { "url": "/v1" }],
+  "paths": {}
+}`
+	parsed, err := ParseOpenAPI([]byte(spec))
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+	if got, want := BaseURL(parsed.Doc), "/v2"; got != want {
+		t.Errorf("BaseURL = %q, want %q", got, want)
+	}
+}
+
 // toolForTest is a type alias to avoid import cycles
 type toolForTest = types.Resource

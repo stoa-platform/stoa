@@ -97,7 +97,7 @@ async def get_deployment(
 async def create_deployment(
     tenant_id: str,
     request: DeploymentCreate,
-    response: Response,
+    response: Response = None,  # type: ignore[assignment]
     http_request: Request = None,  # type: ignore[assignment]
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -162,7 +162,8 @@ async def create_deployment(
         except Exception as e:
             logger.warning("Failed to update deployment flag in git for %s: %s", request.api_id, e)
 
-    response.headers.update(_deprecation_headers(tenant_id, request.api_id))
+    if response is not None:
+        response.headers.update(_deprecation_headers(tenant_id, request.api_id))
     return DeploymentResponse.model_validate(deployment)
 
 
@@ -173,7 +174,7 @@ async def rollback_deployment(
     tenant_id: str,
     deployment_id: UUID,
     request: RollbackCreate,
-    response: Response,
+    response: Response = None,  # type: ignore[assignment]
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -192,7 +193,8 @@ async def rollback_deployment(
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e), headers={"Deprecation": "true"}) from e
     await db.commit()
-    response.headers.update(_deprecation_headers(tenant_id, rollback.api_id))
+    if response is not None:
+        response.headers.update(_deprecation_headers(tenant_id, rollback.api_id))
     return DeploymentResponse.model_validate(rollback)
 
 

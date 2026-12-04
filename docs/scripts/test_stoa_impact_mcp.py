@@ -200,6 +200,17 @@ def test_unknown_tool() -> None:
     assert "Unknown tool" in resp["result"]["content"][0]["text"]
 
 
+def test_unknown_rpc_method_returns_method_not_found() -> None:
+    conn = _fixture_db()
+    req = {"jsonrpc": "2.0", "id": "unknown-method-request", "method": "unknown/method"}
+
+    resp = srv.handle_request(conn, req)
+
+    assert resp is not None
+    assert resp["error"]["code"] == -32601
+    assert resp["id"] == req["id"]
+
+
 def test_tool_call_rejects_non_object_arguments() -> None:
     conn = _fixture_db()
     req = {

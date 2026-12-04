@@ -210,6 +210,22 @@ def test_parse_error_yields_rpc_error(monkeypatch) -> None:
     assert out["error"]["code"] == -32700
 
 
+def test_stdio_recovers_after_malformed_json(monkeypatch) -> None:
+    """Regression for CAB-2929: a malformed line must not end the stdio session."""
+    conn = _fixture_db()
+    stdin_lines = "{ not json\n" + json.dumps({"jsonrpc": "2.0", "id": 42, "method": "ping"}) + "\n"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin_lines))
+    buf = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", buf)
+    srv.serve_stdio(conn)
+    responses = [json.loads(line) for line in buf.getvalue().splitlines() if line.strip()]
+    assert len(responses) == 2
+    parse_error, ping = responses
+    assert parse_error["error"]["code"] == srv.RPC_PARSE_ERROR
+    assert parse_error["id"] is None
+    assert ping == {"jsonrpc": "2.0", "id": 42, "result": {}}
+
+
 def test_notification_no_response() -> None:
     conn = _fixture_db()
     resp = srv.handle_request(conn, {"jsonrpc": "2.0", "method": "notifications/initialized"})

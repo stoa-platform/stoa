@@ -17,8 +17,9 @@ from src.adapters.kong.mappers import map_policy_to_kong_plugin
         (30, 100, {"minute": 200}),
         (120, 101, {"minute": 50}),
         (120, 1, {"minute": 1}),
+        (7200, 241, {"minute": 2}),
     ],
-    ids=["second", "minute", "hour", "day", "sub-minute-window", "round-down", "minimum-one"],
+    ids=["second", "minute", "hour", "day", "sub-minute-window", "round-down", "minimum-one", "two-hour-window"],
 )
 def test_regression_cab_2956_kong_rate_limit_interval(
     interval: int, max_requests: int, expected_config: dict[str, int]

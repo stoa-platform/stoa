@@ -45,11 +45,12 @@ OPENSEARCH_PASSWORD=unused
 POSTGRES_PASSWORD=unused
 EOF
 
-# Shell variables take precedence over the fixture and the image tag defaults.
+# Shell variables take precedence over the fixture and the Compose defaults.
 while IFS='=' read -r name _; do
   unset "$name"
 done < "$env_file"
 unset COMPOSE_PROFILES STOA_GATEWAY_TAG STOA_API_TAG STOA_CONSOLE_TAG STOA_PORTAL_TAG
+unset PORT_API PORT_KEYCLOAK PORT_CONSOLE PORT_GATEWAY
 
 render_config() {
   docker compose --env-file "$env_file" -f docker-compose.yml -f docker-compose.demo.yml \
@@ -72,6 +73,22 @@ render_config demo | jq -e --arg namespace "$namespace" '
   | ($expected | to_entries[]) as $image
   | if $services[$image.key].image == "\($namespace)/\($image.value)" then true
     else error("Unexpected image for \($image.key)") end
+' >/dev/null
+
+# Regression check for the published portal's startup configuration.
+render_config demo | jq -e '
+  .services.portal.environment as $environment
+  | {
+      VITE_BASE_DOMAIN: "localhost",
+      VITE_ENVIRONMENT: "development",
+      VITE_API_URL: "http://localhost:8000",
+      VITE_KEYCLOAK_URL: "http://localhost:8080",
+      VITE_CONSOLE_URL: "http://localhost:3000",
+      VITE_MCP_URL: "http://localhost:8081"
+    }
+  | to_entries[] as $expected
+  | if $environment[$expected.key] == $expected.value then true
+    else error("Unexpected portal runtime value for \($expected.key)") end
 ' >/dev/null
 
 render_config '*' | jq -e '

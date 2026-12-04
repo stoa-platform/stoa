@@ -25,6 +25,14 @@ services:
     build: !reset null
     image: ghcr.io/stoa-platform/portal:${STOA_PORTAL_TAG:-1.6.4}
     container_name: !reset null
+    # The published image reads these settings when it starts.
+    environment:
+      VITE_BASE_DOMAIN: localhost
+      VITE_ENVIRONMENT: development
+      VITE_API_URL: http://localhost:${PORT_API:-8000}
+      VITE_KEYCLOAK_URL: http://localhost:${PORT_KEYCLOAK:-8080}
+      VITE_CONSOLE_URL: http://localhost:${PORT_CONSOLE:-3000}
+      VITE_MCP_URL: http://localhost:${PORT_GATEWAY:-8081}
 
   stoa-gateway:
     build: !reset null

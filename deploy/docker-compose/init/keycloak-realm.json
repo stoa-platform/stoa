@@ -665,6 +665,7 @@
       "redirectUris": [],
       "webOrigins": [],
       "defaultClientScopes": [
+        "basic",
         "web-origins",
         "acr",
         "profile",
@@ -722,6 +723,7 @@
         "http://localhost"
       ],
       "defaultClientScopes": [
+        "basic",
         "web-origins",
         "acr",
         "profile",
@@ -772,6 +774,7 @@
         "${PORTAL_ORIGIN}"
       ],
       "defaultClientScopes": [
+        "basic",
         "web-origins",
         "acr",
         "profile",
@@ -817,6 +820,7 @@
       "redirectUris": [],
       "webOrigins": [],
       "defaultClientScopes": [
+        "basic",
         "web-origins",
         "acr",
         "profile",

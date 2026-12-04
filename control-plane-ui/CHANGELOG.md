@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.14.0](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.9...control-plane-ui-v1.14.0) (2026-12-04)
+
+
+### Features
+
+* **control-plane:** deployment endpoints path (CAB-2975) ([#3552](https://github.com/stoa-platform/stoa/issues/3552)) ([a97bd9c](https://github.com/stoa-platform/stoa/commit/a97bd9cf19a3515eb70e5c3aec4988365e5bd03f))
+
 ## [1.13.9](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.8...control-plane-ui-v1.13.9) (2026-12-04)
 
 

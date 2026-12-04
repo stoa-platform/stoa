@@ -103,6 +103,23 @@ The default realm contains no user accounts. Create the first administrator with
 [the bootstrap runbook](../../docs/runbooks/first-admin-bootstrap.md). Registration
 requires an invitation by default; demo credentials must be generated on site.
 
+## Demo accounts
+
+```bash
+set -a; . ./.env; set +a   # provides KEYCLOAK_ADMIN_PASSWORD
+python3 scripts/demo_users.py
+```
+
+This creates `demo-admin` (`tenant-admin`) and `demo-consumer` (`viewer`) in the
+`stoa` realm and saves their usernames and generated passwords in `demo-users.txt`
+with mode `0600`. The file is created next to `.env` in the current directory, or
+in the Docker Compose directory if there is no local `.env`. Stdout shows only
+account status and the file path when passwords are saved. Use the file to sign
+in to the console and keep it out of Git.
+
+A rerun leaves existing accounts and their saved passwords unchanged. Use
+`--rotate` to replace the saved passwords and restore any missing demo role.
+
 ## Demo Data Seeding
 
 ```bash
@@ -201,7 +218,7 @@ docker compose up -d stoa-gateway
 
 ## Next Steps
 
-1. **Create a Tenant**: Login as `halliday` and create a new tenant
+1. **Sign in**: Create the demo accounts (see [Demo accounts](#demo-accounts)) and sign in to the console as `demo-admin`
 2. **Seed Demo Data**: Run `seed-all.sh` for a fully populated platform
 3. **Explore Grafana**: Check the 12 pre-configured dashboards
 4. **Try the Gateway**: Send requests through `http://localhost/gateway/health`

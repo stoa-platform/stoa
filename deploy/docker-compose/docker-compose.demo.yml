@@ -1,0 +1,96 @@
+# Requires Docker Compose 2.24.4 or newer for the merge tags below.
+# Copyright 2026 STOA Platform Authors
+# SPDX-License-Identifier: Apache-2.0
+# Use with -f docker-compose.yml -f docker-compose.demo.yml --profile demo.
+# Published images are pinned as tag@sha256 (literal, no interpolation).
+
+services:
+  postgres: {container_name: !reset null}
+  redpanda: {container_name: !reset null}
+  redpanda-init: {container_name: !reset null}
+  keycloak: {container_name: !reset null}
+
+  db-migrate:
+    build: !reset null
+    image: ghcr.io/stoa-platform/control-plane-api:1.17.7@sha256:6b0d5c881836775464cc2dda701b133f6352a64cee9a7fb4e9b982963c6dd2d1
+    container_name: !reset null
+  control-plane-api:
+    build: !reset null
+    image: ghcr.io/stoa-platform/control-plane-api:1.17.7@sha256:6b0d5c881836775464cc2dda701b133f6352a64cee9a7fb4e9b982963c6dd2d1
+    container_name: !reset null
+  control-plane-ui:
+    build: !reset null
+    image: ghcr.io/stoa-platform/control-plane-ui:1.13.8@sha256:0a87959d275a95203c0641e35cd3ea9b8c229c68585e894313b8375e1142c794
+    container_name: !reset null
+  portal:
+    build: !reset null
+    image: ghcr.io/stoa-platform/portal:1.6.4@sha256:bdb7bbd1edabdb23e9f42610b701221bc99a762119d256c6ba6a3152723b355b
+    container_name: !reset null
+    # Pass the base Compose build arguments to the published portal at startup.
+    environment:
+      VITE_BASE_DOMAIN: localhost
+      VITE_ENVIRONMENT: development
+      VITE_API_URL: http://localhost:${PORT_API:-8000}
+      VITE_KEYCLOAK_URL: http://localhost:${PORT_KEYCLOAK:-8080}
+      VITE_CONSOLE_URL: http://localhost:${PORT_CONSOLE:-3000}
+      VITE_MCP_URL: http://localhost:${PORT_GATEWAY:-8081}
+
+  stoa-gateway:
+    build: !reset null
+    image: ghcr.io/stoa-platform/stoa-gateway:0.9.50@sha256:32ad56e4579c7daa1f9b742008ac4098656bb5ef40399c3c54b48f080f0dc234
+    container_name: !reset null
+    # The published image lacks curl. Restore the healthcheck when the gateway ships its own probe.
+    healthcheck: !override
+      disable: true
+  stoa-gateway-link:
+    build: !reset null
+    image: ghcr.io/stoa-platform/stoa-gateway:0.9.50@sha256:32ad56e4579c7daa1f9b742008ac4098656bb5ef40399c3c54b48f080f0dc234
+    container_name: !reset null
+    healthcheck: !override
+      disable: true
+  link-backend: {container_name: !reset null}
+  link-proxy:
+    container_name: !reset null
+    depends_on:
+      stoa-gateway-link:
+        condition: service_started
+  stoa-gateway-connect:
+    build: !reset null
+    image: ghcr.io/stoa-platform/stoa-gateway:0.9.50@sha256:32ad56e4579c7daa1f9b742008ac4098656bb5ef40399c3c54b48f080f0dc234
+    container_name: !reset null
+    healthcheck: !override
+      disable: true
+  connect-proxy:
+    container_name: !reset null
+    depends_on:
+      stoa-gateway-connect:
+        condition: service_started
+  mock-backend: {container_name: !reset null}
+  echo-backend: {container_name: !reset null}
+  traffic-seeder:
+    container_name: !reset null
+    depends_on:
+      # The seeder waits for the gateway's HTTP health endpoint before using it.
+      stoa-gateway:
+        condition: service_started
+
+  nginx: {container_name: !reset null}
+  opensearch-security-init: {container_name: !reset null}
+  opensearch: {container_name: !reset null}
+  opensearch-dashboards: {container_name: !reset null}
+  opensearch-init: {container_name: !reset null}
+  prometheus: {container_name: !reset null}
+  data-prepper: {container_name: !reset null}
+  tempo: {container_name: !reset null}
+  grafana: {container_name: !reset null}
+  oauth2-proxy: {container_name: !reset null}
+  alertmanager: {container_name: !reset null}
+  loki: {container_name: !reset null}
+  promtail: {container_name: !reset null}
+  vault-agent: {container_name: !reset null}
+  openldap: {container_name: !reset null}
+  federation-gateway: {container_name: !reset null}
+  stoa-seeder:
+    build: !reset null
+    image: ghcr.io/stoa-platform/control-plane-api:1.17.7@sha256:6b0d5c881836775464cc2dda701b133f6352a64cee9a7fb4e9b982963c6dd2d1
+    container_name: !reset null

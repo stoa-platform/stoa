@@ -154,6 +154,18 @@ EOF
 # Additional edge cases — defensive coverage
 # =============================================================================
 
+@test "aggregate_scores ignores a present contract result when only three axes are expected" {
+    write_axis_result conformance 8
+    write_axis_result debt 8
+    write_axis_result attack_surface 8
+    write_axis_result contract_impact 0
+
+    run aggregate_scores "$TEST_TMPDIR" 0 3
+
+    [ "$status" -eq 0 ]
+    jq -e '.status == "APPROVED" and .score == 8 and .count == 3 and .errors == 0' <<< "$output"
+}
+
 @test "aggregate_scores: all 4 axes errored → exit 2, count=0" {
     write_empty_axis_result conformance
     write_empty_axis_result debt

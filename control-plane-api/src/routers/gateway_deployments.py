@@ -186,7 +186,7 @@ async def list_catalog_entries(
 
     result = await db.execute(
         select(APICatalog.id, APICatalog.api_name, APICatalog.tenant_id, APICatalog.version)
-        .where(APICatalog.status == "active")
+        .where(APICatalog.status.in_(("ready", "published", "active")), APICatalog.deleted_at.is_(None))
         .order_by(APICatalog.api_name)
         .limit(200)
     )

@@ -13,6 +13,7 @@ import { http, HttpResponse } from 'msw';
 import { APICatalog } from '../../pages/apis/APICatalog';
 import { useAPIs } from '../../hooks/useAPIs';
 import i18n from '../../i18n';
+import { mockApis } from '../../test/mocks/data';
 import { server } from '../../test/mocks/server';
 import { createAuthMock, renderWithProviders } from '../../test/helpers';
 
@@ -125,6 +126,48 @@ describe('regression/CAB-1917 catalog load error', () => {
 
     const catalog = await screen.findByRole('list', { name: 'API catalog' });
     expect(within(catalog).getByText('weather-api')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Failed to load APIs' })).not.toBeInTheDocument();
+  });
+
+  it('retries the same catalog search after a filtered request returns HTTP 500', async () => {
+    const search = 'weather';
+    const [matchingApi] = mockApis;
+    const requestedSearches: (string | null)[] = [];
+    let shouldFailSearch = true;
+    server.use(
+      http.get(CATALOG_URL, ({ request }) => {
+        const requestedSearch = new URL(request.url).searchParams.get('search');
+        requestedSearches.push(requestedSearch);
+
+        if (requestedSearch !== search) return emptyCatalog();
+        if (shouldFailSearch) {
+          shouldFailSearch = false;
+          return new HttpResponse(null, { status: 500 });
+        }
+
+        return HttpResponse.json({ apis: [matchingApi], total: 1, page: 1, page_size: 12 });
+      })
+    );
+    const user = userEvent.setup();
+
+    renderWithProviders(<APICatalog />, { route: '/apis' });
+
+    expect(await screen.findByRole('heading', { name: 'No APIs Found' })).toBeInTheDocument();
+    expect(requestedSearches).toEqual([null]);
+
+    await user.type(
+      screen.getByRole('textbox', { name: 'Search APIs by name or description...' }),
+      search
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Failed to load APIs' })).toBeInTheDocument();
+    expect(requestedSearches).toEqual([null, search]);
+
+    await user.click(screen.getByRole('button', { name: 'Try Again' }));
+
+    const catalog = await screen.findByRole('list', { name: 'API catalog' });
+    expect(requestedSearches).toEqual([null, search, search]);
+    expect(within(catalog).getByText(matchingApi.name)).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Failed to load APIs' })).not.toBeInTheDocument();
   });
 

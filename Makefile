@@ -122,7 +122,7 @@ check-docs: ## Validate README Quick Start commands are consistent
 demo: ## Run the local agent-roles preview demo (Docker required)
 	$(MAKE) -C examples/agent-roles demo
 
-demo-up: ## Start the local demo with published images (Docker required)
+demo-up: ## Start the local demo with published images (Docker Compose 2.24.4+)
 	@./scripts/demo/demo-up.sh
 
 demo-down: ## Stop the local demo (set VOLUMES=1 to remove volumes)

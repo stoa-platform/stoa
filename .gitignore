@@ -36,6 +36,7 @@ Thumbs.db
 
 # Secrets
 .env
+**/demo-users.txt
 .env*.local
 *.pem
 *.key

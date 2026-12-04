@@ -186,10 +186,15 @@ async fn initialize_returns_json_when_accept_is_json_only() {
 
 #[tokio::test]
 async fn initialize_returns_json_for_wildcard_accept() {
-    let app = TestApp::new();
+    let app = TestApp::with_mcp_auth().await;
     let request_id = 7;
     let (status, headers, body) = app
-        .post_raw("/mcp/sse", &initialize_body(request_id), Some("*/*"), None)
+        .post_raw(
+            "/mcp/sse",
+            &initialize_body(request_id),
+            Some("*/*"),
+            Some(app.mcp_token()),
+        )
         .await;
 
     assert_eq!(status, axum::http::StatusCode::OK);
@@ -197,10 +202,14 @@ async fn initialize_returns_json_for_wildcard_accept() {
         content_type(&headers).split(';').next(),
         Some("application/json")
     );
-    regression_assert_initialize_result(&body, request_id);
+    assert!(
+        headers.get("mcp-session-id").is_some(),
+        "Mcp-Session-Id must be present on the authenticated initialize response"
+    );
+    regression_assert_jsonrpc_result(&body, request_id);
 }
 
-fn regression_assert_initialize_result(body: &str, request_id: i64) {
+fn regression_assert_jsonrpc_result(body: &str, request_id: i64) {
     let parsed: Value = serde_json::from_str(body).expect("body must parse as JSON");
     assert_eq!(parsed["jsonrpc"], "2.0");
     assert_eq!(parsed["id"], json!(request_id));

@@ -38,10 +38,11 @@
 
 set -euo pipefail
 
-# stoa-quickstart commit the benchmark runs from: main of 2026-11-24
-# (stoa-quickstart#8, no release tag). Must match the `ref:` of the
-# "Checkout quickstart benchmark" step in .github/workflows/benchmark.yml.
-readonly DX_QUICKSTART_SHA=86b7581acf9f52fc08bb559990f7e6b0eb62cc55
+# stoa-quickstart commit the benchmark runs from. TEMPORARY pin: head of
+# stoa-quickstart#9 (not merged yet, 2026-12-04); replace with the merge
+# commit SHA of that PR before this PR is marked ready. Must match the `ref:`
+# of the "Checkout quickstart benchmark" step in .github/workflows/benchmark.yml.
+readonly DX_QUICKSTART_SHA=c95dc0c1328d5bc565e1070d5fad47ce410b03b9
 
 # Median of exactly 3 non-negative decimal values: sort, take the middle one.
 # The value is printed unchanged (no reformatting).

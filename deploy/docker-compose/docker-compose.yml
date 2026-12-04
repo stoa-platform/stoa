@@ -215,6 +215,12 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-stoa}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required (set in .env or Vault)}@postgres:5432/${POSTGRES_DB:-stoa_platform}
       # Keycloak: KEYCLOAK_URL is the public issuer found in browser tokens;
       # KEYCLOAK_INTERNAL_URL is used for backend-to-Keycloak calls.
+      # Known limitation: Keycloak has no fixed KC_HOSTNAME, so `iss` follows
+      # the request Host. Tokens requested in-network (http://keycloak:8080,
+      # including through the gateway /oauth/token proxy) carry
+      # iss=http://keycloak:8080/realms/stoa and are rejected here. Request
+      # tokens through http://localhost:${PORT_KEYCLOAK} instead.
+      # Checked by test/test-compose-issuer.sh (live mode).
       KEYCLOAK_URL: http://localhost:${PORT_KEYCLOAK:-8080}
       KEYCLOAK_INTERNAL_URL: http://keycloak:8080
       KEYCLOAK_REALM: stoa
@@ -347,6 +353,9 @@ services:
       STOA_HOST: "0.0.0.0"
       STOA_CONTROL_PLANE_URL: http://control-plane-api:8000
       # Public issuer (browser tokens) vs in-network discovery and JWKS URL.
+      # Known limitation (see control-plane-api): tokens from the /oauth/token
+      # proxy and the /.well-known/openid-configuration `issuer` still use the
+      # in-network host until the proxy forwards the public Host.
       STOA_KEYCLOAK_URL: http://localhost:${PORT_KEYCLOAK:-8080}
       STOA_KEYCLOAK_INTERNAL_URL: http://keycloak:8080
       STOA_KEYCLOAK_REALM: stoa

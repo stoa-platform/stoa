@@ -12,15 +12,31 @@
 #     (default port and PORT_KEYCLOAK=18080);
 #   - their internal URL is http://keycloak:8080;
 #   - the public value never uses the internal host name;
-#   - no other KEYCLOAK-related value changed compared with the HEAD version of
-#     the compose file (skipped, with a SKIPPED line, outside a git checkout).
+#   - no other KEYCLOAK-related value changed compared with the compose file at
+#     BASE_REF (skipped, with a SKIPPED line, outside a git checkout).
+#     BASE_REF defaults to `git merge-base HEAD origin/main` (then `main`), so
+#     the comparison stays meaningful once the change itself is committed.
+#
+# Live mode (STOA_ISSUER_LIVE=1, needs a running stack and curl) also checks
+# Keycloak itself:
+#   - the issuer announced through the browser address equals the public
+#     issuer rendered for the backends;
+#   - known limitation: Keycloak has no fixed hostname, so a request made with
+#     the in-network Host (keycloak:8080, as the gateway token proxy does) gets
+#     the in-network issuer, which the backends reject. The check reports it
+#     with a KNOWN-LIMITATION line and fails if the behaviour is anything else,
+#     so the documentation gets updated once it is fixed.
 #
 # Required secrets are filled with throwaway dummy values in a temporary env
 # file that is deleted on exit.
 #
+# This script is run manually; no CI workflow calls it yet.
+#
 # Usage:
 #   bash deploy/docker-compose/test/test-compose-issuer.sh
-# Requires: Docker Compose v2 and jq.
+#   BASE_REF=<git-ref> bash deploy/docker-compose/test/test-compose-issuer.sh
+#   STOA_ISSUER_LIVE=1 bash deploy/docker-compose/test/test-compose-issuer.sh
+# Requires: Docker Compose v2 and jq (plus curl in live mode).
 # =============================================================================
 
 set -euo pipefail
@@ -50,15 +66,22 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 ENV_FILE="$WORK_DIR/dummy.env"
 
 # -----------------------------------------------------------------------------
-# Baseline compose file from HEAD (optional)
+# Baseline compose file from BASE_REF (optional)
 # -----------------------------------------------------------------------------
 HEAD_FILE=""
 if command -v git >/dev/null 2>&1 \
   && git -C "$COMPOSE_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  if [ -z "${BASE_REF:-}" ]; then
+    BASE_REF="$(git -C "$COMPOSE_DIR" merge-base HEAD origin/main 2>/dev/null \
+      || git -C "$COMPOSE_DIR" merge-base HEAD main 2>/dev/null || true)"
+    [ -n "$BASE_REF" ] \
+      || die "cannot find a base commit (origin/main or main); set BASE_REF"
+  fi
   REL_PATH="$(git -C "$COMPOSE_DIR" rev-parse --show-prefix)docker-compose.yml"
-  HEAD_FILE="$WORK_DIR/docker-compose.head.yml"
-  git -C "$COMPOSE_DIR" show "HEAD:$REL_PATH" > "$HEAD_FILE" \
-    || die "cannot read HEAD:$REL_PATH"
+  HEAD_FILE="$WORK_DIR/docker-compose.base.yml"
+  git -C "$COMPOSE_DIR" show "$BASE_REF:$REL_PATH" > "$HEAD_FILE" \
+    || die "cannot read $BASE_REF:$REL_PATH"
+  echo "[INFO] comparing with $BASE_REF"
 fi
 
 # -----------------------------------------------------------------------------
@@ -194,23 +217,74 @@ check_port() {
   done
 
   if [ -z "$HEAD_FILE" ]; then
-    echo "[SKIPPED] $label comparison with HEAD: not inside a git checkout"
+    echo "[SKIPPED] $label comparison with base: not inside a git checkout"
     return 0
   fi
 
-  local head_out="$WORK_DIR/head-${port}.json"
+  local head_out="$WORK_DIR/base-${port}.json"
   render "$HEAD_FILE" "$head_out" "$port_arg"
   jq -S "$KC_FILTER" "$out" > "$WORK_DIR/kc-current-${port}.json"
-  jq -S "$KC_FILTER" "$head_out" > "$WORK_DIR/kc-head-${port}.json"
-  if diff -u "$WORK_DIR/kc-head-${port}.json" "$WORK_DIR/kc-current-${port}.json"; then
-    pass "$label no other KEYCLOAK value changed compared with HEAD"
+  jq -S "$KC_FILTER" "$head_out" > "$WORK_DIR/kc-base-${port}.json"
+  if diff -u "$WORK_DIR/kc-base-${port}.json" "$WORK_DIR/kc-current-${port}.json"; then
+    pass "$label no other KEYCLOAK value changed compared with $BASE_REF"
   else
-    fail "$label other KEYCLOAK values changed compared with HEAD (diff above)"
+    fail "$label other KEYCLOAK values changed compared with $BASE_REF (diff above)"
+  fi
+}
+
+# -----------------------------------------------------------------------------
+# Live checks against a running stack (opt-in)
+# -----------------------------------------------------------------------------
+discovery_issuer() {
+  # discovery_issuer <base-url> [host-header]
+  local url="$1/realms/stoa/.well-known/openid-configuration"
+  if [ -n "${2:-}" ]; then
+    curl -fsS --max-time 10 -H "Host: $2" "$url" | jq -r '.issuer // ""'
+  else
+    curl -fsS --max-time 10 "$url" | jq -r '.issuer // ""'
+  fi
+}
+
+check_live() {
+  if [ "${STOA_ISSUER_LIVE:-0}" != "1" ]; then
+    echo "[SKIPPED] live issuer checks: set STOA_ISSUER_LIVE=1 with the stack running"
+    return 0
+  fi
+  command -v curl >/dev/null 2>&1 || die "curl is required in live mode"
+
+  local port="${PORT_KEYCLOAK:-8080}"
+  local base="http://localhost:${port}"
+  local out="$WORK_DIR/live-${port}.json"
+  render "$COMPOSE_FILE" "$out" "${PORT_KEYCLOAK:-}"
+
+  local expected
+  expected="$(env_value "$out" "$API_SERVICE" "KEYCLOAK_URL")/realms/stoa"
+
+  local browser_iss internal_iss
+  browser_iss="$(discovery_issuer "$base")" \
+    || die "cannot reach Keycloak at $base (is the stack running?)"
+  if [ "$browser_iss" = "$expected" ]; then
+    pass "live browser-address issuer = $browser_iss"
+  else
+    fail "live browser-address issuer = '$browser_iss' (expected '$expected')"
+  fi
+
+  internal_iss="$(discovery_issuer "$base" "keycloak:8080")" \
+    || die "cannot query Keycloak with the in-network Host header"
+  if [ "$internal_iss" = "$expected" ]; then
+    pass "live in-network issuer matches the public issuer (limitation resolved; update the docs)"
+  elif [ "$internal_iss" = "${INTERNAL_URL}/realms/stoa" ]; then
+    echo "[KNOWN-LIMITATION] in-network tokens carry iss=$internal_iss;" \
+      "the API and gateway accept only $expected"
+    pass "live in-network issuer behaves as documented"
+  else
+    fail "live in-network issuer = '$internal_iss' (unexpected)"
   fi
 }
 
 check_port ""
 check_port "18080"
+check_live
 
 echo ""
 echo "Results: ${PASS} passed, ${FAIL} failed"

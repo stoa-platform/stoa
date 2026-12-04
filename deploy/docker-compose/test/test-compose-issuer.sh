@@ -22,8 +22,9 @@
 #   - the issuer announced through the browser address equals the public
 #     issuer rendered for the backends;
 #   - known limitation: Keycloak has no fixed hostname, so a request made with
-#     the in-network Host (keycloak:8080, as the gateway token proxy does) gets
-#     the in-network issuer, which the backends reject. The check reports it
+#     the in-network Host (keycloak:8080, as the gateway token proxy, the
+#     traffic-seeder and in-network scripts do) gets the in-network issuer,
+#     which the backends reject. The check reports it
 #     with a KNOWN-LIMITATION line and fails if the behaviour is anything else,
 #     so the documentation gets updated once it is fixed.
 #

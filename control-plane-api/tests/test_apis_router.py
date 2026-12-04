@@ -92,6 +92,24 @@ class TestListAPIs:
         assert resp.status_code == 503
         assert "temporarily unavailable" in resp.json()["detail"]
 
+    def test_list_returns_503_when_runtime_summary_load_fails(
+        self, client_as_tenant_admin: TestClient, mock_db_session: AsyncMock
+    ) -> None:
+        api = _mock_catalog_api()
+        with (
+            patch(f"{CATALOG_REPO_PATH}.get_portal_apis", return_value=([api], 1)) as read_catalog,
+            patch(
+                "src.routers.apis.load_api_runtime_deployment_summaries",
+                side_effect=RuntimeError("Failed to load runtime summaries"),
+            ) as load_summaries,
+        ):
+            resp = client_as_tenant_admin.get("/v1/tenants/acme/apis")
+
+        read_catalog.assert_awaited_once()
+        load_summaries.assert_awaited_once_with(mock_db_session, [api.id])
+        assert resp.status_code == 503
+        assert resp.json()["detail"] == "API listing temporarily unavailable. Please try again later."
+
     def test_other_tenant_forbidden(self, app_with_other_tenant, client_as_other_tenant):
         with patch(CATALOG_REPO_PATH) as MockRepo:
             MockRepo.return_value.get_portal_apis = AsyncMock(return_value=([], 0))

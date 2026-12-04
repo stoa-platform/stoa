@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { renderHook, act } from '@testing-library/react';
+import { renderHook, act, waitFor } from '@testing-library/react';
 import { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
@@ -100,6 +100,22 @@ describe('AuthContext', () => {
     expect(result.current.user?.email).toBe('parzival@oasis.gg');
     expect(result.current.user?.roles).toContain('cpi-admin');
     expect(result.current.isReady).toBe(true);
+  });
+
+  it('uses the OIDC profile subject when the access token has no subject', async () => {
+    const payload = { realm_access: { roles: ['devops'] } };
+    mockOidcState.isAuthenticated = true;
+    mockOidcState.user = {
+      access_token: `header.${btoa(JSON.stringify(payload))}.signature`,
+      profile: { sub: 'oidc-profile-user' },
+    };
+
+    const { result } = renderHook(() => useAuth(), { wrapper: createWrapper() });
+
+    await waitFor(() => {
+      expect(result.current.user?.id).toBe('oidc-profile-user');
+      expect(result.current.user?.roles).toEqual(['devops']);
+    });
   });
 
   it('sets auth token on API services when authenticated', () => {

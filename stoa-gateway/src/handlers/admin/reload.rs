@@ -428,7 +428,7 @@ mod tests {
     }
 
     fn route_json(id: &str, prefix: &str, contract_key: Option<&str>) -> serde_json::Value {
-        let mut route = serde_json::json!({
+        serde_json::json!({
             "id": id,
             "name": id,
             "tenant_id": "demo",
@@ -436,16 +436,13 @@ mod tests {
             "backend_url": "https://backend.test",
             "methods": ["GET"],
             "spec_hash": "abc123",
-            "activated": true
-        });
-        if let Some(key) = contract_key {
-            route["contract_key"] = serde_json::json!(key);
-        }
-        route
+            "activated": true,
+            "contract_key": contract_key
+        })
     }
 
     async fn stub_cp(
-        routes: serde_json::Value,
+        routes: Vec<serde_json::Value>,
         state_path: Option<std::path::PathBuf>,
     ) -> (MockServer, AppState) {
         let mock_server = MockServer::start().await;
@@ -462,26 +459,16 @@ mod tests {
         (mock_server, state)
     }
 
-    fn seed(state: &AppState, id: &str, prefix: &str, contract_key: Option<&str>) {
-        let value = route_json(id, prefix, contract_key);
-        let route: crate::routes::ApiRoute = serde_json::from_value(value).unwrap();
-        state.route_registry.upsert(route);
-    }
-
-    async fn reload(state: &AppState) -> usize {
-        match reload_routes_from_cp(state).await {
-            Ok(count) => count,
-            Err(e) => panic!("reload failed: {e}"),
-        }
+    fn seed(state: &AppState, id: &str, prefix: &str, key: Option<&str>) {
+        state.route_registry.upsert(serde_json::from_value(route_json(id, prefix, key)).unwrap());
     }
 
     #[tokio::test]
     async fn reload_keeps_contract_routes_absent_from_control_plane_list() {
-        let cp_routes = serde_json::json!([route_json("cp-1", "/apis/cp", None)]);
-        let (_cp, state) = stub_cp(cp_routes, None).await;
+        let (_cp, state) = stub_cp(vec![route_json("cp-1", "/apis/cp", None)], None).await;
         seed(&state, "contract-1", "/apis/demo/catalog", Some("demo:catalog"));
 
-        assert_eq!(reload(&state).await, 2);
+        assert_eq!(reload_routes_from_cp(&state).await.unwrap(), 2);
 
         let registry = &state.route_registry;
         assert!(registry.get("cp-1").is_some());
@@ -491,11 +478,10 @@ mod tests {
 
     #[tokio::test]
     async fn reload_control_plane_route_wins_over_contract_route_with_same_id() {
-        let cp_routes = serde_json::json!([route_json("shared", "/apis/cp", None)]);
-        let (_cp, state) = stub_cp(cp_routes, None).await;
+        let (_cp, state) = stub_cp(vec![route_json("shared", "/apis/cp", None)], None).await;
         seed(&state, "shared", "/apis/demo/catalog", Some("demo:catalog"));
 
-        assert_eq!(reload(&state).await, 1);
+        assert_eq!(reload_routes_from_cp(&state).await.unwrap(), 1);
 
         let registry = &state.route_registry;
         let route = registry.get("shared").unwrap();
@@ -506,12 +492,11 @@ mod tests {
 
     #[tokio::test]
     async fn reload_drops_non_contract_routes_missing_from_control_plane_list() {
-        let cp_routes = serde_json::json!([route_json("cp-1", "/apis/cp", None)]);
-        let (_cp, state) = stub_cp(cp_routes, None).await;
+        let (_cp, state) = stub_cp(vec![route_json("cp-1", "/apis/cp", None)], None).await;
         seed(&state, "admin-1", "/apis/admin", None);
         seed(&state, "cp-old", "/apis/old", None);
 
-        assert_eq!(reload(&state).await, 1);
+        assert_eq!(reload_routes_from_cp(&state).await.unwrap(), 1);
 
         let registry = &state.route_registry;
         assert!(registry.get("cp-1").is_some());
@@ -519,8 +504,6 @@ mod tests {
         assert!(registry.get("cp-old").is_none());
     }
 
-    /// Build connected state whose snapshot holds one published contract
-    /// served under `/apis/demo/catalog/tx`, then restore it.
     async fn restored_state(dir: &std::path::Path) -> (MockServer, AppState) {
         use crate::uac::schema::{ContractStatus, UacContractSpec, UacEndpoint};
 
@@ -538,12 +521,10 @@ mod tests {
             output_schema: None,
             llm: None,
         }];
-        let body = serde_json::to_string(&[spec]).unwrap();
-        std::fs::write(&snapshot, body).unwrap();
+        std::fs::write(&snapshot, serde_json::to_string(&[spec]).unwrap()).unwrap();
 
-        let (cp, state) = stub_cp(serde_json::json!([]), Some(snapshot)).await;
-        let restored = super::super::restore_contracts(&state).await;
-        assert!(restored.is_ok(), "restore failed: {restored:?}");
+        let (cp, state) = stub_cp(vec![], Some(snapshot)).await;
+        super::super::restore_contracts(&state).await.unwrap();
         (cp, state)
     }
 
@@ -552,9 +533,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (_cp, state) = restored_state(dir.path()).await;
         let restored = state.route_registry.count();
-        assert!(restored > 0);
 
-        assert_eq!(reload(&state).await, restored);
+        assert_eq!(reload_routes_from_cp(&state).await.unwrap(), restored);
 
         let served = state.route_registry.find_by_path("/apis/demo/catalog/tx");
         assert!(served.is_some_and(|route| route.contract_key.is_some()));
@@ -567,7 +547,7 @@ mod tests {
         let restored = state.route_registry.count();
 
         for _ in 0..3 {
-            assert_eq!(reload(&state).await, restored);
+            assert_eq!(reload_routes_from_cp(&state).await.unwrap(), restored);
             let served = state.route_registry.find_by_path("/apis/demo/catalog/tx");
             assert!(served.is_some());
         }

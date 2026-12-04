@@ -64,13 +64,13 @@ namespace=ghcr.io/stoa-platform
 render_config demo | jq -e --arg namespace "$namespace" '
   .services
   | {
-      "db-migrate": "control-plane-api:1.17.7",
-      "control-plane-api": "control-plane-api:1.17.7",
-      "control-plane-ui": "control-plane-ui:1.13.8",
-      "portal": "portal:1.6.4",
-      "stoa-gateway": "stoa-gateway:0.9.50",
-      "stoa-gateway-link": "stoa-gateway:0.9.50",
-      "stoa-gateway-connect": "stoa-gateway:0.9.50"
+      "db-migrate": "control-plane-api:1.17.7@sha256:6b0d5c881836775464cc2dda701b133f6352a64cee9a7fb4e9b982963c6dd2d1",
+      "control-plane-api": "control-plane-api:1.17.7@sha256:6b0d5c881836775464cc2dda701b133f6352a64cee9a7fb4e9b982963c6dd2d1",
+      "control-plane-ui": "control-plane-ui:1.13.8@sha256:0a87959d275a95203c0641e35cd3ea9b8c229c68585e894313b8375e1142c794",
+      "portal": "portal:1.6.4@sha256:bdb7bbd1edabdb23e9f42610b701221bc99a762119d256c6ba6a3152723b355b",
+      "stoa-gateway": "stoa-gateway:0.9.50@sha256:32ad56e4579c7daa1f9b742008ac4098656bb5ef40399c3c54b48f080f0dc234",
+      "stoa-gateway-link": "stoa-gateway:0.9.50@sha256:32ad56e4579c7daa1f9b742008ac4098656bb5ef40399c3c54b48f080f0dc234",
+      "stoa-gateway-connect": "stoa-gateway:0.9.50@sha256:32ad56e4579c7daa1f9b742008ac4098656bb5ef40399c3c54b48f080f0dc234"
     } as $expected
   | . as $services
   | ($expected | to_entries[]) as $image
@@ -109,11 +109,11 @@ render_config '*' | jq -e '
     else true end
 ' >/dev/null
 
-STOA_GATEWAY_TAG=0.9.51 PORT_API=18000 render_config demo | jq -e --arg namespace "$namespace" '
+# Image tags are pinned by digest, so STOA_*_TAG interpolation is not used.
+# A remapped PORT_API must still reach the published portal at runtime.
+PORT_API=18000 render_config demo | jq -e '
   .services
-  | if .["stoa-gateway"].image != "\($namespace)/stoa-gateway:0.9.51" then
-      error("The gateway image ignored STOA_GATEWAY_TAG")
-    elif .portal.environment.VITE_API_URL != "http://localhost:18000" then
+  | if .portal.environment.VITE_API_URL != "http://localhost:18000" then
       error("The portal API URL ignored PORT_API")
     else true end
 ' >/dev/null

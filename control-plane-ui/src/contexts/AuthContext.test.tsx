@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { renderHook, act, waitFor } from '@testing-library/react';
+import { renderHook, act } from '@testing-library/react';
 import { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
@@ -42,12 +42,14 @@ function createWrapper() {
   );
 }
 
-// Helper: create a fake OIDC user with JWT access_token containing roles
+function createAccessToken(roles: string[], sub?: string) {
+  const payload = { realm_access: { roles }, sub };
+  return `header.${btoa(JSON.stringify(payload))}.signature`;
+}
+
 function createOidcUser(roles: string[], name = 'Parzival', email = 'parzival@oasis.gg') {
-  const payload = { realm_access: { roles }, sub: 'user-1' };
-  const fakeJwt = `header.${btoa(JSON.stringify(payload))}.signature`;
   return {
-    access_token: fakeJwt,
+    access_token: createAccessToken(roles, 'user-1'),
     profile: { sub: 'user-1', email, name, preferred_username: name.toLowerCase() },
   };
 }
@@ -103,19 +105,32 @@ describe('AuthContext', () => {
   });
 
   it('uses the OIDC profile subject when the access token has no subject', async () => {
-    const payload = { realm_access: { roles: ['devops'] } };
     mockOidcState.isAuthenticated = true;
     mockOidcState.user = {
-      access_token: `header.${btoa(JSON.stringify(payload))}.signature`,
+      access_token: createAccessToken(['devops']),
       profile: { sub: 'oidc-profile-user' },
     };
 
-    const { result } = renderHook(() => useAuth(), { wrapper: createWrapper() });
+    const { result } = await act(async () =>
+      renderHook(() => useAuth(), { wrapper: createWrapper() })
+    );
 
-    await waitFor(() => {
-      expect(result.current.user?.id).toBe('oidc-profile-user');
-      expect(result.current.user?.roles).toEqual(['devops']);
-    });
+    expect(result.current.user?.id).toBe('oidc-profile-user');
+    expect(result.current.user?.roles).toEqual(['devops']);
+  });
+
+  it('uses the OIDC profile subject even when the access token has a different subject', async () => {
+    mockOidcState.isAuthenticated = true;
+    mockOidcState.user = {
+      access_token: createAccessToken(['devops'], 'token-user'),
+      profile: { sub: 'oidc-profile-user' },
+    };
+
+    const { result } = await act(async () =>
+      renderHook(() => useAuth(), { wrapper: createWrapper() })
+    );
+
+    expect(result.current.user?.id).toBe('oidc-profile-user');
   });
 
   it('sets auth token on API services when authenticated', () => {

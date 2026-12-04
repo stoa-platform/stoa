@@ -531,7 +531,6 @@ class ApiService {
     return deploymentsClient.create(tenantId, request);
   }
 
-  /** @deprecated Legacy rollback. Lifecycle deployment targets the current API version. */
   async rollbackDeployment(
     tenantId: string,
     deploymentId: string,

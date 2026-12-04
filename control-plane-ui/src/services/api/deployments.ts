@@ -38,7 +38,6 @@ export const deploymentsClient = {
     return data;
   },
 
-  /** @deprecated Legacy rollback. Lifecycle deployment targets the current API version. */
   async rollback(
     tenantId: string,
     deploymentId: string,

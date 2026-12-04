@@ -43,7 +43,6 @@ def _demo_mode_enabled(request: Request | None) -> bool:
 
 def _deprecation_headers(tenant_id: str, api_id: str) -> dict[str, str]:
     successor = f"/v1/tenants/{quote(tenant_id, safe='')}/apis/{quote(api_id, safe='')}/lifecycle/deployments"
-    # Match the existing deprecation header used by subscription key validation.
     return {"Deprecation": "true", "Link": f'<{successor}>; rel="successor-version"'}
 
 
@@ -141,8 +140,7 @@ async def create_deployment(
             gateway_id=request.gateway_id,
         )
     except LifecycleDeploymentPathError as e:
-        headers = _deprecation_headers(tenant_id, request.api_id)
-        raise HTTPException(status_code=409, detail=str(e), headers=headers) from e
+        raise HTTPException(409, str(e), headers=_deprecation_headers(tenant_id, request.api_id)) from e
     await db.commit()
 
     if _demo_mode_enabled(http_request) and request.gateway_id:

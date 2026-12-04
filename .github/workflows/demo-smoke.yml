@@ -35,6 +35,7 @@ jobs:
     env:
       DEMO_SMOKE_BLOCKING: ${{ inputs.blocking || vars.DEMO_SMOKE_BLOCKING || 'false' }}
       STOA_DISABLE_AUTH: "true"
+      DEMO_MODE_HEADER: "true"
       GATEWAY_URL: http://localhost:8081
 
     steps:

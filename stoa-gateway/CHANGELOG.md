@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.52](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.51...stoa-gateway-v0.9.52) (2026-12-04)
+
+
+### Bug Fixes
+
+* **gateway:** keep contract routes control plane route table (CAB-2990) ([#3535](https://github.com/stoa-platform/stoa/issues/3535)) ([866fd7d](https://github.com/stoa-platform/stoa/commit/866fd7d95789251d29b4c45c57c358deae0569a9))
+
 ## [0.9.51](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.50...stoa-gateway-v0.9.51) (2026-12-04)
 
 

@@ -348,6 +348,21 @@ async fn test_capability_parity_all_advertised_capabilities_have_handlers() {
 // Batch Request Support (MCP 2025-03-26)
 // ============================================================
 
+/// Pins current behavior. JSON-RPC 2.0 §6 expects a single -32600 Invalid Request
+/// error object for an empty batch; update this test if the gateway is aligned with the spec.
+#[tokio::test]
+async fn empty_batch_returns_empty_json_array() {
+    async fn regression_empty_batch_returns_empty_json_array() {
+        let app = TestApp::with_mcp_auth().await;
+        let (status, resp) = jsonrpc_batch(&app, json!([])).await;
+
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(resp, json!([]));
+    }
+
+    regression_empty_batch_returns_empty_json_array().await;
+}
+
 #[tokio::test]
 async fn test_batch_with_new_methods() {
     let app = TestApp::with_mcp_auth().await;

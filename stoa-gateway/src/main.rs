@@ -2,6 +2,8 @@
 //!
 //! MCP-native API Gateway bridging legacy systems to AI agents.
 
+mod healthcheck;
+
 use std::net::{IpAddr, SocketAddr};
 use tokio::net::TcpListener;
 use tracing::{error, info, warn};
@@ -19,6 +21,13 @@ use stoa_gateway::state::AppState;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "healthcheck")
+    {
+        std::process::exit(healthcheck::run().await);
+    }
+
     // Load configuration first (needed for OTel endpoint)
     let config = Config::load()?;
     config

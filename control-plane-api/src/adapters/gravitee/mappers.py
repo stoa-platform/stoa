@@ -64,8 +64,8 @@ def map_policy_to_gravitee_plan(policy_spec: dict, api_name: str) -> dict:
     policy_id = policy_spec.get("id", "")
 
     if policy_type == "rate_limit":
-        max_requests = config.get("maxRequests", 100)
-        interval = config.get("intervalSeconds", 60)
+        max_requests = config.get("maxRequests", config.get("max_requests", 100))
+        interval = config.get("intervalSeconds", config.get("window_seconds", 60))
         # Gravitee rate-limit uses "limit" and "periodTime" + "periodTimeUnit"
         if interval <= 1:
             period_time, period_unit = 1, "SECONDS"

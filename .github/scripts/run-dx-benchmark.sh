@@ -3,6 +3,11 @@
 #
 # Usage: run-dx-benchmark.sh <quickstart-dir> [benchmark.sh args...]
 #
+# <quickstart-dir> must be a stoa-quickstart git checkout at exactly
+# DX_QUICKSTART_SHA (below). Any other commit, or a HEAD that cannot be read,
+# is refused before anything is patched or run. The DX Benchmark workflow
+# checks out the same commit; keep both in sync.
+#
 # benchmark.sh lives in stoa-platform/stoa-quickstart and measures the warm
 # start once. On shared runners that single sample is noisy, so this wrapper
 # patches a temporary copy of the script (the checkout is left untouched):
@@ -13,6 +18,16 @@
 #     table.
 # Cold start and First API are untouched (one measurement each, same order).
 #
+# Output streams:
+#   - stdout carries metric lines only: the cold, warm (x3) and first API
+#     measurement lines, the warm start median line, the results table and
+#     the overall PASS/FAIL verdict. Lines are kept by allow-list
+#     (dx_is_metric_line); anything else is dropped from stdout. The workflow
+#     sends only stdout to the job summary and the artifact.
+#   - stderr carries the full benchmark output (machine profile, progress,
+#     docker compose ps/logs printed by upstream dump_diagnostics, errors)
+#     plus the wrapper's own messages. In CI it only reaches the step log.
+#
 # If upstream benchmark.sh no longer contains the exact blocks expected below,
 # the wrapper fails before running anything instead of silently falling back
 # to a single warm start sample. Update the expected blocks here when the
@@ -22,6 +37,11 @@
 # (used by .github/scripts/tests/test-run-dx-benchmark.sh).
 
 set -euo pipefail
+
+# stoa-quickstart commit the benchmark runs from: main of 2026-11-24
+# (stoa-quickstart#8, no release tag). Must match the `ref:` of the
+# "Checkout quickstart benchmark" step in .github/workflows/benchmark.yml.
+readonly DX_QUICKSTART_SHA=86b7581acf9f52fc08bb559990f7e6b0eb62cc55
 
 # Median of exactly 3 non-negative decimal values: sort, take the middle one.
 # The value is printed unchanged (no reformatting).
@@ -50,6 +70,25 @@ dx_below_target() {
         return 2
     fi
     LC_ALL=C awk -v value="$1" -v target="$2" 'BEGIN { exit !((value + 0) < (target + 0)) }'
+}
+
+# --- Pinned upstream checkout -----------------------------------------------
+
+# Succeeds only when the git checkout in <dir> has HEAD at DX_QUICKSTART_SHA
+# (full 40-character comparison). There is no bypass.
+dx_check_quickstart_sha() {
+    local dir=$1
+    local re='^[0-9a-f]{40}$'
+    local head=""
+    head=$(git -C "$dir" rev-parse --verify --quiet 'HEAD^{commit}') || head=""
+    if ! [[ $head =~ $re ]]; then
+        echo "run-dx-benchmark: cannot read a full commit SHA from the stoa-quickstart checkout; expected $DX_QUICKSTART_SHA" >&2
+        return 1
+    fi
+    if [[ $head != "$DX_QUICKSTART_SHA" ]]; then
+        echo "run-dx-benchmark: stoa-quickstart checkout is at $head, expected the pinned $DX_QUICKSTART_SHA" >&2
+        return 1
+    fi
 }
 
 # --- Expected upstream text (stoa-quickstart benchmark.sh) -----------------
@@ -204,6 +243,72 @@ dx_patch_benchmark() {
     printf '%s' "${content#"$nl"}" >"$dst"
 }
 
+# --- Metrics-only output ----------------------------------------------------
+
+dx_is_verdict_line() {
+    [[ $1 == "All benchmarks passed!" || $1 == "Some benchmarks failed!" ]]
+}
+
+# Allow-list of the metric lines printed by the patched benchmark.sh (colors
+# already stripped). Each pattern matches a whole line made of fixed labels,
+# durations and PASS/FAIL only, so a kept line cannot carry free text.
+dx_is_metric_line() {
+    local d='[0-9]+([.][0-9]+)?s'
+    local failed='( [(]FAILED[)])?'
+    local timeout='health check timed out after [0-9]+s'
+    local re
+    if dx_is_verdict_line "$1"; then
+        return 0
+    fi
+    for re in \
+        "^Running cold start benchmark[.]{3} (${d}${failed}|${timeout})\$" \
+        "^Running warm start benchmark [(]run [1-3]/3[)][.]{3} (${d}|${timeout})\$" \
+        "^Warm start median of 3 runs [(]${d}, ${d}, ${d}[)]: ${d}${failed}\$" \
+        "^Running first API call benchmark[.]{3} ${d}${failed}\$" \
+        '^## Benchmark Results$' \
+        '^[|] Metric [|] Result [|] Target [|] Status [|]$' \
+        '^[|]--------[|]--------[|]--------[|]--------[|]$' \
+        "^[|] (Cold start|Warm start [(]median of 3: ${d}, ${d}, ${d}[)]|First API) [|] ${d} [|] < ${d} [|] (PASS|FAIL) [|]\$"; do
+        if [[ $1 =~ $re ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Read the benchmark output on stdin. Every line is copied unchanged to
+# stderr; only metric lines (dx_is_metric_line) are written to stdout. Blank
+# lines between kept lines are kept (at most one in a row) so the results
+# table stays a separate markdown block. When no verdict was seen, a final
+# line says so instead of leaving a silently partial summary.
+dx_filter_metrics() {
+    local sgr=$'\e''[[][0-9;]*m'
+    local line plain kept=0 pending_blank=0 verdict=0
+    while IFS= read -r line || [[ -n $line ]]; do
+        printf '%s\n' "$line" >&2
+        plain=$line
+        while [[ $plain =~ $sgr ]]; do
+            plain=${plain/"${BASH_REMATCH[0]}"/}
+        done
+        if [[ -z $plain ]]; then
+            if ((kept)); then pending_blank=1; fi
+            continue
+        fi
+        if ! dx_is_metric_line "$plain"; then
+            continue
+        fi
+        if ((pending_blank)); then printf '\n'; fi
+        printf '%s\n' "$plain"
+        kept=1
+        pending_blank=0
+        if dx_is_verdict_line "$plain"; then verdict=1; fi
+    done
+    if ((verdict == 0)); then
+        if ((kept)); then printf '\n'; fi
+        echo "No overall verdict: benchmark.sh stopped early. The full output is in the step log (stderr)."
+    fi
+}
+
 # --- Entry point ------------------------------------------------------------
 
 dx_main() {
@@ -213,6 +318,13 @@ dx_main() {
     fi
     local quickstart_dir=$1
     shift
+
+    if ! dx_check_quickstart_sha "$quickstart_dir"; then
+        if [[ ${GITHUB_ACTIONS:-} == "true" ]]; then
+            echo "::error title=DX benchmark wrapper::stoa-quickstart checkout is not at the pinned commit $DX_QUICKSTART_SHA; see the step log" >&2
+        fi
+        return 1
+    fi
 
     local work_dir patched status=0
     work_dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dx-benchmark.XXXXXX")
@@ -228,8 +340,11 @@ dx_main() {
     fi
 
     # benchmark.sh drives docker compose from the current directory.
+    # Its stdout and stderr both go through the filter: full text to stderr,
+    # metric lines to stdout. With pipefail the status is benchmark.sh's
+    # unless the filter itself fails.
     cd "$quickstart_dir"
-    bash "$patched" "$@" || status=$?
+    bash "$patched" "$@" 2>&1 | dx_filter_metrics || status=$?
     return "$status"
 }
 

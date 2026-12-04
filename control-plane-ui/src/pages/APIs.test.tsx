@@ -394,6 +394,30 @@ describe('APIs', () => {
     });
   });
 
+  it('blocks lifecycle draft creation for a non-object inline spec', async () => {
+    vi.mocked(useAuth).mockReturnValue(createAuthMock('tenant-admin'));
+    renderAPIs();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: 'Create API' }));
+    fireEvent.change(screen.getByTestId('api-form-name'), { target: { value: 'payments-api' } });
+    fireEvent.change(screen.getByTestId('api-form-display-name'), {
+      target: { value: 'Payments API' },
+    });
+    fireEvent.change(screen.getByTestId('api-form-backend-url'), {
+      target: { value: 'https://payments.internal' },
+    });
+    fireEvent.change(screen.getByTestId('api-form-openapi-spec'), {
+      target: { value: '[]' },
+    });
+    await user.click(screen.getByRole('button', { name: 'Create lifecycle draft' }));
+
+    expect(
+      await screen.findByText('OpenAPI/Swagger spec must be a JSON or YAML object')
+    ).toBeVisible();
+    expect(apiService.createLifecycleDraft).not.toHaveBeenCalled();
+  });
+
   it('does not expose legacy deployment workflow links in read-only mode', async () => {
     mockUseEnvironmentMode.mockReturnValue(READ_ONLY_MODE);
     renderAPIs();

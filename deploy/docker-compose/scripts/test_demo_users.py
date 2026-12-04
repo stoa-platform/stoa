@@ -1,0 +1,254 @@
+"""Run demo_users.py against a local stub of the Keycloak admin endpoints it uses.
+
+Run: cd deploy/docker-compose/scripts && python3 -m unittest test_demo_users -v
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.parse
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent / "demo_users.py"
+ADMIN_PASSWORD = "stub-master-admin-password"
+TOKEN = "stub-access-token"
+ROLES = {"tenant-admin": "role-tenant-admin", "viewer": "role-viewer"}
+EXPECTED = {"demo-admin": "tenant-admin", "demo-consumer": "viewer"}
+PASSWORD_LINE = re.compile(r"^(demo-[a-z]+): .*, password: (\S+)$", re.M)
+
+
+class StubState:
+    def __init__(self):
+        self.users = {}  # id -> representation
+        self.passwords = {}  # id -> current password
+        self.roles = {}  # id -> [role names]
+        self.calls = []
+        self.reject_login = False
+        self.lock = threading.Lock()
+
+
+class StubHandler(BaseHTTPRequestHandler):
+    state: StubState
+
+    def log_message(self, *args):
+        pass
+
+    def _reply(self, status, payload=None, headers=None):
+        body = json.dumps(payload).encode() if payload is not None else b""
+        self.send_response(status)
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        if body:
+            self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(length) if length else b""
+
+    def _handle(self):
+        state = self.state
+        parsed = urllib.parse.urlsplit(self.path)
+        path, query = parsed.path, urllib.parse.parse_qs(parsed.query)
+        raw = self._body()
+        with state.lock:
+            state.calls.append((self.command, path))
+            if path == "/realms/master/protocol/openid-connect/token" and self.command == "POST":
+                form = urllib.parse.parse_qs(raw.decode())
+                if state.reject_login or form.get("password") != [ADMIN_PASSWORD]:
+                    return self._reply(401, {"error": "invalid_grant"})
+                return self._reply(200, {"access_token": TOKEN})
+            if self.headers.get("Authorization") != "Bearer " + TOKEN:
+                return self._reply(401)
+            root = "/admin/realms/stoa"
+            if path == root + "/users" and self.command == "GET":
+                name = query.get("username", [""])[0]
+                found = [u for u in state.users.values() if u["username"] == name]
+                return self._reply(200, found)
+            if path == root + "/users" and self.command == "POST":
+                rep = json.loads(raw)
+                if any(u["username"] == rep["username"] for u in state.users.values()):
+                    return self._reply(409)
+                user_id = str(uuid.uuid4())
+                state.users[user_id] = dict(rep, id=user_id)
+                state.roles[user_id] = []
+                return self._reply(201, headers={"Location": f"{root}/users/{user_id}"})
+            match = re.fullmatch(root + r"/roles/([^/]+)", path)
+            if match and self.command == "GET":
+                name = urllib.parse.unquote(match.group(1))
+                if name not in ROLES:
+                    return self._reply(404)
+                return self._reply(200, {"id": ROLES[name], "name": name})
+            match = re.fullmatch(root + r"/users/([^/]+)/role-mappings/realm", path)
+            if match and self.command == "POST" and match.group(1) in state.users:
+                state.roles[match.group(1)] += [r["name"] for r in json.loads(raw)]
+                return self._reply(204)
+            match = re.fullmatch(root + r"/users/([^/]+)/reset-password", path)
+            if match and self.command == "PUT" and match.group(1) in state.users:
+                cred = json.loads(raw)
+                if cred.get("type") != "password" or cred.get("temporary") is not False:
+                    return self._reply(400)
+                state.passwords[match.group(1)] = cred["value"]
+                return self._reply(204)
+            return self._reply(404)
+
+    do_GET = do_POST = do_PUT = _handle
+
+
+def policy_compliant(password, username):
+    return (
+        len(password) == 24
+        and re.search(r"[a-z]", password)
+        and re.search(r"[A-Z]", password)
+        and re.search(r"[0-9]", password)
+        and re.search(r"[^A-Za-z0-9]", password)
+        and password.lower() != username.lower()
+    )
+
+
+class DemoUsersTest(unittest.TestCase):
+    def setUp(self):
+        self.state = StubState()
+        handler = type("Handler", (StubHandler,), {"state": self.state})
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def run_script(self, *args):
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.lower().endswith("_proxy") and not key.startswith("KEYCLOAK")
+        }
+        env.update(
+            KEYCLOAK_URL=f"http://127.0.0.1:{self.server.server_address[1]}",
+            KEYCLOAK_ADMIN_PASSWORD=ADMIN_PASSWORD,
+            DEMO_TENANT_ID="demo-tenant",
+            PYTHONDONTWRITEBYTECODE="1",
+            HOME=self.tmp.name,
+        )
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *args],
+            cwd=self.tmp.name,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def user_by_name(self, username):
+        return next(u for u in self.state.users.values() if u["username"] == username)
+
+    def assert_no_password_in_files(self, passwords):
+        for path in Path(self.tmp.name).rglob("*"):
+            if path.is_file():
+                content = path.read_bytes()
+                for password in passwords:
+                    self.assertNotIn(password.encode(), content, f"password found in {path}")
+
+    def mutating_calls(self):
+        return [
+            (m, p)
+            for m, p in self.state.calls
+            if (m == "POST" and p.endswith("/users"))
+            or p.endswith("/reset-password")
+            or p.endswith("/role-mappings/realm")
+        ]
+
+    def first_run(self):
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        printed = dict(PASSWORD_LINE.findall(result.stdout))
+        self.assertEqual(set(printed), set(EXPECTED))
+        return result, printed
+
+    def test_first_run_creates_both_accounts(self):
+        result, printed = self.first_run()
+        combined = result.stdout + result.stderr
+        for username, role in EXPECTED.items():
+            user = self.user_by_name(username)
+            self.assertTrue(user["enabled"])
+            self.assertEqual(user["attributes"], {"tenant_id": ["demo-tenant"]})
+            self.assertEqual(self.state.roles[user["id"]], [role])
+            password = printed[username]
+            self.assertTrue(policy_compliant(password, username), "policy violation")
+            self.assertEqual(self.state.passwords[user["id"]], password)
+            self.assertEqual(combined.count(password), 1)
+        self.assertNotIn(ADMIN_PASSWORD, combined)
+        self.assertNotEqual(printed["demo-admin"], printed["demo-consumer"])
+        self.assert_no_password_in_files([*printed.values(), ADMIN_PASSWORD])
+
+    def test_rerun_leaves_existing_accounts_unchanged(self):
+        _, printed = self.first_run()
+        self.state.calls.clear()
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.mutating_calls(), [])
+        self.assertEqual(result.stdout.count("already exists, password unchanged"), 2)
+        self.assertEqual(PASSWORD_LINE.findall(result.stdout), [])
+        combined = result.stdout + result.stderr
+        for username, password in printed.items():
+            self.assertNotIn(password, combined)
+            self.assertEqual(self.state.passwords[self.user_by_name(username)["id"]], password)
+        self.assert_no_password_in_files(printed.values())
+
+    def test_rotate_sets_and_prints_new_passwords(self):
+        _, old = self.first_run()
+        self.state.calls.clear()
+        result = self.run_script("--rotate")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        new = dict(PASSWORD_LINE.findall(result.stdout))
+        self.assertEqual(set(new), set(EXPECTED))
+        self.assertFalse(any(m == "POST" and p.endswith("/users") for m, p in self.state.calls))
+        combined = result.stdout + result.stderr
+        for username in EXPECTED:
+            user_id = self.user_by_name(username)["id"]
+            self.assertNotEqual(new[username], old[username])
+            self.assertTrue(policy_compliant(new[username], username), "policy violation")
+            self.assertEqual(self.state.passwords[user_id], new[username])
+            self.assertEqual(combined.count(new[username]), 1)
+            self.assertNotIn(old[username], combined)
+        self.assert_no_password_in_files([*old.values(), *new.values()])
+
+    def test_regression_rejected_login_prints_no_password(self):
+        self.state.reject_login = True
+        result = self.run_script()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(PASSWORD_LINE.findall(result.stdout), [])
+        self.assertNotIn("password: ", result.stdout + result.stderr)
+        self.assertNotIn(ADMIN_PASSWORD, result.stdout + result.stderr)
+        self.assertEqual(self.state.users, {})
+        self.assertEqual(self.state.passwords, {})
+
+    def test_missing_admin_password_is_refused(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("KEYCLOAK")}
+        env["KEYCLOAK_URL"] = f"http://127.0.0.1:{self.server.server_address[1]}"
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT)],
+            cwd=self.tmp.name,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(self.state.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

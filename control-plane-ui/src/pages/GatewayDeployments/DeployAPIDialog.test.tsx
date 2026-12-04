@@ -111,6 +111,32 @@ describe('DeployAPIDialog', () => {
     });
   });
 
+  it.each([
+    {
+      data: { detail: 'The target gateway is disabled' },
+      message: 'The target gateway is disabled',
+    },
+    {
+      data: { detail: [{ msg: 'Select a valid environment' }, { msg: 'Select a gateway' }] },
+      message: 'Select a valid environment',
+    },
+    { data: {}, message: 'Failed to deploy API' },
+  ])('shows "$message" after a deployment failure', async ({ data, message }) => {
+    mockGetApis.mockResolvedValue([
+      { id: 'api-1', name: 'payments', version: '1.0.0', tenant_id: 'oasis-gunters' },
+    ]);
+    mockDeployApiToEnv.mockRejectedValueOnce({ response: { data } });
+    render(<DeployAPIDialog onClose={onClose} onDeployed={onDeployed} />);
+
+    await screen.findByRole('option', { name: 'payments v1.0.0' });
+    fireEvent.change(screen.getByLabelText('API'), { target: { value: 'payments' } });
+    fireEvent.click(await screen.findByRole('checkbox', { name: /STOA Edge MCP/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Deploy to 1 gateway' }));
+
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(onDeployed).not.toHaveBeenCalled();
+  });
+
   it('clears selected gateways when environment changes and accepts prod/production aliases', async () => {
     mockGetApis.mockResolvedValue([
       { id: 'api-1', name: 'payments', version: '1.0.0', tenant_id: 'oasis-gunters' },

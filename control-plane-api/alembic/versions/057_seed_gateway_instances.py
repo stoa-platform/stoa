@@ -6,13 +6,16 @@ Create Date: 2026-03-05
 
 Registers STOA + webMethods + Kong gateways across dev/staging/prod.
 Idempotent: skips existing names via ON CONFLICT DO NOTHING.
+Set STOA_DB_SEED_PROFILE to 'none' (case-insensitive) to skip this seed.
 """
+
+import os
+import uuid
 from typing import Sequence, Union
 
-from alembic import op
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import UUID, JSONB
-import uuid
+from alembic import op
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 # revision identifiers, used by Alembic.
 revision: str = "057_seed_gateway_instances"
@@ -95,6 +98,9 @@ GATEWAYS = [
 
 
 def upgrade() -> None:
+    if os.getenv("STOA_DB_SEED_PROFILE", "full").lower() == "none":
+        return
+
     conn = op.get_bind()
     for gw in GATEWAYS:
         conn.execute(

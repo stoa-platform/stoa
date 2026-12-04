@@ -253,8 +253,13 @@ export function DeployAPIDialog({
         gateway_ids: selectedGatewayIdsForEnv,
       });
       onDeployed();
-    } catch {
-      setError('Failed to deploy API');
+    } catch (err) {
+      const detail =
+        err && typeof err === 'object'
+          ? (err as { response?: { data?: { detail?: unknown } } }).response?.data?.detail
+          : undefined;
+      const message: unknown = Array.isArray(detail) ? detail[0]?.msg : detail;
+      setError(typeof message === 'string' && message.trim() ? message : 'Failed to deploy API');
     } finally {
       setSubmitting(false);
     }

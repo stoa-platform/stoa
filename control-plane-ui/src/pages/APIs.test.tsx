@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import * as Toast from '@stoa/shared/components/Toast';
 import { createAuthMock } from '../test/helpers';
 import { useAuth } from '../contexts/AuthContext';
 import type { PersonaRole } from '../test/helpers';
@@ -425,6 +426,62 @@ describe('APIs', () => {
         })
       );
     });
+  });
+
+  it('shows the OpenAPI validation error and keeps the manual creation form open', async ({
+    onTestFinished,
+  }) => {
+    vi.mocked(useAuth).mockReturnValue(createAuthMock('tenant-admin'));
+    const message = "Invalid OpenAPI spec: missing 'openapi' or 'swagger' version field";
+    const notifyError = vi.fn();
+    const toastActions = vi.spyOn(Toast, 'useToastActions').mockReturnValue({
+      success: vi.fn(),
+      error: notifyError,
+      warning: vi.fn(),
+      info: vi.fn(),
+      dismiss: vi.fn(),
+      clearAll: vi.fn(),
+    });
+    const createApi = vi.mocked(apiService.createApi);
+    onTestFinished(() => {
+      createApi.mockReset();
+      toastActions.mockRestore();
+    });
+    createApi.mockRejectedValueOnce(new Error(message));
+
+    const name = 'manual-api';
+    const displayName = 'Manual API';
+    const backendUrl = 'https://manual.internal';
+    const spec = JSON.stringify({ info: { title: displayName, version: '1.0.0' }, paths: {} });
+    const user = userEvent.setup();
+    renderAPIs();
+
+    await user.click(await screen.findByRole('button', { name: 'Create API' }));
+    const form = within(screen.getByRole('dialog', { name: 'Create New API' }));
+    await user.click(form.getByRole('button', { name: 'Manual Entry' }));
+    await user.type(form.getByTestId('api-form-name'), name);
+    await user.type(form.getByTestId('api-form-display-name'), displayName);
+    await user.type(form.getByTestId('api-form-backend-url'), backendUrl);
+    fireEvent.change(form.getByTestId('api-form-openapi-spec'), { target: { value: spec } });
+    await user.click(form.getByRole('button', { name: 'Create API' }));
+
+    await waitFor(() => expect(notifyError).toHaveBeenCalledWith('Creation failed', message));
+    expect(createApi).toHaveBeenCalledWith(
+      'oasis-gunters',
+      expect.objectContaining({
+        name,
+        display_name: displayName,
+        backend_url: backendUrl,
+        openapi_spec: spec,
+      })
+    );
+
+    const retainedForm = within(screen.getByRole('dialog', { name: 'Create New API' }));
+    expect(retainedForm.getByTestId('api-form-name')).toHaveValue(name);
+    expect(retainedForm.getByTestId('api-form-display-name')).toHaveValue(displayName);
+    expect(retainedForm.getByTestId('api-form-backend-url')).toHaveValue(backendUrl);
+    expect(retainedForm.getByTestId('api-form-openapi-spec')).toHaveValue(spec);
+    expect(retainedForm.getByRole('button', { name: 'Create API' })).toBeEnabled();
   });
 
   it('keeps existing deployment route href out of the API list', async () => {

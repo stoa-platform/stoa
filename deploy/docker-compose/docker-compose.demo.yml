@@ -25,7 +25,7 @@ services:
     build: !reset null
     image: ghcr.io/stoa-platform/portal:${STOA_PORTAL_TAG:-1.6.4}
     container_name: !reset null
-    # The published image reads these settings when it starts.
+    # Pass the base Compose build arguments to the published portal at startup.
     environment:
       VITE_BASE_DOMAIN: localhost
       VITE_ENVIRONMENT: development

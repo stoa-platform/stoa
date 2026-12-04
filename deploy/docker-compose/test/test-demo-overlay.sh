@@ -18,6 +18,8 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 env_file=$(mktemp)
 trap 'rm -f -- "$env_file"' EXIT
 cat > "$env_file" <<'EOF'
+# Dummy values for required Compose interpolations.
+
 DEMO_DEMO_ORG_ALPHA_DEMO_ALPHA_PASSWORD=unused
 DEMO_DEMO_ORG_BETA_DEMO_BETA_PASSWORD=unused
 DEMO_IDP_SOURCE_ALPHA_ALICE_ALPHA_PASSWORD=unused
@@ -47,6 +49,7 @@ EOF
 
 # Shell variables take precedence over the fixture and the Compose defaults.
 while IFS='=' read -r name _; do
+  [[ -z $name || $name == \#* ]] && continue
   unset "$name"
 done < "$env_file"
 unset COMPOSE_PROFILES STOA_GATEWAY_TAG STOA_API_TAG STOA_CONSOLE_TAG STOA_PORTAL_TAG
@@ -106,9 +109,13 @@ render_config '*' | jq -e '
     else true end
 ' >/dev/null
 
-STOA_GATEWAY_TAG=0.9.51 render_config demo | jq -e --arg namespace "$namespace" '
-  if .services["stoa-gateway"].image == "\($namespace)/stoa-gateway:0.9.51" then true
-  else error("The gateway image ignored STOA_GATEWAY_TAG") end
+STOA_GATEWAY_TAG=0.9.51 PORT_API=18000 render_config demo | jq -e --arg namespace "$namespace" '
+  .services
+  | if .["stoa-gateway"].image != "\($namespace)/stoa-gateway:0.9.51" then
+      error("The gateway image ignored STOA_GATEWAY_TAG")
+    elif .portal.environment.VITE_API_URL != "http://localhost:18000" then
+      error("The portal API URL ignored PORT_API")
+    else true end
 ' >/dev/null
 
 printf 'Demo Compose overlay checks passed.\n'

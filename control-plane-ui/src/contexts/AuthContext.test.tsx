@@ -42,14 +42,14 @@ function createWrapper() {
   );
 }
 
-function createAccessToken(roles: string[], sub?: string) {
-  const payload = { realm_access: { roles }, sub };
+function createAccessToken(roles: string[], claims: { sub?: string } = {}) {
+  const payload = { realm_access: { roles }, ...claims };
   return `header.${btoa(JSON.stringify(payload))}.signature`;
 }
 
 function createOidcUser(roles: string[], name = 'Parzival', email = 'parzival@oasis.gg') {
   return {
-    access_token: createAccessToken(roles, 'user-1'),
+    access_token: createAccessToken(roles, { sub: 'user-1' }),
     profile: { sub: 'user-1', email, name, preferred_username: name.toLowerCase() },
   };
 }
@@ -119,10 +119,10 @@ describe('AuthContext', () => {
     expect(result.current.user?.roles).toEqual(['devops']);
   });
 
-  it('uses the OIDC profile subject even when the access token has a different subject', async () => {
+  it('uses the OIDC profile subject as the user id when subjects differ', async () => {
     mockOidcState.isAuthenticated = true;
     mockOidcState.user = {
-      access_token: createAccessToken(['devops'], 'token-user'),
+      access_token: createAccessToken(['devops'], { sub: 'token-user' }),
       profile: { sub: 'oidc-profile-user' },
     };
 

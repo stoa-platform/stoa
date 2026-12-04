@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.19.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.18.0...control-plane-api-v1.19.0) (2026-12-04)
+
+
+### Features
+
+* **control-plane:** deployment endpoints path (CAB-2975) ([#3552](https://github.com/stoa-platform/stoa/issues/3552)) ([a97bd9c](https://github.com/stoa-platform/stoa/commit/a97bd9cf19a3515eb70e5c3aec4988365e5bd03f))
+
 ## [1.18.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.17.8...control-plane-api-v1.18.0) (2026-12-04)
 
 

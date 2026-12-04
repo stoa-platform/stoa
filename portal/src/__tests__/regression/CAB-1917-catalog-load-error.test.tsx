@@ -84,6 +84,20 @@ describe('regression/CAB-1917 catalog load error', () => {
     expect(screen.queryByRole('list', { name: 'API catalog' })).not.toBeInTheDocument();
   });
 
+  it('shows the catalog load error when the initial request returns HTTP 403', async () => {
+    server.use(http.get(CATALOG_URL, () => new HttpResponse(null, { status: 403 })));
+
+    renderWithProviders(<APICatalog />, { route: '/apis' });
+
+    expect(await screen.findByRole('heading', { name: 'Failed to load APIs' })).toBeInTheDocument();
+    expect(
+      screen.getByText("You don't have permission to access this resource.")
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try Again' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'No APIs Found' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'API catalog' })).not.toBeInTheDocument();
+  });
+
   it('shows the catalog error state on HTTP 500 instead of an empty list', async () => {
     server.use(http.get(CATALOG_URL, () => new HttpResponse(null, { status: 500 })));
 

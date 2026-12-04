@@ -249,6 +249,30 @@ class TestRegression_OpenAPISpecValidation:
         assert resp.status_code == 400
         assert "Invalid OpenAPI spec" in resp.json()["detail"]
 
+    def test_create_rejects_yaml_sequence_without_side_effects(
+        self, client_as_tenant_admin: TestClient, mock_db_session: AsyncMock
+    ) -> None:
+        with (
+            patch("src.routers.apis.settings.GITOPS_CREATE_API_ENABLED", False),
+            patch("src.routers.apis.kafka_service", autospec=True) as mock_kafka,
+        ):
+            response = client_as_tenant_admin.post(
+                "/v1/tenants/acme/apis",
+                json={
+                    "name": "test-api",
+                    "display_name": "Test API",
+                    "backend_url": "https://api.example.com",
+                    "openapi_spec": "- openapi: 3.0.3\n- paths: {}\n",
+                },
+            )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Invalid OpenAPI spec: must be a JSON/YAML object"
+        assert not any(call.args[0].is_insert for call in mock_db_session.execute.call_args_list)
+        mock_db_session.commit.assert_not_called()
+        mock_kafka.emit_api_created.assert_not_called()
+        mock_kafka.emit_audit_event.assert_not_called()
+
     def test_spec_missing_version_rejected(self, client_as_tenant_admin):
         with patch("src.routers.apis.git_service") as mock_git:
             mock_git._project = True

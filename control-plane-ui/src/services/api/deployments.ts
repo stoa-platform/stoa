@@ -32,11 +32,13 @@ export const deploymentsClient = {
     return data;
   },
 
+  /** @deprecated Use apiLifecycleClient.deploy instead. */
   async create(tenantId: string, request: DeploymentCreate): Promise<Deployment> {
     const { data } = await httpClient.post(path('v1', 'tenants', tenantId, 'deployments'), request);
     return data;
   },
 
+  /** @deprecated Legacy rollback. Lifecycle deployment targets the current API version. */
   async rollback(
     tenantId: string,
     deploymentId: string,

@@ -38,7 +38,10 @@ async fn jsonrpc(
 }
 
 /// Helper: POST a JSON-RPC 2.0 batch request to /mcp/sse.
-async fn jsonrpc_batch(app: &TestApp, requests: Value) -> (axum::http::StatusCode, Value) {
+async fn regression_post_jsonrpc_batch(
+    app: &TestApp,
+    requests: Value,
+) -> (axum::http::StatusCode, Value) {
     let (status, text) = app
         .post_json_with_bearer("/mcp/sse", &requests.to_string(), app.mcp_token())
         .await;
@@ -348,6 +351,17 @@ async fn test_capability_parity_all_advertised_capabilities_have_handlers() {
 // Batch Request Support (MCP 2025-03-26)
 // ============================================================
 
+/// Pins current behavior. JSON-RPC 2.0 §6 expects a single -32600 Invalid Request
+/// error object for an empty batch; update this test if the gateway is aligned with the spec.
+#[tokio::test]
+async fn empty_batch_returns_empty_json_array() {
+    let app = TestApp::with_mcp_auth().await;
+    let (status, resp) = regression_post_jsonrpc_batch(&app, json!([])).await;
+
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(resp, json!([]));
+}
+
 #[tokio::test]
 async fn test_batch_with_new_methods() {
     let app = TestApp::with_mcp_auth().await;
@@ -358,7 +372,7 @@ async fn test_batch_with_new_methods() {
         { "jsonrpc": "2.0", "method": "resources/read", "params": { "uri": "stoa://tools/missing" }, "id": 4 }
     ]);
 
-    let (status, resp) = jsonrpc_batch(&app, batch).await;
+    let (status, resp) = regression_post_jsonrpc_batch(&app, batch).await;
     assert_eq!(status, axum::http::StatusCode::OK);
 
     let responses = resp.as_array().expect("batch must return array");

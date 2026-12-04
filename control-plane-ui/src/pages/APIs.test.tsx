@@ -255,6 +255,17 @@ describe('APIs', () => {
     });
   });
 
+  it('shows the catalog error when the All tenants request fails', async () => {
+    const errorMessage = 'Unable to load the All tenants API catalog';
+    vi.mocked(apiService.getAdminApis).mockRejectedValueOnce(new Error(errorMessage));
+
+    renderAPIs();
+
+    expect(await screen.findByText(errorMessage)).toBeVisible();
+    expect(screen.getByDisplayValue('All tenants')).toBeVisible();
+    expect(apiService.getAdminApis).toHaveBeenCalledWith();
+  });
+
   it('renders the Create API button', async () => {
     renderAPIs();
     expect(await screen.findByText('Create API')).toBeInTheDocument();

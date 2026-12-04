@@ -21,7 +21,7 @@
 #   DEMO_GATEWAY_PATH    /apis/${DEMO_API_NAME}/get (derived from UAC when DEMO_UAC_CONTRACT is set)
 #   TENANT_ID            demo
 #   GATEWAY_ID           gateway-demo
-#   DEMO_ADMIN_TOKEN     (empty → bypass via ?demo-admin header if cp-api allows)
+#   DEMO_ADMIN_TOKEN     Admin JWT (required for real mode)
 #   DEMO_GATEWAY_KEY     ${GATEWAY_API_KEY} (key listed in cp-api GATEWAY_API_KEYS; empty → internal endpoints answer 401/503)
 #   DEMO_MODE_HEADER     false (set to true to send X-Demo-Mode: true)
 #   ROUTE_SYNC_GRACE_SECS 30
@@ -307,13 +307,9 @@ at1_declare_api() {
 
     local body api_id="" stage=draft version="1.0.0" api_url="${API_URL}/v1/tenants/${TENANT_ID}/apis"
     body="$(
-        jq -n \
-            --arg name "$DEMO_API_NAME" \
-            --arg backend_url "$MOCK_BACKEND_UPSTREAM_URL" \
-            --arg path "$DEMO_ENDPOINT_PATH" \
-            --arg method "$DEMO_ENDPOINT_METHOD" \
-            --arg version "$version" \
-            --arg operation_id "$DEMO_OPERATION_ID" \
+        jq -n --arg name "$DEMO_API_NAME" --arg version "$version" \
+            --arg backend_url "$MOCK_BACKEND_UPSTREAM_URL" --arg path "$DEMO_ENDPOINT_PATH" \
+            --arg method "$DEMO_ENDPOINT_METHOD" --arg operation_id "$DEMO_OPERATION_ID" \
             '{
               name: $name, display_name: $name, version: $version, backend_url: $backend_url,
               openapi_spec: {
@@ -365,6 +361,8 @@ at1_declare_api() {
     fi
     if [[ "$HTTP_STATUS" == "401" && -z "$DEMO_ADMIN_TOKEN" && "$DEMO_MODE_HEADER" != "true" ]]; then
         note "WARN" "Set DEMO_ADMIN_TOKEN for real mode or explicitly set DEMO_MODE_HEADER=true on a demo stack with STOA_DISABLE_AUTH=true."
+    elif [[ "$stage" == "validate" && "$HTTP_STATUS" == "422" ]] && jq -e '.detail.code == "openapi_spec_missing"' >/dev/null 2>&1 <<< "$HTTP_BODY"; then
+        note "WARN" "API ${api_id} has no OpenAPI spec. Recreate the legacy smoke API as a lifecycle draft before retrying."
     fi
     record "AT-1" "FAIL" "${stage} HTTP=${HTTP_STATUS}, body=${HTTP_BODY:0:200}"
     return 1

@@ -11,7 +11,6 @@ from threading import Thread
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "demo-smoke-test.sh"
-UAC_CONTRACT = "specs/uac/demo-httpbin.uac.json"
 ADMIN_TOKEN = "stub-token"
 APIS = "/v1/tenants/demo/apis"
 DRAFT = f"{APIS}/lifecycle/drafts"
@@ -26,14 +25,14 @@ DRAFT = f"{APIS}/lifecycle/drafts"
         ("wrong-version", 1, "[FAIL] AT-1 lifecycle lookup"),
         ("demo", 0, "[PASS] AT-1 API_ID=created-api"),
         ("no-token", 1, "[FAIL] AT-1 draft HTTP=401"),
-        ("validate-fail", 1, "[FAIL] AT-1 validate HTTP=422"),
+        ("legacy", 1, "has no OpenAPI spec. Recreate the legacy smoke API"),
         ("validate-mock", 0, "[MOCK] AT-1 validate HTTP=422, mocked API_ID=mock-api-id-00000000"),
     ],
 )
 def test_regression_demo_smoke_lifecycle_path(scenario, exit_code, detail):
-    conflict = scenario in {"resume", "wrong-name", "wrong-version"}
+    conflict = scenario in {"resume", "wrong-name", "wrong-version", "legacy"}
     demo = scenario == "demo"
-    name = "  --- Demo\u00a0--API Smoke --  " if conflict else "demo-httpbin"
+    name = "  --- Demo\u00a0--AP\u0130\u001c Smo\u212ae --  " if conflict else "demo-httpbin"
     api_id = "demo-api-smoke" if conflict else "created-api"
     lookup = f"{APIS}/{api_id}/lifecycle"
     validate = f"{lookup}/validate"
@@ -42,13 +41,13 @@ def test_regression_demo_smoke_lifecycle_path(scenario, exit_code, detail):
         "api_name": "demo-api-smoke" if scenario == "wrong-name" else name.strip(),
         "version": "2.0.0" if scenario == "wrong-version" else "1.0.0",
     }
-    validation_status = 422 if scenario.startswith("validate-") else 200
+    missing_spec = {"detail": {"code": "openapi_spec_missing", "message": "OpenAPI spec is required"}}
     responses = {
         ("GET", "/health"): (200, {}),
         ("GET", "/ping"): (200, {}),
         ("POST", DRAFT): (409, {}) if conflict else (201, state),
         ("GET", lookup): (200, state),
-        ("POST", validate): (validation_status, {}),
+        ("POST", validate): (422, missing_spec) if scenario in {"legacy", "validate-mock"} else (200, {}),
     }
     requests = []
 
@@ -74,7 +73,7 @@ def test_regression_demo_smoke_lifecycle_path(scenario, exit_code, detail):
         env = {"PATH": os.environ["PATH"], "AT": "1", "GRAFANA_PASSWORD": "unused"}
         env.update(API_URL=url, GATEWAY_URL=url, MOCK_BACKEND_URL=url, DEMO_API_NAME=name)
         if not conflict:
-            env["DEMO_UAC_CONTRACT"] = UAC_CONTRACT
+            env["DEMO_UAC_CONTRACT"] = "specs/uac/demo-httpbin.uac.json"
             env["DEMO_API_NAME"] = "ignored-by-contract"
             env["DEMO_ENDPOINT_PATH"] = "/ignored-by-contract"
             env["MOCK_BACKEND_UPSTREAM_URL"] = "http://ignored-by-contract"

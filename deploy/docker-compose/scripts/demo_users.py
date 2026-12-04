@@ -12,7 +12,7 @@ Environment:
   DEMO_TENANT_ID           tenant_id attribute of both accounts (default: demo-tenant)
 
 Passwords are generated at run time and only printed to stdout. Existing accounts
-are left unchanged unless --rotate is given.
+are left unchanged unless --rotate is given; --rotate also restores a missing role.
 """
 
 import argparse
@@ -30,6 +30,7 @@ REALM = "stoa"
 DEMO_USERS = (("demo-admin", "tenant-admin"), ("demo-consumer", "viewer"))
 PASSWORD_LENGTH = 24
 SPECIALS = "!#%+-.:=?@^_~"
+EMAIL_DOMAIN = "demo.invalid"
 
 
 class Failure(Exception):
@@ -122,8 +123,13 @@ class Keycloak:
             "/users",
             {
                 "username": username,
-                "enabled": True,
+                # The realm profile requires an email and the realm verifies emails;
+                # a non-routable, pre-verified address avoids a blocking first login.
+                "email": f"{username}@{EMAIL_DOMAIN}",
                 "emailVerified": True,
+                "firstName": "Demo",
+                "lastName": username.split("-", 1)[-1].capitalize(),
+                "enabled": True,
                 "attributes": {"tenant_id": [tenant_id]},
             },
         )
@@ -131,6 +137,12 @@ class Keycloak:
         if not user or not user.get("id"):
             raise Failure(f"{username} not found after creation")
         return user["id"]
+
+    def has_realm_role(self, user_id: str, role_name: str) -> bool:
+        mappings = self.call("GET", f"/users/{urllib.parse.quote(user_id, safe='')}/role-mappings/realm")
+        if not isinstance(mappings, list):
+            raise Failure("invalid role mapping response")
+        return any(isinstance(m, dict) and m.get("name") == role_name for m in mappings)
 
     def grant_realm_role(self, user_id: str, role_name: str) -> None:
         role = self.call("GET", "/roles/" + urllib.parse.quote(role_name, safe=""))
@@ -149,23 +161,33 @@ class Keycloak:
 
 def ensure_user(kc: Keycloak, username: str, role: str, tenant_id: str, rotate: bool) -> None:
     existing = kc.find_user(username)
-    if existing and not rotate:
-        print(f"{username}: already exists, password unchanged")
-        return
     if existing:
         user_id = existing.get("id")
         if not user_id:
             raise Failure(f"{username} has no id")
+        has_role = kc.has_realm_role(user_id, role)
+        if not rotate:
+            # A plain rerun never modifies an existing account.
+            note = "" if has_role else f"; role {role} missing, rerun with --rotate to repair"
+            print(f"{username}: already exists, password unchanged{note}")
+            return
         action = "password rotated"
+        if not has_role:
+            # Repairs an account left without its role by an interrupted earlier run.
+            kc.grant_realm_role(user_id, role)
+            action += f", role {role} restored"
     else:
         user_id = kc.create_user(username, tenant_id)
-        kc.grant_realm_role(user_id, role)
+        try:
+            kc.grant_realm_role(user_id, role)
+        except Failure as error:
+            raise Failure(f"{username}: {error}; rerun with --rotate to finish setup") from None
         action = f"created with role {role}"
     password = generate_password(username)
     try:
         kc.set_password(user_id, password)
     except Failure as error:
-        hint = "" if existing else "; rerun with --rotate to set a password"
+        hint = "" if existing else "; rerun with --rotate to finish setup"
         raise Failure(f"{username}: {error}{hint}") from None
     # The only place a password is ever emitted.
     print(f"{username}: {action}, password: {password}", flush=True)

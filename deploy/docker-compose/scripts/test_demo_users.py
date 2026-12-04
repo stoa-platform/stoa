@@ -31,6 +31,7 @@ class StubState:
         self.roles = {}  # id -> [role names]
         self.calls = []
         self.reject_login = False
+        self.fail_role_grant = False
         self.lock = threading.Lock()
 
 
@@ -89,7 +90,12 @@ class StubHandler(BaseHTTPRequestHandler):
                     return self._reply(404)
                 return self._reply(200, {"id": ROLES[name], "name": name})
             match = re.fullmatch(root + r"/users/([^/]+)/role-mappings/realm", path)
+            if match and self.command == "GET" and match.group(1) in state.users:
+                names = state.roles[match.group(1)]
+                return self._reply(200, [{"id": ROLES[n], "name": n} for n in names])
             if match and self.command == "POST" and match.group(1) in state.users:
+                if state.fail_role_grant:
+                    return self._reply(500)
                 state.roles[match.group(1)] += [r["name"] for r in json.loads(raw)]
                 return self._reply(204)
             match = re.fullmatch(root + r"/users/([^/]+)/reset-password", path)
@@ -165,9 +171,8 @@ class DemoUsersTest(unittest.TestCase):
         return [
             (m, p)
             for m, p in self.state.calls
-            if (m == "POST" and p.endswith("/users"))
+            if (m == "POST" and (p.endswith("/users") or p.endswith("/role-mappings/realm")))
             or p.endswith("/reset-password")
-            or p.endswith("/role-mappings/realm")
         ]
 
     def first_run(self):
@@ -183,6 +188,9 @@ class DemoUsersTest(unittest.TestCase):
         for username, role in EXPECTED.items():
             user = self.user_by_name(username)
             self.assertTrue(user["enabled"])
+            self.assertEqual(user["email"], f"{username}@demo.invalid")
+            self.assertIs(user["emailVerified"], True)
+            self.assertTrue(user["firstName"] and user["lastName"])
             self.assertEqual(user["attributes"], {"tenant_id": ["demo-tenant"]})
             self.assertEqual(self.state.roles[user["id"]], [role])
             password = printed[username]
@@ -234,6 +242,39 @@ class DemoUsersTest(unittest.TestCase):
         self.assertNotIn(ADMIN_PASSWORD, result.stdout + result.stderr)
         self.assertEqual(self.state.users, {})
         self.assertEqual(self.state.passwords, {})
+
+    def test_regression_role_grant_failure_is_repaired_by_rotate(self):
+        self.state.fail_role_grant = True
+        failed = self.run_script()
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("rerun with --rotate", failed.stderr)
+        self.assertNotIn("password: ", failed.stdout + failed.stderr)
+        admin_id = self.user_by_name("demo-admin")["id"]
+        self.assertEqual(self.state.roles[admin_id], [])
+        self.assertEqual(self.state.passwords, {})
+
+        # A plain rerun reports the missing role but leaves the existing account untouched
+        # (it still creates demo-consumer, which the failed run never reached).
+        self.state.fail_role_grant = False
+        self.state.calls.clear()
+        rerun = self.run_script()
+        self.assertEqual(rerun.returncode, 0, rerun.stderr)
+        self.assertEqual([c for c in self.mutating_calls() if admin_id in c[1]], [])
+        self.assertIn("demo-admin: already exists, password unchanged; role tenant-admin missing", rerun.stdout)
+        self.assertEqual(self.state.roles[admin_id], [])
+        self.assertEqual(self.state.passwords.get(admin_id), None)
+
+        # --rotate restores the role and sets a password, without duplicating roles.
+        rotated = self.run_script("--rotate")
+        self.assertEqual(rotated.returncode, 0, rotated.stderr)
+        printed = dict(PASSWORD_LINE.findall(rotated.stdout))
+        self.assertEqual(set(printed), set(EXPECTED))
+        self.assertIn("role tenant-admin restored", rotated.stdout)
+        for username, role in EXPECTED.items():
+            user_id = self.user_by_name(username)["id"]
+            self.assertEqual(self.state.roles[user_id], [role])
+            self.assertEqual(self.state.passwords[user_id], printed[username])
+        self.assert_no_password_in_files(printed.values())
 
     def test_missing_admin_password_is_refused(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("KEYCLOAK")}

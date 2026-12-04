@@ -113,7 +113,7 @@ python3 scripts/demo_users.py
 This creates `demo-admin` (`tenant-admin`) and `demo-consumer` (`viewer`) in the
 `stoa` realm and prints each generated password once; nothing is stored. Sign in
 to the console with a printed account. A rerun leaves existing accounts unchanged;
-`--rotate` prints new passwords.
+`--rotate` prints new passwords and restores a missing role.
 
 ## Demo Data Seeding
 

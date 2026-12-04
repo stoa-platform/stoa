@@ -50,11 +50,14 @@ def map_policy_to_kong_plugin(policy_spec: dict, service_name: str) -> dict:
     if policy_type == "rate_limit":
         max_requests = config.get("maxRequests", 100)
         interval = config.get("intervalSeconds", 60)
-        plugin_config = {"minute": max_requests} if interval == 60 else {"second": max_requests}
+        unit = {1: "second", 60: "minute", 3600: "hour", 86400: "day"}.get(interval)
+        if unit is None:
+            unit = "minute"
+            max_requests = max(1, max_requests * 60 // interval)
         return {
             "name": "rate-limiting",
             "service": service_name,
-            "config": plugin_config,
+            "config": {unit: max_requests},
             "tags": [f"stoa-policy-{policy_spec.get('id', '')}"],
         }
 

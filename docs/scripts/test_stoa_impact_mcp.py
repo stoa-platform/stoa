@@ -211,6 +211,21 @@ def test_unknown_rpc_method_returns_method_not_found() -> None:
     assert resp["id"] == req["id"]
 
 
+def test_tool_call_rejects_non_object_arguments() -> None:
+    conn = _fixture_db()
+    req = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "list_components", "arguments": ["service"]},
+    }
+    resp = srv.handle_request(conn, req)
+    assert resp is not None
+    result = resp["result"]
+    assert result["isError"] is True
+    assert "'arguments' must be an object" in result["content"][0]["text"]
+
+
 def test_parse_error_yields_rpc_error(monkeypatch) -> None:
     conn = _fixture_db()
     monkeypatch.setattr(sys, "stdin", io.StringIO("{ not json\n"))

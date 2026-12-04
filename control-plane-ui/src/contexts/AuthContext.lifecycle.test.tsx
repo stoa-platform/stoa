@@ -53,12 +53,15 @@ function createWrapper() {
   );
 }
 
-function craftOidcUser() {
-  const payload = { realm_access: { roles: ['viewer'] }, sub: 'user-1' };
+function craftAccessToken(payload: { realm_access: { roles: string[] }; sub?: string }) {
   const header = btoa('{"alg":"HS256","typ":"JWT"}');
   const body = btoa(JSON.stringify(payload));
+  return `${header}.${body}.sig`;
+}
+
+function craftOidcUser() {
   return {
-    access_token: `${header}.${body}.sig`,
+    access_token: craftAccessToken({ realm_access: { roles: ['viewer'] }, sub: 'user-1' }),
     profile: {
       sub: 'user-1',
       email: 'parzival@oasis.gg',
@@ -122,41 +125,27 @@ describe('AuthContext lifecycle — setTokenRefresher stability (P1-7)', () => {
   });
 });
 
-function craftRenewedOidcUser(roles: string[]) {
-  // Synthetic renewed access token deliberately carries no `sub` claim:
-  // the user id must keep coming from the OIDC profile, not the token.
-  const payload = { realm_access: { roles } };
-  const header = btoa('{"alg":"HS256","typ":"JWT"}');
-  const body = btoa(JSON.stringify(payload));
-  return {
-    access_token: `${header}.${body}.renewed-sig`,
-    profile: {
-      sub: 'user-1',
-      email: 'parzival@oasis.gg',
-      name: 'Parzival',
-      preferred_username: 'parzival',
-    },
-  };
-}
-
 describe('AuthContext lifecycle — access token renewal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     getMeState.resolver = null;
     mockOidcState.isAuthenticated = true;
-    mockOidcState.user = craftOidcUser();
   });
 
   // Regression test for CAB-2950.
   it('keeps the profile subject and updates roles after access token renewal', () => {
+    const initialUser = craftOidcUser();
+    mockOidcState.user = initialUser;
     const { result, rerender } = renderHook(() => useAuth(), { wrapper: createWrapper() });
 
     expect(result.current.user?.id).toBe('user-1');
     expect(result.current.user?.roles).toEqual(['viewer']);
 
-    // Simulate a silent renew: react-oidc-context exposes a new user object
-    // with the same profile and a fresh access token.
-    mockOidcState.user = craftRenewedOidcUser(['tenant-admin', 'devops']);
+    // Silent renewal keeps the profile and returns an access token without a subject claim.
+    mockOidcState.user = {
+      ...initialUser,
+      access_token: craftAccessToken({ realm_access: { roles: ['tenant-admin', 'devops'] } }),
+    };
     rerender();
 
     expect(result.current.user?.id).toBe('user-1');

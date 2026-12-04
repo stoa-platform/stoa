@@ -41,12 +41,17 @@ required=$(awk '
     }
 ' "$compose_dir/docker-compose.yml" | LC_ALL=C sort -u)
 
-random_hex() {
-    if command -v openssl >/dev/null 2>&1; then
-        openssl rand -hex 24
-    else
-        LC_ALL=C od -An -v -tx1 -N 24 /dev/urandom | tr -d '[:space:]'
-    fi
+generate_secret() {
+    local secret
+    secret=$(
+        if command -v openssl >/dev/null 2>&1; then
+            openssl rand -hex 24
+        else
+            LC_ALL=C od -An -v -tx1 -N 24 /dev/urandom | tr -d '[:space:]'
+        fi 2>/dev/null
+    ) || fail 'Could not generate a random value'
+    [[ $secret =~ ^[[:xdigit:]]{48}$ ]] || fail 'Random source returned an invalid value'
+    printf '%s\n' "$secret"
 }
 
 # Prepare the complete file with private permissions before publishing it.
@@ -67,10 +72,19 @@ trap 'exit 1' HUP INT TERM
     ' "$compose_dir/.env.example"
     printf 'COMPOSE_PROJECT_NAME=stoa-demo\nLOG_LEVEL=info\n'
 
+    opensearch_admin_password=
     while IFS= read -r name; do
         [[ -n $name ]] || continue
-        secret=$(random_hex 2>/dev/null) || fail 'Could not generate a random value'
-        [[ $secret =~ ^[[:xdigit:]]{48}$ ]] || fail 'Random source returned an invalid value'
+        case $name in
+            OPENSEARCH_ADMIN_PASSWORD|OPENSEARCH_PASSWORD)
+                # Data Prepper connects as the OpenSearch admin by default.
+                if [[ -z $opensearch_admin_password ]]; then
+                    opensearch_admin_password=$(generate_secret)
+                fi
+                secret=$opensearch_admin_password
+                ;;
+            *) secret=$(generate_secret) ;;
+        esac
         printf '%s=%s\n' "$name" "$secret"
     done <<< "$required"
 } > "$temporary"

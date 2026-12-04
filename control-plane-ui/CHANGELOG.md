@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.13.9](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.8...control-plane-ui-v1.13.9) (2026-12-04)
+
+
+### Bug Fixes
+
+* **portal:** show server api fails (CAB-2954) ([#3546](https://github.com/stoa-platform/stoa/issues/3546)) ([9a9ed30](https://github.com/stoa-platform/stoa/commit/9a9ed30b8edd296a82c2dd1ab16bbf821bba12c3))
+
 ## [1.13.8](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.7...control-plane-ui-v1.13.8) (2026-12-03)
 
 

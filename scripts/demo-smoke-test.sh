@@ -21,9 +21,9 @@
 #   DEMO_GATEWAY_PATH    /apis/${DEMO_API_NAME}/get (derived from UAC when DEMO_UAC_CONTRACT is set)
 #   TENANT_ID            demo
 #   GATEWAY_ID           gateway-demo
-#   DEMO_ADMIN_TOKEN     (empty → bypass via ?demo-admin header if cp-api allows)
+#   DEMO_ADMIN_TOKEN     Admin JWT (required for real mode)
 #   DEMO_GATEWAY_KEY     ${GATEWAY_API_KEY} (key listed in cp-api GATEWAY_API_KEYS; empty → internal endpoints answer 401/503)
-#   DEMO_MODE_HEADER     true (sends X-Demo-Mode: true to bounded demo endpoints)
+#   DEMO_MODE_HEADER     false (set to true to send X-Demo-Mode: true)
 #   ROUTE_SYNC_GRACE_SECS 30
 #   DEMO_DEPLOY_ENV      dev
 #   DEMO_API_NAME        demo-api-smoke
@@ -60,7 +60,7 @@ TENANT_ID="${TENANT_ID:-demo}"
 GATEWAY_ID="${GATEWAY_ID:-gateway-demo}"
 DEMO_ADMIN_TOKEN="${DEMO_ADMIN_TOKEN:-}"
 DEMO_GATEWAY_KEY="${DEMO_GATEWAY_KEY:-${GATEWAY_API_KEY:-}}"
-DEMO_MODE_HEADER="${DEMO_MODE_HEADER:-true}"
+DEMO_MODE_HEADER="${DEMO_MODE_HEADER:-false}"
 ROUTE_SYNC_GRACE_SECS="${ROUTE_SYNC_GRACE_SECS:-30}"
 DEMO_DEPLOY_ENV="${DEMO_DEPLOY_ENV:-dev}"
 DEMO_API_NAME="${DEMO_API_NAME:-demo-api-smoke}"
@@ -306,52 +306,71 @@ at1_declare_api() {
     at_filter_match 1 || { log "  (skipped by AT filter)"; return 0; }
 
     local body
+    local api_id="" stage=draft version="1.0.0" api_url="${API_URL}/v1/tenants/${TENANT_ID}/apis"
     body="$(
         jq -n \
             --arg name "$DEMO_API_NAME" \
             --arg backend_url "$MOCK_BACKEND_UPSTREAM_URL" \
             --arg path "$DEMO_ENDPOINT_PATH" \
             --arg method "$DEMO_ENDPOINT_METHOD" \
+            --arg version "$version" --arg operation_id "$DEMO_OPERATION_ID" \
             '{
               name: $name,
               display_name: $name,
-              version: "1.0.0",
-              protocol: "http",
+              version: $version,
               backend_url: $backend_url,
-              paths: [{path: $path, methods: [$method]}]
+              openapi_spec: {
+                openapi: "3.0.3",
+                info: {title: $name, version: $version},
+                paths: {($path): {($method | ascii_downcase): {
+                  operationId: (if $operation_id == "" then "demo_\($method | ascii_downcase)" else $operation_id end),
+                  responses: {"200": {description: "OK"}}
+                }}}
+              }
             }'
     )"
 
-    local resp
-    http_call POST "${API_URL}/v1/tenants/${TENANT_ID}/apis" "$body"
-    resp="$HTTP_BODY"
-    if [[ "$HTTP_STATUS" != "201" && "$HTTP_STATUS" != "200" && "$HTTP_STATUS" != "409" ]]; then
-        if mock_allowed; then
-            API_ID="mock-api-id-00000000"
-            record "AT-1" "MOCK" "HTTP=${HTTP_STATUS}, mocked API_ID=${API_ID}"
-            return 0
-        fi
-        record "AT-1" "FAIL" "HTTP=${HTTP_STATUS}, body=${resp:0:200}"
-        return 1
-    fi
-
-    # 409 conflict = already exists → fetch
+    http_call POST "${api_url}/lifecycle/drafts" "$body"
     if [[ "$HTTP_STATUS" == "409" ]]; then
-        http_call GET "${API_URL}/v1/tenants/${TENANT_ID}/apis?name=${DEMO_API_NAME}" ""
-        resp="$HTTP_BODY"
-        API_ID="$(
-            echo "$resp" \
-                | jq -r --arg name "$DEMO_API_NAME" \
-                    '(.items // .apis // [])[] | select(.name == $name or .id == $name) | .id' \
-                    2>/dev/null \
-                | head -n 1
-        )"
-    else
-        API_ID="$(echo "$resp" | jq -r '.id // empty' 2>/dev/null || true)"
+        local slug
+        # Match the lifecycle service's lowercase and Unicode whitespace rules.
+        slug="$(jq -nr --arg name "$DEMO_API_NAME" '
+            $name | gsub("K"; "k") | gsub("İ"; "i") | ascii_downcase
+            | gsub("[^a-z0-9\\p{Space}\u001c-\u001f-]"; "")
+            | gsub("[\\p{Space}\u001c-\u001f-]+"; "-") | gsub("^-|-$"; "")
+            | if . == "" then "api" else . end')"
+        stage="lifecycle lookup for ${slug}"
+        http_call GET "${api_url}/${slug}/lifecycle"
+        if [[ "$HTTP_STATUS" == "200" ]]; then
+            api_id="$(jq -r --arg name "$DEMO_API_NAME" --arg version "$version" --arg slug "$slug" '
+                select(.api_id == $slug and .version == $version and
+                    .api_name == ($name | gsub("^[\\p{Space}\u001c-\u001f]+|[\\p{Space}\u001c-\u001f]+$"; "")))
+                | .api_id' 2>/dev/null <<< "$HTTP_BODY")"
+            [[ -n "$api_id" ]] || stage+=" returned an unexpected ID, name or version"
+        fi
+    elif [[ "$HTTP_STATUS" == "200" || "$HTTP_STATUS" == "201" ]]; then
+        api_id="$(jq -r '.api_id | strings' 2>/dev/null <<< "$HTTP_BODY")"
     fi
 
-    if [[ -z "$API_ID" ]]; then
-        record "AT-1" "FAIL" "no id in response (HTTP=${HTTP_STATUS})"
+    if [[ -n "$api_id" ]]; then
+        stage=validate
+        http_call POST "${api_url}/${api_id}/lifecycle/validate"
+    fi
+    if [[ "$stage" == "validate" && "$HTTP_STATUS" == "200" ]]; then
+        API_ID="$api_id"
+    elif mock_allowed; then
+        API_ID="mock-api-id-00000000"
+        record "AT-1" "MOCK" "${stage} HTTP=${HTTP_STATUS}, mocked API_ID=${API_ID}"
+        return 0
+    else
+        if [[ "$HTTP_STATUS" == "401" && -z "$DEMO_ADMIN_TOKEN" && "$DEMO_MODE_HEADER" != "true" ]]; then
+            note "WARN" "Set DEMO_ADMIN_TOKEN for real mode or explicitly set DEMO_MODE_HEADER=true on a demo stack with STOA_DISABLE_AUTH=true."
+        elif [[ "$stage" == "validate" && "$HTTP_STATUS" == "409" ]]; then
+            note "WARN" "API ${api_id} could not be validated. Check its lifecycle state and return it to draft if its spec changed."
+        elif [[ "$stage" == "validate" && "$HTTP_STATUS" == "422" ]] && jq -e '.detail.code == "openapi_spec_missing"' >/dev/null 2>&1 <<< "$HTTP_BODY"; then
+            note "WARN" "API ${api_id} has no OpenAPI spec. Recreate the legacy smoke API as a lifecycle draft before retrying."
+        fi
+        record "AT-1" "FAIL" "${stage} HTTP=${HTTP_STATUS}, body=${HTTP_BODY:0:200}"
         return 1
     fi
 

@@ -114,6 +114,24 @@ describe('regression/CAB-1917 catalog load error', () => {
     expect(screen.queryByRole('heading', { name: 'Failed to load APIs' })).not.toBeInTheDocument();
   });
 
+  it('shows the empty catalog after retrying a failed request', async () => {
+    server.use(
+      http.get(CATALOG_URL, () => new HttpResponse(null, { status: 500 }), { once: true }),
+      http.get(CATALOG_URL, () => emptyCatalog())
+    );
+    const user = userEvent.setup();
+
+    renderWithProviders(<APICatalog />, { route: '/apis' });
+
+    expect(await screen.findByRole('heading', { name: 'Failed to load APIs' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'No APIs Found' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Try Again' }));
+
+    expect(await screen.findByRole('heading', { name: 'No APIs Found' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Failed to load APIs' })).not.toBeInTheDocument();
+  });
+
   it('shows the catalog error state when the network request fails', async () => {
     server.use(http.get(CATALOG_URL, () => HttpResponse.error()));
 

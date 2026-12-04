@@ -32,11 +32,11 @@ function networkError(): AxiosError {
   return error;
 }
 
-describe('apiCatalogService.listAPIs', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
+beforeEach(() => {
+  vi.clearAllMocks();
+});
 
+describe('apiCatalogService.listAPIs', () => {
   it('returns a real empty catalog when the server responds with no APIs', async () => {
     vi.mocked(apiClient.get).mockResolvedValueOnce({
       data: { apis: [], total: 0, page: 1, page_size: 20 },
@@ -108,5 +108,14 @@ describe('apiCatalogService.listAPIs', () => {
     await expect(apiCatalogService.listAPIs()).rejects.toMatchObject({
       response: { status: 403 },
     });
+  });
+});
+
+describe('apiCatalogService.getCategories', () => {
+  it('returns no category options when the category request fails', async () => {
+    vi.mocked(apiClient.get).mockRejectedValueOnce(httpError(500));
+
+    await expect(apiCatalogService.getCategories()).resolves.toEqual([]);
+    expect(apiClient.get).toHaveBeenCalledWith('/v1/portal/api-categories');
   });
 });

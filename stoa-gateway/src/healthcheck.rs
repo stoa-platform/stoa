@@ -1,32 +1,45 @@
 // Copyright 2026 STOA Platform Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use std::env;
 use std::num::NonZeroU16;
 use std::time::Duration;
 
+use figment::{
+    providers::{Env, Format, Serialized, Yaml},
+    Figment,
+};
 use reqwest::{redirect, retry, Client, StatusCode};
 
 pub(super) async fn run() -> i32 {
-    match probe().await {
-        Ok(()) => 0,
-        Err(message) => {
-            eprintln!("Healthcheck failed: {message}");
-            1
+    if let Err(message) = probe().await {
+        eprintln!("Healthcheck failed: {message}");
+        return 1;
+    }
+    0
+}
+
+fn probe_port() -> Result<NonZeroU16, &'static str> {
+    // Match Config::load's layer order while extracting only the HTTP port.
+    let mut config = Figment::from(Serialized::default("port", 8080u16));
+    for path in ["config.yaml", "config.yml", "/etc/stoa/config.yaml"] {
+        match std::fs::read_to_string(path) {
+            Ok(contents) => {
+                config = config.merge(Yaml::string(&contents));
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("could not read the gateway configuration file"),
         }
     }
+    config
+        .merge(Env::prefixed("STOA_").split("__").only(&["PORT"]))
+        .merge(Env::raw().only(&["PORT"]))
+        .extract_inner("port")
+        .map_err(|_| "port configuration must be valid and specify a port from 1 to 65535")
 }
 
 async fn probe() -> Result<(), String> {
-    let port = match env::var_os("STOA_PORT") {
-        Some(value) => value
-            .to_str()
-            .and_then(|port| port.parse::<NonZeroU16>().ok())
-            .ok_or("STOA_PORT must be a port number from 1 to 65535")?
-            .get(),
-        None => 8080,
-    };
-
+    let port = probe_port()?;
     let client = Client::builder()
         .no_proxy()
         .redirect(redirect::Policy::none())

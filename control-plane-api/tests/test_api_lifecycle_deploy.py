@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -383,6 +384,35 @@ async def test_identical_synced_deployment_is_idempotent_and_stays_synced() -> N
     assert second.action == "unchanged"
     assert second.deployment_id == deployment.id
     assert next(iter(repository.deployments.values())).sync_status == DeploymentSyncStatus.SYNCED
+
+
+@pytest.mark.asyncio
+async def test_forced_production_redeploy_preserves_existing_deployment_without_git_commit() -> None:
+    api = _api()
+    git_commit_sha = "0123456789abcdef0123456789abcdef01234567"
+    api.git_commit_sha = git_commit_sha
+    gateway = _gateway(environment="production", name="stoa-prod")
+    service, repository, _ = _service(api=api, gateways=[gateway])
+
+    first = await service.deploy_to_environment(_deploy_command(environment="production"), _actor())
+
+    deployment_key = (api.id, gateway.id)
+    deployment = repository.deployments[deployment_key]
+    assert first.action == "created"
+    assert deployment.desired_state["desired_source"] == "git"
+    assert deployment.desired_state["desired_commit_sha"] == git_commit_sha
+    original_state = deepcopy(deployment.desired_state)
+    original_generation = deployment.desired_generation
+
+    api.git_commit_sha = None
+    with pytest.raises(ApiLifecycleTransitionError, match="requires a Git-backed UAC/catalog desired state"):
+        await service.deploy_to_environment(_deploy_command(environment="production", force=True), _actor())
+
+    assert len(repository.deployments) == 1
+    preserved_deployment = repository.deployments[deployment_key]
+    assert preserved_deployment.id == first.deployment_id
+    assert preserved_deployment.desired_state == original_state
+    assert preserved_deployment.desired_generation == original_generation
 
 
 @pytest.mark.asyncio

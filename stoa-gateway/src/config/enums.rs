@@ -12,7 +12,7 @@
 //! [`SupervisionDefaultTier`] for parity with
 //! `supervision::SupervisionTier::from_header`.
 
-use serde::{Deserialize, Serialize};
+use serde::{de, Deserialize, Serialize};
 use std::fmt;
 
 /// Git provider selector for UAC sync.
@@ -43,8 +43,9 @@ impl fmt::Display for GitProvider {
 }
 
 /// Fallback tracing verbosity level set by `STOA_LOG_LEVEL` (default: `info`).
+/// Accepts the five literal level names case-insensitively.
 /// A valid `RUST_LOG` filter takes precedence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum LogLevel {
     Trace,
@@ -70,6 +71,39 @@ impl LogLevel {
     /// Filter directive used when `RUST_LOG` does not provide a valid filter.
     pub fn fallback_directive(level: Option<Self>) -> &'static str {
         level.unwrap_or_default().as_str()
+    }
+}
+
+impl<'de> Deserialize<'de> for LogLevel {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct LogLevelVisitor;
+
+        impl de::Visitor<'_> for LogLevelVisitor {
+            type Value = LogLevel;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("one of `trace`, `debug`, `info`, `warn`, or `error`")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<LogLevel, E> {
+                match value.to_ascii_lowercase().as_str() {
+                    "trace" => Ok(LogLevel::Trace),
+                    "debug" => Ok(LogLevel::Debug),
+                    "info" => Ok(LogLevel::Info),
+                    "warn" => Ok(LogLevel::Warn),
+                    "error" => Ok(LogLevel::Error),
+                    _ => Err(E::unknown_variant(
+                        value,
+                        &["trace", "debug", "info", "warn", "error"],
+                    )),
+                }
+            }
+        }
+
+        deserializer.deserialize_str(LogLevelVisitor)
     }
 }
 
@@ -283,9 +317,11 @@ mod tests {
     }
 
     #[test]
-    fn log_level_rejects_uppercase() {
-        // No implicit case-folding alias (D.1 strict).
-        assert!(serde_json::from_str::<LogLevel>("\"WARN\"").is_err());
+    fn regression_log_level_accepts_uppercase() {
+        assert_eq!(
+            serde_json::from_str::<LogLevel>("\"WARN\"").unwrap(),
+            LogLevel::Warn
+        );
     }
 
     #[test]

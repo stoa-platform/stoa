@@ -6,8 +6,9 @@
 //! and that root-level defaults (port, kafka topics, circuit breaker thresholds…)
 //! match their declared `default_*()` helpers.
 
-use super::Config;
+use super::{Config, LogLevel};
 use crate::mode::GatewayMode;
+use figment::Jail;
 
 #[test]
 fn test_default_config() {
@@ -216,6 +217,47 @@ fn test_git_provider_gitlab_and_github_coexist() {
 // in `config::enums::tests::git_provider_rejects_unknown_value` — unknown
 // YAML/env values now surface as a clear deserialize error at Config::load()
 // time instead of decaying to the Gitlab default.
+
+#[test]
+#[allow(clippy::result_large_err)] // Figment's Jail callback returns figment::Error.
+fn log_level_accepts_any_case() {
+    Jail::expect_with(|jail| {
+        jail.clear_env();
+        for (value, expected) in [
+            ("INFO", LogLevel::Info),
+            ("Warn", LogLevel::Warn),
+            ("ERROR", LogLevel::Error),
+            ("debug", LogLevel::Debug),
+            ("TrAcE", LogLevel::Trace),
+        ] {
+            jail.set_env("STOA_LOG_LEVEL", value);
+            let config = Config::load().expect("valid STOA_LOG_LEVEL should load");
+            assert_eq!(config.log_level, Some(expected), "STOA_LOG_LEVEL={value}");
+        }
+        Ok(())
+    });
+}
+
+#[test]
+#[allow(clippy::result_large_err)] // Figment's Jail callback returns figment::Error.
+fn log_level_rejects_unknown_and_numeric() {
+    Jail::expect_with(|jail| {
+        jail.clear_env();
+        for value in ["verbose", "", "2", "\"2\""] {
+            jail.set_env("STOA_LOG_LEVEL", value);
+            let err = Config::load().expect_err("invalid STOA_LOG_LEVEL should fail");
+            let message = err.to_string();
+            assert!(message.contains("LOG_LEVEL"), "{value:?}: {message}");
+            for accepted in ["trace", "debug", "info", "warn", "error"] {
+                assert!(
+                    message.contains(&format!("`{accepted}`")),
+                    "{value:?}: {message}"
+                );
+            }
+        }
+        Ok(())
+    });
+}
 
 /// Serialized snapshot of `Config::default()`. Drift of any default or field
 /// order will show up as a diff in the .snap file during `cargo insta review`.

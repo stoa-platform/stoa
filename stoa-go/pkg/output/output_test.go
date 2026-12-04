@@ -3,6 +3,8 @@
 package output
 
 import (
+	"encoding/json"
+	"errors"
 	"testing"
 )
 
@@ -133,6 +135,17 @@ func TestPrinterPrintJSONError(t *testing.T) {
 	err := printer.PrintJSON(invalidData)
 	if err == nil {
 		t.Error("PrintJSON() error = nil, want error for unmarshalable data")
+	}
+}
+
+// regression for CAB-2931
+func TestPrinterPrintPropagatesJSONMarshalError(t *testing.T) {
+	printer := NewPrinter(FormatJSON)
+	err := printer.Print(make(chan int), nil, nil, nil)
+
+	var unsupportedType *json.UnsupportedTypeError
+	if !errors.As(err, &unsupportedType) {
+		t.Fatalf("Print() error = %v, want *json.UnsupportedTypeError", err)
 	}
 }
 

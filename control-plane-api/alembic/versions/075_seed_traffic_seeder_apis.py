@@ -12,6 +12,7 @@ New APIs:
 - FAPI Transfers (banking demo, DPoP + mTLS auth)
 
 Idempotent: ON CONFLICT (tenant_id, api_id) DO UPDATE SET.
+Set STOA_DB_SEED_PROFILE to 'none' (case-insensitive) to skip this seed.
 
 Revision ID: 075_seed_traffic_seeder_apis
 Revises: 074_seed_realdata_apis
@@ -19,6 +20,7 @@ Create Date: 2026-03-17
 """
 
 import json
+import os
 
 import sqlalchemy as sa
 from alembic import op
@@ -132,6 +134,9 @@ APIS = [
 
 
 def upgrade() -> None:
+    if os.getenv("STOA_DB_SEED_PROFILE", "full").lower() == "none":
+        return
+
     conn = op.get_bind()
 
     for api in APIS:

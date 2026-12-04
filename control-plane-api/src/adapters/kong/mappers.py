@@ -1,5 +1,13 @@
 """Mappers: translate Control Plane specs to Kong Admin API format (DB-less)."""
 
+from fractions import Fraction
+
+_KONG_RATE_LIMIT_WINDOWS = (("second", 1), ("minute", 60), ("hour", 3600), ("day", 86400))
+
+
+def _is_positive_integer(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
 
 def map_api_spec_to_kong_service(api_spec: dict, tenant_id: str) -> dict:
     """Map CP api_spec to a Kong declarative service + route entry.
@@ -50,11 +58,21 @@ def map_policy_to_kong_plugin(policy_spec: dict, service_name: str) -> dict:
     if policy_type == "rate_limit":
         max_requests = config.get("maxRequests", 100)
         interval = config.get("intervalSeconds", 60)
-        plugin_config = {"minute": max_requests} if interval == 60 else {"second": max_requests}
+        if not _is_positive_integer(max_requests):
+            raise ValueError("maxRequests must be a positive integer")
+        if not _is_positive_integer(interval):
+            raise ValueError("intervalSeconds must be a positive integer")
+
+        # Use the largest Kong window within the requested interval and round down
+        # so the conversion never permits a higher request rate.
+        unit, window = next((unit, window) for unit, window in reversed(_KONG_RATE_LIMIT_WINDOWS) if window <= interval)
+        limit = max_requests * window // interval
+        if limit == 0:
+            raise ValueError("Kong cannot express this rate limit without increasing the allowed rate")
         return {
             "name": "rate-limiting",
             "service": service_name,
-            "config": plugin_config,
+            "config": {unit: limit},
             "tags": [f"stoa-policy-{policy_spec.get('id', '')}"],
         }
 
@@ -85,10 +103,14 @@ def map_kong_plugin_to_policy(plugin: dict) -> dict:
     kong_config = plugin.get("config", {})
 
     if plugin_name == "rate-limiting":
-        minute = kong_config.get("minute", 0)
-        second = kong_config.get("second", 0)
-        max_requests = minute or (second * 60) or 100
-        interval = 60 if minute else 1
+        limits = []
+        for unit, window in _KONG_RATE_LIMIT_WINDOWS:
+            limit = kong_config.get(unit)
+            if _is_positive_integer(limit):
+                limits.append((limit, window))
+
+        # Windows are ordered shortest first, so equal rates prefer the shorter window.
+        max_requests, interval = min(limits, key=lambda limit: Fraction(*limit), default=(100, 1))
         cp_config = {"maxRequests": max_requests, "intervalSeconds": interval}
         policy_type = "rate_limit"
     elif plugin_name == "cors":

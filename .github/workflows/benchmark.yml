@@ -44,9 +44,9 @@ jobs:
         id: benchmark
         working-directory: stoa-quickstart
         run: |
-          chmod +x benchmark.sh
+          # Warm start: median of 3 runs vs the unchanged < 30s target (see the wrapper header).
           set +e
-          ./benchmark.sh --ci | tee benchmark-output.txt
+          bash "$GITHUB_WORKSPACE/.github/scripts/run-dx-benchmark.sh" . --ci | tee benchmark-output.txt
           benchmark_status=${PIPESTATUS[0]}
           set -e
 

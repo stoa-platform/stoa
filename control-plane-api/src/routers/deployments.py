@@ -1,12 +1,10 @@
 """Deployments router — API deployment management (CAB-1353)"""
 
 import logging
-from contextlib import suppress
 from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import Permission, User, get_current_user, require_permission, require_tenant_access
@@ -190,11 +188,7 @@ async def rollback_deployment(
             user_id=user.id,
         )
     except LifecycleDeploymentPathError as e:
-        headers = {"Deprecation": "true"}
-        with suppress(SQLAlchemyError):
-            if source := await service.get_deployment(tenant_id, deployment_id):
-                headers = _deprecation_headers(tenant_id, source.api_id)
-        raise HTTPException(status_code=409, detail=str(e), headers=headers) from e
+        raise HTTPException(status_code=409, detail=str(e), headers={"Deprecation": "true"}) from e
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e), headers={"Deprecation": "true"}) from e
     await db.commit()

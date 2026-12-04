@@ -14,6 +14,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from src.routers import apis
+
 # ---------------------------------------------------------------------------
 # 1. Legacy deploy endpoint — deprecation headers and OpenAPI metadata
 # ---------------------------------------------------------------------------
@@ -272,6 +274,30 @@ class TestRegression_OpenAPISpecValidation:
         mock_db_session.commit.assert_not_called()
         mock_kafka.emit_api_created.assert_not_called()
         mock_kafka.emit_audit_event.assert_not_called()
+
+    def test_gitops_create_rejects_non_object_spec_before_building_git_client(
+        self, client_as_tenant_admin: TestClient
+    ) -> None:
+        with (
+            patch.object(apis.settings, "GITOPS_CREATE_API_ENABLED", True),
+            patch.object(apis.settings, "GITOPS_ELIGIBLE_TENANTS", ["acme"]),
+            patch.object(apis, "_create_api_gitops", wraps=apis._create_api_gitops) as gitops_create,
+            patch.object(apis, "_build_catalog_git_client", autospec=True) as build_git_client,
+        ):
+            response = client_as_tenant_admin.post(
+                "/v1/tenants/acme/apis",
+                json={
+                    "name": "test-api",
+                    "display_name": "Test API",
+                    "backend_url": "https://api.example.com",
+                    "openapi_spec": "- openapi: 3.0.3\n- paths: {}\n",
+                },
+            )
+
+        gitops_create.assert_awaited_once()
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Invalid OpenAPI spec: must be a JSON/YAML object"
+        build_git_client.assert_not_called()
 
     def test_spec_missing_version_rejected(self, client_as_tenant_admin):
         with patch("src.routers.apis.git_service") as mock_git:

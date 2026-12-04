@@ -111,9 +111,14 @@ python3 scripts/demo_users.py
 ```
 
 This creates `demo-admin` (`tenant-admin`) and `demo-consumer` (`viewer`) in the
-`stoa` realm and prints each generated password once; nothing is stored. Sign in
-to the console with a printed account. A rerun leaves existing accounts unchanged;
-`--rotate` prints new passwords and restores a missing role.
+`stoa` realm and saves their usernames and generated passwords in `demo-users.txt`
+with mode `0600`. The file is created next to `.env` in the current directory, or
+in the Docker Compose directory if there is no local `.env`. Stdout shows only
+account status and the file path when passwords are saved. Use the file to sign
+in to the console and keep it out of Git.
+
+A rerun leaves existing accounts and their saved passwords unchanged. Use
+`--rotate` to replace the saved passwords and restore any missing demo role.
 
 ## Demo Data Seeding
 

@@ -6,6 +6,8 @@ Run: cd deploy/docker-compose/scripts && python3 -m unittest test_demo_users -v
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -22,17 +24,18 @@ STUB_ADMIN_SECRET = "stub-admin-" + uuid.uuid4().hex
 TOKEN = "stub-access-token"
 ROLES = {"tenant-admin": "role-tenant-admin", "viewer": "role-viewer"}
 EXPECTED = {"demo-admin": "tenant-admin", "demo-consumer": "viewer"}
-PASSWORD_LINE = re.compile(r"^(demo-[a-z]+): .*, password: (\S+)$", re.M)
 
 
 class StubState:
     def __init__(self):
         self.users = {}  # id -> representation
         self.passwords = {}  # id -> current password
+        self.attempted_passwords = []
         self.roles = {}  # id -> [role names]
         self.calls = []
         self.reject_login = False
         self.fail_role_grant = False
+        self.fail_password_reset_for = None
         self.lock = threading.Lock()
 
 
@@ -104,6 +107,9 @@ class StubHandler(BaseHTTPRequestHandler):
                 cred = json.loads(raw)
                 if cred.get("type") != "password" or cred.get("temporary") is not False:
                     return self._reply(400)
+                state.attempted_passwords.append(cred["value"])
+                if match.group(1) == state.fail_password_reset_for:
+                    return self._reply(500)
                 state.passwords[match.group(1)] = cred["value"]
                 return self._reply(204)
             return self._reply(404)
@@ -131,12 +137,15 @@ class DemoUsersTest(unittest.TestCase):
         self.thread.start()
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        self.workdir = Path(self.tmp.name).resolve()
+        (self.workdir / ".env").touch()
+        self.password_file = self.workdir / "demo-users.txt"
 
     def tearDown(self):
         self.server.shutdown()
         self.server.server_close()
 
-    def run_script(self, *args):
+    def run_script(self, *args, tty=False, script=SCRIPT, admin_password=STUB_ADMIN_SECRET):
         env = {
             key: value
             for key, value in os.environ.items()
@@ -144,29 +153,64 @@ class DemoUsersTest(unittest.TestCase):
         }
         env.update(
             KEYCLOAK_URL=f"http://127.0.0.1:{self.server.server_address[1]}",
-            KEYCLOAK_ADMIN_PASSWORD=STUB_ADMIN_SECRET,
             DEMO_TENANT_ID="demo-tenant",
             PYTHONDONTWRITEBYTECODE="1",
             HOME=self.tmp.name,
         )
-        return subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
-            cwd=self.tmp.name,
+        if admin_password is not None:
+            env["KEYCLOAK_ADMIN_PASSWORD"] = admin_password
+        command = [sys.executable]
+        if tty:
+            command += [
+                "-c",
+                "import runpy\n"
+                "import sys\n"
+                "from unittest.mock import patch\n"
+                "script = sys.argv.pop(1)\n"
+                "with patch.object(sys.stdout, 'isatty', return_value=True), "
+                "patch.object(sys.stderr, 'isatty', return_value=True):\n"
+                "    runpy.run_path(script, run_name='__main__')",
+            ]
+        result = subprocess.run(
+            [*command, str(script), *args],
+            cwd=self.workdir,
             env=env,
             capture_output=True,
             text=True,
             timeout=60,
         )
+        combined = result.stdout + result.stderr
+        passwords = [*self.state.attempted_passwords, STUB_ADMIN_SECRET]
+        for password in passwords:
+            self.assertFalse(password in combined, "password found in command output")
+        self.assert_no_password_in_files(passwords)
+        return result
 
     def user_by_name(self, username):
         return next(u for u in self.state.users.values() if u["username"] == username)
 
     def assert_no_password_in_files(self, passwords):
-        for path in Path(self.tmp.name).rglob("*"):
-            if path.is_file():
+        for path in self.workdir.rglob("*"):
+            if path != self.password_file and path.is_file():
                 content = path.read_bytes()
                 for password in passwords:
-                    self.assertNotIn(password.encode(), content, f"password found in {path}")
+                    self.assertFalse(password.encode() in content, f"password found in {path}")
+
+    def saved_passwords(self, result, *usernames):
+        self.assertIn(str(self.password_file), result.stdout)
+        self.assertTrue(self.password_file.is_file())
+        self.assertEqual(stat.S_IMODE(self.password_file.stat().st_mode), 0o600)
+        entries = self.password_file.read_text(encoding="utf-8").splitlines()
+        passwords = dict(line.split("\t", 1) for line in entries)
+        self.assertTrue(set(passwords) == set(usernames), "unexpected account names in password file")
+        self.assertEqual(len(entries), len(usernames))
+        for username, password in passwords.items():
+            self.assertTrue(policy_compliant(password, username), "policy violation")
+            self.assertTrue(
+                self.state.passwords[self.user_by_name(username)["id"]] == password,
+                f"saved password does not match Keycloak for {username}",
+            )
+        return passwords
 
     def mutating_calls(self):
         return [
@@ -179,13 +223,10 @@ class DemoUsersTest(unittest.TestCase):
     def first_run(self):
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        printed = dict(PASSWORD_LINE.findall(result.stdout))
-        self.assertEqual(set(printed), set(EXPECTED))
-        return result, printed
+        return self.saved_passwords(result, *EXPECTED)
 
     def test_first_run_creates_both_accounts(self):
-        result, printed = self.first_run()
-        combined = result.stdout + result.stderr
+        saved = self.first_run()
         for username, role in EXPECTED.items():
             user = self.user_by_name(username)
             self.assertTrue(user["enabled"])
@@ -194,53 +235,60 @@ class DemoUsersTest(unittest.TestCase):
             self.assertTrue(user["firstName"] and user["lastName"])
             self.assertEqual(user["attributes"], {"tenant_id": ["demo-tenant"]})
             self.assertEqual(self.state.roles[user["id"]], [role])
-            password = printed[username]
-            self.assertTrue(policy_compliant(password, username), "policy violation")
-            self.assertEqual(self.state.passwords[user["id"]], password)
-            self.assertEqual(combined.count(password), 1)
-        self.assertNotIn(STUB_ADMIN_SECRET, combined)
-        self.assertNotEqual(printed["demo-admin"], printed["demo-consumer"])
-        self.assert_no_password_in_files([*printed.values(), STUB_ADMIN_SECRET])
+        self.assertTrue(saved["demo-admin"] != saved["demo-consumer"], "passwords match")
+
+    def test_tty_with_dotenv_in_script_parent_keeps_passwords_off_terminal(self):
+        self.password_file = self.workdir / "compose" / "demo-users.txt"
+        script = self.password_file.parent / "scripts" / SCRIPT.name
+        script.parent.mkdir(parents=True)
+        shutil.copyfile(SCRIPT, script)
+        (self.workdir / ".env").unlink()
+        (self.password_file.parent / ".env").touch()
+
+        result = self.run_script(tty=True, script=script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.saved_passwords(result, *EXPECTED)
 
     def test_rerun_leaves_existing_accounts_unchanged(self):
-        _, printed = self.first_run()
+        self.first_run()
+        before = self.password_file.stat()
+        content = self.password_file.read_bytes()
         self.state.calls.clear()
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.mutating_calls(), [])
         self.assertEqual(result.stdout.count("already exists, password unchanged"), 2)
-        self.assertEqual(PASSWORD_LINE.findall(result.stdout), [])
-        combined = result.stdout + result.stderr
-        for username, password in printed.items():
-            self.assertNotIn(password, combined)
-            self.assertEqual(self.state.passwords[self.user_by_name(username)["id"]], password)
-        self.assert_no_password_in_files(printed.values())
+        after = self.password_file.stat()
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+        self.assertTrue(self.password_file.read_bytes() == content, "password file changed")
 
-    def test_rotate_sets_and_prints_new_passwords(self):
-        _, old = self.first_run()
+    def test_rotate_replaces_saved_passwords(self):
+        old = self.first_run()
+        self.password_file.chmod(0o644)
         self.state.calls.clear()
         result = self.run_script("--rotate")
         self.assertEqual(result.returncode, 0, result.stderr)
-        new = dict(PASSWORD_LINE.findall(result.stdout))
-        self.assertEqual(set(new), set(EXPECTED))
+        new = self.saved_passwords(result, *EXPECTED)
         self.assertFalse(any(m == "POST" and p.endswith("/users") for m, p in self.state.calls))
-        combined = result.stdout + result.stderr
         for username in EXPECTED:
-            user_id = self.user_by_name(username)["id"]
-            self.assertNotEqual(new[username], old[username])
-            self.assertTrue(policy_compliant(new[username], username), "policy violation")
-            self.assertEqual(self.state.passwords[user_id], new[username])
-            self.assertEqual(combined.count(new[username]), 1)
-            self.assertNotIn(old[username], combined)
-        self.assert_no_password_in_files([*old.values(), *new.values()])
+            self.assertTrue(new[username] != old[username], f"password unchanged for {username}")
+
+    def test_partial_rotation_keeps_passwords_in_sync_with_keycloak(self):
+        old = self.first_run()
+        self.state.fail_password_reset_for = self.user_by_name("demo-consumer")["id"]
+
+        result = self.run_script("--rotate")
+        self.assertEqual(result.returncode, 1)
+        saved = self.saved_passwords(result, *EXPECTED)
+        self.assertTrue(saved["demo-admin"] != old["demo-admin"], "first password did not rotate")
+        self.assertTrue(saved["demo-consumer"] == old["demo-consumer"], "second password changed")
 
     def test_regression_rejected_login_prints_no_password(self):
         self.state.reject_login = True
         result = self.run_script()
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(PASSWORD_LINE.findall(result.stdout), [])
-        self.assertNotIn("password: ", result.stdout + result.stderr)
-        self.assertNotIn(STUB_ADMIN_SECRET, result.stdout + result.stderr)
+        self.assertIn("admin login failed", result.stderr)
+        self.assertFalse(self.password_file.exists())
         self.assertEqual(self.state.users, {})
         self.assertEqual(self.state.passwords, {})
 
@@ -249,7 +297,7 @@ class DemoUsersTest(unittest.TestCase):
         failed = self.run_script()
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("rerun with --rotate", failed.stderr)
-        self.assertNotIn("password: ", failed.stdout + failed.stderr)
+        self.assertFalse(self.password_file.exists())
         admin_id = self.user_by_name("demo-admin")["id"]
         self.assertEqual(self.state.roles[admin_id], [])
         self.assertEqual(self.state.passwords, {})
@@ -264,32 +312,23 @@ class DemoUsersTest(unittest.TestCase):
         self.assertIn("demo-admin: already exists, password unchanged; role tenant-admin missing", rerun.stdout)
         self.assertEqual(self.state.roles[admin_id], [])
         self.assertEqual(self.state.passwords.get(admin_id), None)
+        self.saved_passwords(rerun, "demo-consumer")
 
         # --rotate restores the role and sets a password, without duplicating roles.
         rotated = self.run_script("--rotate")
         self.assertEqual(rotated.returncode, 0, rotated.stderr)
-        printed = dict(PASSWORD_LINE.findall(rotated.stdout))
-        self.assertEqual(set(printed), set(EXPECTED))
+        self.saved_passwords(rotated, *EXPECTED)
         self.assertIn("role tenant-admin restored", rotated.stdout)
         for username, role in EXPECTED.items():
             user_id = self.user_by_name(username)["id"]
             self.assertEqual(self.state.roles[user_id], [role])
-            self.assertEqual(self.state.passwords[user_id], printed[username])
-        self.assert_no_password_in_files(printed.values())
 
     def test_missing_admin_password_is_refused(self):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("KEYCLOAK")}
-        env["KEYCLOAK_URL"] = f"http://127.0.0.1:{self.server.server_address[1]}"
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT)],
-            cwd=self.tmp.name,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
+        result = self.run_script(admin_password=None)
         self.assertEqual(result.returncode, 2)
+        self.assertIn("KEYCLOAK_ADMIN_PASSWORD is not set", result.stderr)
         self.assertEqual(self.state.calls, [])
+        self.assertFalse(self.password_file.exists())
 
 
 if __name__ == "__main__":

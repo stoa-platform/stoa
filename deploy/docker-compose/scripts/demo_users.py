@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create the demo accounts of the Docker Compose stack and print their credentials once.
+"""Create the demo accounts of the Docker Compose stack.
 
 Accounts:
   demo-admin     realm role tenant-admin
@@ -11,20 +11,26 @@ Environment:
   KEYCLOAK_URL             default: http://localhost:${PORT_KEYCLOAK:-8080}
   DEMO_TENANT_ID           tenant_id attribute of both accounts (default: demo-tenant)
 
-Passwords are generated at run time and only printed to stdout. Existing accounts
-are left unchanged unless --rotate is given; --rotate also restores a missing role.
+Generated passwords are saved in demo-users.txt (mode 0600) next to the .env in
+the current directory, or in the Docker Compose directory if there is no local
+.env. Stdout reports only account status and the path when the file is updated.
+Existing accounts are left unchanged unless --rotate is given, which also restores
+a missing role.
 """
 
 import argparse
+import fcntl
 import json
 import os
 import re
 import secrets
 import string
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 REALM = "stoa"
 DEMO_USERS = (("demo-admin", "tenant-admin"), ("demo-consumer", "viewer"))
@@ -159,7 +165,32 @@ class Keycloak:
         )
 
 
-def ensure_user(kc: Keycloak, username: str, role: str, tenant_id: str, rotate: bool) -> None:
+def set_demo_password(kc: Keycloak, user_id: str, username: str, password_file: Path) -> None:
+    try:
+        fd = os.open(password_file, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        lines = []
+    else:
+        with os.fdopen(fd, "rb") as saved:
+            lines = saved.read().splitlines()
+
+    password = generate_password(username)
+    prefix = f"{username}\t".encode()
+    with tempfile.TemporaryDirectory(dir=password_file.parent) as temp_dir:
+        staged = Path(temp_dir) / password_file.name
+        fd = os.open(staged, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as saved:
+            os.fchmod(saved.fileno(), 0o600)
+            saved.writelines(line + b"\n" for line in lines if not line.startswith(prefix))
+            saved.write(prefix + password.encode() + b"\n")
+        # Keep the previous file available until Keycloak accepts this password.
+        kc.set_password(user_id, password)
+        staged.replace(password_file)
+
+
+def ensure_user(
+    kc: Keycloak, username: str, role: str, tenant_id: str, rotate: bool, password_file: Path
+) -> bool:
     existing = kc.find_user(username)
     if existing:
         user_id = existing.get("id")
@@ -170,7 +201,7 @@ def ensure_user(kc: Keycloak, username: str, role: str, tenant_id: str, rotate: 
             # A plain rerun never modifies an existing account.
             note = "" if has_role else f"; role {role} missing, rerun with --rotate to repair"
             print(f"{username}: already exists, password unchanged{note}")
-            return
+            return False
         action = "password rotated"
         if not has_role:
             # Repairs an account left without its role by an interrupted earlier run.
@@ -183,14 +214,13 @@ def ensure_user(kc: Keycloak, username: str, role: str, tenant_id: str, rotate: 
         except Failure as error:
             raise Failure(f"{username}: {error}; rerun with --rotate to finish setup") from None
         action = f"created with role {role}"
-    password = generate_password(username)
     try:
-        kc.set_password(user_id, password)
+        set_demo_password(kc, user_id, username, password_file)
     except Failure as error:
         hint = "" if existing else "; rerun with --rotate to finish setup"
         raise Failure(f"{username}: {error}{hint}") from None
-    # The only place a password is ever emitted.
-    print(f"{username}: {action}, password: {password}", flush=True)
+    print(f"{username}: {action}", flush=True)
+    return True
 
 
 def main(argv=None) -> int:
@@ -200,7 +230,7 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--rotate",
         action="store_true",
-        help="generate and print a new password for existing demo accounts",
+        help="generate and save a new password for existing demo accounts",
     )
     args = parser.parse_args(argv)
 
@@ -216,14 +246,31 @@ def main(argv=None) -> int:
         print("error: DEMO_TENANT_ID is invalid", file=sys.stderr)
         return 2
 
+    env_dir = Path.cwd()
+    if not (env_dir / ".env").is_file():
+        env_dir = Path(__file__).resolve().parents[1]
+    password_file = env_dir / "demo-users.txt"
+    updated = False
     try:
         kc = Keycloak(url, admin_user, admin_password)
-        for username, role in DEMO_USERS:
-            ensure_user(kc, username, role, tenant_id, args.rotate)
+        dir_fd = os.open(env_dir, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            # Serialize Keycloak changes and file replacements for this directory.
+            fcntl.flock(dir_fd, fcntl.LOCK_EX)
+            for username, role in DEMO_USERS:
+                if ensure_user(kc, username, role, tenant_id, args.rotate, password_file):
+                    updated = True
+        finally:
+            os.close(dir_fd)
     except Failure as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    print("Sign in to the console with one of the accounts above. Passwords are not stored.")
+    except OSError:
+        print("error: could not update the demo accounts file", file=sys.stderr)
+        return 1
+    finally:
+        if updated:
+            print(password_file)
     return 0
 
 

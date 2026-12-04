@@ -1,0 +1,87 @@
+# Requires Docker Compose 2.24.4 or newer for the merge tags below.
+# Copyright 2026 STOA Platform Authors
+# SPDX-License-Identifier: Apache-2.0
+# Use with -f docker-compose.yml -f docker-compose.demo.yml --profile demo.
+
+services:
+  postgres: {container_name: !reset null}
+  redpanda: {container_name: !reset null}
+  redpanda-init: {container_name: !reset null}
+  keycloak: {container_name: !reset null}
+
+  db-migrate:
+    build: !reset null
+    image: ghcr.io/stoa-platform/control-plane-api:${STOA_API_TAG:-1.17.7}
+    container_name: !reset null
+  control-plane-api:
+    build: !reset null
+    image: ghcr.io/stoa-platform/control-plane-api:${STOA_API_TAG:-1.17.7}
+    container_name: !reset null
+  control-plane-ui:
+    build: !reset null
+    image: ghcr.io/stoa-platform/control-plane-ui:${STOA_CONSOLE_TAG:-1.13.8}
+    container_name: !reset null
+  portal:
+    build: !reset null
+    image: ghcr.io/stoa-platform/portal:${STOA_PORTAL_TAG:-1.6.4}
+    container_name: !reset null
+
+  stoa-gateway:
+    build: !reset null
+    image: ghcr.io/stoa-platform/stoa-gateway:${STOA_GATEWAY_TAG:-0.9.50}
+    container_name: !reset null
+    # The published image lacks curl. Restore the healthcheck when the gateway ships its own probe.
+    healthcheck: !override
+      disable: true
+  stoa-gateway-link:
+    build: !reset null
+    image: ghcr.io/stoa-platform/stoa-gateway:${STOA_GATEWAY_TAG:-0.9.50}
+    container_name: !reset null
+    healthcheck: !override
+      disable: true
+  link-backend: {container_name: !reset null}
+  link-proxy:
+    container_name: !reset null
+    depends_on:
+      stoa-gateway-link:
+        condition: service_started
+  stoa-gateway-connect:
+    build: !reset null
+    image: ghcr.io/stoa-platform/stoa-gateway:${STOA_GATEWAY_TAG:-0.9.50}
+    container_name: !reset null
+    healthcheck: !override
+      disable: true
+  connect-proxy:
+    container_name: !reset null
+    depends_on:
+      stoa-gateway-connect:
+        condition: service_started
+  mock-backend: {container_name: !reset null}
+  echo-backend: {container_name: !reset null}
+  traffic-seeder:
+    container_name: !reset null
+    depends_on:
+      # The seeder waits for the gateway's HTTP health endpoint before using it.
+      stoa-gateway:
+        condition: service_started
+
+  nginx: {container_name: !reset null}
+  opensearch-security-init: {container_name: !reset null}
+  opensearch: {container_name: !reset null}
+  opensearch-dashboards: {container_name: !reset null}
+  opensearch-init: {container_name: !reset null}
+  prometheus: {container_name: !reset null}
+  data-prepper: {container_name: !reset null}
+  tempo: {container_name: !reset null}
+  grafana: {container_name: !reset null}
+  oauth2-proxy: {container_name: !reset null}
+  alertmanager: {container_name: !reset null}
+  loki: {container_name: !reset null}
+  promtail: {container_name: !reset null}
+  vault-agent: {container_name: !reset null}
+  openldap: {container_name: !reset null}
+  federation-gateway: {container_name: !reset null}
+  stoa-seeder:
+    build: !reset null
+    image: ghcr.io/stoa-platform/control-plane-api:${STOA_API_TAG:-1.17.7}
+    container_name: !reset null

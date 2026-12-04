@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.17.8](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.17.7...control-plane-api-v1.17.8) (2026-12-04)
+
+
+### Bug Fixes
+
+* **control-plane:** keep Kong rate limits at or below the requested rate (CAB-2956) ([#3532](https://github.com/stoa-platform/stoa/issues/3532)) ([ed39b4b](https://github.com/stoa-platform/stoa/commit/ed39b4bc89451d699bd76aa51a9126eeae28ccc6))
+
 ## [1.17.7](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.17.6...control-plane-api-v1.17.7) (2026-12-03)
 
 

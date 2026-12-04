@@ -867,6 +867,7 @@ pub(crate) mod tests {
             load_balancer: Default::default(),
             trusted_backend: true,
             public: false,
+            require_auth: false,
         });
         state.policy_registry.upsert(crate::routes::PolicyEntry {
             id: "jwt:admin-orders".into(),
@@ -912,6 +913,63 @@ pub(crate) mod tests {
             forwarded_credentials(&server).await,
             vec![Some("route-level-admin-orders".to_string())]
         );
+    }
+
+    #[tokio::test]
+    async fn require_auth_route_with_other_tenant_token_is_403() {
+        use wiremock::{matchers::method, Mock, ResponseTemplate};
+
+        let (validator, issuer, server) = validator_against_test_key().await;
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path("/upstream/ping"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("accepted"))
+            .mount(&server)
+            .await;
+        let mut state = crate::state::AppState::new(crate::config::Config::default());
+        state.jwt_validator = Some(Arc::new(validator));
+        // No contract_key and no jwt_validation policy: only `require_auth`
+        // asks for caller authentication on this route.
+        state.route_registry.upsert(crate::routes::ApiRoute {
+            id: "auth-orders".into(),
+            name: "auth-orders".into(),
+            tenant_id: "tenant-a".into(),
+            path_prefix: "/apis/tenant-a/auth-orders".into(),
+            backend_url: format!("{}/upstream", server.uri()),
+            methods: vec!["GET".into()],
+            spec_hash: "1".into(),
+            activated: true,
+            classification: None,
+            contract_key: None,
+            upstream_http_version: Default::default(),
+            upstreams: vec![],
+            load_balancer: Default::default(),
+            trusted_backend: true,
+            public: false,
+            require_auth: true,
+        });
+        let call = |tenant: &'static str| {
+            let state = state.clone();
+            let token = mint_tenant_payload(&issuer, serde_json::json!({"tenant_id": tenant}));
+            async move {
+                let request = axum::http::Request::builder()
+                    .uri("/apis/tenant-a/auth-orders/ping")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(axum::body::Body::empty())
+                    .expect("request");
+                crate::proxy::dynamic::dynamic_proxy(axum::extract::State(state), request)
+                    .await
+                    .status()
+            }
+        };
+
+        assert_eq!(call("tenant-b").await, axum::http::StatusCode::FORBIDDEN);
+        assert!(
+            forwarded_credentials(&server).await.is_empty(),
+            "a token of another tenant must not reach the backend"
+        );
+        // A token of the route tenant is accepted and reaches the backend.
+        assert_eq!(call("tenant-a").await, axum::http::StatusCode::OK);
+        assert_eq!(forwarded_credentials(&server).await.len(), 1);
     }
 
     #[tokio::test]

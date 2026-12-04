@@ -34,6 +34,7 @@ fn failing_route(id: &str, prefix: &str) -> ApiRoute {
         load_balancer: Default::default(),
         trusted_backend: true,
         public: false,
+        require_auth: false,
     }
 }
 
@@ -205,6 +206,7 @@ async fn test_method_not_allowed_does_not_trip_cb() {
         load_balancer: Default::default(),
         trusted_backend: true,
         public: false,
+        require_auth: false,
     });
     let router = stoa_gateway::build_router(state.clone());
 

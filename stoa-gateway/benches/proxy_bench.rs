@@ -40,6 +40,7 @@ fn bench_route_lookup(c: &mut Criterion) {
             load_balancer: Default::default(),
             trusted_backend: false,
             public: false,
+            require_auth: false,
         });
     }
 
@@ -70,6 +71,7 @@ fn bench_route_lookup(c: &mut Criterion) {
             load_balancer: Default::default(),
             trusted_backend: false,
             public: false,
+            require_auth: false,
         });
     }
 

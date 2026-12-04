@@ -80,6 +80,7 @@ impl RestBinder {
                     load_balancer: Default::default(),
                     trusted_backend: true,
                     public: contract.allows_anonymous_rest(),
+                    require_auth: false,
                 }
             })
             .collect()
@@ -364,6 +365,7 @@ mod tests {
             load_balancer: Default::default(),
             trusted_backend: false,
             public: false,
+            require_auth: false,
         });
 
         let contract = sample_contract();

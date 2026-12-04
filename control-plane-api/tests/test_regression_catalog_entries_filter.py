@@ -14,6 +14,8 @@ def test_regression_catalog_entries_filter(client_as_cpi_admin: TestClient, mock
         ("validated", "ready", None),
         ("unvalidated", "draft", None),
         ("published", "published", None),
-        ("deleted", "ready", "2026-01-01"),
+        ("deleted-ready", "ready", "2026-01-01"),
+        ("deleted-published", "published", "2026-01-01"),
+        ("deleted-legacy", "active", "2026-01-01"),
     ]
     _assert_catalog_entries(client_as_cpi_admin, mock_db_session, entries, ["published", "validated"])

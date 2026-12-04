@@ -87,6 +87,7 @@ fn build_router_with_ssrf_route(backend_url: &str) -> (axum::Router, AppState) {
         load_balancer: Default::default(),
         trusted_backend: false,
         public: false,
+        require_auth: false,
     });
     let router = stoa_gateway::build_router(state.clone());
     (router, state)

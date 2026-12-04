@@ -125,6 +125,7 @@ async fn test_proxy_timeout() {
         load_balancer: Default::default(),
         trusted_backend: false,
         public: false,
+        require_auth: false,
     });
     let router = stoa_gateway::build_router(state);
 
@@ -168,6 +169,7 @@ async fn test_deactivated_route_returns_503() {
         load_balancer: Default::default(),
         trusted_backend: false,
         public: false,
+        require_auth: false,
     });
     let router = stoa_gateway::build_router(state);
 

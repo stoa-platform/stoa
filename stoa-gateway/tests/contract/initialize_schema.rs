@@ -17,6 +17,38 @@ use serde_json::{json, Value};
 use crate::common::TestApp;
 
 #[tokio::test]
+async fn initialize_reports_default_for_unknown_version() {
+    let app = TestApp::new();
+
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2099-01-01",
+            "capabilities": {},
+            "clientInfo": {"name": "cab-2943", "version": "1.0"}
+        }
+    })
+    .to_string();
+
+    let (status, _headers, text) = app
+        .post_raw("/mcp/sse", &body, Some("application/json"), None)
+        .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "response body: {text}");
+    regression_assert_default_protocol_version(&text);
+}
+
+fn regression_assert_default_protocol_version(body: &str) {
+    let parsed: Value = serde_json::from_str(body).expect("body must parse as JSON");
+    assert_eq!(
+        parsed["result"]["protocolVersion"].as_str(),
+        Some("2025-11-25"),
+        "response body: {body}"
+    );
+}
+
+#[tokio::test]
 async fn regression_cab_2110_experimental_entries_are_all_dicts() {
     let app = TestApp::new();
 

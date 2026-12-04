@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.9.51](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.50...stoa-gateway-v0.9.51) (2026-12-04)
+
+
+### Features
+
+* **gateway:** add a healthcheck subcommand usable in the distroless image (CAB-2963) ([#3529](https://github.com/stoa-platform/stoa/issues/3529)) ([4dd2eef](https://github.com/stoa-platform/stoa/commit/4dd2eefb37a3588943d3d9cd22132acb65ed4fa1))
+
+
+### Bug Fixes
+
+* **gateway:** accept upper-case and mixed-case log level values (CAB-2959) ([#3531](https://github.com/stoa-platform/stoa/issues/3531)) ([7d8b566](https://github.com/stoa-platform/stoa/commit/7d8b566b4231b0695e67b6ec735c2aa8f512dd0c))
+
 ## [0.9.50](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.49...stoa-gateway-v0.9.50) (2026-12-03)
 
 

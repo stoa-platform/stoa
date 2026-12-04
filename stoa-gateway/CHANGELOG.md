@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.53](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.52...stoa-gateway-v0.9.53) (2026-12-04)
+
+
+### Features
+
+* **gateway:** let a published route declare that authentication is required (CAB-2968) ([#3554](https://github.com/stoa-platform/stoa/issues/3554)) ([7d4799b](https://github.com/stoa-platform/stoa/commit/7d4799b84c928826397162ce79a5af0b0fb12eac))
+
 ## [0.9.52](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.51...stoa-gateway-v0.9.52) (2026-12-04)
 
 

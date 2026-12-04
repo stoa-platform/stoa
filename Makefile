@@ -5,7 +5,7 @@
 	test-api test-ui test-portal test-gateway test-gateway-all-features check-cmake test-cli \
 	lint-api lint-ui lint-portal lint-gateway lint-cli \
 	check-docs \
-	demo \
+	demo demo-up demo-down \
 	seed-dev seed-staging seed-prod seed-check seed-local \
 	seed-demo test-demo demo-federation-setup demo-federation-test \
 	demo-federation-live demo-federation-cleanup demo-opensearch-seed \
@@ -121,6 +121,12 @@ check-docs: ## Validate README Quick Start commands are consistent
 
 demo: ## Run the local agent-roles preview demo (Docker required)
 	$(MAKE) -C examples/agent-roles demo
+
+demo-up: ## Start the local demo with published images (Docker required)
+	@./scripts/demo/demo-up.sh
+
+demo-down: ## Stop the local demo (set VOLUMES=1 to remove volumes)
+	@./scripts/demo/demo-down.sh
 
 # ── Demo Data ──────────────────────────────────────────────────────────────
 

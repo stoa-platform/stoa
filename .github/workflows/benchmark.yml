@@ -30,7 +30,12 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: stoa-platform/stoa-quickstart
+          # Pinned to the stoa-quickstart main commit of 2026-11-24 (stoa-quickstart#8,
+          # no release tag). Keep in sync with DX_QUICKSTART_SHA in
+          # .github/scripts/run-dx-benchmark.sh, which refuses any other commit.
+          ref: 86b7581acf9f52fc08bb559990f7e6b0eb62cc55
           path: stoa-quickstart
+          persist-credentials: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -45,16 +50,20 @@ jobs:
         working-directory: stoa-quickstart
         run: |
           # Warm start: median of 3 runs vs the unchanged < 30s target (see the wrapper header).
-          set +e
-          bash "$GITHUB_WORKSPACE/.github/scripts/run-dx-benchmark.sh" . --ci | tee benchmark-output.txt
-          benchmark_status=${PIPESTATUS[0]}
-          set -e
+          # The wrapper prints metric lines only on stdout; the full benchmark output
+          # (docker diagnostics included) goes to stderr, i.e. this step log only.
+          # The summary and the artifact are built from stdout alone.
+          benchmark_status=0
+          bash "$GITHUB_WORKSPACE/.github/scripts/run-dx-benchmark.sh" . --ci >benchmark-output.txt || benchmark_status=$?
 
-          # Extract results for summary
           {
             echo "## DX Benchmark Results"
             echo ""
-            cat benchmark-output.txt
+            if [[ -s benchmark-output.txt ]]; then
+              cat benchmark-output.txt
+            else
+              echo "No metrics: the benchmark did not run. See the step log."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
           exit "$benchmark_status"

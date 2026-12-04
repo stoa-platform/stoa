@@ -36,7 +36,7 @@
         "tokenUrl": "http://keycloak:8080/realms/idp-source-alpha/protocol/openid-connect/token",
         "logoutUrl": "http://keycloak:8080/realms/idp-source-alpha/protocol/openid-connect/logout",
         "userInfoUrl": "http://keycloak:8080/realms/idp-source-alpha/protocol/openid-connect/userinfo",
-        "issuer": "http://keycloak:8080/realms/idp-source-alpha",
+        "issuer": "${KEYCLOAK_PUBLIC_URL:http://keycloak:8080}/realms/idp-source-alpha",
         "jwksUrl": "http://keycloak:8080/realms/idp-source-alpha/protocol/openid-connect/certs",
         "clientId": "org-alpha-broker",
         "clientSecret": "${FEDERATION_ALPHA_BROKER_SECRET}",

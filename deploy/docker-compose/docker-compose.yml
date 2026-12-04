@@ -142,8 +142,17 @@ services:
       KC_METRICS_ENABLED: "true"
       KC_HTTP_ENABLED: "true"
       KC_HTTP_RELATIVE_PATH: /
+      # Fixed public address (hostname v2): every token carries
+      # iss=http://localhost:<PORT_KEYCLOAK>/realms/<realm>, whatever Host the
+      # request used. Backchannel URLs (token_endpoint, jwks_uri) still follow
+      # the request Host, so in-network callers keep using http://keycloak:8080.
+      KC_HOSTNAME: http://localhost:${PORT_KEYCLOAK:-8080}
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
       KC_HOSTNAME_STRICT: "false"
       KC_PROXY_HEADERS: "xforwarded"
+      # Public issuer substituted into the federation realm import (brokered
+      # tokens from idp-source-alpha carry this issuer).
+      KEYCLOAK_PUBLIC_URL: http://localhost:${PORT_KEYCLOAK:-8080}
       # PostgreSQL dedicated database (CAB-1955)
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://postgres:5432/${KC_DB_NAME:-keycloak}
@@ -215,19 +224,11 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-stoa}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required (set in .env or Vault)}@postgres:5432/${POSTGRES_DB:-stoa_platform}
       # Keycloak: KEYCLOAK_URL is the public issuer found in browser tokens;
       # KEYCLOAK_INTERNAL_URL is used for backend-to-Keycloak calls.
-      # Known limitation: Keycloak has no fixed KC_HOSTNAME, so `iss` follows
-      # the request Host, and the API and the gateway accept a single issuer.
-      # Every token requested in-network (http://keycloak:8080) carries
-      # iss=http://keycloak:8080/realms/stoa and is rejected by both, including:
-      #   - tokens from the gateway /oauth/token proxy (e.g. MCP clients);
-      #   - traffic-seeder tokens (KC_TOKEN_URL below), so its bearer-token
-      #     scenarios get 401 from the gateway;
-      #   - scripts calling keycloak:8080 directly;
-      #   - gateway service tokens, if STOA_KEYCLOAK_CLIENT_SECRET or
-      #     STOA_KEYCLOAK_CLIENT_KEY_PATH is ever set on stoa-gateway.
-      # Request tokens through http://localhost:${PORT_KEYCLOAK} instead.
-      # A fixed KC_HOSTNAME is not set because the federation realms validate
-      # brokered tokens against the in-network issuer.
+      # The keycloak service fixes the issuer with KC_HOSTNAME, so tokens
+      # requested through http://keycloak:8080 also carry the public issuer and
+      # are accepted. Remaining limit: the public address is always
+      # localhost:<PORT_KEYCLOAK>, and changing PORT_KEYCLOAK changes the issuer
+      # (tokens issued before the change are rejected).
       # Checked by test/test-compose-issuer.sh (live mode).
       KEYCLOAK_URL: http://localhost:${PORT_KEYCLOAK:-8080}
       KEYCLOAK_INTERNAL_URL: http://keycloak:8080
@@ -361,10 +362,10 @@ services:
       STOA_HOST: "0.0.0.0"
       STOA_CONTROL_PLANE_URL: http://control-plane-api:8000
       # Public issuer (browser tokens) vs in-network discovery and JWKS URL.
-      # Known limitation (see control-plane-api): every token issued through
-      # http://keycloak:8080 (the /oauth/token proxy, traffic-seeder, service
-      # tokens) is rejected, and the /.well-known/openid-configuration `issuer`
-      # still announces the in-network host.
+      # Keycloak fixes the issuer (KC_HOSTNAME), so tokens issued through
+      # http://keycloak:8080 (the /oauth/token proxy, service tokens) carry the
+      # public issuer and are accepted. See control-plane-api for the
+      # remaining PORT_KEYCLOAK limit.
       STOA_KEYCLOAK_URL: http://localhost:${PORT_KEYCLOAK:-8080}
       STOA_KEYCLOAK_INTERNAL_URL: http://keycloak:8080
       STOA_KEYCLOAK_REALM: stoa
@@ -607,9 +608,8 @@ services:
       SIDECAR_URL: http://link-proxy:8080
       CONNECT_URL: http://stoa-gateway-connect:8083
       ADMIN_TOKEN: "${GATEWAY_ADMIN_TOKEN:-local-dev-key}"
-      # Known limitation (see control-plane-api): tokens from this in-network
-      # URL carry iss=http://keycloak:8080/realms/stoa and are rejected by the
-      # gateway, which validates the public issuer.
+      # In-network token URL: Keycloak fixes the issuer (KC_HOSTNAME), so these
+      # tokens carry the public issuer and the gateway accepts them.
       KC_TOKEN_URL: http://keycloak:8080/realms/stoa/protocol/openid-connect/token
       KC_CLIENT_ID: control-plane-ui
       KC_CLIENT_SECRET: ${E2E_DPOP_CLIENT_SECRET:?E2E_DPOP_CLIENT_SECRET is required}

@@ -2,16 +2,22 @@
 # =============================================================================
 # STOA Platform - Keycloak issuer split check (render only, no container)
 # =============================================================================
-# Browser tokens carry the public Keycloak address as `iss`
-# (http://localhost:<PORT_KEYCLOAK>). The control plane API and the gateway must
+# Keycloak fixes its public address with KC_HOSTNAME
+# (http://localhost:<PORT_KEYCLOAK>), so every token carries that public `iss`,
+# whatever Host the request used. The control plane API and the gateway
 # validate that public issuer while fetching discovery documents and signing
-# keys from the in-network host (http://keycloak:8080).
+# keys from the in-network host (http://keycloak:8080), which stays reachable
+# thanks to KC_HOSTNAME_BACKCHANNEL_DYNAMIC.
 #
-# This script renders the compose file with `docker compose config` and checks:
-#   - the API and gateway public issuer is http://localhost:<PORT_KEYCLOAK>
-#     (default port and PORT_KEYCLOAK=18080);
+# This script renders the compose file with `docker compose config` and checks
+# (default port and PORT_KEYCLOAK=18080):
+#   - the API and gateway public issuer is http://localhost:<PORT_KEYCLOAK>;
 #   - their internal URL is http://keycloak:8080;
 #   - the public value never uses the internal host name;
+#   - keycloak KC_HOSTNAME is the same public URL as the API and gateway
+#     issuer, KC_HOSTNAME_BACKCHANNEL_DYNAMIC is "true", KEYCLOAK_PUBLIC_URL
+#     (federation realm import) is the same public URL, and the hostname v1
+#     options KC_HOSTNAME_URL and KC_HOSTNAME_PORT are absent;
 #   - no other KEYCLOAK-related value changed compared with the compose file at
 #     BASE_REF (skipped, with a SKIPPED line, outside a git checkout).
 #     BASE_REF defaults to `git merge-base HEAD origin/main` (then `main`), so
@@ -21,12 +27,11 @@
 # Keycloak itself:
 #   - the issuer announced through the browser address equals the public
 #     issuer rendered for the backends;
-#   - known limitation: Keycloak has no fixed hostname, so a request made with
-#     the in-network Host (keycloak:8080, as the gateway token proxy, the
-#     traffic-seeder and in-network scripts do) gets the in-network issuer,
-#     which the backends reject. The check reports it
-#     with a KNOWN-LIMITATION line and fails if the behaviour is anything else,
-#     so the documentation gets updated once it is fixed.
+#   - a discovery request made with the in-network Host (keycloak:8080, as the
+#     gateway token proxy, the traffic-seeder and in-network scripts do) also
+#     announces the public issuer;
+#   - with that Host, the token_endpoint starts with http://keycloak:8080
+#     (dynamic backchannel), so in-network callers stay inside the network.
 #
 # Required secrets are filled with throwaway dummy values in a temporary env
 # file that is deleted on exit.
@@ -49,6 +54,7 @@ INTERNAL_URL="http://keycloak:8080"
 INTERNAL_HOST="keycloak"
 API_SERVICE="control-plane-api"
 GATEWAY_SERVICE="stoa-gateway"
+KEYCLOAK_SERVICE="keycloak"
 
 PASS=0
 FAIL=0
@@ -153,12 +159,18 @@ env_value() {
   jq -r --arg s "$2" --arg k "$3" '.services[$s].environment[$k] // ""' "$1"
 }
 
+env_has() {
+  jq -e --arg s "$2" --arg k "$3" '(.services[$s].environment // {}) | has($k)' "$1" >/dev/null
+}
+
 url_host() {
   printf '%s' "$1" | sed -E 's#^[A-Za-z][A-Za-z0-9+.-]*://([^/:?]+).*$#\1#'
 }
 
-# Every KEYCLOAK-related environment variable and build arg, except the four
-# keys this change is expected to touch.
+# Every KEYCLOAK-related environment variable and build arg, except the keys
+# this change is expected to touch (API and gateway issuer URLs, and the
+# keycloak service hostname settings). Only exact keys are excluded so every
+# other value is still compared.
 KC_FILTER='
   [ .services | to_entries[] | .key as $svc
     | ((.value.environment // {}) | to_entries[]
@@ -170,7 +182,10 @@ KC_FILTER='
         "control-plane-api.environment.KEYCLOAK_URL",
         "control-plane-api.environment.KEYCLOAK_INTERNAL_URL",
         "stoa-gateway.environment.STOA_KEYCLOAK_URL",
-        "stoa-gateway.environment.STOA_KEYCLOAK_INTERNAL_URL"
+        "stoa-gateway.environment.STOA_KEYCLOAK_INTERNAL_URL",
+        "keycloak.environment.KC_HOSTNAME",
+        "keycloak.environment.KC_HOSTNAME_BACKCHANNEL_DYNAMIC",
+        "keycloak.environment.KEYCLOAK_PUBLIC_URL"
       ] | index([$k]) | not)
   ] | map({(.k): .v}) | add // {}
 '
@@ -217,6 +232,47 @@ check_port() {
     fi
   done
 
+  # Keycloak side: fixed public hostname (hostname v2) matching the backends.
+  local kc_hostname api_pub gw_pub backchannel public_url
+  kc_hostname="$(env_value "$out" "$KEYCLOAK_SERVICE" "KC_HOSTNAME")"
+  api_pub="$(env_value "$out" "$API_SERVICE" "KEYCLOAK_URL")"
+  gw_pub="$(env_value "$out" "$GATEWAY_SERVICE" "STOA_KEYCLOAK_URL")"
+  backchannel="$(env_value "$out" "$KEYCLOAK_SERVICE" "KC_HOSTNAME_BACKCHANNEL_DYNAMIC")"
+  public_url="$(env_value "$out" "$KEYCLOAK_SERVICE" "KEYCLOAK_PUBLIC_URL")"
+
+  if [ "$kc_hostname" = "$expected_public" ]; then
+    pass "$label $KEYCLOAK_SERVICE KC_HOSTNAME = $kc_hostname"
+  else
+    fail "$label $KEYCLOAK_SERVICE KC_HOSTNAME = '$kc_hostname' (expected '$expected_public')"
+  fi
+
+  if [ -n "$kc_hostname" ] && [ "$kc_hostname" = "$api_pub" ] && [ "$kc_hostname" = "$gw_pub" ]; then
+    pass "$label KC_HOSTNAME equals the API KEYCLOAK_URL and the gateway STOA_KEYCLOAK_URL"
+  else
+    fail "$label KC_HOSTNAME '$kc_hostname' differs from KEYCLOAK_URL '$api_pub' or STOA_KEYCLOAK_URL '$gw_pub'"
+  fi
+
+  if [ "$backchannel" = "true" ]; then
+    pass "$label $KEYCLOAK_SERVICE KC_HOSTNAME_BACKCHANNEL_DYNAMIC = true"
+  else
+    fail "$label $KEYCLOAK_SERVICE KC_HOSTNAME_BACKCHANNEL_DYNAMIC = '$backchannel' (expected 'true')"
+  fi
+
+  if [ "$public_url" = "$expected_public" ]; then
+    pass "$label $KEYCLOAK_SERVICE KEYCLOAK_PUBLIC_URL = $public_url"
+  else
+    fail "$label $KEYCLOAK_SERVICE KEYCLOAK_PUBLIC_URL = '$public_url' (expected '$expected_public')"
+  fi
+
+  local v1_key
+  for v1_key in KC_HOSTNAME_URL KC_HOSTNAME_PORT; do
+    if env_has "$out" "$KEYCLOAK_SERVICE" "$v1_key"; then
+      fail "$label $KEYCLOAK_SERVICE sets the hostname v1 option $v1_key"
+    else
+      pass "$label $KEYCLOAK_SERVICE does not set the hostname v1 option $v1_key"
+    fi
+  done
+
   if [ -z "$HEAD_FILE" ]; then
     echo "[SKIPPED] $label comparison with base: not inside a git checkout"
     return 0
@@ -236,14 +292,19 @@ check_port() {
 # -----------------------------------------------------------------------------
 # Live checks against a running stack (opt-in)
 # -----------------------------------------------------------------------------
-discovery_issuer() {
-  # discovery_issuer <base-url> [host-header]
+discovery_doc() {
+  # discovery_doc <base-url> [host-header]
   local url="$1/realms/stoa/.well-known/openid-configuration"
   if [ -n "${2:-}" ]; then
-    curl -fsS --max-time 10 -H "Host: $2" "$url" | jq -r '.issuer // ""'
+    curl -fsS --max-time 10 -H "Host: $2" "$url"
   else
-    curl -fsS --max-time 10 "$url" | jq -r '.issuer // ""'
+    curl -fsS --max-time 10 "$url"
   fi
+}
+
+doc_field() {
+  # doc_field <json> <field>
+  printf '%s' "$1" | jq -r --arg f "$2" '.[$f] // ""'
 }
 
 check_live() {
@@ -261,26 +322,34 @@ check_live() {
   local expected
   expected="$(env_value "$out" "$API_SERVICE" "KEYCLOAK_URL")/realms/stoa"
 
-  local browser_iss internal_iss
-  browser_iss="$(discovery_issuer "$base")" \
+  local browser_doc browser_iss internal_doc internal_iss internal_token
+  browser_doc="$(discovery_doc "$base")" \
     || die "cannot reach Keycloak at $base (is the stack running?)"
+  browser_iss="$(doc_field "$browser_doc" issuer)"
   if [ "$browser_iss" = "$expected" ]; then
     pass "live browser-address issuer = $browser_iss"
   else
     fail "live browser-address issuer = '$browser_iss' (expected '$expected')"
   fi
 
-  internal_iss="$(discovery_issuer "$base" "keycloak:8080")" \
+  internal_doc="$(discovery_doc "$base" "keycloak:8080")" \
     || die "cannot query Keycloak with the in-network Host header"
+  internal_iss="$(doc_field "$internal_doc" issuer)"
   if [ "$internal_iss" = "$expected" ]; then
-    pass "live in-network issuer matches the public issuer (limitation resolved; update the docs)"
-  elif [ "$internal_iss" = "${INTERNAL_URL}/realms/stoa" ]; then
-    echo "[KNOWN-LIMITATION] in-network tokens carry iss=$internal_iss;" \
-      "the API and gateway accept only $expected"
-    pass "live in-network issuer behaves as documented"
+    pass "live in-network Host announces the public issuer ($internal_iss)"
   else
-    fail "live in-network issuer = '$internal_iss' (unexpected)"
+    fail "live in-network Host announces issuer '$internal_iss' (expected '$expected')"
   fi
+
+  internal_token="$(doc_field "$internal_doc" token_endpoint)"
+  case "$internal_token" in
+    "${INTERNAL_URL}"/*)
+      pass "live in-network token_endpoint follows the request Host ($internal_token)"
+      ;;
+    *)
+      fail "live in-network token_endpoint = '$internal_token' (expected a ${INTERNAL_URL}/ prefix)"
+      ;;
+  esac
 }
 
 check_port ""

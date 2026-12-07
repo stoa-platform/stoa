@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.55](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.54...stoa-gateway-v0.9.55) (2026-12-07)
+
+
+### Bug Fixes
+
+* **demo:** stabilize signed MCP on verified multi-arch images ([#3567](https://github.com/stoa-platform/stoa/issues/3567)) ([1d17e48](https://github.com/stoa-platform/stoa/commit/1d17e48809d07544c6e41541e8562b525c213263))
+
 ## [0.9.54](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.53...stoa-gateway-v0.9.54) (2026-12-07)
 
 

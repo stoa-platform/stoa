@@ -37,7 +37,6 @@ import urllib.parse
 import urllib.request
 from contextlib import ExitStack
 from pathlib import Path
-from typing import TextIO
 
 REALM = "stoa"
 DEMO_USERS = (("demo-admin", "tenant-admin"), ("demo-consumer", "viewer"))
@@ -202,7 +201,7 @@ def ensure_user(
     tenant_id: str,
     rotate: bool,
     password_file: Path,
-    terminal: TextIO | None = None,
+    terminal_fd: int | None = None,
 ) -> bool:
     existing = kc.find_user(username)
     if existing:
@@ -213,7 +212,8 @@ def ensure_user(
         if not rotate:
             # A plain rerun never modifies an existing account.
             note = "" if has_role else f"; role {role} missing, rerun with --rotate to repair"
-            print(f"{username}: already exists, password unchanged{note}")
+            status = "password unchanged" if terminal_fd is None else "skipped"
+            print(f"{username}: already exists, {status}{note}")
             return False
         action = "password rotated"
         if not has_role:
@@ -228,17 +228,25 @@ def ensure_user(
             raise Failure(f"{username}: {error}; rerun with --rotate to finish setup") from None
         action = f"created with role {role}"
     try:
-        if terminal is None:
+        if terminal_fd is None:
             set_demo_password(kc, user_id, username, password_file)
         else:
             password = generate_password(username)
             kc.set_password(user_id, password)
-            # Deliver the accepted password directly to the controlling terminal.
-            terminal.write(f"{username}\t{password}\n")
-            terminal.flush()
     except Failure as error:
         hint = "" if existing else "; rerun with --rotate to finish setup"
         raise Failure(f"{username}: {error}{hint}") from None
+    if terminal_fd is not None:
+        # Write the accepted password directly, without buffering it for a later flush.
+        output = f"{username}\t{password}\n".encode("utf-8")
+        try:
+            while output:
+                written = os.write(terminal_fd, output)
+                if written == 0:
+                    raise OSError("terminal write made no progress")
+                output = output[written:]
+        except OSError:
+            raise Failure(f"{username}: password set but could not be displayed; rerun with --rotate") from None
     print(f"{username}: {action}", flush=True)
     return True
 
@@ -279,14 +287,14 @@ def main(argv=None) -> int:
     updated = False
     try:
         with ExitStack() as stack:
-            terminal = None
+            terminal_fd = None
             if args.show_once:
                 try:
-                    tty_fd = os.open("/dev/tty", os.O_WRONLY | os.O_NOCTTY)
-                    terminal = stack.enter_context(os.fdopen(tty_fd, "w", encoding="utf-8"))
+                    terminal_fd = os.open("/dev/tty", os.O_WRONLY | os.O_NOCTTY)
                 except OSError:
                     raise Failure("--show-once requires a controlling terminal") from None
-                if not terminal.isatty():
+                stack.callback(os.close, terminal_fd)
+                if not os.isatty(terminal_fd):
                     raise Failure("--show-once requires a controlling terminal")
             kc = Keycloak(url, admin_user, admin_password)
             dir_fd = os.open(env_dir, os.O_RDONLY | os.O_DIRECTORY)
@@ -294,7 +302,7 @@ def main(argv=None) -> int:
             # Serialize account updates for this directory, regardless of the output mode.
             fcntl.flock(dir_fd, fcntl.LOCK_EX)
             for username, role in DEMO_USERS:
-                if ensure_user(kc, username, role, tenant_id, args.rotate, password_file, terminal):
+                if ensure_user(kc, username, role, tenant_id, args.rotate, password_file, terminal_fd):
                     updated = True
     except Failure as error:
         print(f"error: {error}", file=sys.stderr)

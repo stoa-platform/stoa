@@ -8,12 +8,14 @@ import json
 import os
 import pty
 import re
+import select
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 import uuid
@@ -133,39 +135,58 @@ def policy_compliant(password, username):
     )
 
 
-def read_terminal_lines(master_fd):
+def read_terminal_lines(master_fd, terminal_fd):
+    # Mark the end after the child exits, keeping the slave open while we drain it.
+    # A PTY hangup can discard buffered output, and a quiet run still needs an end marker.
+    end_marker = b"\x04"
+    os.write(terminal_fd, end_marker)
     os.set_blocking(master_fd, False)
     output = bytearray()
-    while True:
+    deadline = time.monotonic() + 5
+    while not output.endswith(end_marker):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([master_fd], [], [], remaining)[0]:
+            raise TimeoutError("timed out draining pseudo-terminal output")
         try:
             chunk = os.read(master_fd, 4096)
         except BlockingIOError:
-            break
-        except OSError as error:
-            if error.errno != errno.EIO:
-                raise
-            # Linux reports EIO after the last slave descriptor is closed.
-            break
+            continue
         if not chunk:
-            break
+            raise EOFError("pseudo-terminal closed before the end marker")
         output.extend(chunk)
-    return output.decode("utf-8").splitlines()
+    return output[:-1].decode("utf-8").splitlines()
 
 
 class DemoUsersCliTest(unittest.TestCase):
+    def test_regression_terminal_reader_retries_after_eagain(self):
+        master_fd, terminal_fd = pty.openpty()
+        self.addCleanup(os.close, master_fd)
+        self.addCleanup(os.close, terminal_fd)
+        os.write(terminal_fd, b"first line\nsecond line\n")
+
+        terminal_read = os.read
+
+        def read_after_eagain(fd, size):
+            if read.call_count == 1:
+                raise BlockingIOError(errno.EAGAIN, "try again")
+            return terminal_read(fd, size)
+
+        with patch.object(os, "read", side_effect=read_after_eagain) as read:
+            self.assertEqual(read_terminal_lines(master_fd, terminal_fd), ["first line", "second line"])
+
     def test_regression_show_once_keeps_password_out_of_status_output(self):
         kc = Mock(spec=demo_users.Keycloak)
         kc.find_user.return_value = None
         kc.create_user.return_value = "demo-user-id"
         master_fd, terminal_fd = pty.openpty()
         self.addCleanup(os.close, master_fd)
+        self.addCleanup(os.close, terminal_fd)
 
-        with os.fdopen(terminal_fd, "w", encoding="utf-8", buffering=4096) as terminal:
-            with patch.object(demo_users, "print", create=True) as status:
-                updated = demo_users.ensure_user(
-                    kc, "demo-admin", "tenant-admin", "custom-demo", False, Path(os.devnull), terminal
-                )
-            terminal_lines = read_terminal_lines(master_fd)
+        with patch.object(demo_users, "print", create=True) as status:
+            updated = demo_users.ensure_user(
+                kc, "demo-admin", "tenant-admin", "custom-demo", False, Path(os.devnull), terminal_fd
+            )
+        terminal_lines = read_terminal_lines(master_fd, terminal_fd)
 
         self.assertTrue(updated)
         kc.create_user.assert_called_once_with("demo-admin", "custom-demo")
@@ -177,6 +198,28 @@ class DemoUsersCliTest(unittest.TestCase):
             "unexpected status output",
         )
         self.assertTrue(terminal_lines == [f"demo-admin\t{password}"], "unexpected terminal output")
+
+    def test_regression_show_once_names_account_when_terminal_write_fails(self):
+        kc = Mock(spec=demo_users.Keycloak)
+        kc.find_user.return_value = None
+        kc.create_user.return_value = "demo-user-id"
+        master_fd, terminal_fd = pty.openpty()
+        self.addCleanup(os.close, terminal_fd)
+        master = os.fdopen(master_fd, "rb", buffering=0)
+        self.addCleanup(master.close)
+        kc.set_password.side_effect = lambda *_: master.close()
+
+        with patch.object(demo_users, "print", create=True) as status:
+            with self.assertRaisesRegex(
+                demo_users.Failure,
+                r"^demo-admin: password set but could not be displayed; rerun with --rotate$",
+            ):
+                demo_users.ensure_user(
+                    kc, "demo-admin", "tenant-admin", "custom-demo", False, Path(os.devnull), terminal_fd
+                )
+
+        self.assertEqual(kc.set_password.call_count, 1)
+        status.assert_not_called()
 
     def test_regression_show_once_requires_controlling_terminal(self):
         result = subprocess.run(
@@ -263,12 +306,10 @@ class DemoUsersTest(unittest.TestCase):
     def run_interactively(self, *args, script=SCRIPT):
         master_fd, terminal_fd = pty.openpty()
         try:
-            try:
-                result = self.run_script(*args, terminal_fd=terminal_fd, script=script)
-            finally:
-                os.close(terminal_fd)
-            return result, read_terminal_lines(master_fd)
+            result = self.run_script(*args, terminal_fd=terminal_fd, script=script)
+            return result, read_terminal_lines(master_fd, terminal_fd)
         finally:
+            os.close(terminal_fd)
             os.close(master_fd)
 
     def user_by_name(self, username):
@@ -373,6 +414,14 @@ class DemoUsersTest(unittest.TestCase):
         self.assertEqual(len(terminal), 1)
         self.assertTrue(terminal[0] == f"demo-admin\t{first_password}", "unexpected terminal output")
         self.assertFalse(self.password_file.exists())
+
+        self.state.calls.clear()
+        rerun, terminal = self.run_interactively("--show-once")
+        self.assertEqual(rerun.returncode, 0, rerun.stderr)
+        self.assertIn("demo-consumer: already exists, skipped", rerun.stdout)
+        self.assertFalse(terminal, "rerun displayed terminal output")
+        self.assertEqual(self.mutating_calls(), [])
+        self.assertNotIn(consumer_id, self.state.passwords)
 
     def test_rerun_leaves_existing_accounts_unchanged(self):
         self.first_run()

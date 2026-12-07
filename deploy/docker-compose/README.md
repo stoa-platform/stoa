@@ -147,13 +147,16 @@ python3 scripts/demo_users.py --show-once
 The script requires a controlling terminal before it creates any accounts. It
 displays each new account's username and password there after Keycloak accepts
 the update. Stdout and stderr carry status only, including when redirected.
-`demo-users.txt` is used only by the default and `--rotate` modes. Save each
-displayed password securely for sign-in.
+Save each displayed password securely for sign-in. This mode leaves any existing
+`demo-users.txt` untouched. If an account was recreated, its entry in that file
+may be out of date.
 
 After an interruption, keep any passwords already displayed and rerun
-`--show-once` to create any remaining accounts. If an existing account has an
-incomplete setup or you missed a password, use `--rotate` to restore missing
-roles and generate replacement passwords for both accounts in `demo-users.txt`.
+`--show-once` to create any remaining accounts. The script skips existing
+accounts, including those whose setup was interrupted before a password was set.
+If an existing account has an incomplete setup or you missed a password, use
+`--rotate` to restore missing roles and save replacement passwords for both
+accounts in `demo-users.txt`.
 
 ## Demo Data Seeding
 

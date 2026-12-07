@@ -223,7 +223,7 @@ function eligibleApisForTenant(
 async function fetchAllGatewayInstances(): Promise<GatewayInstance[]> {
   const items: GatewayInstance[] = [];
   let page = 1;
-  let total = 0;
+  let total: number;
   do {
     const result = await apiService.getGatewayInstances({ page, page_size: PAGE_SIZE_MAX });
     items.push(...result.items);
@@ -238,7 +238,7 @@ async function fetchAllSyncedSourceDeployments(): Promise<GatewayDeployment[]> {
   for (const [source] of VALID_CHAINS) {
     const sourceItems: GatewayDeployment[] = [];
     let page = 1;
-    let total = 0;
+    let total: number;
     do {
       const result = await apiService.getGatewayDeployments({
         environment: source,

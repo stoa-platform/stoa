@@ -21,8 +21,8 @@
  * `src/services/http/` and the `services/api.ts` façade.
  * **Do not import them from consumer code** (pages, hooks, contexts).
  * Use the `apiService` façade for auth state mutations. Enforcement is
- * done at lint level via `no-restricted-imports` in `.eslintrc.cjs`
- * (see the P2-7 override for alias-aware glob patterns).
+ * done at lint level via `no-restricted-imports` in `eslint.config.js`
+ * (see the P2-7 block for alias-aware glob patterns).
  * A runtime refactor (namespace class or IIFE closure) was considered but
  * rejected for a P2 — the risk of introducing a bug on the critical auth
  * path outweighs the encapsulation gain that the lint rule already buys.

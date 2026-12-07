@@ -137,6 +137,14 @@ pub struct Config {
     #[serde(default)]
     pub keycloak_client_key_id: Option<String>,
 
+    /// Optional `aud` claim for `private_key_jwt` client assertions, for when
+    /// Keycloak expects its public token endpoint while token requests travel
+    /// to the internal one. Unset keeps the token request URL as audience.
+    /// Blank values are rejected at validation and signing time.
+    /// Env: STOA_KEYCLOAK_CLIENT_ASSERTION_AUDIENCE
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keycloak_client_assertion_audience: Option<String>,
+
     /// Upper bound, in seconds, for caching service access tokens, whatever
     /// `expires_in` the token endpoint returns. Default: 300.
     /// Env: STOA_SERVICE_TOKEN_MAX_TTL_SECS
@@ -1157,6 +1165,10 @@ impl fmt::Debug for Config {
             .field("mcp_server_id", &self.mcp_server_id)
             .field("keycloak_client_key_path", &self.keycloak_client_key_path)
             .field("keycloak_client_key_id", &self.keycloak_client_key_id)
+            .field(
+                "keycloak_client_assertion_audience",
+                &self.keycloak_client_assertion_audience,
+            )
             .field(
                 "service_token_max_ttl_secs",
                 &self.service_token_max_ttl_secs,

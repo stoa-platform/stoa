@@ -3,28 +3,266 @@
 # SPDX-License-Identifier: Apache-2.0
 # Use with -f docker-compose.yml -f docker-compose.demo.yml --profile demo.
 # Published images are pinned as tag@sha256 (literal, no interpolation).
+# scripts/demo/demo-up.sh prepares ./.demo-runtime (signed tool policy keys)
+# on the host before Compose starts. The MCP invoker private key never leaves it.
 
+# Third-party mirrors serve the same pinned indexes as the upstream registries.
 services:
-  postgres: {container_name: !reset null}
-  redpanda: {container_name: !reset null}
-  redpanda-init: {container_name: !reset null}
-  keycloak: {container_name: !reset null}
+  postgres:
+    container_name: !reset null
+    image: mirror.gcr.io/library/postgres:15-alpine@sha256:aae6554de426ae1990f1a939ff183a0299146cf7142a6f4c379c3357af9cc2d8
+  redpanda:
+    container_name: !reset null
+    image: mirror.gcr.io/redpandadata/redpanda:v24.1.1@sha256:3387a7ac6b2307129032562bf957653de13373a2748f82de7ab588a39d50b88d
+  redpanda-init:
+    container_name: !reset null
+    image: mirror.gcr.io/redpandadata/redpanda:v24.1.1@sha256:3387a7ac6b2307129032562bf957653de13373a2748f82de7ab588a39d50b88d
+  keycloak:
+    container_name: !reset null
+    # The init service rebuilds the complete import directory, including the
+    # stock federation realms, so no stock file shadows the extended stoa realm.
+    volumes: !override
+      - demo-keycloak-import:/opt/keycloak/data/import:ro
+      - ../../keycloak/themes/stoa:/opt/keycloak/themes/stoa:ro
+    depends_on:
+      demo-policy-init:
+        condition: service_completed_successfully
+
+  # One-shot: validate the host policy material, stage each private key into
+  # its own runtime volume and add the two demo service clients to the realm.
+  demo-policy-init:
+    # The API image provides Python and cryptography. It has no shell.
+    image: ghcr.io/stoa-platform/control-plane-api:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:e2bc2e0e9e8e09e9271addd1f0eae60da15663cdddefd3e75daded65b8b07207
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    entrypoint: ["python", "-I", "-c"]
+    command:
+      - |
+        import base64, json, os, re, sys
+        from pathlib import Path
+        from cryptography import x509
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
+
+        TENANT = "demo-tenant"
+        READER = "stoa-demo-policy-reader"
+        INVOKER = "stoa-demo-mcp-invoker"
+        SERVICE_UID = 1000
+        FEDERATION = ("idp-source-alpha", "idp-source-beta", "demo-org-alpha", "demo-org-beta", "demo-org-gamma")
+        KID_LINE = re.compile(r"STOA_POLICY_SIGNING_KID=(cp-policy-[0-9]{4}(?:0[1-9]|1[0-2])-[1-9][0-9]*)\n")
+
+        def fail(message):
+            sys.exit("demo-policy-init: " + message)
+
+        def read(name):
+            return Path("/input", name).read_bytes()
+
+        def private_key(name, kind):
+            pem = read(name)
+            pkcs8_header = b" ".join((b"-----BEGIN", b"PRIVATE KEY-----"))
+            if not pem.startswith(pkcs8_header):
+                fail(name + " must be an unencrypted PKCS#8 PEM key")
+            key = serialization.load_pem_private_key(pem, password=None)
+            if not isinstance(key, kind):
+                fail(name + " has the wrong key type")
+            return pem, key
+
+        def certificate(name, key=None):
+            cert = x509.load_pem_x509_certificate(read(name))
+            public = cert.public_key()
+            if not isinstance(public, rsa.RSAPublicKey):
+                fail(name + " must hold an RSA public key")
+            if key is not None and public.public_numbers() != key.public_key().public_numbers():
+                fail(name + " does not match its private key")
+            return base64.b64encode(cert.public_bytes(serialization.Encoding.DER)).decode("ascii")
+
+        def client(client_id, audience, cert, scopes):
+            return {
+                "clientId": client_id,
+                "protocol": "openid-connect",
+                "enabled": True,
+                "publicClient": False,
+                "standardFlowEnabled": False,
+                "directAccessGrantsEnabled": False,
+                "serviceAccountsEnabled": True,
+                "clientAuthenticatorType": "client-jwt",
+                "fullScopeAllowed": False,
+                "defaultClientScopes": [],
+                "optionalClientScopes": scopes,
+                "attributes": {"jwt.credential.certificate": cert},
+                "protocolMappers": [
+                    {"name": "service-account-subject", "protocol": "openid-connect",
+                     "protocolMapper": "oidc-sub-mapper", "config": {"access.token.claim": "true"}},
+                    {"name": "exact-tenant", "protocol": "openid-connect",
+                     "protocolMapper": "oidc-hardcoded-claim-mapper",
+                     "config": {"claim.name": "tenant_id", "claim.value": TENANT, "jsonType.label": "String",
+                                "access.token.claim": "true", "id.token.claim": "false",
+                                "userinfo.token.claim": "false"}},
+                    {"name": "resource-audience", "protocol": "openid-connect",
+                     "protocolMapper": "oidc-audience-mapper",
+                     "config": {"included.custom.audience": audience, "access.token.claim": "true",
+                                "id.token.claim": "false"}},
+                ],
+            }
+
+        def publish(directory, files, mode, owner, directory_mode):
+            root = Path(directory)
+            for entry in root.iterdir():
+                if entry.name not in files:
+                    if entry.is_dir() and not entry.is_symlink():
+                        fail(directory + " contains an unexpected directory")
+                    entry.unlink()
+            for name, data in files.items():
+                temporary = root / ("." + name + ".tmp")
+                fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, "wb") as file:
+                    file.write(data)
+                    os.fchmod(file.fileno(), mode)
+                    os.fchown(file.fileno(), owner, owner)
+                os.replace(temporary, root / name)
+            os.chmod(root, directory_mode)
+            os.chown(root, owner, owner)
+
+        signer_pem, signer = private_key("policy-signing.pem", ed25519.Ed25519PrivateKey)
+        kid = KID_LINE.fullmatch(read("policy-signing.env").decode("ascii"))
+        if kid is None:
+            fail("policy-signing.env must only set a valid STOA_POLICY_SIGNING_KID")
+        raw = signer.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        x = base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+        trust = {"keys": [{"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "kid": kid.group(1), "x": x}]}
+        jwks = read("policy-trust.jwks.json")
+        if json.loads(jwks) != trust:
+            fail("policy-trust.jwks.json must hold only the signer public key and kid")
+        reader_pem, reader = private_key("policy-reader.pem", rsa.RSAPrivateKey)
+        reader_cert = certificate("policy-reader.crt", reader)
+        invoker_cert = certificate("mcp-invoker.crt")
+
+        realm = json.loads(read("stoa-realm.json"))
+        if realm.get("realm") != "stoa":
+            fail("expected the stock stoa realm import")
+        if {READER, INVOKER} & {item.get("clientId") for item in realm.get("clients", [])}:
+            fail("a demo policy client already exists in the stock realm")
+        scopes = [item for item in realm.get("clientScopes", []) if item.get("name") == "stoa:read"]
+        if (len(scopes) != 1 or scopes[0].get("protocol") != "openid-connect"
+                or scopes[0].get("attributes", {}).get("include.in.token.scope") != "true"
+                or scopes[0].get("protocolMappers")):
+            fail("the stock stoa:read scope is missing or not a plain scope")
+        realm["clients"] = realm.get("clients", []) + [
+            client(READER, "control-plane-api", reader_cert, []),
+            client(INVOKER, "stoa-demo-mcp", invoker_cert, ["stoa:read"]),
+        ]
+        imports = {"stoa-realm.json": json.dumps(realm, ensure_ascii=False).encode("utf-8")}
+        for name in FEDERATION:
+            imports[name + "-realm.json"] = read("federation/" + name + ".json")
+
+        publish("/stage/keycloak", imports, 0o444, 0, 0o555)
+        publish("/stage/signer", {"signing.pem": signer_pem}, 0o400, SERVICE_UID, 0o500)
+        publish("/stage/gateway", {"client.pem": reader_pem, "trust.jwks.json": jwks}, 0o400, SERVICE_UID, 0o500)
+    volumes:
+      - {type: bind, source: ./init/keycloak-realm.json, target: /input/stoa-realm.json, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ../demo-federation/keycloak, target: /input/federation, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./.demo-runtime/policy-signing.pem, target: /input/policy-signing.pem, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./.demo-runtime/policy-signing.env, target: /input/policy-signing.env, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./.demo-runtime/policy-trust.jwks.json, target: /input/policy-trust.jwks.json, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./.demo-runtime/policy-reader.pem, target: /input/policy-reader.pem, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./.demo-runtime/policy-reader.crt, target: /input/policy-reader.crt, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./.demo-runtime/mcp-invoker.crt, target: /input/mcp-invoker.crt, read_only: true, bind: {create_host_path: false}}
+      - demo-policy-signer:/stage/signer
+      - demo-policy-gateway:/stage/gateway
+      - demo-keycloak-import:/stage/keycloak
+    restart: "no"
+
+  # One-shot, insert-only: one native read-only tool allowed for demo-tenant.
+  demo-policy-seed:
+    image: mirror.gcr.io/library/postgres:15-alpine@sha256:aae6554de426ae1990f1a939ff183a0299146cf7142a6f4c379c3357af9cc2d8
+    # The image declares a data volume. Keep it in memory instead.
+    tmpfs: ["/var/lib/postgresql/data"]
+    entrypoint: ["psql", "-X", "-w", "-v", "ON_ERROR_STOP=1", "-1", "-c"]
+    command:
+      - |
+        INSERT INTO tenants (id, name, status, settings, provisioning_status)
+        SELECT 'demo-tenant', 'Demo tenant', 'active', '{}', 'ready'
+        WHERE NOT EXISTS (SELECT 1 FROM tenants WHERE id = 'demo-tenant');
+
+        INSERT INTO mcp_servers (
+            id, name, display_name, description, category, tenant_id, visibility,
+            requires_approval, status, created_at, updated_at
+        )
+        SELECT '6e2f8c1a-4d3b-4f7e-9a15-0c8b7d6e5f42', 'stoa-demo-native-tools', 'Demo native tools',
+               'Native gateway tools governed by the signed demo policy', 'tenant', 'demo-tenant',
+               '{"public":false}', false, 'active', now(), now()
+        WHERE NOT EXISTS (SELECT 1 FROM mcp_servers WHERE id = '6e2f8c1a-4d3b-4f7e-9a15-0c8b7d6e5f42');
+
+        INSERT INTO mcp_server_tools (
+            id, server_id, name, display_name, description, enabled, requires_approval,
+            created_at, updated_at
+        )
+        SELECT gen_random_uuid(), '6e2f8c1a-4d3b-4f7e-9a15-0c8b7d6e5f42', 'stoa_tools', 'Tool catalog',
+               'Read-only native gateway tool', true, false, now(), now()
+        WHERE NOT EXISTS (
+            SELECT 1 FROM mcp_server_tools
+            WHERE server_id = '6e2f8c1a-4d3b-4f7e-9a15-0c8b7d6e5f42' AND name = 'stoa_tools'
+        );
+
+        INSERT INTO tenant_tool_permissions (
+            id, tenant_id, mcp_server_id, tool_name, allowed, created_by, created_at, updated_at
+        )
+        SELECT gen_random_uuid(), 'demo-tenant', '6e2f8c1a-4d3b-4f7e-9a15-0c8b7d6e5f42', 'stoa_tools', true,
+               'stoa-demo-seed', now(), now()
+        WHERE NOT EXISTS (
+            SELECT 1 FROM tenant_tool_permissions
+            WHERE tenant_id = 'demo-tenant'
+              AND mcp_server_id = '6e2f8c1a-4d3b-4f7e-9a15-0c8b7d6e5f42'
+              AND tool_name = 'stoa_tools'
+        );
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-stoa}
+      PGDATABASE: ${POSTGRES_DB:-stoa_platform}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required (set in .env or Vault)}
+    networks: [stoa-network]
+    depends_on:
+      db-migrate:
+        condition: service_completed_successfully
+    restart: "no"
 
   db-migrate:
     build: !reset null
-    image: ghcr.io/stoa-platform/control-plane-api:1.17.7@sha256:6b0d5c881836775464cc2dda701b133f6352a64cee9a7fb4e9b982963c6dd2d1
+    image: ghcr.io/stoa-platform/control-plane-api:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:e2bc2e0e9e8e09e9271addd1f0eae60da15663cdddefd3e75daded65b8b07207
     container_name: !reset null
   control-plane-api:
     build: !reset null
-    image: ghcr.io/stoa-platform/control-plane-api:1.17.7@sha256:6b0d5c881836775464cc2dda701b133f6352a64cee9a7fb4e9b982963c6dd2d1
+    image: ghcr.io/stoa-platform/control-plane-api:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:e2bc2e0e9e8e09e9271addd1f0eae60da15663cdddefd3e75daded65b8b07207
     container_name: !reset null
+    user: "1000:1000"
+    # Supplies STOA_POLICY_SIGNING_KID. Without it, signing fails closed.
+    env_file:
+      - path: ./.demo-runtime/policy-signing.env
+        required: false
+    environment:
+      STOA_POLICY_SIGNING_KEY_FILE: /run/stoa-policy/signing.pem
+      STOA_POLICY_ISSUER: stoa-control-plane
+      STOA_POLICY_AUDIENCE: stoa-gateway
+    volumes:
+      - demo-policy-signer:/run/stoa-policy:ro
+    depends_on:
+      demo-policy-init:
+        condition: service_completed_successfully
+      demo-policy-seed:
+        condition: service_completed_successfully
   control-plane-ui:
     build: !reset null
-    image: ghcr.io/stoa-platform/control-plane-ui:1.13.8@sha256:0a87959d275a95203c0641e35cd3ea9b8c229c68585e894313b8375e1142c794
+    image: ghcr.io/stoa-platform/control-plane-ui:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:bde502ba448b51941137c446df311023359fba7597843251a2ee12c933e822e7
     container_name: !reset null
   portal:
     build: !reset null
-    image: ghcr.io/stoa-platform/portal:1.6.4@sha256:bdb7bbd1edabdb23e9f42610b701221bc99a762119d256c6ba6a3152723b355b
+    networks:
+      stoa-network:
+        aliases: [stoa-portal]
+    image: ghcr.io/stoa-platform/portal:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:4900deb20db7d2a2de8cc9db5844918ffe5e978fc215c28bab8b41d0b4e94ca0
     container_name: !reset null
     # Pass the base Compose build arguments to the published portal at startup.
     environment:
@@ -37,60 +275,156 @@ services:
 
   stoa-gateway:
     build: !reset null
-    image: ghcr.io/stoa-platform/stoa-gateway:0.9.50@sha256:32ad56e4579c7daa1f9b742008ac4098656bb5ef40399c3c54b48f080f0dc234
+    depends_on:
+      redpanda-init:
+        condition: service_completed_successfully
+    image: ghcr.io/stoa-platform/stoa-gateway:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:cf97f6c58101803353c73a86881beeec60442bf026fe1317b64c6c09e5bad371
     container_name: !reset null
-    # The published image lacks curl. Restore the healthcheck when the gateway ships its own probe.
-    healthcheck: !override
-      disable: true
+    healthcheck:
+      test: ["CMD", "/app/stoa-gateway", "healthcheck"]
+    user: "1000:1000"
+    environment:
+      # Read signed tool policies with a dedicated private_key_jwt identity.
+      STOA_KEYCLOAK_CLIENT_ID: stoa-demo-policy-reader
+      STOA_KEYCLOAK_CLIENT_KEY_PATH: /run/stoa-policy/client.pem
+      # Keep HTTP token requests on the internal network and sign the client
+      # assertion for the public token endpoint expected by Keycloak.
+      STOA_KEYCLOAK_CLIENT_ASSERTION_AUDIENCE: http://localhost:${PORT_KEYCLOAK:-8080}/realms/stoa/protocol/openid-connect/token
+      STOA_MCP_AUDIENCE: stoa-demo-mcp
+      STOA_MCP_SERVER_ID: 6e2f8c1a-4d3b-4f7e-9a15-0c8b7d6e5f42
+      STOA_POLICY_ENABLED: "true"
+      STOA_POLICY_BOOT_TENANTS: demo-tenant
+      STOA_POLICY_TRUST_JWKS_FILE: /run/stoa-policy/trust.jwks.json
+      STOA_POLICY_EXPECTED_ISSUER: stoa-control-plane
+      STOA_POLICY_AUDIENCE: stoa-gateway
+    volumes:
+      - demo-policy-gateway:/run/stoa-policy:ro
   stoa-gateway-link:
     build: !reset null
-    image: ghcr.io/stoa-platform/stoa-gateway:0.9.50@sha256:32ad56e4579c7daa1f9b742008ac4098656bb5ef40399c3c54b48f080f0dc234
+    image: ghcr.io/stoa-platform/stoa-gateway:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:cf97f6c58101803353c73a86881beeec60442bf026fe1317b64c6c09e5bad371
     container_name: !reset null
-    healthcheck: !override
-      disable: true
-  link-backend: {container_name: !reset null}
+    healthcheck:
+      test: ["CMD", "/app/stoa-gateway", "healthcheck"]
+  link-backend:
+    container_name: !reset null
+    image: mirror.gcr.io/library/nginx:1.25-alpine@sha256:516475cc129da42866742567714ddc681e5eed7b9ee0b9e9c015e464b4221a00
   link-proxy:
+    image: mirror.gcr.io/library/nginx:1.25-alpine@sha256:516475cc129da42866742567714ddc681e5eed7b9ee0b9e9c015e464b4221a00
     container_name: !reset null
     depends_on:
       stoa-gateway-link:
         condition: service_started
   stoa-gateway-connect:
     build: !reset null
-    image: ghcr.io/stoa-platform/stoa-gateway:0.9.50@sha256:32ad56e4579c7daa1f9b742008ac4098656bb5ef40399c3c54b48f080f0dc234
+    image: ghcr.io/stoa-platform/stoa-gateway:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:cf97f6c58101803353c73a86881beeec60442bf026fe1317b64c6c09e5bad371
     container_name: !reset null
-    healthcheck: !override
-      disable: true
+    healthcheck:
+      test: ["CMD", "/app/stoa-gateway", "healthcheck"]
   connect-proxy:
+    image: mirror.gcr.io/library/nginx:1.25-alpine@sha256:516475cc129da42866742567714ddc681e5eed7b9ee0b9e9c015e464b4221a00
     container_name: !reset null
     depends_on:
       stoa-gateway-connect:
         condition: service_started
-  mock-backend: {container_name: !reset null}
-  echo-backend: {container_name: !reset null}
+  mock-backend:
+    image: mirror.gcr.io/library/nginx:1.25-alpine@sha256:516475cc129da42866742567714ddc681e5eed7b9ee0b9e9c015e464b4221a00
+    container_name: !reset null
+    ports: !override
+      - "${PORT_MOCK_BACKEND:-19090}:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9090/ping"]
+  echo-backend:
+    container_name: !reset null
+    image: mirror.gcr.io/library/nginx:1.25-alpine@sha256:516475cc129da42866742567714ddc681e5eed7b9ee0b9e9c015e464b4221a00
   traffic-seeder:
+    image: mirror.gcr.io/library/python:3.11-slim@sha256:65bd3d9f1d7fa268dd1909973ba7eb4bdf41f6dcf2cfbe76ba9528b170f3fd79
     container_name: !reset null
     depends_on:
       # The seeder waits for the gateway's HTTP health endpoint before using it.
       stoa-gateway:
         condition: service_started
 
-  nginx: {container_name: !reset null}
-  opensearch-security-init: {container_name: !reset null}
-  opensearch: {container_name: !reset null}
-  opensearch-dashboards: {container_name: !reset null}
-  opensearch-init: {container_name: !reset null}
-  prometheus: {container_name: !reset null}
-  data-prepper: {container_name: !reset null}
-  tempo: {container_name: !reset null}
-  grafana: {container_name: !reset null}
+  nginx:
+    container_name: !reset null
+    image: mirror.gcr.io/library/nginx:1.25-alpine@sha256:516475cc129da42866742567714ddc681e5eed7b9ee0b9e9c015e464b4221a00
+  opensearch-security-init:
+    container_name: !reset null
+    image: mirror.gcr.io/opensearchproject/opensearch:2.11.0@sha256:2f49c399988df5c9a3b25a05ec78ea75ac4b39ae76e1d2609f94a653224bb24b
+  opensearch:
+    container_name: !reset null
+    image: mirror.gcr.io/opensearchproject/opensearch:2.11.0@sha256:2f49c399988df5c9a3b25a05ec78ea75ac4b39ae76e1d2609f94a653224bb24b
+    environment:
+      # Keep the local demo independent of the host vm.max_map_count.
+      node.store.allow_mmap: "false"
+  opensearch-dashboards:
+    container_name: !reset null
+    image: mirror.gcr.io/opensearchproject/opensearch-dashboards:2.11.0@sha256:71355fc2e4dd0b37107971ea632cd280a62364f5f81e6772986380b4acd3ccc6
+  opensearch-init:
+    container_name: !reset null
+    image: mirror.gcr.io/opensearchproject/opensearch:2.11.0@sha256:2f49c399988df5c9a3b25a05ec78ea75ac4b39ae76e1d2609f94a653224bb24b
+  prometheus:
+    container_name: !reset null
+    image: mirror.gcr.io/prom/prometheus:v2.48.0@sha256:b440bc0e8aa5bab44a782952c09516b6a50f9d7b2325c1ffafac7bc833298e2e
+  data-prepper:
+    # Pin the multi-platform index so the demo uses native images on both architectures.
+    image: mirror.gcr.io/opensearchproject/data-prepper:2.14.0@sha256:d9f44eec35ae19d967eaa0baf7dd21b7e29afa573ea302aaf818fcb2b9a0424e
+    container_name: !reset null
+    depends_on:
+      opensearch-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:4900/list | grep -Fq otel-traces-pipeline"]
+  tempo:
+    container_name: !reset null
+    image: mirror.gcr.io/grafana/tempo:2.3.1@sha256:1c6fb7c74831474f82c9bde218c84b61e5269b676e6505e7dc3c1862dae9b5cc
+  grafana:
+    container_name: !reset null
+    image: mirror.gcr.io/grafana/grafana:10.2.2@sha256:e3e9c2b5776fe3657f4954dfa91579224f98a0316f51d431989b15425e95530f
   oauth2-proxy: {container_name: !reset null}
-  alertmanager: {container_name: !reset null}
-  loki: {container_name: !reset null}
-  promtail: {container_name: !reset null}
+  alertmanager:
+    image: mirror.gcr.io/prom/alertmanager:v0.27.0@sha256:e13b6ed5cb929eeaee733479dce55e10eb3bc2e9c4586c705a4e8da41e5eacf5
+    container_name: !reset null
+    volumes: !override
+      - alertmanager-data:/alertmanager
+    configs:
+      - source: demo-alertmanager
+        target: /etc/alertmanager/alertmanager.yml
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9093/alertmanager/-/healthy"]
+  loki:
+    container_name: !reset null
+    image: mirror.gcr.io/grafana/loki:2.9.3@sha256:eb92f1a439171542fd718f929fad38c917b3cad15ec830ba4742e2ba5ab03313
+  promtail:
+    image: mirror.gcr.io/grafana/promtail:2.9.3@sha256:b338a29de45ef8ffa96f882f3a36306b1e61262b2a560ff523e0e2633cccbbc4
+    container_name: !reset null
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9080;
+          printf 'GET /ready HTTP/1.0\r\n\r\n' >&3;
+          read -r _ status _ <&3;
+          test "$$status" = 200
   vault-agent: {container_name: !reset null}
   openldap: {container_name: !reset null}
   federation-gateway: {container_name: !reset null}
   stoa-seeder:
     build: !reset null
-    image: ghcr.io/stoa-platform/control-plane-api:1.17.7@sha256:6b0d5c881836775464cc2dda701b133f6352a64cee9a7fb4e9b982963c6dd2d1
+    image: ghcr.io/stoa-platform/control-plane-api:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:e2bc2e0e9e8e09e9271addd1f0eae60da15663cdddefd3e75daded65b8b07207
     container_name: !reset null
+
+volumes:
+  # Each runtime receives only its own staged material.
+  demo-policy-signer:
+  demo-policy-gateway:
+  demo-keycloak-import:
+
+configs:
+  demo-alertmanager:
+    content: |
+      route:
+        receiver: demo
+      receivers:
+        - name: demo

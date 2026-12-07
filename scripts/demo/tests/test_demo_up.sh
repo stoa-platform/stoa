@@ -13,7 +13,7 @@ env_file="$compose_dir/.env"
 mkdir -p "$fixture/scripts/demo" "$compose_dir" "$fixture/bin"
 cp "$repo_root/Makefile" "$fixture/"
 cp "$repo_root/scripts/demo/"{gen-env,demo-up,demo-down}.sh "$fixture/scripts/demo/"
-cp "$repo_root/deploy/docker-compose/"{.env.example,docker-compose.yml,docker-compose.demo.yml} "$compose_dir/"
+cp "$repo_root/deploy/docker-compose/"{.env.example,docker-compose.yml,docker-compose.demo.yml,docker-compose.demo-ecr.yml} "$compose_dir/"
 
 export DOCKER_CALL="$fixture/docker-call"
 export PATH="$fixture/bin:$PATH"
@@ -23,6 +23,8 @@ cat > "$fixture/bin/docker" <<'EOF'
 printf '%s\n' "$PWD" "$@" >> "$DOCKER_CALL"
 case "$*" in
     'compose version --short') printf '%s\n' "${STUB_COMPOSE_VERSION:-v2.24.4-desktop.1}" ;;
+    *' -f docker-compose.demo-ecr.yml --parallel 8 pull --policy missing') exit "${STUB_RETRY_STATUS:-0}" ;;
+    *' pull --policy missing') exit "${STUB_PULL_STATUS:-0}" ;;
     *' port control-plane-ui 8080') printf '0.0.0.0:%s\n' "${PORT_CONSOLE:-${STUB_CONSOLE_PORT:-3000}}" ;;
     *' port portal 8080') printf '[::]:%s\n' "${PORT_PORTAL:-${STUB_PORTAL_PORT:-3002}}" ;;
     *' port stoa-gateway 8080') printf '0.0.0.0:%s\n' "${PORT_GATEWAY:-${STUB_GATEWAY_PORT:-8081}}" ;;
@@ -47,7 +49,8 @@ assert_calls() {
 assert_up() {
     {
         version_call
-        compose_call up -d --wait --wait-timeout 300
+        compose_call --parallel 8 pull --policy missing
+        compose_call up -d --no-build --pull never --wait --wait-timeout 300
         compose_call port control-plane-ui 8080
         compose_call port portal 8080
         compose_call port stoa-gateway 8080
@@ -103,10 +106,33 @@ if STUB_CONSOLE_PORT=99999 make -C "$fixture" demo-up > "$fixture/output" 2>&1; 
 fi
 {
     version_call
-    compose_call up -d --wait --wait-timeout 300
+    compose_call --parallel 8 pull --policy missing
+    compose_call up -d --no-build --pull never --wait --wait-timeout 300
     compose_call port control-plane-ui 8080
 } | assert_calls
 grep -Fq 'Could not determine the published port for Console' "$fixture/output"
+
+STUB_PULL_STATUS=1 make -C "$fixture" demo-up > "$fixture/output" 2>&1
+{
+    version_call
+    compose_call --parallel 8 pull --policy missing
+    compose_call -f docker-compose.demo-ecr.yml --parallel 8 pull --policy missing
+    compose_call -f docker-compose.demo-ecr.yml up -d --no-build --pull never --wait --wait-timeout 300
+    compose_call -f docker-compose.demo-ecr.yml port control-plane-ui 8080
+    compose_call -f docker-compose.demo-ecr.yml port portal 8080
+    compose_call -f docker-compose.demo-ecr.yml port stoa-gateway 8080
+} | assert_calls
+grep -Fq 'Retrying the demo pulls with the OpenSearch mirror at public.ecr.aws' "$fixture/output"
+
+if STUB_PULL_STATUS=1 STUB_RETRY_STATUS=1 make -C "$fixture" demo-up > "$fixture/output" 2>&1; then
+    printf 'Demo startup continued after a failed image pull\n' >&2
+    exit 1
+fi
+{
+    version_call
+    compose_call --parallel 8 pull --policy missing
+    compose_call -f docker-compose.demo-ecr.yml --parallel 8 pull --policy missing
+} | assert_calls
 
 make -C "$fixture" demo-down
 compose_call down | assert_calls

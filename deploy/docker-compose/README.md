@@ -8,6 +8,23 @@ Launch the STOA Platform in under 5 minutes with Docker Compose.
 - **docker compose v2.x+** (check with `docker compose version`)
 - **Free ports**: 80, 3002, 5432, 8000, 8080, 8081, 9090, 9093, 9200, 5601
 
+## One-command demo
+
+From a fresh checkout with Docker Compose 2.24.4 or newer and OpenSSL
+with Ed25519 support, run `make demo-up` from the repository root.
+It generates the local environment and key material, pulls missing images
+with up to eight Compose downloads in parallel, and starts the stack with
+builds and further pulls disabled. The five-minute cold-start target includes
+image downloads. Run `make demo-down` to stop the stack.
+
+The demo overlay pins multi-platform indexes. STOA images come from
+`ghcr.io`, Keycloak comes from `quay.io` and the other
+default demo dependencies come from `mirror.gcr.io`. If a pull fails, the
+command retries once using the same OpenSearch digests at `public.ecr.aws`
+and keeps the other image references. The mirrors serve the same digests as
+the original repositories. A second pull failure stops startup. The demo disables memory-mapped OpenSearch index storage so launching
+it does not require changing the host's `vm.max_map_count`.
+
 ## Quick Start
 
 ```bash

@@ -251,7 +251,10 @@ impl AppState {
                 _ => None,
             };
 
-            let mut tool_proxy = ToolProxyClient::new(cp_url, oidc);
+            // Passed through unmodified: a blank override is refused at signing
+            // time instead of silently falling back to the transport URL.
+            let mut tool_proxy = ToolProxyClient::new(cp_url, oidc)
+                .with_client_assertion_audience(config.keycloak_client_assertion_audience.clone());
             // Pass API key for internal tool discovery (CAB-1817: sidecars use X-Gateway-Key)
             if let Some(ref key) = config.control_plane_api_key {
                 tool_proxy = tool_proxy.with_api_key(key.clone());

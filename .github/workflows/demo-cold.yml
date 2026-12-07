@@ -1,0 +1,101 @@
+name: Demo cold start
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/demo-cold.yml"
+      - "Makefile"
+      - "deploy/docker-compose/**"
+      - "scripts/demo/**"
+
+permissions:
+  contents: read
+
+jobs:
+  demo-cold:
+    name: Cold make demo-up (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, kernel: x86_64, runner: ubuntu-24.04 }
+          - { arch: arm64, kernel: aarch64, runner: ubuntu-24.04-arm }
+    env:
+      PLATFORM: linux/${{ matrix.arch }}
+      KERNEL_ARCH: ${{ matrix.kernel }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Record empty image and build cache on the disposable native engine
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = "$KERNEL_ARCH"
+          test "$(docker info --format '{{.OSType}}/{{.Architecture}}')" = "linux/$KERNEL_ARCH"
+          test -z "$(docker ps -aq)"
+          docker system prune -af --volumes
+          {
+            git rev-parse HEAD
+            uname -sm
+            docker version
+            docker compose version
+            docker info --format 'CPUs={{.NCPU}} RAM={{.MemTotal}} storage={{.Driver}} logging={{.LoggingDriver}}'
+            sysctl vm.max_map_count
+            docker image ls --all --digests
+            docker system df
+          } | tee evidence/cache-before.txt
+          test -z "$(docker image ls -aq)"
+          docker system df --format '{{.Type}} {{.TotalCount}}' | grep -Fx 'Build Cache 0'
+          test ! -e deploy/docker-compose/.env
+          test ! -e deploy/docker-compose/.demo-runtime
+
+      - name: Download and start the published demo within 300 seconds
+        run: |
+          set -euo pipefail
+          /usr/bin/time -f 'elapsed_seconds=%e exit_status=%x' -o evidence/time.txt \
+            timeout --kill-after=5s 300s make demo-up 2>&1 | tee evidence/demo-up.txt
+          cat evidence/time.txt
+
+      - name: Record registries, native image identities and health
+        run: |
+          set -euo pipefail
+          compose=(docker compose --project-directory deploy/docker-compose
+            -f deploy/docker-compose/docker-compose.yml
+            -f deploy/docker-compose/docker-compose.demo.yml --profile demo)
+          mapfile -t containers < <("${compose[@]}" ps -aq)
+          test "${#containers[@]}" -eq 31
+          docker inspect --format '{{.Config.Image}}' "${containers[@]}" | sort -u | tee evidence/images.txt
+          test "$(wc -l < evidence/images.txt)" -eq 18
+          while IFS= read -r ref; do
+            identity=$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' "$ref")
+            [[ $identity == "$PLATFORM sha256:"* ]]
+            printf '%s %s\n' "$ref" "$identity"
+          done < evidence/images.txt | tee evidence/loaded-images.txt
+          "${compose[@]}" ps -a --format json | jq -sc 'flatten | map(
+            {Service, Image, State, Health, ExitCode})' | tee evidence/services.json
+          jq -e 'length == 31
+            and ([.[] | select(.Service | startswith("stoa-gateway"))] | length == 3 and all(.[]; .Health == "healthy"))
+            and all(.[]; (.State == "running" and (.Health == "healthy" or .Service == "traffic-seeder"))
+              or (.State == "exited" and .ExitCode == 0))' evidence/services.json
+          for id in "${containers[@]}"; do
+            image_id=$(docker inspect --format '{{.Image}}' "$id")
+            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image_id")" = "$PLATFORM"
+          done
+          curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 2 \
+            --output /dev/null http://127.0.0.1:8081/ready
+          bash deploy/docker-compose/test/test-demo-overlay.sh
+
+      - name: Upload cold-start evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: demo-cold-${{ matrix.arch }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30

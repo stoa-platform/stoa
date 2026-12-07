@@ -122,6 +122,14 @@ pub enum ConfigError {
     /// The `private_key_jwt` key file must exist when its path is configured.
     #[error("keycloak_client_key_path does not point to a readable file: {0}")]
     ClientKeyUnreadable(String),
+
+    /// An explicit assertion audience override must not be blank; leave it
+    /// unset to sign for the token request URL.
+    #[error(
+        "keycloak_client_assertion_audience is set but blank (unset \
+         STOA_KEYCLOAK_CLIENT_ASSERTION_AUDIENCE to use the token endpoint URL)"
+    )]
+    BlankClientAssertionAudience,
 }
 
 fn non_empty_trimmed(value: &Option<String>) -> Option<&str> {
@@ -411,6 +419,14 @@ impl Config {
             }
         }
 
+        if self
+            .keycloak_client_assertion_audience
+            .as_deref()
+            .is_some_and(|audience| audience.trim().is_empty())
+        {
+            return Err(ConfigError::BlankClientAssertionAudience);
+        }
+
         // --- Soft warnings (proceed) ---
 
         if mcp_audience_missing {
@@ -690,6 +706,46 @@ mod tests {
             ..Config::default()
         };
         config.validate().expect("existing key file");
+    }
+
+    #[test]
+    #[allow(clippy::result_large_err)] // figment::Jail closure returns Result<(), figment::Error>
+    fn regression_blank_client_assertion_audience_fails_fast() {
+        let public = "http://localhost:8080/realms/stoa/protocol/openid-connect/token";
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            let config = Config::load().expect("load without override");
+            assert!(config.keycloak_client_assertion_audience.is_none());
+            config
+                .validate()
+                .expect("absent override keeps the default");
+
+            jail.set_env("STOA_KEYCLOAK_CLIENT_ASSERTION_AUDIENCE", public);
+            let config = Config::load().expect("load exact override");
+            assert_eq!(
+                config.keycloak_client_assertion_audience.as_deref(),
+                Some(public)
+            );
+            config.validate().expect("non-blank override");
+
+            for blank in ["", " \t "] {
+                jail.set_env("STOA_KEYCLOAK_CLIENT_ASSERTION_AUDIENCE", blank);
+                let config = Config::load().expect("load blank env override");
+                assert!(matches!(
+                    config.validate(),
+                    Err(ConfigError::BlankClientAssertionAudience)
+                ));
+            }
+
+            jail.clear_env();
+            jail.create_file("config.yaml", "keycloak_client_assertion_audience: '  '\n")?;
+            let config = Config::load().expect("load blank YAML override");
+            assert!(matches!(
+                config.validate(),
+                Err(ConfigError::BlankClientAssertionAudience)
+            ));
+            Ok(())
+        });
     }
 
     #[test]

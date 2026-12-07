@@ -1,0 +1,115 @@
+name: Publish verified STOA lot 2 candidate archives
+
+on:
+  push:
+    branches: [ci/demo-lot2-promotion-61012615]
+    paths:
+      - '.github/workflows/lot2-promotion.yml'
+      - 'scripts/ci/*lot2*'
+
+concurrency:
+  group: demo-lot2-promotion-61012615
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  inputs:
+    if: github.repository == 'stoa-platform/stoa'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the exact lot 2 inputs
+        env:
+          PACKET_ENDPOINT: ${{ secrets.STOA_LOT2_61012615_REPLAY_PACKET }}
+        run: bash scripts/ci/demo-lot2-inputs.sh download
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: exact-lot2-inputs
+          path: inputs/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  verify:
+    name: Verify the exact ${{ matrix.arch }} children on a native runner
+    needs: inputs
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: exact-lot2-inputs
+          path: inputs
+      - name: Gate version, executable platform, and OCI manifest identity
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: bash scripts/ci/demo-lot2-inputs.sh verify "$ARCH"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verified-manifests-${{ matrix.arch }}
+          path: verified-${{ matrix.arch }}/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Promote verified objects, sign the indexes, and verify SPDX attestations
+    needs: verify
+    if: needs.verify.result == 'success' && github.repository == 'stoa-platform/stoa'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: exact-lot2-inputs
+          path: inputs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: verified-manifests-amd64
+          path: native/verified-amd64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: verified-manifests-arm64
+          path: native/verified-arm64
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: 'v3.1.4'
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56
+        with:
+          syft-version: 'v1.57.2'
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compare all references before publication and preserve manifest bytes
+        run: |
+          bash scripts/ci/demo-lot2-inputs.sh prepare
+          bash scripts/ci/promote-demo-lot2.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: lot2-61012615-publication-proof
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 30

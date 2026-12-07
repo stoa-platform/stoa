@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.54](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.53...stoa-gateway-v0.9.54) (2026-12-07)
+
+
+### Bug Fixes
+
+* **security:** combine gateway and runtime dependency fixes ([#3563](https://github.com/stoa-platform/stoa/issues/3563)) ([d7ecbf2](https://github.com/stoa-platform/stoa/commit/d7ecbf2fb09e7327b8d62505c47ce94d4c1eae0b))
+
 ## [0.9.53](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.52...stoa-gateway-v0.9.53) (2026-12-04)
 
 

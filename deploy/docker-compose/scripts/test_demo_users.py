@@ -3,8 +3,10 @@
 Run: cd deploy/docker-compose/scripts && python3 -m unittest test_demo_users -v
 """
 
+import errno
 import json
 import os
+import pty
 import re
 import shutil
 import stat
@@ -108,7 +110,7 @@ class StubHandler(BaseHTTPRequestHandler):
                 if cred.get("type") != "password" or cred.get("temporary") is not False:
                     return self._reply(400)
                 state.attempted_passwords.append(cred["value"])
-                if match.group(1) == state.fail_password_reset_for:
+                if state.users[match.group(1)]["username"] == state.fail_password_reset_for:
                     return self._reply(500)
                 state.passwords[match.group(1)] = cred["value"]
                 return self._reply(204)
@@ -128,6 +130,26 @@ def policy_compliant(password, username):
     )
 
 
+class DemoUsersCliTest(unittest.TestCase):
+    def test_regression_show_once_requires_controlling_terminal(self):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--show-once"],
+            env={
+                **os.environ,
+                "KEYCLOAK_ADMIN_PASSWORD": STUB_ADMIN_SECRET,
+                "KEYCLOAK_URL": "invalid",
+                "DEMO_TENANT_ID": "demo-tenant",
+            },
+            capture_output=True,
+            text=True,
+            start_new_session=True,
+            timeout=10,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("--show-once requires a controlling terminal", result.stderr)
+
+
 class DemoUsersTest(unittest.TestCase):
     def setUp(self):
         self.state = StubState()
@@ -145,7 +167,7 @@ class DemoUsersTest(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
 
-    def run_script(self, *args, tty=False, script=SCRIPT, admin_password=STUB_ADMIN_SECRET):
+    def run_script(self, *args, terminal_fd=None, script=SCRIPT, admin_password=STUB_ADMIN_SECRET):
         env = {
             key: value
             for key, value in os.environ.items()
@@ -160,23 +182,28 @@ class DemoUsersTest(unittest.TestCase):
         if admin_password is not None:
             env["KEYCLOAK_ADMIN_PASSWORD"] = admin_password
         command = [sys.executable]
-        if tty:
+        pass_fds = ()
+        if terminal_fd is not None:
+            pass_fds = (terminal_fd,)
+            # Attach the terminal independently of the three standard streams.
             command += [
                 "-c",
-                "import runpy\n"
-                "import sys\n"
-                "from unittest.mock import patch\n"
-                "script = sys.argv.pop(1)\n"
-                "with patch.object(sys.stdout, 'isatty', return_value=True), "
-                "patch.object(sys.stderr, 'isatty', return_value=True):\n"
-                "    runpy.run_path(script, run_name='__main__')",
+                "import fcntl, os, sys, termios\n"
+                "terminal_fd = int(sys.argv.pop(1))\n"
+                "fcntl.ioctl(terminal_fd, termios.TIOCSCTTY, 0)\n"
+                "os.close(terminal_fd)\n"
+                "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])",
+                str(terminal_fd),
             ]
         result = subprocess.run(
             [*command, str(script), *args],
             cwd=self.workdir,
             env=env,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            start_new_session=True,
+            pass_fds=pass_fds,
             timeout=60,
         )
         combined = result.stdout + result.stderr
@@ -185,6 +212,32 @@ class DemoUsersTest(unittest.TestCase):
             self.assertFalse(password in combined, "password found in command output")
         self.assert_no_password_in_files(passwords)
         return result
+
+    def run_interactively(self, *args, script=SCRIPT):
+        master_fd, terminal_fd = pty.openpty()
+        try:
+            try:
+                result = self.run_script(*args, terminal_fd=terminal_fd, script=script)
+            finally:
+                os.close(terminal_fd)
+            os.set_blocking(master_fd, False)
+            output = bytearray()
+            while True:
+                try:
+                    chunk = os.read(master_fd, 4096)
+                except BlockingIOError:
+                    break
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    # Linux reports EIO after the last slave descriptor is closed.
+                    break
+                if not chunk:
+                    break
+                output.extend(chunk)
+            return result, output.decode("utf-8").splitlines()
+        finally:
+            os.close(master_fd)
 
     def user_by_name(self, username):
         return next(u for u in self.state.users.values() if u["username"] == username)
@@ -245,9 +298,49 @@ class DemoUsersTest(unittest.TestCase):
         (self.workdir / ".env").unlink()
         (self.password_file.parent / ".env").touch()
 
-        result = self.run_script(tty=True, script=script)
+        result, terminal = self.run_interactively(script=script)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(terminal, "unexpected terminal output")
         self.saved_passwords(result, *EXPECTED)
+
+    def test_regression_show_once_displays_only_new_passwords_on_terminal(self):
+        first, terminal = self.run_interactively("--show-once")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(len(terminal), len(EXPECTED))
+        self.assertFalse(STUB_ADMIN_SECRET in "\n".join(terminal), "admin password displayed")
+        for username, role in EXPECTED.items():
+            user = self.user_by_name(username)
+            password = self.state.passwords[user["id"]]
+            self.assertTrue(policy_compliant(password, username), "policy violation")
+            self.assertTrue(f"{username}\t{password}" in terminal, "saved password not displayed")
+            self.assertIn(f"{username}: created with role {role}", first.stdout)
+            self.assertEqual(user["attributes"], {"tenant_id": ["demo-tenant"]})
+            self.assertEqual(self.state.roles[user["id"]], [role])
+        self.assertFalse(self.password_file.exists())
+
+        self.state.calls.clear()
+        second, terminal = self.run_interactively("--show-once")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertFalse(terminal, "rerun displayed terminal output")
+        self.assertEqual(self.mutating_calls(), [])
+        self.assertFalse(self.password_file.exists())
+
+    def test_regression_show_once_displays_no_password_for_failed_update(self):
+        self.state.fail_password_reset_for = "demo-consumer"
+
+        result, terminal = self.run_interactively("--show-once")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("demo-consumer:", result.stderr)
+        admin_id = self.user_by_name("demo-admin")["id"]
+        consumer_id = self.user_by_name("demo-consumer")["id"]
+        self.assertNotIn(consumer_id, self.state.passwords)
+        self.assertEqual(len(self.state.attempted_passwords), 2)
+        first_password = self.state.attempted_passwords[0]
+        self.assertTrue(self.state.passwords[admin_id] == first_password, "first password changed")
+        self.assertEqual(len(terminal), 1)
+        self.assertTrue(terminal[0] == f"demo-admin\t{first_password}", "unexpected terminal output")
+        self.assertFalse(self.password_file.exists())
 
     def test_rerun_leaves_existing_accounts_unchanged(self):
         self.first_run()
@@ -275,7 +368,7 @@ class DemoUsersTest(unittest.TestCase):
 
     def test_partial_rotation_keeps_passwords_in_sync_with_keycloak(self):
         old = self.first_run()
-        self.state.fail_password_reset_for = self.user_by_name("demo-consumer")["id"]
+        self.state.fail_password_reset_for = "demo-consumer"
 
         result = self.run_script("--rotate")
         self.assertEqual(result.returncode, 1)

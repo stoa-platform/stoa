@@ -1,0 +1,6 @@
+# Local demo credentials and OpenSearch TLS material.
+deploy/docker-compose/.env
+deploy/docker-compose/.stoa-demo-env.*
+deploy/docker-compose/.demo-runtime
+deploy/docker-compose/config/opensearch/certs
+deploy/docker-compose/config/opensearch/.stoa-demo-tls.*

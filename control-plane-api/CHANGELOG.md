@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.19.1](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.19.0...control-plane-api-v1.19.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **security:** combine gateway and runtime dependency fixes ([#3563](https://github.com/stoa-platform/stoa/issues/3563)) ([d7ecbf2](https://github.com/stoa-platform/stoa/commit/d7ecbf2fb09e7327b8d62505c47ce94d4c1eae0b))
+
+## [1.19.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.18.0...control-plane-api-v1.19.0) (2026-12-04)
+
+
+### Features
+
+* **control-plane:** deployment endpoints path (CAB-2975) ([#3552](https://github.com/stoa-platform/stoa/issues/3552)) ([a97bd9c](https://github.com/stoa-platform/stoa/commit/a97bd9cf19a3515eb70e5c3aec4988365e5bd03f))
+
+## [1.18.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.17.8...control-plane-api-v1.18.0) (2026-12-04)
+
+
+### Features
+
+* **control-plane:** add seed profile to skip demo gateway and API seeds (CAB-2980) ([#3537](https://github.com/stoa-platform/stoa/issues/3537)) ([b68a5cb](https://github.com/stoa-platform/stoa/commit/b68a5cb48cd45bcac02792c1c8889a9ce19eebab))
+
+
+### Bug Fixes
+
+* **control-plane:** control plane rate limit policy (CAB-2862) ([#3547](https://github.com/stoa-platform/stoa/issues/3547)) ([697c1d6](https://github.com/stoa-platform/stoa/commit/697c1d65d168846dc087215bbdfa104419597f0e))
+* **control-plane:** list admin endpoint (CAB-2974) ([#3544](https://github.com/stoa-platform/stoa/issues/3544)) ([0382c42](https://github.com/stoa-platform/stoa/commit/0382c421d82e7692dabf263e570c40a980086721))
+
 ## [1.17.8](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.17.7...control-plane-api-v1.17.8) (2026-12-04)
 
 

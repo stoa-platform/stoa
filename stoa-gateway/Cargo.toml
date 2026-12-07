@@ -5,7 +5,7 @@
 
 [package]
 name = "stoa-gateway"
-version = "0.9.52"
+version = "0.9.54"
 edition = "2021"
 authors = ["STOA Platform <contact@gostoa.dev>"]
 description = "STOA MCP Gateway - Legacy-to-AI Bridge"
@@ -16,7 +16,7 @@ license = "Apache-2.0"
 axum = { version = "0.7", features = ["macros", "ws"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 thiserror = "2"
@@ -86,7 +86,7 @@ rdkafka = { version = "0.39", features = ["cmake-build"], optional = true }
 pnet = { version = "0.35", optional = true }
 
 # === WASM Plugin Runtime (CAB-1644) ===
-wasmtime = { version = "48.0.7", optional = true }
+wasmtime = { version = "48.0.11", optional = true }
 toml = "1.0"                                         # Plugin manifest parsing
 
 # === Pingora Connection Pool (CAB-1849) ===

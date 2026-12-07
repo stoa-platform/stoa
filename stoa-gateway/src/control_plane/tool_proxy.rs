@@ -154,13 +154,25 @@ impl OidcConfig {
     }
 
     /// Form parameters that authenticate the client at the token endpoint.
-    async fn client_auth_params(&self) -> Result<Vec<(&'static str, String)>, String> {
+    ///
+    /// `assertion_audience` only applies to `private_key_jwt`; when absent the
+    /// assertion is signed for `token_url`. A blank override is refused.
+    async fn client_auth_params(
+        &self,
+        assertion_audience: Option<&str>,
+    ) -> Result<Vec<(&'static str, String)>, String> {
         match &self.credential {
             ClientCredential::Secret(secret) => Ok(vec![("client_secret", secret.clone())]),
             ClientCredential::PrivateKeyJwt { key_path, key_id } => {
+                let audience = match assertion_audience {
+                    None => self.token_url.as_str(),
+                    Some(audience) if audience.trim().is_empty() => {
+                        return Err("client assertion audience override is blank".to_string())
+                    }
+                    Some(audience) => audience,
+                };
                 let assertion =
-                    sign_client_assertion(&self.client_id, &self.token_url, key_path, key_id)
-                        .await?;
+                    sign_client_assertion(&self.client_id, audience, key_path, key_id).await?;
                 Ok(vec![
                     ("client_assertion_type", CLIENT_ASSERTION_TYPE.to_string()),
                     ("client_assertion", assertion),
@@ -186,7 +198,7 @@ struct ClientAssertionClaims<'a> {
 /// Errors never include key material: only the file path and a generic reason.
 async fn sign_client_assertion(
     client_id: &str,
-    token_url: &str,
+    audience: &str,
     key_path: &std::path::Path,
     key_id: &Option<String>,
 ) -> Result<String, String> {
@@ -204,7 +216,7 @@ async fn sign_client_assertion(
     let claims = ClientAssertionClaims {
         iss: client_id,
         sub: client_id,
-        aud: token_url,
+        aud: audience,
         jti: uuid::Uuid::new_v4().to_string(),
         iat: now,
         nbf: now,
@@ -224,6 +236,9 @@ pub struct ToolProxyClient {
     client: Client,
     base_url: String,
     oidc: Option<OidcConfig>,
+    /// Optional `aud` override for `private_key_jwt` assertions; the token
+    /// request itself still goes to `oidc.token_url`.
+    client_assertion_audience: Option<String>,
     /// Gateway API key for internal endpoints (X-Gateway-Key auth).
     /// When set, tool discovery uses /v1/internal/gateways/ endpoints
     /// instead of /v1/mcp/ endpoints that require user JWT.
@@ -247,10 +262,18 @@ impl ToolProxyClient {
                 .expect("HTTP client"),
             base_url: base_url.trim_end_matches('/').to_string(),
             oidc,
+            client_assertion_audience: None,
             api_key: None,
             token_cache: Arc::new(RwLock::new(None)),
             cb_registry: None,
         }
+    }
+
+    /// Sign `private_key_jwt` assertions for `audience` instead of the token
+    /// request URL. A blank value makes token requests fail.
+    pub fn with_client_assertion_audience(mut self, audience: Option<String>) -> Self {
+        self.client_assertion_audience = audience;
+        self
     }
 
     /// Set the gateway API key for internal endpoint auth (CAB-1817).
@@ -330,7 +353,10 @@ impl ToolProxyClient {
             ("grant_type", "client_credentials".to_string()),
             ("client_id", oidc.client_id.clone()),
         ];
-        form.extend(oidc.client_auth_params().await?);
+        form.extend(
+            oidc.client_auth_params(self.client_assertion_audience.as_deref())
+                .await?,
+        );
 
         let resp = self
             .client
@@ -1375,6 +1401,187 @@ pub(crate) mod tests {
         assert!(claims["jti"].as_str().is_some_and(|jti| !jti.is_empty()));
         let lifetime = claims["exp"].as_i64().unwrap() - claims["iat"].as_i64().unwrap();
         assert!(lifetime > 0 && lifetime <= CLIENT_ASSERTION_TTL_SECS);
+    }
+
+    const TEST_TOKEN_PATH: &str = "/realms/stoa/protocol/openid-connect/token";
+
+    /// Gateway state wired like the demo: public `keycloak_url`, internal
+    /// `keycloak_internal_url`, signing key and optional audience override.
+    fn key_jwt_state(
+        public: &MockServer,
+        internal: &MockServer,
+        key_path: &std::path::Path,
+        audience: Option<String>,
+    ) -> crate::state::AppState {
+        crate::state::AppState::new(crate::config::Config {
+            control_plane_url: Some("http://control-plane.test".into()),
+            keycloak_url: Some(public.uri()),
+            keycloak_internal_url: Some(internal.uri()),
+            keycloak_realm: Some("stoa".into()),
+            keycloak_client_id: Some("stoa-mcp-gateway".into()),
+            keycloak_client_key_path: Some(key_path.display().to_string()),
+            keycloak_client_key_id: Some("gw-key-1".into()),
+            keycloak_client_assertion_audience: audience,
+            // Below the 30 s refresh margin: every call signs a new assertion.
+            service_token_max_ttl_secs: 10,
+            ..crate::config::Config::default()
+        })
+    }
+
+    const MOCK_SERVICE_TOKEN: &str = "service-access";
+
+    async fn mount_token_endpoint(server: &MockServer, expected_calls: u64) {
+        Mock::given(method("POST"))
+            .and(path(TEST_TOKEN_PATH))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": MOCK_SERVICE_TOKEN, "expires_in": 300
+            })))
+            .expect(expected_calls)
+            .mount(server)
+            .await;
+    }
+
+    fn decode_assertion(
+        assertion: &str,
+        audience: &str,
+    ) -> Result<serde_json::Value, jsonwebtoken::errors::Error> {
+        let key = jsonwebtoken::DecodingKey::from_rsa_components(
+            crate::auth::jwt::tests::test_modulus(),
+            "AQAB",
+        )
+        .unwrap();
+        let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::RS256);
+        validation.set_required_spec_claims(&["iss", "sub", "aud", "exp"]);
+        validation.set_audience(&[audience]);
+        validation.set_issuer(&["stoa-mcp-gateway"]);
+        jsonwebtoken::decode(assertion, &key, &validation).map(|token| token.claims)
+    }
+
+    async fn sent_assertions(server: &MockServer) -> Vec<String> {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|request| form_value(&request.body, "client_assertion").unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn regression_assertion_audience_override_keeps_internal_transport() {
+        let public = MockServer::start().await;
+        let internal = MockServer::start().await;
+        mount_token_endpoint(&public, 0).await;
+        mount_token_endpoint(&internal, 2).await;
+        let public_token_url = format!("{}{TEST_TOKEN_PATH}", public.uri());
+        let internal_token_url = format!("{}{TEST_TOKEN_PATH}", internal.uri());
+        let dir = tempfile::tempdir().unwrap();
+        let state = key_jwt_state(
+            &public,
+            &internal,
+            &write_test_key(&dir),
+            Some(public_token_url.clone()),
+        );
+        let client = state.control_plane.as_ref().unwrap();
+
+        client.get_token().await.unwrap();
+        client.get_token().await.unwrap();
+
+        assert!(public.received_requests().await.unwrap().is_empty());
+        let assertions = sent_assertions(&internal).await;
+        assert_eq!(assertions.len(), 2);
+        let mut jtis = Vec::new();
+        for assertion in &assertions {
+            let header = jsonwebtoken::decode_header(assertion).unwrap();
+            assert_eq!(header.alg, jsonwebtoken::Algorithm::RS256);
+            assert_eq!(header.kid.as_deref(), Some("gw-key-1"));
+            let claims = decode_assertion(assertion, &public_token_url)
+                .expect("assertion signed for the configured audience");
+            assert_eq!(claims["aud"], public_token_url.as_str());
+            assert_eq!(claims["sub"], "stoa-mcp-gateway");
+            let lifetime = claims["exp"].as_i64().unwrap() - claims["iat"].as_i64().unwrap();
+            assert!(lifetime > 0 && lifetime <= CLIENT_ASSERTION_TTL_SECS);
+            jtis.push(claims["jti"].as_str().unwrap().to_string());
+
+            let wrong = decode_assertion(assertion, &internal_token_url).unwrap_err();
+            assert!(matches!(
+                wrong.kind(),
+                jsonwebtoken::errors::ErrorKind::InvalidAudience
+            ));
+        }
+        assert_ne!(jtis[0], jtis[1], "each assertion carries a fresh jti");
+    }
+
+    #[tokio::test]
+    async fn assertion_audience_defaults_to_internal_token_url_when_unset() {
+        let public = MockServer::start().await;
+        let internal = MockServer::start().await;
+        mount_token_endpoint(&public, 0).await;
+        mount_token_endpoint(&internal, 1).await;
+        let internal_token_url = format!("{}{TEST_TOKEN_PATH}", internal.uri());
+        let dir = tempfile::tempdir().unwrap();
+        let state = key_jwt_state(&public, &internal, &write_test_key(&dir), None);
+
+        state
+            .control_plane
+            .as_ref()
+            .unwrap()
+            .get_token()
+            .await
+            .unwrap();
+
+        let assertions = sent_assertions(&internal).await;
+        let claims = decode_assertion(&assertions[0], &internal_token_url)
+            .expect("assertion signed for the token request URL");
+        assert_eq!(claims["aud"], internal_token_url.as_str());
+    }
+
+    #[tokio::test]
+    async fn regression_blank_assertion_audience_refuses_to_sign() {
+        let dir = tempfile::tempdir().unwrap();
+        let key_path = write_test_key(&dir);
+        for blank in ["", " \t "] {
+            let public = MockServer::start().await;
+            let internal = MockServer::start().await;
+            mount_token_endpoint(&public, 0).await;
+            mount_token_endpoint(&internal, 0).await;
+            let state = key_jwt_state(&public, &internal, &key_path, Some(blank.into()));
+
+            let error = state
+                .control_plane
+                .as_ref()
+                .unwrap()
+                .get_token()
+                .await
+                .unwrap_err();
+            assert_eq!(error, "client assertion audience override is blank");
+        }
+    }
+
+    #[tokio::test]
+    async fn client_secret_ignores_assertion_audience() {
+        let server = MockServer::start().await;
+        mount_token_endpoint(&server, 1).await;
+        let client = ToolProxyClient::new(
+            &server.uri(),
+            Some(OidcConfig::new(
+                format!("{}{TEST_TOKEN_PATH}", server.uri()),
+                "gw".into(),
+                ClientCredential::Secret("fixture-secret".into()),
+            )),
+        )
+        .with_client_assertion_audience(Some("http://keycloak-public.test/token".into()));
+
+        assert_eq!(client.get_token().await.unwrap(), MOCK_SERVICE_TOKEN);
+
+        let requests = server.received_requests().await.unwrap();
+        let body = &requests[0].body;
+        assert_eq!(
+            form_value(body, "client_secret").as_deref(),
+            Some("fixture-secret")
+        );
+        assert!(form_value(body, "client_assertion").is_none());
+        assert!(form_value(body, "client_assertion_type").is_none());
     }
 
     #[tokio::test]

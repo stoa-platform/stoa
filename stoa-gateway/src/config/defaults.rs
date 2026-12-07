@@ -365,6 +365,7 @@ impl Default for Config {
             ext_authz_required_scopes: vec![],
             keycloak_client_key_path: None,
             keycloak_client_key_id: None,
+            keycloak_client_assertion_audience: None,
             service_token_max_ttl_secs: default_service_token_max_ttl_secs(),
             keycloak_realm: None,
             keycloak_client_id: None,

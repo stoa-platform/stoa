@@ -1152,6 +1152,11 @@ fn inject_traceparent(
 /// Returns the `user_id` from the JWT-populated `AuthenticatedUser` extension,
 /// or `"anonymous"` when no authenticated user is present (CAB-1389).
 fn published_route_requires_jwt(state: &AppState, route: &crate::routes::ApiRoute) -> bool {
+    // A route flagged `require_auth` needs a validated caller whatever its
+    // policies; for now that means a JWT bearer.
+    if route.require_auth {
+        return true;
+    }
     let keys = [
         Some(route.id.as_str()),
         route.contract_key.as_deref(),
@@ -1362,6 +1367,7 @@ mod tests {
             load_balancer: Default::default(),
             trusted_backend: true,
             public: false,
+            require_auth: false,
         }
     }
 
@@ -1491,6 +1497,77 @@ mod tests {
         state.route_registry.upsert(route);
         let response = call(state, None).await;
         assert_ne!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// A route registered without a contract or a `jwt_validation` policy, but
+    /// with `require_auth`, served by `backend`.
+    fn require_auth_route(backend_uri: String) -> crate::routes::ApiRoute {
+        let mut route = ping_route();
+        route.id = "admin-ping".into();
+        route.contract_key = None;
+        route.require_auth = true;
+        route.backend_url = backend_uri;
+        route
+    }
+
+    #[tokio::test]
+    async fn regression_require_auth_route_without_token_is_401() {
+        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+
+        let backend = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&backend)
+            .await;
+
+        let state = AppState::new(crate::config::Config::default());
+        state
+            .route_registry
+            .upsert(require_auth_route(backend.uri()));
+
+        let response = call(state, None).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(www_authenticate(&response).contains("error=\"invalid_request\""));
+        let received = backend.received_requests().await.unwrap_or_default();
+        assert!(
+            received.is_empty(),
+            "the backend must not be called without a bearer token"
+        );
+    }
+
+    #[tokio::test]
+    async fn require_auth_route_with_invalid_bearer_is_401() {
+        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+
+        let backend = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&backend)
+            .await;
+
+        let mut state = AppState::new(crate::config::Config::default());
+        // A configured validator: "not-a-jwt" is rejected while decoding the
+        // header, before any discovery or JWKS request.
+        let provider = Arc::new(crate::auth::oidc::OidcProvider::new(
+            crate::auth::oidc::OidcProviderConfig {
+                issuer_url: "http://issuer.invalid/realms/stoa".into(),
+                audience: "stoa".into(),
+                ..crate::auth::oidc::OidcProviderConfig::default()
+            },
+        ));
+        state.jwt_validator = Some(Arc::new(JwtValidator::new(provider)));
+        state
+            .route_registry
+            .upsert(require_auth_route(backend.uri()));
+
+        let response = call(state, Some("not-a-jwt")).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(www_authenticate(&response).contains("error=\"invalid_token\""));
+        let received = backend.received_requests().await.unwrap_or_default();
+        assert!(
+            received.is_empty(),
+            "the backend must not be called with an invalid bearer token"
+        );
     }
 
     #[tokio::test]

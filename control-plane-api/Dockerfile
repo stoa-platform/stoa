@@ -46,20 +46,29 @@ RUN cd /usr/local/lib/python3.11/lib-dynload && \
 # ldd over /usr/local: libbz2 (bz2), libffi (ctypes, cffi), liblzma (lzma) and
 # libcrypt (crypt). glibc, OpenSSL, zlib, libzstd, libgcc and libstdc++ come with
 # the distroless base.
+# libssl3t64 is pinned to the trixie-security build until the distroless base
+# carries it: the base digest still ships 3.5.9-1~deb13u1 (CVE-2026-107494,
+# CVE-2026-124709). Its libssl/libcrypto files and its status.d entries
+# overwrite the base ones. Remove this pin once the base has 3.5.10-1~deb13u1
+# or later.
+# Each package is recorded in status.d with its control fields and md5sums, as
+# in the distroless base. libssl3t64 also keeps its changelogs: the base ships
+# them, and they must match the new md5sums.
 # Versions are pinned to the trixie packages current for this base digest; a
 # Debian update makes the download fail and must be reviewed with the bump.
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime-libs
 WORKDIR /debs
 RUN apt-get update && \
     apt-get download libbz2-1.0=1.0.8-6 libffi8=3.4.8-2 liblzma5=5.8.1-1+deb13u2 \
-      libcrypt1=1:4.4.38-1 && \
+      libcrypt1=1:4.4.38-1 libssl3t64=3.5.10-1~deb13u1 && \
     mkdir -p /rootfs/var/lib/dpkg/status.d && \
     for deb in ./*.deb; do \
       pkg="$(dpkg-deb --field "$deb" Package)" && \
       dpkg-deb --extract "$deb" /rootfs && \
-      dpkg-deb --field "$deb" > "/rootfs/var/lib/dpkg/status.d/$pkg" ; \
+      dpkg-deb --field "$deb" > "/rootfs/var/lib/dpkg/status.d/$pkg" && \
+      dpkg-deb --info "$deb" md5sums > "/rootfs/var/lib/dpkg/status.d/$pkg.md5sums" ; \
     done && \
-    find /rootfs/usr/share/doc -type f ! -name copyright -delete && \
+    find /rootfs/usr/share/doc -type f ! -name copyright ! -path '*/doc/libssl3t64/*' -delete && \
     rm -rf /rootfs/usr/share/lintian /rootfs/usr/share/man /var/lib/apt/lists/*
 
 # --- Stage 3: runtime (default target, published and scanned) -------------------

@@ -54,23 +54,25 @@ while IFS='=' read -r name _; do
 done < "$env_file"
 unset COMPOSE_PROFILES STOA_GATEWAY_TAG STOA_API_TAG STOA_CONSOLE_TAG STOA_PORTAL_TAG
 unset PORT_API PORT_KEYCLOAK PORT_CONSOLE PORT_GATEWAY
+unset STOA_DISABLE_AUTH POSTGRES_USER POSTGRES_DB
 
 render_config() {
   docker compose --env-file "$env_file" -f docker-compose.yml -f docker-compose.demo.yml \
-    --profile "$1" config --format json
+    --profile "$1" "${@:2}" config --format json
 }
 
 namespace=ghcr.io/stoa-platform
-render_config demo | jq -e --arg namespace "$namespace" '
+gateway_image=stoa-gateway:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:cf97f6c58101803353c73a86881beeec60442bf026fe1317b64c6c09e5bad371
+render_config demo | jq -e --arg namespace "$namespace" --arg gateway_image "$gateway_image" '
   .services
   | {
-      "db-migrate": "control-plane-api:1.17.7@sha256:6b0d5c881836775464cc2dda701b133f6352a64cee9a7fb4e9b982963c6dd2d1",
-      "control-plane-api": "control-plane-api:1.17.7@sha256:6b0d5c881836775464cc2dda701b133f6352a64cee9a7fb4e9b982963c6dd2d1",
-      "control-plane-ui": "control-plane-ui:1.13.8@sha256:0a87959d275a95203c0641e35cd3ea9b8c229c68585e894313b8375e1142c794",
-      "portal": "portal:1.6.4@sha256:bdb7bbd1edabdb23e9f42610b701221bc99a762119d256c6ba6a3152723b355b",
-      "stoa-gateway": "stoa-gateway:0.9.50@sha256:32ad56e4579c7daa1f9b742008ac4098656bb5ef40399c3c54b48f080f0dc234",
-      "stoa-gateway-link": "stoa-gateway:0.9.50@sha256:32ad56e4579c7daa1f9b742008ac4098656bb5ef40399c3c54b48f080f0dc234",
-      "stoa-gateway-connect": "stoa-gateway:0.9.50@sha256:32ad56e4579c7daa1f9b742008ac4098656bb5ef40399c3c54b48f080f0dc234"
+      "db-migrate": "control-plane-api:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:e2bc2e0e9e8e09e9271addd1f0eae60da15663cdddefd3e75daded65b8b07207",
+      "control-plane-api": "control-plane-api:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:e2bc2e0e9e8e09e9271addd1f0eae60da15663cdddefd3e75daded65b8b07207",
+      "control-plane-ui": "control-plane-ui:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:bde502ba448b51941137c446df311023359fba7597843251a2ee12c933e822e7",
+      "portal": "portal:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:4900deb20db7d2a2de8cc9db5844918ffe5e978fc215c28bab8b41d0b4e94ca0",
+      "stoa-gateway": $gateway_image,
+      "stoa-gateway-link": $gateway_image,
+      "stoa-gateway-connect": $gateway_image
     } as $expected
   | . as $services
   | ($expected | to_entries[]) as $image
@@ -100,12 +102,118 @@ render_config '*' | jq -e '
       error("A service still has a build or container_name key")
     elif .["db-migrate"].entrypoint != ["alembic", "upgrade", "head"] then
       error("db-migrate lost its Alembic entrypoint")
-    elif any(.["stoa-gateway", "stoa-gateway-link", "stoa-gateway-connect"]; .healthcheck.disable != true) then
-      error("Published gateways must have their healthchecks disabled")
+    elif .["data-prepper"].image != "mirror.gcr.io/opensearchproject/data-prepper:2.14.0@sha256:d9f44eec35ae19d967eaa0baf7dd21b7e29afa573ea302aaf818fcb2b9a0424e" then
+      error("Data Prepper must use the multi-platform demo index")
+    elif any(.["stoa-gateway", "stoa-gateway-link", "stoa-gateway-connect"];
+      .healthcheck.disable == true or .healthcheck.test != ["CMD", "/app/stoa-gateway", "healthcheck"]) then
+      error("Published gateways must have an enabled /app/stoa-gateway healthcheck in exec form")
     elif .["traffic-seeder"].depends_on["stoa-gateway"].condition != "service_started"
       or .["link-proxy"].depends_on["stoa-gateway-link"].condition != "service_started"
       or .["connect-proxy"].depends_on["stoa-gateway-connect"].condition != "service_started" then
-      error("A service still waits for a disabled gateway healthcheck")
+      error("A demo gateway dependency no longer uses service_started")
+    else true end
+' >/dev/null
+
+# The OpenSearch registry fallback changes only the registry hostname.
+diff -u \
+  <(render_config demo | jq -r '.services[].image' | sort -u) \
+  <(render_config demo -f docker-compose.demo-ecr.yml | jq -r '
+    .services[].image | sub("^public[.]ecr[.]aws/opensearchproject/"; "mirror.gcr.io/opensearchproject/")
+  ' | sort -u)
+render_config demo -f docker-compose.demo-ecr.yml | jq -e '
+  [.services[] | select(.image | startswith("public.ecr.aws/opensearchproject/"))] | length == 5
+' >/dev/null
+
+# Signed tool policy wiring: one private key per runtime, no bypass.
+api_image=$namespace/control-plane-api:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:e2bc2e0e9e8e09e9271addd1f0eae60da15663cdddefd3e75daded65b8b07207
+server_id=6e2f8c1a-4d3b-4f7e-9a15-0c8b7d6e5f42
+render_config demo | jq -e --arg api_image "$api_image" --arg server_id "$server_id" '
+  def mounts($service): [$service.volumes[]? | {type, source, target, read_only: (.read_only // false)}];
+  def users_of($volume): [to_entries[] | select(any(.value.volumes[]?; .source == $volume)) | .key] | sort;
+  .services
+  | .["control-plane-api"] as $api
+  | .["stoa-gateway"] as $gateway
+  | .["demo-policy-init"] as $init
+  | .["demo-policy-seed"] as $seed
+  | .keycloak as $keycloak
+  | if $api.user != "1000:1000" or $gateway.user != "1000:1000" then
+      error("API and gateway must run as UID 1000")
+    elif mounts($api) != [{type: "volume", source: "demo-policy-signer", target: "/run/stoa-policy", read_only: true}] then
+      error("The API must only mount the signer volume, read-only")
+    elif mounts($gateway) != [{type: "volume", source: "demo-policy-gateway", target: "/run/stoa-policy", read_only: true}] then
+      error("The gateway must only mount its reader key and trust JWKS, read-only")
+    elif users_of("demo-policy-signer") != ["control-plane-api", "demo-policy-init"]
+      or users_of("demo-policy-gateway") != ["demo-policy-init", "stoa-gateway"]
+      or users_of("demo-keycloak-import") != ["demo-policy-init", "keycloak"] then
+      error("A staged policy volume is shared with an unexpected service")
+    elif any(.[]; any(.volumes[]?; (.source // "") | test("mcp-invoker\\.pem$"))) then
+      error("The MCP invoker private key must stay on the host")
+    elif $api.environment.STOA_POLICY_SIGNING_KEY_FILE != "/run/stoa-policy/signing.pem"
+      or $api.environment.STOA_POLICY_ISSUER != $gateway.environment.STOA_POLICY_EXPECTED_ISSUER
+      or $api.environment.STOA_POLICY_AUDIENCE != $gateway.environment.STOA_POLICY_AUDIENCE
+      or $api.environment.STOA_DISABLE_AUTH != "false" then
+      error("API signing settings are not coherent with the gateway")
+    elif $gateway.environment != ($gateway.environment + {
+        STOA_KEYCLOAK_URL: "http://localhost:8080",
+        STOA_KEYCLOAK_INTERNAL_URL: "http://keycloak:8080",
+        STOA_KEYCLOAK_REALM: "stoa",
+        STOA_KEYCLOAK_CLIENT_ID: "stoa-demo-policy-reader",
+        STOA_KEYCLOAK_CLIENT_KEY_PATH: "/run/stoa-policy/client.pem",
+        STOA_KEYCLOAK_CLIENT_ASSERTION_AUDIENCE: "http://localhost:8080/realms/stoa/protocol/openid-connect/token",
+        STOA_MCP_AUDIENCE: "stoa-demo-mcp",
+        STOA_MCP_SERVER_ID: $server_id,
+        STOA_POLICY_ENABLED: "true",
+        STOA_POLICY_BOOT_TENANTS: "demo-tenant",
+        STOA_POLICY_TRUST_JWKS_FILE: "/run/stoa-policy/trust.jwks.json"
+      }) then
+      error("Unexpected gateway policy settings")
+    elif any($gateway.environment | keys[]; test("CLIENT_SECRET|SIGNING_KEY")) then
+      error("The gateway must not receive a client secret or the signer")
+    elif any(.[]; .environment.STOA_POLICY_SIGNING_KEY_FILE != null and . != $api) then
+      error("Only the API may be configured with the signer")
+    elif [.["stoa-gateway-link"], .["stoa-gateway-connect"]] | any(.environment.STOA_KEYCLOAK_CLIENT_KEY_PATH != null) then
+      error("Policy reader settings leaked to another gateway")
+    elif $init.image != $api_image or $init.network_mode != "none" or ($init.ports // []) != []
+      or $init.entrypoint != ["python", "-I", "-c"] then
+      error("The policy init must be an offline one-shot of the pinned API image")
+    elif any($init.volumes[] | select(.type == "bind"); .read_only != true or (.bind.create_host_path // false)) then
+      error("Policy init inputs must be read-only and must already exist")
+    elif $keycloak.depends_on["demo-policy-init"].condition != "service_completed_successfully"
+      or $api.depends_on["demo-policy-init"].condition != "service_completed_successfully"
+      or $api.depends_on["demo-policy-seed"].condition != "service_completed_successfully" then
+      error("Keycloak and the API must wait for the policy one-shots")
+    elif [mounts($keycloak)[] | select(.target | startswith("/opt/keycloak/data/import"))]
+      != [{type: "volume", source: "demo-keycloak-import", target: "/opt/keycloak/data/import", read_only: true}] then
+      error("Keycloak must import only the staged realm directory")
+    elif $keycloak.environment.KC_HOSTNAME != "http://localhost:8080" then
+      error("The public Keycloak issuer changed")
+    elif $seed.depends_on["db-migrate"].condition != "service_completed_successfully" then
+      error("The policy seed must wait for migrations")
+    elif ($seed.command | join(" ") | ascii_upcase | test("\\b(UPDATE|DELETE|TRUNCATE|DROP|ALTER|GRANT)\\b"))
+      or ($seed.command | join(" ") | test($server_id) | not) then
+      error("The policy seed must be insert-only for the fixed server ID")
+    else true end
+' >/dev/null
+
+# The staged import directory must keep every other stock Keycloak import.
+docker compose --env-file "$env_file" -f docker-compose.yml --profile '*' config --format json |
+  jq -e --argjson overlay "$(render_config '*')" '
+    [.services.keycloak.volumes[]
+      | select(.target | startswith("/opt/keycloak/data/import/"))
+      | .target | ltrimstr("/opt/keycloak/data/import/") | rtrimstr("-realm.json")
+      | select(. != "stoa")] as $imports
+    | ($overlay.services["demo-policy-init"].command | join("\n")) as $script
+    | if ($imports | length) > 0 and all($imports[]; . as $name | $script | contains("\"\($name)\""))
+      then true else error("The policy init no longer reproduces every stock Keycloak import") end
+' >/dev/null
+
+# The client assertion audience follows the public Keycloak port.
+PORT_KEYCLOAK=18080 render_config demo | jq -e '
+  .services
+  | if .["stoa-gateway"].environment.STOA_KEYCLOAK_CLIENT_ASSERTION_AUDIENCE
+      != "http://localhost:18080/realms/stoa/protocol/openid-connect/token"
+      or .keycloak.environment.KC_HOSTNAME != "http://localhost:18080" then
+      error("The client assertion audience ignored PORT_KEYCLOAK")
     else true end
 ' >/dev/null
 

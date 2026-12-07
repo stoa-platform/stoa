@@ -526,6 +526,7 @@ class ApiService {
     return deploymentsClient.get(tenantId, deploymentId);
   }
 
+  /** @deprecated Use deployLifecycleApi instead. */
   async createDeployment(tenantId: string, request: DeploymentCreate): Promise<Deployment> {
     return deploymentsClient.create(tenantId, request);
   }

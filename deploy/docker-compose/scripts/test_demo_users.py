@@ -19,6 +19,9 @@ import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import Mock, call, patch
+
+import demo_users
 
 SCRIPT = Path(__file__).resolve().parent / "demo_users.py"
 # Generated per run so no credential-like literal lives in the source.
@@ -130,7 +133,51 @@ def policy_compliant(password, username):
     )
 
 
+def read_terminal_lines(master_fd):
+    os.set_blocking(master_fd, False)
+    output = bytearray()
+    while True:
+        try:
+            chunk = os.read(master_fd, 4096)
+        except BlockingIOError:
+            break
+        except OSError as error:
+            if error.errno != errno.EIO:
+                raise
+            # Linux reports EIO after the last slave descriptor is closed.
+            break
+        if not chunk:
+            break
+        output.extend(chunk)
+    return output.decode("utf-8").splitlines()
+
+
 class DemoUsersCliTest(unittest.TestCase):
+    def test_regression_show_once_keeps_password_out_of_status_output(self):
+        kc = Mock(spec=demo_users.Keycloak)
+        kc.find_user.return_value = None
+        kc.create_user.return_value = "demo-user-id"
+        master_fd, terminal_fd = pty.openpty()
+        self.addCleanup(os.close, master_fd)
+
+        with os.fdopen(terminal_fd, "w", encoding="utf-8", buffering=4096) as terminal:
+            with patch.object(demo_users, "print", create=True) as status:
+                updated = demo_users.ensure_user(
+                    kc, "demo-admin", "tenant-admin", "custom-demo", False, Path(os.devnull), terminal
+                )
+            terminal_lines = read_terminal_lines(master_fd)
+
+        self.assertTrue(updated)
+        kc.create_user.assert_called_once_with("demo-admin", "custom-demo")
+        kc.grant_realm_role.assert_called_once_with("demo-user-id", "tenant-admin")
+        self.assertEqual(kc.set_password.call_count, 1)
+        password = kc.set_password.call_args.args[1]
+        self.assertTrue(
+            status.call_args_list == [call("demo-admin: created with role tenant-admin", flush=True)],
+            "unexpected status output",
+        )
+        self.assertTrue(terminal_lines == [f"demo-admin\t{password}"], "unexpected terminal output")
+
     def test_regression_show_once_requires_controlling_terminal(self):
         result = subprocess.run(
             [sys.executable, str(SCRIPT), "--show-once"],
@@ -220,22 +267,7 @@ class DemoUsersTest(unittest.TestCase):
                 result = self.run_script(*args, terminal_fd=terminal_fd, script=script)
             finally:
                 os.close(terminal_fd)
-            os.set_blocking(master_fd, False)
-            output = bytearray()
-            while True:
-                try:
-                    chunk = os.read(master_fd, 4096)
-                except BlockingIOError:
-                    break
-                except OSError as error:
-                    if error.errno != errno.EIO:
-                        raise
-                    # Linux reports EIO after the last slave descriptor is closed.
-                    break
-                if not chunk:
-                    break
-                output.extend(chunk)
-            return result, output.decode("utf-8").splitlines()
+            return result, read_terminal_lines(master_fd)
         finally:
             os.close(master_fd)
 

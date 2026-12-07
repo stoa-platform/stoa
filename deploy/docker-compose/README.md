@@ -144,10 +144,11 @@ loading the same `.env`:
 python3 scripts/demo_users.py --show-once
 ```
 
-The script displays each new account's username and password on the controlling
-terminal after Keycloak accepts the update. Stdout and stderr carry status only,
-including when redirected. In this mode the terminal is the only password
-destination. Save each displayed password securely for sign-in.
+The script requires a controlling terminal before it creates any accounts. It
+displays each new account's username and password there after Keycloak accepts
+the update. Stdout and stderr carry status only, including when redirected.
+`demo-users.txt` is used only by the default and `--rotate` modes. Save each
+displayed password securely for sign-in.
 
 After an interruption, keep any passwords already displayed and rerun
 `--show-once` to create any remaining accounts. If an existing account has an

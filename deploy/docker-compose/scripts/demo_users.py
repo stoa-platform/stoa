@@ -21,6 +21,8 @@ Use --show-once to display new passwords on the controlling terminal after
 Keycloak accepts them, without creating or updating demo-users.txt.
 """
 
+from __future__ import annotations
+
 import argparse
 import fcntl
 import json
@@ -35,7 +37,7 @@ import urllib.parse
 import urllib.request
 from contextlib import ExitStack
 from pathlib import Path
-from typing import Optional, TextIO
+from typing import TextIO
 
 REALM = "stoa"
 DEMO_USERS = (("demo-admin", "tenant-admin"), ("demo-consumer", "viewer"))
@@ -200,7 +202,7 @@ def ensure_user(
     tenant_id: str,
     rotate: bool,
     password_file: Path,
-    terminal: Optional[TextIO] = None,
+    terminal: TextIO | None = None,
 ) -> bool:
     existing = kc.find_user(username)
     if existing:
@@ -231,7 +233,9 @@ def ensure_user(
         else:
             password = generate_password(username)
             kc.set_password(user_id, password)
-            print(f"{username}\t{password}", file=terminal, flush=True)
+            # Deliver the accepted password directly to the controlling terminal.
+            terminal.write(f"{username}\t{password}\n")
+            terminal.flush()
     except Failure as error:
         hint = "" if existing else "; rerun with --rotate to finish setup"
         raise Failure(f"{username}: {error}{hint}") from None

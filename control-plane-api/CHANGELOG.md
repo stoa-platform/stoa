@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.19.1](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.19.0...control-plane-api-v1.19.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **security:** combine gateway and runtime dependency fixes ([#3563](https://github.com/stoa-platform/stoa/issues/3563)) ([d7ecbf2](https://github.com/stoa-platform/stoa/commit/d7ecbf2fb09e7327b8d62505c47ce94d4c1eae0b))
+
 ## [1.19.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.18.0...control-plane-api-v1.19.0) (2026-12-04)
 
 

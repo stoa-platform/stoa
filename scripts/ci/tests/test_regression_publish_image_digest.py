@@ -1,5 +1,7 @@
 """The publish path must validate and consume content-addressed images."""
 
+import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -10,6 +12,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS = ROOT / '.github/workflows'
+SPEC = importlib.util.spec_from_file_location('publish_image_ref', ROOT / 'scripts/ci/publish_image_ref.py')
+publisher = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(publisher)
 
 
 def workflow(name):
@@ -43,42 +48,84 @@ def test_regression_publish_validates_digest_before_consumption(name, job):
             '${{ env.IMAGE_NAME }}:${{ inputs.environment }}-${{ github.sha }}'
         )
     else:
-        # Load the image, check the served version, then push the same image
-        # and validate the published digest before Cosign/SBOM consume it.
-        for required in ('app-version', 'build', 'verify-version', 'push', 'image'):
-            assert required in ids, required
-        assert ids.index('app-version') < ids.index('build')
-        assert ids.index('build') < ids.index('verify-version')
-        assert ids.index('verify-version') < ids.index('push')
-        assert ids.index('push') < ids.index('image')
-        build_step = next(step for step in steps if step.get('id') == 'build')
-        assert build_step['with']['push'] is False
+        assert ids.index('build') < ids.index('verify-version') < ids.index('push')
+        build_step = steps[ids.index('build')]
         assert build_step['with']['load'] is True
+        assert build_step['with']['push'] is False
+        assert build_step['with']['platforms'] == 'linux/${{ matrix.arch }}'
         assert build_step['with']['build-args'] == '${{ steps.app-version.outputs.build_args }}'
-        verify = next(step for step in steps if step.get('id') == 'verify-version')
-        assert verify['run'] == 'python3 -B scripts/ci/verify_image_version.py'
+        verify = steps[ids.index('verify-version')]
+        assert 'verify_image_version.py --image-tags "$image_id"' in verify['run']
         assert 'continue-on-error' not in verify
-        push = next(step for step in steps if step.get('id') == 'push')
-        assert push['run'] == 'python3 -B scripts/ci/push_loaded_image.py'
-        assert 'uses' not in push
-        assert 'continue-on-error' not in push
-        step = next(step for step in steps if step.get('id') == 'image')
-        assert step['run'] == 'python3 -B scripts/ci/publish_image_ref.py'
-        assert step['env']['IMAGE_DIGEST'] == '${{ steps.push.outputs.digest }}'
-        assert 'continue-on-error' not in step
-        assert 'if' not in step
-        sign = next(step for step in steps if step['name'] == 'Sign image with Cosign (keyless)')
-        assert sign['env'] == {'IMAGE_REF': '${{ steps.image.outputs.ref }}'}
-        assert sign['run'].strip() == 'cosign sign --yes "$IMAGE_REF"'
-        sbom = next(step for step in steps if step['name'] == 'Generate SBOM')
-        assert sbom['with']['image'] == (
-            '${{ env.IMAGE_PREFIX }}/${{ matrix.service }}@${{ steps.push.outputs.digest }}'
+        assert 'push_loaded_image.py' in steps[ids.index('push')]['run']
+        assert document['jobs'][job]['strategy']['matrix']['arch'] == ['amd64', 'arm64']
+
+        publish = document['jobs']['publish']
+        assert publish['needs'] == ['setup', 'build']
+        assert "needs.build.result == 'success'" in publish['if']
+        consumers = publish['steps']
+        index = next(step for step in consumers if step.get('id') == 'index')
+        reference = next(step for step in consumers if step.get('id') == 'image')
+        sbom = next(step for step in consumers if step.get('name') == 'Generate and sign SPDX SBOMs')
+        provenance = next(step for step in consumers if step.get('name') == 'Generate SLSA provenance (attestation)')
+        promote = next(step for step in consumers if step.get('name') == 'Publish final tags for the signed object')
+        assert [consumers.index(step) for step in (index, reference, sbom, provenance, promote)] == sorted(
+            consumers.index(step) for step in (index, reference, sbom, provenance, promote)
         )
-        provenance = next(step for step in steps if step['name'] == 'Generate SLSA provenance (attestation)')
-        assert provenance['with']['subject-digest'] == '${{ steps.push.outputs.digest }}'
-        for name in ('Attach SBOM to image', 'Sign SBOM attestation', 'Output image info'):
-            consumer = next(step for step in steps if step['name'] == name)
-            assert '${{ steps.image.outputs.ref }}' in consumer['run']
+        assert reference['env']['IMAGE_DIGEST'] == '${{ steps.index.outputs.digest }}'
+        assert provenance['with']['subject-digest'] == '${{ steps.index.outputs.digest }}'
+        assert sbom['env']['IMAGE_REF'] == promote['env']['IMAGE_REF'] == '${{ steps.image.outputs.ref }}'
+        assert all('continue-on-error' not in step for step in (index, reference, sbom, provenance, promote))
+
+
+@pytest.mark.parametrize('case', ['missing-arm64', 'wrong-config', 'wrong-index', 'verified'])
+def test_publication_requires_exact_native_receipts(tmp_path, monkeypatch, case):
+    monkeypatch.chdir(tmp_path)
+    publisher.RECEIPTS.mkdir()
+    image = 'ghcr.io/team/portal'
+    children = {'amd64': 'sha256:' + 'a' * 64, 'arm64': 'sha256:' + 'b' * 64}
+    image_id = 'sha256:' + 'c' * 64
+    index_digest = 'sha256:' + 'd' * 64
+    aliases = [image + ':sha-1234567']
+    for arch, digest in children.items():
+        if case == 'missing-arm64' and arch == 'arm64':
+            continue
+        (publisher.RECEIPTS / f'{arch}.json').write_text(json.dumps({
+            'revision': '1234567', 'repository': image, 'platform': f'linux/{arch}',
+            'digest': digest, 'image_id': image_id, 'tags': aliases,
+        }))
+    descriptors = [
+        {'platform': {'os': 'linux', 'architecture': arch}, 'digest': digest}
+        for arch, digest in children.items()
+    ]
+    if case == 'wrong-index':
+        descriptors[1]['digest'] = children['amd64']
+
+    def inspect(ref, *_options):
+        if ref.endswith(index_digest):
+            return json.dumps({'manifests': descriptors})
+        if case == 'wrong-config' and ref.endswith(children['arm64']):
+            return json.dumps({'config': {'digest': index_digest}})
+        return json.dumps({'config': {'digest': image_id}})
+
+    pushes = []
+    monkeypatch.setattr(publisher, 'inspect', inspect)
+    monkeypatch.setattr(publisher, 'create', lambda *args: pushes.append(args))
+    monkeypatch.setattr(publisher, 'registry_digest', lambda ref: index_digest)
+    stage = image + ':test-stage'
+    if case != 'verified':
+        with pytest.raises(ValueError):
+            publisher.stage(image, 'portal', '1234567', 'test-stage')
+        assert not publisher.EVIDENCE.exists()
+        assert {push[0] for push in pushes} <= {stage}
+        return
+
+    assert publisher.stage(image, 'portal', '1234567', 'test-stage') == index_digest
+    final = f'{image}@{index_digest}'
+    assert pushes == [(stage, *(f'{image}@{child}' for child in children.values()))]
+    monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(tmp_path / 'summary'))
+    publisher.promote(final)
+    assert pushes[-1] == (aliases[0], final)
 
 
 def test_regression_docker_publish_gates_release_aliases_to_release_event():

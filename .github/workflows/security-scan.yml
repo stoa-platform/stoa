@@ -218,6 +218,18 @@ jobs:
         continue-on-error: true  # Non-blocking: report is collected, blocking gate runs in next step
         working-directory: ${{ matrix.project }}
         run: |
+          # Flat config projects (ESLint 9+) run the same rules through their
+          # dedicated eslint.security.config.js. The eslintrc command after this
+          # block is kept for projects still on ESLint 8.
+          if compgen -G 'eslint.config.*' > /dev/null; then
+            npx eslint 'src/**/*.{ts,tsx}' \
+              --config eslint.security.config.js \
+              --no-config-lookup \
+              --rule '{"security/detect-object-injection": "error", "security/detect-non-literal-regexp": "error", "security/detect-unsafe-regex": "error", "security/detect-buffer-noassert": "error", "security/detect-eval-with-expression": "error", "security/detect-no-csrf-before-method-override": "error", "security/detect-possible-timing-attacks": "error"}' \
+              --max-warnings 0 \
+              --format json --output-file eslint-security.json
+            exit $?
+          fi
           npx eslint 'src/**/*.{ts,tsx}' \
             --plugin security \
             --rule '{"security/detect-object-injection": "error", "security/detect-non-literal-regexp": "error", "security/detect-unsafe-regex": "error", "security/detect-buffer-noassert": "error", "security/detect-eval-with-expression": "error", "security/detect-no-csrf-before-method-override": "error", "security/detect-possible-timing-attacks": "error"}' \
@@ -228,6 +240,15 @@ jobs:
         if: steps.check.outputs.exists == 'true'
         working-directory: ${{ matrix.project }}
         run: |
+          # Flat config projects (ESLint 9+): the gate rules live in the
+          # dedicated eslint.security.config.js. No fallback on this path, so a
+          # config or parser error fails the gate instead of being masked.
+          if compgen -G 'eslint.config.*' > /dev/null; then
+            npx eslint 'src/**/*.{ts,tsx}' \
+              --config eslint.security.config.js \
+              --no-config-lookup
+            exit $?
+          fi
           npx eslint 'src/**/*.{ts,tsx}' \
             --no-eslintrc \
             --parser @typescript-eslint/parser \

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.56](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.55...stoa-gateway-v0.9.56) (2026-12-08)
+
+
+### Features
+
+* **demo:** serve the demo-httpbin UAC operation through MCP (CAB-2998) ([#3576](https://github.com/stoa-platform/stoa/issues/3576)) ([a5259a8](https://github.com/stoa-platform/stoa/commit/a5259a8ae0f3dee620ab741c535d64aa06c52da4))
+
 ## [0.9.55](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.54...stoa-gateway-v0.9.55) (2026-12-07)
 
 

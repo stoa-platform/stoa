@@ -2,9 +2,9 @@
 
 Start the platform from published images, generate demo accounts, and make an authenticated call through STOA Gateway.
 
-Use Bash with Git, Make, Docker with Compose 2.24.4 or newer, OpenSSL with Ed25519
-support, Python 3, and curl. Put a compatible `openssl` on `PATH` or export `OPENSSL`
-with its path before starting. Free the ports listed in the [Compose defaults](../../deploy/docker-compose/.env.example).
+Use Bash, Git, Make, Docker with Compose 2.24.4 or newer, Python 3, curl, and
+OpenSSL with Ed25519 support. Put a compatible `openssl` on `PATH` or set `OPENSSL`
+to its path. This procedure uses the [default Compose ports](../../deploy/docker-compose/.env.example).
 
 1. Clone the repository and enter it.
 
@@ -20,9 +20,9 @@ with its path before starting. Free the ports listed in the [Compose defaults](.
    make demo-up
    ```
 
-   **Expected output** Startup generates the local configuration and keys, pulls
-   missing images, and waits for Compose. It then prints Console `http://localhost:3000`,
-   Portal `http://localhost:3002`, and Gateway `http://localhost:8081`.
+   **Expected output** After generating local configuration and keys and starting
+   the stack, Compose reports service status and the script prints Console
+   `http://localhost:3000`, Portal `http://localhost:3002`, and Gateway `http://localhost:8081`.
 
 3. Generate accounts for browser sign-in.
 
@@ -37,12 +37,10 @@ with its path before starting. Free the ports listed in the [Compose defaults](.
    ```
 
    **Expected output** The script prints `demo-admin: created with role tenant-admin`
-   and `demo-consumer: created with role viewer`, followed by the path to
-   `deploy/docker-compose/demo-users.txt`.
+   and `demo-consumer: created with role viewer`, then prints the path to `demo-users.txt`.
    Keep that file private. Use `demo-admin` for the Console and `demo-consumer` for the Portal.
 
-4. Call the read-only `stoa_tools` tool. This command uses the service identity
-   generated at startup to obtain a Keycloak access token and call the gateway.
+4. Call `stoa_tools` through the gateway using the service identity generated at startup.
 
    ```bash
    (
@@ -70,7 +68,6 @@ with its path before starting. Free the ports listed in the [Compose defaults](.
        -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"stoa_tools","arguments":{"action":"list"}}}' \
        | python3 -c '
    import json, sys
-
    response = json.load(sys.stdin)
    result = response.get("result", {})
    if result.get("isError") or not result.get("content"):
@@ -82,7 +79,7 @@ with its path before starting. Free the ports listed in the [Compose defaults](.
    )
    ```
 
-   **Expected output** The command prints a JSON catalog whose `tools` array contains a `stoa_tools` entry. The `count` field gives the number of tools.
+   **Expected output** The command prints a JSON catalog with a `count` and a `stoa_tools` entry in `tools`.
 
 5. Stop the demo when you are finished.
 

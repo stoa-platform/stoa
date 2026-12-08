@@ -16,6 +16,7 @@ EXPECTED = re.compile(r"(?m)^ {3}\*\*Expected output\*\* +\S")
 MARKDOWN_LINK = re.compile(r"\[([^\]\n]+)\]\(<?([^\s)>]+)>?(?: \"[^\"\n]*\")?\)")
 HTML_LINK = re.compile(r"<a\b[^>]*\bhref=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>", re.I | re.S)
 HEADING = re.compile(r"(?m)^#{1,6} +(.+)$")
+DEMO_COMMAND = re.compile(r"\bmake\s+demo-(?:up|down)\b|\b(?:demo_users\.py|seed-all\.sh|check-health\.sh|run_demo\.sh)\b")
 SIGN_UP = re.compile(r"\bsign[\s-]*up\b", re.I)
 SIGN_UP_DISABLED = re.compile(r"\bsign[\s-]*up\s+is\s+(?:disabled|unavailable|not available)\b", re.I)
 
@@ -60,6 +61,7 @@ def test_regression_demo_links_resolve(entry_point):
 
 
 @pytest.mark.parametrize("entry_point", ENTRY_POINTS)
-def test_regression_demo_docs_do_not_advertise_signup(entry_point):
+def test_regression_demo_entry_points_do_not_repeat_setup(entry_point):
     content = (ROOT / entry_point).read_text(encoding="utf-8")
+    assert not DEMO_COMMAND.search(content), f"{entry_point} must leave demo commands in the runbook"
     assert not SIGN_UP.search(SIGN_UP_DISABLED.sub("", content)), entry_point

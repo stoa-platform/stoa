@@ -2,9 +2,10 @@
 
 Start the platform from published images, generate demo accounts, and make an authenticated call through STOA Gateway.
 
-Use Bash, Git, Make, Docker with Compose 2.24.4 or newer, Python 3, curl, and
-OpenSSL with Ed25519 support. Put a compatible `openssl` on `PATH` or set `OPENSSL`
-to its path. This procedure uses the [default Compose ports](../../deploy/docker-compose/.env.example).
+Use Bash, Git, Make, Docker with Compose 2.24.4 or newer, Python 3, curl, and OpenSSL with Ed25519 support.
+Put a compatible `openssl` on `PATH` or export `OPENSSL` before starting. On macOS with Homebrew's OpenSSL 3,
+run `export OPENSSL="$(brew --prefix openssl@3)/bin/openssl"` so startup and the call use the same binary.
+This procedure uses the [default Compose ports](../../deploy/docker-compose/.env.example).
 
 1. Clone the repository and enter it.
 
@@ -20,9 +21,8 @@ to its path. This procedure uses the [default Compose ports](../../deploy/docker
    make demo-up
    ```
 
-   **Expected output** After generating local configuration and keys and starting
-   the stack, Compose reports service status and the script prints Console
-   `http://localhost:3000`, Portal `http://localhost:3002`, and Gateway `http://localhost:8081`.
+   **Expected output** Compose reports service status. The script prints Console `http://localhost:3000`,
+   Portal `http://localhost:3002`, and Gateway `http://localhost:8081`.
 
 3. Generate accounts for browser sign-in.
 
@@ -36,9 +36,8 @@ to its path. This procedure uses the [default Compose ports](../../deploy/docker
    )
    ```
 
-   **Expected output** The script prints `demo-admin: created with role tenant-admin`
-   and `demo-consumer: created with role viewer`, then prints the path to `demo-users.txt`.
-   Keep that file private. Use `demo-admin` for the Console and `demo-consumer` for the Portal.
+   **Expected output** The script prints `demo-admin: created with role tenant-admin` and `demo-consumer: created with role viewer`,
+   followed by the path to `demo-users.txt`. Keep that file private. Use `demo-admin` for the Console and `demo-consumer` for the Portal.
 
 4. Call `stoa_tools` through the gateway using the service identity generated at startup.
 

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import re
+import subprocess
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -31,6 +32,8 @@ def test_regression_runbook_steps_have_commands_and_expected_output():
         body = content[step.end() : end]
         command = COMMAND.search(body)
         assert command and command[1].strip(), f"Missing command in {step[0]}"
+        syntax = subprocess.run(["bash", "-n"], input=command[1], text=True, capture_output=True, check=False)
+        assert syntax.returncode == 0, f"{step[0]}: {syntax.stderr}"
         assert EXPECTED.search(body, command.end()), f"Missing expected output in {step[0]}"
 
 

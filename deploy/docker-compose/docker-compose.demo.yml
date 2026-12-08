@@ -28,8 +28,8 @@ services:
       demo-policy-init:
         condition: service_completed_successfully
 
-  # One-shot: validate the host policy material, stage each private key into
-  # its own runtime volume and add the two demo service clients to the realm.
+  # One-shot: validate the host policy material, stage the runtime volumes,
+  # and add the two demo service clients to the realm.
   demo-policy-init:
     # The API image provides Python and cryptography. It has no shell.
     image: ghcr.io/stoa-platform/control-plane-api:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:e2bc2e0e9e8e09e9271addd1f0eae60da15663cdddefd3e75daded65b8b07207
@@ -160,6 +160,7 @@ services:
 
         publish("/stage/keycloak", imports, 0o444, 0, 0o555)
         publish("/stage/signer", {"signing.pem": signer_pem}, 0o400, SERVICE_UID, 0o500)
+        # Both demo gateways intentionally share one policy reader identity.
         publish("/stage/gateway", {"client.pem": reader_pem, "trust.jwks.json": jwks}, 0o400, SERVICE_UID, 0o500)
         publish("/stage/gateway-staging", {"client.pem": reader_pem, "trust.jwks.json": jwks}, 0o400, SERVICE_UID, 0o500)
     volumes:
@@ -236,6 +237,7 @@ services:
     image: ghcr.io/stoa-platform/control-plane-api:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:e2bc2e0e9e8e09e9271addd1f0eae60da15663cdddefd3e75daded65b8b07207
     container_name: !reset null
     environment:
+      # Skip optional seeds when migrations run on a fresh database.
       STOA_DB_SEED_PROFILE: none
   control-plane-api:
     build: !reset null
@@ -315,6 +317,8 @@ services:
     extends:
       file: docker-compose.yml
       service: stoa-gateway
+    build: !reset null
+    container_name: !reset null
     ports: !override
       - "${PORT_GATEWAY_STAGING:-8084}:8080"
     networks: [stoa-network]
@@ -365,7 +369,7 @@ services:
     image: mirror.gcr.io/library/python:3.11-slim@sha256:65bd3d9f1d7fa268dd1909973ba7eb4bdf41f6dcf2cfbe76ba9528b170f3fd79
     container_name: !reset null
     depends_on:
-      # The seeder waits for the gateway's HTTP health endpoint before using it.
+      # The seeder waits for HTTP health and registers its own routes via the gateway admin API.
       stoa-gateway:
         condition: service_started
 
@@ -441,7 +445,7 @@ services:
     container_name: !reset null
 
 volumes:
-  # Each runtime receives only its own staged material.
+  # The gateways mount separate volumes with the same reader material.
   demo-policy-signer:
   demo-policy-gateway:
   demo-policy-gateway-staging:

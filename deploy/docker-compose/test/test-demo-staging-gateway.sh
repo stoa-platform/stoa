@@ -38,7 +38,7 @@ render_config() {
 
 check_config() {
   jq -e --arg dev_port "$1" --arg staging_port "$2" --arg registration_key "$3" '
-    def published: [.ports[]? | .published | tostring];
+    def published: [.ports[]? | select(.target == 8080) | .published | tostring];
     def mounts: [.volumes[]? | .source];
     .services as $services
     | $services["stoa-gateway"] as $dev
@@ -56,12 +56,18 @@ check_config() {
         or $staging.environment.STOA_HOST != $dev.environment.STOA_HOST
         or ($staging.environment | has("STOA_ADVERTISE_URL")) then
         error("The gateways must not build locally, fix a container name, or bind to a fixed host")
-      elif ($dev | published) != [$dev_port] or ($staging | published) != [$staging_port]
+      elif any($dev, $staging; (.ports | length) != 1)
+        or ($dev | published) != [$dev_port] or ($staging | published) != [$staging_port]
         or $dev_port == $staging_port then
         error("The gateways must publish distinct, configurable ports")
-      elif ($dev | mounts | length) == 0 or ($staging | mounts | length) == 0
+      elif any($dev, $staging; all(.volumes[]?;
+          .target != "/run/stoa-policy" or .type != "volume" or .read_only != true))
         or any($staging | mounts[]; . as $source | ($dev | mounts | index($source)) != null) then
-        error("The gateways must mount separate volumes")
+        error("The gateways must mount separate volumes and mount policy material read-only")
+      elif $staging.user != "1000:1000" or $staging.healthcheck.disable == true
+        or $staging.healthcheck.test != ["CMD", "/app/stoa-gateway", "healthcheck"]
+        or $staging.depends_on != $dev.depends_on then
+        error("Staging must preserve the published gateway runtime settings and dependencies")
       elif $services["control-plane-api"].environment.GATEWAY_API_KEYS != $registration_key
         or any($dev, $staging; .environment.STOA_AUTO_REGISTER != "true"
           or .environment.STOA_CONTROL_PLANE_API_KEY != $registration_key

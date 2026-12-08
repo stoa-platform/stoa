@@ -482,6 +482,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn demo_httpbin_contract_tool_calls_get_on_backend() {
+        use crate::mcp::tools::{ToolContent, ToolContext};
+        use serde_json::json;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let upstream = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/get"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"ok": true, "path": "/get", "service": "mock-backend"})),
+            )
+            .expect(1)
+            .mount(&upstream)
+            .await;
+
+        let mut contract: UacContractSpec =
+            serde_json::from_str(include_str!("../../../../specs/uac/demo-httpbin.uac.json"))
+                .expect("valid demo contract JSON");
+        assert!(contract.validate().is_empty());
+        let endpoint = &mut contract.endpoints[0];
+        let suffix = endpoint
+            .backend_url
+            .strip_prefix("http://mock-backend:9090")
+            .expect("demo backend origin");
+        endpoint.backend_url = format!("{}{}", upstream.uri(), suffix);
+        assert!(contract.validate().is_empty());
+
+        let registry = Arc::new(ToolRegistry::new());
+        let binder = McpBinder::new(registry.clone());
+        binder.bind(&contract).await.expect("bind demo contract");
+
+        let tool = registry
+            .get_for_tenant("demo_httpbin_get", "demo-tenant")
+            .expect("demo tenant tool");
+        assert!(registry
+            .get_for_tenant("demo_httpbin_get", "demo")
+            .is_none());
+        let context = ToolContext {
+            tenant_id: "demo-tenant".to_string(),
+            user_id: None,
+            user_email: None,
+            request_id: "demo-httpbin-test".to_string(),
+            roles: vec![],
+            scopes: vec!["stoa:read".to_string()],
+            raw_token: None,
+            admin_authorization: Err("Admin action not permitted"),
+            sub_account_id: None,
+            master_account_id: None,
+            skill_instructions: None,
+            progress_token: None,
+            consumer_id: "stoa-demo-mcp-invoker".to_string(),
+            from_control_plane: false,
+        };
+        let result = tool
+            .execute(json!({}), &context)
+            .await
+            .expect("execute demo tool");
+        assert!(result.content.iter().any(|content| {
+            matches!(content, ToolContent::Text { text } if text.contains("\"/get\""))
+        }));
+
+        let requests = upstream.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].url.path(), "/get");
+    }
+
+    #[tokio::test]
     async fn test_bind_replaces_existing_tools() {
         let registry = Arc::new(ToolRegistry::new());
         let binder = McpBinder::new(registry.clone());

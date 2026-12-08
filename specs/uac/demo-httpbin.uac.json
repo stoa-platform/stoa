@@ -1,14 +1,14 @@
 {
   "name": "demo-httpbin",
   "version": "1.0.0",
-  "tenant_id": "demo",
+  "tenant_id": "demo-tenant",
   "status": "published",
   "classification": "H",
   "endpoints": [
     {
       "path": "/get",
       "methods": ["GET"],
-      "backend_url": "http://mock-backend:9090",
+      "backend_url": "http://mock-backend:9090/get",
       "operation_id": "demo_httpbin_get",
       "input_schema": {
         "type": "object",

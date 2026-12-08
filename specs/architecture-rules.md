@@ -74,13 +74,13 @@ un endpoint, un chemin gateway:
 | Champ | Valeur figée |
 |-------|--------------|
 | `name` | `demo-httpbin` |
-| `tenant_id` | `demo` |
+| `tenant_id` | `demo-tenant` |
 | `version` | `1.0.0` |
 | `status` | `published` |
 | `classification` | `H` |
 | `endpoints[0].methods[0]` | `GET` |
 | `endpoints[0].path` | `/get` |
-| `endpoints[0].backend_url` | `http://mock-backend:9090` |
+| `endpoints[0].backend_url` | `http://mock-backend:9090/get` |
 | `endpoints[0].operation_id` | `demo_httpbin_get` |
 | chemin gateway dérivé | `/apis/demo-httpbin/get` |
 

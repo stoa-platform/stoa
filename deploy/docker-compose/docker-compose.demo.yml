@@ -28,8 +28,8 @@ services:
       demo-policy-init:
         condition: service_completed_successfully
 
-  # One-shot: validate the host policy material, stage each private key into
-  # its own runtime volume and add the two demo service clients to the realm.
+  # One-shot: validate the host policy material, stage the runtime volumes,
+  # and add the two demo service clients to the realm.
   demo-policy-init:
     # The API image provides Python and cryptography. It has no shell.
     image: ghcr.io/stoa-platform/control-plane-api:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:e2bc2e0e9e8e09e9271addd1f0eae60da15663cdddefd3e75daded65b8b07207
@@ -160,7 +160,9 @@ services:
 
         publish("/stage/keycloak", imports, 0o444, 0, 0o555)
         publish("/stage/signer", {"signing.pem": signer_pem}, 0o400, SERVICE_UID, 0o500)
+        # Both demo gateways intentionally share one policy reader identity.
         publish("/stage/gateway", {"client.pem": reader_pem, "trust.jwks.json": jwks}, 0o400, SERVICE_UID, 0o500)
+        publish("/stage/gateway-staging", {"client.pem": reader_pem, "trust.jwks.json": jwks}, 0o400, SERVICE_UID, 0o500)
     volumes:
       - {type: bind, source: ./init/keycloak-realm.json, target: /input/stoa-realm.json, read_only: true, bind: {create_host_path: false}}
       - {type: bind, source: ../demo-federation/keycloak, target: /input/federation, read_only: true, bind: {create_host_path: false}}
@@ -172,6 +174,7 @@ services:
       - {type: bind, source: ./.demo-runtime/mcp-invoker.crt, target: /input/mcp-invoker.crt, read_only: true, bind: {create_host_path: false}}
       - demo-policy-signer:/stage/signer
       - demo-policy-gateway:/stage/gateway
+      - demo-policy-gateway-staging:/stage/gateway-staging
       - demo-keycloak-import:/stage/keycloak
     restart: "no"
 
@@ -233,6 +236,9 @@ services:
     build: !reset null
     image: ghcr.io/stoa-platform/control-plane-api:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:e2bc2e0e9e8e09e9271addd1f0eae60da15663cdddefd3e75daded65b8b07207
     container_name: !reset null
+    environment:
+      # Skip optional seeds when migrations run. Existing seed rows are retained.
+      STOA_DB_SEED_PROFILE: none
   control-plane-api:
     build: !reset null
     image: ghcr.io/stoa-platform/control-plane-api:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:e2bc2e0e9e8e09e9271addd1f0eae60da15663cdddefd3e75daded65b8b07207
@@ -243,6 +249,7 @@ services:
       - path: ./.demo-runtime/policy-signing.env
         required: false
     environment:
+      STOA_DB_SEED_PROFILE: none
       STOA_POLICY_SIGNING_KEY_FILE: /run/stoa-policy/signing.pem
       STOA_POLICY_ISSUER: stoa-control-plane
       STOA_POLICY_AUDIENCE: stoa-gateway
@@ -273,7 +280,7 @@ services:
       VITE_CONSOLE_URL: http://localhost:${PORT_CONSOLE:-3000}
       VITE_MCP_URL: http://localhost:${PORT_GATEWAY:-8081}
 
-  stoa-gateway:
+  stoa-gateway: &demo-gateway
     build: !reset null
     depends_on:
       redpanda-init:
@@ -283,7 +290,12 @@ services:
     healthcheck:
       test: ["CMD", "/app/stoa-gateway", "healthcheck"]
     user: "1000:1000"
-    environment:
+    networks:
+      stoa-network:
+        # The registrar uses the instance name as its advertised hostname.
+        aliases: ["${GATEWAY_ID:-gateway-demo}"]
+    environment: &demo-gateway-environment
+      STOA_AUTO_REGISTER: "${STOA_AUTO_REGISTER:-true}"
       # Read signed tool policies with a dedicated private_key_jwt identity.
       STOA_KEYCLOAK_CLIENT_ID: stoa-demo-policy-reader
       STOA_KEYCLOAK_CLIENT_KEY_PATH: /run/stoa-policy/client.pem
@@ -299,6 +311,27 @@ services:
       STOA_POLICY_AUDIENCE: stoa-gateway
     volumes:
       - demo-policy-gateway:/run/stoa-policy:ro
+  stoa-gateway-staging:
+    <<: *demo-gateway
+    # Inherit the base service as well as the demo settings above.
+    extends:
+      file: docker-compose.yml
+      service: stoa-gateway
+    build: !reset null
+    container_name: !reset null
+    ports: !override
+      - "${PORT_GATEWAY_STAGING:-8084}:8080"
+    networks: [stoa-network]
+    configs:
+      - source: demo-gateway-policy
+        target: /etc/stoa/policies/default.rego
+    environment:
+      <<: *demo-gateway-environment
+      STOA_ENVIRONMENT: staging
+      STOA_INSTANCE_NAME: stoa-gateway-staging
+      STOA_POLICY_PATH: /etc/stoa/policies/default.rego
+    volumes:
+      - demo-policy-gateway-staging:/run/stoa-policy:ro
   stoa-gateway-link:
     build: !reset null
     image: ghcr.io/stoa-platform/stoa-gateway:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:cf97f6c58101803353c73a86881beeec60442bf026fe1317b64c6c09e5bad371
@@ -340,7 +373,7 @@ services:
     image: mirror.gcr.io/library/python:3.11-slim@sha256:65bd3d9f1d7fa268dd1909973ba7eb4bdf41f6dcf2cfbe76ba9528b170f3fd79
     container_name: !reset null
     depends_on:
-      # The seeder waits for the gateway's HTTP health endpoint before using it.
+      # The seeder waits for HTTP health and registers its own routes via the gateway admin API.
       stoa-gateway:
         condition: service_started
 
@@ -416,12 +449,15 @@ services:
     container_name: !reset null
 
 volumes:
-  # Each runtime receives only its own staged material.
+  # The gateways mount separate volumes with the same reader material. Key rotation affects both.
   demo-policy-signer:
   demo-policy-gateway:
+  demo-policy-gateway-staging:
   demo-keycloak-import:
 
 configs:
+  demo-gateway-policy:
+    file: ../../stoa-gateway/policies/default.rego
   demo-alertmanager:
     content: |
       route:

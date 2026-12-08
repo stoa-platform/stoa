@@ -17,34 +17,13 @@ Optional (for full stack and Kafka feature tests):
 - `librdkafka` — `brew install librdkafka` (gateway Kafka feature)
 - `cmake` — `brew install cmake` (required for `cargo test --all-features`)
 
-## Quick Start (Docker Compose)
+## Local demo
 
-Run the full platform locally:
+Follow the [local demo runbook](docs/runbooks/demo-local.md).
 
-```bash
-cd deploy/docker-compose
-cp .env.example .env
-# Set a strong KEYCLOAK_ADMIN_PASSWORD in .env before continuing
-docker compose up -d
-../../scripts/demo/check-health.sh --wait
-```
+## Docker Compose service endpoints
 
-After startup, sign in to the local Keycloak admin console with `KEYCLOAK_ADMIN` and
-`KEYCLOAK_ADMIN_PASSWORD` from `.env`. Create or select a user in the imported
-application realm, assign the `cpi-admin` realm role, and set a strong, non-temporary
-password. Add the matching username as `ANORAK_USER` and the chosen password as
-`ANORAK_PASSWORD` to `.env`.
-
-Load the local configuration into the current shell, then seed demo data:
-
-```bash
-set -a
-. ./.env
-set +a
-../../scripts/demo/seed-all.sh --skip-traffic
-```
-
-Access points (via nginx on port 80):
+The base Compose stack exposes these routes through nginx on port 80.
 
 | Service | URL | Direct Port |
 |---------|-----|-------------|

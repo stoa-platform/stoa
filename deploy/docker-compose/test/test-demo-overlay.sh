@@ -127,7 +127,8 @@ render_config demo -f docker-compose.demo-ecr.yml | jq -e '
 # Signed tool policy wiring: one private key per runtime, no bypass.
 api_image=$namespace/control-plane-api:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:e2bc2e0e9e8e09e9271addd1f0eae60da15663cdddefd3e75daded65b8b07207
 server_id=6e2f8c1a-4d3b-4f7e-9a15-0c8b7d6e5f42
-render_config demo | jq -e --arg api_image "$api_image" --arg server_id "$server_id" '
+render_config demo | jq -e --arg api_image "$api_image" --arg server_id "$server_id" \
+  --arg contract_source "$(pwd -P)/.demo-runtime/uac-contracts.json" '
   def mounts($service): [$service.volumes[]? | {type, source, target, read_only: (.read_only // false)}];
   def users_of($volume): [to_entries[] | select(any(.value.volumes[]?; .source == $volume)) | .key] | sort;
   .services
@@ -140,8 +141,14 @@ render_config demo | jq -e --arg api_image "$api_image" --arg server_id "$server
       error("API and gateway must run as UID 1000")
     elif mounts($api) != [{type: "volume", source: "demo-policy-signer", target: "/run/stoa-policy", read_only: true}] then
       error("The API must only mount the signer volume, read-only")
-    elif mounts($gateway) != [{type: "volume", source: "demo-policy-gateway", target: "/run/stoa-policy", read_only: true}] then
-      error("The gateway must only mount its reader key and trust JWKS, read-only")
+    elif mounts($gateway) != [
+        {type: "volume", source: "demo-policy-gateway", target: "/run/stoa-policy", read_only: true},
+        {type: "bind", source: $contract_source, target: "/run/stoa-uac-contracts.json", read_only: true}
+      ] then
+      error("The gateway must mount its policy volume and contract snapshot read-only")
+    elif $gateway.environment.STOA_CONTRACT_STATE_PATH != "/run/stoa-uac-contracts.json"
+      or any($gateway.volumes[] | select(.source == $contract_source); (.bind.create_host_path // false)) then
+      error("The gateway must restore contracts from the prepared snapshot")
     elif users_of("demo-policy-signer") != ["control-plane-api", "demo-policy-init"]
       or users_of("demo-policy-gateway") != ["demo-policy-init", "stoa-gateway"]
       or users_of("demo-keycloak-import") != ["demo-policy-init", "keycloak"] then

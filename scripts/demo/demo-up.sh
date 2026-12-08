@@ -15,6 +15,10 @@ if ! version=$(docker compose version --short 2>/dev/null) ||
     printf 'Docker Compose 2.24.4 or newer is required to start the demo.\n' >&2
     exit 1
 fi
+if ! command -v jq >/dev/null 2>&1; then
+    printf 'jq is required to prepare the demo UAC contract snapshot.\n' >&2
+    exit 1
+fi
 
 if [[ ! -e .env && ! -L .env ]]; then
     "$script_dir/gen-env.sh"
@@ -23,6 +27,7 @@ fi
 # Local signed tool policy material, kept on the host and reused across runs.
 # docker-compose.demo.yml stages each private key only into the runtime that needs it.
 runtime_dir=$PWD/.demo-runtime
+contract_snapshot=$runtime_dir/uac-contracts.json
 runtime_files=(
     mcp-invoker.crt mcp-invoker.pem policy-reader.crt policy-reader.pem
     policy-signing.env policy-signing.pem policy-trust.jwks.json
@@ -103,7 +108,9 @@ validate_policy_material() {
     [[ $owner == "$(id -u)" && $mode == 700 ]] ||
         policy_state_fail 'the directory must be owned by the current user with mode 700'
 
-    entries=$(cd -- "$runtime_dir" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | LC_ALL=C sort)
+    # The gateway contract snapshot is generated separately from the policy files.
+    entries=$(cd -- "$runtime_dir" && find . -mindepth 1 -maxdepth 1 ! -name "${contract_snapshot##*/}" |
+        sed 's|^\./||' | LC_ALL=C sort)
     expected=$(printf '%s\n' "${runtime_files[@]}" | LC_ALL=C sort)
     [[ $entries == "$expected" ]] || policy_state_fail 'files are missing or unexpected'
     for name in "${runtime_files[@]}"; do
@@ -252,6 +259,22 @@ EOF
 )
 
 prepare_opensearch_tls
+
+prepare_contract_snapshot() (
+    local stage
+    if [[ -L $contract_snapshot || ( -e $contract_snapshot && ! -f $contract_snapshot ) ]]; then
+        printf 'The demo UAC snapshot must be a regular file at %s.\n' "$contract_snapshot" >&2
+        exit 1
+    fi
+    stage=$(mktemp "$PWD/.uac-contracts.XXXXXXXX")
+    trap 'rm -f -- "$stage"' EXIT
+    jq -es 'select(length == 1 and (.[0] | type == "object"))' \
+        "$script_dir/../../specs/uac/demo-httpbin.uac.json" > "$stage"
+    chmod 0644 "$stage"
+    mv -f -- "$stage" "$contract_snapshot"
+)
+
+prepare_contract_snapshot
 
 compose=(docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo)
 printf 'Downloading missing demo images (up to 8 in parallel).\n'

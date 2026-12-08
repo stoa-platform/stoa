@@ -19,47 +19,43 @@
 ## The problem
 
 Coding agents such as **Claude Code, Codex, Vibe, and Gemini CLI** commonly store
-plaintext API keys in local config files and environment variables, with no
-per-tool cap and no auditable decision trail when a call crosses a limit.
+plaintext API keys in local config files and environment variables. Provider
+credentials alone do not enforce tool-specific argument limits.
 
 ## How STOA solves it
 
 - **Key-free agents (`preview`)** — keep provider and upstream API keys out of
-  agent configs. `make demo` runs key-free agent containers while
+  agent configs. The local scenario runs key-free agent containers while
   `stoa-gateway` injects the simulated backend credential
-  (`caller_auth_headers_seen=0`); the gateway also includes Rust unit tests for
+  (`caller_auth_headers_seen=0`). The gateway also includes Rust unit tests for
   the AES-256-GCM operator vault format (local `stoactl` vault commands are not
   yet shipped in `stoa-go/`).
-- **Signed role with cap and auditable refusal (`preview`)** — Ed25519-signed
-  roles enforce tool and argument caps (for example a `50 EUR` refund limit);
-  over-limit calls are refused with a `decision_id` matched in the exported
-  NDJSON journal (`decisions.ndjson`) and never reach the upstream service.
+- **Signed roles with argument caps (`preview`)** — Ed25519-signed roles restrict
+  which tools agents can call and what arguments they can pass. The gateway
+  refuses refunds above the example `50 EUR` cap before calling the upstream
+  service.
 - **Local without an IdP, enterprise IdP ready** — evaluate agent roles locally
-  with zero IdP or cloud account via `make demo`; for enterprise deployments,
-  the same Rust gateway binary runs behind Keycloak / OIDC
+  without an IdP or cloud account. For enterprise deployments, the same Rust
+  gateway binary runs behind Keycloak / OIDC
   ([`quickstart/`](quickstart/README.md), [`docs/platform.md`](docs/platform.md)).
-
-<p align="center">
-  <img src="docs/assets/agent-roles-demo.gif" alt="STOA agent roles preview demo — make demo" width="900">
-</p>
 
 ## Try it (`preview`)
 
-Requires Docker Engine, Docker Compose v2, `make`, `python3`, and `openssl`.
-Runs an isolated local stack (simulated refund backend, zero IdP, no provider
-API key required) and cleans up containers, volumes, and local images on exit:
+The base local scenario checks refund policy against a simulated backend.
+It requires Docker Engine, Docker Compose v2, `openssl`, and `python3` with
+the `cryptography` package installed on the host.
 
 ```bash
 git clone https://github.com/stoa-platform/stoa.git
-cd stoa
-make demo
+cd stoa/examples/agent-roles
+unset STOA_POC_DECISIONS_EXPORT_DIR
+./scripts/run_demo.sh --prepare
+./scripts/run_demo.sh
 ```
 
-**Measured on a fresh clone with no Docker or Go cache:** **1 command** inside
-the clone (`make demo`; 3 commands including `git clone` and `cd`) and
-**155.9 s** until the first refused call (`80 EUR` rejected at the `50 EUR` cap
-with a journal-correlated `decision_id`, including the uncached Rust gateway
-container build).
+The `make demo` target requires caller-visible `decision_id` values and a
+gateway-written `decisions.ndjson` journal. Both are unavailable with the
+current gateway.
 
 See [`examples/agent-roles/README.md`](examples/agent-roles/README.md) for the
 step-by-step scenario and preview limits.

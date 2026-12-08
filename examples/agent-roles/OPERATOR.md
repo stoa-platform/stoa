@@ -1,81 +1,117 @@
-# Guide opérateur — contrôle d’accès des rôles agents
+# Operator guide for agent role access control
 
-## Démonstration locale
+## Base local scenario
+
+Run these commands from `examples/agent-roles/` with Docker Engine, Docker
+Compose v2, `openssl`, and `python3` with `cryptography` installed on the host.
+Keep `STOA_POC_DECISIONS_EXPORT_DIR` unset to skip the journal export step.
 
 ```bash
+unset STOA_POC_DECISIONS_EXPORT_DIR
 ./scripts/run_demo.sh --prepare
 ./scripts/run_demo.sh
 ```
 
-## Démo locale d’installation de stoactl
+The `make demo` target requires caller-visible `decision_id` values and a
+gateway-written `decisions.ndjson` journal. Both are unavailable with the
+current gateway.
 
-Cette démo s’appuie sur les images préconstruites via le script de préparation et sur le module source du CLI compagnon STOA v2. Le lanceur demande une phrase de passe masquée puis exécute le véritable `stoactl credentials add anthropic` avec saisie masquée de la clé fournisseur. La phrase de passe et le contenu chiffré du coffre transitent uniquement en mémoire locale : le tube anonyme est privé (les octets en transit ne sont pas chiffrés), le fichier du coffre reste chiffré au repos et le déverrouillage s’effectue via un socket Unix privé vers Docker sans jamais injecter la clé fournisseur dans l’environnement Claude. Le coffre opérateur existe uniquement pendant l’exécution puis est nettoyé automatiquement. Par défaut, `--show` affiche au plus 5 commandes.
+## Local `stoactl` installation demo
+
+The standalone install checks and the full live story require a gateway-written
+decision journal and cannot complete with the current gateway. The local story
+for chapters 1–3 runs without the journal.
+
+The installation demo uses prebuilt images and a compatible `stoactl` source
+module. The launcher masks input for the passphrase and the provider key entered
+through `stoactl credentials add anthropic`. The private anonymous pipe carries
+unencrypted bytes in memory, and the vault file stays encrypted at rest. The
+launcher unlocks the vault over a private Unix socket to Docker, keeps the key
+out of the Claude environment, and removes the temporary vault on exit.
 
 ```bash
 ./scripts/agent_demo.sh --prepare
-STOA_POC_STOACTL_SRC=/chemin/vers/stoa-v2/cli ./scripts/install_demo.sh --show
+STOA_POC_STOACTL_SRC=/path/to/stoactl-module ./scripts/install_demo.sh --show
 ```
 
-Le parcours distingue deux périmètres bien séparés. Une simulation de remboursement par MCP direct autorise 50 et refuse 80, puis une vérification d’inférence réelle lance le véritable CLI Claude en mode `--bare` avec un grant local borné sur Claude Sonnet 4.6 et un seul prompt `READY` (le CLI pouvant effectuer des tentatives de reprise HTTP) pouvant être facturé par Anthropic. L’empreinte HMAC du journal est ensuite vérifiée face au coffre.
+The live workflow combines the refund scenario with a Claude Code `--bare`
+inference check using a limited local grant and a `READY` prompt. Anthropic may
+bill the request, and the CLI may retry it.
 
-L’option `--show --verify-local` conserve le contrôle synthétique A1 avec quatre valeurs de test fournisseur et sans appel de modèle. La preuve actuelle couvre le chiffrement Go vers Rust, le périmètre Docker et les bouchons sans revendiquer de test réel complet.
+The standalone `--show --verify-local` workflow uses synthetic provider values
+and skips model inference. It shares the install checks' journal requirement.
 
 ```bash
-STOA_POC_STOACTL_SRC=/chemin/vers/stoa-v2/cli ./scripts/install_demo.sh --show --verify-local
+STOA_POC_STOACTL_SRC=/path/to/stoactl-module ./scripts/install_demo.sh --show --verify-local
 ```
 
-### Story locale
+### Local story
 
-The local story covers chapters 1 to 3 only, without live inference or billing, and without using dedicated native keys or profiles. It relies on four synthetic examples with masked paths, actually runs the `import`, `list` and `probe` commands, checks 6 commands in total, and observes four direct HTTPS authentication failures.
+The local story uses synthetic credentials and masked paths. It runs `import`,
+`list`, and `probe`, and checks direct HTTPS authentication failures. This mode
+skips live inference and billing.
 
-Les données de démonstration sont stockées en texte chiffré AES-256-GCM (Go) sans laisser de fixture en clair sur disque. La gestion d'environnement distingue exactement le fichier `.env` de Gemini CLI de l'environnement natif d'Antigravity.
+The demo stores fixtures as AES-256-GCM ciphertext using Go. It handles the
+Gemini CLI `.env` file and Antigravity's native environment separately.
 
 ```bash
-STOA_POC_STOACTL_SRC=/chemin/vers/stoa-v2/cli ./scripts/install_demo.sh --show --story --verify-local
+STOA_POC_STOACTL_SRC=/path/to/stoactl-module ./scripts/install_demo.sh --show --story --verify-local
 ```
 
-## Démonstration guidée (chapitres 1 à 5)
+## Guided demo (chapters 1–5)
 
-- **Chapitres 1 à 3 (preuve locale synthétique, 6 commandes, sans inférence réseau)** :
-  ```bash
-  ./scripts/install_demo.sh --show --story --verify-local
-  ```
-- **Histoire complète — chapitres 1 à 5 (8 commandes, inférence gouvernée réelle)** :
-  ```bash
-  ./scripts/install_demo.sh --show --story --anthropic-key-file /chemin/vers/cle-anthropic
-  ```
+The full story includes live inference and requires a gateway-written decision
+journal. Use the [local story command](#local-story) to run chapters 1–3 with
+this gateway.
 
-### Périmètre et protection de la clé
-- Quatre configurations CLI jetables (`claude`, `vibe`, `antigravity`, `codex`) sont raccordées au relais scopé via `stoactl connect`, mais **seul le vrai CLI Claude** exécute une inférence réelle (modèle `claude-sonnet-4-6`) à travers la passerelle locale.
-- Le fichier passé à `--anthropic-key-file` doit être un fichier régulier protégé (`chmod 600`, propriétaire courant, 1 à 4097 octets, sans lien symbolique). Son descripteur est transmis directement à `stoactl credentials add` dans un coffre éphémère dédié : Python ne lit ni ne copie la clé, et ni le chemin ni le secret ne sont affichés.
+```bash
+STOA_POC_STOACTL_SRC=/path/to/stoactl-module ./scripts/install_demo.sh --show --story --anthropic-key-file /path/to/anthropic-key
+```
 
-## Démo filmable : Claude Code via relais MCP enfant
+### Scope and key protection
 
-### 1. Compiler le CLI compagnon (`stoactl`)
+- `stoactl connect` attaches temporary CLI configurations for Claude Code, Vibe,
+  Antigravity, and Codex to the scoped relay. Claude Code performs the live
+  inference through the local gateway using `claude-sonnet-4-6`.
+- Pass `--anthropic-key-file` a regular file owned by the current user, with
+  mode `0600` and a size of 1–4097 bytes. Symbolic links are rejected. The
+  launcher passes the file descriptor directly to `stoactl credentials add`
+  for the temporary vault and keeps the path and key out of its output.
 
-Depuis la branche publiée correspondante du dépôt compagnon STOA v2, dans son sous-répertoire `cli` :
+## Interactive Claude Code demo through a child MCP relay
+
+The interactive and `--verify-relay` workflows require caller-visible decision
+IDs and a gateway-written decision journal. Both workflows are unavailable
+with the current gateway.
+
+### 1. Build `stoactl`
+
+Run this command from the compatible `stoactl` source module.
 
 ```bash
 go build -o /tmp/stoa-demo-stoactl .
 ```
 
-### 2. Préparer les images locales
+### 2. Prepare the local images
 
-Depuis `examples/agent-roles` :
+Run this command from `examples/agent-roles/`.
 
 ```bash
 ./scripts/agent_demo.sh --prepare
 ```
 
-### 3. Lancer la démo réelle (Claude Code)
+### 3. Run the live Claude Code demo
 
 ```bash
 STOA_POC_STOACTL_BIN=/tmp/stoa-demo-stoactl ./scripts/agent_demo.sh --api-key-file /path/to/private-0600-file
 ```
 
-En mode interactif par défaut (sans `--verify-relay` ni `--headless`), la démo exécute le véritable TUI natif de Claude Code dans le volet gauche tmux en mode `--verbose`, affichant directement les réponses d'outils et les `decision_id` (`Ctrl+O` reste disponible en option pour inspecter le transcript natif). Le profil Claude temporaire isolé est automatiquement supprimé au nettoyage en fin de session. Les lignes finales `PROOF`, `ELAPSED` et `UPSTREAM` sont affichées dans le volet droit avec le journal vérifié de la passerelle, sans jamais injecter de texte synthétique dans le volet gauche.
+The interactive script displays native Claude Code tool responses in the left
+tmux pane and a separate proof summary in the right pane when its prerequisites
+are met. Use `Ctrl+O` to inspect the transcript. The script removes the temporary
+Claude profile at the end of the session.
 
-### 4. Vérification du relais sans modèle (`--verify-relay`)
+### 4. Verify the relay without model inference (`--verify-relay`)
 
 ```bash
 STOA_POC_STOACTL_BIN=/tmp/stoa-demo-stoactl ./scripts/agent_demo.sh --verify-relay --headless
@@ -83,34 +119,54 @@ STOA_POC_STOACTL_BIN=/tmp/stoa-demo-stoactl ./scripts/agent_demo.sh --verify-rel
 
 ### Notes
 
-- Utiliser une clé Anthropic dédiée dans un fichier propriétaire en mode `0600`. Le compteur `caller_auth_headers_seen` mesure les en-têtes de l’appelant vus par le mock.
-- **Profils intacts** : aucun profil utilisateur ou CLI n'est lu ni modifié.
-- `--verify-relay` vérifie les appels MCP, la révocation et le journal. Le mode avec `--api-key-file` vérifie aussi le passage de Claude Code.
-- **Durée affichée** : mesure monotonic du démarrage et du scénario complet, hors maintien d'affichage final et nettoyage.
-- **`tmux`** : socket privé, fermeture automatique en fin de scénario (détachement possible via `Ctrl-b d`).
+- Use a dedicated Anthropic key in a file owned by the current user with mode
+  `0600`. The mock counts caller authorization headers in
+  `caller_auth_headers_seen`.
+- The demo uses temporary CLI profiles.
+- `--verify-relay` is designed to check MCP calls and revocation without model
+  inference. The `--api-key-file` mode also uses Claude Code.
+- The elapsed time covers startup and scenario execution. The final display
+  period and cleanup fall outside that measurement.
+- The script uses a private tmux socket and closes the session at the end.
+  Use `Ctrl-b d` to detach.
 
-## Rotation et rétention du journal de décisions
+## Decision journal export and rotation
 
-Dans `docker-compose.yml`, `stoa-gateway` écrit le journal dans le volume `role-floors` (`/tmp/stoa-poc-floors/decisions`, `STOA_POC_DECISIONS_DIR`), borné par `STOA_POC_DECISIONS_MAX_BYTES` (défaut `16777216`) et `STOA_POC_DECISIONS_MAX_FILES` (défaut `8`, plafond `64`). L’export sous verrou vers un répertoire privé `0700` s’effectue avec `./scripts/export_decisions.sh /chemin/export-0700` (ou `STOA_POC_DECISIONS_EXPORT_DIR`) et publie `decisions.ndjson` et `decisions.health.json` en mode `0600` sans écrasement.
+The Compose file reserves `STOA_POC_DECISIONS_DIR`,
+`STOA_POC_DECISIONS_MAX_BYTES`, and `STOA_POC_DECISIONS_MAX_FILES` for decision
+journal support. The current gateway ignores these settings. The export helper
+expects journal files under `/tmp/stoa-poc-floors/decisions` in the `role-floors`
+volume. `export_decisions.sh`, `run_observability.sh --rotation-proof`, and the
+`run_demo.sh --show` report require a gateway that writes the journal.
 
-```bash
-./scripts/run_observability.sh --rotation-proof
-stoactl decisions report --journal /chemin/decisions.ndjson --from 2026-11-20T00:00:00Z --to 2026-11-21T00:00:00Z -o json
-stoactl decisions mark-unexpected 11111111-1111-4111-8111-111111111111 --journal /chemin/decisions.ndjson --draft-dir /chemin/brouillons-0700
-```
+The `stoactl decisions report` and `stoactl decisions mark-unexpected` commands
+require a compatible CLI and an existing `decisions.ndjson` export.
 
-La preuve `--rotation-proof` (ou `STOA_POC_OBSERVABILITY_ROTATION_PROOF=1`) applique `STOA_POC_ROTATION_PROOF_MAX_BYTES` (défaut `4096`) et `STOA_POC_ROTATION_PROOF_MAX_FILES` (défaut `32`), accepte `STOA_POC_OBSERVABILITY_EVIDENCE_DIR` et `STOA_POC_STOACTL_BIN`, et contrôle `status=healthy`, `active_generation>=1`, `retained_segments>=2`, `expired_segments=0`, `retention_pruned=false` et `gap_detected=false` (sortie `Rotation     · PASS`). Le lecteur `stoactl decisions report` expose `journal_availability`, `journal_active_generation`, `journal_retained_segments`, `journal_expired_segments`, `journal_retention_pruned` et `journal_gap_detected`, distinguant l’expiration planifiée par rétention d’une perte réelle.
+## Local checks with synthetic credentials
 
-## Preuves locales synthétiques (macOS et dock Compose Linux)
+Run the macOS onboarding check from `examples/agent-roles/`.
 
 ```bash
 ./scripts/run_onboarding.sh --prepare
-STOA_POC_STOACTL_BIN=/chemin/absolu/stoactl ./scripts/run_onboarding.sh --client cursor
-./scripts/run_relay_dock.sh --prepare
-STOA_POC_STOACTL_LINUX_BIN=/chemin/absolu/stoactl-linux ./scripts/run_relay_dock.sh
+STOA_POC_STOACTL_BIN=/absolute/path/to/stoactl ./scripts/run_onboarding.sh --client cursor
 ```
 
-`run_onboarding.sh` accepte `--client cursor`, `--client claude`, `--client codex --codex-bin /chemin/absolu/codex` et `--debug` (ou `STOA_POC_ONBOARDING_DEBUG=1`). Il exécute `plan-only`, confirmation d’empreinte, appel MCP via relais, redémarrage Gateway et broker, `stoactl doctor` sur copie séparée et `stoactl restore` dans un répertoire temporaire jetable sans lire ni modifier les profils utilisateurs réels. `run_relay_dock.sh` monte un binaire ELF Linux en lecture seule et vérifie l’isolation des conteneurs Linux Compose (`network_mode: none`, `read_only`, `cap_drop: ALL`, absence de `docker.sock`, volumes de sockets dédiés).
+`run_onboarding.sh` accepts `--client cursor`, `--client claude`,
+`--client codex --codex-bin /absolute/path/to/codex`, and `--debug` (or
+`STOA_POC_ONBOARDING_DEBUG=1`). It previews the migration with `--plan-only`,
+confirms the fingerprint, calls MCP through the relay, and restarts the gateway
+and broker. It runs `stoactl doctor` on a copy and `stoactl restore` in a
+disposable directory. It uses synthetic profiles throughout.
+
+The Linux Compose relay dock check requires a gateway-written decision journal
+and cannot complete with the current gateway. It mounts a Linux ELF binary
+read-only and checks container isolation (`network_mode: none`, `read_only`,
+`cap_drop: ALL`, no `docker.sock`, and dedicated socket volumes).
+
+```bash
+./scripts/run_relay_dock.sh --prepare
+STOA_POC_STOACTL_LINUX_BIN=/absolute/path/to/stoactl-linux ./scripts/run_relay_dock.sh
+```
 
 ## Prérequis et migration autorisée sur profil actif
 

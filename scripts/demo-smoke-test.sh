@@ -404,7 +404,10 @@ at2_provision_route() {
         jq -e --argjson page "$page" '.page == $page and .total > (.page * .page_size)' <<< "$HTTP_BODY" >/dev/null || break
         page=$((page + 1))
     done
-    if [[ -z "$gateway_instance_id" && "$target_count" -gt 1 ]]; then
+    if [[ "$gateway_instance_id" == *$'\n'* ]]; then
+        record "AT-2" "FAIL" "multiple enabled gateways named ${GATEWAY_ID} in ${DEMO_DEPLOY_ENV}"
+        return 1
+    elif [[ -z "$gateway_instance_id" && "$target_count" -gt 1 ]]; then
         record "AT-2" "FAIL" "multiple gateways in ${DEMO_DEPLOY_ENV}; set GATEWAY_ID to a matching name"
         return 1
     fi

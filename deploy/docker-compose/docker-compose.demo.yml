@@ -237,7 +237,7 @@ services:
     image: ghcr.io/stoa-platform/control-plane-api:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:e2bc2e0e9e8e09e9271addd1f0eae60da15663cdddefd3e75daded65b8b07207
     container_name: !reset null
     environment:
-      # Skip optional seeds when migrations run on a fresh database.
+      # Skip optional seeds when migrations run. Existing seed rows are retained.
       STOA_DB_SEED_PROFILE: none
   control-plane-api:
     build: !reset null
@@ -445,7 +445,7 @@ services:
     container_name: !reset null
 
 volumes:
-  # The gateways mount separate volumes with the same reader material.
+  # The gateways mount separate volumes with the same reader material. Key rotation affects both.
   demo-policy-signer:
   demo-policy-gateway:
   demo-policy-gateway-staging:

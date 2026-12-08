@@ -39,7 +39,7 @@ render_config() {
 check_config() {
   jq -e --arg dev_port "$1" --arg staging_port "$2" --arg registration_key "$3" '
     def published: [.ports[]? | select(.target == 8080) | .published | tostring];
-    def mounts: [.volumes[]? | .source];
+    def policy_volume: .volumes[0].source;
     .services as $services
     | $services["stoa-gateway"] as $dev
     | $services["stoa-gateway-staging"] as $staging
@@ -60,10 +60,12 @@ check_config() {
         or ($dev | published) != [$dev_port] or ($staging | published) != [$staging_port]
         or $dev_port == $staging_port then
         error("The gateways must publish distinct, configurable ports")
-      elif any($dev, $staging; all(.volumes[]?;
+      elif any($dev, $staging; (.volumes | length) != 1 or any(.volumes[]?;
           .target != "/run/stoa-policy" or .type != "volume" or .read_only != true))
-        or any($staging | mounts[]; . as $source | ($dev | mounts | index($source)) != null) then
-        error("The gateways must mount separate volumes and mount policy material read-only")
+        or ($dev | policy_volume) == ($staging | policy_volume)
+        or any($dev, $staging; policy_volume as $source
+          | all($services["demo-policy-init"].volumes[]?; .source != $source or .read_only == true)) then
+        error("The policy initializer must populate separate volumes that the gateways mount read-only")
       elif $staging.user != "1000:1000" or $staging.healthcheck.disable == true
         or $staging.healthcheck.test != ["CMD", "/app/stoa-gateway", "healthcheck"]
         or $staging.depends_on != $dev.depends_on then

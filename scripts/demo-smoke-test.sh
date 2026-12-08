@@ -390,17 +390,27 @@ at2_provision_route() {
         return 1
     fi
 
-    local body resp
-    body="$(cat <<JSON
-{
-  "api_id": "${API_ID}",
-  "environment": "${DEMO_DEPLOY_ENV}",
-  "gateway_id": "${GATEWAY_ID}"
-}
-JSON
-)"
-    http_call POST "${API_URL}/v1/tenants/${TENANT_ID}/deployments" "$body"
-    resp="$HTTP_BODY"
+    local body filters gateway_instance_id="" gateway_name page=1 target_count=0 page_targets
+    filters="$(jq -nr --arg env "$DEMO_DEPLOY_ENV" --arg tenant "$TENANT_ID" \
+        '"environment=\($env | @uri)&tenant_id=\($tenant | @uri)"')"
+    while :; do
+        http_call GET "${API_URL}/v1/admin/gateways?${filters}&page_size=100&page=${page}"
+        [[ "$HTTP_STATUS" == "200" ]] || break
+        gateway_instance_id="$(jq -r --arg name "$GATEWAY_ID" \
+            '.items[]? | select(.name == $name and .enabled != false) | .id | strings' <<< "$HTTP_BODY")"
+        [[ -z "$gateway_instance_id" ]] || break
+        page_targets="$(jq -r '[.items[]? | select(.enabled != false)] | length' <<< "$HTTP_BODY")" || break
+        target_count=$((target_count + page_targets))
+        jq -e --argjson page "$page" '.page == $page and .total > (.page * .page_size)' <<< "$HTTP_BODY" >/dev/null || break
+        page=$((page + 1))
+    done
+    if [[ -z "$gateway_instance_id" && "$target_count" -gt 1 ]]; then
+        record "AT-2" "FAIL" "multiple gateways in ${DEMO_DEPLOY_ENV}; set GATEWAY_ID to a matching name"
+        return 1
+    fi
+    body="$(jq -n --arg env "$DEMO_DEPLOY_ENV" --arg gateway "$gateway_instance_id" \
+        '{environment: $env} + (if $gateway == "" then {} else {gateway_instance_id: $gateway} end)')"
+    http_call POST "${API_URL}/v1/tenants/${TENANT_ID}/apis/${API_ID}/lifecycle/deployments" "$body"
 
     if [[ "$HTTP_STATUS" != "201" && "$HTTP_STATUS" != "200" ]]; then
         if mock_allowed; then
@@ -408,20 +418,28 @@ JSON
             record "AT-2" "MOCK" "HTTP=${HTTP_STATUS}, mocked deployment"
             return 0
         fi
-        record "AT-2" "FAIL" "HTTP=${HTTP_STATUS}, body=${resp:0:200}"
+        record "AT-2" "FAIL" "deploy HTTP=${HTTP_STATUS}, body=${HTTP_BODY:0:200}"
         return 1
     fi
 
-    DEPLOYMENT_ID="$(echo "$resp" | jq -r '.id // empty' 2>/dev/null || true)"
+    if ! DEPLOYMENT_ID="$(jq -er '.deployment_id | strings | select(length > 0)' 2>/dev/null <<< "$HTTP_BODY")"; then
+        record "AT-2" "FAIL" "no deployment id in lifecycle response"
+        return 1
+    fi
+    if ! gateway_name="$(jq -er --arg id "$DEPLOYMENT_ID" '
+        .lifecycle.deployments[]? | select(.id == $id) | .gateway_name | strings | select(length > 0) | @uri
+    ' 2>/dev/null <<< "$HTTP_BODY")"; then
+        record "AT-2" "FAIL" "no gateway name for deployment ${DEPLOYMENT_ID} in lifecycle response"
+        return 1
+    fi
 
     # Wait for route to appear in gateway route table (polling via cp-api internal)
     local elapsed=0
     local route_ready=0
     while [[ $elapsed -lt $ROUTE_SYNC_GRACE_SECS ]]; do
-        local routes_resp
-        http_call GET "${API_URL}/v1/internal/gateways/routes?gateway_name=${GATEWAY_ID}" ""
-        routes_resp="$HTTP_BODY"
-        if [[ "$HTTP_STATUS" == "200" ]] && echo "$routes_resp" | jq -e --arg id "$API_ID" '.[]? | select(.api_id == $id)' >/dev/null 2>&1; then
+        http_call GET "${API_URL}/v1/internal/gateways/routes?gateway_name=${gateway_name}"
+        if [[ "$HTTP_STATUS" == "200" ]] && jq -e --arg api "$API_ID" --arg deployment "$DEPLOYMENT_ID" \
+            '.[]? | select(.api_id == $api and .deployment_id == $deployment)' >/dev/null 2>&1 <<< "$HTTP_BODY"; then
             route_ready=1
             break
         fi
@@ -431,7 +449,7 @@ JSON
 
     if [[ "$route_ready" != "1" ]]; then
         if mock_allowed; then
-            record "AT-2" "MOCK" "deployment 201 but route not synced in ${ROUTE_SYNC_GRACE_SECS}s (accepted in mock_mode=${MOCK_MODE})"
+            record "AT-2" "MOCK" "route not synced in ${ROUTE_SYNC_GRACE_SECS}s (accepted in mock_mode=${MOCK_MODE})"
             return 0
         fi
         record "AT-2" "FAIL" "route not synced in ${ROUTE_SYNC_GRACE_SECS}s"

@@ -4,6 +4,9 @@
 
 set -euo pipefail
 
+registration_probe=regression-key
+alternate_registration_probe=alternate-key
+
 if ! docker compose version >/dev/null 2>&1; then
   printf 'Docker Compose 2.24.4 or newer is required.\n' >&2
   exit 1
@@ -70,6 +73,10 @@ check_config() {
         or $staging.healthcheck.test != ["CMD", "/app/stoa-gateway", "healthcheck"]
         or $staging.depends_on != $dev.depends_on then
         error("Staging must preserve the published gateway runtime settings and dependencies")
+      elif $staging.environment.STOA_POLICY_PATH != "/etc/stoa/policies/default.rego"
+        or (any($staging.configs[]?; .source == "demo-gateway-policy"
+          and .target == $staging.environment.STOA_POLICY_PATH) | not) then
+        error("Staging must mount the default Rego policy at STOA_POLICY_PATH")
       elif $services["control-plane-api"].environment.GATEWAY_API_KEYS != $registration_key
         or any($dev, $staging; .environment.STOA_AUTO_REGISTER != "true"
           or .environment.STOA_CONTROL_PLANE_API_KEY != $registration_key
@@ -88,9 +95,9 @@ if ! grep -Fxq 'PORT_GATEWAY_STAGING=8084' .env.example ||
   exit 1
 fi
 
-render_config GATEWAY_API_KEY=regression-key | check_config 8081 8084 regression-key
-render_config GATEWAY_API_KEY=alternate-key PORT_GATEWAY=18081 PORT_GATEWAY_STAGING=18084 \
-  STOA_DB_SEED_PROFILE=full | check_config 18081 18084 alternate-key
+render_config GATEWAY_API_KEY="$registration_probe" | check_config 8081 8084 "$registration_probe"
+render_config GATEWAY_API_KEY="$alternate_registration_probe" PORT_GATEWAY=18081 PORT_GATEWAY_STAGING=18084 \
+  STOA_DB_SEED_PROFILE=full | check_config 18081 18084 "$alternate_registration_probe"
 
 if missing_key=$(render_config GATEWAY_API_KEY= 2>&1) ||
    [[ $missing_key != *'GATEWAY_API_KEY is required'* ]]; then

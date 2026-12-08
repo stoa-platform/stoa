@@ -322,10 +322,14 @@ services:
     ports: !override
       - "${PORT_GATEWAY_STAGING:-8084}:8080"
     networks: [stoa-network]
+    configs:
+      - source: demo-gateway-policy
+        target: /etc/stoa/policies/default.rego
     environment:
       <<: *demo-gateway-environment
       STOA_ENVIRONMENT: staging
       STOA_INSTANCE_NAME: stoa-gateway-staging
+      STOA_POLICY_PATH: /etc/stoa/policies/default.rego
     volumes:
       - demo-policy-gateway-staging:/run/stoa-policy:ro
   stoa-gateway-link:
@@ -452,6 +456,8 @@ volumes:
   demo-keycloak-import:
 
 configs:
+  demo-gateway-policy:
+    file: ../../stoa-gateway/policies/default.rego
   demo-alertmanager:
     content: |
       route:

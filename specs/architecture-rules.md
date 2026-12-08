@@ -158,7 +158,7 @@ réels. Renommer/supprimer un champ consommé par le smoke sans compatibilité A
 - Démarre **en moins de 60s** sur un laptop (docker-compose + cargo run + pytest minimal startup)
 - Tourne **offline** une fois les dépendances pulled (pas besoin réseau externe pendant exécution)
 - N'exige **aucun secret en prod** (utilise `.env.demo` figé, clés jetables)
-- Utilise **un seul tenant** nommé `demo`, un seul environnement `demo`
+- Utilise **un seul tenant** nommé `demo-tenant`, un seul environnement `demo`
 
 ## 5. Anti-règles (patterns à refuser en PR)
 

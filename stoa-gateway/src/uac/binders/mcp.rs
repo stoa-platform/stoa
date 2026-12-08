@@ -483,7 +483,7 @@ mod tests {
 
     #[tokio::test]
     async fn demo_httpbin_contract_tool_calls_get_on_backend() {
-        use crate::mcp::tools::ToolContext;
+        use crate::mcp::tools::{ToolContent, ToolContext};
         use serde_json::json;
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -502,12 +502,14 @@ mod tests {
         let mut contract: UacContractSpec =
             serde_json::from_str(include_str!("../../../../specs/uac/demo-httpbin.uac.json"))
                 .expect("valid demo contract JSON");
+        assert!(contract.validate().is_empty());
         let endpoint = &mut contract.endpoints[0];
         let suffix = endpoint
             .backend_url
             .strip_prefix("http://mock-backend:9090")
             .expect("demo backend origin");
         endpoint.backend_url = format!("{}{}", upstream.uri(), suffix);
+        assert!(contract.validate().is_empty());
 
         let registry = Arc::new(ToolRegistry::new());
         let binder = McpBinder::new(registry.clone());
@@ -535,11 +537,17 @@ mod tests {
             consumer_id: "stoa-demo-mcp-invoker".to_string(),
             from_control_plane: false,
         };
-        tool.execute(json!({}), &context)
+        let result = tool
+            .execute(json!({}), &context)
             .await
             .expect("execute demo tool");
+        assert!(result.content.iter().any(|content| {
+            matches!(content, ToolContent::Text { text } if text.contains("\"/get\""))
+        }));
 
-        assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
+        let requests = upstream.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].url.path(), "/get");
     }
 
     #[tokio::test]

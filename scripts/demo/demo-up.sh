@@ -268,6 +268,7 @@ prepare_contract_snapshot() (
     fi
     stage=$(mktemp "$PWD/.uac-contracts.XXXXXXXX")
     trap 'rm -f -- "$stage"' EXIT
+    trap 'exit 1' HUP INT TERM
     jq -es 'select(length == 1 and (.[0] | type == "object"))' \
         "$script_dir/../../specs/uac/demo-httpbin.uac.json" > "$stage"
     chmod 0644 "$stage"

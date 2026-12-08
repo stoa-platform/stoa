@@ -199,6 +199,8 @@ render_config demo | jq -e --arg api_image "$api_image" --arg server_id "$server
     elif ($seed.command | join(" ") | ascii_upcase | test("\\b(UPDATE|DELETE|TRUNCATE|DROP|ALTER|GRANT)\\b"))
       or ($seed.command | join(" ") | test($server_id) | not) then
       error("The policy seed must be insert-only for the fixed server ID")
+    elif ($seed.command | join(" ") | test("demo_httpbin_get") | not) then
+      error("The policy seed must include demo_httpbin_get")
     else true end
 ' >/dev/null
 

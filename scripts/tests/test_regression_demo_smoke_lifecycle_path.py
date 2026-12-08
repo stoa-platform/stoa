@@ -173,8 +173,7 @@ source "$0" 4>&2
     draft = requests[0][1]
     assert draft["name"] == draft["display_name"] == name
     assert draft["version"] == "1.0.0"
-    expected_backend_url = "http://mock-backend:9090" if conflict else "http://mock-backend:9090/get"
-    assert draft["backend_url"] == expected_backend_url
+    assert draft["backend_url"] == "http://mock-backend:9090"
     paths = draft["openapi_spec"]["paths"]
     assert {path: list(item) for path, item in paths.items()} == {"/get": ["get"]}
     assert paths["/get"]["get"]["operationId"] == ("demo_get" if conflict else "demo_httpbin_get")

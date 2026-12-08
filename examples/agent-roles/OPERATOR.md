@@ -144,7 +144,8 @@ require a compatible CLI and an existing `decisions.ndjson` export.
 
 ## Local checks with synthetic credentials
 
-Run the macOS onboarding check from `examples/agent-roles/`.
+Run the macOS onboarding check from `examples/agent-roles/` with a CLI and
+gateway that support the relay migration workflow described below.
 
 ```bash
 ./scripts/run_onboarding.sh --prepare
@@ -168,36 +169,76 @@ read-only and checks container isolation (`network_mode: none`, `read_only`,
 STOA_POC_STOACTL_LINUX_BIN=/absolute/path/to/stoactl-linux ./scripts/run_relay_dock.sh
 ```
 
-## Prérequis et migration autorisée sur profil actif
+## Active profile migration prerequisites
 
-Un profil actif s’établit localement depuis une configuration explicitement provisionnée, sans IdP local de démo. L’opérateur fournit un fichier `--relay-config` en mode `0600` (relais approuvé et preuve d’enrôlement), un broker `stoactl relay serve --config /chemin/relay-config.json` actif et un coffre Vault HTTPS (`VAULT_ADDR=https://...`, `VAULT_TOKEN_FILE` pointant vers un jeton `0600`, `VAULT_CACERT` uniquement pour une CA privée, et un compte de lecture distinct dédié à la Gateway). L’import d’un serveur pair HTTPS exige son origine dans `STOA_POC_IMPORT_ALLOWED_ORIGINS`, distincte de la liste des origines sortantes `STOA_POC_OUTBOUND_ALLOWED_ORIGINS` utilisée par la Gateway pour ses appels amont. L’exécution d’un outil importé, y compris en cas fixture, exige cette autorisation d’origine et la règle `Action::Create` associée à l’outil importé ; la signature de rôle seule ne suffit pas.
+This workflow requires a compatible `stoactl` and a gateway with support for
+the relay and tool import. It uses an explicitly provisioned configuration
+without a local demo IdP. Supply the following prerequisites.
+
+- A `--relay-config` file with mode `0600` containing the approved relay and
+  enrollment proof.
+- A running broker started with
+  `stoactl relay serve --config /path/to/relay-config.json`.
+- An HTTPS Vault endpoint (`VAULT_ADDR=https://...`), a `VAULT_TOKEN_FILE`
+  pointing to a token file with mode `0600`, and a separate read account for the
+  gateway. Set `VAULT_CACERT` only when using a private CA.
+
+To import an HTTPS peer server, add its origin to
+`STOA_POC_IMPORT_ALLOWED_ORIGINS`. The gateway uses a separate list,
+`STOA_POC_OUTBOUND_ALLOWED_ORIGINS`, for upstream calls. Calling an imported
+tool, including a fixture tool, requires an allowed origin, an `Action::Create`
+rule for that tool, and a signed role.
 
 ```bash
-stoactl doctor --client cursor --project-dir /chemin/projet --user-dir /chemin/profil
-stoactl init --client cursor --project-dir /chemin/projet --user-dir /chemin/profil --relay-config /chemin/relay-config.json --plan-only
-stoactl init --client cursor --project-dir /chemin/projet --user-dir /chemin/profil --relay-config /chemin/relay-config.json --state-dir /chemin/state-0700 --confirm "$PLAN_SHA256"
-stoactl restore --state-dir /chemin/state-0700
-stoactl restore --state-dir /chemin/state-0700 --transaction "$TX_UUID" --cleanup-remote --relay-config /chemin/relay-config.json
+stoactl doctor --client cursor --project-dir /path/to/project --user-dir /path/to/profile
+stoactl init --client cursor --project-dir /path/to/project --user-dir /path/to/profile --relay-config /path/to/relay-config.json --plan-only
+stoactl init --client cursor --project-dir /path/to/project --user-dir /path/to/profile --relay-config /path/to/relay-config.json --state-dir /path/to/state-0700 --confirm "$PLAN_SHA256"
+stoactl restore --state-dir /path/to/state-0700
+stoactl restore --state-dir /path/to/state-0700 --transaction "$TX_UUID" --cleanup-remote --relay-config /path/to/relay-config.json
 ```
 
-Lorsque plusieurs portées coexistent pour le client ciblé, `stoactl init --plan-only` exige `--target-scope` avec un nom complet et affiche les portées candidates dans son diagnostic. Une fois la portée précisée, `--plan-only` masque les champs sensibles (`[MASKED]`), vérifie l’absence de motif bloquant et calcule l’empreinte `SHA-256`. La commande d’application reprend exactement toutes les options de l’aperçu (dont `--relay-config`, `--target-scope` et `--codex-bin` pour Codex) en ajoutant `--state-dir` et `--confirm "$PLAN_SHA256"` (ou accord TTY interactif). `stoactl doctor` utilise les mêmes options de client, de racines et `--codex-bin`, sans `--relay-config`.
+When multiple scopes exist for the selected client, `stoactl init --plan-only`
+lists the candidates and requires a full scope name through `--target-scope`.
+Once the scope is set, `--plan-only` replaces sensitive fields with `[MASKED]`,
+checks for blockers, and computes the SHA-256 fingerprint. To apply the plan,
+reuse the same client, directory, relay, and scope options, including
+`--codex-bin` for Codex. Replace `--plan-only` with `--state-dir` and
+`--confirm "$PLAN_SHA256"`, or confirm interactively in a TTY. For
+`stoactl doctor`, use the same client and directory options and, for Codex,
+the same `--codex-bin`. Omit `--relay-config` for `stoactl doctor`.
 
-| Client | Options de `init --plan-only` et `init --confirm` |
+| Client | Options for `init --plan-only` and `init --confirm` |
 | --- | --- |
-| Cursor | `--client cursor --project-dir /chemin/projet --user-dir /chemin/profil --relay-config /chemin/relay-config.json` |
-| Claude Code | `--client claude --project-dir /chemin/projet --user-dir /chemin/profil --relay-config /chemin/relay-config.json` |
-| Codex | `--client codex --codex-bin /chemin/absolu/codex --project-dir /chemin/projet --user-dir /chemin/profil --relay-config /chemin/relay-config.json` |
+| Cursor | `--client cursor --project-dir /path/to/project --user-dir /path/to/profile --relay-config /path/to/relay-config.json` |
+| Claude Code | `--client claude --project-dir /path/to/project --user-dir /path/to/profile --relay-config /path/to/relay-config.json` |
+| Codex | `--client codex --codex-bin /absolute/path/to/codex --project-dir /path/to/project --user-dir /path/to/profile --relay-config /path/to/relay-config.json` |
 
-| Client | Valeurs complètes admises pour `--target-scope` |
+| Client | Full values accepted by `--target-scope` |
 | --- | --- |
 | Cursor | `cursor_project`, `cursor_user` |
 | Claude Code | `claude_project`, `claude_user_project`, `claude_user_root` |
 | Codex | `codex_project`, `codex_user` |
 
-## Limites connues
+## Known limits
 
-- Les deux budgets chaîne et appelant racine résident en mémoire et repartent à zéro au redémarrage du processus Gateway. La démo simule les remboursements.
-- Le fichier de plancher stocke la version et l’empreinte de la politique signée dans le volume Compose `role-floors` en mode `0600` et les conserve après redémarrage et recréation tant que le volume existe. La commande `docker compose down -v` retire ce volume.
-- Seul le transport Streamable HTTP statique au schéma admis est importé. Aucun import STDIO arbitraire, OAuth tiers ni SSE legacy n’est admis, et les scopes incompatibles ne sont jamais supprimés.
-- Les sauvegardes chiffrées et `stoactl restore` local conservent les secrets dans Vault. Le nettoyage distant côté Gateway s’exécute uniquement avec `--cleanup-remote --relay-config`, aucun nettoyage de secret n’intervient sans reçu, et `restore` rétablit localement les secrets historiques en échouant si le profil a été modifié depuis la migration.
-- Le broker en mémoire ne transmet aucun secret au processus agent. L’exécution sur un même UID hôte sans dock reste une limite d’isolation OS, le dock Compose Linux isole les instances étroites, et les appels hors MCP ne passent pas par la passerelle.
+- Chain and root-caller budgets live in memory and reset when the gateway
+  restarts. The demo simulates refunds.
+- The policy floor file stores the signed policy version and fingerprint with
+  mode `0600` in the Compose `role-floors` volume. The file survives container
+  restarts and recreation while the volume exists. `docker compose down -v`
+  removes the volume.
+
+The relay migration workflow has these additional limits.
+
+- Import supports only static Streamable HTTP configurations that match the
+  accepted schema. Arbitrary STDIO, third-party OAuth, and legacy SSE imports
+  are unsupported. Import preserves incompatible scopes.
+- Encrypted backups and local `stoactl restore` preserve secrets in Vault.
+  Remote cleanup through the gateway requires `--cleanup-remote`,
+  `--relay-config`, and a receipt before any secret can be cleaned up.
+  `stoactl restore` restores the previous secrets locally and fails if the
+  profile changed after migration.
+- The in-memory broker keeps secrets out of the agent process. Running under
+  the same host UID without the relay dock limits OS isolation. The Linux
+  Compose relay dock isolates individual relay instances. Calls outside MCP
+  bypass the gateway.

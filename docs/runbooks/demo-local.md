@@ -39,6 +39,12 @@ This procedure uses the [default Compose ports](../../deploy/docker-compose/.env
    **Expected output** The script prints `demo-admin: created with role tenant-admin` and `demo-consumer: created with role viewer`,
    followed by the path to `demo-users.txt`. Keep that file private. Use `demo-admin` for the Console and `demo-consumer` for the Portal.
 
+   For terminal-only display, replace the Python command above with `python3 scripts/demo_users.py --show-once`.
+   It requires an interactive controlling terminal, displays each new password there once, and leaves `demo-users.txt` untouched.
+   After an interruption, rerun with `--show-once` to create remaining accounts. Reruns skip existing accounts.
+   If a password was lost or setup is incomplete, use `--rotate` instead to replace passwords, save them to `demo-users.txt`,
+   and restore any missing demo role.
+
 4. Call `stoa_tools` through the gateway using the service identity generated at startup.
 
    ```bash

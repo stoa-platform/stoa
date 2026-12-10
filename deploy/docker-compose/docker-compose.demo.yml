@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Use with -f docker-compose.yml -f docker-compose.demo.yml --profile demo.
 # Published images are pinned as tag@sha256 (literal, no interpolation).
-# scripts/demo/demo-up.sh prepares ./.demo-runtime (signed tool policy keys)
+# scripts/demo/demo-up.sh prepares ./.demo-runtime (policy material and UAC snapshot)
 # on the host before Compose starts. The MCP invoker private key never leaves it.
 
 # Third-party mirrors serve the same pinned indexes as the upstream registries.
@@ -175,7 +175,7 @@ services:
       - demo-keycloak-import:/stage/keycloak
     restart: "no"
 
-  # One-shot, insert-only: one native read-only tool allowed for demo-tenant.
+  # One-shot, insert-only: allow the native catalog and HTTP GET tool for demo-tenant.
   demo-policy-seed:
     image: mirror.gcr.io/library/postgres:15-alpine@sha256:aae6554de426ae1990f1a939ff183a0299146cf7142a6f4c379c3357af9cc2d8
     # The image declares a data volume. Keep it in memory instead.
@@ -217,6 +217,18 @@ services:
             WHERE tenant_id = 'demo-tenant'
               AND mcp_server_id = '6e2f8c1a-4d3b-4f7e-9a15-0c8b7d6e5f42'
               AND tool_name = 'stoa_tools'
+        );
+
+        INSERT INTO tenant_tool_permissions (
+            id, tenant_id, mcp_server_id, tool_name, allowed, created_by, created_at, updated_at
+        )
+        SELECT gen_random_uuid(), 'demo-tenant', '6e2f8c1a-4d3b-4f7e-9a15-0c8b7d6e5f42', 'demo_httpbin_get', true,
+               'stoa-demo-seed', now(), now()
+        WHERE NOT EXISTS (
+            SELECT 1 FROM tenant_tool_permissions
+            WHERE tenant_id = 'demo-tenant'
+              AND mcp_server_id = '6e2f8c1a-4d3b-4f7e-9a15-0c8b7d6e5f42'
+              AND tool_name = 'demo_httpbin_get'
         );
     environment:
       PGHOST: postgres
@@ -297,8 +309,10 @@ services:
       STOA_POLICY_TRUST_JWKS_FILE: /run/stoa-policy/trust.jwks.json
       STOA_POLICY_EXPECTED_ISSUER: stoa-control-plane
       STOA_POLICY_AUDIENCE: stoa-gateway
+      STOA_CONTRACT_STATE_PATH: /run/stoa-uac-contracts.json
     volumes:
       - demo-policy-gateway:/run/stoa-policy:ro
+      - {type: bind, source: ./.demo-runtime/uac-contracts.json, target: /run/stoa-uac-contracts.json, read_only: true, bind: {create_host_path: false}}
   stoa-gateway-link:
     build: !reset null
     image: ghcr.io/stoa-platform/stoa-gateway:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:cf97f6c58101803353c73a86881beeec60442bf026fe1317b64c6c09e5bad371

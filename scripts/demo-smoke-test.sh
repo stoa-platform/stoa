@@ -250,6 +250,10 @@ load_uac_contract() {
     DEMO_ENDPOINT_PATH="$endpoint_path"
     DEMO_ENDPOINT_METHOD="$endpoint_method"
     DEMO_OPERATION_ID="$operation_id"
+    if [[ "$endpoint_backend" == *"$endpoint_path" ]]; then
+        endpoint_backend="${endpoint_backend%"$endpoint_path"}"
+        endpoint_backend="${endpoint_backend%/}"
+    fi
     MOCK_BACKEND_UPSTREAM_URL="$endpoint_backend"
     DEMO_GATEWAY_PATH="/apis/${DEMO_API_NAME}${DEMO_ENDPOINT_PATH}"
 

@@ -133,7 +133,19 @@ def _map_trace_to_summary(trace: dict) -> APITransactionSummary:
     )
 
 
-def _map_spans(trace_data: dict) -> tuple[list[TransactionSpan], dict]:
+def _trace_matches_tenant(raw_spans: list[dict], tenant_id: str) -> bool:
+    # A trace with conflicting tenant attributes cannot be returned as a whole.
+    tenants = {
+        attr.get("value", {}).get("stringValue")
+        for span in raw_spans
+        for source in (span, span["_resource"])
+        for attr in source.get("attributes", [])
+        if attr.get("key") in {"tenant.id", "stoa.tenant_id"}
+    }
+    return tenants == {tenant_id}
+
+
+def _map_spans(trace_data: dict, tenant_id: str | None = None) -> tuple[list[TransactionSpan], dict]:
     """Map Tempo trace spans to TransactionSpan list. Returns (spans, root_span_info)."""
     batches = trace_data.get("batches", [])
     raw_spans: list[dict] = []
@@ -144,7 +156,7 @@ def _map_spans(trace_data: dict) -> tuple[list[TransactionSpan], dict]:
                 span["_resource"] = resource
                 raw_spans.append(span)
 
-    if not raw_spans:
+    if not raw_spans or (tenant_id is not None and not _trace_matches_tenant(raw_spans, tenant_id)):
         return [], {}
 
     # Sort by startTimeUnixNano
@@ -287,7 +299,7 @@ async def search_traces(
         return None
 
 
-async def get_trace(trace_id: str) -> APITransaction | None:
+async def get_trace(trace_id: str, tenant_id: str | None = None) -> APITransaction | None:
     """Fetch a single trace from Tempo and map to APITransaction with span waterfall."""
     if not settings.TEMPO_ENABLED:
         return None
@@ -305,7 +317,7 @@ async def get_trace(trace_id: str) -> APITransaction | None:
             resp.raise_for_status()
 
         data = resp.json()
-        spans, root_info = _map_spans(data)
+        spans, root_info = _map_spans(data, tenant_id)
 
         if not spans:
             _cb_record_success()

@@ -30,7 +30,7 @@ class SmokeHandler(BaseHTTPRequestHandler):
             "/v1/tenants/demo/applications": (201, b'{"id":"stub-app"}'),
             "/v1/tenants/demo/applications/stub-app/subscribe/stub-api": (
                 201,
-                b'{"api_key":"stub-key"}',
+                b'{"api_key":"REPLACE_ME"}',
             ),
             "/apis/demo-api-smoke/get": (200, b"{}"),
             "/metrics": (200, b'proxy_requests_total{route="demo"} 1\n'),

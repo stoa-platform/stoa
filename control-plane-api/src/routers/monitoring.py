@@ -8,7 +8,7 @@ Data sources (priority order):
 
 import logging
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from ..auth import User, get_current_user
@@ -29,6 +29,8 @@ def _tenant_filter(user: User) -> str | None:
     """Extract tenant_id for filtering. cpi-admin sees all (None)."""
     if "cpi-admin" in user.roles:
         return None
+    if not user.tenant_id:
+        raise HTTPException(status_code=403, detail="Tenant context required")
     return user.tenant_id
 
 
@@ -101,8 +103,8 @@ async def list_transactions(
     Returns transaction summaries from OpenSearch or Tempo.
     Falls back to empty list when no data source is available.
     """
-    svc = _get_monitoring_service()
     tenant_id = _tenant_filter(user)
+    svc = _get_monitoring_service()
 
     # Source 1: OpenSearch otel-v1-apm-span-* (Data Prepper OTLP — CAB-1997)
     if svc and settings.OPENSEARCH_TRACES_ENABLED:
@@ -215,8 +217,8 @@ async def get_transaction(
     Includes all spans with timing and metadata.
     Checks OpenSearch first, then Tempo for trace detail.
     """
-    svc = _get_monitoring_service()
     tenant_id = _tenant_filter(user)
+    svc = _get_monitoring_service()
 
     # Source 1: OpenSearch otel-v1-apm-span-* (Data Prepper OTLP — CAB-1997)
     if svc and settings.OPENSEARCH_TRACES_ENABLED:
@@ -229,7 +231,7 @@ async def get_transaction(
             )
 
     # Source 2: Tempo (fallback — trace_id lookup)
-    trace = await tempo_service.get_trace(transaction_id)
+    trace = await tempo_service.get_trace(transaction_id, tenant_id=tenant_id)
     if trace is not None:
         return TransactionDetailWithDemoResponse(
             **trace.model_dump(),
@@ -237,7 +239,10 @@ async def get_transaction(
             source="tempo",
         )
 
-    # Not found in any source — return minimal empty response
+    if tenant_id is not None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+
+    # Preserve the empty detail response for cpi-admin.
     return TransactionDetailWithDemoResponse(
         id=transaction_id,
         trace_id=transaction_id,

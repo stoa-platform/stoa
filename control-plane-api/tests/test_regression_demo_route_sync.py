@@ -20,12 +20,16 @@ def test_regression_demo_route_sync_exposes_api_id_for_smoke_polling() -> None:
             "api_id": "demo-api-smoke",
             "api_name": "demo-api-smoke",
             "backend_url": "http://mock-backend:9090",
+            "spec_hash": "demo-spec-hash",
         },
         tenant_id="demo",
     )
 
+    assert route["id"] == "catalog-id"
     assert route["api_id"] == "demo-api-smoke"
     assert route["path_prefix"] == "/apis/demo-api-smoke"
+    assert route["spec_hash"] == "demo-spec-hash"
+    assert route["require_auth"] is True
 
 
 def test_regression_demo_route_sync_bridges_legacy_deployment_endpoint(

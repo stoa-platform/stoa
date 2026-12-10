@@ -131,6 +131,7 @@ class GatewayRouteItem(BaseModel):
     spec_hash: str = ""
     openapi_spec: dict | None = None
     activated: bool = True
+    require_auth: bool = True
     generation: int = 1
 
 

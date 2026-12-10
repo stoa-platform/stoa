@@ -135,7 +135,7 @@ class TestTransactionDetailTenantFilter:
 
         client = TestClient(app_with_tenant_admin)
         resp = client.get("/v1/monitoring/transactions/some-trace-id")
-        assert resp.status_code == 200
+        assert resp.status_code == 404
 
         call_kwargs = mock_svc.get_transaction_from_spans.call_args.kwargs
         assert call_kwargs.get("tenant_id") == "acme"

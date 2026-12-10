@@ -13259,6 +13259,11 @@
             "title": "Path Prefix",
             "type": "string"
           },
+          "require_auth": {
+            "default": true,
+            "title": "Require Auth",
+            "type": "boolean"
+          },
           "spec_hash": {
             "default": "",
             "title": "Spec Hash",

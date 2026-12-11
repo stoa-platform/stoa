@@ -145,6 +145,9 @@ demo_compose() (
 record() {
     # record ID STATUS DETAIL
     local id="$1" status="$2" detail="${3:-}"
+    if [[ "$id" == "AT-4" ]]; then
+        AT4_STATUS="$status"
+    fi
     TOTAL=$((TOTAL + 1))
     if [[ "$status" == "PASS" ]]; then
         PASSED=$((PASSED + 1))
@@ -567,6 +570,7 @@ JSON
 # ── AT-4 Gateway call ───────────────────────────────────────────────────────
 
 at4_gateway_call() {
+    AT4_STATUS="SKIP"
     log ""
     log "=== AT-4  Call API via gateway ==="
     at_filter_match 4 || { log "  (skipped by AT filter)"; return 0; }
@@ -605,6 +609,11 @@ at4_gateway_call() {
 
     if [[ "$status" == "200" ]]; then
         LAST_REQUEST_ID="$(grep -i '^x-stoa-request-id:' "$hdr_file" | awk '{print $2}' | tr -d '\r' || true)"
+        if [[ -z "$LAST_REQUEST_ID" ]] && ! mock_allowed; then
+            record "AT-4" "FAIL" "${DEMO_ENDPOINT_METHOD} ${DEMO_GATEWAY_PATH} HTTP 200, no request ID header"
+            rm -f "$hdr_file" "$body_file"
+            return 1
+        fi
         record "AT-4" "PASS" "${DEMO_ENDPOINT_METHOD} ${DEMO_GATEWAY_PATH} HTTP 200, request_id=${LAST_REQUEST_ID:-n/a}"
         rm -f "$hdr_file" "$body_file"
         return 0
@@ -627,6 +636,11 @@ at5_observable() {
     log ""
     log "=== AT-5  Observable proof ==="
     at_filter_match 5 || { log "  (skipped by AT filter)"; return 0; }
+
+    if ! mock_allowed && [[ "${AT4_STATUS:-}" != "PASS" ]]; then
+        record "AT-5" "FAIL" "depends on AT-4"
+        return 1
+    fi
 
     local metrics="" counter="" value=""
     for _ in 1 2 3; do
@@ -669,11 +683,25 @@ at5_observable() {
     fi
 
     local log_proof="no-log-check"
-    # If running in compose, try to correlate with docker logs
-    if command -v docker >/dev/null 2>&1 && [[ -n "$LAST_REQUEST_ID" ]]; then
-        if demo_compose logs stoa-gateway 2>&1 | grep -q "$LAST_REQUEST_ID"; then
-            log_proof="request_id matched in docker logs"
+    if mock_allowed; then
+        # Simulated mode keeps the optional compose correlation; no-log-check may pass.
+        if command -v docker >/dev/null 2>&1 && [[ -n "$LAST_REQUEST_ID" ]]; then
+            if demo_compose logs stoa-gateway 2>&1 | grep -q "$LAST_REQUEST_ID"; then
+                log_proof="request_id matched in docker logs"
+            fi
         fi
+    else
+        local log_cmd="${GATEWAY_LOG_CMD:-docker compose logs --no-log-prefix gateway}"
+        local log_output=""
+        if ! log_output="$(cd -- "$REPO_ROOT/deploy/docker-compose" && bash -c "$log_cmd" 2>&1)"; then
+            record "AT-5" "FAIL" "gateway log source unavailable (${log_cmd})"
+            return 1
+        fi
+        if [[ -z "$LAST_REQUEST_ID" ]] || ! grep -Fq -- "$LAST_REQUEST_ID" <<< "$log_output"; then
+            record "AT-5" "FAIL" "request id not found in gateway logs"
+            return 1
+        fi
+        log_proof="request_id matched in gateway logs"
     fi
 
     record "AT-5" "PASS" "counter=${counter%%\{*}, value=${value}, log=${log_proof}"

@@ -837,7 +837,10 @@ at_mcp_attestation() {
         return 1
     fi
 
-    local DEMO_ADMIN_TOKEN="${DEMO_MCP_TOKEN:-$DEMO_ADMIN_TOKEN}" DEMO_MODE_HEADER=false
+    local DEMO_ADMIN_TOKEN="$DEMO_ADMIN_TOKEN" DEMO_MODE_HEADER=false
+    if [[ -n "${DEMO_MCP_TOKEN:-}" ]]; then
+        DEMO_ADMIN_TOKEN="$DEMO_MCP_TOKEN"
+    fi
     if [[ -z "$DEMO_ADMIN_TOKEN" ]]; then
         record "AT-MCP" "FAIL" "MCP bearer credential required (set DEMO_MCP_TOKEN)"
         return 1

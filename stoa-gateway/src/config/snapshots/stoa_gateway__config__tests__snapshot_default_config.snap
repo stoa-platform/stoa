@@ -8,6 +8,7 @@ expression: "Config::default()"
   "mcp_server_id": null,
   "mcp_tool_server_ids": {},
   "allow_legacy_tenant_claim": false,
+  "rest_default_deny": true,
   "jwt_secret": null,
   "jwt_issuer": null,
   "keycloak_url": null,

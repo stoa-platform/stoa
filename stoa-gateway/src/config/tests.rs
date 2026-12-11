@@ -17,6 +17,24 @@ fn test_default_config() {
     assert_eq!(config.host, "0.0.0.0");
     assert_eq!(config.mcp_session_ttl_minutes, 30);
     assert_eq!(config.audit_spool_high_water_pct, 80);
+    assert!(config.rest_default_deny);
+}
+
+#[test]
+#[allow(clippy::result_large_err)] // Figment's Jail callback returns figment::Error.
+fn rest_default_deny_loads_yaml_and_env_override() {
+    Jail::expect_with(|jail| {
+        jail.clear_env();
+        jail.create_file("config.yaml", "rest_default_deny: false\n")?;
+        let config = Config::load().expect("load YAML override");
+        assert!(!config.rest_default_deny);
+
+        jail.create_file("config.yaml", "rest_default_deny: true\n")?;
+        jail.set_env("STOA_REST_DEFAULT_DENY", "false");
+        let config = Config::load().expect("load env override");
+        assert!(!config.rest_default_deny);
+        Ok(())
+    });
 }
 
 #[test]

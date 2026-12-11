@@ -24,7 +24,10 @@ jobs:
     timeout-minutes: 35
     env:
       STOA_DISABLE_AUTH: "false"
-      DEMO_MODE_HEADER: "false"
+      STOA_AUTO_REGISTER: "true"
+      # The subscribe response includes the cleartext key only with this header.
+      # Authentication stays enabled; the header is not a mock verdict.
+      DEMO_MODE_HEADER: "true"
       MOCK_MODE: none
       DRY_RUN_CONTRACT: "0"
       AT: "1,2,3,4,5"
@@ -179,13 +182,32 @@ jobs:
       - name: Run real demo smoke
         shell: bash
         env:
-          # Published compose instance name (STOA_INSTANCE_NAME default).
-          GATEWAY_ID: gateway-demo
+          # Control Plane stores {hostname}-{mode}-{environment}.
+          GATEWAY_ID: gateway-demo-edge-mcp-dev
+          ROUTE_SYNC_GRACE_SECS: "60"
         run: |
           set -uo pipefail
 
-          if [[ -z ${DEMO_ADMIN_TOKEN:-} || ${DEMO_MODE_HEADER} != false || ${STOA_DISABLE_AUTH} != false ]]; then
+          if [[ -z ${DEMO_ADMIN_TOKEN:-} || ${STOA_DISABLE_AUTH} != false ]]; then
             echo "::error::smoke requires a real identity with authentication enabled"
+            exit 1
+          fi
+
+          ready=0
+          for _ in $(seq 1 30); do
+            code=$(curl -sS -o /tmp/gateways.json -w '%{http_code}' \
+              -H "Authorization: Bearer ${DEMO_ADMIN_TOKEN}" \
+              "${API_URL}/v1/admin/gateways?environment=dev&page_size=100" || echo 000)
+            if [[ $code == 200 ]] && jq -e --arg name "$GATEWAY_ID" \
+              '.items[]? | select(.name == $name and .enabled != false)' /tmp/gateways.json >/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          rm -f /tmp/gateways.json
+          if [[ $ready != 1 ]]; then
+            echo "::error::registered gateway ${GATEWAY_ID} was not found"
             exit 1
           fi
 

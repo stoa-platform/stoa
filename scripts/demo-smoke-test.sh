@@ -21,7 +21,7 @@
 #   DEMO_GATEWAY_PATH    /apis/${DEMO_API_NAME}/get (derived from UAC when DEMO_UAC_CONTRACT is set)
 #   TENANT_ID            demo
 #   GATEWAY_ID           gateway-demo
-#   DEMO_ADMIN_TOKEN     Admin JWT (required for real mode)
+#   DEMO_ADMIN_TOKEN     Admin JWT (optional with demo-mode auth bypass)
 #   DEMO_GATEWAY_KEY     ${GATEWAY_API_KEY} (key listed in cp-api GATEWAY_API_KEYS; empty → internal endpoints answer 401/503)
 #   DEMO_MODE_HEADER     false (set to true to send X-Demo-Mode: true)
 #   ROUTE_SYNC_GRACE_SECS 30
@@ -31,7 +31,7 @@
 #   OBS_VISIBILITY_CHECK auto (auto | off)
 #   GRAFANA_URL          http://localhost:3001
 #   GRAFANA_USER         admin
-#   GRAFANA_PASSWORD     admin
+#   GRAFANA_PASSWORD     empty (skips the optional observability UI check)
 #   CONSOLE_URL          http://localhost:3000
 #   PORTAL_URL           http://localhost:3002
 #
@@ -74,7 +74,7 @@ DRY_RUN_CONTRACT="${DRY_RUN_CONTRACT:-0}"
 OBS_VISIBILITY_CHECK="${OBS_VISIBILITY_CHECK:-auto}" # auto | off
 GRAFANA_URL="${GRAFANA_URL:-http://localhost:3001}"
 GRAFANA_USER="${GRAFANA_USER:-admin}"
-GRAFANA_PASSWORD="${GRAFANA_PASSWORD:?GRAFANA_PASSWORD is required}"
+GRAFANA_PASSWORD="${GRAFANA_PASSWORD:-}"
 CONSOLE_URL="${CONSOLE_URL:-http://localhost:3000}"
 PORTAL_URL="${PORTAL_URL:-http://localhost:3002}"
 QUIET="${QUIET:-0}"
@@ -136,6 +136,11 @@ at_filter_match() {
     local n="$1"
     [[ ",${AT_FILTER}," == *",${n},"* ]]
 }
+
+demo_compose() (
+    cd -- "$REPO_ROOT/deploy/docker-compose" || return
+    docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo "$@"
+)
 
 record() {
     # record ID STATUS DETAIL
@@ -666,7 +671,7 @@ at5_observable() {
     local log_proof="no-log-check"
     # If running in compose, try to correlate with docker logs
     if command -v docker >/dev/null 2>&1 && [[ -n "$LAST_REQUEST_ID" ]]; then
-        if docker logs stoa-gateway 2>&1 | grep -q "$LAST_REQUEST_ID"; then
+        if demo_compose logs stoa-gateway 2>&1 | grep -q "$LAST_REQUEST_ID"; then
             log_proof="request_id matched in docker logs"
         fi
     fi
@@ -683,6 +688,9 @@ at5b_observability_visibility() {
 
     if [[ "$OBS_VISIBILITY_CHECK" == "off" ]]; then
         note "INFO" "AT-5b skipped (OBS_VISIBILITY_CHECK=off)"
+        return 0
+    elif [[ -z "$GRAFANA_PASSWORD" ]]; then
+        note "INFO" "AT-5b skipped (GRAFANA_PASSWORD is empty)"
         return 0
     fi
 

@@ -1,96 +1,71 @@
-name: Demo Smoke Observation
+name: Demo Smoke (real)
 
 on:
-  # Observation only: run after merge, nightly, or on demand.
+  pull_request:
+    branches:
+      - main
+  merge_group:
   push:
     branches:
       - main
-    paths-ignore:
-      - 'docs/**'
-      - '**/docs/**'
-      - '**/*.md'
-      - '**/*.mdx'
-      - '.claude/**'
-  schedule:
-    - cron: '17 3 * * *' # Daily at 03:17 UTC
   workflow_dispatch:
-    inputs:
-      blocking:
-        description: "Fail the job when the demo smoke fails"
-        required: false
-        default: "false"
-        type: choice
-        options:
-          - "false"
-          - "true"
+
+concurrency:
+  group: demo-smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
   demo-smoke:
-    name: Demo Smoke (observation)
+    name: Demo Smoke (real)
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
-      DEMO_SMOKE_BLOCKING: ${{ inputs.blocking || vars.DEMO_SMOKE_BLOCKING || 'false' }}
-      STOA_DISABLE_AUTH: "true"
-      DEMO_MODE_HEADER: "true"
+      STOA_DISABLE_AUTH: "false"
+      DEMO_MODE_HEADER: "false"
+      MOCK_MODE: none
+      DRY_RUN_CONTRACT: "0"
+      AT: "1,2,3,4,5"
+      API_URL: http://localhost:8000
       GATEWAY_URL: http://localhost:8081
+      MOCK_BACKEND_URL: http://localhost:19090
+      GATEWAY_ID: gateway-demo
+      DEMO_UAC_CONTRACT: specs/uac/demo-httpbin.uac.json
+      DEMO_TENANT_ID: demo-tenant
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
 
-      - name: Generate isolated Compose credentials
-        id: compose-ci-inputs
+      - name: Start published demo images
         shell: bash
         run: |
           set -euo pipefail
-          for name in \
-            DEMO_DEMO_ORG_ALPHA_DEMO_ALPHA_PASSWORD \
-            DEMO_DEMO_ORG_BETA_DEMO_BETA_PASSWORD \
-            DEMO_IDP_SOURCE_ALPHA_ALICE_ALPHA_PASSWORD \
-            DEMO_IDP_SOURCE_ALPHA_BOB_ALPHA_PASSWORD \
-            DEMO_IDP_SOURCE_BETA_CAROL_BETA_PASSWORD \
-            DEMO_IDP_SOURCE_BETA_DAVE_BETA_PASSWORD \
-            E2E_DPOP_CLIENT_SECRET \
-            FEDERATION_ALPHA_BROKER_SECRET \
-            FEDERATION_DEMO_CLIENT_SECRET \
-            GATEWAY_API_KEY \
-            GRAFANA_PASSWORD \
-            IDENTITY_GOVERNANCE_CLIENT_SECRET \
-            KEYCLOAK_ADMIN_PASSWORD \
-            KEYCLOAK_CLIENT_SECRET \
-            LDAP_ADMIN_PASSWORD \
-            MCP_KEYCLOAK_CLIENT_SECRET \
-            OAUTH2_PROXY_CLIENT_SECRET \
-            OPENSEARCH_ADMIN_PASSWORD \
-            OPENSEARCH_DASHBOARDS_PASSWORD \
-            OPENSEARCH_LOGWRITER_PASSWORD \
-            OPENSEARCH_OIDC_CLIENT_SECRET \
-            POSTGRES_PASSWORD
-          do
-            value="Ci-$(openssl rand -hex 24)Aa1!"
-            echo "::add-mask::$value"
-            printf '%s=%s\n' "$name" "$value" >> "$GITHUB_ENV"
-            if [[ "$name" == "OPENSEARCH_ADMIN_PASSWORD" ]]; then
-              printf 'OPENSEARCH_PASSWORD=%s\n' "$value" >> "$GITHUB_ENV"
-            fi
-          done
+          umask 077
+          ./scripts/demo/demo-up.sh
+          cd deploy/docker-compose
+          trap 'rm -f /tmp/demo-compose.json' EXIT
+          docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo config --format json >/tmp/demo-compose.json
+          python3 -c 'import json,re,sys; from pathlib import Path; d=json.loads(Path("/tmp/demo-compose.json").read_text()); pin=re.compile(r"@sha256:[0-9a-f]{64}$"); sv=d["services"]; bad=[n for n,s in sv.items() if (not sv) or ("build" in s) or (pin.search(s.get("image") or "") is None)]; sys.exit("published image set is not verified: "+", ".join(bad)) if bad or not sv else print("verified", len(sv), "published images")'
+          ids=$(docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo ps --all --quiet)
+          [[ -n "$ids" ]]
+          while IFS= read -r id; do
+            [[ -n "$id" ]] || continue
+            ref=$(docker inspect --format '{{.Config.Image}}' "$id")
+            [[ $ref == *@sha256:* ]] || { echo "::error::container is not a published digest (${ref})"; exit 1; }
+          done <<< "$ids"
 
       - name: Boot demo smoke stack
         shell: bash
         run: |
           set -euo pipefail
 
-          docker compose -f deploy/docker-compose/docker-compose.yml --profile demo up --build -d \
-            postgres keycloak control-plane-api stoa-gateway mock-backend
-
           for url in \
             "http://localhost:8000/health" \
             "http://localhost:8081/health" \
-            "http://localhost:9090/ping"
+            "http://localhost:19090/ping"
           do
             ok=0
             for attempt in {1..90}; do
@@ -103,32 +78,128 @@ jobs:
               sleep 5
             done
             if [[ "$ok" != "1" ]]; then
-              echo "::warning::Demo stack readiness probe did not reach 200 for $url"
+              echo "::error::Demo stack readiness probe did not reach 200 for $url"
+              exit 1
             fi
           done
 
-          docker compose -f deploy/docker-compose/docker-compose.yml --profile demo ps
+      - name: Issue real demo identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          cd deploy/docker-compose
+          trap 'rm -f /tmp/kc-admin.json /tmp/kc-client.json /tmp/kc-user.json /tmp/demo-admin.token demo-users.txt' EXIT
+          mask() {
+            local value=$1
+            value=${value//'%'/'%25'}
+            value=${value//$'\r'/'%0D'}
+            value=${value//$'\n'/'%0A'}
+            printf '%s\n' "::add-mask::${value}"
+          }
+          while IFS= read -r line; do
+            case "$line" in ''|\#*) continue ;; esac
+            value=${line#*=}
+            [[ ${#value} -ge 16 ]] || continue
+            mask "$value"
+          done < .env
+          set -a
+          # shellcheck disable=SC1091
+          . ./.env
+          set +a
+          export KEYCLOAK_ADMIN="${KEYCLOAK_ADMIN:-admin}"
+          export KEYCLOAK_URL="${KEYCLOAK_URL:-http://localhost:${PORT_KEYCLOAK:-8080}}"
+          export DEMO_TENANT_ID="${DEMO_TENANT_ID:-demo-tenant}"
+          python3 scripts/demo_users.py
+          demo_password=$(awk -F '\t' '$1=="demo-admin"{print $2; exit}' demo-users.txt)
+          [[ -n $demo_password ]]
+          mask "$demo_password"
+          ok=0
+          for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            code=$(curl -sS -o /tmp/kc-admin.json -w '%{http_code}' -X POST \
+              "$KEYCLOAK_URL/realms/master/protocol/openid-connect/token" \
+              -H 'Content-Type: application/x-www-form-urlencoded' \
+              --data-urlencode grant_type=password \
+              --data-urlencode client_id=admin-cli \
+              --data-urlencode "username=${KEYCLOAK_ADMIN}" \
+              --data-urlencode "password=${KEYCLOAK_ADMIN_PASSWORD}" || echo 000)
+            if [[ $code == 200 ]]; then ok=1; break; fi
+            if [[ $code != 000 ]]; then
+              echo "::error::Keycloak admin login failed (HTTP ${code})"
+              exit 1
+            fi
+            sleep 5
+          done
+          [[ $ok == 1 ]]
+          kc_admin=$(jq -er .access_token /tmp/kc-admin.json)
+          mask "$kc_admin"
+          rm -f /tmp/kc-admin.json
+          curl -fsS -H "Authorization: Bearer ${kc_admin}" \
+            "$KEYCLOAK_URL/admin/realms/stoa/clients?clientId=control-plane-ui" -o /tmp/kc-client.json
+          client_uuid=$(jq -er '.[0].id' /tmp/kc-client.json)
+          client_url="$KEYCLOAK_URL/admin/realms/stoa/clients/${client_uuid}"
+          curl -fsS -H "Authorization: Bearer ${kc_admin}" "$client_url" -o /tmp/kc-client.json
+          python3 -c 'import json; from pathlib import Path; p=Path("/tmp/kc-client.json"); d=json.loads(p.read_text()); d["directAccessGrantsEnabled"]=True; p.write_text(json.dumps(d))'
+          curl -fsS -o /dev/null -X PUT -H "Authorization: Bearer ${kc_admin}" \
+            -H 'Content-Type: application/json' --data-binary @/tmp/kc-client.json "$client_url"
+          code=$(curl -sS -o /tmp/kc-user.json -w '%{http_code}' -X POST \
+            "$KEYCLOAK_URL/realms/stoa/protocol/openid-connect/token" \
+            -H 'Content-Type: application/x-www-form-urlencoded' \
+            --data-urlencode grant_type=password \
+            --data-urlencode client_id=control-plane-ui \
+            --data-urlencode username=demo-admin \
+            --data-urlencode "password=${demo_password}" \
+            --data-urlencode scope=openid || echo 000)
+          [[ $code == 200 ]] || { echo "::error::demo-admin token request failed (HTTP ${code})"; exit 1; }
+          python3 -c 'import base64, json, os, sys
+          from pathlib import Path
+          raw = json.loads(Path("/tmp/kc-user.json").read_text())["access_token"]
+          part = raw.split(".")[1]
+          part += "=" * ((-len(part)) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(part))
+          roles = claims.get("realm_access", {}).get("roles", [])
+          issuer = os.environ["KEYCLOAK_URL"].rstrip("/") + "/realms/stoa"
+          if (claims.get("preferred_username") != "demo-admin"
+                  or claims.get("tenant_id") != os.environ["DEMO_TENANT_ID"]
+                  or "tenant-admin" not in roles
+                  or claims.get("iss") != issuer):
+              sys.exit("token is not a real demo-tenant tenant-admin identity")
+          print("identity=demo-admin tenant=" + claims["tenant_id"] + " role=tenant-admin")
+          Path("/tmp/demo-admin.token").write_text(raw)
+          '
+          python3 -c 'import json; from pathlib import Path; p=Path("/tmp/kc-client.json"); d=json.loads(p.read_text()); d["directAccessGrantsEnabled"]=False; p.write_text(json.dumps(d))'
+          curl -fsS -o /dev/null -X PUT -H "Authorization: Bearer ${kc_admin}" \
+            -H 'Content-Type: application/json' --data-binary @/tmp/kc-client.json "$client_url" || true
+          token=$(cat /tmp/demo-admin.token)
+          mask "$token"
+          printf 'DEMO_ADMIN_TOKEN=%s\n' "$token" >> "$GITHUB_ENV"
+          printf 'GATEWAY_API_KEY=%s\n' "$GATEWAY_API_KEY" >> "$GITHUB_ENV"
 
-      - name: Run demo smoke in observation mode
-        id: smoke
+      - name: Run real demo smoke
         shell: bash
         env:
-          # Keep the Compose instance name unchanged; target its registered CP name.
-          GATEWAY_ID: gateway-demo-edge-mcp-dev
+          # Published compose instance name (STOA_INSTANCE_NAME default).
+          GATEWAY_ID: gateway-demo
         run: |
           set -uo pipefail
+
+          if [[ -z ${DEMO_ADMIN_TOKEN:-} || ${DEMO_MODE_HEADER} != false || ${STOA_DISABLE_AUTH} != false ]]; then
+            echo "::error::smoke requires a real identity with authentication enabled"
+            exit 1
+          fi
 
           mkdir -p artifacts/demo-smoke
           SYNTAX_LOG="artifacts/demo-smoke/bash-n.log"
           SMOKE_LOG="artifacts/demo-smoke/demo-smoke.log"
           TAIL_LOG="artifacts/demo-smoke/demo-smoke-tail.log"
 
-          echo "## Demo Smoke Observation" >> "$GITHUB_STEP_SUMMARY"
+          echo "## Demo Smoke (real)" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "| Field | Value |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
-          echo "| Blocking mode | \`${DEMO_SMOKE_BLOCKING}\` |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| Command | \`./scripts/demo-smoke-test.sh --no-observability-ui\` |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Identity | real Keycloak user |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Command | \`DEMO_UAC_CONTRACT=${DEMO_UAC_CONTRACT} ./scripts/demo-smoke-test.sh --no-observability-ui\` |" >> "$GITHUB_STEP_SUMMARY"
           echo "| GATEWAY_URL | \`${GATEWAY_URL}\` |" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
 
@@ -168,15 +239,27 @@ jobs:
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
 
-          if [[ "$DEMO_SMOKE_BLOCKING" == "true" ]]; then
-            if [[ "$SYNTAX_EXIT" -ne 0 || "$SMOKE_EXIT" -ne 0 ]]; then
-              echo "::error::Demo smoke blocking mode failed (bash-n=${SYNTAX_EXIT}, smoke=${SMOKE_EXIT})"
+          if [[ "$SYNTAX_EXIT" -ne 0 || "$SMOKE_EXIT" -ne 0 ]]; then
+            echo "::error::demo smoke failed (bash-n=${SYNTAX_EXIT}, smoke=${SMOKE_EXIT}, verdict=${VERDICT})"
+            exit 1
+          fi
+          if [[ "$VERDICT" != "Verdict: REAL_PASS — DEMO READY" ]]; then
+            echo "::error::expected REAL_PASS, got ${VERDICT}"
+            exit 1
+          fi
+          if grep -Eq '^[[:space:]]*\[(MOCK|FAIL)\]|skipped by AT filter|AT-LLM skipped|Verdict: (MOCK_PASS|CONTRACT_DRY_RUN)' "$SMOKE_LOG"; then
+            echo "::error::skipped assertion or simulated verdict"
+            exit 1
+          fi
+          for id in UAC AT-0 AT-1 AT-2 AT-3 AT-4 AT-5 AT-LLM; do
+            if ! grep -Eq "^[[:space:]]*\\[PASS\\] ${id}([[:space:]]|$)" "$SMOKE_LOG"; then
+              echo "::error::mandatory assertion ${id} did not pass"
               exit 1
             fi
-          fi
-
-          if [[ "$SMOKE_EXIT" -ne 0 ]]; then
-            echo "::notice::Demo smoke is observation-only for now: ${VERDICT}; blocker=${BLOCKER}; exit=${SMOKE_EXIT}"
+          done
+          if ! grep -F 'MOCK_MODE=none' "$SMOKE_LOG" >/dev/null || ! grep -F 'DRY_RUN_CONTRACT=0' "$SMOKE_LOG" >/dev/null; then
+            echo "::error::smoke did not run in real mode"
+            exit 1
           fi
 
       - name: Upload demo smoke logs
@@ -189,13 +272,15 @@ jobs:
 
       - name: Dump demo stack logs
         if: always()
+        working-directory: deploy/docker-compose
         shell: bash
         run: |
-          docker compose -f deploy/docker-compose/docker-compose.yml --profile demo logs --tail=120 \
-            control-plane-api stoa-gateway mock-backend || true
+          docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo logs --tail=120 \
+            control-plane-api stoa-gateway mock-backend keycloak || true
 
       - name: Stop demo smoke stack
         if: always()
+        working-directory: deploy/docker-compose
         shell: bash
         run: |
-          docker compose -f deploy/docker-compose/docker-compose.yml --profile demo down -v --remove-orphans
+          docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo down -v --remove-orphans

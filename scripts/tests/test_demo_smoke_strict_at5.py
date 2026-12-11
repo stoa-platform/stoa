@@ -36,7 +36,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path.endswith("/applications"):
             self._send(201, b'{"id":"stub-app"}')
         elif "/subscribe/" in path:
-            self._send(201, b'{"id":"stub-sub","api_key":"stoa_test_key"}')
+            self._send(201, b'{"id":"stub-sub","api_key":"REPLACE_ME"}')
         else:
             self._send(200, b"{}")
 

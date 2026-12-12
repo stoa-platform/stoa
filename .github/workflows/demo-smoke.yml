@@ -172,8 +172,10 @@ jobs:
           Path("/tmp/demo-admin.token").write_text(raw)
           '
           python3 -c 'import json; from pathlib import Path; p=Path("/tmp/kc-client.json"); d=json.loads(p.read_text()); d["directAccessGrantsEnabled"]=False; p.write_text(json.dumps(d))'
-          curl -fsS -o /dev/null -X PUT -H "Authorization: Bearer ${kc_admin}" \
-            -H 'Content-Type: application/json' --data-binary @/tmp/kc-client.json "$client_url" || true
+          if ! curl -fsS -o /dev/null -X PUT -H "Authorization: Bearer ${kc_admin}" \
+            -H 'Content-Type: application/json' --data-binary @/tmp/kc-client.json "$client_url"; then
+            echo "::warning::failed to restore directAccessGrantsEnabled; stack is ephemeral"
+          fi
           token=$(cat /tmp/demo-admin.token)
           mask "$token"
           printf 'DEMO_ADMIN_TOKEN=%s\n' "$token" >> "$GITHUB_ENV"

@@ -147,6 +147,7 @@ def test_gateway_logs_use_compose_service(run_smoke, tmp_path):
         "--profile",
         "demo",
         "logs",
+        "--no-log-prefix",
         "stoa-gateway",
     ]
 

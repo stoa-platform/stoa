@@ -691,17 +691,24 @@ at5_observable() {
             fi
         fi
     else
-        local log_cmd="${GATEWAY_LOG_CMD:-docker compose logs --no-log-prefix gateway}"
         local log_output=""
-        if ! log_output="$(cd -- "$REPO_ROOT/deploy/docker-compose" && bash -c "$log_cmd" 2>&1)"; then
-            record "AT-5" "FAIL" "gateway log source unavailable (${log_cmd})"
-            return 1
+        if [[ -n "${GATEWAY_LOG_CMD:-}" ]]; then
+            if ! log_output="$(cd -- "$REPO_ROOT/deploy/docker-compose" && bash -c "$GATEWAY_LOG_CMD" 2>&1)"; then
+                record "AT-5" "FAIL" "gateway log source unavailable (${GATEWAY_LOG_CMD})"
+                return 1
+            fi
+            log_proof="request_id matched in gateway logs"
+        else
+            if ! log_output="$(demo_compose logs --no-log-prefix stoa-gateway 2>&1)"; then
+                record "AT-5" "FAIL" "gateway log source unavailable (demo_compose logs --no-log-prefix stoa-gateway)"
+                return 1
+            fi
+            log_proof="request_id matched in docker logs"
         fi
         if [[ -z "$LAST_REQUEST_ID" ]] || ! grep -Fq -- "$LAST_REQUEST_ID" <<< "$log_output"; then
             record "AT-5" "FAIL" "request id not found in gateway logs"
             return 1
         fi
-        log_proof="request_id matched in gateway logs"
     fi
 
     record "AT-5" "PASS" "counter=${counter%%\{*}, value=${value}, log=${log_proof}"

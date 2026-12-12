@@ -30,10 +30,11 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: stoa-platform/stoa-quickstart
-          # Pinned to the stoa-quickstart main commit of 2026-11-24 (stoa-quickstart#8,
-          # no release tag). Keep in sync with DX_QUICKSTART_SHA in
+          # TEMPORARY pin: head of stoa-quickstart#9 (not merged yet, 2026-12-04).
+          # Replace with the merge commit SHA of that PR before this PR is marked
+          # ready. Keep in sync with DX_QUICKSTART_SHA in
           # .github/scripts/run-dx-benchmark.sh, which refuses any other commit.
-          ref: 86b7581acf9f52fc08bb559990f7e6b0eb62cc55
+          ref: c95dc0c1328d5bc565e1070d5fad47ce410b03b9
           path: stoa-quickstart
           persist-credentials: false
 

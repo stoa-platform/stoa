@@ -4,6 +4,8 @@ Start the control plane and STOA Gateway, declare one API, and check that the ga
 
 Publisher: CAB Ingénierie — France. License: Apache 2.0.
 
+For the full platform on published images, follow the [local demo runbook](../docs/runbooks/demo-local.md).
+
 ## Prerequisites
 
 | Tool | Requirement |
@@ -44,7 +46,7 @@ Third-party images and the control plane image are pinned by digest. None use a 
 
 The gateway container is built from this repository with the default features: no Kafka and no Pingora. Compose builds it locally under its default project image name; it is not a pull of a registry image, and its version is the crate version in `stoa-gateway/Cargo.toml`. The image on GHCR is built with Pingora, and that proxy closes the connection when it forwards the quickstart call, so this stack does not pull it.
 
-Demo passwords in the compose file are the placeholder `placeholder-only`. They are not production credentials. `verify.sh` generates the caller client secret when it runs and does not print it.
+The Compose file uses placeholder bootstrap passwords for this isolated check. `verify.sh` generates the caller client secret at runtime and keeps it out of the output.
 
 ## R1 declaration is the gateway admin API
 

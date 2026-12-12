@@ -72,9 +72,8 @@ pub struct ApiRoute {
     /// Only URLs from untrusted sources (OAuth2 token endpoints, consumer-provided) need SSRF validation.
     #[serde(default)]
     pub trusted_backend: bool,
-    /// Contract-generated route explicitly opened to anonymous callers
-    /// (`public: true` on the contract). Only read when `contract_key` is set:
-    /// contract routes without JWT caller authentication answer 401 otherwise.
+    /// Allows anonymous access under the default access rule for published REST
+    /// and contract routes. Explicit caller authentication still applies.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub public: bool,
     /// Require caller authentication before proxying, regardless of `contract_key`.

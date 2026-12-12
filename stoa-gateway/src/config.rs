@@ -69,6 +69,12 @@ pub struct Config {
     #[serde(default)]
     pub allow_legacy_tenant_claim: bool,
 
+    /// Require caller authentication or `public: true` for published REST routes.
+    /// Defaults to true. Set `STOA_REST_DEFAULT_DENY=false` to restore legacy
+    /// access for published REST routes without a contract or explicit authentication.
+    #[serde(default = "default_true")]
+    pub rest_default_deny: bool,
+
     #[serde(default)]
     pub jwt_secret: Option<String>,
 

@@ -236,10 +236,8 @@ pub async fn dynamic_proxy(State(state): State<AppState>, mut request: Request<B
             .into_response();
     }
 
-    // A contract `jwt_validation` policy (from inboundAuth, or posted to
-    // /admin/policies for this route) fail-closes the REST proxy. Routes
-    // with no such policy stay unchanged. Classification `auth-jwt` is not
-    // this check — that list is advisory and log-only.
+    // Explicit authentication comes from require_auth, a JWT policy, or a
+    // per-consumer quota. Classification is advisory.
     let contract_key = route.contract_key.as_deref();
     let contract_quota = contract_key.filter(|_| published_rest).and_then(|key| {
         state
@@ -261,17 +259,17 @@ pub async fn dynamic_proxy(State(state): State<AppState>, mut request: Request<B
             record_proxy_status(response.status().as_u16());
             return *response;
         }
-    } else if contract_route_denies_by_default(&route) {
-        // Contract routes without caller authentication are deny-by-default.
-        // Opening them requires an explicit `public: true` on the contract.
+    } else if !route.public
+        && (contract_key.is_some() || (published_rest && state.config.rest_default_deny))
+    {
         warn!(
             route_id = %route.id,
-            "Contract route has no caller authentication and is not public"
+            "Route denied by default because it lacks caller authentication"
         );
         record_proxy_status(401);
         return bearer_unauthorized(
             "invalid_request",
-            "This route requires caller authentication (set inbound_auth on the contract, or public: true to allow anonymous access)",
+            "This route requires caller authentication (configure JWT authentication or set public: true to allow anonymous access)",
         );
     }
 
@@ -1171,18 +1169,6 @@ fn published_route_requires_jwt(state: &AppState, route: &crate::routes::ApiRout
     })
 }
 
-/// Contract-generated routes need caller authentication unless the contract
-/// explicitly opted in with `public: true`. Routes registered directly through
-/// `/admin/apis` (no `contract_key`) are not affected by this check.
-///
-/// Note: only routes with a `jwt_validation` policy validate a bearer and set
-/// an identity. A public contract route or an `/admin/apis` route without that
-/// policy has no identity, so it answers 401 whenever a route-level credential
-/// is configured for it (see the credential check in [`dynamic_proxy`]).
-fn contract_route_denies_by_default(route: &crate::routes::ApiRoute) -> bool {
-    route.contract_key.is_some() && !route.public
-}
-
 /// Validate the caller JWT before proxying a route that has `jwt_validation`.
 ///
 /// Missing validator, missing bearer, and invalid tokens all return 401 with
@@ -1494,19 +1480,87 @@ mod tests {
         let mut route = ping_route();
         route.id = "admin-ping".into();
         route.contract_key = None;
+        route.public = true;
         state.route_registry.upsert(route);
         let response = call(state, None).await;
         assert_ne!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
-    /// A route registered without a contract or a `jwt_validation` policy, but
-    /// with `require_auth`, served by `backend`.
-    fn require_auth_route(backend_uri: String) -> crate::routes::ApiRoute {
+    fn admin_ping_route(backend_uri: String) -> crate::routes::ApiRoute {
         let mut route = ping_route();
         route.id = "admin-ping".into();
         route.contract_key = None;
-        route.require_auth = true;
         route.backend_url = backend_uri;
+        route
+    }
+
+    async fn ping_backend() -> wiremock::MockServer {
+        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+
+        let backend = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200).set_body_string("pong"))
+            .mount(&backend)
+            .await;
+        backend
+    }
+
+    #[tokio::test]
+    async fn route_without_auth_policy_is_401_by_default() {
+        let backend = ping_backend().await;
+        let state = AppState::new(crate::config::Config::default());
+        state.route_registry.upsert(admin_ping_route(backend.uri()));
+
+        let response = call(state, None).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(www_authenticate(&response).contains("error=\"invalid_request\""));
+        assert!(backend.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn public_route_stays_open() {
+        let backend = ping_backend().await;
+        let state = AppState::new(crate::config::Config::default());
+        let mut route = admin_ping_route(backend.uri());
+        route.public = true;
+        state.route_registry.upsert(route);
+
+        let response = call(state, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), b"pong");
+    }
+
+    #[tokio::test]
+    async fn default_deny_can_be_switched_off() {
+        let backend = ping_backend().await;
+        let state = AppState::new(crate::config::Config {
+            rest_default_deny: false,
+            ..crate::config::Config::default()
+        });
+        state.route_registry.upsert(admin_ping_route(backend.uri()));
+
+        let response = call(state.clone(), None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), b"pong");
+
+        let mut contract_route = ping_route();
+        contract_route.id = "admin-ping".into();
+        state.route_registry.upsert(contract_route);
+        let response = call(state, None).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// A route registered without a contract or a `jwt_validation` policy, but
+    /// with `require_auth`, served by `backend`.
+    fn require_auth_route(backend_uri: String) -> crate::routes::ApiRoute {
+        let mut route = admin_ping_route(backend_uri);
+        route.require_auth = true;
         route
     }
 
@@ -1612,6 +1666,7 @@ mod tests {
         route.id = "admin-ping".into();
         route.contract_key = None;
         route.backend_url = backend.uri();
+        route.public = true;
         state.credential_store.upsert(route_credential(&route.id));
         state.route_registry.upsert(route);
 
@@ -1628,6 +1683,7 @@ mod tests {
         let mut route = ping_route();
         route.id = "admin-lb-ping".into();
         route.contract_key = None;
+        route.public = true;
         route.upstreams = vec![crate::lb::Upstream {
             url: upstream_url.into(),
             weight: 1,

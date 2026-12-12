@@ -8,7 +8,7 @@ def map_api_spec_to_stoa(api_spec: dict, tenant_id: str) -> dict:
 
     The stoa-gateway admin API expects:
     {id, name, tenant_id, path_prefix, backend_url, methods, spec_hash,
-     openapi_spec (optional), activated}
+     openapi_spec (optional), activated, require_auth}
     """
     api_name = api_spec.get("api_name", api_spec.get("apiName", "unknown"))
     api_id = api_spec.get("api_id", api_name)
@@ -22,6 +22,7 @@ def map_api_spec_to_stoa(api_spec: dict, tenant_id: str) -> dict:
         "methods": api_spec.get("methods", ["GET", "POST", "PUT", "DELETE"]),
         "spec_hash": api_spec.get("spec_hash", ""),
         "activated": api_spec.get("activated", True),
+        "require_auth": True,
     }
     # Pass through raw OpenAPI spec for outbound-only delivery to on-premise gateways (CAB-1929)
     if api_spec.get("openapi_spec") is not None:

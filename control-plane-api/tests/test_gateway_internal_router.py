@@ -699,6 +699,16 @@ class TestListGatewayRoutes:
         assert routes[0]["generation"] == 1
         assert routes[0]["spec_hash"] == "abc123"
         assert routes[0]["openapi_spec"] is None
+        assert routes[0]["require_auth"] is True
+
+    def test_route_item_requires_auth_by_default(self):
+        from src.routers.gateway_internal import GatewayRouteItem
+
+        item = GatewayRouteItem(
+            id="r1", name="petstore", tenant_id="acme", path_prefix="/apis/petstore", backend_url="http://backend"
+        )
+
+        assert item.require_auth is True
 
     def test_regression_openapi_spec_dict_delivered_to_connect(self, client, gateway_key_headers):
         """openapi_spec dict in desired_state is delivered as JSON object to stoa-connect.

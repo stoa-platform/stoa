@@ -18,8 +18,9 @@ use reqwest::Client;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, Weak};
 use std::time::{Duration, Instant};
+use tokio::task::JoinSet;
 use tracing::warn;
 
 /// Hard cap on the permission cache TTL and the readiness window (ADR-070 §4, A4).
@@ -186,6 +187,7 @@ pub struct ToolPermissionService {
     last_failure: Arc<RwLock<Option<PermissionDenyReason>>>,
     /// Last successful complete policy load for any tenant since boot.
     loaded_policy: Arc<RwLock<Option<LoadedPolicy>>>,
+    refresh_supervisors: Arc<Mutex<JoinSet<()>>>,
     refresh_failures: IntCounterVec,
     warning_windows: Arc<Mutex<HashMap<PolicyWarningCause, PolicyWarningWindow>>>,
     /// Process-lifetime floors survive cache expiry, but not a gateway restart.
@@ -220,6 +222,7 @@ impl ToolPermissionService {
             cache: Arc::new(Cache::builder().max_capacity(10_000).build()),
             last_failure: Arc::new(RwLock::new(None)),
             loaded_policy: Arc::new(RwLock::new(None)),
+            refresh_supervisors: Arc::default(),
             refresh_failures: crate::metrics::new_tool_policy_refresh_failures(),
             warning_windows: Arc::new(Mutex::new(HashMap::new())),
             accepted_policies: Arc::new(RwLock::new(HashMap::new())),
@@ -398,11 +401,37 @@ impl ToolPermissionService {
     /// Load the given tenants' policies at startup (always a fresh fetch, ADR-070
     /// A7) and keep them refreshed, recovering once the Control Plane is back.
     pub fn spawn_policy_refresher(self: &Arc<Self>, tenants: Vec<String>) {
-        let service = Arc::clone(self);
-        tokio::spawn(async move {
+        let tenants: Arc<[String]> = tenants.into();
+        self.supervise_policy_refresher(move |service| {
+            let tenants = Arc::clone(&tenants);
+            async move {
+                while let Some(service) = service.upgrade() {
+                    let next_refresh = service.refresh_policies(&tenants, rand::random()).await;
+                    drop(service);
+                    tokio::time::sleep_until(next_refresh.into()).await;
+                }
+            }
+        });
+    }
+
+    fn supervise_policy_refresher<F>(
+        self: &Arc<Self>,
+        start: impl Fn(Weak<Self>) -> F + Send + 'static,
+    ) where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        // Dropping the service aborts its supervisors, which in turn abort their workers.
+        let service = Arc::downgrade(self);
+        self.refresh_supervisors.lock().spawn(async move {
+            let mut worker = JoinSet::new();
             loop {
-                let next_refresh = service.refresh_policies(&tenants, rand::random()).await;
-                tokio::time::sleep_until(next_refresh.into()).await;
+                worker.spawn(start(service.clone()));
+                let result = worker.join_next().await;
+                if service.strong_count() == 0 {
+                    break;
+                }
+                warn!(?result, "Policy refresher exited, scheduling restart");
+                tokio::time::sleep(BOOT_RETRY_INTERVAL).await;
             }
         });
     }
@@ -1072,6 +1101,120 @@ pub(crate) mod tests {
 
         assert_eq!(jittered(base, 0.1, 1.0), base);
         assert_eq!(jittered(base, 0.2, 1.0), Duration::from_nanos(7));
+    }
+
+    #[tokio::test]
+    async fn regression_policy_refresher_loads_local_policy_and_releases_service() {
+        let (_files, service) = local_policy_service(serde_json::json!([]));
+        let service = Arc::new(service);
+        assert_eq!(
+            service.policy_readiness_failure(),
+            Some("policy_not_loaded")
+        );
+
+        service.spawn_policy_refresher(vec!["tenant-a".into()]);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while service.policy_readiness_failure().is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the refresher must load the signed local policy");
+
+        let weak = Arc::downgrade(&service);
+        drop(service);
+        assert!(weak.upgrade().is_none(), "idle worker retained the service");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn regression_policy_refresher_restarts_after_worker_exit() {
+        let service = Arc::new(ToolPermissionService::new(
+            Client::new(),
+            "",
+            Duration::from_secs(60),
+        ));
+        let (completed, mut refreshes) = tokio::sync::mpsc::unbounded_channel();
+        service.supervise_policy_refresher(move |service| {
+            let completed = completed.clone();
+            async move {
+                // Simulate a worker exiting after one refresh. Missing trust avoids HTTP.
+                let service = service.upgrade().unwrap();
+                service.refresh_policies(&["tenant-a".into()], 0.0).await;
+                completed.send(()).unwrap();
+            }
+        });
+
+        for _ in 0..2 {
+            tokio::time::timeout(BOOT_RETRY_INTERVAL * 2, refreshes.recv())
+                .await
+                .expect("the supervisor must restart the worker")
+                .expect("the worker must complete a refresh");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn regression_policy_refresher_owns_restarted_worker_until_service_drop() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (_files, service) = local_policy_service(serde_json::json!([]));
+        let service = Arc::new(service);
+        let first = AtomicBool::new(true);
+        let (loaded, mut loads) = tokio::sync::mpsc::channel(1);
+        service.supervise_policy_refresher(move |service| {
+            let exit_before_load = first.swap(false, Ordering::Relaxed);
+            let loaded = loaded.clone();
+            async move {
+                if exit_before_load {
+                    return;
+                }
+                let service = service.upgrade().unwrap();
+                service.refresh_policies(&["tenant-a".into()], 0.0).await;
+                drop(service);
+                loaded.send(()).await.unwrap();
+                // Keep the worker idle until cancelled, without retaining the service.
+                loaded.closed().await;
+            }
+        });
+
+        tokio::time::timeout(BOOT_RETRY_INTERVAL * 2, loads.recv())
+            .await
+            .expect("the replacement worker must refresh the policy")
+            .expect("the supervisor stopped before refreshing");
+        assert_eq!(service.policy_readiness_failure(), None);
+
+        drop(service);
+        assert!(tokio::time::timeout(BOOT_RETRY_INTERVAL, loads.recv())
+            .await
+            .expect("dropping the service must cancel the supervisor and its worker")
+            .is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn regression_policy_refresher_restarts_after_worker_panic() {
+        let service = Arc::new(ToolPermissionService::new(
+            Client::new(),
+            "",
+            Duration::from_secs(60),
+        ));
+        let (started, mut starts) = tokio::sync::mpsc::channel(1);
+        service.supervise_policy_refresher(move |_| {
+            let started = started.clone();
+            async move {
+                started.send(tokio::time::Instant::now()).await.unwrap();
+                panic!("simulated policy refresher panic");
+            }
+        });
+
+        tokio::time::timeout(BOOT_RETRY_INTERVAL * 2, async {
+            let first = starts.recv().await.expect("worker must start");
+            let second = starts
+                .recv()
+                .await
+                .expect("worker must restart after panic");
+            assert!(second.duration_since(first) >= BOOT_RETRY_INTERVAL);
+        })
+        .await
+        .expect("supervisor must recover within two retry intervals");
     }
 
     #[tokio::test]

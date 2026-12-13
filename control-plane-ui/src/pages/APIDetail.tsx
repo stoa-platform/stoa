@@ -239,13 +239,16 @@ export function APIDetail() {
         {activeTab === 'versions' && <VersionsTab versions={versions} loading={versionsLoading} />}
         {activeTab === 'deployments' && (
           <div className="space-y-6">
-            {lifecycle && (
+            {lifecycle?.catalog_id && (
               <ApiGatewayAssignmentsPanel
                 key={lifecycle.catalog_id}
                 tenantId={tenantId!}
                 apiId={lifecycle.catalog_id}
                 canDeploy={canDeploy && (hasRole('cpi-admin') || hasRole('tenant-admin'))}
               />
+            )}
+            {!lifecycleLoading && !lifecycle?.catalog_id && (
+              <p role="alert">Could not load gateway assignments. Reload the API details.</p>
             )}
             <DeploymentsTab lifecycle={lifecycle} loading={lifecycleLoading} />
           </div>

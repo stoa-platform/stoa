@@ -2,19 +2,17 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '@stoa/shared/api-types';
 import { Button } from '@stoa/shared/components/Button';
-import { getEnvLabel, normalizeEnvironment } from '@stoa/shared/constants/environments';
+import { getEnvLabel } from '@stoa/shared/constants/environments';
 import { apiService } from '../services/api';
+import type { GatewayInstance } from '../types';
 
-interface Props {
-  tenantId: string;
-  apiId: string;
-  canDeploy: boolean;
-}
+type Props = { tenantId: string; apiId: string; canDeploy: boolean };
 
-function errorMessage(error: Error) {
+function renderError(error: Error | null) {
+  if (!error) return null;
   const detail = (error as { response?: { data?: { detail?: unknown } } }).response?.data?.detail;
-  if (typeof detail === 'string') return detail;
-  return detail ? JSON.stringify(detail) : error.message || 'Gateway assignment request failed';
+  const message = typeof detail === 'string' ? detail : JSON.stringify(detail ?? undefined);
+  return <p role="alert">{message || error.message}</p>;
 }
 
 const selectClass = 'ml-2 rounded border bg-white p-2 dark:border-neutral-700 dark:bg-neutral-900';
@@ -27,9 +25,23 @@ export function ApiGatewayAssignmentsPanel({ tenantId, apiId, canDeploy }: Props
     queryKey,
     queryFn: () => apiService.getApiGatewayAssignments(tenantId, apiId),
   });
-  const gateways = useQuery({
-    queryKey: ['assignment-gateways', tenantId],
-    queryFn: () => apiService.getGatewayInstances({ page_size: 100 }),
+  const { data: options, error: gatewayError } = useQuery({
+    queryKey: ['assignment-gateways', tenantId, environment],
+    queryFn: async () => {
+      const params = { tenant_id: tenantId, environment, page_size: 100 };
+      const gateways: GatewayInstance[] = [];
+      for (let page = 1; ; page++) {
+        const { items, total = 0 } = await apiService.getGatewayInstances({ ...params, page });
+        gateways.push(...items);
+        // Tenant admins can receive the visible page count as total, even on a full page.
+        if (items.length < params.page_size && page * params.page_size >= total) break;
+      }
+      return gateways.filter(({ tenant_id, visibility }) => {
+        if (tenant_id != null && tenant_id !== tenantId) return false;
+        const allowed = visibility?.tenant_ids;
+        return !allowed?.length || allowed.includes(tenantId);
+      });
+    },
     enabled: canDeploy,
   });
   const change = useMutation({
@@ -39,23 +51,13 @@ export function ApiGatewayAssignmentsPanel({ tenantId, apiId, canDeploy }: Props
         : apiService.createApiGatewayAssignment(tenantId, apiId, input),
     onSuccess: () => client.invalidateQueries({ queryKey }),
   });
-  const options = gateways.data?.items.filter(
-    (gw) => normalizeEnvironment(gw.environment) === normalizeEnvironment(environment)
-  );
-  const error = change.error || assignments.error || gateways.error;
 
   return (
-    <section
-      data-testid="gateway-assignments-panel"
-      aria-label="Gateway assignments"
-      className="space-y-3 text-sm"
-    >
-      <h3 className="font-semibold">Gateway assignments</h3>
-      {error && (
-        <p role="alert" className="text-red-600 dark:text-red-400">
-          {errorMessage(error)}
-        </p>
-      )}
+    <section data-testid="gateway-assignments-panel" aria-label="Gateway assignments">
+      <h3 className="mb-3 font-semibold">Gateway assignments</h3>
+      {renderError(assignments.error)}
+      {renderError(gatewayError)}
+      {renderError(change.error)}
       {assignments.isLoading && <p>Loading assignments…</p>}
       {assignments.data?.items.length === 0 && <p>No gateway assignments.</p>}
       <ul className="divide-y dark:divide-neutral-700">
@@ -85,7 +87,8 @@ export function ApiGatewayAssignmentsPanel({ tenantId, apiId, canDeploy }: Props
       </ul>
       {canDeploy && (
         <form
-          className="flex flex-wrap items-center gap-4"
+          className="mt-3 flex flex-wrap items-center gap-4 text-sm"
+          onChange={change.isError ? change.reset : undefined}
           onSubmit={(event) => {
             event.preventDefault();
             const data = new FormData(event.currentTarget);
@@ -96,11 +99,9 @@ export function ApiGatewayAssignmentsPanel({ tenantId, apiId, canDeploy }: Props
           <label>
             Environment
             <select className={selectClass} onChange={(e) => setEnvironment(e.target.value)}>
-              {['dev', 'staging', 'production'].map((env) => (
-                <option key={env} value={env}>
-                  {getEnvLabel(env)}
-                </option>
-              ))}
+              <option value="dev">Development</option>
+              <option value="staging">Staging</option>
+              <option value="production">Production</option>
             </select>
           </label>
           <label>

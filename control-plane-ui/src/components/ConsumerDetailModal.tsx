@@ -150,9 +150,16 @@ export function ConsumerDetailModal({ consumer, tenantId, onClose }: Props) {
             <button
               type="button"
               onClick={onClose}
+              aria-label="Close consumer details"
               className="text-muted hover:text-neutral-600 dark:hover:text-neutral-300"
             >
-              <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg
+                className="h-5 w-5"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
                 <path
                   strokeLinecap="round"
                   strokeLinejoin="round"

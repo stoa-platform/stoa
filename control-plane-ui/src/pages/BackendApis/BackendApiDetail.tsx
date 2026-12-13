@@ -191,10 +191,12 @@ export function BackendApiDetail() {
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
           <button
+            type="button"
+            aria-label="Back to backend APIs"
             onClick={() => navigate('/apis?tab=backends')}
             className="p-1 text-muted hover:text-neutral-600 dark:hover:text-neutral-200 rounded"
           >
-            <ArrowLeft className="h-5 w-5" />
+            <ArrowLeft className="h-5 w-5" aria-hidden="true" />
           </button>
           <div>
             <h1 className="text-xl font-semibold text-neutral-900 dark:text-white">
@@ -249,10 +251,12 @@ export function BackendApiDetail() {
                 Edit Configuration
               </h2>
               <button
+                type="button"
+                aria-label="Close edit panel"
                 onClick={cancelEditing}
                 className="p-1 text-muted hover:text-neutral-600 dark:hover:text-neutral-200"
               >
-                <X className="h-5 w-5" />
+                <X className="h-5 w-5" aria-hidden="true" />
               </button>
             </div>
 

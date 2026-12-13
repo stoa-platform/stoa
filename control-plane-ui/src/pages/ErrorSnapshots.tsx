@@ -259,8 +259,17 @@ function SnapshotRow({
         onClick={onToggle}
       >
         {/* Expand icon */}
-        <button className="text-muted">
-          {isExpanded ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />}
+        <button
+          type="button"
+          aria-expanded={isExpanded}
+          aria-label="Snapshot details"
+          className="text-muted"
+        >
+          {isExpanded ? (
+            <ChevronDown aria-hidden="true" className="h-5 w-5" />
+          ) : (
+            <ChevronRight aria-hidden="true" className="h-5 w-5" />
+          )}
         </button>
 
         {/* Trigger badge */}

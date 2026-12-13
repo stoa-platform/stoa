@@ -150,32 +150,52 @@ export function APIFilters({
           {search && (
             <span className="inline-flex items-center gap-1 px-2 py-1 bg-primary-50 dark:bg-primary-900/30 text-primary-700 dark:text-primary-400 text-xs rounded-full">
               Search: "{search}"
-              <button onClick={() => onSearchChange('')} className="hover:text-primary-900">
-                <X className="h-3 w-3" />
+              <button
+                type="button"
+                aria-label="Clear search filter"
+                onClick={() => onSearchChange('')}
+                className="hover:text-primary-900"
+              >
+                <X aria-hidden="true" className="h-3 w-3" />
               </button>
             </span>
           )}
           {universe && (
             <span className="inline-flex items-center gap-1 px-2 py-1 bg-primary-50 dark:bg-primary-900/30 text-primary-700 dark:text-primary-400 text-xs rounded-full">
               {universes.find((u) => u.id === universe)?.label || universe}
-              <button onClick={() => onUniverseChange('')} className="hover:text-primary-900">
-                <X className="h-3 w-3" />
+              <button
+                type="button"
+                aria-label="Clear universe filter"
+                onClick={() => onUniverseChange('')}
+                className="hover:text-primary-900"
+              >
+                <X aria-hidden="true" className="h-3 w-3" />
               </button>
             </span>
           )}
           {audience && (
             <span className="inline-flex items-center gap-1 px-2 py-1 bg-primary-50 dark:bg-primary-900/30 text-primary-700 dark:text-primary-400 text-xs rounded-full">
               {audienceOptions.find((a) => a.id === audience)?.label || audience}
-              <button onClick={() => onAudienceChange('')} className="hover:text-primary-900">
-                <X className="h-3 w-3" />
+              <button
+                type="button"
+                aria-label="Clear audience filter"
+                onClick={() => onAudienceChange('')}
+                className="hover:text-primary-900"
+              >
+                <X aria-hidden="true" className="h-3 w-3" />
               </button>
             </span>
           )}
           {category && (
             <span className="inline-flex items-center gap-1 px-2 py-1 bg-primary-50 dark:bg-primary-900/30 text-primary-700 dark:text-primary-400 text-xs rounded-full">
               {category}
-              <button onClick={() => onCategoryChange('')} className="hover:text-primary-900">
-                <X className="h-3 w-3" />
+              <button
+                type="button"
+                aria-label="Clear category filter"
+                onClick={() => onCategoryChange('')}
+                className="hover:text-primary-900"
+              >
+                <X aria-hidden="true" className="h-3 w-3" />
               </button>
             </span>
           )}

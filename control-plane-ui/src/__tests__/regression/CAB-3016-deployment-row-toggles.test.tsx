@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { fireEvent, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as auth from '../../contexts/AuthContext';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useAuth } from '../../contexts/AuthContext';
 import Deployments from '../../pages/Deployments';
 import { apiService } from '../../services/api';
 import {
@@ -12,6 +12,10 @@ import {
   mockTenant,
   renderWithProviders,
 } from '../../test/helpers';
+
+vi.mock('../../contexts/AuthContext', () => ({
+  useAuth: vi.fn(),
+}));
 
 vi.mock('../../contexts/EnvironmentContext', () => ({
   useEnvironment: () => ({ activeEnvironment: 'dev' }),
@@ -57,6 +61,14 @@ vi.mock('@stoa/shared/components/ConfirmDialog', () => ({
   useConfirm: () => [vi.fn().mockResolvedValue(false), null],
 }));
 
+vi.mock('../../components/DeployLogViewer', () => ({
+  DeployLogViewer: () => <div data-testid="deploy-log-viewer" />,
+}));
+
+vi.mock('../../components/DeployProgress', () => ({
+  DeployProgress: () => <div data-testid="deploy-progress" />,
+}));
+
 async function checkToggle(name: string, content: string) {
   const button = await screen.findByRole('button', { name });
   expect(button).toHaveAttribute('type', 'button');
@@ -77,11 +89,7 @@ async function checkToggle(name: string, content: string) {
 describe('Deployment row toggles', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.spyOn(auth, 'useAuth').mockReturnValue(createAuthMock('cpi-admin'));
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
+    vi.mocked(useAuth).mockReturnValue(createAuthMock('cpi-admin'));
   });
 
   it('expands and collapses pipeline trace details with one click each', async () => {

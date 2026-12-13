@@ -9,8 +9,8 @@ import { ApiGatewayAssignmentsPanel } from './ApiGatewayAssignmentsPanel';
 
 const endpoint = '*/v1/tenants/acme/apis/catalog-1/gateway-assignments';
 const gateway = mockGatewayInstance({ environment: 'staging', tenant_id: 'acme' });
-const payload = { gateway_id: gateway.id, environment: 'staging', auto_deploy: true };
-const assignment = { ...payload, id: 'a1', gateway_name: 'edge' };
+const payload = { gateway_id: gateway.id, environment: 'staging' };
+const assignment = { ...payload, id: 'a1', gateway_name: 'edge', auto_deploy: true };
 const failure = (status: number, detail: string) => () => HttpResponse.json({ detail }, { status });
 const list = (items: unknown[], total = items.length) => HttpResponse.json({ items, total });
 const server = setupServer(
@@ -19,8 +19,9 @@ const server = setupServer(
     const q = new URL(request.url).searchParams;
     if (q.get('tenant_id') !== 'acme' || q.get('environment') !== 'staging') return list([]);
     const shared = { ...gateway, tenant_id: null, id: 'shared', display_name: 'Shared' };
+    const foreign = { ...gateway, tenant_id: 'other', display_name: 'Foreign' };
     const items = [
-      { ...gateway, id: 'foreign', tenant_id: 'other', display_name: 'Foreign' },
+      ...Array.from({ length: 98 }, (_, i) => ({ ...foreign, id: `f${i}` })),
       { ...shared, id: 'hidden', visibility: { tenant_ids: ['other'] }, display_name: 'Hidden' },
       { ...shared, visibility: { tenant_ids: ['acme'] } },
     ];
@@ -34,12 +35,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const api = { tenantId: 'acme', apiId: 'catalog-1' };
 function renderPanel(canDeploy = true) {
-  renderWithProviders(<ApiGatewayAssignmentsPanel {...api} canDeploy={canDeploy} />);
+  const props = { tenantId: 'acme', apiId: 'catalog-1', canDeploy };
+  renderWithProviders(<ApiGatewayAssignmentsPanel {...props} />);
 }
 
-async function addAssignment(autoDeploy = true) {
+async function addAssignment(autoDeploy: boolean) {
   renderPanel();
   await userEvent.selectOptions(screen.getByLabelText('Environment'), 'staging');
   const option = await screen.findByText(gateway.display_name);
@@ -50,9 +51,7 @@ async function addAssignment(autoDeploy = true) {
 
 it('lists assignments without editing controls when deployment is disabled', async () => {
   renderPanel(false);
-  expect(await screen.findByText('edge')).toBeVisible();
-  expect(screen.getByText('Staging')).toBeVisible();
-  expect(screen.getByText('Enabled')).toBeVisible();
+  expect(await screen.findByRole('listitem')).toHaveTextContent(/Staging.*edge.*Enabled/);
   expect(screen.queryByRole('button')).toBeNull();
   expect(screen.queryByRole('combobox')).toBeNull();
   expect(screen.queryByRole('checkbox')).toBeNull();
@@ -69,28 +68,27 @@ it.each([true, false])('assigns a page 2 gateway with auto-deploy %s', async (au
     http.delete(endpoint + '/a1', () => new HttpResponse(null, { status: 204 }))
   );
   await addAssignment(auto_deploy);
-  expect(await screen.findByText(auto_deploy ? 'Enabled' : 'Disabled')).toBeVisible();
+  expect(await screen.findByText(auto_deploy ? /Enabled/ : /Disabled/)).toBeVisible();
   expect(screen.getByText('Shared')).toBeVisible();
   expect(screen.queryByText(/Foreign|Hidden/)).toBeNull();
   expect(create).toHaveBeenCalledWith('acme', 'catalog-1', { ...payload, auto_deploy });
   server.use(http.get(endpoint, () => list([])));
-  await userEvent.click(screen.getByRole('button', { name: /Remove/ }));
+  await userEvent.click(screen.getByText('Remove'));
+  expect(remove).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByText('Confirm'));
   expect(await screen.findByText('No gateway assignments.')).toBeVisible();
   expect(remove).toHaveBeenCalledWith('acme', 'catalog-1', 'a1');
 });
 
-it('clears the server detail when editing after a failed creation', async () => {
+it('shows server details on failure and clears them on edit', async () => {
   server.use(http.post(endpoint, failure(409, 'Already assigned')));
-  await addAssignment();
+  await addAssignment(true);
   expect(await screen.findByRole('alert')).toHaveTextContent('Already assigned');
   await userEvent.click(screen.getByLabelText('Auto-deploy'));
   expect(screen.queryByRole('alert')).toBeNull();
-});
-
-it('keeps the assignment and shows the server detail on removal failure', async () => {
   server.use(http.delete(endpoint + '/a1', failure(403, 'Removal denied')));
-  renderPanel();
-  await userEvent.click(await screen.findByRole('button', { name: /Remove/ }));
+  await userEvent.click(screen.getByText('Remove'));
+  await userEvent.click(screen.getByText('Confirm'));
   expect(await screen.findByRole('alert')).toHaveTextContent('Removal denied');
   expect(screen.getByText('edge')).toBeVisible();
 });

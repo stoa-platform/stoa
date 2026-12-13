@@ -47,7 +47,7 @@ const statusColors: Record<string, string> = {
 export function APIDetail() {
   const { tenantId, apiId } = useParams<{ tenantId: string; apiId: string }>();
   const navigate = useNavigate();
-  const { hasPermission, hasRole } = useAuth();
+  const { hasPermission } = useAuth();
   const { canEdit, canDelete, canDeploy } = useEnvironmentMode();
   const toast = useToastActions();
   const [confirm, ConfirmDialog] = useConfirm();
@@ -67,11 +67,12 @@ export function APIDetail() {
     enabled: !!tenantId && !!apiId,
   });
 
-  const { data: lifecycle, isLoading: lifecycleLoading } = useQuery({
+  const lifecycleQuery = useQuery({
     queryKey: ['api-lifecycle', tenantId, apiId],
     queryFn: () => apiService.getApiLifecycleState(tenantId!, apiId!),
     enabled: !!tenantId && !!apiId,
   });
+  const { data: lifecycle, isLoading: lifecycleLoading, isError, refetch } = lifecycleQuery;
 
   // Fetch version history (lazy — only when tab is active)
   const { data: versions = [], isLoading: versionsLoading } = useQuery({
@@ -244,11 +245,18 @@ export function APIDetail() {
                 key={lifecycle.catalog_id}
                 tenantId={tenantId!}
                 apiId={lifecycle.catalog_id}
-                canDeploy={canDeploy && (hasRole('cpi-admin') || hasRole('tenant-admin'))}
+                canDeploy={canDeploy && hasPermission('admin:servers')}
               />
             )}
-            {!lifecycleLoading && !lifecycle?.catalog_id && (
-              <p role="alert">Could not load gateway assignments. Reload the API details.</p>
+            {isError ? (
+              <div role="alert">
+                Could not load the API lifecycle.{' '}
+                <Button size="sm" onClick={() => refetch()}>
+                  Retry
+                </Button>
+              </div>
+            ) : (
+              lifecycle && !lifecycle.catalog_id && <p>Gateway assignments require a catalog ID.</p>
             )}
             <DeploymentsTab lifecycle={lifecycle} loading={lifecycleLoading} />
           </div>

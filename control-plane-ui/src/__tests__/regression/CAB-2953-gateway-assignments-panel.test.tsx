@@ -15,12 +15,16 @@ vi.mock('../../pages/ApiLifecyclePanel', () => ({ ApiLifecyclePanel: () => null 
 
 describe('regression/CAB-2953', () => {
   afterEach(() => vi.restoreAllMocks());
-
-  async function openDeployments(role: PersonaRole) {
+  const roles: PersonaRole[] = ['cpi-admin', 'tenant-admin', 'devops', 'viewer'];
+  it.each(roles)('loads assignments by catalog ID after a lifecycle retry for %s', async (role) => {
     vi.spyOn(auth, 'useAuth').mockReturnValue(createAuthMock(role));
     vi.spyOn(apiService, 'getApi').mockResolvedValue(mockAPI());
+    vi.spyOn(apiService, 'getApiLifecycleState')
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockResolvedValue({ catalog_id: 'catalog-1', deployments: [] } as ApiLifecycleState);
     const empty = { items: [], total: 0, page: 1, page_size: 100 };
-    vi.spyOn(apiService, 'getGatewayInstances').mockResolvedValue(empty);
+    const gateways = vi.spyOn(apiService, 'getGatewayInstances');
+    gateways.mockResolvedValue({ ...empty, total: 501 });
     const list = vi.spyOn(apiService, 'getApiGatewayAssignments').mockResolvedValue(empty);
     renderWithProviders(
       <ToastProvider>
@@ -30,27 +34,15 @@ describe('regression/CAB-2953', () => {
       </ToastProvider>,
       { route: '/apis/acme/payments' }
     );
-    const tab = await screen.findByText('Deployments');
+    await userEvent.click(await screen.findByText('Deployments'));
     expect(list).not.toHaveBeenCalled();
-    await userEvent.click(tab);
-    return list;
-  }
-
-  const roles: PersonaRole[] = ['cpi-admin', 'tenant-admin', 'devops', 'viewer'];
-  it.each(roles)('loads assignments by catalog ID on Deployments for %s', async (role) => {
-    const state = { catalog_id: 'catalog-1', deployments: [] } as ApiLifecycleState;
-    vi.spyOn(apiService, 'getApiLifecycleState').mockResolvedValue(state);
-    const list = await openDeployments(role);
+    await userEvent.click(await screen.findByText('Retry'));
     expect(await screen.findByText('No gateway assignments.')).toBeVisible();
     expect(list).toHaveBeenCalledWith('acme', 'catalog-1');
     const canAssign = role === 'cpi-admin' || role === 'tenant-admin';
     expect(Boolean(screen.queryByText('Add assignment'))).toBe(canAssign);
-  });
-
-  it('explains why assignments are unavailable when lifecycle lookup fails', async () => {
-    vi.spyOn(apiService, 'getApiLifecycleState').mockRejectedValue(new Error('Unavailable'));
-    const list = await openDeployments('cpi-admin');
-    expect(await screen.findByText(/Could not load gateway assignments/)).toBeVisible();
-    expect(list).not.toHaveBeenCalled();
+    // An empty page ends pagination even when the reported total is stale.
+    if (canAssign) expect(await screen.findByText('No gateways')).toBeInTheDocument();
+    expect(gateways).toHaveBeenCalledTimes(canAssign ? 1 : 0);
   });
 });

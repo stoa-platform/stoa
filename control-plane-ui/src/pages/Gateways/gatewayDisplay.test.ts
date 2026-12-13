@@ -57,7 +57,11 @@ describe('gateway deployment display', () => {
         { deployment_mode: 'connect', public_url: 'https://gateway-k3s.example.com' },
         'Connect VPS',
       ],
-      ['uses the label for a known runtime mode', { mode: 'proxy' }, 'Proxy'],
+      ['labels Edge MCP mode', { mode: 'edge-mcp' }, 'Edge MCP'],
+      ['labels sidecar mode without a deployment mode', { mode: 'sidecar' }, 'STOA Link'],
+      ['labels proxy mode', { mode: 'proxy' }, 'Proxy'],
+      ['labels shadow mode', { mode: 'shadow' }, 'Shadow'],
+      ['labels connect mode without a deployment mode', { mode: 'connect' }, 'Connect'],
       [
         'preserves an unrecognized runtime mode',
         { mode: 'custom-runtime' as GatewayInstance['mode'] },
@@ -125,6 +129,10 @@ describe('externalUrl', () => {
     const gateway: Partial<GatewayInstance> = { base_url: baseUrl };
 
     expect(externalUrl(gateway.base_url)).toBeNull();
+  });
+
+  it('rejects a malformed URL even with an HTTPS scheme', () => {
+    expect(externalUrl('https://example.com:invalid/api')).toBeNull();
   });
 
   it('trims surrounding whitespace from a public HTTPS URL', () => {
@@ -254,16 +262,73 @@ describe('gateway URL display', () => {
   });
 
   it.each([
+    ['public_url', 'publicUrl', publicUrl],
     ['publicUrl', 'publicUrl', publicUrl],
+    ['public', 'publicUrl', publicUrl],
     ['runtime_url', 'publicUrl', publicUrl],
+    ['runtimeUrl', 'publicUrl', publicUrl],
+    ['external_url', 'publicUrl', publicUrl],
+    ['ui_url', 'uiUrl', uiUrl],
+    ['uiUrl', 'uiUrl', uiUrl],
     ['console_url', 'uiUrl', uiUrl],
+    ['consoleUrl', 'uiUrl', uiUrl],
+    ['web_ui_url', 'uiUrl', uiUrl],
+    ['webUiUrl', 'uiUrl', uiUrl],
+    ['target_gateway_url', 'targetUrl', targetUrl],
+    ['targetGatewayUrl', 'targetUrl', targetUrl],
+    ['target_url', 'targetUrl', targetUrl],
     ['targetUrl', 'targetUrl', targetUrl],
     ['admin_url', 'baseUrl', baseUrl],
+    ['adminUrl', 'baseUrl', baseUrl],
+    ['admin', 'baseUrl', baseUrl],
     ['base_url', 'baseUrl', baseUrl],
+    ['baseUrl', 'baseUrl', baseUrl],
   ] as const)('gatewayUrls resolves the %s endpoint alias', (alias, field, url) => {
     const gateway = { endpoints: { [alias]: url } } as GatewayInstance;
 
     expect(gatewayUrls(gateway)[field]).toBe(url);
+  });
+
+  it('gatewayUrls falls back to usable endpoints when top-level URLs are invalid', () => {
+    const gateway: Partial<GatewayInstance> = {
+      public_url: internalBaseUrl,
+      target_gateway_url: 'example.com/target',
+      ui_url: ' ',
+      base_url: '',
+      endpoints: {
+        publicUrl: ' ',
+        runtime_url: publicUrl,
+        targetUrl,
+        console_url: uiUrl,
+        admin_url: baseUrl,
+      },
+    };
+
+    expect(gatewayUrls(gateway as GatewayInstance)).toEqual({
+      publicUrl,
+      targetUrl,
+      uiUrl,
+      baseUrl,
+      primaryUrl: publicUrl,
+    });
+  });
+
+  it('gatewayUrls excludes internal endpoints from the display links', () => {
+    const gateway = {
+      endpoints: {
+        publicUrl: 'https://example.svc',
+        targetUrl: 'https://example.cluster.local',
+        console_url: 'http://localhost',
+      },
+    } as GatewayInstance;
+
+    expect(gatewayUrls(gateway)).toEqual({
+      publicUrl: null,
+      targetUrl: null,
+      uiUrl: null,
+      baseUrl: null,
+      primaryUrl: null,
+    });
   });
 
   it.each([

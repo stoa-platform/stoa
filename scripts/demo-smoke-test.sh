@@ -630,25 +630,26 @@ at4_gateway_call() {
     return 1
 }
 
-gateway_status() {
-    curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -X "$DEMO_ENDPOINT_METHOD" \
-        "$@" "${GATEWAY_URL}${DEMO_GATEWAY_PATH}" 2>/dev/null
-}
-
 at4b_negative_auth() {
     log ""
     log "=== AT-4b  Reject missing or invalid credentials ==="
     # Include 4b when provisioning and calling the route, or select it explicitly.
-    at_filter_match 4b || { at_filter_match 2 && at_filter_match 4; } || return 0
+    at_filter_match 4b || { at_filter_match 2 && at_filter_match 4; } ||
+        { log "  (skipped by AT filter)"; return 0; }
     if mock_allowed; then
         record "AT-4b" "MOCK" "no credential, invalid API key, invalid bearer"
         return 0
+    elif [[ "${AT4_STATUS:-}" != "PASS" ]]; then
+        record "AT-4b" "FAIL" "route not proven by AT-4"
+        return 1
     fi
 
     local missing key bearer detail
-    missing="$(gateway_status)" || missing=000
-    key="$(gateway_status -H 'X-Api-Key: invalid')" || key=000
-    bearer="$(gateway_status -H 'Authorization: Bearer invalid')" || bearer=000
+    local request=(curl -sS -o /dev/null -w '%{http_code}' --max-time 10
+                   -X "$DEMO_ENDPOINT_METHOD" "${GATEWAY_URL}${DEMO_GATEWAY_PATH}")
+    missing="$("${request[@]}" 2>/dev/null)" || missing=000
+    key="$("${request[@]}" -H 'X-Api-Key: invalid' 2>/dev/null)" || key=000
+    bearer="$("${request[@]}" -H 'Authorization: Bearer invalid' 2>/dev/null)" || bearer=000
     detail="no credential=$missing, invalid API key=$key, invalid bearer=$bearer"
     if [[ "$missing" == 401 && "$key" == 401 && "$bearer" == 401 ]]; then
         record "AT-4b" "PASS" "$detail"

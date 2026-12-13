@@ -23,21 +23,17 @@ class Gateway(BaseHTTPRequestHandler):
         print(json.dumps([self.path, key, auth]), file=sys.stderr)
         case = "key" if key else "bearer" if auth else "missing"
         status = 200 if key == "valid" else json.loads(os.environ["STATUSES"])[case]
-        self.send_response(status)
+        self.send_response_only(status)
         self.send_header("X-Stoa-Request-Id", "req-valid")
         self.end_headers()
 
-    def log_message(self, *_args):
-        pass
 
-
-def stub_curl():
+if __name__ == "__main__":
     config = [line.split(" = ", 1) for line in sys.stdin if " = " in line]
     opts = {k: json.loads(v) for k, v in config}
     path = urlsplit(opts["url"]).path
     if path.startswith("/apis/"):
         headers = dict(json.loads(v).split(": ", 1) for k, v in config if k == "header")
-        # Serve a small HTTP exchange locally without binding a port.
         client_sock, server_sock = socket.socketpair()
         with client_sock, server_sock:
             client = http.client.HTTPConnection("localhost")
@@ -48,19 +44,18 @@ def stub_curl():
             if "dump-header" in opts:
                 Path(opts["dump-header"]).write_text(response.headers.as_string())
             print(response.status, end="")
-        return
-    if path == "/metrics":
+    elif path == "/metrics":
         print('proxy_requests_total{route="example"} 1')
-        return
-    body = {
-        "drafts": {"api_id": "api"},
-        "deployments": {"deployment_id": "d", "lifecycle": {"deployments": [{"id": "d", "gateway_name": "gw"}]}},
-        "routes": [{"api_id": "api", "deployment_id": "d"}],
-        "applications": {"id": "app"},
-        "api": {"api_key": "valid"},
-    }.get(path.split("/")[-1], {})
-    Path(opts["output"]).write_text(json.dumps(body))
-    print(200, end="")
+    else:
+        body = {
+            "drafts": {"api_id": "api"},
+            "deployments": {"deployment_id": "d", "lifecycle": {"deployments": [{"id": "d", "gateway_name": "gw"}]}},
+            "routes": [{"api_id": "api", "deployment_id": "d"}],
+            "applications": {"id": "app"},
+            "api": {"api_key": "valid"},
+        }.get(path.split("/")[-1], {})
+        Path(opts["output"]).write_text(json.dumps(body))
+        print(200, end="")
 
 
 def run_smoke(missing=401, key=401, bearer=401, **settings):
@@ -71,10 +66,7 @@ def run_smoke(missing=401, key=401, bearer=401, **settings):
         "STATUSES": json.dumps(dict(missing=missing, key=key, bearer=bearer)), **settings,
     }
     launcher = """
-command() {
-    [[ "$1" == curl ]] || { builtin command "$@"; return; }
-    "$PYTHON" -BS "$STUB" <&3 2>&4
-}
+command() { if [[ "$1" == curl ]]; then "$PYTHON" -BS "$STUB" <&3 2>&4; else builtin command "$@"; fi; }
 source "$0" 4>&2
 """
     return subprocess.run(["bash", "-c", launcher, str(SCRIPT)], env=env, text=True, capture_output=True, timeout=20)
@@ -101,11 +93,18 @@ def test_negative_step_fails_when_gateway_accepts_any_call():
         assert f"[FAIL] AT-4b {detail}" in result.stdout
 
 
-def test_regression_mock_skips_negative_calls():
-    result = run_smoke(AT="4,4b", MOCK_MODE="all")
-    assert result.returncode == 0 and "[MOCK] AT-4b " in result.stdout
-    assert not result.stderr
+def test_regression_negative_step_prerequisites():
+    unproven = "[FAIL] AT-4b route not proven by AT-4"
+    for steps, mode, code, message in [
+        ("4b", "none", 1, unproven), ("4,4b", "none", 1, unproven),
+        ("4,4b", "all", 0, "[MOCK] AT-4b "),
+        ("1", "none", 0, "=== AT-4b  Reject missing or invalid credentials ===\n  (skipped by AT filter)"),
+    ]:
+        result = run_smoke(AT=steps, MOCK_MODE=mode)
+        assert result.returncode == code and message in result.stdout, result.stdout
+        assert not result.stderr
 
 
-if __name__ == "__main__":
-    stub_curl()
+def load_tests(loader, tests, pattern):
+    from unittest import FunctionTestCase, TestSuite
+    return TestSuite(FunctionTestCase(fn) for name, fn in globals().items() if name.startswith("test_"))

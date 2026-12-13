@@ -4,6 +4,9 @@ import * as dotenv from 'dotenv';
 
 dotenv.config();
 
+const local = (port: string | undefined, defaultPort: number) =>
+  `http://localhost:${Number(port || defaultPort)}`;
+
 const testDir = defineBddConfig({
   features: 'features/**/*.feature',
   steps: 'steps/**/*.ts',
@@ -82,6 +85,28 @@ export default defineConfig({
       },
       dependencies: ['auth-setup'],
       testMatch: /console/,
+      grepInvert: /@pi2-demo/,
+    },
+
+    {
+      name: 'demo-compose',
+      testMatch: /demo-console\.feature\.spec\.js$/,
+      grep: /@pi2-demo/,
+      retries: 0,
+      timeout: 120000,
+      metadata: {
+        keycloak: local(process.env.PORT_KEYCLOAK, 8080),
+        api: local(process.env.PORT_API, 8000),
+        gateway: local(process.env.PORT_GATEWAY, 8081),
+      },
+      use: {
+        ...devices['Desktop Chrome'],
+        baseURL: local(process.env.PORT_CONSOLE, 3000),
+        storageState: { cookies: [], origins: [] },
+        trace: 'off',
+        screenshot: 'off',
+        video: 'off',
+      },
     },
 
     // Demo showcase (portal browse + gateway HTTP)

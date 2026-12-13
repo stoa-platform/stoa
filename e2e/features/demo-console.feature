@@ -1,11 +1,18 @@
-@demo @console @critical
 Feature: Demo - Console Admin Path
 
-  As an API owner (Parzival, tenant-admin of HIGH-FIVE)
+  As a tenant administrator
   I want to manage applications, subscriptions, and monitor API usage
   So that I can control access to my APIs
 
-  @smoke @demo-console
+  @pi2-demo @regression
+  Scenario: Publish the demo UAC contract through the Compose console
+    Given the bootstrap tenant administrator signs in to the Compose console
+    When I register the demo HTTPBin UAC as a lifecycle draft
+    And I validate the demo draft and deploy it to dev
+    And I publish the synced dev deployment in the console
+    Then the authorized demo route returns the expected echo within ten seconds of publication
+
+  @demo @console @critical @smoke @demo-console
   Scenario: Admin navigates console and monitors APIs
     # 7. Login Console OIDC → dashboard admin
     Given I am logged in to Console as "parzival" from team "high-five"

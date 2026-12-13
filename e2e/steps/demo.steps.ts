@@ -8,16 +8,220 @@
  * - Explicit waits for async content loading
  */
 
+import { readFileSync } from 'node:fs';
+import type { Locator, Page, TestInfo } from '@playwright/test';
 import { createBdd } from 'playwright-bdd';
 import { test, expect, URLS } from '../fixtures/test-base';
 
-const { When, Then } = createBdd(test);
+const { Given, When, Then } = createBdd(test);
 
 /** Default timeout for visible checks during demo */
 const DEMO_TIMEOUT = 15000;
 
 /** Extended timeout for page loads / async data */
 const LOAD_TIMEOUT = 20000;
+
+// Keep the published identity scoped to this scenario, even across browser contexts.
+type DemoApi = {
+  tenant_id: string;
+  api_id: string;
+  catalog_id: string;
+  api_name: string;
+  version: string;
+  path: string;
+  deploymentId?: string;
+  deadline?: number;
+};
+const demoApis = new WeakMap<TestInfo, DemoApi>();
+
+function currentDemoApi() {
+  const api = demoApis.get(test.info());
+  if (!api) throw new Error('No demo API registered in this scenario');
+  return api;
+}
+
+// Playwright includes fill and keyboard arguments in report step titles.
+async function enterSignInValue(field: Locator, value: string) {
+  await field.click();
+  await field.evaluate((input, text) => {
+    if (document.activeElement !== input || !document.execCommand('insertText', false, text)) {
+      throw new Error('Could not enter the Keycloak sign-in value');
+    }
+  }, value);
+}
+
+Given('the bootstrap tenant administrator signs in to the Compose console', async ({ page }) => {
+  const { name, metadata, use } = test.info().project;
+  if (name !== 'demo-compose') throw new Error('Use the demo-compose project');
+  const password = process.env.DEMO_ADMIN_PASSWORD;
+  if (!password) throw new Error('Provide DEMO_ADMIN_PASSWORD from interactive demo startup');
+  if (!process.env.DEMO_ROUTE_API_KEY) throw new Error('Provide an authorized DEMO_ROUTE_API_KEY');
+
+  await page.goto('/login');
+  await page.getByRole('button', { name: /Keycloak/i }).click();
+  const realm = `${metadata.keycloak}/realms/stoa`;
+  await page.waitForURL(
+    (url) => url.href.startsWith(`${realm}/`) && url.searchParams.get('client_id') === 'control-plane-ui',
+  );
+  try {
+    await enterSignInValue(page.locator('#username'), 'demo-admin');
+    await enterSignInValue(page.locator('#password'), password);
+    await page.locator('#kc-login').click();
+    await page.waitForURL((url) => url.origin === use.baseURL && !url.search);
+    await page.waitForFunction(
+      (key) => {
+        const session = JSON.parse(sessionStorage.getItem(key) || 'null');
+        if (!session?.access_token) return false;
+        const payload = session.access_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+        const claims = JSON.parse(atob(payload));
+        return claims.preferred_username === 'demo-admin' && claims.realm_access?.roles?.includes('tenant-admin');
+      },
+      `oidc.user:${realm}:control-plane-ui`,
+      { timeout: DEMO_TIMEOUT },
+    );
+  } catch {
+    await page.close();
+    throw new Error('Compose tenant administrator sign-in failed');
+  }
+});
+
+// Observe the console's requests. Only browser controls change lifecycle state.
+async function consoleResponse(page: Page, method: 'GET' | 'POST', path: string, act: () => Promise<unknown>) {
+  const url = `${test.info().project.metadata.api}/v1/tenants/${path}`;
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => r.url() === url && r.request().method() === method, { timeout: LOAD_TIMEOUT }),
+    act(),
+  ]);
+  return response;
+}
+
+When('I register the demo HTTPBin UAC as a lifecycle draft', async ({ page }) => {
+  const file = new URL('../../specs/uac/demo-httpbin.uac.json', import.meta.url);
+  const { name, version, tenant_id, endpoints } = JSON.parse(readFileSync(file, 'utf8'));
+  expect(endpoints).toHaveLength(1);
+  const [{ path, methods, backend_url, operation_id, output_schema }] = endpoints;
+  expect(methods).toEqual(['GET']);
+  expect(path).toBe('/get');
+  expect(new URL(backend_url).pathname).toBe(path);
+  // The gateway appends the operation path to the registered backend base.
+  const backend = new URL(backend_url).origin;
+  const operation = {
+    operationId: operation_id,
+    responses: {
+      '200': { description: 'OK', content: { 'application/json': { schema: output_schema } } },
+    },
+  };
+  const spec = {
+    openapi: '3.0.3',
+    info: { title: name, version },
+    paths: { [path]: { get: operation } },
+  };
+
+  await page.goto('/apis');
+  await page.getByLabel('Tenant', { exact: true }).selectOption(tenant_id);
+  await page.getByRole('button', { name: 'Create API', exact: true }).click();
+  await page.getByRole('button', { name: 'Lifecycle Draft', exact: true }).click();
+  await page.getByTestId('api-form-name').fill(name);
+  await page.getByTestId('api-form-display-name').fill(name);
+  await page.getByLabel('Version', { exact: true }).fill(version);
+  await page.getByTestId('api-form-backend-url').fill(backend);
+  await page.getByTestId('api-form-openapi-spec').fill(JSON.stringify(spec));
+  const apis = `${tenant_id}/apis`;
+  let response = await consoleResponse(page, 'POST', `${apis}/lifecycle/drafts`, () =>
+    page.getByRole('button', { name: 'Create lifecycle draft' }).click(),
+  );
+  if (response.status() === 409) {
+    // A repeat run may reuse only the same registered operation.
+    response = await consoleResponse(page, 'GET', `${apis}/${name}/lifecycle`, () =>
+      page.goto(`/apis/${tenant_id}/${name}`),
+    );
+    await page.getByRole('button', { name: 'Spec', exact: true }).click();
+    const stored = JSON.parse(await page.locator('pre').innerText());
+    expect(stored).toMatchObject({ info: spec.info, paths: { [path]: { get: { operationId: operation_id } } } });
+  }
+  expect(response.ok()).toBe(true);
+  const state = await response.json();
+  const identity = { tenant_id, api_id: name, api_name: name, version };
+  expect(state).toMatchObject({ ...identity, backend_url: backend, catalog_id: expect.any(String) });
+  await expect(page.getByTestId('api-lifecycle-panel')).toBeVisible();
+  demoApis.set(test.info(), { ...identity, catalog_id: state.catalog_id, path });
+});
+
+When('I validate the demo draft and deploy it to dev', async ({ page }) => {
+  const api = currentDemoApi();
+  const lifecycle = `${api.tenant_id}/apis/${api.api_id}/lifecycle`;
+  await page.getByTestId('api-lifecycle-validate').click();
+  await expect(page.getByTestId('api-lifecycle-action-message')).toContainText('Validation validated');
+  await expect(page.getByTestId('api-lifecycle-catalog-status')).toContainText('ready');
+  await page.getByTestId('api-lifecycle-deploy-environment').fill('dev');
+  const response = await consoleResponse(page, 'POST', `${lifecycle}/deployments`, () =>
+    page.getByTestId('api-lifecycle-deploy').click(),
+  );
+  expect(response.status(), 'Deployment to the local dev gateway').toBe(200);
+  const deployment = await response.json();
+  expect(deployment).toMatchObject({ api_id: api.api_id, environment: 'dev', deployment_id: expect.any(String) });
+  api.deploymentId = deployment.deployment_id;
+  await expect
+    .poll(
+      async () => {
+        const refreshed = await consoleResponse(page, 'GET', lifecycle, () =>
+          page.getByTestId('api-lifecycle-refresh').click(),
+        );
+        const { deployments } = await refreshed.json();
+        return deployments.find((item: { id: string }) => item.id === api.deploymentId);
+      },
+      { timeout: 45000, intervals: [500, 1000, 2000] },
+    )
+    .toMatchObject({ environment: 'dev', sync_status: 'synced' });
+});
+
+When('I publish the synced dev deployment in the console', async ({ page }) => {
+  const api = currentDemoApi();
+  const path = `${api.tenant_id}/apis/${api.api_id}/lifecycle/publications`;
+  await page.getByTestId('api-lifecycle-publish-environment').fill('dev');
+  const response = await consoleResponse(page, 'POST', path, () =>
+    page.getByTestId('api-lifecycle-publish').click(),
+  );
+  const { startTime, responseStart } = response.request().timing();
+  api.deadline = startTime + responseStart + 10000;
+  expect(response.status()).toBe(200);
+  expect(await response.json()).toMatchObject({
+    api_id: api.api_id,
+    tenant_id: api.tenant_id,
+    environment: 'dev',
+    deployment_id: api.deploymentId,
+    publication_status: 'published',
+    portal_published: true,
+    lifecycle: { catalog_id: api.catalog_id },
+  });
+});
+
+Then('the authorized demo route returns the expected echo within ten seconds of publication', async ({ page }) => {
+  const { api_id, path, deadline } = currentDemoApi();
+  if (!deadline) throw new Error('Missing publication timestamp');
+  const url = `${test.info().project.metadata.gateway}/apis/${api_id}${path}`;
+  const remaining = () => Math.ceil(deadline - Date.now());
+  const timeout = remaining();
+  if (timeout <= 0) throw new Error('Publication deadline exceeded');
+  await expect
+    .poll(
+      async () => {
+        const response = await fetch(url, {
+          method: 'GET',
+          headers: { 'X-Api-Key': process.env.DEMO_ROUTE_API_KEY! },
+          redirect: 'error',
+          signal: AbortSignal.timeout(Math.max(1, remaining())),
+        });
+        if (response.status !== 200) return response.status;
+        const { ok, service, path: echoedPath } = await response.json();
+        return { ok, service, path: echoedPath };
+      },
+      { timeout, intervals: [200, 500] },
+    )
+    .toEqual({ ok: true, service: 'mock-backend', path });
+  expect(Date.now()).toBeLessThanOrEqual(deadline);
+  await expect(page.getByTestId('api-lifecycle-portal').locator('dd')).toHaveText('published');
+});
 
 // ============================================================================
 // PORTAL DEMO STEPS (Steps 2-6)

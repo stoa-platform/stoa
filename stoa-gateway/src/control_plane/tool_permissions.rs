@@ -1100,21 +1100,53 @@ pub(crate) mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn regression_policy_refresh_deadline_respects_cache_expiry() {
+    fn service_with_cached_policy(
+        tenant_id: &str,
+        lifetime: Duration,
+    ) -> (ToolPermissionService, Instant) {
         let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60))
             .with_trust_store(Some(test_trust_store()));
-        let tenant_id = "tenant-a";
         let artifact = policy::artifact(tenant_id, serde_json::json!([]));
         let verified = svc.verify_artifact(tenant_id, &artifact).unwrap();
         let mut cached = svc.parse_and_accept_artifact(artifact, verified).unwrap();
-        let expires_at = Instant::now() + Duration::from_secs(2);
+        let expires_at = cached.fetched_at + lifetime;
         cached.expires_at = expires_at;
+        *svc.loaded_policy.write().unwrap() = Some(LoadedPolicy {
+            tenant_id: tenant_id.to_owned(),
+            artifact: cached.artifact.clone(),
+            fetched_at: cached.fetched_at,
+        });
         svc.cache.insert(tenant_id.to_owned(), cached);
+        (svc, expires_at)
+    }
+
+    #[tokio::test]
+    async fn regression_policy_refresh_deadline_respects_cache_expiry() {
+        let tenant_id = "tenant-a";
+        let (svc, expires_at) = service_with_cached_policy(tenant_id, Duration::from_secs(2));
 
         for sample in [0.0, 0.5, 1.0] {
             let deadline = svc.refresh_policies(&[tenant_id.to_owned()], sample).await;
             assert_eq!(deadline, expires_at);
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_policy_retry_uses_earlier_of_jittered_delay_and_cache_expiry() {
+        // A hits the cache. B needs a fetch, which fails locally without service credentials.
+        let tenants = ["tenant-a".to_owned(), "tenant-b".to_owned()];
+        let retry = Duration::from_millis(4_500); // A half sample removes 10% of 5s.
+        for lifetime in [Duration::from_secs(2), Duration::from_secs(10)] {
+            let (svc, expires_at) = service_with_cached_policy(&tenants[0], lifetime);
+            let before = Instant::now();
+            let deadline = svc.refresh_policies(&tenants, 0.5).await;
+            let after = Instant::now();
+
+            let earliest = expires_at.min(before + retry);
+            let latest = expires_at.min(after + retry);
+            assert!((earliest..=latest).contains(&deadline));
+            assert_eq!(svc.policy_readiness_failure(), None);
+            assert_eq!(svc.readiness_failure_reason(), Some("cp_unauthorized"));
         }
     }
 

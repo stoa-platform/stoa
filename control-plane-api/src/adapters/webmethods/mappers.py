@@ -52,8 +52,8 @@ def _map_policy_config(wm_type: str, config: dict) -> dict:
         }
     elif wm_type == "throttlingPolicy":
         return {
-            "maxRequestCount": config.get("maxRequests", 100),
-            "intervalInSeconds": config.get("intervalSeconds", 60),
+            "maxRequestCount": config.get("maxRequests", config.get("max_requests", 100)),
+            "intervalInSeconds": config.get("intervalSeconds", config.get("window_seconds", 60)),
         }
     elif wm_type == "logInvocationPolicy":
         return {

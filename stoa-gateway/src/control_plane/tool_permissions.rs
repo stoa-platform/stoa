@@ -26,8 +26,8 @@ use tracing::warn;
 pub const MAX_POLICY_AGE: Duration = Duration::from_secs(3600);
 /// Retry interval while no policy has been loaded since boot.
 const BOOT_RETRY_INTERVAL: Duration = Duration::from_secs(5);
-/// Maximum fraction removed from the refresh and retry delays.
-const MAX_JITTER_DIVISOR: u32 = 5;
+/// Shorten refresh and retry delays by at most one fifth.
+const MAX_JITTER_DIVISOR: u128 = 5;
 const POLICY_REFRESH_JITTER: f64 = 1.0 / MAX_JITTER_DIVISOR as f64;
 /// Minimum time between policy warnings for the same cause.
 const POLICY_WARN_INTERVAL: Duration = Duration::from_secs(60);
@@ -42,10 +42,11 @@ const MAX_TRACKED_TENANTS: usize = 10_000;
 /// A NaN input leaves the delay unchanged.
 /// If a deadline applies, the caller should cap the result at the time remaining.
 fn jittered(base: Duration, fraction: f64, sample: f64) -> Duration {
-    let reduction = fraction.clamp(0.0, 0.2) * sample.clamp(0.0, 1.0);
+    let reduction = fraction.clamp(0.0, POLICY_REFRESH_JITTER) * sample.clamp(0.0, 1.0);
     let base_nanos = base.as_nanos();
     // The integer cap preserves the 20% bound even for large durations.
-    let reduction_nanos = ((base_nanos as f64 * reduction) as u128).min(base_nanos / 5);
+    let reduction_nanos =
+        ((base_nanos as f64 * reduction) as u128).min(base_nanos / MAX_JITTER_DIVISOR);
     base - Duration::from_nanos_u128(reduction_nanos)
 }
 
@@ -1052,6 +1053,18 @@ pub(crate) mod tests {
         assert_eq!(jittered(base, 0.2, -1.0), base);
         assert_eq!(jittered(base, f64::NAN, 1.0), base);
         assert_eq!(jittered(base, 0.2, f64::NAN), base);
+    }
+
+    #[test]
+    fn regression_jittered_caps_the_fraction_before_sampling() {
+        // A half sample removes 10% even when the requested fraction exceeds 20%.
+        for (base, expected) in [
+            (Duration::from_secs(60), Duration::from_secs(54)),
+            (BOOT_RETRY_INTERVAL, Duration::from_millis(4_500)),
+        ] {
+            assert_eq!(jittered(base, 1.0, 0.5), expected);
+            assert_eq!(jittered(base, POLICY_REFRESH_JITTER, 0.5), expected);
+        }
     }
 
     #[test]

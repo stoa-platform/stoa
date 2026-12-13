@@ -604,10 +604,12 @@ export function Layout({ children }: LayoutProps) {
             </div>
           </div>
           <button
+            type="button"
+            aria-label="Close navigation"
             onClick={() => setSidebarOpen(false)}
             className="rounded-lg p-1.5 text-muted hover:bg-neutral-200 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-white lg:hidden"
           >
-            <X className="h-5 w-5" />
+            <X aria-hidden="true" className="h-5 w-5" />
           </button>
         </div>
 
@@ -795,10 +797,12 @@ export function Layout({ children }: LayoutProps) {
         <header className="sticky top-[36px] z-40 flex h-16 items-center gap-4 border-b bg-white dark:bg-neutral-900 dark:border-neutral-800 px-4 sm:px-6 shadow-sm dark:shadow-none">
           {/* Mobile menu button */}
           <button
+            type="button"
+            aria-label="Open navigation"
             onClick={() => setSidebarOpen(true)}
             className="rounded-lg p-2.5 text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 lg:hidden"
           >
-            <Menu className="h-5 w-5" />
+            <Menu aria-hidden="true" className="h-5 w-5" />
           </button>
 
           {/* Breadcrumbs */}
@@ -828,10 +832,12 @@ export function Layout({ children }: LayoutProps) {
 
           {/* Mobile search button */}
           <button
+            type="button"
+            aria-label={t('common.search')}
             onClick={() => setCommandPaletteOpen(true)}
             className="rounded-lg p-2 text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 sm:hidden"
           >
-            <Search className="h-5 w-5" />
+            <Search aria-hidden="true" className="h-5 w-5" />
           </button>
 
           {/* Language toggle */}

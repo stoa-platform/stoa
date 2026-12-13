@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.57](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.56...stoa-gateway-v0.9.57) (2026-12-13)
+
+
+### Bug Fixes
+
+* **gateway:** return X-Stoa-Request-Id on /apis/ and log it (CAB-2982) ([#3595](https://github.com/stoa-platform/stoa/issues/3595)) ([ddd80b1](https://github.com/stoa-platform/stoa/commit/ddd80b1765e0c2d05053682cccaa16d9c8cf768a))
+
 ## [0.9.56](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.55...stoa-gateway-v0.9.56) (2026-12-08)
 
 

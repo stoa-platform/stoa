@@ -290,7 +290,7 @@ services:
     depends_on:
       redpanda-init:
         condition: service_completed_successfully
-    image: ghcr.io/stoa-platform/stoa-gateway:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:cf97f6c58101803353c73a86881beeec60442bf026fe1317b64c6c09e5bad371
+    image: &gateway_image ghcr.io/stoa-platform/stoa-gateway:0.9.57@sha256:0000000000000000000000000000000000000000000000000000000000000000 # PLACEHOLDER-NE-PAS-FUSIONNER
     container_name: !reset null
     healthcheck:
       test: ["CMD", "/app/stoa-gateway", "healthcheck"]
@@ -315,7 +315,7 @@ services:
       - {type: bind, source: ./.demo-runtime/uac-contracts.json, target: /run/stoa-uac-contracts.json, read_only: true, bind: {create_host_path: false}}
   stoa-gateway-link:
     build: !reset null
-    image: ghcr.io/stoa-platform/stoa-gateway:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:cf97f6c58101803353c73a86881beeec60442bf026fe1317b64c6c09e5bad371
+    image: *gateway_image
     container_name: !reset null
     healthcheck:
       test: ["CMD", "/app/stoa-gateway", "healthcheck"]
@@ -330,7 +330,7 @@ services:
         condition: service_started
   stoa-gateway-connect:
     build: !reset null
-    image: ghcr.io/stoa-platform/stoa-gateway:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:cf97f6c58101803353c73a86881beeec60442bf026fe1317b64c6c09e5bad371
+    image: *gateway_image
     container_name: !reset null
     healthcheck:
       test: ["CMD", "/app/stoa-gateway", "healthcheck"]

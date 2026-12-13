@@ -62,7 +62,7 @@ render_config() {
 }
 
 namespace=ghcr.io/stoa-platform
-gateway_image=stoa-gateway:0.9.57@sha256:0000000000000000000000000000000000000000000000000000000000000000 # PLACEHOLDER-NE-PAS-FUSIONNER
+gateway_image=stoa-gateway:0.9.57@sha256:20a6ad4633a8eb1118fbe9d91320c73e35c460fafaa7bbc08a1ec3c11de56449
 render_config demo | jq -e --arg namespace "$namespace" --arg gateway_image "$gateway_image" '
   .services
   | {

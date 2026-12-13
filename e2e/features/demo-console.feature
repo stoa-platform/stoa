@@ -4,9 +4,14 @@ Feature: Demo - Console Admin Path
   I want to manage applications, subscriptions, and monitor API usage
   So that I can control access to my APIs
 
-  @pi2-demo @regression
-  Scenario: Publish the demo UAC contract through the Compose console
+  @regression @pi2-demo
+  Scenario: Publish the demo UAC contract through the Compose console and repeat without duplicates
     Given the bootstrap tenant administrator signs in to the Compose console
+    When I register the demo HTTPBin UAC as a lifecycle draft
+    And I validate the demo draft and deploy it to dev
+    And I publish the synced dev deployment in the console
+    Then the authorized demo route returns the expected echo within ten seconds of publication
+
     When I register the demo HTTPBin UAC as a lifecycle draft
     And I validate the demo draft and deploy it to dev
     And I publish the synced dev deployment in the console

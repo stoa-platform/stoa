@@ -29,6 +29,7 @@ type DemoApi = {
   api_name: string;
   version: string;
   path: string;
+  previousDeploymentId?: string;
   deploymentId?: string;
   deadline?: number;
 };
@@ -105,17 +106,9 @@ When('I register the demo HTTPBin UAC as a lifecycle draft', async ({ page }) =>
   expect(new URL(backend_url).pathname).toBe(path);
   // The gateway appends the operation path to the registered backend base.
   const backend = new URL(backend_url).origin;
-  const operation = {
-    operationId: operation_id,
-    responses: {
-      '200': { description: 'OK', content: { 'application/json': { schema: output_schema } } },
-    },
-  };
-  const spec = {
-    openapi: '3.0.3',
-    info: { title: name, version },
-    paths: { [path]: { get: operation } },
-  };
+  const content = { 'application/json': { schema: output_schema } };
+  const get = { operationId: operation_id, responses: { '200': { description: 'OK', content } } };
+  const spec = { openapi: '3.0.3', info: { title: name, version }, paths: { [path]: { get } } };
 
   await page.goto('/apis');
   await page.getByLabel('Tenant', { exact: true }).selectOption(tenant_id);
@@ -130,8 +123,9 @@ When('I register the demo HTTPBin UAC as a lifecycle draft', async ({ page }) =>
   let response = await consoleResponse(page, 'POST', `${apis}/lifecycle/drafts`, () =>
     page.getByRole('button', { name: 'Create lifecycle draft' }).click(),
   );
+  const previous = demoApis.get(test.info());
+  if (previous) expect(response.status()).toBe(409);
   if (response.status() === 409) {
-    // A repeat run may reuse only the same registered operation.
     response = await consoleResponse(page, 'GET', `${apis}/${name}/lifecycle`, () =>
       page.goto(`/apis/${tenant_id}/${name}`),
     );
@@ -142,9 +136,11 @@ When('I register the demo HTTPBin UAC as a lifecycle draft', async ({ page }) =>
   expect(response.ok()).toBe(true);
   const state = await response.json();
   const identity = { tenant_id, api_id: name, api_name: name, version };
-  expect(state).toMatchObject({ ...identity, backend_url: backend, catalog_id: expect.any(String) });
+  const catalog_id = previous?.catalog_id ?? expect.any(String);
+  expect(state).toMatchObject({ ...identity, backend_url: backend, catalog_id });
   await expect(page.getByTestId('api-lifecycle-panel')).toBeVisible();
-  demoApis.set(test.info(), { ...identity, catalog_id: state.catalog_id, path });
+  const previousDeploymentId = previous?.deploymentId;
+  demoApis.set(test.info(), { ...identity, catalog_id: state.catalog_id, path, previousDeploymentId });
 });
 
 When('I validate the demo draft and deploy it to dev', async ({ page }) => {
@@ -160,18 +156,18 @@ When('I validate the demo draft and deploy it to dev', async ({ page }) => {
   expect(response.status(), 'Deployment to the local dev gateway').toBe(200);
   const deployment = await response.json();
   expect(deployment).toMatchObject({ api_id: api.api_id, environment: 'dev', deployment_id: expect.any(String) });
+  if (api.previousDeploymentId) {
+    expect(deployment).toMatchObject({ action: 'unchanged', deployment_id: api.previousDeploymentId });
+  }
   api.deploymentId = deployment.deployment_id;
-  await expect
-    .poll(
-      async () => {
-        const refreshed = await consoleResponse(page, 'GET', lifecycle, () =>
-          page.getByTestId('api-lifecycle-refresh').click(),
-        );
-        const { deployments } = await refreshed.json();
-        return deployments.find((item: { id: string }) => item.id === api.deploymentId);
-      },
-      { timeout: 45000, intervals: [500, 1000, 2000] },
-    )
+  const refreshDeployment = async () => {
+    const refreshed = await consoleResponse(page, 'GET', lifecycle, () =>
+      page.getByTestId('api-lifecycle-refresh').click(),
+    );
+    const { deployments } = await refreshed.json();
+    return deployments.find((item: { id: string }) => item.id === api.deploymentId);
+  };
+  await expect.poll(refreshDeployment, { timeout: 45000, intervals: [500, 1000, 2000] })
     .toMatchObject({ environment: 'dev', sync_status: 'synced' });
 });
 
@@ -185,7 +181,9 @@ When('I publish the synced dev deployment in the console', async ({ page }) => {
   const { startTime, responseStart } = response.request().timing();
   api.deadline = startTime + responseStart + 10000;
   expect(response.status()).toBe(200);
-  expect(await response.json()).toMatchObject({
+  const publication = await response.json();
+  if (api.previousDeploymentId) expect(publication.result).toBe('unchanged');
+  expect(publication).toMatchObject({
     api_id: api.api_id,
     tenant_id: api.tenant_id,
     environment: 'dev',
@@ -203,21 +201,17 @@ Then('the authorized demo route returns the expected echo within ten seconds of 
   const remaining = () => Math.ceil(deadline - Date.now());
   const timeout = remaining();
   if (timeout <= 0) throw new Error('Publication deadline exceeded');
-  await expect
-    .poll(
-      async () => {
-        const response = await fetch(url, {
-          method: 'GET',
-          headers: { 'X-Api-Key': process.env.DEMO_ROUTE_API_KEY! },
-          redirect: 'error',
-          signal: AbortSignal.timeout(Math.max(1, remaining())),
-        });
-        if (response.status !== 200) return response.status;
-        const { ok, service, path: echoedPath } = await response.json();
-        return { ok, service, path: echoedPath };
-      },
-      { timeout, intervals: [200, 500] },
-    )
+  const getEcho = async () => {
+    const response = await fetch(url, {
+      headers: { 'X-Api-Key': process.env.DEMO_ROUTE_API_KEY! },
+      redirect: 'error',
+      signal: AbortSignal.timeout(Math.max(1, remaining())),
+    });
+    if (response.status !== 200) return response.status;
+    const { ok, service, path: echoedPath } = await response.json();
+    return { ok, service, path: echoedPath };
+  };
+  await expect.poll(getEcho, { timeout, intervals: [200, 500] })
     .toEqual({ ok: true, service: 'mock-backend', path });
   expect(Date.now()).toBeLessThanOrEqual(deadline);
   await expect(page.getByTestId('api-lifecycle-portal').locator('dd')).toHaveText('published');

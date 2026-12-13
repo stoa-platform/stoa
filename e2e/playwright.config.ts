@@ -6,6 +6,10 @@ dotenv.config();
 
 const local = (port: string | undefined, defaultPort: number) =>
   `http://localhost:${Number(port || defaultPort)}`;
+// Only discover the local journey when the caller explicitly selects its project.
+const composeSelected = process.argv.some((arg, i) =>
+  arg === '--project=demo-compose' || (arg === '--project' && process.argv[i + 1] === 'demo-compose'),
+);
 
 const testDir = defineBddConfig({
   features: 'features/**/*.feature',
@@ -90,7 +94,7 @@ export default defineConfig({
 
     {
       name: 'demo-compose',
-      testMatch: /demo-console\.feature\.spec\.js$/,
+      testMatch: composeSelected ? /demo-console\.feature\.spec\.js$/ : [],
       grep: /@pi2-demo/,
       retries: 0,
       timeout: 120000,

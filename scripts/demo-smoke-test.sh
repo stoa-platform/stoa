@@ -643,7 +643,8 @@ gateway_status() {
 at4b_negative_calls() {
     log ""
     log "=== AT-4b  Reject missing or invalid credentials ==="
-    at_filter_match 4b || { log "  (skipped by AT filter)"; return 0; }
+    # The real workflow selects AT-4. Always check rejected calls alongside the valid one.
+    at_filter_match 4 || at_filter_match 4b || { log "  (skipped by AT filter)"; return 0; }
     if [[ "${AT4_STATUS:-SKIP}" == "PASS" ]]; then
         local anonymous key bearer status=FAIL invalid_key="stoa_invalid_smoke_$$"
         anonymous="$(gateway_status)" || anonymous=000

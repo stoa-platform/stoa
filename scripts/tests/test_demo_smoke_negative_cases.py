@@ -89,6 +89,13 @@ def test_negative_step_passes_when_gateway_requires_auth(run_smoke):
     assert bearer[0] is None and re.fullmatch(r"Bearer \S+", bearer[1]) and bearer[1] != "Bearer stub-admin"
 
 
+def test_regression_workflow_rest_filter_runs_negative_checks(run_smoke):
+    result, calls = run_smoke(AT="1,2,3,4,5")
+    assert result.returncode == 0
+    assert "skipped by AT filter" not in result.stdout
+    assert "[PASS] AT-4b" in result.stdout and len(calls) == 4
+
+
 def test_negative_step_fails_when_gateway_accepts_any_call(run_smoke):
     result, _ = run_smoke((200, 200, 200))
     assert result.returncode == 1

@@ -614,8 +614,9 @@ at4_gateway_call() {
 
     if [[ "$status" == "200" ]]; then
         LAST_REQUEST_ID="$(grep -i '^x-stoa-request-id:' "$hdr_file" | awk '{print $2}' | tr -d '\r' || true)"
-        if [[ -z "$LAST_REQUEST_ID" ]] && ! mock_allowed; then
-            record "AT-4" "FAIL" "${DEMO_ENDPOINT_METHOD} ${DEMO_GATEWAY_PATH} HTTP 200, no request ID header"
+        # Match the gateway's request ID alphabet and length, rejecting placeholders and duplicates.
+        if ! mock_allowed && [[ ! "$LAST_REQUEST_ID" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+            record "AT-4" "FAIL" "${DEMO_ENDPOINT_METHOD} ${DEMO_GATEWAY_PATH} HTTP 200, no request ID header or invalid ID"
             rm -f "$hdr_file" "$body_file"
             return 1
         fi
@@ -710,7 +711,8 @@ at5_observable() {
             fi
             log_proof="request_id matched in docker logs"
         fi
-        if [[ -z "$LAST_REQUEST_ID" ]] || ! grep -Fq -- "$LAST_REQUEST_ID" <<< "$log_output"; then
+        # Compare whole IDs in both structured JSON and plain-text logs.
+        if ! LC_ALL=C tr -cs 'A-Za-z0-9._-' '\n' <<< "$log_output" | grep -Fx -- "$LAST_REQUEST_ID" >/dev/null; then
             record "AT-5" "FAIL" "request id not found in gateway logs"
             return 1
         fi

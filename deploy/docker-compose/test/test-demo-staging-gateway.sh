@@ -109,4 +109,8 @@ if missing_key=$(render_config GATEWAY_API_KEY= 2>&1) ||
   exit 1
 fi
 
+render_config GATEWAY_API_KEY="$registration_probe" | python3 ../../scripts/ci/demo_candidate_images.py |
+  awk '$1 == "image" && $3 == "pinned" {count++} $2 == "stoa-gateway-staging" {staging++}
+       END {exit !(count == 9 && staging == 1)}'
+
 printf 'Demo staging gateway checks passed.\n'

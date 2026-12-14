@@ -487,7 +487,7 @@ async def get_portal_api(
             backend_url=metadata.get("backend_url"),
             category=api.category,
             tags=api.tags or [],
-            deployments={row.environment: True for row in rows},
+            deployments={row.environment: True for row in rows.all()},
             is_promoted=api.portal_published,
             audience=api.audience or "public",
         )

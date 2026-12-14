@@ -1,0 +1,128 @@
+//! Shared lifetime rules for positive control-plane validations.
+
+use super::subscription::SUBSCRIPTION_CACHE_TTL;
+use chrono::{DateTime, NaiveDateTime, Utc};
+use moka::Expiry;
+use serde_json::Value;
+use std::time::{Duration, Instant};
+
+fn timestamp(value: &Value) -> Result<Option<DateTime<Utc>>, &'static str> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    // Subscription columns are UTC without a timezone. Also accept explicit offsets.
+    let raw = value.as_str().ok_or("invalid_expiry")?;
+    raw.parse::<DateTime<Utc>>()
+        .or_else(|_| raw.parse::<NaiveDateTime>().map(|t| t.and_utc()))
+        .map(Some)
+        .map_err(|_| "invalid_expiry")
+}
+
+#[derive(Clone)]
+pub(super) struct Cached<T> {
+    pub value: T,
+    // Older control planes omit expires_at even for finite subscriptions.
+    // Only explicit null means that there is no subscription deadline.
+    pub cacheable: bool,
+    expires_at: Option<DateTime<Utc>>,
+    deadline: Instant,
+}
+
+impl<T> Cached<T> {
+    pub fn from_response(value: T, response: &Value) -> Result<Self, &'static str> {
+        Self::at(value, response, Instant::now(), Utc::now())
+    }
+
+    fn at(
+        value: T,
+        response: &Value,
+        start: Instant,
+        now: DateTime<Utc>,
+    ) -> Result<Self, &'static str> {
+        let subscription = timestamp(&response["expires_at"])?;
+        let grace = timestamp(&response["key_expires_at"])?;
+        if response["using_previous_key"] == true && grace.is_none() {
+            return Err("missing_grace_expiry");
+        }
+        let expires_at = subscription.into_iter().chain(grace).min();
+        let ttl = expires_at.map_or(SUBSCRIPTION_CACHE_TTL, |end| {
+            (end - now)
+                .to_std()
+                .unwrap_or_default()
+                .min(SUBSCRIPTION_CACHE_TTL)
+        });
+        Ok(Self {
+            value,
+            cacheable: response.get("expires_at").is_some(),
+            expires_at,
+            deadline: start + ttl,
+        })
+    }
+
+    // Moka uses monotonic time. Check UTC too, including just after an HTTP response,
+    // so a forward clock correction or a suspended machine cannot extend access.
+    pub fn is_live(&self) -> bool {
+        self.live_at(Instant::now(), Utc::now())
+    }
+
+    fn live_at(&self, instant: Instant, now: DateTime<Utc>) -> bool {
+        instant < self.deadline && self.expires_at.is_none_or(|end| now < end)
+    }
+}
+
+pub(super) struct ValidationExpiry;
+
+impl<K, T> Expiry<K, Cached<T>> for ValidationExpiry {
+    fn expire_after_create(&self, _: &K, entry: &Cached<T>, at: Instant) -> Option<Duration> {
+        Some(entry.deadline.saturating_duration_since(at))
+    }
+
+    fn expire_after_update(
+        &self,
+        key: &K,
+        entry: &Cached<T>,
+        at: Instant,
+        _: Option<Duration>,
+    ) -> Option<Duration> {
+        self.expire_after_create(key, entry, at)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn regression_first_deadline_wins_even_when_clocks_move() {
+        let start = Instant::now();
+        let now = "2026-01-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let early = "2026-01-01T01:00:12+01:00";
+        let late = "2026-01-01T00:01:00";
+        for body in [
+            json!({"expires_at": early}),
+            json!({"expires_at": late, "using_previous_key": true, "key_expires_at": early}),
+            json!({"expires_at": early, "using_previous_key": true, "key_expires_at": late}),
+        ] {
+            let entry = Cached::at((), &body, start, now).unwrap();
+            let limit = Duration::from_secs(12);
+            assert_eq!(
+                ValidationExpiry.expire_after_create(&(), &entry, start),
+                Some(limit)
+            );
+            assert!(entry.live_at(start, now + Duration::from_secs(11)));
+            assert!(!entry.live_at(start, now + limit));
+            assert!(!entry.live_at(start + limit, now - limit));
+        }
+    }
+
+    #[test]
+    fn regression_ttl_is_a_non_sliding_upper_bound() {
+        let start = Instant::now();
+        let now = Utc::now();
+        for end in [None, Some(now + Duration::from_secs(600))] {
+            let entry = Cached::at((), &json!({"expires_at": end}), start, now).unwrap();
+            assert!(!entry.live_at(start + SUBSCRIPTION_CACHE_TTL, now));
+        }
+    }
+}

@@ -1,9 +1,10 @@
 //! API Key Authentication
 //!
 //! Validates API keys against Control Plane with moka cache.
-//! WIP: Not yet instantiated in AppState. Remove `dead_code` when wired.
 #![allow(dead_code)]
 
+use super::validation_cache::{Cached, ValidationExpiry};
+use aws_lc_rs::{hmac, rand::SystemRandom};
 use axum::{
     extract::{Request, State},
     http::{header, StatusCode},
@@ -12,7 +13,7 @@ use axum::{
 };
 use moka::sync::Cache;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tracing::{debug, warn};
 
@@ -30,9 +31,21 @@ pub struct ApiKeyInfo {
     pub valid: bool,
 }
 
+// Process-local and unrelated to the persistent key hashes used by the control plane.
+fn fingerprint(api_key: &str) -> [u8; 32] {
+    static KEY: LazyLock<hmac::Key> = LazyLock::new(|| {
+        hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new())
+            .expect("OS randomness required for API key cache")
+    });
+    hmac::sign(&KEY, api_key.as_bytes())
+        .as_ref()
+        .try_into()
+        .expect("SHA-256 tag length")
+}
+
 /// API Key validator with caching
 pub struct ApiKeyValidator {
-    cache: Cache<String, ApiKeyInfo>,
+    cache: Cache<[u8; 32], Cached<ApiKeyInfo>>,
     standalone: bool,
     control_plane_url: String,
     http_client: reqwest::Client,
@@ -42,7 +55,7 @@ impl ApiKeyValidator {
     pub fn new(config: &Config) -> Self {
         // Cache with 5 min TTL, max 10k entries
         let cache = Cache::builder()
-            .time_to_live(super::subscription::SUBSCRIPTION_CACHE_TTL)
+            .expire_after(ValidationExpiry)
             .max_capacity(10_000)
             .build();
 
@@ -61,30 +74,29 @@ impl ApiKeyValidator {
                 "Remote API key validation is disabled in standalone mode".into(),
             ));
         }
-        // Check cache
-        if let Some(info) = self.cache.get(api_key) {
-            debug!(key_id = %info.key_id, "API key cache hit");
-            if info.valid {
-                return Ok(info);
-            } else {
-                return Err(ApiKeyError::Invalid);
+        let digest = fingerprint(api_key);
+        if let Some(entry) = self.cache.get(&digest) {
+            if entry.is_live() {
+                debug!("API key cache hit");
+                return Ok(entry.value);
             }
+            self.cache.invalidate(&digest);
         }
 
-        // Call Control Plane
-        let info = self.validate_with_control_plane(api_key).await?;
-
-        // Cache result
-        self.cache.insert(api_key.to_string(), info.clone());
-
-        if info.valid {
-            Ok(info)
-        } else {
-            Err(ApiKeyError::Invalid)
+        let entry = self.validate_with_control_plane(api_key).await?;
+        if !entry.is_live() {
+            return Err(ApiKeyError::InactiveSubscription);
         }
+        if entry.cacheable {
+            self.cache.insert(digest, entry.clone());
+        }
+        Ok(entry.value)
     }
 
-    async fn validate_with_control_plane(&self, api_key: &str) -> Result<ApiKeyInfo, ApiKeyError> {
+    async fn validate_with_control_plane(
+        &self,
+        api_key: &str,
+    ) -> Result<Cached<ApiKeyInfo>, ApiKeyError> {
         if self.control_plane_url.is_empty() {
             return Err(ApiKeyError::ConfigError(
                 "Control Plane URL not configured".into(),
@@ -100,7 +112,7 @@ impl ApiKeyValidator {
             .timeout(Duration::from_secs(5))
             .send()
             .await
-            .map_err(|e| ApiKeyError::NetworkError(e.to_string()))?;
+            .map_err(|e| ApiKeyError::NetworkError(e.without_url().to_string()))?;
 
         let status = response.status();
         if status.is_success() {
@@ -108,38 +120,26 @@ impl ApiKeyValidator {
             let cp_resp: serde_json::Value = response
                 .json()
                 .await
-                .map_err(|e| ApiKeyError::ParseError(e.to_string()))?;
+                .map_err(|_| ApiKeyError::ParseError("invalid_response".into()))?;
 
-            Ok(ApiKeyInfo {
-                key_id: cp_resp
-                    .get("subscription_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown")
-                    .to_string(),
+            if cp_resp["valid"] != true {
+                return Err(ApiKeyError::Invalid);
+            }
+            let subscription_id = cp_resp["subscription_id"].as_str().unwrap_or_default();
+            let info = ApiKeyInfo {
+                key_id: subscription_id.into(),
                 api_id: cp_resp["api_id"].as_str().unwrap_or_default().into(),
                 tenant_id: response_tenant(&cp_resp)?.to_string(),
-                subscription_id: cp_resp
-                    .get("subscription_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
+                subscription_id: subscription_id.into(),
                 scopes: vec![],
-                valid: cp_resp
-                    .get("valid")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
-            })
+                valid: true,
+            };
+            Cached::from_response(info, &cp_resp)
+                .map_err(|reason| ApiKeyError::ParseError(reason.into()))
         } else if status.as_u16() == 403 {
             Err(ApiKeyError::InactiveSubscription)
         } else if status.as_u16() == 401 {
-            Ok(ApiKeyInfo {
-                key_id: "unknown".into(),
-                tenant_id: "".into(),
-                api_id: String::new(),
-                subscription_id: "".into(),
-                scopes: vec![],
-                valid: false,
-            })
+            Err(ApiKeyError::Invalid)
         } else {
             Err(ApiKeyError::ControlPlaneError(format!(
                 "Unexpected status: {}",
@@ -150,7 +150,7 @@ impl ApiKeyValidator {
 
     /// Invalidate cached key (call on key rotation)
     pub fn invalidate(&self, api_key: &str) {
-        self.cache.invalidate(api_key);
+        self.cache.invalidate(&fingerprint(api_key));
         debug!("API key cache invalidated");
     }
 
@@ -223,8 +223,8 @@ pub async fn combined_auth_middleware(
                     request.extensions_mut().insert(info);
                     next.run(request).await
                 }
-                Err(e) => {
-                    warn!(error = %e, "API key validation failed");
+                Err(_) => {
+                    warn!("API key validation failed");
                     (StatusCode::UNAUTHORIZED, "Invalid API key").into_response()
                 }
             }
@@ -244,6 +244,83 @@ pub struct AppStateAuth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use serde_json::json;
+    use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+    async fn mock_validator(status: u16, body: serde_json::Value) -> (MockServer, ApiKeyValidator) {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .mount(&server)
+            .await;
+        let validator = ApiKeyValidator::new(&Config {
+            control_plane_url: Some(server.uri()),
+            standalone: false,
+            ..Default::default()
+        });
+        (server, validator)
+    }
+
+    #[tokio::test]
+    async fn regression_rejected_keys_are_never_cached() {
+        for (status, body) in [
+            (401, json!({})),
+            (200, json!({"tenant_id":"demo", "valid":false})),
+            (
+                200,
+                json!({"tenant_id":"demo", "valid":true, "expires_at":"2020-01-01T00:00:00Z"}),
+            ),
+            (
+                200,
+                json!({"tenant_id":"demo", "valid":true, "key_expires_at":"2020-01-01T00:00:00"}),
+            ),
+            (
+                200,
+                json!({"tenant_id":"demo", "valid":true, "using_previous_key":true}),
+            ),
+            (
+                200,
+                json!({"tenant_id":"demo", "valid":true, "expires_at":"invalid"}),
+            ),
+        ] {
+            let (server, validator) = mock_validator(status, body).await;
+            let key = uuid::Uuid::new_v4().to_string();
+            for _ in 0..2 {
+                assert!(validator.validate(&key).await.is_err());
+            }
+            validator.cache.run_pending_tasks();
+            assert_eq!(validator.cache_size(), 0);
+            assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_legacy_response_without_expiry_is_revalidated() {
+        let (server, validator) =
+            mock_validator(200, json!({"tenant_id":"demo", "valid":true})).await;
+        let key = uuid::Uuid::new_v4().to_string();
+        validator.validate(&key).await.unwrap();
+        validator.validate(&key).await.unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn regression_positive_cache_hit_and_invalidation() {
+        let (server, validator) = mock_validator(
+            200,
+            json!({"tenant_id":"demo", "valid":true, "expires_at":null}),
+        )
+        .await;
+        let key = uuid::Uuid::new_v4().to_string();
+        validator.validate(&key).await.unwrap();
+        validator.validate(&key).await.unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        assert!(validator.cache.contains_key(&fingerprint(&key)));
+        validator.invalidate(&key);
+        validator.validate(&key).await.unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
 
     #[test]
     fn test_cache_creation() {

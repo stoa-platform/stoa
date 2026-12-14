@@ -931,7 +931,8 @@ pub(crate) mod tests {
                 "/v1/subscriptions/validate-subscription",
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "valid": true, "tenant_id": "tenant-a", "api_id": "auth-orders"
+                "valid": true, "tenant_id": "tenant-a", "api_id": "auth-orders",
+                "oauth_client_id": "orders-client", "expires_at": null
             })))
             .expect(1)
             .mount(&server)

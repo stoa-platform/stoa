@@ -1650,7 +1650,8 @@ mod tests {
                 .and(path(format!("/v1/subscriptions/{endpoint}")))
                 .and(body_json(body))
                 .respond_with(ResponseTemplate::new(status).set_body_json(json!({
-                    "valid": status == 200, "api_id":api, "tenant_id":tenant, "subscription_id":"sub"
+                    "valid": status == 200, "api_id":api, "tenant_id":tenant, "subscription_id":"sub",
+                    "oauth_client_id":"portal", "expires_at":null
                 })))
                 .expect(1)
                 .mount(&cp).await;

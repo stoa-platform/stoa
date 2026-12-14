@@ -53,7 +53,7 @@ def run_smoke(tmp_path, monkeypatch):
     env = {
         "REAL_CURL": shutil.which("curl"),
         "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
-        "AT": "1,2,3,4,4b,5",  # REST only. Live MCP requires a published UAC contract.
+        "AT": "1,2,3,4,5",  # The real demo workflow selects the complete REST scenario.
         "DEMO_GATEWAY_PATH": "/apis/example/read",
         "DEMO_ENDPOINT_METHOD": "POST",
         "ROUTE_SYNC_GRACE_SECS": "1",
@@ -80,6 +80,7 @@ def run_smoke(tmp_path, monkeypatch):
 def test_negative_step_passes_when_gateway_requires_auth(run_smoke):
     result, calls = run_smoke()
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "skipped by AT filter" not in result.stdout
     report = result.stdout.split("Smoke Test — Results")[1]
     assert re.findall(r"\] AT-(\d+b?) ", report) == ["0", "1", "2", "3", "4", "4b", "5", "5b"]
     assert "[PASS] AT-4b no-credential=401 invalid-api-key=401 invalid-bearer=401" in report
@@ -87,13 +88,6 @@ def test_negative_step_passes_when_gateway_requires_auth(run_smoke):
     assert valid == ("fixture", None) and anonymous == (None, None)
     assert key[0] and key[0] != valid[0] and key[1] is None
     assert bearer[0] is None and re.fullmatch(r"Bearer \S+", bearer[1]) and bearer[1] != "Bearer stub-admin"
-
-
-def test_regression_workflow_rest_filter_runs_negative_checks(run_smoke):
-    result, calls = run_smoke(AT="1,2,3,4,5")
-    assert result.returncode == 0
-    assert "skipped by AT filter" not in result.stdout
-    assert "[PASS] AT-4b" in result.stdout and len(calls) == 4
 
 
 def test_negative_step_fails_when_gateway_accepts_any_call(run_smoke):

@@ -80,7 +80,7 @@ GRAFANA_PASSWORD="${GRAFANA_PASSWORD:-}"
 CONSOLE_URL="${CONSOLE_URL:-http://localhost:3000}"
 PORTAL_URL="${PORTAL_URL:-http://localhost:3002}"
 QUIET="${QUIET:-0}"
-AT_FILTER="${AT:-1,2,3,4,4b,5,MCP}"   # comma-separated AT selectors to run
+AT_FILTER="${AT:-1,2,3,4,5,MCP}"   # comma-separated AT selectors to run
 
 for arg in "$@"; do
     case "$arg" in
@@ -641,10 +641,10 @@ gateway_status() {
 }
 
 at4b_negative_calls() {
+    # Check routes provisioned and called in this run, or explicitly selected with 4b.
+    at_filter_match 4b || { at_filter_match 2 && at_filter_match 4; } || return 0
     log ""
     log "=== AT-4b  Reject missing or invalid credentials ==="
-    # The real workflow selects AT-4. Always check rejected calls alongside the valid one.
-    at_filter_match 4 || at_filter_match 4b || { log "  (skipped by AT filter)"; return 0; }
     if [[ "${AT4_STATUS:-SKIP}" == "PASS" ]]; then
         local anonymous key bearer status=FAIL invalid_key="stoa_invalid_smoke_$$"
         anonymous="$(gateway_status)" || anonymous=000

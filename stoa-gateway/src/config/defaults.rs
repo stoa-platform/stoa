@@ -355,6 +355,7 @@ impl Default for Config {
             mcp_server_id: None,
             mcp_tool_server_ids: Default::default(),
             allow_legacy_tenant_claim: false,
+            rest_default_deny: default_true(),
             jwt_secret: None,
             jwt_issuer: None,
             keycloak_url: None,

@@ -1088,6 +1088,31 @@ pub(crate) mod tests {
         }
     }
 
+    /// Regression for CAB-2536: replicas that cannot reach the Control Plane
+    /// must not all retry at the same instant. Different samples spread the
+    /// boot retry over `[BOOT_RETRY_INTERVAL * 0.8, BOOT_RETRY_INTERVAL]`.
+    #[tokio::test]
+    async fn regression_replicas_spread_boot_retry_with_different_samples() {
+        let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60));
+        let minimum = BOOT_RETRY_INTERVAL - BOOT_RETRY_INTERVAL / MAX_JITTER_DIVISOR;
+
+        let mut delays = Vec::new();
+        for sample in [0.0, 0.5, 1.0] {
+            let before = Instant::now();
+            let deadline = svc.refresh_policies(&[], sample).await;
+            let after = Instant::now();
+            assert!(deadline >= before + minimum, "sample {sample}");
+            assert!(deadline <= after + BOOT_RETRY_INTERVAL, "sample {sample}");
+            delays.push(deadline.saturating_duration_since(before));
+        }
+
+        // Without a loaded policy the retry interval applies, not the TTL.
+        assert!(svc.policy_readiness_failure().is_some());
+        // Full-jitter and no-jitter replicas are at least ~1s apart.
+        assert!(delays[0] > delays[2] + Duration::from_millis(900));
+        assert!(delays[0] > delays[1] && delays[1] > delays[2]);
+    }
+
     #[tokio::test]
     async fn regression_policy_refresh_deadline_respects_cache_expiry() {
         let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60))

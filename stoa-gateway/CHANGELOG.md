@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.9.58](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.57...stoa-gateway-v0.9.58) (2026-12-14)
+
+
+### Features
+
+* **gateway:** deny anonymous calls on published routes by default (CAB-2970) ([#3589](https://github.com/stoa-platform/stoa/issues/3589)) ([6177922](https://github.com/stoa-platform/stoa/commit/61779228adaaebc76edc970e4e4250886783020e))
+
+
+### Bug Fixes
+
+* **gateway:** apply ticket acceptance criteria (CAB-2536) ([#3610](https://github.com/stoa-platform/stoa/issues/3610)) ([66beeba](https://github.com/stoa-platform/stoa/commit/66beeba4e9641052a83fb59caf5bae9d5487f924))
+
 ## [0.9.57](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.56...stoa-gateway-v0.9.57) (2026-12-13)
 
 

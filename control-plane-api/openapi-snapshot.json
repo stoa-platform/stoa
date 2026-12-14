@@ -24305,6 +24305,22 @@
             "title": "Application Name",
             "type": "string"
           },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "oauth_client_id": {
+            "title": "Oauth Client Id",
+            "type": "string"
+          },
           "plan_id": {
             "anyOf": [
               {
@@ -24352,6 +24368,7 @@
         "required": [
           "valid",
           "subscription_id",
+          "oauth_client_id",
           "application_id",
           "application_name",
           "subscriber_id",

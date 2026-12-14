@@ -19837,6 +19837,10 @@ export interface components {
             application_id: string;
             /** Application Name */
             application_name: string;
+            /** Expires At */
+            expires_at?: string | null;
+            /** Oauth Client Id */
+            oauth_client_id: string;
             /** Plan Id */
             plan_id?: string | null;
             /** Plan Name */

@@ -21,7 +21,7 @@
 #   DEMO_GATEWAY_PATH    /apis/${DEMO_API_NAME}/get (derived from UAC when DEMO_UAC_CONTRACT is set)
 #   TENANT_ID            demo
 #   GATEWAY_ID           gateway-demo
-#   DEMO_ADMIN_TOKEN     Admin JWT (required for real mode)
+#   DEMO_ADMIN_TOKEN     Admin JWT (optional with demo-mode auth bypass)
 #   DEMO_GATEWAY_KEY     ${GATEWAY_API_KEY} (key listed in cp-api GATEWAY_API_KEYS; empty → internal endpoints answer 401/503)
 #   DEMO_MODE_HEADER     false (set to true to send X-Demo-Mode: true)
 #   ROUTE_SYNC_GRACE_SECS 30
@@ -31,7 +31,7 @@
 #   OBS_VISIBILITY_CHECK auto (auto | off)
 #   GRAFANA_URL          http://localhost:3001
 #   GRAFANA_USER         admin
-#   GRAFANA_PASSWORD     admin
+#   GRAFANA_PASSWORD     empty (skips the optional observability UI check)
 #   CONSOLE_URL          http://localhost:3000
 #   PORTAL_URL           http://localhost:3002
 #
@@ -74,7 +74,7 @@ DRY_RUN_CONTRACT="${DRY_RUN_CONTRACT:-0}"
 OBS_VISIBILITY_CHECK="${OBS_VISIBILITY_CHECK:-auto}" # auto | off
 GRAFANA_URL="${GRAFANA_URL:-http://localhost:3001}"
 GRAFANA_USER="${GRAFANA_USER:-admin}"
-GRAFANA_PASSWORD="${GRAFANA_PASSWORD:?GRAFANA_PASSWORD is required}"
+GRAFANA_PASSWORD="${GRAFANA_PASSWORD:-}"
 CONSOLE_URL="${CONSOLE_URL:-http://localhost:3000}"
 PORTAL_URL="${PORTAL_URL:-http://localhost:3002}"
 QUIET="${QUIET:-0}"
@@ -137,9 +137,17 @@ at_filter_match() {
     [[ ",${AT_FILTER}," == *",${n},"* ]]
 }
 
+demo_compose() (
+    cd -- "$REPO_ROOT/deploy/docker-compose" || return
+    docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo "$@"
+)
+
 record() {
     # record ID STATUS DETAIL
     local id="$1" status="$2" detail="${3:-}"
+    if [[ "$id" == "AT-4" ]]; then
+        AT4_STATUS="$status"
+    fi
     TOTAL=$((TOTAL + 1))
     if [[ "$status" == "PASS" ]]; then
         PASSED=$((PASSED + 1))
@@ -562,6 +570,7 @@ JSON
 # ── AT-4 Gateway call ───────────────────────────────────────────────────────
 
 at4_gateway_call() {
+    AT4_STATUS="SKIP"
     log ""
     log "=== AT-4  Call API via gateway ==="
     at_filter_match 4 || { log "  (skipped by AT filter)"; return 0; }
@@ -600,6 +609,11 @@ at4_gateway_call() {
 
     if [[ "$status" == "200" ]]; then
         LAST_REQUEST_ID="$(grep -i '^x-stoa-request-id:' "$hdr_file" | awk '{print $2}' | tr -d '\r' || true)"
+        if [[ -z "$LAST_REQUEST_ID" ]] && ! mock_allowed; then
+            record "AT-4" "FAIL" "${DEMO_ENDPOINT_METHOD} ${DEMO_GATEWAY_PATH} HTTP 200, no request ID header"
+            rm -f "$hdr_file" "$body_file"
+            return 1
+        fi
         record "AT-4" "PASS" "${DEMO_ENDPOINT_METHOD} ${DEMO_GATEWAY_PATH} HTTP 200, request_id=${LAST_REQUEST_ID:-n/a}"
         rm -f "$hdr_file" "$body_file"
         return 0
@@ -622,6 +636,11 @@ at5_observable() {
     log ""
     log "=== AT-5  Observable proof ==="
     at_filter_match 5 || { log "  (skipped by AT filter)"; return 0; }
+
+    if ! mock_allowed && [[ "${AT4_STATUS:-}" != "PASS" ]]; then
+        record "AT-5" "FAIL" "depends on AT-4"
+        return 1
+    fi
 
     local metrics="" counter="" value=""
     for _ in 1 2 3; do
@@ -664,10 +683,31 @@ at5_observable() {
     fi
 
     local log_proof="no-log-check"
-    # If running in compose, try to correlate with docker logs
-    if command -v docker >/dev/null 2>&1 && [[ -n "$LAST_REQUEST_ID" ]]; then
-        if docker logs stoa-gateway 2>&1 | grep -q "$LAST_REQUEST_ID"; then
+    if mock_allowed; then
+        # Simulated mode keeps the optional compose correlation; no-log-check may pass.
+        if command -v docker >/dev/null 2>&1 && [[ -n "$LAST_REQUEST_ID" ]]; then
+            if demo_compose logs stoa-gateway 2>&1 | grep -q "$LAST_REQUEST_ID"; then
+                log_proof="request_id matched in docker logs"
+            fi
+        fi
+    else
+        local log_output=""
+        if [[ -n "${GATEWAY_LOG_CMD:-}" ]]; then
+            if ! log_output="$(cd -- "$REPO_ROOT/deploy/docker-compose" && bash -c "$GATEWAY_LOG_CMD" 2>&1)"; then
+                record "AT-5" "FAIL" "gateway log source unavailable (${GATEWAY_LOG_CMD})"
+                return 1
+            fi
+            log_proof="request_id matched in gateway logs"
+        else
+            if ! log_output="$(demo_compose logs --no-log-prefix stoa-gateway 2>&1)"; then
+                record "AT-5" "FAIL" "gateway log source unavailable (demo_compose logs --no-log-prefix stoa-gateway)"
+                return 1
+            fi
             log_proof="request_id matched in docker logs"
+        fi
+        if [[ -z "$LAST_REQUEST_ID" ]] || ! grep -Fq -- "$LAST_REQUEST_ID" <<< "$log_output"; then
+            record "AT-5" "FAIL" "request id not found in gateway logs"
+            return 1
         fi
     fi
 
@@ -683,6 +723,9 @@ at5b_observability_visibility() {
 
     if [[ "$OBS_VISIBILITY_CHECK" == "off" ]]; then
         note "INFO" "AT-5b skipped (OBS_VISIBILITY_CHECK=off)"
+        return 0
+    elif [[ -z "$GRAFANA_PASSWORD" ]]; then
+        note "INFO" "AT-5b skipped (GRAFANA_PASSWORD is empty)"
         return 0
     fi
 

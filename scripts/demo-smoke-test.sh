@@ -11,6 +11,7 @@
 #   MOCK_MODE=all ./scripts/demo-smoke-test.sh        # run explicit mocks; verdict MOCK_PASS, not DEMO READY
 #   AT=1,2,3 ./scripts/demo-smoke-test.sh             # run subset of AT steps
 #   AT=MCP ./scripts/demo-smoke-test.sh               # attest only the deployed MCP tool
+#   AT=1,2,3,4,4b ./scripts/demo-smoke-test.sh        # 4b requires 401 for missing and invalid credentials
 #
 # Env vars (with defaults):
 #   API_URL              http://localhost:8000
@@ -47,7 +48,6 @@
 set -uo pipefail
 set +x
 
-SCRIPT_NAME="$(basename "$0")"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
@@ -80,7 +80,7 @@ GRAFANA_PASSWORD="${GRAFANA_PASSWORD:-}"
 CONSOLE_URL="${CONSOLE_URL:-http://localhost:3000}"
 PORTAL_URL="${PORTAL_URL:-http://localhost:3002}"
 QUIET="${QUIET:-0}"
-AT_FILTER="${AT:-1,2,3,4,5,MCP}"   # comma-separated AT selectors to run
+AT_FILTER="${AT:-1,2,3,4,4b,5,MCP}"   # comma-separated AT selectors to run
 
 for arg in "$@"; do
     case "$arg" in
@@ -635,6 +635,31 @@ at4_gateway_call() {
     return 1
 }
 
+gateway_status() {
+    curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -X "$DEMO_ENDPOINT_METHOD" \
+        "$@" "${GATEWAY_URL}${DEMO_GATEWAY_PATH}" 2>/dev/null
+}
+
+at4b_negative_calls() {
+    log ""
+    log "=== AT-4b  Reject missing or invalid credentials ==="
+    at_filter_match 4b || { log "  (skipped by AT filter)"; return 0; }
+    if [[ "${AT4_STATUS:-SKIP}" == "PASS" ]]; then
+        local anonymous key bearer status=FAIL invalid_key="stoa_invalid_smoke_$$"
+        anonymous="$(gateway_status)" || anonymous=000
+        key="$(gateway_status -H "X-Api-Key: $invalid_key")" || key=000
+        bearer="$(gateway_status -H 'Authorization: Bearer invalid-smoke-token')" || bearer=000
+        [[ "$anonymous" == 401 && "$key" == 401 && "$bearer" == 401 ]] && status=PASS
+        record "AT-4b" "$status" "no-credential=$anonymous invalid-api-key=$key invalid-bearer=$bearer"
+        [[ "$status" == PASS ]]
+    elif mock_allowed; then
+        record "AT-4b" "MOCK" "no-credential invalid-api-key invalid-bearer"
+    else
+        record "AT-4b" "FAIL" "depends on AT-4"
+        return 1
+    fi
+}
+
 # ── AT-5 Observable proof ───────────────────────────────────────────────────
 
 at5_observable() {
@@ -1010,6 +1035,7 @@ main() {
         at2_provision_route  || true
         at3_subscription     || true
         at4_gateway_call     || true
+        at4b_negative_calls  || true
         at5_observable       || true
         at5b_observability_visibility || true
         at_llm_readiness     || true

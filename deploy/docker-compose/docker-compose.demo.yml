@@ -330,7 +330,8 @@ services:
       - &demo-uac-snapshot {type: bind, source: ./.demo-runtime/uac-contracts.json, target: /run/stoa-uac-contracts.json, read_only: true, bind: {create_host_path: false}}
   stoa-gateway-staging:
     <<: *demo-gateway
-    # Inherit the base service as well as the demo settings above.
+    # The demo anchor pins the image and policy settings. Staging also needs
+    # the runtime defaults that Compose merges automatically only for the base service.
     extends:
       file: docker-compose.yml
       service: stoa-gateway

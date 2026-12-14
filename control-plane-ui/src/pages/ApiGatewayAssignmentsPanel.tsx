@@ -32,9 +32,8 @@ export function ApiGatewayAssignmentsPanel({ tenantId, apiId, canDeploy }: Props
       let end = pageParam + 1;
       for (let page = pageParam; page <= end; page++) {
         const { items, total } = await apiService.getGatewayInstances({ ...params, page });
-        // Visibility is applied after pagination. Probe past gaps, then let users continue.
-        if (!items.length && total === 0) continue;
-        if (items.every((gw) => found.has(gw.id))) return { found };
+        if (!items.length && total > 0) return { found };
+        if (items.every((gw) => found.has(gw.id))) continue;
         for (const gw of items) found.set(gw.id, gw);
         if (total > items.length && page * params.page_size >= total) return { found };
         end = Math.min(page + 2, pageParam + 49);
@@ -50,7 +49,7 @@ export function ApiGatewayAssignmentsPanel({ tenantId, apiId, canDeploy }: Props
     const allowed = visibility?.tenant_ids;
     return !allowed?.length || allowed.includes(tenantId);
   });
-  const empty = list.data && !options.length;
+  const empty = list.data && !options.length && !list.hasNextPage;
   const { mutate, error, reset, isPending } = useMutation({
     mutationFn: (input: Schemas['AssignmentCreate'] | string) =>
       typeof input === 'string'

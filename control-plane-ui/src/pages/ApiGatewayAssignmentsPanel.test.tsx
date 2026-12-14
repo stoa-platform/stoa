@@ -8,6 +8,7 @@ import { mockGatewayInstance, renderWithProviders } from '../test/helpers';
 import { ApiGatewayAssignmentsPanel as Panel } from './ApiGatewayAssignmentsPanel';
 const endpoint = '*/v1/tenants/acme/apis/catalog-1/gateway-assignments';
 const dev = mockGatewayInstance({ id: 'dev', display_name: 'Dev gateway' });
+const devPages = [[], [dev], [dev], [], [{ ...dev, id: 'later', display_name: 'Later' }]];
 const gateway = mockGatewayInstance({ environment: 'staging', tenant_id: 'acme' });
 const payload = { gateway_id: gateway.id, environment: 'staging' };
 const assignment = { ...payload, id: 'a1', gateway_name: 'edge', auto_deploy: true };
@@ -17,7 +18,7 @@ const server = setupServer(
   http.get(endpoint, () => list([assignment])),
   http.get('*/v1/admin/gateways', ({ request }) => {
     const q = new URL(request.url).searchParams;
-    if (q.get('environment') === 'dev') return list(q.get('page') === '2' ? [dev] : []);
+    if (q.get('environment') === 'dev') return list(devPages[Number(q.get('page')) - 1] ?? []);
     if (q.get('tenant_id') !== 'acme' || q.get('environment') !== 'staging') return list([]);
     const shared = { ...gateway, tenant_id: null, id: 'shared', display_name: 'Shared' };
     const foreign = { ...gateway, tenant_id: 'other', display_name: 'Foreign' };
@@ -38,6 +39,8 @@ const renderPanel = (canDeploy = true) =>
 async function addAssignment(autoDeploy: boolean) {
   renderPanel();
   expect(await screen.findByText(dev.display_name)).toBeVisible();
+  await userEvent.click(await screen.findByText('Check gateways from page 5'));
+  expect(await screen.findByText('Later')).toBeVisible();
   await userEvent.selectOptions(screen.getByLabelText('Environment'), 'staging');
   const option = await screen.findByText(gateway.display_name);
   await userEvent.selectOptions(screen.getByLabelText('Gateway'), option);
@@ -47,9 +50,7 @@ async function addAssignment(autoDeploy: boolean) {
 it('lists assignments without editing controls when deployment is disabled', async () => {
   renderPanel(false);
   expect(await screen.findByRole('listitem')).toHaveTextContent(/Staging.*edge.*Enabled/);
-  expect(screen.queryByRole('button')).toBeNull();
-  expect(screen.queryByRole('combobox')).toBeNull();
-  expect(screen.queryByRole('checkbox')).toBeNull();
+  for (const r of ['button', 'combobox', 'checkbox']) expect(screen.queryByRole(r)).toBeNull();
 });
 it.each([true, false])('assigns a page 2 gateway with auto-deploy %s', async (auto_deploy) => {
   const create = vi.spyOn(apiService, 'createApiGatewayAssignment');

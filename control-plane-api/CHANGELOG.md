@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.21.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.20.0...control-plane-api-v1.21.0) (2026-12-14)
+
+
+### Features
+
+* **api:** fill portal api detail deployments from gateway (CAB-3012) ([#3592](https://github.com/stoa-platform/stoa/issues/3592)) ([84040ca](https://github.com/stoa-platform/stoa/commit/84040ca991887f5d02dcb0836f0ae42ab5cc22d8))
+
+
+### Bug Fixes
+
+* **api:** accept legacy rate-limit keys in webmethods mapper (CAB-2955) ([#3591](https://github.com/stoa-platform/stoa/issues/3591)) ([1fb40ae](https://github.com/stoa-platform/stoa/commit/1fb40ae7143833902e6958f697c560a7bbcfcfd9))
+
 ## [1.20.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.19.2...control-plane-api-v1.20.0) (2026-12-14)
 
 

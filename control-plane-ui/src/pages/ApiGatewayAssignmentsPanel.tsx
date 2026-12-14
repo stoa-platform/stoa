@@ -1,23 +1,19 @@
 import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '@stoa/shared/api-types';
 import { Button } from '@stoa/shared/components/Button';
 import { useConfirm } from '@stoa/shared/components/ConfirmDialog';
 import { getEnvLabel } from '@stoa/shared/constants/environments';
 import { apiService } from '../services/api';
 import type { GatewayInstance } from '../types';
-
 type Props = { tenantId: string; apiId: string; canDeploy: boolean };
-
+const selectClass = 'ml-2 rounded border bg-white p-2 dark:border-neutral-700 dark:bg-neutral-900';
 function renderError(action: string, error: Error | null) {
   if (!error) return null;
   const detail = (error as { response?: { data?: { detail?: unknown } } }).response?.data?.detail;
   const message = typeof detail === 'string' ? detail : JSON.stringify(detail ?? undefined);
   return <p role="alert">{`Could not ${action}: ${message || error.message}`}</p>;
 }
-
-const selectClass = 'ml-2 rounded border bg-white p-2 dark:border-neutral-700 dark:bg-neutral-900';
-
 export function ApiGatewayAssignmentsPanel({ tenantId, apiId, canDeploy }: Props) {
   const client = useQueryClient();
   const [confirm, dialog] = useConfirm();
@@ -27,26 +23,34 @@ export function ApiGatewayAssignmentsPanel({ tenantId, apiId, canDeploy }: Props
     queryKey,
     queryFn: () => apiService.getApiGatewayAssignments(tenantId, apiId),
   });
-  const { data: options, error: gatewayError } = useQuery({
+  const list = useInfiniteQuery({
     queryKey: ['assignment-gateways', tenantId, environment],
-    queryFn: async () => {
+    initialPageParam: 1,
+    queryFn: async ({ pageParam }) => {
       const params = { tenant_id: tenantId, environment, page_size: 100 };
-      const gateways = new Map<string, GatewayInstance>();
-      for (let page = 1; page <= 50; page++) {
-        const { items, total = 0 } = await apiService.getGatewayInstances({ ...params, page });
-        if (!items.length || items.every((gw) => gateways.has(gw.id))) break;
-        for (const gw of items) gateways.set(gw.id, gw);
-        // Tenant admins receive the visible count for this page, even on partial pages.
-        if (total > items.length && gateways.size >= total) break;
+      const found = new Map<string, GatewayInstance>();
+      let end = pageParam + 1;
+      for (let page = pageParam; page <= end; page++) {
+        const { items, total } = await apiService.getGatewayInstances({ ...params, page });
+        // Visibility is applied after pagination. Probe past gaps, then let users continue.
+        if (!items.length && total === 0) continue;
+        if (items.every((gw) => found.has(gw.id))) return { found };
+        for (const gw of items) found.set(gw.id, gw);
+        if (total > items.length && page * params.page_size >= total) return { found };
+        end = Math.min(page + 2, pageParam + 49);
       }
-      return [...gateways.values()].filter(({ tenant_id, visibility }) => {
-        if (tenant_id != null && tenant_id !== tenantId) return false;
-        const allowed = visibility?.tenant_ids;
-        return !allowed?.length || allowed.includes(tenantId);
-      });
+      return { found, next: end + 1 };
     },
+    getNextPageParam: (batch) => batch.next,
     enabled: canDeploy,
   });
+  const all = new Map(list.data?.pages.flatMap(({ found }) => [...found]));
+  const options = [...all.values()].filter(({ tenant_id, visibility }) => {
+    if (tenant_id != null && tenant_id !== tenantId) return false;
+    const allowed = visibility?.tenant_ids;
+    return !allowed?.length || allowed.includes(tenantId);
+  });
+  const empty = list.data && !options.length;
   const { mutate, error, reset, isPending } = useMutation({
     mutationFn: (input: Schemas['AssignmentCreate'] | string) =>
       typeof input === 'string'
@@ -54,13 +58,12 @@ export function ApiGatewayAssignmentsPanel({ tenantId, apiId, canDeploy }: Props
         : apiService.createApiGatewayAssignment(tenantId, apiId, input),
     onSuccess: () => client.invalidateQueries({ queryKey }),
   });
-
   return (
     <section data-testid="gateway-assignments-panel" aria-label="Gateway assignments">
       <h3 className="mb-3 font-semibold">Gateway assignments</h3>
       {dialog}
       {renderError('load assignments', assignments.error)}
-      {renderError('load gateways', gatewayError)}
+      {renderError('load gateways', list.error)}
       {renderError('save assignment changes', error)}
       {assignments.isLoading && <p>Loading assignments…</p>}
       {assignments.data?.items.length === 0 && <p>No gateway assignments.</p>}
@@ -108,19 +111,24 @@ export function ApiGatewayAssignmentsPanel({ tenantId, apiId, canDeploy }: Props
           <label>
             Gateway
             <select key={environment} className={selectClass} name="gateway" required>
-              <option value="">{options?.length === 0 ? 'No gateways' : 'Select gateway'}</option>
-              {options?.map((gw) => (
+              <option value="">{empty ? 'No gateways' : 'Select gateway'}</option>
+              {options.map((gw) => (
                 <option key={gw.id} value={gw.id}>
                   {gw.display_name || gw.name}
                 </option>
               ))}
             </select>
           </label>
+          {list.hasNextPage && (
+            <Button variant="link" loading={list.isFetching} onClick={() => list.fetchNextPage()}>
+              Check gateways from page {list.data?.pages[list.data.pages.length - 1].next}
+            </Button>
+          )}
           <label className="flex items-center gap-2">
             <input type="checkbox" name="autoDeploy" />
             Auto-deploy
           </label>
-          <Button type="submit" size="sm" disabled={isPending || !options?.length}>
+          <Button type="submit" size="sm" disabled={isPending || !options.length}>
             Add assignment
           </Button>
         </form>

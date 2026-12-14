@@ -5,9 +5,9 @@ import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { apiService } from '../services/api';
 import { mockGatewayInstance, renderWithProviders } from '../test/helpers';
-import { ApiGatewayAssignmentsPanel } from './ApiGatewayAssignmentsPanel';
-
+import { ApiGatewayAssignmentsPanel as Panel } from './ApiGatewayAssignmentsPanel';
 const endpoint = '*/v1/tenants/acme/apis/catalog-1/gateway-assignments';
+const dev = mockGatewayInstance({ id: 'dev', display_name: 'Dev gateway' });
 const gateway = mockGatewayInstance({ environment: 'staging', tenant_id: 'acme' });
 const payload = { gateway_id: gateway.id, environment: 'staging' };
 const assignment = { ...payload, id: 'a1', gateway_name: 'edge', auto_deploy: true };
@@ -17,6 +17,7 @@ const server = setupServer(
   http.get(endpoint, () => list([assignment])),
   http.get('*/v1/admin/gateways', ({ request }) => {
     const q = new URL(request.url).searchParams;
+    if (q.get('environment') === 'dev') return list(q.get('page') === '2' ? [dev] : []);
     if (q.get('tenant_id') !== 'acme' || q.get('environment') !== 'staging') return list([]);
     const shared = { ...gateway, tenant_id: null, id: 'shared', display_name: 'Shared' };
     const foreign = { ...gateway, tenant_id: 'other', display_name: 'Foreign' };
@@ -30,25 +31,19 @@ const server = setupServer(
 );
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
 afterAll(() => server.close());
-afterEach(() => {
-  server.resetHandlers();
-  vi.restoreAllMocks();
-});
-
-function renderPanel(canDeploy = true) {
-  const props = { tenantId: 'acme', apiId: 'catalog-1', canDeploy };
-  renderWithProviders(<ApiGatewayAssignmentsPanel {...props} />);
-}
-
+afterEach(() => server.resetHandlers());
+afterEach(() => vi.restoreAllMocks());
+const renderPanel = (canDeploy = true) =>
+  renderWithProviders(<Panel tenantId="acme" apiId="catalog-1" canDeploy={canDeploy} />);
 async function addAssignment(autoDeploy: boolean) {
   renderPanel();
+  expect(await screen.findByText(dev.display_name)).toBeVisible();
   await userEvent.selectOptions(screen.getByLabelText('Environment'), 'staging');
   const option = await screen.findByText(gateway.display_name);
   await userEvent.selectOptions(screen.getByLabelText('Gateway'), option);
   if (autoDeploy) await userEvent.click(screen.getByLabelText('Auto-deploy'));
   await userEvent.click(screen.getByText('Add assignment'));
 }
-
 it('lists assignments without editing controls when deployment is disabled', async () => {
   renderPanel(false);
   expect(await screen.findByRole('listitem')).toHaveTextContent(/Staging.*edge.*Enabled/);
@@ -56,7 +51,6 @@ it('lists assignments without editing controls when deployment is disabled', asy
   expect(screen.queryByRole('combobox')).toBeNull();
   expect(screen.queryByRole('checkbox')).toBeNull();
 });
-
 it.each([true, false])('assigns a page 2 gateway with auto-deploy %s', async (auto_deploy) => {
   const create = vi.spyOn(apiService, 'createApiGatewayAssignment');
   const remove = vi.spyOn(apiService, 'deleteApiGatewayAssignment');
@@ -79,7 +73,6 @@ it.each([true, false])('assigns a page 2 gateway with auto-deploy %s', async (au
   expect(await screen.findByText('No gateway assignments.')).toBeVisible();
   expect(remove).toHaveBeenCalledWith('acme', 'catalog-1', 'a1');
 });
-
 it('shows server details on failure and clears them on edit', async () => {
   server.use(http.post(endpoint, failure(409, 'Already assigned')));
   await addAssignment(true);

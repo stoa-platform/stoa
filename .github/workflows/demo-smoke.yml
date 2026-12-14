@@ -30,8 +30,8 @@ on:
         value: ${{ jobs.demo-smoke.outputs.observed_images }}
 
 concurrency:
-  group: demo-smoke-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: demo-smoke-${{ inputs.images != '' && format('candidate-{0}-{1}', github.run_id, github.run_attempt) || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ inputs.images == '' && github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -97,6 +97,7 @@ jobs:
               "control-plane-ui": "control-plane-ui",
               "portal": "portal",
               "stoa-gateway": "stoa-gateway",
+              "stoa-gateway-staging": "stoa-gateway",
               "stoa-gateway-link": "stoa-gateway",
               "stoa-gateway-connect": "stoa-gateway"
             }

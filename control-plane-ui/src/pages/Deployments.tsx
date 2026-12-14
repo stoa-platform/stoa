@@ -246,8 +246,17 @@ function TraceRow({
         className="flex items-center gap-4 p-4 hover:bg-neutral-50 dark:hover:bg-neutral-700 cursor-pointer"
         onClick={onToggle}
       >
-        <button className="text-muted">
-          {isExpanded ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />}
+        <button
+          type="button"
+          aria-label="Pipeline trace details"
+          aria-expanded={isExpanded}
+          className="text-muted"
+        >
+          {isExpanded ? (
+            <ChevronDown className="h-5 w-5" aria-hidden="true" />
+          ) : (
+            <ChevronRight className="h-5 w-5" aria-hidden="true" />
+          )}
         </button>
         <div className={clsx('rounded-full p-1.5', cfg.bg)}>
           <StatusIcon
@@ -809,11 +818,16 @@ function DeploymentHistoryTab() {
                     onClick={() => handleExpand(deployment.id)}
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <button className="text-muted shrink-0">
+                      <button
+                        type="button"
+                        aria-label="Deployment details"
+                        aria-expanded={isExpanded}
+                        className="text-muted shrink-0"
+                      >
                         {isExpanded ? (
-                          <ChevronDown className="h-4 w-4" />
+                          <ChevronDown className="h-4 w-4" aria-hidden="true" />
                         ) : (
-                          <ChevronRight className="h-4 w-4" />
+                          <ChevronRight className="h-4 w-4" aria-hidden="true" />
                         )}
                       </button>
                       <div className="min-w-0">

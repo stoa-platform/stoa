@@ -87,6 +87,9 @@ def test_regression_cab_2735_keycloak_sqlite_libs_is_patched() -> None:
     assert re.search(r"^COPY --from=quay\.io/keycloak/keycloak:\S+ / /mnt/rootfs$", stage, flags=re.M)
     assert "--installroot /mnt/rootfs" in stage
     runtime = dockerfile.rsplit("\nFROM ", 1)[1]
-    assert "COPY --from=sqlite-update /mnt/rootfs/usr/lib64/libsqlite3.so.0.8.6 /usr/lib64/libsqlite3.so.0.8.6" in runtime
-    assert "COPY --from=sqlite-update /mnt/rootfs/var/lib/rpm/ /var/lib/rpm/" in runtime
-    assert len(re.findall(r"^COPY --from=sqlite-update ", runtime, flags=re.M)) == 2
+    # CAB-2735 also stages the patched glibc tree from the same build stage.
+    assert sorted(re.findall(r"^COPY --from=sqlite-update (.+)$", runtime, flags=re.M)) == [
+        "/mnt/glibc-out/ /",
+        "/mnt/rootfs/usr/lib64/libsqlite3.so.0.8.6 /usr/lib64/libsqlite3.so.0.8.6",
+        "/mnt/rootfs/var/lib/rpm/ /var/lib/rpm/",
+    ]

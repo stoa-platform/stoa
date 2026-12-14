@@ -47,7 +47,7 @@ const statusColors: Record<string, string> = {
 export function APIDetail() {
   const { tenantId, apiId } = useParams<{ tenantId: string; apiId: string }>();
   const navigate = useNavigate();
-  const { hasPermission } = useAuth();
+  const { hasPermission, hasRole } = useAuth();
   const { canEdit, canDelete, canDeploy } = useEnvironmentMode();
   const toast = useToastActions();
   const [confirm, ConfirmDialog] = useConfirm();
@@ -246,18 +246,15 @@ export function APIDetail() {
                 tenantId={tenantId!}
                 apiId={lifecycle.catalog_id}
                 canDeploy={canDeploy && hasPermission('admin:servers')}
+                isCpiAdmin={hasRole('cpi-admin')}
               />
             )}
-            {isError ? (
+            {isError && !lifecycle && (
               <div role="alert">
-                Could not load the API lifecycle.{' '}
-                <Button size="sm" onClick={() => refetch()}>
-                  Retry
-                </Button>
+                Could not load the API lifecycle. <Button onClick={() => refetch()}>Retry</Button>
               </div>
-            ) : (
-              lifecycle && !lifecycle.catalog_id && <p>Gateway assignments require a catalog ID.</p>
             )}
+            {lifecycle && !lifecycle.catalog_id && <p>Gateway assignments require a catalog ID.</p>}
             <DeploymentsTab lifecycle={lifecycle} loading={lifecycleLoading} />
           </div>
         )}

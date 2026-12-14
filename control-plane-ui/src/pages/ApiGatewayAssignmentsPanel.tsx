@@ -6,15 +6,15 @@ import { useConfirm } from '@stoa/shared/components/ConfirmDialog';
 import { getEnvLabel } from '@stoa/shared/constants/environments';
 import { apiService } from '../services/api';
 import type { GatewayInstance } from '../types';
-type Props = { tenantId: string; apiId: string; canDeploy: boolean };
+type Props = { tenantId: string; apiId: string; canDeploy: boolean; isCpiAdmin?: boolean };
 const selectClass = 'ml-2 rounded border bg-white p-2 dark:border-neutral-700 dark:bg-neutral-900';
 function renderError(action: string, error: Error | null) {
   if (!error) return null;
   const detail = (error as { response?: { data?: { detail?: unknown } } }).response?.data?.detail;
-  const message = typeof detail === 'string' ? detail : JSON.stringify(detail ?? undefined);
+  const message = Array.isArray(detail) ? detail.map((e) => e?.msg).join(', ') : detail;
   return <p role="alert">{`Could not ${action}: ${message || error.message}`}</p>;
 }
-export function ApiGatewayAssignmentsPanel({ tenantId, apiId, canDeploy }: Props) {
+export function ApiGatewayAssignmentsPanel({ tenantId, apiId, canDeploy, isCpiAdmin }: Props) {
   const client = useQueryClient();
   const [confirm, dialog] = useConfirm();
   const [environment, setEnvironment] = useState('dev');
@@ -24,21 +24,18 @@ export function ApiGatewayAssignmentsPanel({ tenantId, apiId, canDeploy }: Props
     queryFn: () => apiService.getApiGatewayAssignments(tenantId, apiId),
   });
   const list = useInfiniteQuery({
-    queryKey: ['assignment-gateways', tenantId, environment],
+    queryKey: ['assignment-gateways', tenantId, environment, isCpiAdmin],
     initialPageParam: 1,
     queryFn: async ({ pageParam }) => {
       const params = { tenant_id: tenantId, environment, page_size: 100 };
       const found = new Map<string, GatewayInstance>();
-      let end = pageParam + 1;
-      for (let page = pageParam; page <= end; page++) {
+      // Tenant totals count visible rows on this page only. Bound each search and allow more.
+      for (let page = pageParam; page < pageParam + 2; page++) {
         const { items, total } = await apiService.getGatewayInstances({ ...params, page });
-        if (!items.length && total > 0) return { found };
-        if (items.every((gw) => found.has(gw.id))) continue;
         for (const gw of items) found.set(gw.id, gw);
-        if (total > items.length && page * params.page_size >= total) return { found };
-        end = Math.min(page + 2, pageParam + 49);
+        if (isCpiAdmin && page * params.page_size >= total) return { found };
       }
-      return { found, next: end + 1 };
+      return { found, next: pageParam + 2 };
     },
     getNextPageParam: (batch) => batch.next,
     enabled: canDeploy,
@@ -49,8 +46,8 @@ export function ApiGatewayAssignmentsPanel({ tenantId, apiId, canDeploy }: Props
     const allowed = visibility?.tenant_ids;
     return !allowed?.length || allowed.includes(tenantId);
   });
-  const empty = list.data && !options.length && !list.hasNextPage;
-  const { mutate, error, reset, isPending } = useMutation({
+  const emptyLabel = list.hasNextPage ? 'No gateways found yet' : 'No gateways';
+  const { mutate, error, reset, isPending, variables } = useMutation({
     mutationFn: (input: Schemas['AssignmentCreate'] | string) =>
       typeof input === 'string'
         ? apiService.deleteApiGatewayAssignment(tenantId, apiId, input)
@@ -91,7 +88,7 @@ export function ApiGatewayAssignmentsPanel({ tenantId, apiId, canDeploy }: Props
       {canDeploy && (
         <form
           className="mt-3 flex flex-wrap items-center gap-4 text-sm"
-          onChange={error ? reset : undefined}
+          onChange={error && typeof variables !== 'string' ? reset : undefined}
           onSubmit={(event) => {
             event.preventDefault();
             const data = new FormData(event.currentTarget);
@@ -110,7 +107,9 @@ export function ApiGatewayAssignmentsPanel({ tenantId, apiId, canDeploy }: Props
           <label>
             Gateway
             <select key={environment} className={selectClass} name="gateway" required>
-              <option value="">{empty ? 'No gateways' : 'Select gateway'}</option>
+              <option value="">
+                {options.length || !list.data ? 'Select gateway' : emptyLabel}
+              </option>
               {options.map((gw) => (
                 <option key={gw.id} value={gw.id}>
                   {gw.display_name || gw.name}
@@ -123,9 +122,8 @@ export function ApiGatewayAssignmentsPanel({ tenantId, apiId, canDeploy }: Props
               Check gateways from page {list.data?.pages[list.data.pages.length - 1].next}
             </Button>
           )}
-          <label className="flex items-center gap-2">
-            <input type="checkbox" name="autoDeploy" />
-            Auto-deploy
+          <label>
+            <input type="checkbox" name="autoDeploy" /> Auto-deploy
           </label>
           <Button type="submit" size="sm" disabled={isPending || !options.length}>
             Add assignment

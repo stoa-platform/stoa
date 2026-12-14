@@ -9,6 +9,25 @@ on:
     branches:
       - main
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      revision:
+        description: Full commit SHA to check out when images are supplied
+        type: string
+        required: false
+        default: ''
+      images:
+        description: LF-separated image lines from the candidate manifest
+        type: string
+        required: false
+        default: ''
+    outputs:
+      observed_revision:
+        description: Checked-out commit of the demo scripts and Compose files
+        value: ${{ jobs.demo-smoke.outputs.observed_revision }}
+      observed_images:
+        description: Sorted service and digest references from the demo containers
+        value: ${{ jobs.demo-smoke.outputs.observed_images }}
 
 concurrency:
   group: demo-smoke-${{ github.event.pull_request.number || github.ref }}
@@ -22,6 +41,9 @@ jobs:
     name: Demo Smoke (real)
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    outputs:
+      observed_revision: ${{ steps.observe.outputs.observed_revision }}
+      observed_images: ${{ steps.observe.outputs.observed_images }}
     env:
       STOA_DISABLE_AUTH: "false"
       STOA_AUTO_REGISTER: "true"
@@ -40,7 +62,85 @@ jobs:
 
     steps:
       - name: Checkout repository
+        if: inputs.images == ''
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Require a full candidate revision
+        if: inputs.images != ''
+        shell: bash
+        env:
+          REVISION: ${{ inputs.revision }}
+        run: |
+          if [[ ! $REVISION =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "::error::Candidate images require a full commit SHA"
+            exit 1
+          fi
+
+      - name: Checkout candidate revision
+        if: inputs.images != ''
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ inputs.revision }}
+
+      - name: Validate and apply candidate images
+        if: inputs.images != ''
+        working-directory: deploy/docker-compose
+        shell: python
+        env:
+          REVISION: ${{ inputs.revision }}
+          IMAGES: ${{ inputs.images }}
+          PRODUCT_REPOS: &product_repos |
+            {
+              "demo-policy-init": "control-plane-api",
+              "db-migrate": "control-plane-api",
+              "control-plane-api": "control-plane-api",
+              "control-plane-ui": "control-plane-ui",
+              "portal": "portal",
+              "stoa-gateway": "stoa-gateway",
+              "stoa-gateway-link": "stoa-gateway",
+              "stoa-gateway-connect": "stoa-gateway"
+            }
+        run: |
+          import json, os, re, subprocess
+          from pathlib import Path
+
+          head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          if head != os.environ["REVISION"].lower():
+              raise SystemExit("Candidate revision does not match the checkout")
+
+          repos = json.loads(os.environ["PRODUCT_REPOS"])
+          image_line_re = re.compile(r"image ([a-z0-9-]+) (?:built|pinned) "
+                            r"(ghcr\.io/stoa-platform/([a-z0-9-]+)@sha256:[0-9a-f]{64})")
+          candidates = {}
+          by_repo = {}
+          for number, raw in enumerate(os.environ["IMAGES"].removesuffix("\n").split("\n"), 1):
+              match = image_line_re.fullmatch(raw)
+              if not match:
+                  raise SystemExit(f"Invalid candidate image line {number}")
+              service, ref, repo = match.groups()
+              if repos.get(service) != repo or service in candidates:
+                  raise SystemExit(f"Unexpected service, repository or duplicate on line {number}")
+              if by_repo.setdefault(repo, ref) != ref:
+                  raise SystemExit(f"Inconsistent candidate digests for {repo}")
+              candidates[service] = ref
+          if candidates.keys() != repos.keys():
+              raise SystemExit(f"Missing candidate services: {sorted(repos.keys() - candidates.keys())}")
+
+          # Replace literal pins by repository, including the gateway anchor and the seeder.
+          overlay = Path("docker-compose.demo.yml")
+          pin = re.compile(r"^([ \t]*image:[ \t]+)ghcr\.io/stoa-platform/([a-z0-9-]+):\S+", re.M)
+          overlay.write_text(pin.sub(lambda m: m[1] + by_repo[m[2]], overlay.read_text()))
+
+          # Prepare the same environment demo-up.sh would create on a fresh runner.
+          subprocess.run(["../../scripts/demo/gen-env.sh"], check=True)
+          config = subprocess.check_output([
+              "docker", "compose", "-f", "docker-compose.yml", "-f", "docker-compose.demo.yml",
+              "--profile", "demo", "config", "--format", "json",
+          ])
+          rendered = {name: service["image"] for name, service in json.loads(config)["services"].items()
+                      if service.get("image", "").startswith("ghcr.io/stoa-platform/")}
+          if rendered != candidates:
+              raise SystemExit("Rendered demo images do not match the candidate manifest")
 
       - name: Start published demo images
         shell: bash
@@ -59,6 +159,52 @@ jobs:
             ref=$(docker inspect --format '{{.Config.Image}}' "$id")
             [[ $ref == *@sha256:* ]] || { echo "::error::container is not a published digest (${ref})"; exit 1; }
           done <<< "$ids"
+
+      - name: Observe demo revision and product images
+        id: observe
+        continue-on-error: ${{ inputs.images == '' }}
+        working-directory: deploy/docker-compose
+        shell: python
+        env:
+          LC_ALL: C
+          PRODUCT_REPOS: *product_repos
+          IMAGES: ${{ inputs.images }}
+        run: |
+          import json, os, re, subprocess
+
+          def output(value):
+              print(value)
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  print(value, file=out)
+
+          revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          output(f"observed_revision={revision}")
+          repos = json.loads(os.environ["PRODUCT_REPOS"])
+          ids = subprocess.check_output([
+              "docker", "compose", "-f", "docker-compose.yml", "-f", "docker-compose.demo.yml",
+              "--profile", "demo", "ps", "--all", "--quiet",
+          ], text=True).split()
+          fmt = '{{index .Config.Labels "com.docker.compose.service"}} {{.Config.Image}}'
+          containers = subprocess.check_output(["docker", "inspect", "--format", fmt, *ids], text=True)
+          observed = {}
+          for row in containers.splitlines():
+              service, _, image = row.partition(" ")
+              if service not in repos:
+                  continue
+              match = re.fullmatch(r"(ghcr\.io/stoa-platform/[a-z0-9-]+)(?::[\w.-]+)?(@sha256:[0-9a-f]{64})", image)
+              if not match:
+                  raise SystemExit(f"Invalid product image for {service}")
+              ref = match[1] + match[2]
+              if observed.setdefault(service, ref) != ref:
+                  raise SystemExit(f"Conflicting container images for {service}")
+
+          lines = sorted(f"{service} {ref}" for service, ref in observed.items())
+          output("observed_images<<EOF\n" + "\n".join(lines) + "\nEOF")
+          if os.environ["IMAGES"]:
+              expected = {service: ref for _, service, _, ref in
+                          (line.split() for line in os.environ["IMAGES"].splitlines())}
+              if observed != expected:
+                  raise SystemExit("Missing or mismatched candidate containers")
 
       - name: Boot demo smoke stack
         shell: bash

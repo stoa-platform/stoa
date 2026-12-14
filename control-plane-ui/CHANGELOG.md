@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.14.3](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.14.2...control-plane-ui-v1.14.3) (2026-12-14)
+
+
+### Bug Fixes
+
+* **control-plane-ui:** name the snapshot details toggle (CAB-3017) ([#3625](https://github.com/stoa-platform/stoa/issues/3625)) ([da7c5ee](https://github.com/stoa-platform/stoa/commit/da7c5ee7b454b9d2f7f239fee7e5611c28a6d4fd))
+* **portal:** control plane admin settings save (CAB-3014) ([#3624](https://github.com/stoa-platform/stoa/issues/3624)) ([eb5bcfc](https://github.com/stoa-platform/stoa/commit/eb5bcfc8900f1cad297cbbf3b559b264437c679d))
+
 ## [1.14.2](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.14.1...control-plane-ui-v1.14.2) (2026-12-14)
 
 

@@ -367,7 +367,7 @@ def test_gate_script_or_contract_test_selects_contract_job(tmp_path: Path, rel: 
         ("control-plane-api/requirements-bench.in", ("control-plane-api", "gate-contract")),
         ("control-plane-api/Dockerfile", ("control-plane-api", "gate-contract")),
         ("scripts/ci/tests/test_regression_requirements_lock.py", ("gate-contract",)),
-        # CAB-2694 R3: either agent requirements file runs the identity test.
+        # Changes on either side can break parity between the deployed agent and its example.
         ("deploy/poc-roles-agents/requirements-agent.txt", ("gate-contract",)),
         ("examples/agent-roles/requirements-agent.txt", ("gate-contract",)),
         ("scripts/ci/tests/test_regression_agent_requirements_sync.py", ("gate-contract",)),

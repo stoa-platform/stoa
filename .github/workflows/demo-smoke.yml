@@ -440,14 +440,7 @@ jobs:
             ' "$SMOKE_LOG" | tee -a "$REPORT" "$GITHUB_STEP_SUMMARY"
           }
 
-          # Finish the REST and LLM checks before starting the MCP token lifetime.
           [[ $AT == *,MCP ]] || fail "MCP must be the final attestation"
-          unset DEMO_MCP_TOKEN
-          SMOKE_EXIT=0
-          AT="${AT%,MCP}" TMPDIR="$private" ./scripts/demo-smoke-test.sh --no-observability-ui \
-            >"$SMOKE_LOG" 2>&1 || SMOKE_EXIT=$?
-          verify_smoke "$SMOKE_EXIT" AT-0 AT-1 AT-2 AT-3 AT-4 AT-5 AT-LLM
-
           # Use the ephemeral private_key_jwt identity from demo-up (demo-local.md, step 4).
           client=stoa-demo-mcp-invoker
           token_url=http://localhost:8080/realms/stoa/protocol/openid-connect/token
@@ -481,21 +474,25 @@ jobs:
 
           # Reserve 15s for clock skew and 5s for termination before expiry.
           deadline=$((requested_at + expires_in - 15))
-          started_at=$(date +%s)
-          budget=$((deadline - started_at - 5))
-          (( budget > 0 )) || fail "insufficient MCP token lifetime"
-          SMOKE_EXIT=0
-          AT=MCP TMPDIR="$private" DEMO_MCP_TOKEN="${mcp_token:?MCP invoker token required}" \
-            timeout --signal=TERM --kill-after=5s "${budget}s" ./scripts/demo-smoke-test.sh --no-observability-ui \
-            >"$SMOKE_LOG" 2>&1 || SMOKE_EXIT=$?
+          run_smoke() {
+            local selector=$1 started_at budget finished_at remaining rc=0
+            shift
+            started_at=$(date +%s)
+            budget=$((deadline - started_at - 5))
+            (( budget > 0 )) || fail "insufficient MCP token lifetime"
+            AT="$selector" TMPDIR="$private" DEMO_MCP_TOKEN="${mcp_token:?MCP invoker token required}" \
+              timeout --signal=TERM --kill-after=5s "${budget}s" ./scripts/demo-smoke-test.sh --no-observability-ui \
+              >"$SMOKE_LOG" 2>&1 || rc=$?
+            finished_at=$(date +%s)
+            remaining=$((deadline - finished_at))
+            echo "MCP lifetime=${expires_in}s, budget=${budget}s, elapsed=$((finished_at - started_at))s, remaining=${remaining}s" | tee -a "$REPORT"
+            verify_smoke "$rc" "$@"
+            (( remaining > 0 )) || fail "MCP token safety margin exhausted"
+          }
+          run_smoke "${AT%,MCP}" AT-0 AT-1 AT-2 AT-3 AT-4 AT-5 AT-LLM
+          run_smoke MCP AT-MCP
           unset mcp_token
-          finished_at=$(date +%s)
-          remaining=$((deadline - finished_at))
-
-          echo "MCP lifetime=${expires_in}s, budget=${budget}s, elapsed=$((finished_at - started_at))s, remaining=${remaining}s" | tee -a "$REPORT"
-          verify_smoke "$SMOKE_EXIT" AT-MCP
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          (( remaining > 0 )) || fail "MCP token safety margin exhausted"
 
       - name: Dump demo stack logs
         if: failure()

@@ -4,6 +4,11 @@ import * as dotenv from 'dotenv';
 
 dotenv.config();
 
+// Shared CI runs all projects by tag without starting a local stack.
+const composeRequested = process.argv.some((arg, index) =>
+  arg === '--project=demo-compose' || (arg === '--project' && process.argv[index + 1] === 'demo-compose'),
+);
+
 const testDir = defineBddConfig({
   features: 'features/**/*.feature',
   steps: 'steps/**/*.ts',
@@ -82,6 +87,30 @@ export default defineConfig({
       },
       dependencies: ['auth-setup'],
       testMatch: /console/,
+      grepInvert: /@pi2-demo/,
+    },
+
+    // Interactive Compose bootstrap provides the account. Never reuse persona state.
+    {
+      name: 'demo-compose',
+      testMatch: /demo-console\.feature\.spec\.[cm]?[jt]s$/,
+      testIgnore: composeRequested ? [] : /demo-console/,
+      grep: /@pi2-demo/,
+      timeout: 120_000,
+      retries: 0,
+      metadata: {
+        api: `http://localhost:${Number(process.env.PORT_API || 8000)}`,
+        keycloak: `http://localhost:${Number(process.env.PORT_KEYCLOAK || 8080)}`,
+        gateway: `http://localhost:${Number(process.env.PORT_GATEWAY || 8081)}`,
+      },
+      use: {
+        ...devices['Desktop Chrome'],
+        baseURL: `http://localhost:${Number(process.env.PORT_CONSOLE || 3000)}`,
+        storageState: { cookies: [], origins: [] },
+        trace: 'off',
+        screenshot: 'off',
+        video: 'off',
+      },
     },
 
     // Demo showcase (portal browse + gateway HTTP)

@@ -936,7 +936,13 @@ at_mcp_attestation() {
         return 1
     fi
 
-    record "AT-MCP" "PASS" "initialize 200; ${MCP_TOOL_NAME} discovered; tools/call 200 with backend payload; unauthenticated call 401"
+    DEMO_ADMIN_TOKEN='' http_call POST "$url" '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -H "$accept" -H "$session_header"
+    if [[ "$HTTP_STATUS" != "401" ]]; then
+        record "AT-MCP" "FAIL" "unauthenticated tools/list HTTP=${HTTP_STATUS}; expected 401"
+        return 1
+    fi
+
+    record "AT-MCP" "PASS" "initialize 200; ${MCP_TOOL_NAME} discovered; tools/call 200 with backend payload; unauthenticated tools/call 401; unauthenticated tools/list 401"
 }
 
 # ── Report ──────────────────────────────────────────────────────────────────

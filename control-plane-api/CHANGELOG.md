@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.20.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.19.2...control-plane-api-v1.20.0) (2026-12-14)
+
+
+### Features
+
+* **api:** mark routes sent to the gateway as requiring authentication (CAB-2969) ([#3584](https://github.com/stoa-platform/stoa/issues/3584)) ([014f183](https://github.com/stoa-platform/stoa/commit/014f183970e0c2dde846e9464ab1176661095559))
+
 ## [1.19.2](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.19.1...control-plane-api-v1.19.2) (2026-12-10)
 
 

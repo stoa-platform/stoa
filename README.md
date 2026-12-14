@@ -39,26 +39,9 @@ credentials alone do not enforce tool-specific argument limits.
   gateway binary runs behind Keycloak / OIDC
   ([`quickstart/`](quickstart/README.md), [`docs/platform.md`](docs/platform.md)).
 
-## Try it (`preview`)
+## Local demo
 
-The base local scenario checks refund policy against a simulated backend.
-It requires Docker Engine, Docker Compose v2, `openssl`, and `python3` with
-the `cryptography` package installed on the host.
-
-```bash
-git clone https://github.com/stoa-platform/stoa.git
-cd stoa/examples/agent-roles
-unset STOA_POC_DECISIONS_EXPORT_DIR
-./scripts/run_demo.sh --prepare
-./scripts/run_demo.sh
-```
-
-The `make demo` target requires caller-visible `decision_id` values and a
-gateway-written `decisions.ndjson` journal. Both are unavailable with the
-current gateway.
-
-See [`examples/agent-roles/README.md`](examples/agent-roles/README.md) for the
-step-by-step scenario and preview limits.
+Follow the [local demo runbook](docs/runbooks/demo-local.md).
 
 ## Go further
 

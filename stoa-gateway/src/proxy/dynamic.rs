@@ -1257,7 +1257,21 @@ async fn require_published_route_jwt(
             .subscription_validator
             .validate(client, &route.id)
             .await
-            .map_err(|_| denied())?;
+            .map_err(|error| {
+                use crate::auth::subscription::SubscriptionError;
+                // Raw upstream errors can contain request URLs or response bodies.
+                match error {
+                    SubscriptionError::NoActiveSubscription => debug!("No active subscription"),
+                    SubscriptionError::MissingAzpClaim => debug!("Missing subscription client ID"),
+                    SubscriptionError::NetworkError(_) => {
+                        warn!("Subscription lookup network error")
+                    }
+                    SubscriptionError::ParseError(_) => warn!("Invalid subscription response"),
+                    SubscriptionError::ControlPlaneError(_) => warn!("Subscription service error"),
+                    SubscriptionError::ConfigError(_) => warn!("Subscription lookup misconfigured"),
+                }
+                denied()
+            })?;
         if route.id.is_empty()
             || info.api_id != route.id
             || info.tenant_id != route.tenant_id

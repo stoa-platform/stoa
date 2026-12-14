@@ -51,6 +51,7 @@ def _map_policy_config(wm_type: str, config: dict) -> dict:
             "allowCredentials": config.get("allowCredentials", False),
         }
     elif wm_type == "throttlingPolicy":
+        # Match aws/mappers.py so partially migrated policies keep the same limits on both gateways.
         return {
             "maxRequestCount": config.get("maxRequests", config.get("max_requests", 100)),
             "intervalInSeconds": config.get("intervalSeconds", config.get("window_seconds", 60)),

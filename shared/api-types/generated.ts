@@ -15029,6 +15029,11 @@ export interface components {
             /** Path Prefix */
             path_prefix: string;
             /**
+             * Require Auth
+             * @default true
+             */
+            require_auth: boolean;
+            /**
              * Spec Hash
              * @default
              */

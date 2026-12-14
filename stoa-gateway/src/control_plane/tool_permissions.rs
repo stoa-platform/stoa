@@ -42,10 +42,11 @@ const MAX_TRACKED_TENANTS: usize = 10_000;
 /// A NaN input leaves the delay unchanged.
 /// If a deadline applies, the caller should cap the result at the time remaining.
 fn jittered(base: Duration, fraction: f64, sample: f64) -> Duration {
-    let reduction = fraction.clamp(0.0, 0.2) * sample.clamp(0.0, 1.0);
+    let reduction = fraction.clamp(0.0, POLICY_REFRESH_JITTER) * sample.clamp(0.0, 1.0);
     let base_nanos = base.as_nanos();
     // The integer cap preserves the 20% bound even for large durations.
-    let reduction_nanos = ((base_nanos as f64 * reduction) as u128).min(base_nanos / 5);
+    let max_reduction_nanos = base_nanos / u128::from(MAX_JITTER_DIVISOR);
+    let reduction_nanos = ((base_nanos as f64 * reduction) as u128).min(max_reduction_nanos);
     base - Duration::from_nanos_u128(reduction_nanos)
 }
 
@@ -1085,6 +1086,31 @@ pub(crate) mod tests {
             let after = Instant::now();
             assert!((before + expected_delay..=after + expected_delay).contains(&deadline));
         }
+    }
+
+    /// Regression for CAB-2536: replicas that cannot reach the Control Plane
+    /// must not all retry at the same instant. Different samples spread the
+    /// boot retry over `[BOOT_RETRY_INTERVAL * 0.8, BOOT_RETRY_INTERVAL]`.
+    #[tokio::test]
+    async fn regression_replicas_spread_boot_retry_with_different_samples() {
+        let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60));
+        let minimum = BOOT_RETRY_INTERVAL - BOOT_RETRY_INTERVAL / MAX_JITTER_DIVISOR;
+
+        let mut delays = Vec::new();
+        for sample in [0.0, 0.5, 1.0] {
+            let before = Instant::now();
+            let deadline = svc.refresh_policies(&[], sample).await;
+            let after = Instant::now();
+            assert!(deadline >= before + minimum, "sample {sample}");
+            assert!(deadline <= after + BOOT_RETRY_INTERVAL, "sample {sample}");
+            delays.push(deadline.saturating_duration_since(before));
+        }
+
+        // Without a loaded policy the retry interval applies, not the TTL.
+        assert!(svc.policy_readiness_failure().is_some());
+        // Full-jitter and no-jitter replicas are at least ~1s apart.
+        assert!(delays[0] > delays[2] + Duration::from_millis(900));
+        assert!(delays[0] > delays[1] && delays[1] > delays[2]);
     }
 
     #[tokio::test]

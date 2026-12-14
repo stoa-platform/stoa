@@ -16,7 +16,12 @@ the current directory, or in the Docker Compose directory if there is no local
 .env. Stdout reports only account status and the path when the file is updated.
 Existing accounts are left unchanged unless --rotate is given, which also restores
 a missing role.
+
+Use --show-once to display new passwords on the controlling terminal after
+Keycloak accepts them, without creating or updating demo-users.txt.
 """
+
+from __future__ import annotations
 
 import argparse
 import fcntl
@@ -30,6 +35,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import ExitStack
 from pathlib import Path
 
 REALM = "stoa"
@@ -189,7 +195,13 @@ def set_demo_password(kc: Keycloak, user_id: str, username: str, password_file: 
 
 
 def ensure_user(
-    kc: Keycloak, username: str, role: str, tenant_id: str, rotate: bool, password_file: Path
+    kc: Keycloak,
+    username: str,
+    role: str,
+    tenant_id: str,
+    rotate: bool,
+    password_file: Path,
+    terminal_fd: int | None = None,
 ) -> bool:
     existing = kc.find_user(username)
     if existing:
@@ -200,7 +212,8 @@ def ensure_user(
         if not rotate:
             # A plain rerun never modifies an existing account.
             note = "" if has_role else f"; role {role} missing, rerun with --rotate to repair"
-            print(f"{username}: already exists, password unchanged{note}")
+            status = "password unchanged" if terminal_fd is None else "skipped"
+            print(f"{username}: already exists, {status}{note}")
             return False
         action = "password rotated"
         if not has_role:
@@ -215,10 +228,25 @@ def ensure_user(
             raise Failure(f"{username}: {error}; rerun with --rotate to finish setup") from None
         action = f"created with role {role}"
     try:
-        set_demo_password(kc, user_id, username, password_file)
+        if terminal_fd is None:
+            set_demo_password(kc, user_id, username, password_file)
+        else:
+            password = generate_password(username)
+            kc.set_password(user_id, password)
     except Failure as error:
         hint = "" if existing else "; rerun with --rotate to finish setup"
         raise Failure(f"{username}: {error}{hint}") from None
+    if terminal_fd is not None:
+        # Write the accepted password directly, without buffering it for a later flush.
+        output = f"{username}\t{password}\n".encode("utf-8")
+        try:
+            while output:
+                written = os.write(terminal_fd, output)
+                if written == 0:
+                    raise OSError("terminal write made no progress")
+                output = output[written:]
+        except OSError:
+            raise Failure(f"{username}: password set but could not be displayed; rerun with --rotate") from None
     print(f"{username}: {action}", flush=True)
     return True
 
@@ -227,10 +255,16 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--rotate",
         action="store_true",
         help="generate and save a new password for existing demo accounts",
+    )
+    mode.add_argument(
+        "--show-once",
+        action="store_true",
+        help="display passwords for newly created demo accounts on the controlling terminal",
     )
     args = parser.parse_args(argv)
 
@@ -252,24 +286,37 @@ def main(argv=None) -> int:
     password_file = env_dir / "demo-users.txt"
     updated = False
     try:
-        kc = Keycloak(url, admin_user, admin_password)
-        dir_fd = os.open(env_dir, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            # Serialize Keycloak changes and file replacements for this directory.
+        with ExitStack() as stack:
+            terminal_fd = None
+            if args.show_once:
+                try:
+                    terminal_fd = os.open("/dev/tty", os.O_WRONLY | os.O_NOCTTY)
+                except OSError:
+                    raise Failure("--show-once requires a controlling terminal") from None
+                stack.callback(os.close, terminal_fd)
+                if not os.isatty(terminal_fd):
+                    raise Failure("--show-once requires a controlling terminal")
+            kc = Keycloak(url, admin_user, admin_password)
+            dir_fd = os.open(env_dir, os.O_RDONLY | os.O_DIRECTORY)
+            stack.callback(os.close, dir_fd)
+            # Serialize account updates for this directory, regardless of the output mode.
             fcntl.flock(dir_fd, fcntl.LOCK_EX)
             for username, role in DEMO_USERS:
-                if ensure_user(kc, username, role, tenant_id, args.rotate, password_file):
+                if ensure_user(kc, username, role, tenant_id, args.rotate, password_file, terminal_fd):
                     updated = True
-        finally:
-            os.close(dir_fd)
     except Failure as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     except OSError:
-        print("error: could not update the demo accounts file", file=sys.stderr)
+        message = (
+            "could not complete --show-once setup; use --rotate if a password was lost"
+            if args.show_once
+            else "could not update the demo accounts file"
+        )
+        print(f"error: {message}", file=sys.stderr)
         return 1
     finally:
-        if updated:
+        if updated and not args.show_once:
             print(password_file)
     return 0
 

@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.9.58](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.57...stoa-gateway-v0.9.58) (2026-12-14)
+
+
+### Features
+
+* **gateway:** deny anonymous calls on published routes by default (CAB-2970) ([#3589](https://github.com/stoa-platform/stoa/issues/3589)) ([6177922](https://github.com/stoa-platform/stoa/commit/61779228adaaebc76edc970e4e4250886783020e))
+
+
+### Bug Fixes
+
+* **gateway:** apply ticket acceptance criteria (CAB-2536) ([#3610](https://github.com/stoa-platform/stoa/issues/3610)) ([66beeba](https://github.com/stoa-platform/stoa/commit/66beeba4e9641052a83fb59caf5bae9d5487f924))
+
+## [0.9.57](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.56...stoa-gateway-v0.9.57) (2026-12-13)
+
+
+### Bug Fixes
+
+* **gateway:** return X-Stoa-Request-Id on /apis/ and log it (CAB-2982) ([#3595](https://github.com/stoa-platform/stoa/issues/3595)) ([ddd80b1](https://github.com/stoa-platform/stoa/commit/ddd80b1765e0c2d05053682cccaa16d9c8cf768a))
+
+## [0.9.56](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.55...stoa-gateway-v0.9.56) (2026-12-08)
+
+
+### Features
+
+* **demo:** serve the demo-httpbin UAC operation through MCP (CAB-2998) ([#3576](https://github.com/stoa-platform/stoa/issues/3576)) ([a5259a8](https://github.com/stoa-platform/stoa/commit/a5259a8ae0f3dee620ab741c535d64aa06c52da4))
+
 ## [0.9.55](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.54...stoa-gateway-v0.9.55) (2026-12-07)
 
 

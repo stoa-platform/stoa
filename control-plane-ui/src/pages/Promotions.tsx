@@ -883,8 +883,17 @@ function PromotionRow({
       >
         {/* API + Message */}
         <div className="flex items-center gap-2 min-w-0">
-          <button className="text-muted shrink-0">
-            {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label="Promotion details"
+            className="text-muted shrink-0"
+          >
+            {expanded ? (
+              <ChevronDown className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+            )}
           </button>
           <div className="min-w-0">
             <div className="text-sm font-medium text-neutral-900 dark:text-white truncate">

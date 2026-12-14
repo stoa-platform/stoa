@@ -1,6 +1,6 @@
 # STOA Platform - Quick Start
 
-Launch the STOA Platform in under 5 minutes with Docker Compose.
+Use this reference to configure and operate the base Docker Compose stack.
 
 ## Prerequisites
 
@@ -8,41 +8,9 @@ Launch the STOA Platform in under 5 minutes with Docker Compose.
 - **docker compose v2.x+** (check with `docker compose version`)
 - **Free ports**: 80, 3002, 5432, 8000, 8080, 8081, 9090, 9093, 9200, 5601
 
-## One-command demo
+## Local demo
 
-From a fresh checkout with Docker Compose 2.24.4 or newer and OpenSSL
-with Ed25519 support, run `make demo-up` from the repository root.
-It generates the local environment and key material, pulls missing images
-with up to eight Compose downloads in parallel, and starts the stack with
-builds and further pulls disabled. The five-minute cold-start target includes
-image downloads. Run `make demo-down` to stop the stack.
-
-The demo overlay pins multi-platform indexes. STOA images come from
-`ghcr.io`, Keycloak comes from `quay.io` and the other
-default demo dependencies come from `mirror.gcr.io`. If a pull fails, the
-command retries once using the same OpenSearch digests at `public.ecr.aws`
-and keeps the other image references. The mirrors serve the same digests as
-the original repositories. A second pull failure stops startup. The demo disables memory-mapped OpenSearch index storage so launching
-it does not require changing the host's `vm.max_map_count`.
-
-## Quick Start
-
-```bash
-# 1. Navigate to docker-compose directory
-cd deploy/docker-compose
-
-# 2. Copy environment file
-cp .env.example .env
-
-# 3. Start all services
-docker compose up -d
-
-# 4. Wait for services to be ready (~3-4 minutes)
-../../scripts/demo/check-health.sh --wait
-
-# 5. (Optional) Seed demo data
-../../scripts/demo/seed-all.sh --skip-traffic
-```
+Follow the [local demo runbook](../../docs/runbooks/demo-local.md).
 
 ## Access the Platform
 
@@ -118,49 +86,13 @@ docker compose --profile federation --profile monitoring-oidc up -d
 
 The default realm contains no user accounts. Create the first administrator with
 [the bootstrap runbook](../../docs/runbooks/first-admin-bootstrap.md). Registration
-requires an invitation by default; demo credentials must be generated on site.
-
-## Demo accounts
-
-```bash
-set -a; . ./.env; set +a   # provides KEYCLOAK_ADMIN_PASSWORD
-python3 scripts/demo_users.py
-```
-
-This creates `demo-admin` (`tenant-admin`) and `demo-consumer` (`viewer`) in the
-`stoa` realm and saves their usernames and generated passwords in `demo-users.txt`
-with mode `0600`. The file is created next to `.env` in the current directory, or
-in the Docker Compose directory if there is no local `.env`. Stdout shows only
-account status and the file path when passwords are saved. Use the file to sign
-in to the console and keep it out of Git.
-
-A rerun leaves existing accounts and their saved passwords unchanged. Use
-`--rotate` to replace the saved passwords and restore any missing demo role.
-
-## Demo Data Seeding
-
-```bash
-# Seed everything (APIs, consumers, OpenSearch errors, traffic)
-../../scripts/demo/seed-all.sh  # Supply the credential through the environment.
-
-# Seed only OpenSearch error snapshots
-../../scripts/demo/seed-all.sh --opensearch-only
-
-# Skip traffic generator
-../../scripts/demo/seed-all.sh --skip-traffic
-
-# Include federation isolation tests
-../../scripts/demo/seed-all.sh --federation
-```
+requires an invitation by default.
 
 ## Common Commands
 
 ```bash
-# Check health of all services
-../../scripts/demo/check-health.sh
-
-# Wait for all services to become healthy
-../../scripts/demo/check-health.sh --wait
+# Show service status and health
+docker compose ps
 
 # View logs
 docker compose logs -f
@@ -235,10 +167,8 @@ docker compose up -d stoa-gateway
 
 ## Next Steps
 
-1. **Sign in**: Create the demo accounts (see [Demo accounts](#demo-accounts)) and sign in to the console as `demo-admin`
-2. **Seed Demo Data**: Run `seed-all.sh` for a fully populated platform
-3. **Explore Grafana**: Check the 12 pre-configured dashboards
-4. **Try the Gateway**: Send requests through `http://localhost/gateway/health`
+1. **Explore Grafana** using the preconfigured dashboards.
+2. **Check Gateway health** at `http://localhost/gateway/health`.
 
 ## Support
 

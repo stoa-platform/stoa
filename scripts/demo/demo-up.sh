@@ -15,6 +15,10 @@ if ! version=$(docker compose version --short 2>/dev/null) ||
     printf 'Docker Compose 2.24.4 or newer is required to start the demo.\n' >&2
     exit 1
 fi
+if ! command -v jq >/dev/null 2>&1; then
+    printf 'jq is required to prepare the demo UAC contract snapshot.\n' >&2
+    exit 1
+fi
 
 if [[ ! -e .env && ! -L .env ]]; then
     "$script_dir/gen-env.sh"
@@ -23,6 +27,7 @@ fi
 # Local signed tool policy material, kept on the host and reused across runs.
 # docker-compose.demo.yml stages each private key only into the runtime that needs it.
 runtime_dir=$PWD/.demo-runtime
+contract_snapshot=$runtime_dir/uac-contracts.json
 runtime_files=(
     mcp-invoker.crt mcp-invoker.pem policy-reader.crt policy-reader.pem
     policy-signing.env policy-signing.pem policy-trust.jwks.json
@@ -103,7 +108,9 @@ validate_policy_material() {
     [[ $owner == "$(id -u)" && $mode == 700 ]] ||
         policy_state_fail 'the directory must be owned by the current user with mode 700'
 
-    entries=$(cd -- "$runtime_dir" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | LC_ALL=C sort)
+    # The gateway contract snapshot is generated separately from the policy files.
+    entries=$(cd -- "$runtime_dir" && find . -mindepth 1 -maxdepth 1 ! -name "${contract_snapshot##*/}" |
+        sed 's|^\./||' | LC_ALL=C sort)
     expected=$(printf '%s\n' "${runtime_files[@]}" | LC_ALL=C sort)
     [[ $entries == "$expected" ]] || policy_state_fail 'files are missing or unexpected'
     for name in "${runtime_files[@]}"; do
@@ -253,6 +260,23 @@ EOF
 
 prepare_opensearch_tls
 
+prepare_contract_snapshot() (
+    local stage
+    if [[ -L $contract_snapshot || ( -e $contract_snapshot && ! -f $contract_snapshot ) ]]; then
+        printf 'The demo UAC snapshot must be a regular file at %s.\n' "$contract_snapshot" >&2
+        exit 1
+    fi
+    stage=$(mktemp "$PWD/.uac-contracts.XXXXXXXX")
+    trap 'rm -f -- "$stage"' EXIT
+    trap 'exit 1' HUP INT TERM
+    jq -es 'select(length == 1 and (.[0] | type == "object"))' \
+        "$script_dir/../../specs/uac/demo-httpbin.uac.json" > "$stage"
+    chmod 0644 "$stage"
+    mv -f -- "$stage" "$contract_snapshot"
+)
+
+prepare_contract_snapshot
+
 compose=(docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo)
 printf 'Downloading missing demo images (up to 8 in parallel).\n'
 pull_started=$SECONDS
@@ -264,16 +288,56 @@ fi
 printf 'Demo image downloads completed in %d seconds.\n' "$((SECONDS - pull_started))"
 "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 300
 
-print_address() {
+published_port() {
     local label=$1 service=$2 binding
     if binding=$("${compose[@]}" port "$service" 8080 2>/dev/null) &&
         [[ ${binding%%$'\n'*} =~ :([0-9]{1,5})$ ]] &&
         (( 10#${BASH_REMATCH[1]} > 0 && 10#${BASH_REMATCH[1]} <= 65535 )); then
-        printf '%-8s http://localhost:%d\n' "$label" "$((10#${BASH_REMATCH[1]}))"
+        printf '%d\n' "$((10#${BASH_REMATCH[1]}))"
     else
         printf 'Could not determine the published port for %s.\n' "$label" >&2
         return 1
     fi
+}
+
+provision_demo_users() {
+    local port admin_user admin_password tenant
+    port=$(published_port Keycloak keycloak) || return
+    # Resolve settings from the running stack's Compose model, including its pinned demo tenant.
+    # NUL delimiters preserve newlines, and the final one confirms both commands succeeded.
+    if ! {
+        IFS= read -r -d '' admin_user &&
+        IFS= read -r -d '' admin_password &&
+        IFS= read -r -d '' tenant &&
+        IFS= read -r -d '' _
+    } < <(
+        "${compose[@]}" config --format json 2>/dev/null |
+            jq -ej '[
+                .services.keycloak.environment.KC_BOOTSTRAP_ADMIN_USERNAME,
+                .services.keycloak.environment.KC_BOOTSTRAP_ADMIN_PASSWORD,
+                .services["stoa-gateway"].environment.STOA_POLICY_BOOT_TENANTS
+            ] | select(all(.[]; type == "string" and length > 0 and index("\u0000") == null))
+              | .[] | ., "\u0000"' 2>/dev/null &&
+            printf '\0'
+    ); then
+        printf 'Could not read the Compose settings for demo account provisioning.\n' >&2
+        return 1
+    fi
+    KEYCLOAK_ADMIN=$admin_user KEYCLOAK_ADMIN_PASSWORD=$admin_password \
+        KEYCLOAK_URL="http://localhost:$port" PORT_KEYCLOAK=$port DEMO_TENANT_ID=$tenant \
+        python3 scripts/demo_users.py --show-once
+}
+
+if [[ -t 0 ]]; then
+    provision_demo_users
+else
+    printf 'Demo account provisioning omitted (no interactive terminal).\n'
+fi
+
+print_address() {
+    local port
+    port=$(published_port "$1" "$2") || return
+    printf '%-8s http://localhost:%d\n' "$1" "$port"
 }
 
 print_address Console control-plane-ui

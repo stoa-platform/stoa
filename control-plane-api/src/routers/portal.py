@@ -15,13 +15,15 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import String, bindparam, func, or_, select, text
+from sqlalchemy import Select, String, bindparam, func, or_, select, text
 from sqlalchemy.dialects.postgresql import ARRAY as PgARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.dependencies import User, get_current_user
 from ..auth.gateway_key import require_gateway_key
 from ..database import get_db as get_async_db
+from ..models.gateway_deployment import DeploymentSyncStatus, GatewayDeployment
+from ..models.gateway_instance import GatewayInstance
 from ..models.mcp_subscription import MCPServer, MCPServerCategory, MCPServerStatus, MCPServerTool
 from ..models.plan import PlanStatus
 from ..repositories.catalog import CatalogRepository, escape_like, get_allowed_audiences
@@ -338,6 +340,20 @@ async def list_portal_plans(
         raise HTTPException(status_code=500, detail="Failed to list plans")
 
 
+def _deployed_environments_query(api_ids: list[UUID]) -> Select[tuple[UUID, str]]:
+    return (
+        select(GatewayDeployment.api_catalog_id, GatewayInstance.environment)
+        .join(GatewayInstance, GatewayDeployment.gateway_instance_id == GatewayInstance.id)
+        .where(
+            GatewayDeployment.api_catalog_id.in_(api_ids),
+            GatewayDeployment.sync_status.in_(
+                [DeploymentSyncStatus.SYNCED, DeploymentSyncStatus.DRIFTED, DeploymentSyncStatus.PENDING]
+            ),
+        )
+        .distinct()
+    )
+
+
 @router.get("/apis", response_model=PortalAPIsResponse)
 async def list_portal_apis(
     user: User = Depends(get_current_user),
@@ -387,32 +403,10 @@ async def list_portal_apis(
         )
 
         # Batch-fetch deployed environments for all APIs on this page
-        from sqlalchemy import select as sa_select
-
-        from src.models.gateway_deployment import DeploymentSyncStatus, GatewayDeployment
-        from src.models.gateway_instance import GatewayInstance
-
         api_ids = [api.id for api in apis]
         deploy_envs: dict[str, list[str]] = {}
         if api_ids:
-            rows = await db.execute(
-                sa_select(
-                    GatewayDeployment.api_catalog_id,
-                    GatewayInstance.environment,
-                )
-                .join(GatewayInstance, GatewayDeployment.gateway_instance_id == GatewayInstance.id)
-                .where(
-                    GatewayDeployment.api_catalog_id.in_(api_ids),
-                    GatewayDeployment.sync_status.in_(
-                        [
-                            DeploymentSyncStatus.SYNCED,
-                            DeploymentSyncStatus.DRIFTED,
-                            DeploymentSyncStatus.PENDING,
-                        ]
-                    ),
-                )
-                .distinct()
-            )
+            rows = await db.execute(_deployed_environments_query(api_ids))
             for row in rows.all():
                 deploy_envs.setdefault(str(row.api_catalog_id), []).append(row.environment)
 
@@ -479,6 +473,7 @@ async def get_portal_api(
         if (api.audience or "public") not in allowed:
             raise HTTPException(status_code=404, detail=f"API {api_id} not found")
 
+        rows = await db.execute(_deployed_environments_query([api.id]))
         metadata = api.api_metadata or {}
         return PortalAPIResponse(
             id=api.api_id,
@@ -492,7 +487,7 @@ async def get_portal_api(
             backend_url=metadata.get("backend_url"),
             category=api.category,
             tags=api.tags or [],
-            deployments=metadata.get("deployments", {}),
+            deployments={row.environment: True for row in rows.all()},
             is_promoted=api.portal_published,
             audience=api.audience or "public",
         )

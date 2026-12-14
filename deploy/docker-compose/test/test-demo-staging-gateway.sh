@@ -42,7 +42,8 @@ render_config() {
 check_config() {
   jq -e --arg dev_port "$1" --arg staging_port "$2" --arg registration_key "$3" '
     def published: [.ports[]? | select(.target == 8080) | .published | tostring];
-    def policy_volume: .volumes[0].source;
+    def policy_volume: .volumes[] | select(.target == "/run/stoa-policy") | .source;
+    def snapshot: .volumes[] | select(.target == "/run/stoa-uac-contracts.json");
     .services as $services
     | $services["stoa-gateway"] as $dev
     | $services["stoa-gateway-staging"] as $staging
@@ -63,12 +64,15 @@ check_config() {
         or ($dev | published) != [$dev_port] or ($staging | published) != [$staging_port]
         or $dev_port == $staging_port then
         error("The gateways must publish distinct, configurable ports")
-      elif any($dev, $staging; (.volumes | length) != 1 or any(.volumes[]?;
-          .target != "/run/stoa-policy" or .type != "volume" or .read_only != true))
+      elif any($dev, $staging; (.volumes | length) != 2 or (any(.volumes[]?;
+          .target == "/run/stoa-policy" and .type == "volume" and .read_only == true) | not))
+        or any($dev, $staging; .environment.STOA_CONTRACT_STATE_PATH != "/run/stoa-uac-contracts.json"
+          or (any(snapshot; .type == "bind" and .read_only == true and (.bind.create_host_path != true)) | not))
+        or ($dev | snapshot.source) != ($staging | snapshot.source)
         or ($dev | policy_volume) == ($staging | policy_volume)
         or any($dev, $staging; policy_volume as $source
           | all($services["demo-policy-init"].volumes[]?; .source != $source or .read_only == true)) then
-        error("The policy initializer must populate separate volumes that the gateways mount read-only")
+        error("Gateways need separate initialized policy volumes and the same UAC snapshot, all read-only")
       elif $staging.user != "1000:1000" or $staging.healthcheck.disable == true
         or $staging.healthcheck.test != ["CMD", "/app/stoa-gateway", "healthcheck"]
         or $staging.depends_on != $dev.depends_on then

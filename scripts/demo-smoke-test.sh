@@ -10,6 +10,7 @@
 #   ./scripts/demo-smoke-test.sh --dry-run-contract   # validate script/spec flow without a live stack
 #   MOCK_MODE=all ./scripts/demo-smoke-test.sh        # run explicit mocks; verdict MOCK_PASS, not DEMO READY
 #   AT=1,2,3 ./scripts/demo-smoke-test.sh             # run subset of AT steps
+#   AT=MCP ./scripts/demo-smoke-test.sh               # attest only the deployed MCP tool
 #
 # Env vars (with defaults):
 #   API_URL              http://localhost:8000
@@ -17,11 +18,12 @@
 #   GATEWAY_METRICS_URL  ${GATEWAY_URL}/metrics
 #   MOCK_BACKEND_URL     http://localhost:9090
 #   MOCK_BACKEND_UPSTREAM_URL http://mock-backend:9090
-#   DEMO_UAC_CONTRACT    (empty → legacy fallback; set specs/uac/demo-httpbin.uac.json for UAC-driven smoke)
+#   DEMO_UAC_CONTRACT    specs/uac/demo-httpbin.uac.json for real AT-MCP (empty uses legacy REST settings)
 #   DEMO_GATEWAY_PATH    /apis/${DEMO_API_NAME}/get (derived from UAC when DEMO_UAC_CONTRACT is set)
 #   TENANT_ID            demo
 #   GATEWAY_ID           gateway-demo
-#   DEMO_ADMIN_TOKEN     Admin JWT (required for real mode)
+#   DEMO_ADMIN_TOKEN     Admin JWT (optional with demo-mode auth bypass)
+#   DEMO_MCP_TOKEN       MCP invoker bearer token (defaults to DEMO_ADMIN_TOKEN)
 #   DEMO_GATEWAY_KEY     ${GATEWAY_API_KEY} (key listed in cp-api GATEWAY_API_KEYS; empty → internal endpoints answer 401/503)
 #   DEMO_MODE_HEADER     false (set to true to send X-Demo-Mode: true)
 #   ROUTE_SYNC_GRACE_SECS 30
@@ -31,7 +33,7 @@
 #   OBS_VISIBILITY_CHECK auto (auto | off)
 #   GRAFANA_URL          http://localhost:3001
 #   GRAFANA_USER         admin
-#   GRAFANA_PASSWORD     admin
+#   GRAFANA_PASSWORD     empty (skips the optional observability UI check)
 #   CONSOLE_URL          http://localhost:3000
 #   PORTAL_URL           http://localhost:3002
 #
@@ -74,11 +76,11 @@ DRY_RUN_CONTRACT="${DRY_RUN_CONTRACT:-0}"
 OBS_VISIBILITY_CHECK="${OBS_VISIBILITY_CHECK:-auto}" # auto | off
 GRAFANA_URL="${GRAFANA_URL:-http://localhost:3001}"
 GRAFANA_USER="${GRAFANA_USER:-admin}"
-GRAFANA_PASSWORD="${GRAFANA_PASSWORD:?GRAFANA_PASSWORD is required}"
+GRAFANA_PASSWORD="${GRAFANA_PASSWORD:-}"
 CONSOLE_URL="${CONSOLE_URL:-http://localhost:3000}"
 PORTAL_URL="${PORTAL_URL:-http://localhost:3002}"
 QUIET="${QUIET:-0}"
-AT_FILTER="${AT:-1,2,3,4,5}"       # comma-separated AT numbers to run
+AT_FILTER="${AT:-1,2,3,4,5,MCP}"   # comma-separated AT selectors to run
 
 for arg in "$@"; do
     case "$arg" in
@@ -105,6 +107,7 @@ SUBSCRIPTION_ID=""
 API_KEY=""
 DEPLOYMENT_ID=""
 LAST_REQUEST_ID=""
+MCP_TOOL_NAME=""
 HTTP_BODY=""
 HTTP_STATUS=""
 
@@ -137,9 +140,17 @@ at_filter_match() {
     [[ ",${AT_FILTER}," == *",${n},"* ]]
 }
 
+demo_compose() (
+    cd -- "$REPO_ROOT/deploy/docker-compose" || return
+    docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo "$@"
+)
+
 record() {
     # record ID STATUS DETAIL
     local id="$1" status="$2" detail="${3:-}"
+    if [[ "$id" == "AT-4" ]]; then
+        AT4_STATUS="$status"
+    fi
     TOTAL=$((TOTAL + 1))
     if [[ "$status" == "PASS" ]]; then
         PASSED=$((PASSED + 1))
@@ -164,12 +175,13 @@ note() {
     NOTES+=("[${level}] ${detail}")
 }
 
-# HTTP with auth header injection. Sets $HTTP_BODY and $HTTP_STATUS.
+# HTTP with auth header injection and optional extra curl arguments.
+# Sets $HTTP_BODY and $HTTP_STATUS.
 http_call() {
     local method="$1" url="$2" body="${3:-}"
     local tmp
     tmp="$(mktemp)"
-    local curl_args=(-sS -o "$tmp" -w '%{http_code}' --max-time 15 -X "$method" "$url")
+    local curl_args=(-sS -o "$tmp" -w '%{http_code}' --max-time 15 -X "$method" "$url" "${@:4}")
     if [[ -n "$DEMO_ADMIN_TOKEN" ]]; then
         curl_args+=(-H "Authorization: Bearer $DEMO_ADMIN_TOKEN")
     fi
@@ -250,6 +262,11 @@ load_uac_contract() {
     DEMO_ENDPOINT_PATH="$endpoint_path"
     DEMO_ENDPOINT_METHOD="$endpoint_method"
     DEMO_OPERATION_ID="$operation_id"
+    MCP_TOOL_NAME="$(jq -r '.endpoints[0].llm.tool_name | strings | select(length > 0)' "$contract_path")"
+    if [[ "$endpoint_backend" == *"$endpoint_path" ]]; then
+        endpoint_backend="${endpoint_backend%"$endpoint_path"}"
+        endpoint_backend="${endpoint_backend%/}"
+    fi
     MOCK_BACKEND_UPSTREAM_URL="$endpoint_backend"
     DEMO_GATEWAY_PATH="/apis/${DEMO_API_NAME}${DEMO_ENDPOINT_PATH}"
 
@@ -558,6 +575,7 @@ JSON
 # ── AT-4 Gateway call ───────────────────────────────────────────────────────
 
 at4_gateway_call() {
+    AT4_STATUS="SKIP"
     log ""
     log "=== AT-4  Call API via gateway ==="
     at_filter_match 4 || { log "  (skipped by AT filter)"; return 0; }
@@ -596,6 +614,11 @@ at4_gateway_call() {
 
     if [[ "$status" == "200" ]]; then
         LAST_REQUEST_ID="$(grep -i '^x-stoa-request-id:' "$hdr_file" | awk '{print $2}' | tr -d '\r' || true)"
+        if [[ -z "$LAST_REQUEST_ID" ]] && ! mock_allowed; then
+            record "AT-4" "FAIL" "${DEMO_ENDPOINT_METHOD} ${DEMO_GATEWAY_PATH} HTTP 200, no request ID header"
+            rm -f "$hdr_file" "$body_file"
+            return 1
+        fi
         record "AT-4" "PASS" "${DEMO_ENDPOINT_METHOD} ${DEMO_GATEWAY_PATH} HTTP 200, request_id=${LAST_REQUEST_ID:-n/a}"
         rm -f "$hdr_file" "$body_file"
         return 0
@@ -618,6 +641,11 @@ at5_observable() {
     log ""
     log "=== AT-5  Observable proof ==="
     at_filter_match 5 || { log "  (skipped by AT filter)"; return 0; }
+
+    if ! mock_allowed && [[ "${AT4_STATUS:-}" != "PASS" ]]; then
+        record "AT-5" "FAIL" "depends on AT-4"
+        return 1
+    fi
 
     local metrics="" counter="" value=""
     for _ in 1 2 3; do
@@ -660,10 +688,31 @@ at5_observable() {
     fi
 
     local log_proof="no-log-check"
-    # If running in compose, try to correlate with docker logs
-    if command -v docker >/dev/null 2>&1 && [[ -n "$LAST_REQUEST_ID" ]]; then
-        if docker logs stoa-gateway 2>&1 | grep -q "$LAST_REQUEST_ID"; then
+    if mock_allowed; then
+        # Simulated mode keeps the optional compose correlation; no-log-check may pass.
+        if command -v docker >/dev/null 2>&1 && [[ -n "$LAST_REQUEST_ID" ]]; then
+            if demo_compose logs stoa-gateway 2>&1 | grep -q "$LAST_REQUEST_ID"; then
+                log_proof="request_id matched in docker logs"
+            fi
+        fi
+    else
+        local log_output=""
+        if [[ -n "${GATEWAY_LOG_CMD:-}" ]]; then
+            if ! log_output="$(cd -- "$REPO_ROOT/deploy/docker-compose" && bash -c "$GATEWAY_LOG_CMD" 2>&1)"; then
+                record "AT-5" "FAIL" "gateway log source unavailable (${GATEWAY_LOG_CMD})"
+                return 1
+            fi
+            log_proof="request_id matched in gateway logs"
+        else
+            if ! log_output="$(demo_compose logs --no-log-prefix stoa-gateway 2>&1)"; then
+                record "AT-5" "FAIL" "gateway log source unavailable (demo_compose logs --no-log-prefix stoa-gateway)"
+                return 1
+            fi
             log_proof="request_id matched in docker logs"
+        fi
+        if [[ -z "$LAST_REQUEST_ID" ]] || ! grep -Fq -- "$LAST_REQUEST_ID" <<< "$log_output"; then
+            record "AT-5" "FAIL" "request id not found in gateway logs"
+            return 1
         fi
     fi
 
@@ -679,6 +728,9 @@ at5b_observability_visibility() {
 
     if [[ "$OBS_VISIBILITY_CHECK" == "off" ]]; then
         note "INFO" "AT-5b skipped (OBS_VISIBILITY_CHECK=off)"
+        return 0
+    elif [[ -z "$GRAFANA_PASSWORD" ]]; then
+        note "INFO" "AT-5b skipped (GRAFANA_PASSWORD is empty)"
         return 0
     fi
 
@@ -797,6 +849,102 @@ at_llm_readiness() {
     return 1
 }
 
+# Extract a single successful JSON-RPC result without reporting its contents.
+mcp_result() {
+    [[ "$HTTP_STATUS" == "200" ]] && jq -ces --argjson id "$1" '
+        select(length == 1) | .[0] |
+        select(.jsonrpc == "2.0" and .id == $id and (has("error") | not)) |
+        .result | objects
+    ' <<<"$HTTP_BODY" 2>/dev/null
+}
+
+at_mcp_attestation() {
+    at_filter_match MCP || return 0
+    log ""
+    log "=== AT-MCP  Attest deployed MCP tool ==="
+
+    if mock_allowed; then
+        record "AT-MCP" "MOCK" "live MCP attestation skipped for explicit non-real mode"
+        return 0
+    fi
+    if [[ -z "$MCP_TOOL_NAME" ]]; then
+        record "AT-MCP" "FAIL" "published UAC contract with endpoint.llm.tool_name required"
+        return 1
+    fi
+
+    local MCP_BEARER="$DEMO_ADMIN_TOKEN" DEMO_MODE_HEADER=false
+    if [[ -n "${DEMO_MCP_TOKEN:-}" ]]; then
+        MCP_BEARER="$DEMO_MCP_TOKEN"
+    fi
+    if [[ -z "$MCP_BEARER" ]]; then
+        record "AT-MCP" "FAIL" "MCP bearer credential required (set DEMO_MCP_TOKEN)"
+        return 1
+    fi
+
+    DEMO_ADMIN_TOKEN='' http_call GET "${GATEWAY_URL}/ready"
+    if [[ "$HTTP_STATUS" != "200" ]]; then
+        record "AT-MCP" "FAIL" "gateway readiness HTTP=${HTTP_STATUS}; expected 200 with tool policy loaded"
+        return 1
+    fi
+
+    local url="${GATEWAY_URL}/mcp" headers session result call_body
+    local accept="Accept: application/json"
+    if ! headers="$(mktemp)"; then
+        record "AT-MCP" "FAIL" "could not capture initialize response headers"
+        return 1
+    fi
+    local initialize='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"stoa-demo-smoke","version":"1"}}}'
+    DEMO_ADMIN_TOKEN="$MCP_BEARER" http_call POST "$url" "$initialize" -H "$accept" -D "$headers"
+    session="$(awk 'tolower($0) ~ /^mcp-session-id:/ {
+        sub(/^[^:]*:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print
+    }' "$headers")"
+    rm -f "$headers"
+    if ! result="$(mcp_result 1)" || [[ -z "$session" || "$session" == *[[:space:]]* ]] ||
+        ! jq -e '.protocolVersion | strings | length > 0' <<<"$result" >/dev/null 2>&1; then
+        record "AT-MCP" "FAIL" "initialize HTTP=${HTTP_STATUS}; expected successful JSON-RPC and a session header"
+        return 1
+    fi
+
+    local session_header="Mcp-Session-Id: ${session}"
+    DEMO_ADMIN_TOKEN="$MCP_BEARER" http_call POST "$url" '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -H "$accept" -H "$session_header"
+    if ! result="$(mcp_result 2)" || ! jq -e --arg tool "$MCP_TOOL_NAME" \
+        'any(.tools[]; .name == $tool)' <<<"$result" >/dev/null 2>&1; then
+        record "AT-MCP" "FAIL" "tools/list HTTP=${HTTP_STATUS}; expected successful JSON-RPC containing the UAC tool"
+        return 1
+    fi
+
+    call_body="$(jq -cn --arg tool "$MCP_TOOL_NAME" \
+        '{jsonrpc:"2.0", id:3, method:"tools/call", params:{name:$tool, arguments:{}}}')"
+    DEMO_ADMIN_TOKEN="$MCP_BEARER" http_call POST "$url" "$call_body" -H "$accept" -H "$session_header"
+    if ! result="$(mcp_result 3)"; then
+        record "AT-MCP" "FAIL" "tools/call HTTP=${HTTP_STATUS}; expected successful JSON-RPC"
+        return 1
+    fi
+    if ! jq -e --arg path "$DEMO_ENDPOINT_PATH" '
+        (.isError == null or .isError == false) and
+        any(.content[]; .type == "text" and
+            (.text | fromjson? | .ok == true and .path == $path and .service == "mock-backend"))
+    ' <<<"$result" >/dev/null 2>&1; then
+        record "AT-MCP" "FAIL" "tools/call reported a tool error or an unexpected backend payload"
+        return 1
+    fi
+
+    # Anonymous initialize is allowed by the gateway. Repeat the protected call without the bearer.
+    DEMO_ADMIN_TOKEN='' http_call POST "$url" "$call_body" -H "$accept" -H "$session_header"
+    if [[ "$HTTP_STATUS" != "401" ]]; then
+        record "AT-MCP" "FAIL" "unauthenticated tools/call HTTP=${HTTP_STATUS}; expected 401"
+        return 1
+    fi
+
+    DEMO_ADMIN_TOKEN='' http_call POST "$url" '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' -H "$accept" -H "$session_header"
+    if [[ "$HTTP_STATUS" != "401" ]]; then
+        record "AT-MCP" "FAIL" "unauthenticated tools/list HTTP=${HTTP_STATUS}; expected 401"
+        return 1
+    fi
+
+    record "AT-MCP" "PASS" "initialize 200; ${MCP_TOOL_NAME} discovered; tools/call 200 with backend payload; unauthenticated tools/call 401; unauthenticated tools/list 401"
+}
+
 # ── Report ──────────────────────────────────────────────────────────────────
 
 print_report() {
@@ -845,22 +993,28 @@ main() {
     fi
 
     if ! load_uac_contract; then
+        if at_filter_match MCP && ! mock_allowed; then
+            record "AT-MCP" "FAIL" "published UAC contract required"
+        fi
         print_report
         exit 2
     fi
 
-    if ! at0_preconditions; then
-        print_report
-        exit 2
-    fi
+    if [[ "$AT_FILTER" != "MCP" ]]; then
+        if ! at0_preconditions; then
+            print_report
+            exit 2
+        fi
 
-    at1_declare_api      || true
-    at2_provision_route  || true
-    at3_subscription     || true
-    at4_gateway_call     || true
-    at5_observable       || true
-    at5b_observability_visibility || true
-    at_llm_readiness     || true
+        at1_declare_api      || true
+        at2_provision_route  || true
+        at3_subscription     || true
+        at4_gateway_call     || true
+        at5_observable       || true
+        at5b_observability_visibility || true
+        at_llm_readiness     || true
+    fi
+    at_mcp_attestation || true
 
     print_report
 

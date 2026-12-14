@@ -11,9 +11,6 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "demo-smoke-test.sh"
 ADMIN_TOKEN = "stub-token"
-APIS = "/v1/tenants/demo/apis"
-DRAFT = f"{APIS}/lifecycle/drafts"
-INVENTORY = "/v1/admin/gateways?environment=dev&page={page}&page_size=100&tenant_id=demo"
 GATEWAY_INSTANCE_ID = "b51ee158-4a05-4fe9-9b57-9fbe003aa17f"
 DEPLOYMENT_ID = "08ec11cc-7bae-4b6b-bf77-f6acc5180732"
 GATEWAY_NAME = "registered gateway+dev"
@@ -72,9 +69,12 @@ print(status, end="")
 def test_regression_demo_smoke_lifecycle_path(scenario, exit_code, detail):
     conflict = scenario in {"resume", "wrong-name", "wrong-version", "legacy", "ready-spec-changed"}
     demo = scenario == "demo"
+    tenant_id = "demo" if conflict else "demo-tenant"
+    apis = f"/v1/tenants/{tenant_id}/apis"
+    draft_path = f"{apis}/lifecycle/drafts"
     name = "  --- Demo\u00a0--AP\u0130\u001c Smo\u212ae --  " if conflict else "demo-httpbin"
     api_id = "demo-api-smoke" if conflict else "created-api"
-    lookup = f"{APIS}/{api_id}/lifecycle"
+    lookup = f"{apis}/{api_id}/lifecycle"
     validate = f"{lookup}/validate"
     state = {
         "api_id": api_id,
@@ -89,7 +89,7 @@ def test_regression_demo_smoke_lifecycle_path(scenario, exit_code, detail):
     responses = {
         ("GET", "/health"): (200, {}),
         ("GET", "/ping"): (200, {}),
-        ("POST", DRAFT): (409, {}) if conflict else (201, state),
+        ("POST", draft_path): (409, {}) if conflict else (201, state),
         ("GET", lookup): (200, state),
         ("POST", validate): validation,
     }
@@ -107,7 +107,10 @@ def test_regression_demo_smoke_lifecycle_path(scenario, exit_code, detail):
             "duplicate": [[selected, {**selected, "id": other["id"]}]],
         }.get(scenario, [[selected]])
         for page, items in enumerate(pages, 1):
-            at2_responses["GET", INVENTORY.format(page=page)] = (
+            inventory = (
+                f"/v1/admin/gateways?environment=dev&page={page}&page_size=100&tenant_id={tenant_id}"
+            )
+            at2_responses["GET", inventory] = (
                 200, {"items": items, "page": page, "page_size": 100, "total": sum(map(len, pages))},
             )
     if at2 and scenario not in {"ambiguous", "duplicate"}:
@@ -150,7 +153,7 @@ source "$0" 4>&2
     result = subprocess.run(["bash", "-c", launcher, str(SCRIPT)], capture_output=True, text=True, timeout=15, env=env)
     requests = [(tuple(route), body, headers) for route, body, headers in map(json.loads, result.stderr.splitlines())]
 
-    expected_routes = [("POST", DRAFT)]
+    expected_routes = [("POST", draft_path)]
     if conflict:
         expected_routes.append(("GET", lookup))
     if scenario not in {"no-token", "wrong-name", "wrong-version"}:

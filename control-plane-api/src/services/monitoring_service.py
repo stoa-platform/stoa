@@ -598,13 +598,12 @@ class MonitoringService:
         returns no results.
         """
         try:
-            # Try as traceId first
-            trace_filters: list[dict] = [{"term": {"traceId": trace_id}}]
-            # CAB-2030: Tenant isolation
+            tenant_filters: list[dict] = []
             if tenant_id:
-                trace_filters.append({"term": {"resource.attributes.tenant@id": tenant_id}})
+                tenant_filters.append({"term": {"resource.attributes.tenant@id": tenant_id}})
+            # Try as traceId first
             body = {
-                "query": {"bool": {"filter": trace_filters}},
+                "query": {"bool": {"filter": [{"term": {"traceId": trace_id}}, *tenant_filters]}},
                 "sort": [{"startTime": {"order": "asc"}}],
                 "size": 200,
             }
@@ -614,7 +613,7 @@ class MonitoringService:
             # If no hits, the ID might be a spanId — resolve to traceId
             if not hits:
                 span_body = {
-                    "query": {"term": {"spanId": trace_id}},
+                    "query": {"bool": {"filter": [{"term": {"spanId": trace_id}}, *tenant_filters]}},
                     "size": 1,
                     "_source": ["traceId"],
                 }
@@ -623,7 +622,7 @@ class MonitoringService:
                 if not span_hits:
                     return None
                 real_trace_id = span_hits[0]["_source"]["traceId"]
-                body["query"] = {"bool": {"filter": [{"term": {"traceId": real_trace_id}}]}}
+                body["query"] = {"bool": {"filter": [{"term": {"traceId": real_trace_id}}, *tenant_filters]}}
                 resp = await self.client.search(index="otel-v1-apm-span-*", body=body)
                 hits = resp.get("hits", {}).get("hits", [])
                 trace_id = real_trace_id

@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.20.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.19.2...control-plane-api-v1.20.0) (2026-12-14)
+
+
+### Features
+
+* **api:** mark routes sent to the gateway as requiring authentication (CAB-2969) ([#3584](https://github.com/stoa-platform/stoa/issues/3584)) ([014f183](https://github.com/stoa-platform/stoa/commit/014f183970e0c2dde846e9464ab1176661095559))
+
+## [1.19.2](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.19.1...control-plane-api-v1.19.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **api:** enforce tenant scoping on transaction detail lookup (CAB-2870) ([#3580](https://github.com/stoa-platform/stoa/issues/3580)) ([1b24ca5](https://github.com/stoa-platform/stoa/commit/1b24ca5d2315f8b4544b435385e141b624d39f72))
+* **control-plane:** control plane rate limit policy (CAB-2861) ([#3550](https://github.com/stoa-platform/stoa/issues/3550)) ([f0ce752](https://github.com/stoa-platform/stoa/commit/f0ce7521a9fbe1f6e7bf510996a3128d040eda64))
+
 ## [1.19.1](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.19.0...control-plane-api-v1.19.1) (2026-12-07)
 
 

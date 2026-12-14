@@ -289,16 +289,13 @@ class TestMonitoringRouterWithTempo:
             assert span["duration_ms"] >= 0
 
     def test_get_transaction_detail_not_found(self, app_with_tenant_admin):
-        """GET /transactions/{id} returns empty response when trace not in any source."""
+        """GET /transactions/{id} returns 404 for an unknown tenant trace."""
         with self._patch_tempo_trace(return_none=True):
             with TestClient(app_with_tenant_admin) as client:
                 response = client.get("/v1/monitoring/transactions/nonexistent")
 
-        assert response.status_code == 200
-        data = response.json()
-        assert data["source"] == "none"
-        assert data["id"] == "nonexistent"
-        assert data["spans"] == []
+        assert response.status_code == 404
+        assert response.json() == {"detail": "Transaction not found"}
 
     # ============== Auth ==============
 
@@ -347,9 +344,9 @@ class TestMonitoringRouterWithTempo:
             response = client.get("/v1/monitoring/transactions/stats")
         assert response.json()["demo_mode"] is False
 
-    def test_demo_mode_never_true_in_detail(self, app_with_tenant_admin):
+    def test_demo_mode_never_true_in_detail(self, app_with_cpi_admin):
         """demo_mode is always False in detail — mock data removed."""
         with self._patch_tempo_trace(return_none=True):
-            with TestClient(app_with_tenant_admin) as client:
+            with TestClient(app_with_cpi_admin) as client:
                 response = client.get("/v1/monitoring/transactions/any-id")
         assert response.json()["demo_mode"] is False

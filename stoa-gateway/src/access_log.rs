@@ -127,6 +127,17 @@ pub async fn access_log_middleware(
         response.headers_mut().insert("server-timing", value);
     }
 
+    // A trace can span multiple REST calls. Give each call its own gateway ID,
+    // replacing any value supplied by the upstream.
+    let request_id = path.starts_with("/apis/").then(|| {
+        let id = uuid::Uuid::new_v4().to_string();
+        response.headers_mut().insert(
+            "x-stoa-request-id",
+            id.parse().expect("UUID is a valid HTTP header value"),
+        );
+        id
+    });
+
     // Resolve trace_id in priority order (CAB-1866):
     // 1. OTel trace_id captured inside the span by http_metrics_middleware → response extensions
     // 2. Incoming W3C traceparent echoed back by trace_context_middleware → x-stoa-trace-id header
@@ -148,6 +159,7 @@ pub async fn access_log_middleware(
         user_id = %user_id,
         consumer_id = %consumer_id,
         user_agent = %user_agent,
+        request_id = request_id.as_deref(),
         trace_id = %trace_id,
         span_id = %span_id,
         "service.name" = %SERVICE_NAME,
@@ -173,6 +185,47 @@ mod tests {
     use super::*;
     use axum::{body::Body, http::StatusCode, routing::get, Router};
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn regression_demo_smoke_request_id_matches_access_log() {
+        use crate::control_plane::tool_proxy::tests::LogBuffer;
+
+        let path = "/apis/demo-httpbin/get";
+        let app = Router::new().route(path, get(|| async { "ok" })).layer(
+            axum::middleware::from_fn_with_state(
+                crate::state::AppState::new(crate::config::Config::default()),
+                access_log_middleware,
+            ),
+        );
+        let logs = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(logs.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let req = Request::builder().uri(path).body(Body::empty()).unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let id = resp.headers()["x-stoa-request-id"].to_str().unwrap();
+            assert!(!id.is_empty());
+            ids.push(id.to_owned());
+        }
+        assert_ne!(ids[0], ids[1]);
+
+        let captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+        let events: Vec<serde_json::Value> = captured
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|event| event["target"] == "access_log")
+            .collect();
+        assert_eq!(events.len(), ids.len());
+        for (event, id) in events.iter().zip(ids) {
+            assert_eq!(event["fields"]["request_id"], id);
+        }
+    }
 
     #[test]
     fn regression_access_log_prefers_captured_trace_id_extension() {

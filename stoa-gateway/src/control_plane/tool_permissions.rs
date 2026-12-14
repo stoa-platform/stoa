@@ -42,10 +42,11 @@ const MAX_TRACKED_TENANTS: usize = 10_000;
 /// A NaN input leaves the delay unchanged.
 /// If a deadline applies, the caller should cap the result at the time remaining.
 fn jittered(base: Duration, fraction: f64, sample: f64) -> Duration {
-    let reduction = fraction.clamp(0.0, 0.2) * sample.clamp(0.0, 1.0);
+    let reduction = fraction.clamp(0.0, POLICY_REFRESH_JITTER) * sample.clamp(0.0, 1.0);
     let base_nanos = base.as_nanos();
     // The integer cap preserves the 20% bound even for large durations.
-    let reduction_nanos = ((base_nanos as f64 * reduction) as u128).min(base_nanos / 5);
+    let max_reduction_nanos = base_nanos / u128::from(MAX_JITTER_DIVISOR);
+    let reduction_nanos = ((base_nanos as f64 * reduction) as u128).min(max_reduction_nanos);
     base - Duration::from_nanos_u128(reduction_nanos)
 }
 

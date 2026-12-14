@@ -57,7 +57,11 @@ describe('gateway deployment display', () => {
         { deployment_mode: 'connect', public_url: 'https://gateway-k3s.example.com' },
         'Connect VPS',
       ],
-      ['uses the label for a known runtime mode', { mode: 'proxy' }, 'Proxy'],
+      ['labels Edge MCP mode', { mode: 'edge-mcp' }, 'Edge MCP'],
+      ['labels sidecar mode without a deployment mode', { mode: 'sidecar' }, 'STOA Link'],
+      ['labels Connect mode without a deployment mode', { mode: 'connect' }, 'Connect'],
+      ['labels proxy mode', { mode: 'proxy' }, 'Proxy'],
+      ['labels shadow mode', { mode: 'shadow' }, 'Shadow'],
       [
         'preserves an unrecognized runtime mode',
         { mode: 'custom-runtime' as GatewayInstance['mode'] },
@@ -107,10 +111,8 @@ describe('externalUrl', () => {
 
   it.each(['example.com/api', '//example.com/api', 'ftp://example.com/api'])(
     'returns null for %s without an HTTP(S) scheme',
-    (baseUrl) => {
-      const gateway: Partial<GatewayInstance> = { base_url: baseUrl };
-
-      expect(externalUrl(gateway.base_url)).toBeNull();
+    (value) => {
+      expect(externalUrl(value)).toBeNull();
     }
   );
 
@@ -121,16 +123,16 @@ describe('externalUrl', () => {
     'https://example.svc/api',
     'https://example.cluster.local/api',
     'https://example.svc.cluster.local/api',
-  ])('returns null for the internal URL %s', (baseUrl) => {
-    const gateway: Partial<GatewayInstance> = { base_url: baseUrl };
-
-    expect(externalUrl(gateway.base_url)).toBeNull();
+  ])('returns null for the internal URL %s', (value) => {
+    expect(externalUrl(value)).toBeNull();
   });
 
-  it('trims surrounding whitespace from a public HTTPS URL', () => {
-    const gateway: Partial<GatewayInstance> = { base_url: '  https://example.com/api \n' };
+  it('rejects a malformed URL even with an HTTPS scheme', () => {
+    expect(externalUrl('https://')).toBeNull();
+  });
 
-    expect(externalUrl(gateway.base_url)).toBe('https://example.com/api');
+  it.each(['http://example.com/api', 'https://example.com/api'])('trims %s', (url) => {
+    expect(externalUrl(`  ${url} \n`)).toBe(url);
   });
 });
 
@@ -231,7 +233,7 @@ describe('gateway URL display', () => {
   });
 
   it('gatewayUrls prefers top-level fields over endpoint aliases', () => {
-    const gateway = {
+    const gateway: Partial<GatewayInstance> = {
       public_url: publicUrl,
       target_gateway_url: targetUrl,
       ui_url: uiUrl,
@@ -242,9 +244,9 @@ describe('gateway URL display', () => {
         console_url: 'https://example.com/other-console',
         admin_url: 'https://example.com/other-admin',
       },
-    } as GatewayInstance;
+    };
 
-    expect(gatewayUrls(gateway)).toEqual({
+    expect(gatewayUrls(gateway as GatewayInstance)).toEqual({
       publicUrl,
       targetUrl,
       uiUrl,
@@ -254,16 +256,69 @@ describe('gateway URL display', () => {
   });
 
   it.each([
+    ['public_url', 'publicUrl', publicUrl],
     ['publicUrl', 'publicUrl', publicUrl],
+    ['public', 'publicUrl', publicUrl],
     ['runtime_url', 'publicUrl', publicUrl],
+    ['runtimeUrl', 'publicUrl', publicUrl],
+    ['external_url', 'publicUrl', publicUrl],
+    ['ui_url', 'uiUrl', uiUrl],
+    ['uiUrl', 'uiUrl', uiUrl],
     ['console_url', 'uiUrl', uiUrl],
+    ['consoleUrl', 'uiUrl', uiUrl],
+    ['web_ui_url', 'uiUrl', uiUrl],
+    ['webUiUrl', 'uiUrl', uiUrl],
+    ['target_gateway_url', 'targetUrl', targetUrl],
+    ['targetGatewayUrl', 'targetUrl', targetUrl],
+    ['target_url', 'targetUrl', targetUrl],
     ['targetUrl', 'targetUrl', targetUrl],
     ['admin_url', 'baseUrl', baseUrl],
+    ['adminUrl', 'baseUrl', baseUrl],
+    ['admin', 'baseUrl', baseUrl],
     ['base_url', 'baseUrl', baseUrl],
+    ['baseUrl', 'baseUrl', baseUrl],
   ] as const)('gatewayUrls resolves the %s endpoint alias', (alias, field, url) => {
-    const gateway = { endpoints: { [alias]: url } } as GatewayInstance;
+    const gateway: Partial<GatewayInstance> = { endpoints: { [alias]: url } };
 
-    expect(gatewayUrls(gateway)[field]).toBe(url);
+    expect(gatewayUrls(gateway as GatewayInstance)[field]).toBe(url);
+  });
+
+  it('gatewayUrls falls back to endpoints for internal or blank top-level URLs', () => {
+    const gateway: Partial<GatewayInstance> = {
+      public_url: 'http://localhost/runtime',
+      target_gateway_url: 'https://example.svc/target',
+      ui_url: ' ',
+      base_url: ' ',
+      endpoints: {
+        public_url: ' ',
+        runtime_url: publicUrl,
+        targetUrl,
+        console_url: uiUrl,
+        baseUrl,
+      },
+    };
+
+    expect(gatewayUrls(gateway as GatewayInstance)).toEqual({
+      publicUrl,
+      targetUrl,
+      uiUrl,
+      baseUrl,
+      primaryUrl: publicUrl,
+    });
+  });
+
+  it('gatewayUrls excludes internal endpoints when selecting the primary URL', () => {
+    const gateway: Partial<GatewayInstance> = {
+      endpoints: { publicUrl: 'http://localhost/runtime', targetUrl: 'http://example.svc', uiUrl },
+    };
+
+    expect(gatewayUrls(gateway as GatewayInstance)).toEqual({
+      publicUrl: null,
+      targetUrl: null,
+      uiUrl,
+      baseUrl: null,
+      primaryUrl: uiUrl,
+    });
   });
 
   it.each([
@@ -285,6 +340,7 @@ describe('gateway URL display', () => {
     { source: 'UI URL', fields: { ui_url: uiUrl, base_url: baseUrl }, expected: uiUrl },
     { source: 'external base URL', fields: { base_url: baseUrl }, expected: baseUrl },
     { source: 'raw base URL', fields: { base_url: internalBaseUrl }, expected: internalBaseUrl },
+    { source: 'null', fields: {}, expected: null },
   ])('gatewayUrls selects the $source as primaryUrl', ({ fields, expected }) => {
     expect(gatewayUrls(fields as GatewayInstance).primaryUrl).toBe(expected);
   });

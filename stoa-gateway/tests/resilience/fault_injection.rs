@@ -124,7 +124,7 @@ async fn test_proxy_timeout() {
         upstreams: vec![],
         load_balancer: Default::default(),
         trusted_backend: false,
-        public: false,
+        public: true,
         require_auth: false,
     });
     let router = stoa_gateway::build_router(state);

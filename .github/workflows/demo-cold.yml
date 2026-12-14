@@ -69,7 +69,7 @@ jobs:
             -f deploy/docker-compose/docker-compose.yml
             -f deploy/docker-compose/docker-compose.demo.yml --profile demo)
           mapfile -t containers < <("${compose[@]}" ps -aq)
-          test "${#containers[@]}" -eq 31
+          test "${#containers[@]}" -eq 32
           docker inspect --format '{{.Config.Image}}' "${containers[@]}" | sort -u | tee evidence/images.txt
           test "$(wc -l < evidence/images.txt)" -eq 18
           while IFS= read -r ref; do
@@ -79,8 +79,8 @@ jobs:
           done < evidence/images.txt | tee evidence/loaded-images.txt
           "${compose[@]}" ps -a --format json | jq -sc 'flatten | map(
             {Service, Image, State, Health, ExitCode})' | tee evidence/services.json
-          jq -e 'length == 31
-            and ([.[] | select(.Service | startswith("stoa-gateway"))] | length == 3 and all(.[]; .Health == "healthy"))
+          jq -e 'length == 32
+            and ([.[] | select(.Service | startswith("stoa-gateway"))] | length == 4 and all(.[]; .Health == "healthy"))
             and all(.[]; (.State == "running" and (.Health == "healthy" or .Service == "traffic-seeder"))
               or (.State == "exited" and .ExitCode == 0))' evidence/services.json
           for id in "${containers[@]}"; do
@@ -90,6 +90,7 @@ jobs:
           curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 2 \
             --output /dev/null http://127.0.0.1:8081/ready
           bash deploy/docker-compose/test/test-demo-overlay.sh
+          bash deploy/docker-compose/test/test-demo-staging-gateway.sh
 
       - name: Upload cold-start evidence
         if: always()

@@ -23,6 +23,8 @@ use crate::config::Config;
 pub struct ApiKeyInfo {
     pub key_id: String,
     pub tenant_id: String,
+    #[serde(default)]
+    pub api_id: String,
     pub subscription_id: String,
     pub scopes: Vec<String>,
     pub valid: bool,
@@ -40,7 +42,7 @@ impl ApiKeyValidator {
     pub fn new(config: &Config) -> Self {
         // Cache with 5 min TTL, max 10k entries
         let cache = Cache::builder()
-            .time_to_live(Duration::from_secs(300))
+            .time_to_live(super::subscription::SUBSCRIPTION_CACHE_TTL)
             .max_capacity(10_000)
             .build();
 
@@ -114,6 +116,7 @@ impl ApiKeyValidator {
                     .and_then(|v| v.as_str())
                     .unwrap_or("unknown")
                     .to_string(),
+                api_id: cp_resp["api_id"].as_str().unwrap_or_default().into(),
                 tenant_id: response_tenant(&cp_resp)?.to_string(),
                 subscription_id: cp_resp
                     .get("subscription_id")
@@ -126,10 +129,13 @@ impl ApiKeyValidator {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false),
             })
-        } else if status.as_u16() == 401 || status.as_u16() == 403 {
+        } else if status.as_u16() == 403 {
+            Err(ApiKeyError::InactiveSubscription)
+        } else if status.as_u16() == 401 {
             Ok(ApiKeyInfo {
                 key_id: "unknown".into(),
                 tenant_id: "".into(),
+                api_id: String::new(),
                 subscription_id: "".into(),
                 scopes: vec![],
                 valid: false,
@@ -158,6 +164,9 @@ impl ApiKeyValidator {
 pub enum ApiKeyError {
     #[error("Invalid API key")]
     Invalid,
+
+    #[error("Inactive subscription")]
+    InactiveSubscription,
 
     #[error("API key missing")]
     Missing,

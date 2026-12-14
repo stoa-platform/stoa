@@ -245,14 +245,42 @@ pub async fn dynamic_proxy(State(state): State<AppState>, mut request: Request<B
             .consumer_quotas(key)
             .map(|quotas| (key, quotas))
     });
-    let requires_jwt = contract_quota.is_some() || published_route_requires_jwt(&state, &route);
+    let jwt_only = contract_quota.is_some() || has_jwt_policy(&state, &route);
+    let requires_auth = route.require_auth || jwt_only;
     let audience = contract_key
-        .filter(|_| requires_jwt)
+        .filter(|_| requires_auth)
         .and_then(|key| state.contract_registry.rest_audience(key));
     // JWT validation may fetch JWKS. Release the lock once the route and policy are captured.
     drop(bindings);
 
-    if requires_jwt {
+    // Consume the key here. Never forward it or use it to bypass a bearer check.
+    let key = route
+        .require_auth
+        .then(|| request.headers_mut().remove("x-api-key"))
+        .flatten();
+    if let Some(key) = key.filter(|_| !jwt_only && !request.headers().contains_key("authorization"))
+    {
+        let Some(key) = key.to_str().ok().filter(|key| !key.trim().is_empty()) else {
+            record_proxy_status(401);
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        let status = match state.api_key_validator.validate(key).await {
+            Ok(info)
+                if info.tenant_id == route.tenant_id
+                    && info.api_id == route.id
+                    && !route.id.is_empty() =>
+            {
+                None
+            }
+            Err(crate::auth::api_key::ApiKeyError::Invalid) => Some(StatusCode::UNAUTHORIZED),
+            _ => Some(StatusCode::FORBIDDEN),
+        };
+        if let Some(status) = status {
+            record_proxy_status(status.as_u16());
+            return status.into_response();
+        }
+        request.extensions_mut().insert(SubscribedKey);
+    } else if requires_auth {
         if let Err(response) =
             require_published_route_jwt(&state, &route, audience.as_deref(), &mut request).await
         {
@@ -321,6 +349,9 @@ pub async fn dynamic_proxy(State(state): State<AppState>, mut request: Request<B
     response
 }
 
+#[derive(Clone)]
+struct SubscribedKey;
+
 async fn proxy_route(
     state: AppState,
     request: Request<Body>,
@@ -328,17 +359,9 @@ async fn proxy_route(
     path: String,
     method: Method,
 ) -> Response {
-    // A route-level backend credential is never forwarded for a caller without
-    // an identity. Identity here means an `AuthenticatedUser` set by the JWT
-    // check above (route with a `jwt_validation` policy) or by an upstream
-    // middleware. A bearer sent to a route without such a policy is not
-    // validated, so these routes refuse every call while a route credential is
-    // configured. Refuse before upstream selection so no load-balancer or
-    // circuit-breaker state is touched.
-    let has_identity = request
-        .extensions()
-        .get::<crate::auth::middleware::AuthenticatedUser>()
-        .is_some();
+    // A subscribed key can use a route credential, but has no JWT subject for BYOK.
+    let has_user = request.extensions().get::<AuthenticatedUser>().is_some();
+    let has_identity = has_user || request.extensions().get::<SubscribedKey>().is_some();
     if !has_identity && state.credential_store.get(&route.id).is_some() {
         warn!(
             route_id = %route.id,
@@ -482,7 +505,7 @@ async fn proxy_route(
     // 2. Fall back to route-level BYOK credential
     //    (callers without an identity were refused before upstream selection)
     let consumer_id = extract_user_id(request.extensions());
-    let consumer_cred = if has_identity {
+    let consumer_cred = if has_user {
         state.consumer_credential_store.get(&route.id, &consumer_id)
     } else {
         None
@@ -1145,16 +1168,7 @@ fn inject_traceparent(
     builder.header("traceparent", traceparent)
 }
 
-/// Extract the authenticated user's ID from request extensions.
-///
-/// Returns the `user_id` from the JWT-populated `AuthenticatedUser` extension,
-/// or `"anonymous"` when no authenticated user is present (CAB-1389).
-fn published_route_requires_jwt(state: &AppState, route: &crate::routes::ApiRoute) -> bool {
-    // A route flagged `require_auth` needs a validated caller whatever its
-    // policies; for now that means a JWT bearer.
-    if route.require_auth {
-        return true;
-    }
+fn has_jwt_policy(state: &AppState, route: &crate::routes::ApiRoute) -> bool {
     let keys = [
         Some(route.id.as_str()),
         route.contract_key.as_deref(),
@@ -1232,6 +1246,26 @@ async fn require_published_route_jwt(
     };
 
     authorize_route_tenant(route, &claims)?;
+    if route.require_auth {
+        let denied = || Box::new(StatusCode::FORBIDDEN.into_response());
+        let client = claims
+            .azp
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(denied)?;
+        let info = state
+            .subscription_validator
+            .validate(client, &route.id)
+            .await
+            .map_err(|_| denied())?;
+        if route.id.is_empty()
+            || info.api_id != route.id
+            || info.tenant_id != route.tenant_id
+            || info.oauth_client_id != client
+        {
+            return Err(denied());
+        }
+    }
 
     let validated = ValidatedToken::new(token.to_string(), claims);
     request
@@ -1562,6 +1596,124 @@ mod tests {
         let mut route = admin_ping_route(backend_uri);
         route.require_auth = true;
         route
+    }
+
+    mod subscriptions {
+        use super::*;
+        use crate::auth::jwt::tests::{mint_tenant_payload, validator_against_test_key};
+        use serde_json::json;
+        use wiremock::{
+            matchers::{body_json, method, path},
+            Mock, ResponseTemplate,
+        };
+
+        const CATALOG_ID: &str = "90c34cbf-087f-45bf-9038-aceb49a7ade3";
+
+        async fn check(key: bool, status: u16, api: &str, tenant: &str, expected: StatusCode) {
+            let (validator, issuer, cp) = validator_against_test_key().await;
+            let backend = ping_backend().await;
+            let mut state = AppState::new(crate::config::Config {
+                control_plane_url: Some(cp.uri()),
+                standalone: false,
+                ..Default::default()
+            });
+            state.jwt_validator = Some(Arc::new(validator));
+            let mut route = require_auth_route(backend.uri());
+            // map_api_spec_to_stoa sets id from api_catalog_id, independently of the URL slug.
+            route.id = CATALOG_ID.into();
+            state.credential_store.upsert(route_credential(&route.id));
+            state.route_registry.upsert(route);
+            let sample = uuid::Uuid::new_v4().to_string();
+            let (endpoint, body) = if key {
+                ("validate-key", json!({"api_key":sample}))
+            } else {
+                (
+                    "validate-subscription",
+                    json!({"oauth_client_id":"portal", "api_id":CATALOG_ID}),
+                )
+            };
+            Mock::given(method("POST"))
+                .and(path(format!("/v1/subscriptions/{endpoint}")))
+                .and(body_json(body))
+                .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                    "valid": status == 200, "api_id":api, "tenant_id":tenant, "subscription_id":"sub"
+                })))
+                .expect(1)
+                .mount(&cp).await;
+            let response = if key {
+                let request = Request::builder()
+                    .uri("/apis/demo/live-api/ping")
+                    .header("X-Api-Key", sample)
+                    .body(Body::empty())
+                    .unwrap();
+                dynamic_proxy(State(state), request).await
+            } else {
+                let token =
+                    mint_tenant_payload(&issuer, json!({"tenant_id":"demo","azp":"portal"}));
+                call(state, Some(&token)).await
+            };
+            assert_eq!(response.status(), expected);
+            let requests = backend.received_requests().await.unwrap();
+            assert_eq!(requests.len(), usize::from(expected.is_success()));
+            if let Some(request) = requests.first() {
+                assert!(!request.headers.contains_key("x-api-key"));
+                assert!(request.headers.contains_key("x-backend-key"));
+            }
+        }
+
+        #[tokio::test]
+        async fn subscribed_client_is_served() {
+            check(false, 200, CATALOG_ID, "demo", StatusCode::OK).await;
+        }
+
+        #[tokio::test]
+        async fn unsubscribed_client_is_403() {
+            check(false, 404, "", "", StatusCode::FORBIDDEN).await;
+        }
+
+        #[tokio::test]
+        async fn control_plane_down_without_cache_is_refused() {
+            check(false, 503, "", "", StatusCode::FORBIDDEN).await;
+            check(true, 503, "", "", StatusCode::FORBIDDEN).await;
+        }
+
+        #[tokio::test]
+        async fn valid_api_key_is_served() {
+            check(true, 200, CATALOG_ID, "demo", StatusCode::OK).await;
+        }
+
+        #[tokio::test]
+        async fn unknown_api_key_is_401() {
+            check(true, 401, "", "", StatusCode::UNAUTHORIZED).await;
+        }
+
+        #[tokio::test]
+        async fn route_id_matches_catalog_id() {
+            for key in [false, true] {
+                check(key, 200, "live-api", "demo", StatusCode::FORBIDDEN).await;
+                check(key, 200, CATALOG_ID, "other", StatusCode::FORBIDDEN).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn missing_client_id_is_refused_before_lookup() {
+            let (validator, issuer, _server) = validator_against_test_key().await;
+            let mut state = AppState::new(Default::default());
+            state.jwt_validator = Some(Arc::new(validator));
+            state
+                .route_registry
+                .upsert(require_auth_route(issuer.clone()));
+            let token = mint_tenant_payload(&issuer, json!({"tenant_id":"demo"}));
+            assert_eq!(
+                call(state, Some(&token)).await.status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+
+        #[tokio::test]
+        async fn inactive_key_is_403() {
+            check(true, 403, "", "", StatusCode::FORBIDDEN).await;
+        }
     }
 
     #[tokio::test]

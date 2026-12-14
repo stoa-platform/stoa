@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tracing::debug;
 
+/// Maximum revocation delay for JWT and API key subscription checks.
+pub const SUBSCRIPTION_CACHE_TTL: Duration = Duration::from_secs(300);
+
 /// Cached subscription info returned by the Control Plane API.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubscriptionInfo {
@@ -38,7 +41,7 @@ impl SubscriptionValidator {
     /// Create a new validator. `http_client` should be the shared pooled client from AppState.
     pub fn new(control_plane_url: String, http_client: reqwest::Client) -> Self {
         let cache = Cache::builder()
-            .time_to_live(Duration::from_secs(300))
+            .time_to_live(SUBSCRIPTION_CACHE_TTL)
             .max_capacity(10_000)
             .build();
 
@@ -138,7 +141,7 @@ impl SubscriptionValidator {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string(),
-                api_id: api_id.to_string(),
+                api_id: cp_resp["api_id"].as_str().unwrap_or_default().into(),
                 oauth_client_id: oauth_client_id.to_string(),
                 rate_limit: cp_resp
                     .get("rate_limit")

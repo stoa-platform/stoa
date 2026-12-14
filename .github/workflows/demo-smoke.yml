@@ -109,12 +109,12 @@ jobs:
               raise SystemExit("Candidate revision does not match the checkout")
 
           repos = json.loads(os.environ["PRODUCT_REPOS"])
-          line = re.compile(r"image ([a-z0-9-]+) (?:built|pinned) "
+          image_line_re = re.compile(r"image ([a-z0-9-]+) (?:built|pinned) "
                             r"(ghcr\.io/stoa-platform/([a-z0-9-]+)@sha256:[0-9a-f]{64})")
           candidates = {}
           by_repo = {}
           for number, raw in enumerate(os.environ["IMAGES"].removesuffix("\n").split("\n"), 1):
-              match = line.fullmatch(raw)
+              match = image_line_re.fullmatch(raw)
               if not match:
                   raise SystemExit(f"Invalid candidate image line {number}")
               service, ref, repo = match.groups()

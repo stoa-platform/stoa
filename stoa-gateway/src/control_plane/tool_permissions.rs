@@ -1285,8 +1285,11 @@ pub(crate) mod tests {
             })))
             .mount(server)
             .await;
-        ToolPermissionService::new(Client::new(), &server.uri(), ttl)
-            .with_auth(Arc::new(service_client(server, service_key_path())))
+        // Both endpoints use the same mock server. Reuse its connection so parallel
+        // tests do not exhaust the file descriptor limit on macOS.
+        let auth = service_client(server, service_key_path());
+        ToolPermissionService::new(auth.http_client().clone(), &server.uri(), ttl)
+            .with_auth(Arc::new(auth))
             .with_trust_store(Some(test_trust_store()))
     }
 

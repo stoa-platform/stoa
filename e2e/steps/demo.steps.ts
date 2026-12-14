@@ -8,16 +8,215 @@
  * - Explicit waits for async content loading
  */
 
+import { readFileSync } from 'node:fs';
+import type { Locator, Page, Response, TestInfo } from '@playwright/test';
 import { createBdd } from 'playwright-bdd';
 import { test, expect, URLS } from '../fixtures/test-base';
 
-const { When, Then } = createBdd(test);
+const { Given, When, Then } = createBdd(test);
 
 /** Default timeout for visible checks during demo */
 const DEMO_TIMEOUT = 15000;
 
 /** Extended timeout for page loads / async data */
 const LOAD_TIMEOUT = 20000;
+
+// Compose uses the browser's own session and a scenario-local identity for the portal leg.
+type DemoApi = {
+  tenant_id: string;
+  api_id: string;
+  catalog_id: string;
+  api_name: string;
+  version: string;
+  path: string;
+  gatewayId: string;
+};
+const demoApis = new WeakMap<TestInfo, DemoApi>();
+
+function demoApi() {
+  const api = demoApis.get(test.info());
+  if (!api) throw new Error('No Compose draft registered in this scenario');
+  return api;
+}
+
+async function browserBearer(response: Response) {
+  const authorization = await response.request().headerValue('authorization');
+  if (!authorization?.startsWith('Bearer ')) throw new Error('Missing console bearer');
+  return authorization;
+}
+
+// Observe the console submission, including the instant its response headers arrive.
+async function submit(page: Page, button: Locator, path: string) {
+  const url = test.info().project.metadata.api + path;
+  const [result] = await Promise.all([
+    page
+      .waitForResponse((r) => r.url() === url && r.request().method() === 'POST')
+      .then((response) => ({ response, received: performance.now() })),
+    button.click(),
+  ]);
+  return result;
+}
+
+Given('the bootstrap tenant administrator signs in to the Compose console', async ({ page }) => {
+  const { api, keycloak } = test.info().project.metadata;
+  const password = process.env.DEMO_ADMIN_PASSWORD;
+  if (!password) throw new Error('Supply the interactive bootstrap password via DEMO_ADMIN_PASSWORD');
+  await page.goto('/login');
+  await page.getByRole('button', { name: /Keycloak/i }).click();
+  await page.waitForURL((url) => url.origin === keycloak && url.pathname.startsWith('/realms/stoa/'));
+
+  // Keep sign-in values out of Playwright fill step titles, including on failure.
+  const username = 'demo-admin';
+  try {
+    await page.locator('#kc-form-login').evaluate((form, values) => {
+      const action = new URL((form as HTMLFormElement).action);
+      if (location.origin !== values.origin || action.origin !== values.origin) {
+        throw new Error('Unexpected Keycloak form origin');
+      }
+      form.querySelector<HTMLInputElement>('#username')!.value = values.username;
+      form.querySelector<HTMLInputElement>('#password')!.value = values.password;
+    }, { origin: keycloak, username, password });
+    const [me] = await Promise.all([
+      page.waitForResponse((r) => r.url() === api + '/v1/me' && r.request().method() === 'GET'),
+      page.locator('#kc-login').click(),
+    ]);
+    expect(me.status()).toBe(200);
+    const user = await me.json();
+    expect(user.username === username && user.roles.includes('tenant-admin')).toBe(true);
+    expect(user.tenant_id).toBe('demo-tenant');
+  } catch {
+    // Keep a failed login form out of automatic failure snapshots.
+    await page.close();
+    throw new Error('Could not confirm the Compose tenant administrator session');
+  }
+});
+
+When('I register {string} as a lifecycle draft in the console', async ({ page }, source: string) => {
+  expect(source).toBe('specs/uac/demo-httpbin.uac.json');
+  const contract = JSON.parse(readFileSync(new URL('../../' + source, import.meta.url), 'utf8'));
+  const { name, version, tenant_id, endpoints: [endpoint] } = contract;
+  expect(endpoint.methods).toEqual(['GET']);
+  const backend = new URL(endpoint.backend_url);
+  expect(backend.pathname).toBe(endpoint.path);
+
+  // The lifecycle form accepts inline OpenAPI. The proxy appends the operation path.
+  const spec = {
+    openapi: '3.0.3',
+    info: { title: name, version },
+    paths: {
+      [endpoint.path]: {
+        get: {
+          operationId: endpoint.operation_id,
+          summary: endpoint.llm.summary,
+          responses: {
+            '200': {
+              description: 'Echo',
+              content: { 'application/json': { schema: endpoint.output_schema } },
+            },
+          },
+        },
+      },
+    },
+  };
+  await page.goto('/apis');
+  await page.getByRole('combobox', { name: 'Tenant', exact: true }).selectOption(tenant_id);
+  await page.getByRole('button', { name: 'Create API', exact: true }).click();
+  await page.getByRole('button', { name: 'Lifecycle Draft', exact: true }).click();
+  await page.getByLabel('Version', { exact: true }).fill(version);
+  await page.getByTestId('api-form-backend-url').fill(backend.origin);
+  await page.getByTestId('api-form-openapi-spec').fill(JSON.stringify(spec));
+  const create = async (slug: string) => {
+    await page.getByTestId('api-form-name').fill(slug);
+    await page.getByTestId('api-form-display-name').fill(slug);
+    const button = page.getByRole('button', { name: 'Create lifecycle draft' });
+    return (await submit(page, button, `/v1/tenants/${tenant_id}/apis/lifecycle/drafts`)).response;
+  };
+  // A repeat run must still exercise creation and never pass on a previously synced route.
+  let slug = name;
+  let draft = await create(slug);
+  if (draft.status() === 409) {
+    slug = `${name}-${Date.now()}`;
+    draft = await create(slug);
+  }
+  expect(draft.status()).toBe(201);
+  const state = await draft.json();
+  expect(state).toMatchObject({
+    tenant_id, api_id: slug, api_name: slug, version, catalog_status: 'draft',
+    catalog_id: expect.any(String), backend_url: backend.origin,
+  });
+  await page.waitForURL(`/apis/${tenant_id}/${state.api_id}`);
+
+  // Compose may also list seeded external gateways. Select only the local registration.
+  const url = new URL('/v1/admin/gateways', test.info().project.metadata.api);
+  url.search = new URLSearchParams({ tenant_id, environment: 'dev', page_size: '100' }).toString();
+  const gateways = await fetch(url, {
+    headers: { authorization: await browserBearer(draft) },
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+  });
+  expect(gateways.status).toBe(200);
+  const items: { id: string; name: string; enabled: boolean }[] = (await gateways.json()).items;
+  const local = items.filter((g) => g.enabled && g.name === 'gateway-demo-edge-mcp-dev');
+  expect(local, 'Start Compose with STOA_AUTO_REGISTER=true').toHaveLength(1);
+  demoApis.set(test.info(), {
+    tenant_id, api_id: state.api_id, api_name: state.api_name, catalog_id: state.catalog_id,
+    version, path: endpoint.path, gatewayId: local[0].id,
+  });
+});
+
+When('I validate the draft and deploy it to dev in the console', async ({ page }) => {
+  const { tenant_id, api_id, gatewayId } = demoApi();
+  const path = `/v1/tenants/${tenant_id}/apis/${api_id}/lifecycle`;
+  const control = (id: string) => page.getByTestId('api-lifecycle-' + id);
+  const validation = await submit(page, control('validate'), path + '/validate');
+  expect(validation.response.status()).toBe(200);
+  expect(await validation.response.json()).toMatchObject({ api_id, validation: { valid: true } });
+  await expect(control('catalog-status').locator('dd')).toHaveText('ready');
+  await control('deploy-environment').fill('dev');
+  await control('deploy-gateway').fill(gatewayId);
+  const deployment = await submit(page, control('deploy'), path + '/deployments');
+  expect(deployment.response.status()).toBe(200);
+  expect(await deployment.response.json()).toMatchObject({
+    api_id, environment: 'dev', gateway_instance_id: gatewayId,
+  });
+  const row = control('deployments-item').filter({ hasText: gatewayId });
+  await expect(async () => {
+    await control('refresh').click();
+    await expect(row.getByText('synced', { exact: true })).toBeVisible({ timeout: 1500 });
+  }).toPass({ timeout: 60_000, intervals: [1000] });
+});
+
+Then('I can publish it in the console and receive the authorized echo within ten seconds', async ({ page }) => {
+  const { tenant_id, api_id, gatewayId, path } = demoApi();
+  await page.getByTestId('api-lifecycle-publish-environment').fill('dev');
+  await page.getByTestId('api-lifecycle-publish-gateway').fill(gatewayId);
+  const { response, received } = await submit(
+    page,
+    page.getByTestId('api-lifecycle-publish'),
+    `/v1/tenants/${tenant_id}/apis/${api_id}/lifecycle/publications`,
+  );
+  const deadline = received + 10_000;
+  expect(response.status()).toBe(200);
+  expect(await response.json()).toMatchObject({
+    tenant_id, api_id, environment: 'dev', gateway_instance_id: gatewayId,
+    publication_status: 'published', portal_published: true,
+  });
+  const authorization = await browserBearer(response);
+  const route = `${test.info().project.metadata.gateway}/apis/${api_id}${path}`;
+  await expect.poll(async () => {
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) throw new Error('Publication deadline exceeded');
+    const echo = await fetch(route, {
+      headers: { authorization },
+      redirect: 'error',
+      signal: AbortSignal.timeout(remaining),
+    });
+    return echo.status === 200 ? await echo.json() : echo.status;
+  }, { timeout: Math.max(1, deadline - performance.now()), intervals: [100, 250, 500] })
+    .toMatchObject({ ok: true, service: 'mock-backend', path });
+  expect(performance.now()).toBeLessThanOrEqual(deadline);
+  await expect(page.getByTestId('api-lifecycle-portal').locator('dd')).toHaveText('published');
+});
 
 // ============================================================================
 // PORTAL DEMO STEPS (Steps 2-6)

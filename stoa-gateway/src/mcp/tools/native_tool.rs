@@ -2169,6 +2169,11 @@ mod tests {
         );
         let tool = state.tool_registry.get("stoa_tools").unwrap();
         let audits = Arc::new(AtomicUsize::new(0));
+        // A parallel test can register the denial callsite first. Keep a second
+        // dispatcher alive so tracing computes interest across dispatchers.
+        static IDLE_DISPATCH: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+        IDLE_DISPATCH
+            .get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new()));
         let subscriber = tracing_subscriber::registry().with(DenialAudits(audits.clone()));
         async {
             // A configured but unavailable service also denies in standalone dev.

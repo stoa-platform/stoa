@@ -12,10 +12,15 @@ const OPTIONS = [
 
 export function AutoRefreshToggle({ value, onChange }: AutoRefreshToggleProps) {
   return (
-    <div className="flex items-center gap-1 bg-neutral-100 dark:bg-neutral-700 rounded-lg p-0.5">
+    <div
+      role="group"
+      aria-label="Auto-refresh interval"
+      className="flex items-center gap-1 bg-neutral-100 dark:bg-neutral-700 rounded-lg p-0.5"
+    >
       {OPTIONS.map((opt) => (
         <button
           key={opt.value}
+          aria-pressed={value === opt.value}
           onClick={() => onChange(opt.value)}
           className={`px-2 py-1 text-xs font-medium rounded-md transition-colors ${
             value === opt.value

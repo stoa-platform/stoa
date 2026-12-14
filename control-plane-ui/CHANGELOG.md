@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.14.1](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.14.0...control-plane-ui-v1.14.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **portal:** control plane backend api (CAB-3013) ([#3615](https://github.com/stoa-platform/stoa/issues/3615)) ([2881e4b](https://github.com/stoa-platform/stoa/commit/2881e4b3f5c9811b5d0f249fe8f118cf9387cbe8))
+* **portal:** control plane expose (CAB-3016) ([#3611](https://github.com/stoa-platform/stoa/issues/3611)) ([24119df](https://github.com/stoa-platform/stoa/commit/24119dfd62f9f0d0c798658bfa90ccea5c4d708b))
+* **portal:** control plane layout search (CAB-3015) ([#3612](https://github.com/stoa-platform/stoa/issues/3612)) ([344f864](https://github.com/stoa-platform/stoa/commit/344f8641b57dc1ee1ed38f57a2a4373ced13d187))
+
 ## [1.14.0](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.9...control-plane-ui-v1.14.0) (2026-12-08)
 
 

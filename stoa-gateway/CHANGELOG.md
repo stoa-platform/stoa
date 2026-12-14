@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.59](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.58...stoa-gateway-v0.9.59) (2026-12-14)
+
+
+### Features
+
+* **gateway:** return and log a request id on every response (CAB-3011) ([#3593](https://github.com/stoa-platform/stoa/issues/3593)) ([291fbd8](https://github.com/stoa-platform/stoa/commit/291fbd8f27dc594c02b6594f9c8e630f5be08d5d))
+
 ## [0.9.58](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.57...stoa-gateway-v0.9.58) (2026-12-14)
 
 

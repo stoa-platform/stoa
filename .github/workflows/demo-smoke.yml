@@ -52,7 +52,7 @@ jobs:
       DEMO_MODE_HEADER: "true"
       MOCK_MODE: none
       DRY_RUN_CONTRACT: "0"
-      AT: "1,2,3,4,5"
+      AT: "1,2,3,4,5,MCP"
       API_URL: http://localhost:8000
       GATEWAY_URL: http://localhost:8081
       MOCK_BACKEND_URL: http://localhost:19090
@@ -335,7 +335,17 @@ jobs:
           GATEWAY_ID: gateway-demo-edge-mcp-dev
           ROUTE_SYNC_GRACE_SECS: "60"
         run: |
-          set -uo pipefail
+          set -euo pipefail
+          set +x
+          umask 077
+          private=$(mktemp -d "${RUNNER_TEMP:?}/demo-smoke.XXXXXXXX")
+          cleanup() {
+            [[ ${private%/*} == "$RUNNER_TEMP" && ${private##*/} =~ ^demo-smoke\.[[:alnum:]]{8}$ && ! -L $private ]] || return 1
+            # Include only files created here or by GNU mktemp in the smoke script.
+            rm -f -- "$private"/{gateways.json,token.json,smoke.log,tmp.??????????}
+            rmdir -- "$private"
+          }
+          trap cleanup EXIT
 
           if [[ -z ${DEMO_ADMIN_TOKEN:-} || ${STOA_DISABLE_AUTH} != false ]]; then
             echo "::error::smoke requires a real identity with authentication enabled"
@@ -344,110 +354,190 @@ jobs:
 
           ready=0
           for _ in $(seq 1 30); do
-            code=$(curl -sS -o /tmp/gateways.json -w '%{http_code}' \
+            code=$(curl -q -s --max-time 5 -o "$private/gateways.json" -w '%{http_code}' \
               -H "Authorization: Bearer ${DEMO_ADMIN_TOKEN}" \
               "${API_URL}/v1/admin/gateways?environment=dev&page_size=100" || echo 000)
             if [[ $code == 200 ]] && jq -e --arg name "$GATEWAY_ID" \
-              '.items[]? | select(.name == $name and .enabled != false)' /tmp/gateways.json >/dev/null; then
+              '.items[]? | select(.name == $name and .enabled != false)' "$private/gateways.json" >/dev/null 2>&1 &&
+              code=$(curl -q -s --max-time 5 -o /dev/null -w '%{http_code}' "$GATEWAY_URL/ready") &&
+              [[ $code == 200 ]]; then
               ready=1
               break
             fi
             sleep 2
           done
-          rm -f /tmp/gateways.json
           if [[ $ready != 1 ]]; then
-            echo "::error::registered gateway ${GATEWAY_ID} was not found"
+            echo "::error::gateway ${GATEWAY_ID} did not register and become ready with its tool policy"
             exit 1
           fi
 
-          mkdir -p artifacts/demo-smoke
-          SYNTAX_LOG="artifacts/demo-smoke/bash-n.log"
-          SMOKE_LOG="artifacts/demo-smoke/demo-smoke.log"
-          TAIL_LOG="artifacts/demo-smoke/demo-smoke-tail.log"
+          SMOKE_LOG="$private/smoke.log"
+          REPORT="$RUNNER_TEMP/demo-smoke.log"
 
+          fail() { echo "::error::$1"; exit 1; }
           echo "## Demo Smoke (real)" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "| Field | Value |" >> "$GITHUB_STEP_SUMMARY"
-          echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
-          echo "| Identity | real Keycloak user |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| Command | \`DEMO_UAC_CONTRACT=${DEMO_UAC_CONTRACT} ./scripts/demo-smoke-test.sh --no-observability-ui\` |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| GATEWAY_URL | \`${GATEWAY_URL}\` |" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
 
-          bash -n scripts/demo-smoke-test.sh >"$SYNTAX_LOG" 2>&1
-          SYNTAX_EXIT=$?
-
-          set +e
-          ./scripts/demo-smoke-test.sh --no-observability-ui >"$SMOKE_LOG" 2>&1
-          SMOKE_EXIT=$?
-          set -e
-
-          tail -n 80 "$SMOKE_LOG" > "$TAIL_LOG"
-          VERDICT="$(grep -E 'Verdict:' "$SMOKE_LOG" | tail -1 | sed 's/^[[:space:]]*//' || true)"
-          BLOCKER="$(grep -E '\[FAIL\]' "$SMOKE_LOG" | tail -1 | sed 's/^[[:space:]]*//' || true)"
-          VERDICT="${VERDICT:-Verdict: UNKNOWN}"
-          BLOCKER="${BLOCKER:-No [FAIL] line found in log tail}"
-
-          echo "syntax_exit=$SYNTAX_EXIT" >> "$GITHUB_OUTPUT"
-          echo "smoke_exit=$SMOKE_EXIT" >> "$GITHUB_OUTPUT"
+          bash -n scripts/demo-smoke-test.sh >/dev/null 2>&1 || fail "demo smoke syntax check failed"
           {
-            echo "verdict<<EOF"
-            echo "$VERDICT"
-            echo "EOF"
-            echo "blocker<<EOF"
-            echo "$BLOCKER"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-
-          echo "| bash -n exit | \`${SYNTAX_EXIT}\` |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| smoke exit | \`${SMOKE_EXIT}\` |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| verdict | \`${VERDICT}\` |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| blocker | \`${BLOCKER}\` |" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "### Last 80 Log Lines" >> "$GITHUB_STEP_SUMMARY"
+            printf '%s\n' '| Field | Value |' '|---|---|'
+            echo "| Identity | real Keycloak user |"
+            echo "| Command | \`DEMO_UAC_CONTRACT=${DEMO_UAC_CONTRACT} ./scripts/demo-smoke-test.sh --no-observability-ui\` |"
+            echo "| GATEWAY_URL | \`${GATEWAY_URL}\` |"
+            printf '%s\n' '' '### Attestations'
+          } >> "$GITHUB_STEP_SUMMARY"
           echo '```text' >> "$GITHUB_STEP_SUMMARY"
-          cat "$TAIL_LOG" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
 
-          if [[ "$SYNTAX_EXIT" -ne 0 || "$SMOKE_EXIT" -ne 0 ]]; then
-            echo "::error::demo smoke failed (bash-n=${SYNTAX_EXIT}, smoke=${SMOKE_EXIT}, verdict=${VERDICT})"
-            exit 1
+          # Failure details can contain response bodies. Export only known result fields.
+          verify_smoke() {
+            local rc=$1
+            shift
+            awk -v rc="$rc" -v remaining="${remaining:-}" -v required="UAC $*" '
+              BEGIN { count = split(required, ids, " ") }
+              /^[[:space:]]*MOCK_MODE=none$/ { real = 1 }
+              /^[[:space:]]*DRY_RUN_CONTRACT=0$/ { live = 1 }
+              /^[[:space:]]*Verdict: / { verdicts++; pass = ($0 ~ /^[[:space:]]*Verdict: REAL_PASS — DEMO READY$/) }
+              /^[[:space:]]*\[(MOCK|FAIL|SKIP)\]|skipped by AT filter|AT-(LLM|MCP) skipped|Verdict: (MOCK_PASS|CONTRACT_DRY_RUN)/ { invalid = 1 }
+              $1 == "===" && $2 ~ /^AT-([0-5]|5b|LLM|MCP)$/ { last = $2 }
+              $1 == "[WARN]" {
+                if ($2 == "Set" && $3 == "DEMO_ADMIN_TOKEN") print "[WARN] Check demo authentication"
+                else if ($2 == "API" && $4 == "could") print "[WARN] Check API lifecycle state"
+                else if ($2 == "API" && $4 == "has") print "[WARN] Missing OpenAPI spec"
+                else print "[WARN] Smoke warning"
+              }
+              $1 ~ /^\[(PASS|FAIL|MOCK|SKIP)\]$/ && $2 ~ /^(UAC|AT-([0-5]|LLM|MCP))$/ {
+                if ($1 == "[PASS]") { passed[$2]++; print $1, $2; next }
+                if ($1 != "[FAIL]") { print $1, $2; next }
+                sub(/ body=.*/, "")
+                detail = ""
+                if ($3 ~ /^(draft|lifecycle|validate|deploy|applications|subscribe|initialize|tools\/(list|call)|unauthenticated)$/)
+                  detail = " " $3
+                if ($3 == "unauthenticated" && $4 ~ /^tools\/(list|call)$/) detail = detail " " $4
+                if ($3 == "gateway" && $4 == "readiness") detail = " gateway readiness"
+                if (match($0, / (route not synced|multiple enabled gateways|no deployment id|no gateway name|no application id|no usable API_KEY|no request ID header)/))
+                  detail = substr($0, RSTART, RLENGTH)
+                if (match($0, / (depends on AT-4|no \/metrics body|no counter proxy_requests_total|gateway log source unavailable|request id not found in gateway logs)/))
+                  detail = substr($0, RSTART, RLENGTH)
+                if ($2 == "AT-0")
+                  for (i = 3; i <= NF; i++)
+                    if ($i ~ /^(cp-api|gateway|mock)=([0-9][0-9][0-9]|000000)$/) detail = detail " " $i
+                if ($2 == "AT-4" && $(NF-1) == "returned" && $NF ~ /^[0-9][0-9][0-9]$/) detail = " gateway HTTP=" $NF
+                if ($0 ~ / could not capture initialize /) detail = " initialize headers unavailable"
+                if ($0 ~ / published UAC contract /) detail = " published UAC contract required"
+                if (match($0, / HTTP=[0-9][0-9][0-9]([,; ]|$)/)) detail = detail substr($0, RSTART, 9)
+                if ($0 ~ / (HTTP=|returned )000000([,; ]|$)/) detail = detail " transport failure"
+                if ($2 == "AT-MCP" && $3 == "tools/call") detail = detail " after discovery"
+                print $1, $2 detail
+              }
+              END {
+                if (remaining != "" && (rc == 124 || (rc == 137 && remaining <= 0)))
+                  print "[TIMEOUT] MCP token budget exhausted, last stage:", (last ? last : "startup")
+                if (rc) { print "[FAIL] Smoke exit code", rc; exit 1 }
+                if (invalid || !real || !live || verdicts != 1 || !pass) { print "[FAIL] Expected one REAL_PASS verdict without skips"; exit 1 }
+                for (i = 1; i <= count; i++)
+                  if (!passed[ids[i]]) { print "[FAIL] Missing mandatory PASS for", ids[i]; exit 1 }
+              }
+            ' "$SMOKE_LOG" | tee -a "$REPORT" "$GITHUB_STEP_SUMMARY"
+          }
+
+          # Finish the REST and LLM checks before starting the MCP token lifetime.
+          [[ $AT == *,MCP ]] || fail "MCP must be the final attestation"
+          unset DEMO_MCP_TOKEN
+          SMOKE_EXIT=0
+          AT="${AT%,MCP}" TMPDIR="$private" ./scripts/demo-smoke-test.sh --no-observability-ui \
+            >"$SMOKE_LOG" 2>&1 || SMOKE_EXIT=$?
+          verify_smoke "$SMOKE_EXIT" AT-0 AT-1 AT-2 AT-3 AT-4 AT-5 AT-LLM
+
+          # Use the ephemeral private_key_jwt identity from demo-up (demo-local.md, step 4).
+          client=stoa-demo-mcp-invoker
+          token_url=http://localhost:8080/realms/stoa/protocol/openid-connect/token
+          key=deploy/docker-compose/.demo-runtime/mcp-invoker.pem
+          [[ -f $key && -r $key ]] || fail "MCP invoker signing key is missing or unreadable"
+          base64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+          now=$(date +%s)
+          nonce=$(openssl rand -hex 16)
+          header=$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | base64url)
+          claims=$(printf '{"iss":"%s","sub":"%s","aud":"%s","iat":%s,"exp":%s,"jti":"%s"}' \
+            "$client" "$client" "$token_url" "$now" "$((now + 60))" "$nonce" | base64url)
+          if ! signature=$(printf '%s' "$header.$claims" | openssl dgst -sha256 -sign "$key" 2>/dev/null | base64url) || [[ -z $signature ]]; then
+            fail "MCP invoker assertion signing failed"
           fi
-          if [[ "$VERDICT" != "Verdict: REAL_PASS — DEMO READY" ]]; then
-            echo "::error::expected REAL_PASS, got ${VERDICT}"
-            exit 1
+          requested_at=$(date +%s)
+          if ! code=$(printf '%s' "$header.$claims.$signature" | curl -q -fs --noproxy localhost --max-time 15 \
+            "$token_url" --data-urlencode 'grant_type=client_credentials' \
+            --data-urlencode "client_id=$client" --data-urlencode 'scope=stoa:read' \
+            --data-urlencode 'client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer' \
+            --data-urlencode 'client_assertion@-' -o "$private/token.json" -w '%{http_code}') || [[ $code != 200 ]]; then
+            fail "MCP invoker token request failed"
           fi
-          if grep -Eq '^[[:space:]]*\[(MOCK|FAIL)\]|skipped by AT filter|AT-LLM skipped|Verdict: (MOCK_PASS|CONTRACT_DRY_RUN)' "$SMOKE_LOG"; then
-            echo "::error::skipped assertion or simulated verdict"
-            exit 1
-          fi
-          for id in UAC AT-0 AT-1 AT-2 AT-3 AT-4 AT-5 AT-LLM; do
-            if ! grep -Eq "^[[:space:]]*\\[PASS\\] ${id}([[:space:]]|$)" "$SMOKE_LOG"; then
-              echo "::error::mandatory assertion ${id} did not pass"
-              exit 1
+          credentials=$(jq -ers '
+            select(length == 1) | .[0] | objects | select(has("error") | not) |
+            select(.access_token | strings | test("\\A[A-Za-z0-9._~+/-]+=*\\z")) |
+            select(.expires_in | numbers | . == floor and . > 0 and . <= 2147483647) |
+            "\(.expires_in | floor) \(.access_token)"' "$private/token.json" 2>/dev/null) || fail "invalid MCP invoker token response"
+          read -r expires_in mcp_token <<< "$credentials"
+          printf '::add-mask::%s\n' "$mcp_token"
+          unset credentials
+
+          # Reserve 15s for clock skew and 5s for termination before expiry.
+          deadline=$((requested_at + expires_in - 15))
+          started_at=$(date +%s)
+          budget=$((deadline - started_at - 5))
+          (( budget > 0 )) || fail "insufficient MCP token lifetime"
+          SMOKE_EXIT=0
+          AT=MCP TMPDIR="$private" DEMO_MCP_TOKEN="${mcp_token:?MCP invoker token required}" \
+            timeout --signal=TERM --kill-after=5s "${budget}s" ./scripts/demo-smoke-test.sh --no-observability-ui \
+            >"$SMOKE_LOG" 2>&1 || SMOKE_EXIT=$?
+          unset mcp_token
+          finished_at=$(date +%s)
+          remaining=$((deadline - finished_at))
+
+          echo "MCP lifetime=${expires_in}s, budget=${budget}s, elapsed=$((finished_at - started_at))s, remaining=${remaining}s" | tee -a "$REPORT"
+          verify_smoke "$SMOKE_EXIT" AT-MCP
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          (( remaining > 0 )) || fail "MCP token safety margin exhausted"
+
+      - name: Dump demo stack logs
+        if: failure()
+        working-directory: deploy/docker-compose
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          # Keep only known access log fields and fixed labels, never raw messages.
+          stack_report() {
+            jq -Rnr '
+              [inputs] as $lines |
+              def count($pattern): [$lines[] | select(test($pattern; "i"))] | length;
+              "\($lines | length) lines, \(count("warn")) warning matches, \(count("error|fatal|panic")) error matches",
+              ($lines[] |
+                if test("connection refused"; "i") then "connection refused"
+                elif test("timed out|deadline exceeded"; "i") then "request timeout"
+                elif contains("Tool policy load or refresh failed") then "tool policy load failed"
+                else
+                  fromjson? | objects | select(.target == "access_log") | .fields | objects |
+                  select(.path == "/mcp" or .path == "/apis/demo-httpbin/get") |
+                  select(.method == "POST" or .method == "GET") |
+                  select(.status | numbers | . == floor and . >= 100 and . <= 599) |
+                  "\(.method) \(.path) HTTP=\(.status | floor)"
+                end)' | uniq
+          }
+          for service in control-plane-api stoa-gateway mock-backend keycloak; do
+            echo "[$service]"
+            if ! docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo \
+              logs --no-color --no-log-prefix --tail=120 "$service" 2>/dev/null | stack_report; then
+              echo "logs unavailable"
             fi
-          done
-          if ! grep -F 'MOCK_MODE=none' "$SMOKE_LOG" >/dev/null || ! grep -F 'DRY_RUN_CONTRACT=0' "$SMOKE_LOG" >/dev/null; then
-            echo "::error::smoke did not run in real mode"
-            exit 1
-          fi
+          done | tee -a "$RUNNER_TEMP/demo-smoke.log"
 
       - name: Upload demo smoke logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: demo-smoke-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/demo-smoke/
+          path: ${{ runner.temp }}/demo-smoke.log
+          if-no-files-found: ignore
           retention-days: 7
-
-      - name: Dump demo stack logs
-        if: always()
-        working-directory: deploy/docker-compose
-        shell: bash
-        run: |
-          docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo logs --tail=120 \
-            control-plane-api stoa-gateway mock-backend keycloak || true
 
       - name: Stop demo smoke stack
         if: always()

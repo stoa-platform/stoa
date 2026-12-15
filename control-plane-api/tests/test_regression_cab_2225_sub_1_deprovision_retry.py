@@ -91,14 +91,17 @@ async def test_deprovision_retries_exhausted_marks_deprovisioning_failed(mock_db
 
 @pytest.mark.asyncio
 async def test_deprovision_unresolved_adapter_counts_failure(mock_db_session: AsyncMock) -> None:
+    # CAB-2741: Read the registry so Prometheus text formatting cannot affect this regression test.
     sub = _Subscription()
     before = _failure_count("adapter_unresolved")
+    retries_before = _failure_count("retries_exhausted")
 
     with patch("src.services.provisioning_service._resolve_adapter", new_callable=AsyncMock, return_value=None):
         await _deprovision_with_session(mock_db_session, sub, "token", "corr-sub-1")
 
     assert sub.provisioning_status == ProvisioningStatus.DEPROVISIONING_FAILED
     assert _failure_count("adapter_unresolved") == before + 1
+    assert _failure_count("retries_exhausted") == retries_before
 
 
 @pytest.mark.asyncio

@@ -19,7 +19,9 @@ def test_regression_cab_3032_portal_plans() -> None:
     assert response["schema"]["$ref"] == "#/components/schemas/PlanListResponse"
 
     schemas = snapshot["components"]["schemas"]
-    items = schemas["PlanListResponse"]["properties"]["items"]
+    plan_list = schemas["PlanListResponse"]
+    assert "items" in plan_list["required"]
+    items = plan_list["properties"]["items"]
     assert items["type"] == "array"
     assert items["items"]["$ref"] == "#/components/schemas/PlanResponse"
     assert "PlanResponse" in schemas

@@ -134,6 +134,7 @@ class TestOpenAPIContract:
         assert snapshot["components"]["schemas"][schema] == live["components"]["schemas"][schema]
 
     def test_regression_cab_2766_portal_plans_in_snapshot(self) -> None:
+        """CAB-3032: keep the portal plans GET and its response model in sync with FastAPI."""
         snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
         live = self._get_live_schema()
         path = "/v1/portal/plans/{tenant_id}"

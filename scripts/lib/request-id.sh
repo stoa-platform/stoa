@@ -25,7 +25,7 @@ read_request_id() {
     '
 }
 
-# Parse each record once. Never search JSON messages or retry invalid JSON as text.
+# Never search JSON messages or retry invalid JSON as text.
 logs_contain_request_id() {
     jq -Rne --arg id "$1" '
         def text_matches:
@@ -38,9 +38,22 @@ logs_contain_request_id() {
             | all(.[]; test("^[A-Za-z_][A-Za-z0-9_.-]*=([^\" \t]+|\"\")$"))
               and (map(select(startswith("request_id="))) == [("request_id=" + $id)]);
 
+        # fromjson keeps only the last value. On valid JSON, track key paths
+        # in the original line, consuming quoted strings as whole tokens.
+        def request_id_paths:
+            foreach scan("\"(?:[^\"\\\\]|\\\\.)*\"[ \t\r]*:?|[{}\\[\\]]") as $token
+                ([];
+                 if $token == "{" or $token == "[" then . + [null]
+                 elif $token == "}" or $token == "]" then .[:-1]
+                 elif ($token | endswith(":")) then .[-1] = ($token | rtrimstr(":") | fromjson)
+                 else . end;
+                 select(($token | endswith(":")) and
+                        (. == ["request_id"] or . == ["fields", "request_id"])));
+
         def record_matches:
             if test("^[ \t]*[\\[{]") then
-                try (fromjson | [.request_id, .fields.request_id?] - [null] | unique == [$id])
+                try ((fromjson | [.request_id, .fields.request_id?] - [null] | unique == [$id])
+                     and ([request_id_paths] | length == (unique | length)))
                 catch false
             else
                 rtrimstr("\r") | text_matches

@@ -19,6 +19,20 @@ def test_regression_strict_at5_cases_are_defined():
     assert callable(cases.test_at5_depends_on_at4_and_logged_request_id)
 
 
+@pytest.mark.parametrize("nested", [False, True], ids=["root", "fields"])
+@pytest.mark.parametrize(("first", "second"), [("a", "b"), ("b", "a"), ("a", "a")])
+def test_at5_rejects_duplicate_request_id_keys(run_smoke, nested, first, second):
+    # Keep both keys on the wire, including when their values agree.
+    record = f'{{"request_id":"{first}","request_id":"{second}"}}'
+    if nested:
+        record = f'{{"fields":{record}}}'
+    result = run_smoke("controlled", request_ids=["a"], logs=record + "\n")
+    assert result.returncode == 1, result.stdout
+    assert "[PASS] AT-4 " in result.stdout
+    assert f"[FAIL] AT-5 {MISSING}" in result.stdout
+    assert "[PASS] AT-5 " not in result.stdout
+
+
 @pytest.mark.parametrize(
     ("headers", "logs", "failure"),
     [

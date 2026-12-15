@@ -1,5 +1,5 @@
 {
-  "control-plane-api": "1.22.2",
+  "control-plane-api": "1.22.3",
   "control-plane-ui": "1.15.0",
   "portal": "1.6.5",
   "stoa-gateway": "0.9.60",

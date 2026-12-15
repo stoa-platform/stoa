@@ -58160,6 +58160,85 @@
         ]
       }
     },
+    "/v1/tenants/{tenant_id}/tool-permissions/artifact": {
+      "get": {
+        "description": "Return compact JWS bytes; revalidate SQL and signing before every 304.\n\nThe bounded local cache only stabilizes issuance dates for unchanged policies.\nExpiry, content changes and explicit reissue start a fresh validity window.",
+        "operationId": "get_policy_artifact",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Issue fresh control-plane timestamps",
+            "in": "query",
+            "name": "reissue",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Issue fresh control-plane timestamps",
+              "title": "Reissue",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "header",
+            "name": "if-none-match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-None-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/jose": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "304": {
+            "description": "The complete signed artifact is unchanged"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read a complete signed tool policy",
+        "tags": [
+          "Tenant Tool Permissions"
+        ]
+      }
+    },
     "/v1/tenants/{tenant_id}/tool-permissions/{permission_id}": {
       "delete": {
         "description": "Delete a tool permission (reverts to default-allow). Requires stoa:write.",

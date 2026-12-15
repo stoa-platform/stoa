@@ -10,14 +10,17 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "compare_demo_images.py"
-REPO = "sentinel.invalid:5000/demo/api"
-PIN = "@sha256:" + "a" * 64
-API = REPO + PIN
-GATEWAY = "sentinel.invalid:5000/demo/gateway@sha256:" + "b" * 64
-
-
-def pair(service, image):
-    return {"service": service, "image": image}
+API_ROW = {
+    "service": "api",
+    "image": "sentinel.invalid:5000/demo/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+}
+GATEWAY_ROW = {
+    "service": "gateway",
+    "image": "sentinel.invalid:5000/demo/gateway@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+}
+API = API_ROW["image"]
+REPO, _, DIGEST = API.partition("@")
+PIN = "@" + DIGEST
 
 
 def projection(*pairs, architecture="amd64"):
@@ -28,7 +31,7 @@ def projection(*pairs, architecture="amd64"):
     }
 
 
-MODEL = projection(pair("api", API))
+MODEL = projection(API_ROW)
 
 
 def run_cli(tmp_path, *args):
@@ -54,13 +57,13 @@ def check(tmp_path, model, observed, status, verdicts):
 @pytest.mark.parametrize("architecture", ["amd64", "arm64"])
 def test_shared_images_completed_init_and_new_gateway(tmp_path, architecture):
     rows = [
-        pair("gateway", GATEWAY),
-        pair("gateway-staging", GATEWAY),
-        pair("db-migrate", API),
-        pair("api", API),
+        GATEWAY_ROW,
+        dict(GATEWAY_ROW, service="gateway-staging"),
+        dict(API_ROW, service="db-migrate"),
+        API_ROW,
     ]
     model = projection(*rows, architecture=architecture)
-    rows[-1] = pair("api", REPO + ":candidate-1.0" + PIN)
+    rows[-1] = dict(API_ROW, image=REPO + ":candidate-1.0" + PIN)
     observed = projection(*reversed(rows), architecture=architecture)
     verdicts = "api MATCH\ndb-migrate MATCH\ngateway MATCH\ngateway-staging MATCH\n"
     check(tmp_path, model, observed, 0, verdicts)
@@ -68,25 +71,25 @@ def test_shared_images_completed_init_and_new_gateway(tmp_path, architecture):
 
 
 def test_regression_cab_3028_swapped_images_preserve_digest_set(tmp_path):
-    model = projection(pair("api", API), pair("gateway", GATEWAY))
-    swapped = projection(pair("gateway", API), pair("api", GATEWAY))
+    model = projection(API_ROW, GATEWAY_ROW)
+    swapped = projection(dict(API_ROW, service="gateway"), dict(GATEWAY_ROW, service="api"))
     check(tmp_path, model, swapped, 1, "api MISMATCH\ngateway MISMATCH\n")
 
 
 def test_missing_and_extra_init(tmp_path):
-    with_init = projection(pair("api", API), pair("db-migrate", API))
+    with_init = projection(API_ROW, dict(API_ROW, service="db-migrate"))
     check(tmp_path, with_init, MODEL, 1, "api MATCH\ndb-migrate MISSING\n")
     check(tmp_path, MODEL, with_init, 1, "api MATCH\ndb-migrate EXTRA\n")
 
 
 def test_changed_digest(tmp_path):
-    changed = projection(pair("api", API[:-1] + "c"))
+    changed = projection(dict(API_ROW, image=API[:-1] + "c"))
     check(tmp_path, MODEL, changed, 1, "api MISMATCH\n")
 
 
 @pytest.mark.parametrize("image", [REPO + "-other" + PIN, API.replace("5000", "5001")])
 def test_changed_repository_or_port(tmp_path, image):
-    check(tmp_path, MODEL, projection(pair("api", image)), 1, "api MISMATCH\n")
+    check(tmp_path, MODEL, projection(dict(API_ROW, image=image)), 1, "api MISMATCH\n")
 
 
 @pytest.mark.parametrize("changes", [{"revision": "sentinel-other"}, {"architecture": "arm64"}])
@@ -114,7 +117,7 @@ def test_drift(tmp_path, changes):
     ],
 )
 def test_invalid_image_even_when_identical(tmp_path, image):
-    bad = projection(pair("api", image))
+    bad = projection(dict(API_ROW, image=image))
     check(tmp_path, bad, bad, 2, "INVALID\n")
 
 
@@ -135,10 +138,10 @@ def test_invalid_image_even_when_identical(tmp_path, image):
         projection(),
         projection(None),
         projection({"service": "api"}),
-        projection({**pair("api", API), "Config": "sentinel"}),
-        projection(pair("api\nsentinel", API)),
-        projection(pair("", API)),
-        projection(pair("api", GATEWAY), pair("api", API)),
+        projection({**API_ROW, "Config": "sentinel"}),
+        projection(dict(API_ROW, service="api\nsentinel")),
+        projection(dict(API_ROW, service="")),
+        projection(dict(GATEWAY_ROW, service="api"), API_ROW),
     ],
 )
 def test_invalid_projection_on_either_side(tmp_path, bad):

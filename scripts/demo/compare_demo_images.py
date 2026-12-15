@@ -3,7 +3,10 @@
 """Compare product pins offline: compare_demo_images.py MODEL.json OBSERVATIONS.json.
 
 Both files must contain only revision, architecture (amd64 or arm64) and
-services, a nonempty array of {"service": name, "image": image_reference}.
+services, a nonempty array of objects with service and image fields.
+Each image must include a SHA-256 digest. Example entry with a synthetic pin:
+{"service": "api", "image": "sentinel.invalid:5000/demo/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+
 Supply all product services, including completed init containers, for one run.
 This checks equality only. It cannot establish completeness, provenance or health.
 

@@ -68,7 +68,8 @@ impl Tool for ProxyTool {
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
         if self.tenant_id().is_some_and(|owner| owner != ctx.tenant_id) {
-            return Err(ToolError::PermissionDenied("Tool not found".to_string()));
+            let name = self.name();
+            return Err(ToolError::NotFound(format!("Tool '{name}' not found")));
         }
         // Prevent circular proxy: CP-API → gateway → ProxyTool → CP-API → gateway → ...
         // When the request comes from CP-API (X-Stoa-Source: control-plane), the ProxyTool

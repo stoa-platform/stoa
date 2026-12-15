@@ -711,10 +711,10 @@ pub(crate) mod tests {
     pub(crate) async fn check_private(tool: &dyn Tool, server: &wiremock::MockServer) {
         let (owner, other) = (ctx_for_tenant("tenant-a"), ctx_for_tenant("probe"));
         let err = tool.execute(json!({}), &other).await.unwrap_err();
+        assert!(server.received_requests().await.unwrap().is_empty());
         let msg = format!("Tool '{}' not found", tool.name());
         assert_eq!(err.to_string(), format!("Not found: {msg}"));
         assert!(matches!(err, ToolError::NotFound(m) if m == msg));
-        assert!(server.received_requests().await.unwrap().is_empty());
         tool.execute(json!({}), &owner).await.unwrap();
     }
 

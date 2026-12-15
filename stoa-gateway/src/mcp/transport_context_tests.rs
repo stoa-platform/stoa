@@ -297,6 +297,10 @@ struct AuditBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
 
 impl AuditBuffer {
     fn capture() -> (Self, tracing::Dispatch) {
+        Self::capture_at(tracing::Level::WARN)
+    }
+
+    fn capture_at(level: tracing::Level) -> (Self, tracing::Dispatch) {
         static IDLE_DISPATCH: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
         // Keep a second dispatcher registered so callsite interest is computed
         // across dispatchers when another thread first visits a callsite.
@@ -308,7 +312,7 @@ impl AuditBuffer {
         let subscriber = tracing_subscriber::fmt()
             .json()
             .with_writer(move || writer.clone())
-            .with_max_level(tracing::Level::WARN)
+            .with_max_level(level)
             .finish();
         (buffer, tracing::Dispatch::new(subscriber))
     }
@@ -3186,6 +3190,21 @@ async fn regression_permission_catalog_refuses_missing_trust() {
     assert_eq!(cp_requests(&fixture).await, 0);
 }
 
+fn private_proxy(server: &MockServer) -> impl Tool {
+    use crate::{control_plane::ToolProxyClient, mcp::tools::proxy_tool::ProxyTool};
+    let cp = Arc::new(ToolProxyClient::new(&server.uri(), None));
+    ProxyTool::new("proxy", "Test", empty_schema(), Action::Read, cp).with_tenant("tenant-a")
+}
+
+#[tokio::test]
+async fn regression_proxy_tool_of_other_tenant_is_indistinguishable_from_unknown_tool() {
+    let server = MockServer::start().await;
+    let route = Mock::given(path("/v1/mcp/tools/proxy/invoke"));
+    let ok = ResponseTemplate::new(200).set_body_json(json!({}));
+    route.respond_with(ok).expect(1).mount(&server).await;
+    crate::mcp::tools::dynamic_tool::tests::check_private(&private_proxy(&server), &server).await;
+}
+
 #[tokio::test]
 async fn regression_tools_call_of_other_tenant_is_indistinguishable_from_unknown_tool() {
     use crate::{federation::upstream, mcp::tools::dynamic_tool::tests, metrics::*};
@@ -3193,8 +3212,18 @@ async fn regression_tools_call_of_other_tenant_is_indistinguishable_from_unknown
     let (ctx, server) = (tests::ctx_for_tenant(b), MockServer::start().await);
     let local = || DynamicTool::new("local", "Test", server.uri(), "GET", empty_schema(), a);
     let fed = |name| Arc::new(upstream::federated(name, server.uri())) as Arc<dyn Tool>;
-    let (log, dispatch) = AuditBuffer::capture();
+    let (log, dispatch) = AuditBuffer::capture_at(tracing::Level::DEBUG);
     let _guard = tracing::dispatcher::set_default(&dispatch);
+    let offset = || log.0.lock().unwrap().len();
+    let mut tools = vec![fed("tenant-a_get"), Arc::new(local()), fed("remote")];
+    for tool in &tools {
+        let start = offset();
+        let fields = json!({"message":"Tenant mismatch","tool":tool.name(),"caller":b,"owner":a});
+        let denial = |e: &Value| e["level"] == "WARN" && e["fields"] == fields;
+        assert!(tool.execute(json!({}), &ctx).await.is_err());
+        assert!(log.events_since(start).iter().any(denial));
+    }
+    tools.insert(0, Arc::new(private_proxy(&server)));
     let cycles = TOOL_DISCOVERY_DURATION.with_label_values(&[b, "success"]);
     let failures = TOOL_DISCOVERY_DURATION.with_label_values(&["offline", "failure"]);
     for (limit, denied) in [(None, 403), (Some(0), 429)] {
@@ -3214,13 +3243,9 @@ async fn regression_tools_call_of_other_tenant_is_indistinguishable_from_unknown
         list.respond_with(ok).mount(&f.server).await;
         assert_eq!(tool_call(&f, &token, "new_tool").await, denied);
         let (online, cb) = (f.state.control_plane.clone(), &f.state.circuit_breakers);
-        for tool in [fed("tenant-a_get"), Arc::new(local()), fed("remote")] {
-            let offset = || log.0.lock().unwrap().len();
-            let (id, start) = (tool.name(), offset());
-            let fields = json!({"message":"Tenant mismatch","tool":id,"caller":b,"owner":a});
-            let denial = |e: &Value| e["level"] == "WARN" && e["fields"] == fields;
-            assert!(tool.execute(json!({}), &ctx).await.is_err());
-            assert!(log.events_since(start).iter().any(denial));
+        for tool in &tools {
+            let id = tool.name();
+            let fields = json!({"message":"Tenant mismatch","tool":id,"caller":b});
             for name in [id, "legacy"] {
                 let body = json!({"content":[{"type":"text","text":format!("Tool '{name}' not found")}],"isError":true});
                 let rpc = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name}});
@@ -3244,7 +3269,11 @@ async fn regression_tools_call_of_other_tenant_is_indistinguishable_from_unknown
                             let (before, start) = (calls.get(), offset());
                             let (code, res) = f.post(uri, Some(&token), req.clone()).await;
                             assert_eq!((code.as_u16(), &res), (status, &want));
-                            assert_eq!(log.events_since(start).iter().any(denial), present);
+                            let events = log.events_since(start);
+                            let mismatch = |e: &&Value| e["fields"]["message"] == "Tenant mismatch";
+                            let mut denials = events.iter().filter(mismatch).peekable();
+                            assert_eq!(denials.peek().is_some(), present);
+                            assert!(denials.all(|e| e["level"] == "DEBUG" && e["fields"] == fields));
                             assert_eq!((calls.get(), cycles.get_sample_count()), (before + 1.0, n));
                         }
                     }

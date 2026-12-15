@@ -8490,6 +8490,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tenants/{tenant_id}/tool-permissions/artifact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a complete signed tool policy
+         * @description Return compact JWS bytes; revalidate SQL and signing before every 304.
+         *
+         *     The bounded local cache only stabilizes issuance dates for unchanged policies.
+         *     Expiry, content changes and explicit reissue start a fresh validity window.
+         */
+        get: operations["get_policy_artifact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tenants/{tenant_id}/tool-permissions/{permission_id}": {
         parameters: {
             query?: never;
@@ -37963,6 +37986,49 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TenantToolPermissionResponse"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_policy_artifact: {
+        parameters: {
+            query?: {
+                /** @description Issue fresh control-plane timestamps */
+                reissue?: boolean;
+            };
+            header?: {
+                "if-none-match"?: string | null;
+            };
+            path: {
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/jose": string;
+                };
+            };
+            /** @description The complete signed artifact is unchanged */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

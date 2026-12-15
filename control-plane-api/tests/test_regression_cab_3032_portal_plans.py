@@ -17,4 +17,9 @@ def test_regression_cab_3032_portal_plans() -> None:
     assert operation["operationId"] == "list_portal_plans"
     response = operation["responses"]["200"]["content"]["application/json"]
     assert response["schema"]["$ref"] == "#/components/schemas/PlanListResponse"
-    assert "PlanListResponse" in snapshot["components"]["schemas"]
+
+    schemas = snapshot["components"]["schemas"]
+    items = schemas["PlanListResponse"]["properties"]["items"]
+    assert items["type"] == "array"
+    assert items["items"]["$ref"] == "#/components/schemas/PlanResponse"
+    assert "PlanResponse" in schemas

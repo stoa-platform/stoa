@@ -122,10 +122,20 @@ def run_smoke(tmp_path):
         }
         if case == "skipped":
             env["AT"] = "5"
-        if case == "unavailable":
-            log_cmd = "false"
-        elif case != "compose_logs" and log_cmd is None:
-            log_cmd = "false" if simulated else f"cat {shlex.quote(str(log_file))}"
+        if case != "compose_logs" and log_cmd is None:
+            log_cmd = "compose-recent"
+            docker = tmp_path / "docker"
+            if not docker.exists():
+                docker.write_text(
+                    "#!/bin/sh\n"
+                    '[ "$#" -eq 12 ] && [ "$*" = "compose -f docker-compose.yml -f '
+                    "docker-compose.demo.yml --profile demo logs --no-log-prefix "
+                    '--tail 200 stoa-gateway" ] || exit 2\n'
+                    '[ "$STUB_AT5_CASE" != unavailable ] || exit 9\n'
+                    'cat "$STUB_LOG_FILE"\n'
+                )
+                docker.chmod(0o755)
+            env["STUB_LOG_FILE"] = str(log_file)
         if log_cmd is not None:
             env["GATEWAY_LOG_CMD"] = log_cmd
         return subprocess.run(
@@ -146,7 +156,12 @@ def run_smoke(tmp_path):
         ("skipped", 1, ("[FAIL] AT-5", "depends on AT-4"), ("[PASS] AT-5",)),
         ("no_request_id", 1, ("[FAIL] AT-4", "no request ID"), ("request_id=n/a",)),
         ("placeholder", 1, ("[FAIL] AT-4", "depends on AT-4"), ("[PASS] AT-5",)),
-        ("unavailable", 1, ("[PASS] AT-4", "[FAIL] AT-5", "gateway log source unavailable"), ()),
+        (
+            "unavailable",
+            1,
+            ("[PASS] AT-4", "[FAIL] AT-5", "gateway log source unavailable (exit 9)"),
+            (),
+        ),
         ("other_id", 1, ("[PASS] AT-4", "[FAIL] AT-5", "request id not found"), ()),
         ("log_miss", 1, ("[PASS] AT-4", "[FAIL] AT-5", "request id not found"), ("no-log-check",)),
         ("json", 0, ("[PASS] AT-4", "[PASS] AT-5"), ("no-log-check",)),

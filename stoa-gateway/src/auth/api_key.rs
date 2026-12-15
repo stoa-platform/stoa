@@ -186,6 +186,7 @@ impl ApiKeyValidator {
     /// Invalidate cached key (call on key rotation)
     pub fn invalidate(&self, api_key: &str) {
         let Ok(key) = &self.cache_key else {
+            warn!("API key cache invalidation skipped: cache key initialization failed");
             return;
         };
         self.cache.invalidate(&fingerprint(key, api_key));
@@ -317,6 +318,8 @@ mod tests {
 
     #[tokio::test]
     async fn hmac_startup_library_failure() {
+        use crate::control_plane::tool_proxy::tests::LogBuffer;
+
         let cell = OnceLock::new();
         let calls = Cell::new(0);
         let generate = || {
@@ -331,7 +334,17 @@ mod tests {
                 validator.validate("example").await,
                 Err(ApiKeyError::ConfigError(message)) if message == CacheKeyError.to_string()
             ));
-            validator.invalidate("example");
+            let _quiet = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+            let logs = LogBuffer::default();
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(logs.clone())
+                .finish();
+            tracing::subscriber::with_default(subscriber, || validator.invalidate("example"));
+            let bytes = logs.0.lock();
+            let output = String::from_utf8_lossy(&bytes);
+            assert!(output.contains("API key cache invalidation skipped"));
+            assert!(!output.contains("example"));
             validator.cache.run_pending_tasks();
             assert_eq!(validator.cache_size(), 0);
         }

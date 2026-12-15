@@ -3214,14 +3214,18 @@ async fn regression_tools_call_of_other_tenant_is_indistinguishable_from_unknown
     let fed = |name| Arc::new(upstream::federated(name, server.uri())) as Arc<dyn Tool>;
     let (log, dispatch) = AuditBuffer::capture_at(tracing::Level::DEBUG);
     let _guard = tracing::dispatcher::set_default(&dispatch);
-    let offset = || log.0.lock().unwrap().len();
-    let mut tools = vec![fed("tenant-a_get"), Arc::new(local()), fed("remote")];
+    let mut tools = vec![fed("upstream_get"), Arc::new(local()), fed("remote")];
     for tool in &tools {
-        let start = offset();
-        let fields = json!({"message":"Tenant mismatch","tool":tool.name(),"caller":b,"owner":a});
-        let denial = |e: &Value| e["level"] == "WARN" && e["fields"] == fields;
+        let (start, id) = (log.0.lock().unwrap().len(), tool.name());
         assert!(tool.execute(json!({}), &ctx).await.is_err());
-        assert!(log.events_since(start).iter().any(denial));
+        let events = log.events_since(start);
+        let local = id == "local";
+        assert!(local || events.iter().all(|e| !e.to_string().contains(a)));
+        let e = events.iter().find(|e| e["fields"]["tool"] == id).unwrap();
+        assert_eq!(e["level"], if local { "WARN" } else { "DEBUG" });
+        assert_eq!(e["fields"]["message"], "Tenant mismatch");
+        assert_eq!(e["fields"]["caller"], b);
+        assert_eq!(e["fields"].get("owner"), local.then(|| json!(a)).as_ref());
     }
     tools.insert(0, Arc::new(private_proxy(&server)));
     let cycles = TOOL_DISCOVERY_DURATION.with_label_values(&[b, "success"]);
@@ -3266,7 +3270,7 @@ async fn regression_tools_call_of_other_tenant_is_indistinguishable_from_unknown
                             f.state.config.tool_refresh_ttl_secs = 60 * u64::from(mode != "stale");
                             f.state.control_plane = online.clone().filter(|_| mode != "offline");
                             let n = cycles.get_sample_count() + u64::from(mode == "cold");
-                            let (before, start) = (calls.get(), offset());
+                            let (before, start) = (calls.get(), log.0.lock().unwrap().len());
                             let (code, res) = f.post(uri, Some(&token), req.clone()).await;
                             assert_eq!((code.as_u16(), &res), (status, &want));
                             let events = log.events_since(start);

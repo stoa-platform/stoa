@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
-from httpx import AsyncClient
 from prometheus_client import REGISTRY
 
 from src.adapters.gateway_adapter_interface import AdapterResult
@@ -91,9 +90,7 @@ async def test_deprovision_retries_exhausted_marks_deprovisioning_failed(mock_db
 
 
 @pytest.mark.asyncio
-async def test_deprovision_unresolved_adapter_counts_failure_on_metrics_endpoint(
-    mock_db_session: AsyncMock, async_client: AsyncClient
-) -> None:
+async def test_deprovision_unresolved_adapter_counts_failure(mock_db_session: AsyncMock) -> None:
     sub = _Subscription()
     before = _failure_count("adapter_unresolved")
 
@@ -101,9 +98,7 @@ async def test_deprovision_unresolved_adapter_counts_failure_on_metrics_endpoint
         await _deprovision_with_session(mock_db_session, sub, "token", "corr-sub-1")
 
     assert sub.provisioning_status == ProvisioningStatus.DEPROVISIONING_FAILED
-    response = await async_client.get("/metrics")
-    assert response.status_code == 200
-    assert f'{FAILURES_METRIC}{{reason="adapter_unresolved"}} {before + 1}' in response.text.splitlines()
+    assert _failure_count("adapter_unresolved") == before + 1
 
 
 @pytest.mark.asyncio

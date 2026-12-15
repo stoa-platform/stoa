@@ -12,6 +12,13 @@ use tracing::{info, warn};
 
 use super::PromptCache;
 
+fn should_invalidate(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Modify(_) | EventKind::Remove(_) | EventKind::Create(_)
+    )
+}
+
 /// Spawn a background file watcher that clears the prompt cache on file changes.
 ///
 /// Tolerates missing directories (logs a warning, doesn't panic).
@@ -48,10 +55,7 @@ pub fn spawn_cache_file_watcher(watch_dir: String, cache: Arc<PromptCache>) {
         for event in rx {
             match event {
                 Ok(event) => {
-                    if matches!(
-                        event.kind,
-                        EventKind::Modify(_) | EventKind::Remove(_) | EventKind::Create(_)
-                    ) {
+                    if should_invalidate(&event.kind) {
                         info!(
                             paths = ?event.paths,
                             "File change detected — invalidating prompt cache"
@@ -65,4 +69,72 @@ pub fn spawn_cache_file_watcher(watch_dir: String, cache: Arc<PromptCache>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use notify::event::{AccessKind, CreateKind, ModifyKind, RemoveKind};
+    use tempfile::TempDir;
+    use tokio::runtime::Builder;
+    use tokio::time::{sleep, timeout};
+
+    use super::*;
+    use crate::cache::PromptCacheConfig;
+
+    #[test]
+    fn invalidates_only_on_create_modify_and_remove() {
+        assert!(should_invalidate(&EventKind::Create(CreateKind::File)));
+        assert!(should_invalidate(&EventKind::Modify(ModifyKind::Any)));
+        assert!(should_invalidate(&EventKind::Remove(RemoveKind::File)));
+        assert!(!should_invalidate(&EventKind::Access(AccessKind::Any)));
+        assert!(!should_invalidate(&EventKind::Any));
+        assert!(!should_invalidate(&EventKind::Other));
+    }
+
+    #[test]
+    fn missing_directory_leaves_cache_untouched() {
+        let dir = TempDir::new().expect("create temporary directory");
+        let missing_dir = dir.path().join("missing");
+        let cache = Arc::new(PromptCache::new(PromptCacheConfig::default()));
+        cache.put("greeting".into(), "Hello!".into());
+
+        spawn_cache_file_watcher(missing_dir.to_str().unwrap().into(), Arc::clone(&cache));
+
+        assert_eq!(cache.list_keys(), ["greeting"]);
+    }
+
+    #[test]
+    fn file_change_clears_prompt_cache() {
+        let dir = TempDir::new().expect("create temporary directory");
+        let watch_dir = dir.path().to_str().unwrap().to_owned();
+        let file = dir.path().join("greeting.txt");
+        let cache = Arc::new(PromptCache::new(PromptCacheConfig::default()));
+        cache.put("greeting".into(), "Hello!".into());
+        assert_eq!(cache.list_keys(), ["greeting"]);
+
+        let runtime = Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("create Tokio runtime");
+        let invalidation = runtime.block_on(async {
+            spawn_cache_file_watcher(watch_dir, Arc::clone(&cache));
+            timeout(Duration::from_secs(10), async {
+                while !cache.list_keys().is_empty() {
+                    // Retry the write because the watcher registers asynchronously.
+                    tokio::fs::write(&file, "Updated greeting").await?;
+                    sleep(Duration::from_millis(50)).await;
+                }
+                Ok::<(), std::io::Error>(())
+            })
+            .await
+        });
+
+        // The watcher runs in a blocking task for the lifetime of the process.
+        runtime.shutdown_background();
+        invalidation
+            .expect("file changes did not clear the prompt cache within 10 seconds")
+            .expect("write watched file");
+    }
 }

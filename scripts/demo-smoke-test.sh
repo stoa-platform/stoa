@@ -102,6 +102,7 @@ MOCK_USED=0
 
 # Collected during steps, used by later steps
 API_ID=""
+CATALOG_ID=""
 APP_ID=""
 SUBSCRIPTION_ID=""
 API_KEY=""
@@ -455,19 +456,29 @@ at2_provision_route() {
 
     # Wait for route to appear in gateway route table (polling via cp-api internal)
     local elapsed=0
-    local route_ready=0
+    local route="" id
     while [[ $elapsed -lt $ROUTE_SYNC_GRACE_SECS ]]; do
         http_call GET "${API_URL}/v1/internal/gateways/routes?gateway_name=${gateway_name}"
-        if [[ "$HTTP_STATUS" == "200" ]] && jq -e --arg api "$API_ID" --arg deployment "$DEPLOYMENT_ID" \
-            '.[]? | select(.api_id == $api and .deployment_id == $deployment)' >/dev/null 2>&1 <<< "$HTTP_BODY"; then
-            route_ready=1
+        if [[ "$HTTP_STATUS" == "200" ]] && route="$(jq -ec --arg api "$API_ID" --arg deployment "$DEPLOYMENT_ID" \
+            --arg tenant "$TENANT_ID" '.[]? | select(.tenant_id == $tenant and .api_id == $api and .deployment_id == $deployment)' \
+            2>/dev/null <<< "$HTTP_BODY")"; then
+            if ! jq -e '.require_auth == true' >/dev/null <<< "$route"; then
+                record "AT-2" "FAIL" "expected require_auth=true for deployment ${DEPLOYMENT_ID}"
+                return 1
+            fi
+            id="$(jq -r '.id // empty' <<< "$route")"
+            if [[ ! "$id" =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]; then
+                record "AT-2" "FAIL" "invalid catalog UUID for deployment ${DEPLOYMENT_ID}"
+                return 1
+            fi
+            CATALOG_ID="$id"
             break
         fi
         sleep 2
         elapsed=$((elapsed + 2))
     done
 
-    if [[ "$route_ready" != "1" ]]; then
+    if [[ -z "$CATALOG_ID" ]]; then
         if mock_allowed; then
             record "AT-2" "MOCK" "route not synced in ${ROUTE_SYNC_GRACE_SECS}s (accepted in mock_mode=${MOCK_MODE})"
             return 0
@@ -476,7 +487,7 @@ at2_provision_route() {
         return 1
     fi
 
-    record "AT-2" "PASS" "DEPLOYMENT_ID=${DEPLOYMENT_ID}, route synced in ~${elapsed}s"
+    record "AT-2" "PASS" "DEPLOYMENT_ID=${DEPLOYMENT_ID}, CATALOG_ID=${CATALOG_ID}, require_auth=true, route synced in ~${elapsed}s"
     return 0
 }
 
@@ -489,6 +500,20 @@ at3_subscription() {
 
     if [[ -z "$API_ID" ]]; then
         record "AT-3" "FAIL" "API_ID empty"
+        return 1
+    fi
+
+    # The gateway checks subscriptions against route.id, not the REST slug.
+    local subscription_api_id="$CATALOG_ID"
+    if ! at_filter_match 2; then
+        subscription_api_id="$API_ID"  # Standalone AT-3 has no deployment to look up.
+    elif [[ -z "$subscription_api_id" ]]; then
+        if mock_allowed; then
+            API_KEY="stoa_mock_demokey"
+            record "AT-3" "MOCK" "no catalog route, mocked key"
+            return 0
+        fi
+        record "AT-3" "FAIL" "no catalog route from AT-2"
         return 1
     fi
 
@@ -532,11 +557,11 @@ JSON
     fi
 
     # Step 2: subscribe (single-shot endpoint)
-    http_call POST "${API_URL}/v1/tenants/${TENANT_ID}/applications/${APP_ID}/subscribe/${API_ID}" ""
+    http_call POST "${API_URL}/v1/tenants/${TENANT_ID}/applications/${APP_ID}/subscribe/${subscription_api_id}" ""
     resp="$HTTP_BODY"
     if [[ "$HTTP_STATUS" != "201" && "$HTTP_STATUS" != "200" ]]; then
         # fallback to /v1/subscriptions
-        body="{\"application_id\":\"${APP_ID}\",\"api_id\":\"${API_ID}\",\"plan\":\"free\"}"
+        body="{\"application_id\":\"${APP_ID}\",\"api_id\":\"${subscription_api_id}\",\"plan\":\"free\"}"
         http_call POST "${API_URL}/v1/subscriptions" "$body"
         resp="$HTTP_BODY"
     fi

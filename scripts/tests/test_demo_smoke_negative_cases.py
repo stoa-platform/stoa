@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise the real smoke script and curl over a private Unix socket."""
 
+import json
 import os
 import re
 import shutil
@@ -15,20 +16,31 @@ from urllib.parse import urlsplit
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "demo-smoke-test.sh"
+CATALOG_ID = "7e952dff-8688-4029-bdc3-13c73304d851"
 
 
 class Gateway(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+    def _handle(self):
+        payload = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         status = 200
         body = {
             "drafts": b'{"api_id":"api"}',
             "deployments": b'{"deployment_id":"d","lifecycle":{"deployments":[{"id":"d","gateway_name":"gw"}]}}',
-            "routes": b'[{"deployment_id":"d","api_id":"api"}]',
+            "routes": json.dumps([{
+                "id": CATALOG_ID, "deployment_id": "d", "api_id": "api", "tenant_id": "demo", "require_auth": True,
+            }]).encode(),
             "applications": b'{"id":"app"}',
-            "api": b'{"id":"sub","api_key":"fixture"}',
             "metrics": b'proxy_requests_total{route="example"} 1\n',
         }.get(urlsplit(self.path).path.rsplit("/", 1)[-1], b"{}")
+        if "/subscribe/" in self.path:
+            self.server.subscriptions.append(self.path.rsplit("/", 1)[-1])
+            if self.server.fallback:
+                status = 404
+            else:
+                body = b'{"id":"sub","api_key":"fixture"}'
+        elif self.path == "/v1/subscriptions":
+            self.server.subscriptions.append(json.loads(payload)["api_id"])
+            body = b'{"id":"sub","api_key":"fixture"}'
         if self.path == "/apis/example/read" and self.command == "POST":
             key, auth = self.headers.get("X-Api-Key"), self.headers.get("Authorization")
             self.server.calls.append((key, auth))
@@ -40,7 +52,7 @@ class Gateway(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    do_POST = do_GET
+    do_GET = do_POST = _handle
 
 
 @pytest.fixture
@@ -61,11 +73,13 @@ def run_smoke(tmp_path, monkeypatch):
         "DEMO_ADMIN_TOKEN": "stub-admin",
     }
     with UnixStreamServer("demo.sock", Gateway) as server:
-        def run(codes=(401, 401, 401), **settings):
+        def run(codes=(401, 401, 401), fallback=False, **settings):
+            server.fallback, server.subscriptions = fallback, []
             server.codes, server.calls = codes, []
             result = subprocess.run(
                 ["bash", SCRIPT], env=env | settings, text=True, capture_output=True, timeout=15
             )
+            run.subscriptions = server.subscriptions
             return result, server.calls
 
         worker = Thread(target=server.serve_forever, args=(0.05,), daemon=True)
@@ -77,8 +91,10 @@ def run_smoke(tmp_path, monkeypatch):
             worker.join()
 
 
-def test_negative_step_passes_when_gateway_requires_auth(run_smoke):
-    result, calls = run_smoke()
+@pytest.mark.parametrize("fallback", [False, True])
+def test_negative_step_passes_when_gateway_requires_auth(run_smoke, fallback):
+    result, calls = run_smoke(fallback=fallback)
+    assert run_smoke.subscriptions == [CATALOG_ID] * (2 if fallback else 1)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "skipped by AT filter" not in result.stdout
     report = result.stdout.split("Smoke Test — Results")[1]

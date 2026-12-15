@@ -112,7 +112,6 @@ mod tests {
         let file = dir.path().join("greeting.txt");
         let cache = Arc::new(PromptCache::new(PromptCacheConfig::default()));
         cache.put("greeting".into(), "Hello!".into());
-        assert_eq!(cache.list_keys(), ["greeting"]);
 
         let runtime = Builder::new_multi_thread()
             .enable_all()
@@ -121,20 +120,24 @@ mod tests {
         let invalidation = runtime.block_on(async {
             spawn_cache_file_watcher(watch_dir, Arc::clone(&cache));
             timeout(Duration::from_secs(10), async {
-                while !cache.list_keys().is_empty() {
+                let keys_before_write = cache.list_keys();
+                loop {
                     // Retry the write because the watcher registers asynchronously.
                     tokio::fs::write(&file, "Updated greeting").await?;
                     sleep(Duration::from_millis(50)).await;
+                    if cache.list_keys().is_empty() {
+                        break Ok::<_, std::io::Error>(keys_before_write);
+                    }
                 }
-                Ok::<(), std::io::Error>(())
             })
             .await
         });
 
         // The watcher runs in a blocking task for the lifetime of the process.
         runtime.shutdown_background();
-        invalidation
+        let keys_before_write = invalidation
             .expect("file changes did not clear the prompt cache within 10 seconds")
             .expect("write watched file");
+        assert_eq!(keys_before_write, ["greeting"]);
     }
 }

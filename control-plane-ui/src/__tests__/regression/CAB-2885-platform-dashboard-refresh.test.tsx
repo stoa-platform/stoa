@@ -40,7 +40,14 @@ describe('regression/CAB-2885', () => {
         HttpResponse.json({ status: 'success', data: { resultType: 'matrix', result: [] } })
       ),
       http.get(`${apiBase}/v1/admin/gateways/health-summary`, () =>
-        HttpResponse.json({ online: 0, offline: 0, degraded: 0, maintenance: 0, total: 0 })
+        HttpResponse.json({
+          online: 3,
+          offline: 1,
+          degraded: 0,
+          maintenance: 0,
+          total_gateways: 4,
+          health_percentage: 75,
+        })
       ),
       http.get(`${apiBase}/v1/admin/gateways`, () =>
         HttpResponse.json({ items: [], total: 0, page: 1, page_size: 20 })
@@ -53,6 +60,7 @@ describe('regression/CAB-2885', () => {
     const requestsCard = () => within(screen.getByLabelText('Requests (24h)'));
     expect(await screen.findByText(banner)).toBeVisible();
     expect(within(await screen.findByLabelText('Requests (24h)')).getByText('12.8K')).toBeVisible();
+    expect(await within(screen.getByLabelText('Gateways')).findByText('3/4')).toBeVisible();
     expect(requestsQuery).toHaveBeenCalledTimes(1);
 
     await user.click(screen.getByRole('button', { name: 'Refresh' }));

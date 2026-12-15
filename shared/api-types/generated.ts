@@ -14455,6 +14455,21 @@ export interface components {
             /** Status */
             status: string;
         };
+        /** GatewayHealthSummaryResponse */
+        GatewayHealthSummaryResponse: {
+            /** Degraded */
+            degraded: number;
+            /** Health Percentage */
+            health_percentage: number;
+            /** Maintenance */
+            maintenance: number;
+            /** Offline */
+            offline: number;
+            /** Online */
+            online: number;
+            /** Total Gateways */
+            total_gateways: number;
+        };
         /**
          * GatewayInstanceCreate
          * @description Schema for creating a new gateway instance.
@@ -24551,7 +24566,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["GatewayHealthSummaryResponse"];
                 };
             };
         };

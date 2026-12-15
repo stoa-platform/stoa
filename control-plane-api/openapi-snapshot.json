@@ -11915,6 +11915,44 @@
         "title": "GatewayHealthResponse",
         "type": "object"
       },
+      "GatewayHealthSummaryResponse": {
+        "properties": {
+          "degraded": {
+            "title": "Degraded",
+            "type": "integer"
+          },
+          "health_percentage": {
+            "title": "Health Percentage",
+            "type": "number"
+          },
+          "maintenance": {
+            "title": "Maintenance",
+            "type": "integer"
+          },
+          "offline": {
+            "title": "Offline",
+            "type": "integer"
+          },
+          "online": {
+            "title": "Online",
+            "type": "integer"
+          },
+          "total_gateways": {
+            "title": "Total Gateways",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "online",
+          "offline",
+          "degraded",
+          "maintenance",
+          "total_gateways",
+          "health_percentage"
+        ],
+        "title": "GatewayHealthSummaryResponse",
+        "type": "object"
+      },
       "GatewayInstanceCreate": {
         "description": "Schema for creating a new gateway instance.",
         "properties": {
@@ -33521,7 +33559,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayHealthSummaryResponse"
+                }
               }
             },
             "description": "Successful Response"

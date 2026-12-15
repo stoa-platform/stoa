@@ -47,7 +47,7 @@ async def test_regression_catalog_sync_enforces_new_tenant_id_limit(
     service = CatalogSyncService(db, git)
 
     if tenant_id != VALID_ID:
-        with pytest.raises(ValueError, match="^Invalid new tenant ID$"):
+        with pytest.raises(ValueError, match=r"^Invalid new tenant ID$"):
             await service._ensure_tenant_from_git(tenant_id)
         db.execute.assert_awaited_once()
         git.get_tenant.assert_not_called()
@@ -104,7 +104,7 @@ async def test_regression_catalog_sync_preflights_batch(
         patch.object(service, "sync_mcp_servers", return_value={"servers_synced": 0, "servers_failed": 0}) as sync_mcp,
     ):
         if second_id == LONG_ID and not existing:
-            with pytest.raises(ValueError, match="^Invalid new tenant ID$"):
+            with pytest.raises(ValueError, match=r"^Invalid new tenant ID$"):
                 await service.sync_all()
             db.add.assert_called_once()
             status = db.add.call_args.args[0]

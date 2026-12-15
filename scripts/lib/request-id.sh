@@ -2,9 +2,10 @@
 # Copyright 2026 STOA Platform Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# Read curl's header dump. Count even empty occurrences before accepting an ID.
+# AT-4 does not follow redirects. Count even empty IDs across the entire dump.
 read_request_id() {
-    LC_ALL=C awk '
+    # BSD awk truncates at NUL. Substitute a byte outside the ID alphabet.
+    LC_ALL=C tr '\000' '!' < "$1" | LC_ALL=C awk '
         previous_id && /^[ \t]/ { folded = 1 }
         { previous_id = 0 }
         tolower($0) ~ /^x-stoa-request-id:/ {
@@ -16,30 +17,36 @@ read_request_id() {
             id = $0
         }
         END {
-            if (count != 1 || folded || length(id) > 64 || id !~ /^[A-Za-z0-9._-]+$/)
+            if (count != 1 || folded || length(id) > 64 || id !~ /^[A-Za-z0-9._-]+$/ ||
+                tolower(id) ~ /^(-|mock-req-id|null|none|unknown)$/)
                 exit 1
             print id
         }
-    ' "$1"
+    '
 }
 
 # Parse each record once. Never search JSON messages or retry invalid JSON as text.
 logs_contain_request_id() {
     jq -Rne --arg id "$1" '
         def text_matches:
+            # Only strip known tracing prefixes, never arbitrary message text.
+            sub("^[ \t]*(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]+)?Z[ \t]+)?"
+                + "(TRACE|DEBUG|INFO|WARN|ERROR)[ \t]+(?:access_log: request completed[ \t]+)?"; "")
             # Mask quoted values so message text cannot introduce a field.
-            gsub("\"(?:[^\"\\\\]|\\\\.)*\""; "\"\"")
+            | gsub("\"(?:[^\"\\\\]|\\\\.)*\""; "\"\"")
             | [splits("[ \t]+") | select(length > 0)]
-            | if (.[0] // "" | test("^(TRACE|DEBUG|INFO|WARN|ERROR)$")) then .[1:] else . end
             | all(.[]; test("^[A-Za-z_][A-Za-z0-9_.-]*=([^\" \t]+|\"\")$"))
-              and any(.[]; . == ("request_id=" + $id));
+              and (map(select(startswith("request_id="))) == [("request_id=" + $id)]);
 
-        any(inputs;
+        def record_matches:
             if test("^[ \t]*[\\[{]") then
-                fromjson? | objects | (.request_id == $id or .fields.request_id? == $id)
+                try (fromjson | [.request_id, .fields.request_id?] - [null] | unique == [$id])
+                catch false
             else
                 rtrimstr("\r") | text_matches
-            end
-        )
+            end;
+
+        # Drain the collector even after a match so its exit status remains reliable.
+        reduce inputs as $line (false; . or ($line | record_matches))
     ' >/dev/null 2>&1
 }

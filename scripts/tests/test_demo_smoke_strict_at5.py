@@ -159,8 +159,8 @@ def run_smoke(tmp_path):
         (
             "unavailable",
             1,
-            ("[PASS] AT-4", "[FAIL] AT-5", "gateway log source unavailable (exit 9)"),
-            (),
+            ("[PASS] AT-4", "[FAIL] AT-5 gateway log source unavailable\n"),
+            ("(exit 9)",),
         ),
         ("other_id", 1, ("[PASS] AT-4", "[FAIL] AT-5", "request id not found"), ()),
         ("log_miss", 1, ("[PASS] AT-4", "[FAIL] AT-5", "request id not found"), ("no-log-check",)),

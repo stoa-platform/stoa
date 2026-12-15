@@ -17,6 +17,7 @@
 #   API_URL              http://localhost:8000
 #   GATEWAY_URL          http://localhost:8081
 #   GATEWAY_METRICS_URL  ${GATEWAY_URL}/metrics
+#   GATEWAY_LOG_CMD      Fixed selector only: compose (default) or compose-recent (last 200 lines)
 #   MOCK_BACKEND_URL     http://localhost:9090
 #   MOCK_BACKEND_UPSTREAM_URL http://mock-backend:9090
 #   DEMO_UAC_CONTRACT    specs/uac/demo-httpbin.uac.json for real AT-MCP (empty uses legacy REST settings)
@@ -50,6 +51,11 @@ set +x
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+# shellcheck source=scripts/lib/secret-input.sh
+source "$SCRIPT_DIR/lib/secret-input.sh"
+# shellcheck source=scripts/lib/request-id.sh
+source "$SCRIPT_DIR/lib/request-id.sh"
 
 # ── Config ───────────────────────────────────────────────────────────────────
 API_URL="${API_URL:-http://localhost:8000}"
@@ -125,10 +131,6 @@ die() {
 
 check_deps() {
     local missing=0
-# shellcheck source=scripts/lib/secret-input.sh
-source "$(dirname -- "${BASH_SOURCE[0]}")/lib/secret-input.sh"
-# shellcheck source=scripts/lib/request-id.sh
-source "$SCRIPT_DIR/lib/request-id.sh"
     for cmd in curl jq; do
         if ! command -v "$cmd" >/dev/null 2>&1; then
             echo "missing: $cmd" >&2
@@ -751,24 +753,28 @@ at5_observable() {
             fi
         fi
     else
-        local log_output="" log_status=0
+        local -a log_args=(logs --no-log-prefix) log_status
         # The selector names a fixed collector. Never interpret it as shell code.
         case "${GATEWAY_LOG_CMD:-}" in
             ""|compose)
                 log_proof="request_id matched in docker logs"
-                log_output="$(demo_compose logs --no-log-prefix stoa-gateway 2>/dev/null)" || log_status=$?
                 ;;
             compose-recent)
                 log_proof="request_id matched in gateway logs"
-                log_output="$(demo_compose logs --no-log-prefix --tail 200 stoa-gateway 2>/dev/null)" || log_status=$?
+                log_args+=(--tail 200)
                 ;;
-            *) log_status=2 ;;
+            *)
+                record "AT-5" "FAIL" "unsupported gateway log source"
+                return 1
+                ;;
         esac
-        if (( log_status != 0 )); then
-            record "AT-5" "FAIL" "gateway log source unavailable (exit $log_status)"
+        demo_compose "${log_args[@]}" stoa-gateway 2>/dev/null | logs_contain_request_id "$LAST_REQUEST_ID"
+        log_status=("${PIPESTATUS[@]}")
+        if (( log_status[0] != 0 )); then
+            record "AT-5" "FAIL" "gateway log source unavailable"
             return 1
         fi
-        if ! logs_contain_request_id "$LAST_REQUEST_ID" <<< "$log_output"; then
+        if (( log_status[1] != 0 )); then
             record "AT-5" "FAIL" "request id not found in gateway logs"
             return 1
         fi

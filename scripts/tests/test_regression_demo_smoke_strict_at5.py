@@ -10,7 +10,7 @@ import test_demo_smoke_strict_at5 as cases
 run_smoke = cases.run_smoke
 RID = "req.42_A-b"
 MATCH = f"request_id={RID}"
-UNAVAILABLE = "gateway log source unavailable (exit 7)"
+UNAVAILABLE = "gateway log source unavailable"
 MISSING = "request id not found in gateway logs"
 INVALID = "depends on AT-4"
 
@@ -28,13 +28,30 @@ def test_regression_strict_at5_cases_are_defined():
         pytest.param(["a" * 65], "request_id=" + "a" * 65, INVALID, id="too-long"),
         pytest.param([RID + " suffix"], MATCH, INVALID, id="suffix"),
         pytest.param([RID + "\tmore"], MATCH, INVALID, id="tab-suffix"),
+        pytest.param([RID + "\x00more"], MATCH, INVALID, id="nul-suffix"),
         pytest.param([RID, RID], MATCH, INVALID, id="duplicate"),
         pytest.param([RID, ""], MATCH, INVALID, id="empty-duplicate"),
         pytest.param([" \t"], MATCH, INVALID, id="blank"),
         pytest.param(["n/a"], "request_id=n/a", INVALID, id="placeholder"),
+        pytest.param(["mock-req-id"], "request_id=mock-req-id", INVALID, id="simulation-id"),
+        pytest.param(["-"], "request_id=-", INVALID, id="missing-value-marker"),
         pytest.param([RID], json.dumps({"request_id": RID}), None, id="json"),
         pytest.param([RID], json.dumps({"fields": {"request_id": RID}}), None, id="nested-json"),
         pytest.param([RID], f"noise\nlevel=info {MATCH} status=200\n", None, id="text"),
+        pytest.param(
+            [RID],
+            f"2026-03-01T10:20:30.123Z INFO access_log: request completed method=GET {MATCH}",
+            None,
+            id="compact-access-log",
+        ),
+        pytest.param([RID], f"INFO access_log: received {MATCH}", MISSING, id="message-fragment"),
+        pytest.param([RID], f"{MATCH} request_id=other", MISSING, id="ambiguous-text"),
+        pytest.param(
+            [RID],
+            json.dumps({"request_id": RID, "fields": {"request_id": "other"}}),
+            MISSING,
+            id="ambiguous-json",
+        ),
         pytest.param([RID], json.dumps({"trace_id": RID}), MISSING, id="other-field"),
         pytest.param([RID], json.dumps({"message": f"got {MATCH} ok"}), MISSING, id="message"),
         pytest.param([RID], f'msg="got {MATCH} ok"', MISSING, id="quoted-message"),
@@ -42,6 +59,7 @@ def test_regression_strict_at5_cases_are_defined():
         pytest.param([RID], RID, MISSING, id="bare-id"),
         pytest.param([RID], f"other_{MATCH}", MISSING, id="other-key"),
         pytest.param([RID], MATCH + "-suffix", MISSING, id="partial-id"),
+        pytest.param([RID], MATCH.replace(".", "\x00."), MISSING, id="embedded-nul"),
         pytest.param([RID], MATCH.replace(".", "x"), MISSING, id="literal-dot"),
         pytest.param([RID], "stderr-only", MISSING, id="stderr-only"),
         pytest.param([RID], "custom", UNAVAILABLE, id="custom-failure"),
@@ -53,7 +71,7 @@ def test_regression_smoke_requires_exact_request_id(run_smoke, tmp_path, headers
     if failure == UNAVAILABLE or logs == "stderr-only":
         docker = tmp_path / "docker"
         collector = (
-            f"echo '{MATCH}'; echo RAW_LOG_SENTINEL; echo \"$@\" DIAGNOSTIC_SENTINEL >&2; exit 7"
+            f"echo '{MATCH}'; printf 'RAW_LOG_SENTINEL\\000'; echo \"$@\" DIAGNOSTIC_SENTINEL >&2; exit 7"
             if failure == UNAVAILABLE
             else f"echo '{MATCH}' >&2"
         )
@@ -62,6 +80,7 @@ def test_regression_smoke_requires_exact_request_id(run_smoke, tmp_path, headers
 
     result = run_smoke(case, request_ids=headers, logs=logs)
     output = result.stdout + result.stderr
+    assert "command substitution" not in output
     assert result.returncode == (0 if failure is None else 1), output
     assert ("[FAIL] AT-4 " if failure == INVALID else "[PASS] AT-4 ") in result.stdout, output
     if failure is None:
@@ -87,5 +106,5 @@ def test_at5_rejects_unknown_log_source_without_running_it(run_smoke, tmp_path):
     result = run_smoke("pass", log_cmd=f'touch "{marker}"')
     assert not marker.exists()
     assert result.returncode == 1
-    assert "[FAIL] AT-5 gateway log source unavailable (exit 2)" in result.stdout
+    assert "[FAIL] AT-5 unsupported gateway log source" in result.stdout
     assert "COMMAND_SENTINEL" not in result.stdout + result.stderr

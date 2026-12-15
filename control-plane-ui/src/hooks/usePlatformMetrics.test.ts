@@ -15,7 +15,8 @@ vi.mock('../services/api', () => ({
       offline: 1,
       degraded: 0,
       maintenance: 0,
-      total: 4,
+      total_gateways: 4,
+      health_percentage: 75,
     }),
     getGatewayModeStats: vi.fn().mockResolvedValue({
       modes: [{ mode: 'edge-mcp', total: 2, online: 2, offline: 0, degraded: 0 }],
@@ -49,7 +50,8 @@ describe('usePlatformMetrics', () => {
       offline: 1,
       degraded: 0,
       maintenance: 0,
-      total: 4,
+      total_gateways: 4,
+      health_percentage: 75,
     });
   });
 

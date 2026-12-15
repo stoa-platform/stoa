@@ -6,9 +6,7 @@ import type { PersonaRole } from '../../test/helpers';
 
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: vi.fn() }));
 
-const mockGetGatewayHealthSummary = vi
-  .fn()
-  .mockResolvedValue({ online: 3, offline: 0, degraded: 0 });
+const mockGetGatewayHealthSummary = vi.fn();
 const mockGetGatewayInstances = vi.fn().mockResolvedValue({
   items: [
     {
@@ -50,7 +48,14 @@ import { GatewaySecurityDashboard } from './GatewaySecurityDashboard';
 describe('GatewaySecurityDashboard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockGetGatewayHealthSummary.mockResolvedValue({ online: 3, offline: 0, degraded: 0 });
+    mockGetGatewayHealthSummary.mockResolvedValue({
+      online: 3,
+      offline: 0,
+      degraded: 0,
+      maintenance: 0,
+      total_gateways: 3,
+      health_percentage: 100,
+    });
     mockGetGatewayInstances.mockResolvedValue({
       items: [
         {

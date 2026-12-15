@@ -358,8 +358,9 @@ class TestGatewayObservabilityRouter:
 
     # ============== GET /health-summary ==============
 
-    def test_get_health_summary_success(self, app_with_cpi_admin, mock_db_session):
-        """GET /health-summary returns gateway status counts."""
+    def test_get_health_summary_success(self, app_with_cpi_admin: FastAPI, mock_db_session) -> None:
+        """GET /health-summary returns the documented counts and health percentage."""
+        path = "/v1/admin/gateways/health-summary"
         mock_summary = {
             "online": 3,
             "offline": 1,
@@ -373,12 +374,26 @@ class TestGatewayObservabilityRouter:
             MockSvc.return_value.get_health_summary = AsyncMock(return_value=mock_summary)
 
             with TestClient(app_with_cpi_admin) as client:
-                response = client.get("/v1/admin/gateways/health-summary")
+                response = client.get(path)
 
         assert response.status_code == 200
-        data = response.json()
-        assert data["total_gateways"] == 4
-        assert data["health_percentage"] == 75.0
+        assert response.json() == mock_summary
+        MockSvc.return_value.get_health_summary.assert_awaited_once_with(tenant_id=None)
+
+        schema = app_with_cpi_admin.openapi()
+        response_schema = schema["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+        assert response_schema == {"$ref": "#/components/schemas/GatewayHealthSummaryResponse"}
+
+        summary = schema["components"]["schemas"]["GatewayHealthSummaryResponse"]
+        assert set(summary["required"]) == set(mock_summary)
+        assert {key: prop["type"] for key, prop in summary["properties"].items()} == {
+            "online": "integer",
+            "offline": "integer",
+            "degraded": "integer",
+            "maintenance": "integer",
+            "total_gateways": "integer",
+            "health_percentage": "number",
+        }
 
     # ============== GET /{gateway_id}/metrics ==============
 

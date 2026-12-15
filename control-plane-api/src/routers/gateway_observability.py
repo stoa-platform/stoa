@@ -60,6 +60,15 @@ class GuardrailsEventsResponse(BaseModel):
     total: int
 
 
+class GatewayHealthSummaryResponse(BaseModel):
+    online: int
+    offline: int
+    degraded: int
+    maintenance: int
+    total_gateways: int
+    health_percentage: float
+
+
 class GatewayInstanceSyncSummary(BaseModel):
     pending: int
     syncing: int
@@ -235,7 +244,7 @@ async def get_guardrails_events(
         return GuardrailsEventsResponse(events=[], total=0)
 
 
-@router.get("/health-summary")
+@router.get("/health-summary", response_model=GatewayHealthSummaryResponse)
 async def get_health_summary(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_role(["cpi-admin", "tenant-admin"])),

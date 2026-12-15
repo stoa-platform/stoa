@@ -62,7 +62,7 @@ render_config() {
 }
 
 namespace=ghcr.io/stoa-platform
-gateway_image=stoa-gateway:0.9.57@sha256:20a6ad4633a8eb1118fbe9d91320c73e35c460fafaa7bbc08a1ec3c11de56449
+gateway_image=stoa-gateway:0.9.60@sha256:9da3af1189afad2a0f27b6b9ac1a444879489805a7b0042aad8ab371fad909a3
 render_config demo | jq -e --arg namespace "$namespace" --arg gateway_image "$gateway_image" '
   .services
   | {

@@ -282,7 +282,7 @@ fn parse_tool_definition(json: &Value) -> Option<ToolDefinition> {
             idempotent_hint: a.get("idempotentHint").and_then(|v| v.as_bool()),
             open_world_hint: a.get("openWorldHint").and_then(|v| v.as_bool()),
         }),
-        tenant_id: None, // Upstream tools are global
+        tenant_id: None, // Tenant isolation is enforced by FederatedTool
     })
 }
 
@@ -377,7 +377,7 @@ impl Tool for FederatedTool {
         // Tenant isolation check
         if ctx.tenant_id != self.tenant_id {
             let name = &self.name;
-            warn!(tool = %name, caller = %ctx.tenant_id, owner = %self.tenant_id, "Tenant mismatch");
+            debug!(tool = %name, caller = %ctx.tenant_id, "Tenant mismatch");
             return Err(ToolError::NotFound(format!("Tool '{name}' not found")));
         }
 

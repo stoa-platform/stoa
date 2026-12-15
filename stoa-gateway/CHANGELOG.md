@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.9.60](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.59...stoa-gateway-v0.9.60) (2026-12-15)
+
+
+### Features
+
+* enforce consumer subscriptions on authenticated published routes (CAB-2971) ([85941cb](https://github.com/stoa-platform/stoa/commit/85941cb7985ebe1d97f460da9ea33319235fe2e4))
+* enforce consumer subscriptions on authenticated published routes (CAB-2971) ([f6df4d5](https://github.com/stoa-platform/stoa/commit/f6df4d566f47e054c16501caf936dda918702029))
+
+
+### Bug Fixes
+
+* enforce tool allowlists for aliases and canonical names (CAB-2531) ([e3ff492](https://github.com/stoa-platform/stoa/commit/e3ff492a2f264b5a27b4c09400cf8393d1c727d5))
+* enforce tool allowlists for aliases and canonical names (CAB-2531) ([08fddf0](https://github.com/stoa-platform/stoa/commit/08fddf0399fde32a0b9688c8bd619a5c6ded9b85))
+* **gateway:** bound subscription caches and verify OAuth identity (CAB-2971) ([0b0ea47](https://github.com/stoa-platform/stoa/commit/0b0ea47c94898aa533ac09b79b14cd53bcf2267d))
+* **gateway:** distinguish subscription lookup failures in logs (CAB-2971) ([62ee8b2](https://github.com/stoa-platform/stoa/commit/62ee8b22251558ae82214443418122669385fcbf))
+* supervise gateway tool policy refreshes (CAB-2730) ([67d473e](https://github.com/stoa-platform/stoa/commit/67d473e9cdb84aae1e7fb54cf8a33c55ef2572d8))
+* supervise gateway tool policy refreshes (CAB-2730) ([f719bdb](https://github.com/stoa-platform/stoa/commit/f719bdb4bc7247d8211c88e5d11045e4f5bac250))
+
 ## [0.9.59](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.58...stoa-gateway-v0.9.59) (2026-12-14)
 
 

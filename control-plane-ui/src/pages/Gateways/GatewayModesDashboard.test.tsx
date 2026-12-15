@@ -116,9 +116,20 @@ describe('GatewayModesDashboard', () => {
     const { container } = renderComponent();
     const linkTitle = await screen.findByRole('heading', { level: 3, name: 'STOA Link' });
     const sidecarTitle = screen.getByRole('heading', { level: 3, name: 'Sidecar runtime' });
-    const linkCard = linkTitle.closest<HTMLElement>('div:has(a)')!;
-    const sidecarCard = sidecarTitle.closest<HTMLElement>('div:has(a)')!;
+    // Regression for CAB-2559: the card container is the closest ancestor holding the footer link.
+    function cardOf(title: HTMLElement): HTMLElement {
+      let node: HTMLElement | null = title.parentElement;
+      while (node && !node.querySelector('a')) {
+        node = node.parentElement;
+      }
+      if (!node) throw new Error(`No card container found for ${title.textContent}`);
+      return node;
+    }
+    const linkCard = cardOf(linkTitle);
+    const sidecarCard = cardOf(sidecarTitle);
     expect(linkCard).not.toBe(sidecarCard);
+    expect(linkCard).not.toContainElement(sidecarTitle);
+    expect(sidecarCard).not.toContainElement(linkTitle);
 
     const link = within(linkCard);
     expect(

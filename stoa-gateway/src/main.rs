@@ -728,6 +728,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_config_checks_precede_hmac_startup() {
+        for config in [
+            Config {
+                port: 0,
+                ..Config::default()
+            },
+            Config {
+                host: "invalid-host".into(),
+                ..Config::default()
+            },
+        ] {
+            let result = start_gateway(
+                config,
+                || panic!("invalid configuration reached HMAC initialization"),
+                |_, _| std::future::ready(Ok(())),
+            )
+            .await;
+            assert!(result.is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn regression_healthcheck_bypasses_hmac_startup() {
         let mut checked = false;
         let mut service_polled = false;

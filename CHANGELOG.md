@@ -34,6 +34,7 @@ changes are covered by the version sections below and by the per-component
 - Accessibility improvements across the Console and the Developer Portal, including form labels bound to their controls (#2870, #2895).
 
 ### Fixed
+- The MCP catalog, A2A bridge and local agents now check both the requested alias and the canonical tool name against each applicable tool allowlist (CAB-2531).
 - With access logging enabled, the gateway returns `X-Stoa-Request-Id` on `/apis/` requests and records the same ID in the access log.
 - The gateway defaults to `info` logging and honors `STOA_LOG_LEVEL` when `RUST_LOG` does not supply a valid filter (CAB-2917).
 - Give the refresh button on the Console API Deployments dashboard an accessible name (CAB-2866).

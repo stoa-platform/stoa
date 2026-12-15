@@ -3862,6 +3862,61 @@ async fn regression_primary_alias_requires_both_allowlist_names() {
 }
 
 #[tokio::test]
+async fn regression_a2a_alias_requires_both_allowlist_names() {
+    use crate::control_plane::{tool_permissions::tests::test_trust_store, ToolPermissionService};
+    use axum::http::HeaderMap;
+
+    let files = tempfile::tempdir().unwrap();
+    let mut state = AppState::new(Config {
+        environment_explicit: true,
+        mcp_server_id: Some("a".into()),
+        audit_spool_dir: files.path().join("spool"),
+        ..Config::default()
+    });
+    state.tool_registry.register(Arc::new(EchoTool));
+    state
+        .tool_registry
+        .register_alias("legacy_echo", "echo_tool");
+    let entries = ["legacy_echo", "echo_tool", "unknown_alias"]
+        .map(|name| json!({"mcp_server": "a", "tool": name, "allowed": true}));
+    let claims = policy::claims("local", json!(entries));
+    std::fs::write(files.path().join("local.jws"), policy::sign(&claims)).unwrap();
+    state.tool_permissions = Some(Arc::new(
+        ToolPermissionService::new(state.http_client.clone(), "", Duration::from_secs(60))
+            .with_local_artifacts_dir(files.path())
+            .with_trust_store(Some(test_trust_store())),
+    ));
+
+    let headers = HeaderMap::new();
+    for (names, expected) in [
+        (vec!["legacy_echo"], Err(StatusCode::FORBIDDEN)),
+        (vec!["echo_tool"], Err(StatusCode::FORBIDDEN)),
+        (vec!["legacy_echo", "echo_tool"], Ok("echo_tool")),
+    ] {
+        state.guardrail_policy_store.upsert(
+            "local".into(),
+            TenantGuardrailPolicy {
+                allowed_tools: Some(names.iter().map(|name| (*name).into()).collect()),
+                ..Default::default()
+            },
+        );
+        let result = super::handlers::request_tool_context(&state, &headers, "legacy_echo").await;
+        assert_eq!(
+            result
+                .as_ref()
+                .map(|(_, tool)| tool.name())
+                .map_err(|e| e.0),
+            expected,
+            "names={names:?}"
+        );
+    }
+    assert!(matches!(
+        super::handlers::request_tool_context(&state, &headers, "unknown_alias").await,
+        Err((StatusCode::NOT_FOUND, "Tool not found"))
+    ));
+}
+
+#[tokio::test]
 async fn regression_a2a_dynamic_tool_lookup_is_tenant_scoped() {
     for owner in ["tenant-a", "tenant-b"] {
         for name in ["echo_tool", "legacy_echo"] {

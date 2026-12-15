@@ -25,8 +25,11 @@ from src.services.catalog_api_definition import (
 )
 from src.services.catalog_deployment_reconciler import CatalogDeploymentReconciler
 from src.services.git_provider import GitProvider
+from src.tenant_id import is_valid_new_tenant_id
 
 logger = logging.getLogger(__name__)
+
+_INVALID_NEW_TENANT_ID = "Invalid new tenant ID"
 
 
 def resolve_api_config(base: dict, override: dict | None) -> dict:
@@ -96,9 +99,16 @@ class CatalogSyncService:
             total_apis = sum(len(apis) for apis in tenant_apis.values())
             logger.info(f"Found {total_tenants} tenants with {total_apis} APIs total")
 
-            # Ensure tenant records exist for all tenants discovered in Git
-            tenants_created = 0
+            # The failure handler commits sync status, so reject the entire batch before adding any tenants.
+            creation_candidates = []
             for tid in tenant_apis:
+                if is_valid_new_tenant_id(tid):
+                    creation_candidates.append(tid)
+                elif not await self._tenant_exists(tid):
+                    raise ValueError(_INVALID_NEW_TENANT_ID)
+
+            tenants_created = 0
+            for tid in creation_candidates:
                 created = await self._ensure_tenant_from_git(tid)
                 if created:
                     tenants_created += 1
@@ -210,16 +220,21 @@ class CatalogSyncService:
             logger.warning(f"Failed to list tenants: {e}")
             return []
 
+    async def _tenant_exists(self, tenant_id: str) -> bool:
+        """Include archived tenants so Git sync never recreates them."""
+        result = await self.db.execute(select(Tenant.id).where(Tenant.id == tenant_id))
+        return result.scalar_one_or_none() is not None
+
     async def _ensure_tenant_from_git(self, tenant_id: str) -> bool:
         """Create a tenant record from tenant.yaml if it doesn't exist in the DB.
 
         Returns True if a new tenant was created, False if it already exists.
         Skips archived tenants (will not resurrect them).
         """
-        result = await self.db.execute(select(Tenant).where(Tenant.id == tenant_id))
-        existing = result.scalar_one_or_none()
-        if existing is not None:
+        if await self._tenant_exists(tenant_id):
             return False
+        if not is_valid_new_tenant_id(tenant_id):
+            raise ValueError(_INVALID_NEW_TENANT_ID)
 
         # Read tenant.yaml from the provider
         tenant_meta = {}

@@ -38,6 +38,8 @@ pub fn spawn_cache_file_watcher(watch_dir: String, cache: Arc<PromptCache>) {
     tokio::task::spawn_blocking(move || {
         let cache = cache;
         let (tx, rx) = std::sync::mpsc::channel::<notify::Result<Event>>();
+        #[cfg(all(test, target_os = "macos"))]
+        let poll_tx = tx.clone();
 
         let mut watcher = match notify::recommended_watcher(tx) {
             Ok(w) => w,
@@ -47,7 +49,11 @@ pub fn spawn_cache_file_watcher(watch_dir: String, cache: Arc<PromptCache>) {
             }
         };
 
-        if let Err(e) = watcher.watch(Path::new(&watch_dir), RecursiveMode::Recursive) {
+        let registration = watcher.watch(Path::new(&watch_dir), RecursiveMode::Recursive);
+        #[cfg(all(test, target_os = "macos"))]
+        let registration = tests::poll_if_fsevents_unavailable(registration, poll_tx, &watch_dir);
+
+        if let Err(e) = registration {
             warn!(error = %e, dir = %watch_dir, "Failed to watch directory");
             return;
         }
@@ -82,6 +88,38 @@ mod tests {
 
     use super::*;
     use crate::cache::PromptCacheConfig;
+
+    // Sandboxed macOS tests may read and write files but cannot start FSEvents.
+    // Keep the real polling watcher alive for the lifetime of the event loop.
+    #[cfg(target_os = "macos")]
+    pub(super) fn poll_if_fsevents_unavailable(
+        registration: notify::Result<()>,
+        tx: std::sync::mpsc::Sender<notify::Result<Event>>,
+        dir: &str,
+    ) -> notify::Result<Option<notify::PollWatcher>> {
+        match registration {
+            Err(notify::Error {
+                kind: notify::ErrorKind::Generic(message),
+                ..
+            }) if message == "unable to start FSEvent stream" => {
+                let config =
+                    notify::Config::default().with_poll_interval(Duration::from_millis(100));
+                let mut watcher = notify::PollWatcher::new(tx, config)?;
+                watcher.watch(Path::new(dir), RecursiveMode::Recursive)?;
+                Ok(Some(watcher))
+            }
+            result => result.map(|()| None),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn polling_does_not_mask_other_registration_errors() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let error = notify::Error::generic("other registration failure");
+        let result = poll_if_fsevents_unavailable(Err(error), tx, ".");
+        assert!(matches!(result, Err(e) if e.to_string() == "other registration failure"));
+    }
 
     #[test]
     fn invalidates_only_on_create_modify_and_remove() {

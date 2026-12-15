@@ -435,6 +435,61 @@
         "title": "APIListItem",
         "type": "object"
       },
+      "APIOpenAPISpecResponse": {
+        "properties": {
+          "format": {
+            "default": "unknown",
+            "enum": [
+              "openapi",
+              "swagger",
+              "unknown"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "git_commit_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Commit Sha"
+          },
+          "git_path": {
+            "title": "Git Path",
+            "type": "string"
+          },
+          "is_authoritative": {
+            "default": false,
+            "title": "Is Authoritative",
+            "type": "boolean"
+          },
+          "source": {
+            "enum": [
+              "git",
+              "db_cache",
+              "generated_fallback"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "spec": {
+            "additionalProperties": true,
+            "title": "Spec",
+            "type": "object"
+          }
+        },
+        "required": [
+          "spec",
+          "source",
+          "git_path"
+        ],
+        "title": "APIOpenAPISpecResponse",
+        "type": "object"
+      },
       "APIResponse": {
         "properties": {
           "audience": {
@@ -48607,6 +48662,63 @@
         "summary": "Delete Assignment",
         "tags": [
           "API Deployments"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/apis/{api_id}/openapi": {
+      "get": {
+        "description": "Return the API description document, preferring Git over DB cache.\n\nGit is the configuration source of truth. ``api_catalog.openapi_spec`` is\ntreated only as a compatibility cache for legacy rows and never overrides a\nreadable ``tenants/{tenant}/apis/{api}/openapi.yaml`` file.",
+        "operationId": "get_api_openapi_spec",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "api_id",
+            "required": true,
+            "schema": {
+              "title": "Api Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIOpenAPISpecResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Api Openapi Spec",
+        "tags": [
+          "APIs"
         ]
       }
     },

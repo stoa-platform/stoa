@@ -9,6 +9,16 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      bench:
+        description: Isolated backend experiment
+        type: choice
+        options: [baseline, witness, outage]
+        required: true
+      probe:
+        description: Digest-checked external Bash witness
+        required: false
+        type: string
   workflow_call:
     inputs:
       revision:
@@ -328,9 +338,50 @@ jobs:
           printf 'DEMO_ADMIN_TOKEN=%s\n' "$token" >> "$GITHUB_ENV"
           printf 'GATEWAY_API_KEY=%s\n' "$GATEWAY_API_KEY" >> "$GITHUB_ENV"
 
+      - name: Record actual container pins and prepare isolated witness
+        working-directory: deploy/docker-compose
+        shell: python
+        run: |
+          import hashlib, json, os, re, subprocess
+          from pathlib import Path
+
+          assert os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+          assert os.environ["GITHUB_REF"] == "refs/heads/banc/cab-3026-negatif"
+          assert "${{ runner.environment }}" == "github-hosted"
+          args = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["inputs"]
+          mode = args["bench"]
+          if mode not in ("baseline", "witness", "outage"):
+              raise SystemExit("Unknown mode")
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          if mode != "baseline":
+              probe = args["probe"].encode()
+              if hashlib.sha256(probe).hexdigest() != "4f29ea2880ebfe6df48549d5b5a2e44f0e0f1468597157faa13b1b246cf3fdba":
+                  raise SystemExit("Unexpected external witness")
+              (tmp / "witness.bash").write_bytes(probe)
+          cmd = ["docker", "compose", "-f", "docker-compose.yml", "-f", "docker-compose.demo.yml", "--profile", "demo"]
+          ids = subprocess.check_output(cmd + ["ps", "--all", "--quiet"], text=True).split()
+          fmt = '{{index .Config.Labels "com.docker.compose.service"}} {{.Config.Image}}'
+          rows = subprocess.check_output(["docker", "inspect", "-f", fmt, *ids], text=True).splitlines()
+          if not rows or not all(re.fullmatch(r"[a-z0-9_-]+ [\w./:-]+@sha256:[a-f0-9]{64}", r) for r in rows):
+              raise SystemExit("Invalid image record")
+          for row in sorted(rows):
+              print("BENCH_IMAGE", row)
+          print("BENCH_MODE", mode)
+          with open("/tmp/bench-launch.sh", "x") as launch:
+              launch.write(r"""#!/usr/bin/env bash
+          set -eu
+          umask 077
+          if [[ $BENCH_MODE != baseline ]]; then export BASH_ENV="$RUNNER_TEMP/witness.bash"; fi
+          result=0
+          GITHUB_STEP_SUMMARY="$RUNNER_TEMP/bench-summary" bash --noprofile --norc -eo pipefail "$1" || result=$?
+          exit "$result"
+          """)
+
       - name: Run real demo smoke
-        shell: bash
+        shell: bash /tmp/bench-launch.sh {0}
         env:
+          BENCH_MODE: ${{ inputs.bench }}
+          BENCH_RUNNER: ${{ runner.environment }}
           # Control Plane stores {hostname}-{mode}-{environment}.
           GATEWAY_ID: gateway-demo-edge-mcp-dev
           ROUTE_SYNC_GRACE_SECS: "60"
@@ -527,8 +578,61 @@ jobs:
             fi
           done | tee -a "$RUNNER_TEMP/demo-smoke.log"
 
-      - name: Upload demo smoke logs
+      - name: Check sanitized fields before publishing the summary and artifact
+        id: audit
         if: always()
+        shell: python
+        env:
+          BENCH_MODE: ${{ inputs.bench }}
+          BENCH_RUNNER: ${{ runner.environment }}
+        run: |
+          import os, re
+          from pathlib import Path
+
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          mode = os.environ["BENCH_MODE"]
+          summary = (tmp / "bench-summary").read_text()
+          report = (tmp / "demo-smoke.log").read_text()
+          prefix = """## Demo Smoke (real)
+
+          | Field | Value |
+          |---|---|
+          | Identity | real Keycloak user |
+          | Command | `DEMO_UAC_CONTRACT=specs/uac/demo-httpbin.uac.json ./scripts/demo-smoke-test.sh --no-observability-ui` |
+          | GATEWAY_URL | `http://localhost:8081` |
+
+          ### Attestations
+          ```text
+          """
+          fields = (r"\[PASS\] (?:UAC|AT-(?:[0-5]|LLM|MCP))|\[FAIL\] Smoke exit code [0-9]+|"
+                    r"\[FAIL\] AT-MCP tools/call(?: HTTP=[0-9]{3})? after discovery|"
+                    r"\[WARN\] (?:Smoke warning|Check API lifecycle state|Missing OpenAPI spec|Check demo authentication)")
+          diag = (r"\[(?:control-plane-api|stoa-gateway|mock-backend|keycloak)\]|"
+                  r"[0-9]+ lines, [0-9]+ warning matches, [0-9]+ error matches|"
+                  r"connection refused|request timeout|tool policy load failed|logs unavailable|"
+                  r"(?:POST|GET) /(?:mcp|apis/demo-httpbin/get) HTTP=[1-5][0-9]{2}|"
+                  r"MCP lifetime=\d+s, budget=\d+s, elapsed=\d+s, remaining=\d+s")
+          if not summary.startswith(prefix) or not all(re.fullmatch(fields + "|" + diag, line) for line in report.splitlines()):
+              raise SystemExit("Report outside allowed fields")
+          expected = "".join(line + "\n" for line in report.splitlines() if re.fullmatch(fields, line))
+          if summary[len(prefix):] not in (expected, expected + "```\n"):
+              raise SystemExit("Summary outside allowed fields")
+          if re.search(r"(?i)session|bearer|authorization|eyJ|token|body=|[{}]", summary + report):
+              raise SystemExit("Unsafe export")
+          marker = tmp / "bench-result"
+          if mode == "baseline":
+              assert not marker.exists() and not (tmp / "bench-traps").exists()
+          else:
+              state = "stopped" if mode == "outage" else "running"
+              value = marker.read_text().strip()
+              if value != "BENCH main AT=MCP UAC=3/3 traps=clear functrace=restored mock-backend=running->" + state:
+                  raise SystemExit("Unconfirmed witness")
+              print(value)
+          Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(summary)
+          print("BENCH summary/report/diagnostics PASS")
+
+      - name: Upload demo smoke logs
+        if: always() && steps.audit.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: demo-smoke-${{ github.run_id }}-${{ github.run_attempt }}

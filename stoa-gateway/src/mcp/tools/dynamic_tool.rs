@@ -341,10 +341,9 @@ impl Tool for DynamicTool {
         // Tenant isolation: CRD namespace must match caller tenant
         // Public tools (catalog API bridge) skip this check
         if !self.public && ctx.tenant_id != self.tenant_id {
-            return Err(ToolError::PermissionDenied(format!(
-                "Tool {} not available for tenant {}",
-                self.name, ctx.tenant_id
-            )));
+            let name = &self.name;
+            warn!(tool = %name, caller = %ctx.tenant_id, owner = %self.tenant_id, "Tenant mismatch");
+            return Err(ToolError::NotFound(format!("Tool '{name}' not found")));
         }
 
         // CAB-2113 Phase 0: when a path pattern is attached, substitute `{name}`
@@ -698,7 +697,25 @@ pub(crate) mod tests {
 
         let result = tool.execute(json!({}), &ctx).await;
         assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("not available"));
+        assert!(matches!(result, Err(ToolError::NotFound(m)) if m == "Tool 'acme_tool' not found"));
+    }
+
+    #[tokio::test]
+    async fn regression_dynamic_tool_of_other_tenant_is_indistinguishable_from_unknown_tool() {
+        let server = orders_upstream().await;
+        let tool = tool_for_tenant("orders", "tenant-a", &server);
+        check_private(&tool, &server).await;
+        api_keys_received(&tool.into_public(), "probe", &server).await;
+    }
+
+    pub(crate) async fn check_private(tool: &dyn Tool, server: &wiremock::MockServer) {
+        let (owner, other) = (ctx_for_tenant("tenant-a"), ctx_for_tenant("probe"));
+        let err = tool.execute(json!({}), &other).await.unwrap_err();
+        let msg = format!("Tool '{}' not found", tool.name());
+        assert_eq!(err.to_string(), format!("Not found: {msg}"));
+        assert!(matches!(err, ToolError::NotFound(m) if m == msg));
+        assert!(server.received_requests().await.unwrap().is_empty());
+        tool.execute(json!({}), &owner).await.unwrap();
     }
 
     #[tokio::test]
@@ -1113,7 +1130,7 @@ pub(crate) mod tests {
     const ORDERS_KEY: &str = "mcp-tool:t1:t1_orders";
 
     /// Context of a caller from `tenant`, carrying a caller bearer.
-    fn ctx_for_tenant(tenant: &str) -> ToolContext {
+    pub(crate) fn ctx_for_tenant(tenant: &str) -> ToolContext {
         ToolContext {
             tenant_id: tenant.to_string(),
             user_id: None,

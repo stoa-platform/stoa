@@ -343,7 +343,7 @@ jobs:
             [[ ${private%/*} == "$RUNNER_TEMP" && ${private##*/} =~ ^demo-smoke\.[[:alnum:]]{8}$ && ! -L $private ]] || return 1
             # Include only files created here or by GNU mktemp in the smoke script.
             rm -f -- "$private"/{gateways.json,token.json,smoke.log,tmp.??????????}
-            rmdir -- "$private"
+            rmdir -- "$private" 2>/dev/null || true
           }
           trap cleanup EXIT
 
@@ -392,7 +392,7 @@ jobs:
           verify_smoke() {
             local rc=$1
             shift
-            awk -v rc="$rc" -v remaining="${remaining:-}" -v required="UAC $*" '
+            awk -v rc="$rc" -v remaining="${remaining:-}" -v required="$*" '
               BEGIN { count = split(required, ids, " ") }
               /^[[:space:]]*MOCK_MODE=none$/ { real = 1 }
               /^[[:space:]]*DRY_RUN_CONTRACT=0$/ { live = 1 }
@@ -480,16 +480,21 @@ jobs:
             started_at=$(date +%s)
             budget=$((deadline - started_at - 5))
             (( budget > 0 )) || fail "insufficient MCP token lifetime"
-            AT="$selector" TMPDIR="$private" DEMO_MCP_TOKEN="${mcp_token:?MCP invoker token required}" \
-              timeout --signal=TERM --kill-after=5s "${budget}s" ./scripts/demo-smoke-test.sh --no-observability-ui \
-              >"$SMOKE_LOG" 2>&1 || rc=$?
+            (
+              unset DEMO_MCP_TOKEN
+              if [[ $selector == MCP ]]; then
+                export DEMO_MCP_TOKEN="${mcp_token:?MCP invoker token required}"
+              fi
+              AT="$selector" TMPDIR="$private" \
+                timeout --signal=TERM --kill-after=5s "${budget}s" ./scripts/demo-smoke-test.sh --no-observability-ui
+            ) >"$SMOKE_LOG" 2>&1 || rc=$?
             finished_at=$(date +%s)
             remaining=$((deadline - finished_at))
             echo "MCP lifetime=${expires_in}s, budget=${budget}s, elapsed=$((finished_at - started_at))s, remaining=${remaining}s" | tee -a "$REPORT"
             verify_smoke "$rc" "$@"
             (( remaining > 0 )) || fail "MCP token safety margin exhausted"
           }
-          run_smoke "${AT%,MCP}" AT-0 AT-1 AT-2 AT-3 AT-4 AT-5 AT-LLM
+          run_smoke "${AT%,MCP}" UAC AT-0 AT-1 AT-2 AT-3 AT-4 AT-5 AT-LLM
           run_smoke MCP AT-MCP
           unset mcp_token
           echo '```' >> "$GITHUB_STEP_SUMMARY"

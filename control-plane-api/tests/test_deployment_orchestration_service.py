@@ -395,6 +395,38 @@ class TestDeploymentOrchestrationService:
             mock_deploy.assert_called_once_with(catalog.id, [gw_id])
 
     @pytest.mark.asyncio
+    async def test_regression_cab_2905_auto_deploy_skips_missing_api(self) -> None:
+        from src.services.deployment_orchestration_service import ApiNotFoundError, DeploymentOrchestrationService
+
+        svc = DeploymentOrchestrationService(AsyncMock())
+        api_id = "payments-v2"
+        tenant_id = "acme"
+
+        with (
+            patch.object(
+                svc,
+                "_resolve_api_catalog",
+                side_effect=ApiNotFoundError(f"API '{api_id}' not found for tenant '{tenant_id}'."),
+            ) as mock_resolve,
+            patch.object(svc, "_validate_gateways_for_env") as mock_validate,
+            patch.object(svc, "_preflight_gateway_ids") as mock_preflight,
+            patch.object(svc.deploy_svc, "deploy_api") as mock_deploy,
+        ):
+            result = await svc.auto_deploy_on_promotion(
+                api_id=api_id,
+                tenant_id=tenant_id,
+                target_environment="staging",
+                approved_by="admin",
+                gateway_ids=[uuid4()],
+            )
+
+        assert result == []
+        mock_resolve.assert_awaited_once_with(tenant_id, api_id)
+        mock_validate.assert_not_called()
+        mock_preflight.assert_not_called()
+        mock_deploy.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_auto_deploy_on_promotion_blocks_preflight_failure(self):
         """auto_deploy_on_promotion must not create deployments when adapter preflight fails."""
         from src.services.deployment_orchestration_service import DeploymentOrchestrationService

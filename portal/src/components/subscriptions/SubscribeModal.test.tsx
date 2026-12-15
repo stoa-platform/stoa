@@ -49,10 +49,10 @@ describe('SubscribeModal', () => {
       },
       isLoading: false,
     } as ReturnType<typeof useApplications>);
-    vi.mocked(useCreateApplication).mockReturnValue({
+    vi.mocked(useCreateApplication, { partial: true }).mockReturnValue({
       mutateAsync: mockMutateAsync,
       isPending: false,
-    } as ReturnType<typeof useCreateApplication>);
+    });
   });
 
   it('should return null when not open', () => {

@@ -1119,13 +1119,14 @@ async def validate_api_key(
 
     now = datetime.utcnow()
 
-    if subscription.expires_at and now > subscription.expires_at:
+    if subscription.expires_at and now >= subscription.expires_at:
         raise HTTPException(status_code=403, detail="Subscription expired")
 
     # Build result with grace period info
     result = {
         "valid": True,
         "subscription_id": str(subscription.id),
+        "expires_at": subscription.expires_at,
         "application_id": subscription.application_id,
         "application_name": subscription.application_name,
         "subscriber_id": subscription.subscriber_id,
@@ -1170,7 +1171,7 @@ async def validate_subscription_oauth(
     from datetime import datetime
 
     now = datetime.utcnow()
-    if subscription.expires_at and now > subscription.expires_at:
+    if subscription.expires_at and now >= subscription.expires_at:
         raise HTTPException(status_code=403, detail="Subscription expired")
 
     # Look up security_profile from portal application
@@ -1191,6 +1192,8 @@ async def validate_subscription_oauth(
     return SubscriptionValidateOAuthResponse(
         valid=True,
         subscription_id=str(subscription.id),
+        oauth_client_id=subscription.oauth_client_id,
+        expires_at=subscription.expires_at,
         application_id=subscription.application_id,
         application_name=subscription.application_name,
         subscriber_id=subscription.subscriber_id,

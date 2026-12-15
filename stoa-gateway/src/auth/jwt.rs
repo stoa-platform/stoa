@@ -371,7 +371,8 @@ pub(crate) mod tests {
         aud: String,
     }
 
-    async fn validator_against_test_key() -> (JwtValidator, String, wiremock::MockServer) {
+    pub(crate) async fn validator_against_test_key() -> (JwtValidator, String, wiremock::MockServer)
+    {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -473,7 +474,7 @@ pub(crate) mod tests {
         assert!(matches!(error, JwtError::InvalidIssuer { .. }));
     }
     include!("mcp_test_fixture.rs");
-    fn mint_tenant_payload(issuer: &str, extra: serde_json::Value) -> String {
+    pub(crate) fn mint_tenant_payload(issuer: &str, extra: serde_json::Value) -> String {
         let now = chrono::Utc::now().timestamp();
         let mut payload = serde_json::json!({"sub":"user", "iss":issuer, "aud":"stoa-caller", "iat":now, "exp":now+300,
             "realm_access":{"roles":["tenant-admin"]}});
@@ -925,7 +926,21 @@ pub(crate) mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_string("accepted"))
             .mount(&server)
             .await;
-        let mut state = crate::state::AppState::new(crate::config::Config::default());
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path(
+                "/v1/subscriptions/validate-subscription",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "valid": true, "tenant_id": "tenant-a", "api_id": "auth-orders",
+                "oauth_client_id": "orders-client", "expires_at": null
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut state = crate::state::AppState::new(crate::config::Config {
+            control_plane_url: Some(server.uri()),
+            ..Default::default()
+        });
         state.jwt_validator = Some(Arc::new(validator));
         // No contract_key and no jwt_validation policy: only `require_auth`
         // asks for caller authentication on this route.
@@ -949,7 +964,10 @@ pub(crate) mod tests {
         });
         let call = |tenant: &'static str| {
             let state = state.clone();
-            let token = mint_tenant_payload(&issuer, serde_json::json!({"tenant_id": tenant}));
+            let token = mint_tenant_payload(
+                &issuer,
+                serde_json::json!({"tenant_id": tenant, "azp": "orders-client"}),
+            );
             async move {
                 let request = axum::http::Request::builder()
                     .uri("/apis/tenant-a/auth-orders/ping")
@@ -967,7 +985,7 @@ pub(crate) mod tests {
             forwarded_credentials(&server).await.is_empty(),
             "a token of another tenant must not reach the backend"
         );
-        // A token of the route tenant is accepted and reaches the backend.
+        // A subscribed caller of the route tenant is accepted and reaches the backend.
         assert_eq!(call("tenant-a").await, axum::http::StatusCode::OK);
         assert_eq!(forwarded_credentials(&server).await.len(), 1);
     }

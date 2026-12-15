@@ -5,10 +5,14 @@
 //!
 //! Flow: JWT validated → extract `azp` → check subscription cache → call CP API if miss.
 
+use super::validation_cache::{Cached, ValidationExpiry};
 use moka::sync::Cache;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tracing::debug;
+
+/// Maximum revocation delay for JWT and API key subscription checks.
+pub const SUBSCRIPTION_CACHE_TTL: Duration = Duration::from_secs(300);
 
 /// Cached subscription info returned by the Control Plane API.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,7 +33,7 @@ pub struct SubscriptionInfo {
 ///
 /// Reuses the shared `reqwest::Client` from AppState (Council adjustment #6).
 pub struct SubscriptionValidator {
-    cache: Cache<String, SubscriptionInfo>,
+    cache: Cache<String, Cached<SubscriptionInfo>>,
     control_plane_url: String,
     http_client: reqwest::Client,
 }
@@ -38,7 +42,7 @@ impl SubscriptionValidator {
     /// Create a new validator. `http_client` should be the shared pooled client from AppState.
     pub fn new(control_plane_url: String, http_client: reqwest::Client) -> Self {
         let cache = Cache::builder()
-            .time_to_live(Duration::from_secs(300))
+            .expire_after(ValidationExpiry)
             .max_capacity(10_000)
             .build();
 
@@ -59,40 +63,35 @@ impl SubscriptionValidator {
     ) -> Result<SubscriptionInfo, SubscriptionError> {
         let cache_key = format!("{}:{}", oauth_client_id, api_id);
 
-        // Check cache
-        if let Some(info) = self.cache.get(&cache_key) {
-            debug!(
-                oauth_client_id = %oauth_client_id,
-                api_id = %api_id,
-                "Subscription cache hit"
-            );
-            if info.valid {
-                return Ok(info);
-            } else {
+        if let Some(entry) = self.cache.get(&cache_key) {
+            if entry.is_live() {
+                let info = entry.value;
+                if info.valid && info.oauth_client_id == oauth_client_id && info.api_id == api_id {
+                    debug!("Subscription cache hit");
+                    return Ok(info);
+                }
                 return Err(SubscriptionError::NoActiveSubscription);
             }
+            self.cache.invalidate(&cache_key);
         }
 
-        // Call Control Plane
-        let info = self
+        let entry = self
             .validate_with_control_plane(oauth_client_id, api_id)
             .await?;
-
-        // Cache result (both valid and invalid to avoid repeated lookups)
-        self.cache.insert(cache_key, info.clone());
-
-        if info.valid {
-            Ok(info)
-        } else {
-            Err(SubscriptionError::NoActiveSubscription)
+        if !entry.is_live() {
+            return Err(SubscriptionError::NoActiveSubscription);
         }
+        if entry.cacheable {
+            self.cache.insert(cache_key, entry.clone());
+        }
+        Ok(entry.value)
     }
 
     async fn validate_with_control_plane(
         &self,
         oauth_client_id: &str,
         api_id: &str,
-    ) -> Result<SubscriptionInfo, SubscriptionError> {
+    ) -> Result<Cached<SubscriptionInfo>, SubscriptionError> {
         if self.control_plane_url.is_empty() {
             return Err(SubscriptionError::ConfigError(
                 "Control Plane URL not configured".into(),
@@ -123,23 +122,24 @@ impl SubscriptionValidator {
                 .await
                 .map_err(|e| SubscriptionError::ParseError(e.to_string()))?;
 
-            Ok(SubscriptionInfo {
-                valid: cp_resp
-                    .get("valid")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
-                subscription_id: cp_resp
-                    .get("subscription_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                tenant_id: cp_resp
-                    .get("tenant_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                api_id: api_id.to_string(),
-                oauth_client_id: oauth_client_id.to_string(),
+            let client = cp_resp["oauth_client_id"].as_str().unwrap_or_default();
+            let api = cp_resp["api_id"].as_str().unwrap_or_default();
+            if cp_resp["valid"] != true
+                || client.trim().is_empty()
+                || client != oauth_client_id
+                || api != api_id
+            {
+                return Err(SubscriptionError::NoActiveSubscription);
+            }
+            let info = SubscriptionInfo {
+                valid: true,
+                subscription_id: cp_resp["subscription_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .into(),
+                tenant_id: cp_resp["tenant_id"].as_str().unwrap_or_default().into(),
+                api_id: api.into(),
+                oauth_client_id: client.into(),
                 rate_limit: cp_resp
                     .get("rate_limit")
                     .and_then(|v| v.as_u64())
@@ -149,18 +149,11 @@ impl SubscriptionValidator {
                     .and_then(|v| v.as_str())
                     .unwrap_or("oauth2_public")
                     .to_string(),
-            })
+            };
+            Cached::from_response(info, &cp_resp)
+                .map_err(|reason| SubscriptionError::ParseError(reason.into()))
         } else if status.as_u16() == 403 || status.as_u16() == 404 {
-            // No active subscription or expired — cache as invalid
-            Ok(SubscriptionInfo {
-                valid: false,
-                subscription_id: String::new(),
-                tenant_id: String::new(),
-                api_id: api_id.to_string(),
-                oauth_client_id: oauth_client_id.to_string(),
-                rate_limit: None,
-                security_profile: String::new(),
-            })
+            Err(SubscriptionError::NoActiveSubscription)
         } else {
             Err(SubscriptionError::ControlPlaneError(format!(
                 "Unexpected status: {}",
@@ -211,6 +204,36 @@ pub enum SubscriptionError {
 mod tests {
     use super::*;
 
+    fn cached(info: SubscriptionInfo) -> Cached<SubscriptionInfo> {
+        Cached::from_response(info, &serde_json::json!({"expires_at": null})).unwrap()
+    }
+
+    #[tokio::test]
+    async fn regression_oauth_requires_the_returned_client_and_live_subscription() {
+        use serde_json::json;
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        for fields in [
+            json!({}),
+            json!({"oauth_client_id": "different"}),
+            json!({"oauth_client_id": "caller", "expires_at": "2020-01-01T00:00:00Z"}),
+        ] {
+            let server = MockServer::start().await;
+            let mut body = json!({"valid": true, "tenant_id": "demo", "api_id": "orders"});
+            body.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+            let validator = SubscriptionValidator::new(server.uri(), reqwest::Client::new());
+            assert!(validator.validate("caller", "orders").await.is_err());
+            validator.cache.run_pending_tasks();
+            assert_eq!(validator.cache_size(), 0);
+        }
+    }
+
     #[test]
     fn test_cache_creation() {
         let validator =
@@ -243,13 +266,13 @@ mod tests {
         };
 
         let cache_key = "kc-client-123:api-weather".to_string();
-        validator.cache.insert(cache_key.clone(), info.clone());
+        validator.cache.insert(cache_key.clone(), cached(info));
         validator.cache.run_pending_tasks();
 
         assert_eq!(validator.cache_size(), 1);
         let cached = validator.cache.get(&cache_key).expect("should be cached");
-        assert!(cached.valid);
-        assert_eq!(cached.subscription_id, "sub-1");
+        assert!(cached.value.valid);
+        assert_eq!(cached.value.subscription_id, "sub-1");
     }
 
     #[test]
@@ -269,7 +292,7 @@ mod tests {
 
         validator
             .cache
-            .insert("kc-client-123:api-weather".into(), info);
+            .insert("kc-client-123:api-weather".into(), cached(info));
         validator.cache.run_pending_tasks();
         assert_eq!(validator.cache_size(), 1);
 
@@ -324,7 +347,7 @@ mod tests {
         };
         validator
             .cache
-            .insert("kc-client-123:api-weather".into(), info);
+            .insert("kc-client-123:api-weather".into(), cached(info));
 
         // Should return from cache without hitting CP API
         let result = validator.validate("kc-client-123", "api-weather").await;
@@ -351,7 +374,7 @@ mod tests {
         };
         validator
             .cache
-            .insert("unknown-client:api-weather".into(), info);
+            .insert("unknown-client:api-weather".into(), cached(info));
 
         // Should return NoActiveSubscription from cache
         let result = validator.validate("unknown-client", "api-weather").await;
@@ -378,7 +401,7 @@ mod tests {
         };
         validator
             .cache
-            .insert("kc-fapi-client:api-banking".into(), info);
+            .insert("kc-fapi-client:api-banking".into(), cached(info));
 
         let result = validator.validate("kc-fapi-client", "api-banking").await;
         assert!(result.is_ok());

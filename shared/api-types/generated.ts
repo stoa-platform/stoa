@@ -6309,6 +6309,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tenants/{tenant_id}/apis/{api_id}/openapi": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Api Openapi Spec
+         * @description Return the API description document, preferring Git over DB cache.
+         *
+         *     Git is the configuration source of truth. ``api_catalog.openapi_spec`` is
+         *     treated only as a compatibility cache for legacy rows and never overrides a
+         *     readable ``tenants/{tenant}/apis/{api}/openapi.yaml`` file.
+         */
+        get: operations["get_api_openapi_spec"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tenants/{tenant_id}/apis/{api_id}/versions": {
         parameters: {
             query?: never;
@@ -9410,6 +9434,33 @@ export interface components {
             tenant_name?: string | null;
             /** Version */
             version: string;
+        };
+        /** APIOpenAPISpecResponse */
+        APIOpenAPISpecResponse: {
+            /**
+             * Format
+             * @default unknown
+             * @enum {string}
+             */
+            format: "openapi" | "swagger" | "unknown";
+            /** Git Commit Sha */
+            git_commit_sha?: string | null;
+            /** Git Path */
+            git_path: string;
+            /**
+             * Is Authoritative
+             * @default false
+             */
+            is_authoritative: boolean;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "git" | "db_cache" | "generated_fallback";
+            /** Spec */
+            spec: {
+                [key: string]: unknown;
+            };
         };
         /** APIResponse */
         APIResponse: {
@@ -33014,6 +33065,38 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_openapi_spec: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenant_id: string;
+                api_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIOpenAPISpecResponse"];
+                };
             };
             /** @description Validation Error */
             422: {

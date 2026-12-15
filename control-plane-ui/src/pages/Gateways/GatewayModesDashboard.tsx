@@ -229,7 +229,7 @@ export function GatewayModesDashboard() {
           STOA Gateway Architecture (ADR-024)
         </h2>
         <div className="prose prose-sm text-neutral-600 dark:text-neutral-400">
-          <p>The STOA Gateway uses a unified architecture with 5 runtime modes:</p>
+          <p>This dashboard shows four STOA Gateway runtime modes and the STOA Link agent.</p>
           <ul className="mt-2 space-y-1">
             <li>
               <strong className="text-neutral-900 dark:text-white">Edge MCP:</strong> Native MCP

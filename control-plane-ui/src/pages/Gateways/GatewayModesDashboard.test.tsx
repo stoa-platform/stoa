@@ -155,6 +155,11 @@ describe('GatewayModesDashboard', () => {
       name: 'STOA Gateway Architecture (ADR-024)',
     });
     const architecture = within(architectureTitle.parentElement!);
+    expect(
+      architecture.getByText(
+        'This dashboard shows four STOA Gateway runtime modes and the STOA Link agent.'
+      )
+    ).toBeVisible();
     const linkEntry = architecture.getByText('STOA Link:').closest('li');
     const sidecarEntry = architecture.getByText('Sidecar runtime:').closest('li');
     expect(linkEntry).not.toBe(sidecarEntry);

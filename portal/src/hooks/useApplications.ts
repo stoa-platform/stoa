@@ -6,7 +6,7 @@
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { applicationsService, ListApplicationsParams } from '../services/applications';
-import { usePortalEnvironment } from '../contexts/EnvironmentContext';
+import { usePortalEnvironment, type PortalEnvironment } from '../contexts/EnvironmentContext';
 import type { Application, ApplicationCreateRequest, PaginatedResponse } from '../types';
 
 /**
@@ -39,12 +39,13 @@ export function useApplication(id: string | undefined) {
  */
 export function useCreateApplication() {
   const queryClient = useQueryClient();
+  const { activeEnvironment } = usePortalEnvironment();
 
-  return useMutation<Application, Error, ApplicationCreateRequest>({
+  return useMutation<Application, Error, ApplicationCreateRequest, PortalEnvironment>({
     mutationFn: (data) => applicationsService.createApplication(data),
-    onSuccess: () => {
-      // Invalidate applications list
-      queryClient.invalidateQueries({ queryKey: ['applications'] });
+    onMutate: () => activeEnvironment,
+    onSuccess: (_application, _request, environment) => {
+      queryClient.invalidateQueries({ queryKey: [environment, 'applications'] });
     },
   });
 }

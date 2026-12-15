@@ -44538,6 +44538,77 @@
         ]
       }
     },
+    "/v1/portal/plans/{tenant_id}": {
+      "get": {
+        "description": "List active subscription plans for a provider tenant visible in Portal.\n\nThe admin plans endpoint remains tenant-scoped. Portal users can browse\ncross-tenant APIs, so they also need read-only access to the active plans\nfor tenants that expose at least one visible Portal API.",
+        "operationId": "list_portal_plans",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Page Size",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Portal Plans",
+        "tags": [
+          "Portal"
+        ]
+      }
+    },
     "/v1/proxy-backends": {
       "get": {
         "description": "List all registered proxy backends.",

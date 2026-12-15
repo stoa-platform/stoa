@@ -73,6 +73,9 @@ describe('GatewayModesDashboard', () => {
       'Shadow',
       'STOA Link',
     ]);
+    for (const title of titles) {
+      expect(title).toBeVisible();
+    }
   });
 
   it('shows mode descriptions', async () => {
@@ -123,9 +126,17 @@ describe('GatewayModesDashboard', () => {
         'STOA Link is a lightweight agent that links third-party gateways to the STOA Control Plane.'
       )
     ).toBeVisible();
-    expect(link.getByRole('link', { name: 'View STOA Link gateways →' })).toHaveAttribute(
+    const linkFilter = link.getByRole('link', { name: 'View STOA Link gateways →' });
+    expect(linkFilter).toBeVisible();
+    expect(linkFilter).toHaveAttribute('href', '/gateways?mode=connect');
+
+    const sidecar = within(sidecarCard);
+    expect(
+      sidecar.getByText('Policy enforcement runtime for proven same-pod Kubernetes sidecars')
+    ).toBeVisible();
+    expect(sidecar.getByRole('link', { name: 'View Sidecar runtime gateways →' })).toHaveAttribute(
       'href',
-      '/gateways?mode=connect'
+      '/gateways?mode=sidecar'
     );
 
     const architectureTitle = screen.getByRole('heading', {
@@ -133,11 +144,14 @@ describe('GatewayModesDashboard', () => {
       name: 'STOA Gateway Architecture (ADR-024)',
     });
     const architecture = within(architectureTitle.parentElement!);
-    expect(architecture.getByText('STOA Link:').closest('li')).toHaveTextContent(
+    const linkEntry = architecture.getByText('STOA Link:').closest('li');
+    const sidecarEntry = architecture.getByText('Sidecar runtime:').closest('li');
+    expect(linkEntry).not.toBe(sidecarEntry);
+    expect(linkEntry).toHaveTextContent(
       'STOA Link: A lightweight agent that links third-party gateways (Kong, Gravitee, webMethods) ' +
         'to the STOA Control Plane. It is distinct from the same-pod Kubernetes sidecar runtime.'
     );
-    expect(architecture.getByText('Sidecar runtime:').closest('li')).toHaveTextContent(
+    expect(sidecarEntry).toHaveTextContent(
       'Sidecar runtime: Policy enforcement for same-pod Kubernetes sidecars'
     );
     expect(container).not.toHaveTextContent('Connect');

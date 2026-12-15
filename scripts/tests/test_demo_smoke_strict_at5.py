@@ -34,8 +34,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/metrics":
             self._send(200, b"\n" if case == "mock" else METRICS)
         elif path == "/apis/demo-api-smoke/get":
-            request_id = {"no_request_id": None, "placeholder": "n/a"}.get(case, REQUEST_ID)
-            self._send(200, b"{}", request_id)
+            self._send(200, b"{}", json.loads(os.environ["STUB_REQUEST_IDS"]))
         elif path.endswith("/lifecycle/drafts"):
             self._send(201, b'{"api_id":"stub-api"}')
         elif path.endswith("/applications"):
@@ -45,11 +44,11 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(200, b"{}")
 
-    def _send(self, status, body, request_id=None):
+    def _send(self, status, body, request_ids=()):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
-        if request_id:
-            self.send_header("X-Stoa-Request-Id", request_id)
+        for index, value in enumerate(request_ids):
+            self.send_header("X-Stoa-Request-Id" if index else "x-STOA-Request-ID", value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -94,9 +93,13 @@ def run_smoke(tmp_path):
     log_file = tmp_path / "gateway.log"
     log_file.write_text("noise\n")
 
-    def run(case, *, log_cmd=None):
+    def run(case, *, log_cmd=None, request_ids=None, logs=None):
         simulated = case == "mock"
-        if case == "pass":
+        if request_ids is None:
+            request_ids = {"no_request_id": [], "placeholder": ["n/a"]}.get(case, [REQUEST_ID])
+        if logs is not None:
+            log_file.write_text(logs)
+        elif case == "pass":
             log_file.write_text(f"request_id={REQUEST_ID}\n")
         elif case == "other_id":
             log_file.write_text(f"request_id={REQUEST_ID}-other\n")
@@ -113,13 +116,15 @@ def run_smoke(tmp_path):
             "GATEWAY_METRICS_URL": f"{base}/metrics",
             "OBS_VISIBILITY_CHECK": "off",
             "MOCK_MODE": "all" if simulated else "none",
+            "STOA_DISABLE_AUTH": "false",
             "STUB_AT5_CASE": case,
+            "STUB_REQUEST_IDS": json.dumps(request_ids),
         }
         if case == "skipped":
             env["AT"] = "5"
         if case == "unavailable":
             log_cmd = "false"
-        elif case != "compose_logs":
+        elif case != "compose_logs" and log_cmd is None:
             log_cmd = "false" if simulated else f"cat {shlex.quote(str(log_file))}"
         if log_cmd is not None:
             env["GATEWAY_LOG_CMD"] = log_cmd

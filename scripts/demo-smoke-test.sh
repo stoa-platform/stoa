@@ -127,6 +127,8 @@ check_deps() {
     local missing=0
 # shellcheck source=scripts/lib/secret-input.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/lib/secret-input.sh"
+# shellcheck source=scripts/lib/request-id.sh
+source "$SCRIPT_DIR/lib/request-id.sh"
     for cmd in curl jq; do
         if ! command -v "$cmd" >/dev/null 2>&1; then
             echo "missing: $cmd" >&2
@@ -639,9 +641,9 @@ at4_gateway_call() {
     done
 
     if [[ "$status" == "200" ]]; then
-        LAST_REQUEST_ID="$(grep -i '^x-stoa-request-id:' "$hdr_file" | awk '{print $2}' | tr -d '\r' || true)"
-        # Match the gateway's request ID alphabet and length, rejecting placeholders and duplicates.
-        if ! mock_allowed && [[ ! "$LAST_REQUEST_ID" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+        if mock_allowed; then
+            LAST_REQUEST_ID="$(grep -i '^x-stoa-request-id:' "$hdr_file" | awk '{print $2}' | tr -d '\r' || true)"
+        elif ! LAST_REQUEST_ID="$(read_request_id "$hdr_file")"; then
             record "AT-4" "FAIL" "${DEMO_ENDPOINT_METHOD} ${DEMO_GATEWAY_PATH} HTTP 200, no request ID header or invalid ID"
             rm -f "$hdr_file" "$body_file"
             return 1
@@ -751,20 +753,16 @@ at5_observable() {
     else
         local log_output=""
         if [[ -n "${GATEWAY_LOG_CMD:-}" ]]; then
-            if ! log_output="$(cd -- "$REPO_ROOT/deploy/docker-compose" && bash -c "$GATEWAY_LOG_CMD" 2>&1)"; then
-                record "AT-5" "FAIL" "gateway log source unavailable (${GATEWAY_LOG_CMD})"
-                return 1
-            fi
             log_proof="request_id matched in gateway logs"
+            log_output="$(cd -- "$REPO_ROOT/deploy/docker-compose" 2>/dev/null && bash -c "$GATEWAY_LOG_CMD" 2>/dev/null)"
         else
-            if ! log_output="$(demo_compose logs --no-log-prefix stoa-gateway 2>&1)"; then
-                record "AT-5" "FAIL" "gateway log source unavailable (demo_compose logs --no-log-prefix stoa-gateway)"
-                return 1
-            fi
             log_proof="request_id matched in docker logs"
-        fi
-        # Compare whole IDs in both structured JSON and plain-text logs.
-        if ! LC_ALL=C tr -cs 'A-Za-z0-9._-' '\n' <<< "$log_output" | grep -Fx -- "$LAST_REQUEST_ID" >/dev/null; then
+            log_output="$(demo_compose logs --no-log-prefix stoa-gateway 2>/dev/null)"
+        fi || {
+            record "AT-5" "FAIL" "gateway log source unavailable"
+            return 1
+        }
+        if ! logs_contain_request_id "$LAST_REQUEST_ID" <<< "$log_output"; then
             record "AT-5" "FAIL" "request id not found in gateway logs"
             return 1
         fi

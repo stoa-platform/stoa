@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import { createAuthMock } from '../../test/helpers';
 import { useAuth } from '../../contexts/AuthContext';
 import type { PersonaRole } from '../../test/helpers';
@@ -65,13 +65,14 @@ describe('GatewayModesDashboard', () => {
 
   it('shows all five gateway modes', async () => {
     renderComponent();
-    await waitFor(() => {
-      expect(screen.getByText('Edge MCP')).toBeInTheDocument();
-    });
-    expect(screen.getByText('Sidecar runtime')).toBeInTheDocument();
-    expect(screen.getByText('Proxy')).toBeInTheDocument();
-    expect(screen.getByText('Shadow')).toBeInTheDocument();
-    expect(screen.getByText('Connect')).toBeInTheDocument();
+    const titles = await screen.findAllByRole('heading', { level: 3 });
+    expect(titles.map((title) => title.textContent)).toEqual([
+      'Edge MCP',
+      'Sidecar runtime',
+      'Proxy',
+      'Shadow',
+      'STOA Link',
+    ]);
   });
 
   it('shows mode descriptions', async () => {
@@ -108,15 +109,49 @@ describe('GatewayModesDashboard', () => {
     });
   });
 
-  it('shows connect mode stats from API', async () => {
-    renderComponent();
-    await waitFor(() => {
-      expect(screen.getByText('Connect')).toBeInTheDocument();
+  it('shows STOA Link for the connect agent and preserves its filter and stats', async () => {
+    const { container } = renderComponent();
+    const linkTitle = await screen.findByRole('heading', { level: 3, name: 'STOA Link' });
+    const sidecarTitle = screen.getByRole('heading', { level: 3, name: 'Sidecar runtime' });
+    const linkCard = linkTitle.closest<HTMLElement>('div:has(a)')!;
+    const sidecarCard = sidecarTitle.closest<HTMLElement>('div:has(a)')!;
+    expect(linkCard).not.toBe(sidecarCard);
+
+    const link = within(linkCard);
+    expect(
+      link.getByText(
+        'STOA Link is a lightweight agent that links third-party gateways to the STOA Control Plane.'
+      )
+    ).toBeVisible();
+    expect(link.getByRole('link', { name: 'View STOA Link gateways →' })).toHaveAttribute(
+      'href',
+      '/gateways?mode=connect'
+    );
+
+    const architectureTitle = screen.getByRole('heading', {
+      level: 2,
+      name: 'STOA Gateway Architecture (ADR-024)',
     });
-    // Connect has 3 total instances in mock data
-    const connectLink = screen.getByText('View Connect gateways →');
-    expect(connectLink).toBeInTheDocument();
-    expect(connectLink.closest('a')).toHaveAttribute('href', '/gateways?mode=connect');
+    const architecture = within(architectureTitle.parentElement!);
+    expect(architecture.getByText('STOA Link:').closest('li')).toHaveTextContent(
+      'STOA Link: A lightweight agent that links third-party gateways (Kong, Gravitee, webMethods) ' +
+        'to the STOA Control Plane. It is distinct from the same-pod Kubernetes sidecar runtime.'
+    );
+    expect(architecture.getByText('Sidecar runtime:').closest('li')).toHaveTextContent(
+      'Sidecar runtime: Policy enforcement for same-pod Kubernetes sidecars'
+    );
+    expect(container).not.toHaveTextContent('Connect');
+
+    function expectStats(card: HTMLElement, expected: Record<string, number>) {
+      const { getByText } = within(card);
+      for (const [label, value] of Object.entries(expected)) {
+        expect(getByText(label).previousElementSibling?.textContent).toBe(String(value));
+      }
+    }
+
+    expectStats(linkCard, { instances: 3, online: 3, degraded: 0, offline: 0 });
+    expectStats(sidecarCard, { instances: 3, online: 2, degraded: 0, offline: 1 });
+    expect(screen.getByText('Total STOA Gateways').nextElementSibling?.textContent).toBe('13');
   });
 
   describe.each<PersonaRole>(['cpi-admin', 'tenant-admin', 'devops', 'viewer'])(

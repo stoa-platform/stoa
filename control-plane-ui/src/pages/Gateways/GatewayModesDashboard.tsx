@@ -53,8 +53,9 @@ const modeConfigs: ModeConfig[] = [
   },
   {
     id: 'connect',
-    name: 'Connect',
-    description: 'Lightweight agent bridging third-party gateways to the Control Plane',
+    name: 'STOA Link',
+    description:
+      'STOA Link is a lightweight agent that links third-party gateways to the STOA Control Plane.',
     icon: 'M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1',
     color: 'text-teal-600',
     bgColor: 'bg-teal-50 dark:bg-teal-950/30',
@@ -247,8 +248,9 @@ export function GatewayModesDashboard() {
               observation for auto-generating API contracts
             </li>
             <li>
-              <strong className="text-neutral-900 dark:text-white">Connect:</strong> Lightweight
-              agent bridging third-party gateways (Kong, Gravitee, webMethods) to the Control Plane
+              <strong className="text-neutral-900 dark:text-white">STOA Link:</strong> A lightweight
+              agent that links third-party gateways (Kong, Gravitee, webMethods) to the STOA Control
+              Plane. It is distinct from the same-pod Kubernetes sidecar runtime.
             </li>
           </ul>
         </div>

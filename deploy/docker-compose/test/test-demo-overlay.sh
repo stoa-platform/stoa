@@ -62,12 +62,12 @@ render_config() {
 }
 
 namespace=ghcr.io/stoa-platform
-gateway_image=stoa-gateway:0.9.57@sha256:20a6ad4633a8eb1118fbe9d91320c73e35c460fafaa7bbc08a1ec3c11de56449
+gateway_image=stoa-gateway:0.9.60@sha256:9da3af1189afad2a0f27b6b9ac1a444879489805a7b0042aad8ab371fad909a3
 render_config demo | jq -e --arg namespace "$namespace" --arg gateway_image "$gateway_image" '
   .services
   | {
-      "db-migrate": "control-plane-api:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:e2bc2e0e9e8e09e9271addd1f0eae60da15663cdddefd3e75daded65b8b07207",
-      "control-plane-api": "control-plane-api:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:e2bc2e0e9e8e09e9271addd1f0eae60da15663cdddefd3e75daded65b8b07207",
+      "db-migrate": "control-plane-api:1.20.0@sha256:0d5ffa811da98f1fedb2470ed741352f3cb6587360c80a628c5b500a00beb575",
+      "control-plane-api": "control-plane-api:1.20.0@sha256:0d5ffa811da98f1fedb2470ed741352f3cb6587360c80a628c5b500a00beb575",
       "control-plane-ui": "control-plane-ui:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:bde502ba448b51941137c446df311023359fba7597843251a2ee12c933e822e7",
       "portal": "portal:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:4900deb20db7d2a2de8cc9db5844918ffe5e978fc215c28bab8b41d0b4e94ca0",
       "stoa-gateway": $gateway_image,
@@ -125,7 +125,7 @@ render_config demo -f docker-compose.demo-ecr.yml | jq -e '
 ' >/dev/null
 
 # Signed tool policy wiring: one private key per runtime, no bypass.
-api_image=$namespace/control-plane-api:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:e2bc2e0e9e8e09e9271addd1f0eae60da15663cdddefd3e75daded65b8b07207
+api_image=$namespace/control-plane-api:1.20.0@sha256:0d5ffa811da98f1fedb2470ed741352f3cb6587360c80a628c5b500a00beb575
 server_id=6e2f8c1a-4d3b-4f7e-9a15-0c8b7d6e5f42
 render_config demo | jq -e --arg api_image "$api_image" --arg server_id "$server_id" \
   --arg contract_source "$(pwd -P)/.demo-runtime/uac-contracts.json" '

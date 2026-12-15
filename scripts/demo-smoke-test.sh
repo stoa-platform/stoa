@@ -11,6 +11,7 @@
 #   MOCK_MODE=all ./scripts/demo-smoke-test.sh        # run explicit mocks; verdict MOCK_PASS, not DEMO READY
 #   AT=1,2,3 ./scripts/demo-smoke-test.sh             # run subset of AT steps
 #   AT=MCP ./scripts/demo-smoke-test.sh               # attest only the deployed MCP tool
+#   AT=1,2,3,4,4b ./scripts/demo-smoke-test.sh        # 4b requires 401 for missing and invalid credentials
 #
 # Env vars (with defaults):
 #   API_URL              http://localhost:8000
@@ -101,6 +102,7 @@ MOCK_USED=0
 
 # Collected during steps, used by later steps
 API_ID=""
+CATALOG_ID=""
 APP_ID=""
 SUBSCRIPTION_ID=""
 API_KEY=""
@@ -454,19 +456,29 @@ at2_provision_route() {
 
     # Wait for route to appear in gateway route table (polling via cp-api internal)
     local elapsed=0
-    local route_ready=0
+    local route="" id
     while [[ $elapsed -lt $ROUTE_SYNC_GRACE_SECS ]]; do
         http_call GET "${API_URL}/v1/internal/gateways/routes?gateway_name=${gateway_name}"
-        if [[ "$HTTP_STATUS" == "200" ]] && jq -e --arg api "$API_ID" --arg deployment "$DEPLOYMENT_ID" \
-            '.[]? | select(.api_id == $api and .deployment_id == $deployment)' >/dev/null 2>&1 <<< "$HTTP_BODY"; then
-            route_ready=1
+        if [[ "$HTTP_STATUS" == "200" ]] && route="$(jq -ec --arg api "$API_ID" --arg deployment "$DEPLOYMENT_ID" \
+            --arg tenant "$TENANT_ID" '.[]? | select(.tenant_id == $tenant and .api_id == $api and .deployment_id == $deployment)' \
+            2>/dev/null <<< "$HTTP_BODY")"; then
+            if ! jq -e '.require_auth == true' >/dev/null <<< "$route"; then
+                record "AT-2" "FAIL" "expected require_auth=true for deployment ${DEPLOYMENT_ID}"
+                return 1
+            fi
+            id="$(jq -r '.id // empty' <<< "$route")"
+            if [[ ! "$id" =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]; then
+                record "AT-2" "FAIL" "invalid catalog UUID for deployment ${DEPLOYMENT_ID}"
+                return 1
+            fi
+            CATALOG_ID="$id"
             break
         fi
         sleep 2
         elapsed=$((elapsed + 2))
     done
 
-    if [[ "$route_ready" != "1" ]]; then
+    if [[ -z "$CATALOG_ID" ]]; then
         if mock_allowed; then
             record "AT-2" "MOCK" "route not synced in ${ROUTE_SYNC_GRACE_SECS}s (accepted in mock_mode=${MOCK_MODE})"
             return 0
@@ -475,7 +487,7 @@ at2_provision_route() {
         return 1
     fi
 
-    record "AT-2" "PASS" "DEPLOYMENT_ID=${DEPLOYMENT_ID}, route synced in ~${elapsed}s"
+    record "AT-2" "PASS" "DEPLOYMENT_ID=${DEPLOYMENT_ID}, CATALOG_ID=${CATALOG_ID}, require_auth=true, route synced in ~${elapsed}s"
     return 0
 }
 
@@ -488,6 +500,21 @@ at3_subscription() {
 
     if [[ -z "$API_ID" ]]; then
         record "AT-3" "FAIL" "API_ID empty"
+        return 1
+    fi
+
+    local -r mock_key="stoa_mock_demokey"
+    # The gateway checks subscriptions against route.id, not the REST slug.
+    local subscription_api_id="$CATALOG_ID"
+    if ! at_filter_match 2; then
+        subscription_api_id="$API_ID"  # Standalone AT-3 has no deployment to look up.
+    elif [[ -z "$subscription_api_id" ]]; then
+        if mock_allowed; then
+            API_KEY="$mock_key"
+            record "AT-3" "MOCK" "no catalog route, mocked key"
+            return 0
+        fi
+        record "AT-3" "FAIL" "no catalog route from AT-2"
         return 1
     fi
 
@@ -506,7 +533,7 @@ JSON
         if mock_allowed; then
             APP_ID="mock-app-id"
             SUBSCRIPTION_ID="mock-sub-id"
-            API_KEY="stoa_mock_demokey"
+            API_KEY="$mock_key"
             record "AT-3" "MOCK" "HTTP=${HTTP_STATUS}, mocked app+sub+key"
             return 0
         fi
@@ -531,11 +558,11 @@ JSON
     fi
 
     # Step 2: subscribe (single-shot endpoint)
-    http_call POST "${API_URL}/v1/tenants/${TENANT_ID}/applications/${APP_ID}/subscribe/${API_ID}" ""
+    http_call POST "${API_URL}/v1/tenants/${TENANT_ID}/applications/${APP_ID}/subscribe/${subscription_api_id}" ""
     resp="$HTTP_BODY"
     if [[ "$HTTP_STATUS" != "201" && "$HTTP_STATUS" != "200" ]]; then
         # fallback to /v1/subscriptions
-        body="{\"application_id\":\"${APP_ID}\",\"api_id\":\"${API_ID}\",\"plan\":\"free\"}"
+        body="{\"application_id\":\"${APP_ID}\",\"api_id\":\"${subscription_api_id}\",\"plan\":\"free\"}"
         http_call POST "${API_URL}/v1/subscriptions" "$body"
         resp="$HTTP_BODY"
     fi
@@ -543,7 +570,7 @@ JSON
     if [[ "$HTTP_STATUS" != "201" && "$HTTP_STATUS" != "200" ]]; then
         if mock_allowed; then
             SUBSCRIPTION_ID="mock-sub-id"
-            API_KEY="stoa_mock_demokey"
+            API_KEY="$mock_key"
             record "AT-3" "MOCK" "HTTP=${HTTP_STATUS}, mocked sub+key"
             return 0
         fi
@@ -633,6 +660,32 @@ at4_gateway_call() {
     record "AT-4" "FAIL" "canonical gateway path ${DEMO_GATEWAY_PATH} returned ${status}"
     rm -f "$hdr_file" "$body_file"
     return 1
+}
+
+gateway_status() {
+    curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -X "$DEMO_ENDPOINT_METHOD" \
+        "$@" "${GATEWAY_URL}${DEMO_GATEWAY_PATH}" 2>/dev/null
+}
+
+at4b_negative_calls() {
+    # Check routes provisioned and called in this run, or explicitly selected with 4b.
+    at_filter_match 4b || { at_filter_match 2 && at_filter_match 4; } || return 0
+    log ""
+    log "=== AT-4b  Reject missing or invalid credentials ==="
+    if [[ "${AT4_STATUS:-SKIP}" == "PASS" ]]; then
+        local anonymous key bearer status=FAIL invalid_key="stoa_invalid_smoke_$$"
+        anonymous="$(gateway_status)" || anonymous=000
+        key="$(gateway_status -H "X-Api-Key: $invalid_key")" || key=000
+        bearer="$(gateway_status -H 'Authorization: Bearer invalid-smoke-token')" || bearer=000
+        [[ "$anonymous" == 401 && "$key" == 401 && "$bearer" == 401 ]] && status=PASS
+        record "AT-4b" "$status" "no-credential=$anonymous invalid-api-key=$key invalid-bearer=$bearer"
+        [[ "$status" == PASS ]]
+    elif mock_allowed; then
+        record "AT-4b" "MOCK" "no-credential invalid-api-key invalid-bearer"
+    else
+        record "AT-4b" "FAIL" "depends on AT-4"
+        return 1
+    fi
 }
 
 # ── AT-5 Observable proof ───────────────────────────────────────────────────
@@ -1011,6 +1064,7 @@ main() {
         at2_provision_route  || true
         at3_subscription     || true
         at4_gateway_call     || true
+        at4b_negative_calls  || true
         at5_observable       || true
         at5b_observability_visibility || true
         at_llm_readiness     || true

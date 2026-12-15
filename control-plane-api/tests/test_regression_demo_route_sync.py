@@ -1,11 +1,14 @@
 """Regression tests for the demo smoke route-sync bridge."""
 
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from src.adapters.stoa import StoaGatewayAdapter
 from src.adapters.stoa.mappers import map_api_spec_to_stoa
 from src.routers import deployments as deployments_router
 from src.services.deployment_service import DeploymentService
@@ -30,6 +33,50 @@ def test_regression_demo_route_sync_exposes_api_id_for_smoke_polling() -> None:
     assert route["path_prefix"] == "/apis/demo-api-smoke"
     assert route["spec_hash"] == "demo-spec-hash"
     assert route["require_auth"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overrides", [{}, {"require_auth": False}], ids=["default", "no-opt-out"])
+async def test_regression_push_and_reload_both_request_authentication(
+    async_client: httpx.AsyncClient,
+    gateway_key_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    overrides: dict[str, bool],
+) -> None:
+    spec = {
+        "api_catalog_id": "catalog-id",
+        "api_name": "petstore",
+        "backend_url": "http://petstore:8080",
+        "tenant_id": "demo",
+        **overrides,
+    }
+    deployment = MagicMock(id=uuid4(), gateway_instance_id=uuid4(), desired_generation=1, desired_state=spec.copy())
+    requests: list[httpx.Request] = []
+
+    def gateway(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(201, json={"id": spec["api_catalog_id"]})
+
+    adapter = StoaGatewayAdapter({"base_url": "http://gateway.test"})
+    async with httpx.AsyncClient(base_url="http://gateway.test", transport=httpx.MockTransport(gateway)) as client:
+        monkeypatch.setattr(adapter, "_client", client)
+        result = await adapter.sync_api(spec, tenant_id=spec["tenant_id"])
+
+    assert result.success, result.error
+    (request,) = requests
+    assert request.method == "POST"
+    assert request.url.path == "/admin/apis"
+    pushed = json.loads(request.content)
+
+    with patch("src.routers.gateway_internal.GatewayDeploymentRepository") as repo:
+        repo.return_value.list_by_statuses = AsyncMock(return_value=[deployment])
+        response = await async_client.get("/v1/internal/gateways/routes", headers=gateway_key_headers)
+
+    assert response.status_code == 200
+    (reloaded,) = response.json()
+    assert pushed["id"] == reloaded["id"] == spec["api_catalog_id"]
+    assert pushed["require_auth"] is True
+    assert reloaded["require_auth"] is True
 
 
 def test_regression_demo_route_sync_bridges_legacy_deployment_endpoint(

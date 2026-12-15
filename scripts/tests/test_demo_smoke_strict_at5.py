@@ -34,7 +34,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/metrics":
             self._send(200, b"\n" if case == "mock" else METRICS)
         elif path == "/apis/demo-api-smoke/get":
-            self._send(200, b"{}", None if case == "no_request_id" else REQUEST_ID)
+            request_id = {"no_request_id": None, "placeholder": "n/a"}.get(case, REQUEST_ID)
+            self._send(200, b"{}", request_id)
         elif path.endswith("/lifecycle/drafts"):
             self._send(201, b'{"api_id":"stub-api"}')
         elif path.endswith("/applications"):
@@ -97,6 +98,12 @@ def run_smoke(tmp_path):
         simulated = case == "mock"
         if case == "pass":
             log_file.write_text(f"request_id={REQUEST_ID}\n")
+        elif case == "other_id":
+            log_file.write_text(f"request_id={REQUEST_ID}-other\n")
+        elif case == "json":
+            log_file.write_text(json.dumps({"fields": {"request_id": REQUEST_ID}}) + "\n")
+        elif case == "placeholder":
+            log_file.write_text("request_id=n/a\n")
         env = {
             "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
             "AT": "4,5" if case in {"at4_fail", "mock"} else "1,3,4,5",
@@ -108,7 +115,11 @@ def run_smoke(tmp_path):
             "MOCK_MODE": "all" if simulated else "none",
             "STUB_AT5_CASE": case,
         }
-        if case != "compose_logs":
+        if case == "skipped":
+            env["AT"] = "5"
+        if case == "unavailable":
+            log_cmd = "false"
+        elif case != "compose_logs":
             log_cmd = "false" if simulated else f"cat {shlex.quote(str(log_file))}"
         if log_cmd is not None:
             env["GATEWAY_LOG_CMD"] = log_cmd
@@ -127,8 +138,13 @@ def run_smoke(tmp_path):
     ("case", "exit_code", "present", "absent"),
     [
         ("at4_fail", 1, ("[FAIL] AT-4", "[FAIL] AT-5", "depends on AT-4"), ("[PASS] AT-5",)),
+        ("skipped", 1, ("[FAIL] AT-5", "depends on AT-4"), ("[PASS] AT-5",)),
         ("no_request_id", 1, ("[FAIL] AT-4", "no request ID"), ("request_id=n/a",)),
+        ("placeholder", 1, ("[FAIL] AT-4", "depends on AT-4"), ("[PASS] AT-5",)),
+        ("unavailable", 1, ("[PASS] AT-4", "[FAIL] AT-5", "gateway log source unavailable"), ()),
+        ("other_id", 1, ("[PASS] AT-4", "[FAIL] AT-5", "request id not found"), ()),
         ("log_miss", 1, ("[PASS] AT-4", "[FAIL] AT-5", "request id not found"), ("no-log-check",)),
+        ("json", 0, ("[PASS] AT-4", "[PASS] AT-5"), ("no-log-check",)),
         ("pass", 0, ("[PASS] AT-4", REQUEST_ID, "[PASS] AT-5"), ("no-log-check",)),
         ("mock", 0, ("[MOCK] AT-4", "[MOCK] AT-5", "MOCK_PASS"), ("[FAIL] AT-5",)),
     ],

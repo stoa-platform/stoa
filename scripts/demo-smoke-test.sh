@@ -611,14 +611,12 @@ at4_gateway_call() {
     at_filter_match 4 || { log "  (skipped by AT filter)"; return 0; }
 
     if [[ "$DRY_RUN_CONTRACT" == "1" || ( "$MOCK_MODE" == "all" && "$API_KEY" == stoa_mock* ) ]]; then
-        LAST_REQUEST_ID="mock-req-id"
         record "AT-4" "MOCK" "gateway call skipped for explicit non-real mode"
         return 0
     fi
 
     if [[ -z "$API_KEY" || "$API_KEY" == "__NO_CLEARTEXT_AVAILABLE__" ]]; then
         if mock_allowed; then
-            LAST_REQUEST_ID="mock-req-id"
             record "AT-4" "MOCK" "no real API_KEY, call skipped (mock_mode=all)"
             return 0
         fi
@@ -643,14 +641,12 @@ at4_gateway_call() {
     done
 
     if [[ "$status" == "200" ]]; then
-        if mock_allowed; then
-            LAST_REQUEST_ID="$(grep -i '^x-stoa-request-id:' "$hdr_file" | awk '{print $2}' | tr -d '\r' || true)"
-        elif ! LAST_REQUEST_ID="$(read_request_id "$hdr_file")"; then
+        if ! LAST_REQUEST_ID="$(read_request_id "$hdr_file")"; then
             record "AT-4" "FAIL" "${DEMO_ENDPOINT_METHOD} ${DEMO_GATEWAY_PATH} HTTP 200, no request ID header or invalid ID"
             rm -f "$hdr_file" "$body_file"
             return 1
         fi
-        record "AT-4" "PASS" "${DEMO_ENDPOINT_METHOD} ${DEMO_GATEWAY_PATH} HTTP 200, request_id=${LAST_REQUEST_ID:-n/a}"
+        record "AT-4" "PASS" "${DEMO_ENDPOINT_METHOD} ${DEMO_GATEWAY_PATH} HTTP 200, request_id=${LAST_REQUEST_ID}"
         rm -f "$hdr_file" "$body_file"
         return 0
     fi
@@ -699,7 +695,8 @@ at5_observable() {
     log "=== AT-5  Observable proof ==="
     at_filter_match 5 || { log "  (skipped by AT filter)"; return 0; }
 
-    if ! mock_allowed && [[ "${AT4_STATUS:-}" != "PASS" ]]; then
+    if [[ "${AT4_STATUS:-}" == "FAIL" ]] ||
+        { ! mock_allowed && [[ "${AT4_STATUS:-}" != "PASS" ]]; }; then
         record "AT-5" "FAIL" "depends on AT-4"
         return 1
     fi
@@ -748,7 +745,7 @@ at5_observable() {
     if mock_allowed; then
         # Simulated mode keeps the optional compose correlation; no-log-check may pass.
         if command -v docker >/dev/null 2>&1 && [[ -n "$LAST_REQUEST_ID" ]]; then
-            if demo_compose logs stoa-gateway 2>&1 | grep -q "$LAST_REQUEST_ID"; then
+            if demo_compose logs stoa-gateway 2>&1 | grep -F -- "$LAST_REQUEST_ID" >/dev/null; then
                 log_proof="request_id matched in docker logs"
             fi
         fi

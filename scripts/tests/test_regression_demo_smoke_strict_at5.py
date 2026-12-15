@@ -19,6 +19,44 @@ def test_regression_strict_at5_cases_are_defined():
     assert callable(cases.test_at5_depends_on_at4_and_logged_request_id)
 
 
+@pytest.mark.parametrize(
+    "request_id",
+    [
+        pytest.param("req.*", id="regex"),
+        pytest.param("req/42", id="outside-alphabet"),
+        pytest.param("req\x1b[31m", id="control"),
+        pytest.param("a" * 65, id="too-long"),
+    ],
+)
+def test_mock_rejects_invalid_request_id_before_display_or_lookup(run_smoke, request_id):
+    result = run_smoke("mock_gateway", request_ids=[request_id], logs=f"request_id={request_id}\n")
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "[FAIL] AT-4 " in result.stdout and "invalid ID" in result.stdout
+    assert "[FAIL] AT-5 depends on AT-4" in result.stdout
+    assert request_id not in output
+    assert "request_id matched" not in output
+
+
+@pytest.mark.parametrize(
+    ("request_id", "logged_id", "matched"),
+    [
+        pytest.param("req.42", "reqX42", False, id="literal-dot"),
+        pytest.param("--req-42", "--req-42", True, id="leading-dash"),
+        pytest.param("a" * 64, "a" * 64, True, id="max-length"),
+    ],
+)
+def test_mock_matches_request_id_literally(run_smoke, request_id, logged_id, matched):
+    result = run_smoke("mock_gateway", request_ids=[request_id], logs=f"request_id={logged_id}\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "MOCK_MODE=all" in result.stdout
+    assert "[PASS] AT-4 " in result.stdout and f"request_id={request_id}" in result.stdout
+    assert "[PASS] AT-5 " in result.stdout
+    proof = "request_id matched in docker logs" if matched else "no-log-check"
+    assert f"log={proof}" in result.stdout
+    assert "grep:" not in result.stderr
+
+
 @pytest.mark.parametrize("nested", [False, True], ids=["root", "fields"])
 @pytest.mark.parametrize(("first", "second"), [("a", "b"), ("b", "a"), ("a", "a")])
 def test_at5_rejects_duplicate_request_id_keys(run_smoke, nested, first, second):

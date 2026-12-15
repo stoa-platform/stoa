@@ -26,6 +26,8 @@ class Handler(BaseHTTPRequestHandler):
         self._serve()
 
     def do_POST(self):
+        # The client may send the body after the headers. Drain it before closing.
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
         self._serve()
 
     def _serve(self):
@@ -94,7 +96,7 @@ def run_smoke(tmp_path):
     log_file.write_text("noise\n")
 
     def run(case, *, log_cmd=None, request_ids=None, logs=None):
-        simulated = case == "mock"
+        simulated = case in {"mock", "mock_gateway"}
         if request_ids is None:
             request_ids = {"no_request_id": [], "placeholder": ["n/a"]}.get(case, [REQUEST_ID])
         if logs is not None:
@@ -122,7 +124,17 @@ def run_smoke(tmp_path):
         }
         if case == "skipped":
             env["AT"] = "5"
-        if case != "compose_logs" and log_cmd is None:
+        if case == "mock_gateway":
+            docker = tmp_path / "docker"
+            docker.write_text(
+                "#!/bin/sh\n"
+                '[ "$*" = "compose -f docker-compose.yml -f docker-compose.demo.yml '
+                '--profile demo logs stoa-gateway" ] || exit 2\n'
+                'cat "$STUB_LOG_FILE"\n'
+            )
+            docker.chmod(0o755)
+            env["STUB_LOG_FILE"] = str(log_file)
+        elif case != "compose_logs" and log_cmd is None:
             log_cmd = "compose-recent"
             docker = tmp_path / "docker"
             if not docker.exists():

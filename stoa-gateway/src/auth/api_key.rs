@@ -334,7 +334,6 @@ mod tests {
                 validator.validate("example").await,
                 Err(ApiKeyError::ConfigError(message)) if message == CacheKeyError.to_string()
             ));
-            let _quiet = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
             let logs = LogBuffer::default();
             let subscriber = tracing_subscriber::fmt()
                 .with_max_level(tracing::Level::WARN)

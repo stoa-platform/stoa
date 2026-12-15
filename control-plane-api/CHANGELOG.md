@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.22.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.21.0...control-plane-api-v1.22.0) (2026-12-15)
+
+
+### Features
+
+* enforce consumer subscriptions on authenticated published routes (CAB-2971) ([85941cb](https://github.com/stoa-platform/stoa/commit/85941cb7985ebe1d97f460da9ea33319235fe2e4))
+
+
+### Bug Fixes
+
+* **api:** return subscription deadlines and stored OAuth identity (CAB-2971) ([868d05a](https://github.com/stoa-platform/stoa/commit/868d05ac2b31efa0df4469689057dbb269c22a90))
+* cover missing API during promotion auto-deploy (CAB-2905) ([b6bf7d0](https://github.com/stoa-platform/stoa/commit/b6bf7d01a6231dc61f87fa8681143e5c38036c9d))
+* limit new tenant IDs to 64 characters (CAB-2686) ([#3631](https://github.com/stoa-platform/stoa/issues/3631)) ([b3698a6](https://github.com/stoa-platform/stoa/commit/b3698a6e4ffaeaff797914519927016a885078aa))
+
 ## [1.21.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.20.0...control-plane-api-v1.21.0) (2026-12-14)
 
 

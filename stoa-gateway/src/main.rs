@@ -4,6 +4,8 @@
 
 mod healthcheck;
 
+use std::ffi::OsStr;
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use tokio::net::TcpListener;
 use tracing::{error, info, warn};
@@ -14,22 +16,40 @@ use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 /// 1024 matches nginx/envoy defaults.
 const TCP_BACKLOG: i32 = 1024;
 
+use stoa_gateway::auth::api_key::{initialize_cache_key, CacheKeyError};
 use stoa_gateway::config::{Config, ConfigError};
 use stoa_gateway::control_plane::GatewayRegistrar;
 use stoa_gateway::memory::MemoryMonitor;
 use stoa_gateway::state::AppState;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "healthcheck")
-    {
-        std::process::exit(healthcheck::run().await);
-    }
+type GatewayResult = Result<(), Box<dyn std::error::Error>>;
 
-    // Load configuration first (needed for OTel endpoint)
-    let config = Config::load()?;
+#[tokio::main]
+async fn main() -> GatewayResult {
+    dispatch(
+        std::env::args_os().nth(1).as_deref(),
+        async { std::process::exit(healthcheck::run().await) },
+        async { start_gateway(Config::load()?, initialize_cache_key, serve).await },
+    )
+    .await
+}
+
+async fn dispatch(
+    command: Option<&OsStr>,
+    check: impl Future<Output = GatewayResult>,
+    service: impl Future<Output = GatewayResult>,
+) -> GatewayResult {
+    if command == Some(OsStr::new("healthcheck")) {
+        return check.await;
+    }
+    service.await
+}
+
+async fn start_gateway<F: Future<Output = GatewayResult>>(
+    config: Config,
+    initialize: impl FnOnce() -> Result<(), CacheKeyError>,
+    serve: impl FnOnce(Config, SocketAddr) -> F,
+) -> GatewayResult {
     config
         .validate()
         .map_err(|error| -> Box<dyn std::error::Error> {
@@ -42,7 +62,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Resolve the HTTP listen address up front so an invalid STOA_HOST stops
     // startup before any background work begins (CAB-2681).
     let http_addr = bind_addr(&config.host, config.port)?;
+    initialize().map_err(|error| error.to_string())?;
+    serve(config, http_addr).await
+}
 
+async fn serve(config: Config, http_addr: SocketAddr) -> GatewayResult {
     // Initialize tracing (with optional OTel export if configured)
     init_tracing(&config);
 
@@ -653,6 +677,76 @@ async fn init_mode_components(config: &Config) {
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
+    use std::process::{Command, ExitCode, Termination};
+
+    #[test]
+    fn hmac_startup_failure_stops_before_serving() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::startup_error_exit_probe",
+                "--ignored",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap().trim(),
+            r#"Error: "API key cache initialization failed""#
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "exits the process, invoked by hmac_startup_failure_stops_before_serving"]
+    async fn startup_error_exit_probe() {
+        let mut served = false;
+        let result = start_gateway(
+            Config::default(),
+            || Err(CacheKeyError),
+            |_, _| {
+                served = true;
+                std::future::ready(Ok(()))
+            },
+        )
+        .await;
+        assert!(!served);
+        // Use the same Result termination handler as main.
+        std::process::exit(i32::from(result.report() != ExitCode::SUCCESS));
+    }
+
+    #[tokio::test]
+    async fn hmac_startup_success_continues_once() {
+        let mut served = 0;
+        start_gateway(Config::default(), initialize_cache_key, |_, _| {
+            served += 1;
+            std::future::ready(Ok(()))
+        })
+        .await
+        .unwrap();
+        assert_eq!(served, 1);
+    }
+
+    #[tokio::test]
+    async fn regression_healthcheck_bypasses_hmac_startup() {
+        let mut checked = false;
+        let mut service_polled = false;
+        dispatch(
+            Some(OsStr::new("healthcheck")),
+            async {
+                checked = true;
+                Ok(())
+            },
+            async {
+                service_polled = true;
+                Err("unexpected service startup".into())
+            },
+        )
+        .await
+        .unwrap();
+        assert!(checked);
+        assert!(!service_polled);
+    }
 
     #[tokio::test]
     async fn regression_loopback_host_binds_loopback_ipv4() {

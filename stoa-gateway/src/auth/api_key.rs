@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use super::validation_cache::{Cached, ValidationExpiry};
-use aws_lc_rs::{hmac, rand::SystemRandom};
+use aws_lc_rs::{error::Unspecified, hmac, rand::SystemRandom};
 use axum::{
     extract::{Request, State},
     http::{header, StatusCode},
@@ -13,7 +13,7 @@ use axum::{
 };
 use moka::sync::Cache;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tracing::{debug, warn};
 
@@ -31,13 +31,33 @@ pub struct ApiKeyInfo {
     pub valid: bool,
 }
 
-// Process-local and unrelated to the persistent key hashes used by the control plane.
-fn fingerprint(api_key: &str) -> [u8; 32] {
-    static KEY: LazyLock<hmac::Key> = LazyLock::new(|| {
-        hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new())
-            .expect("OS randomness required for API key cache")
-    });
-    hmac::sign(&KEY, api_key.as_bytes())
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error("API key cache initialization failed")]
+pub struct CacheKeyError;
+
+// Keep failures as well as successes for the lifetime of the process.
+type CacheKey = Result<Arc<hmac::Key>, CacheKeyError>;
+static CACHE_KEY: OnceLock<CacheKey> = OnceLock::new();
+
+fn generate_key() -> Result<hmac::Key, Unspecified> {
+    hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new())
+}
+
+fn cache_key(
+    cell: &OnceLock<CacheKey>,
+    generate: impl FnOnce() -> Result<hmac::Key, Unspecified>,
+) -> CacheKey {
+    cell.get_or_init(|| generate().map(Arc::new).map_err(|_| CacheKeyError))
+        .clone()
+}
+
+/// Initialize the process-local fingerprint key before starting the gateway.
+pub fn initialize_cache_key() -> Result<(), CacheKeyError> {
+    cache_key(&CACHE_KEY, generate_key).map(drop)
+}
+
+fn fingerprint(key: &hmac::Key, api_key: &str) -> [u8; 32] {
+    hmac::sign(key, api_key.as_bytes())
         .as_ref()
         .try_into()
         .expect("SHA-256 tag length")
@@ -45,6 +65,7 @@ fn fingerprint(api_key: &str) -> [u8; 32] {
 
 /// API Key validator with caching
 pub struct ApiKeyValidator {
+    cache_key: CacheKey,
     cache: Cache<[u8; 32], Cached<ApiKeyInfo>>,
     standalone: bool,
     control_plane_url: String,
@@ -53,6 +74,15 @@ pub struct ApiKeyValidator {
 
 impl ApiKeyValidator {
     pub fn new(config: &Config) -> Self {
+        Self::with_key_source(config, &CACHE_KEY, generate_key)
+    }
+
+    fn with_key_source(
+        config: &Config,
+        cell: &OnceLock<CacheKey>,
+        generate: impl FnOnce() -> Result<hmac::Key, Unspecified>,
+    ) -> Self {
+        let cache_key = cache_key(cell, generate);
         // Cache with 5 min TTL, max 10k entries
         let cache = Cache::builder()
             .expire_after(ValidationExpiry)
@@ -60,6 +90,7 @@ impl ApiKeyValidator {
             .build();
 
         Self {
+            cache_key,
             cache,
             standalone: config.standalone,
             control_plane_url: config.control_plane_url.clone().unwrap_or_default(),
@@ -69,12 +100,16 @@ impl ApiKeyValidator {
 
     /// Validate API key (cache first, then Control Plane)
     pub async fn validate(&self, api_key: &str) -> Result<ApiKeyInfo, ApiKeyError> {
+        let key = self
+            .cache_key
+            .as_ref()
+            .map_err(|error| ApiKeyError::ConfigError(error.to_string()))?;
         if self.standalone {
             return Err(ApiKeyError::ConfigError(
                 "Remote API key validation is disabled in standalone mode".into(),
             ));
         }
-        let digest = fingerprint(api_key);
+        let digest = fingerprint(key, api_key);
         if let Some(entry) = self.cache.get(&digest) {
             if entry.is_live() {
                 debug!("API key cache hit");
@@ -150,7 +185,10 @@ impl ApiKeyValidator {
 
     /// Invalidate cached key (call on key rotation)
     pub fn invalidate(&self, api_key: &str) {
-        self.cache.invalidate(&fingerprint(api_key));
+        let Ok(key) = &self.cache_key else {
+            return;
+        };
+        self.cache.invalidate(&fingerprint(key, api_key));
         debug!("API key cache invalidated");
     }
 
@@ -246,20 +284,78 @@ mod tests {
     use super::*;
 
     use serde_json::json;
+    use std::cell::Cell;
     use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
 
-    async fn mock_validator(status: u16, body: serde_json::Value) -> (MockServer, ApiKeyValidator) {
+    #[tokio::test]
+    async fn hmac_startup_initializes_once() {
+        let cell = OnceLock::new();
+        let calls = Cell::new(0);
+        let generate = || {
+            calls.set(calls.get() + 1);
+            Ok(hmac::Key::new(hmac::HMAC_SHA256, &[7; 32]))
+        };
+        let body = json!({"tenant_id":"demo", "valid":true, "expires_at":null});
+        let (server, config) = mock_config(200, body).await;
+
+        // A library consumer can construct a validator before explicit startup.
+        let validator = ApiKeyValidator::with_key_source(&config, &cell, generate);
+        assert_eq!(calls.get(), 1);
+        let key = cache_key(&cell, generate).unwrap();
+        let again = cache_key(&cell, generate).unwrap();
+        assert!(Arc::ptr_eq(&key, &again));
+        let digest = fingerprint(&key, "example");
+        assert_eq!(digest, fingerprint(&again, "example"));
+        validator.validate("example").await.unwrap();
+        assert!(validator.cache.contains_key(&digest));
+        validator.validate("example").await.unwrap();
+        validator.invalidate("example");
+        assert!(!validator.cache.contains_key(&digest));
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn hmac_startup_library_failure() {
+        let cell = OnceLock::new();
+        let calls = Cell::new(0);
+        let generate = || {
+            calls.set(calls.get() + 1);
+            Err(Unspecified)
+        };
+        let (server, config) = mock_config(401, json!({})).await;
+        for _ in 0..2 {
+            let validator = ApiKeyValidator::with_key_source(&config, &cell, generate);
+            assert_eq!(calls.get(), 1);
+            assert!(matches!(
+                validator.validate("example").await,
+                Err(ApiKeyError::ConfigError(message)) if message == CacheKeyError.to_string()
+            ));
+            validator.invalidate("example");
+            validator.cache.run_pending_tasks();
+            assert_eq!(validator.cache_size(), 0);
+        }
+        assert_eq!(calls.get(), 1);
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    async fn mock_config(status: u16, body: serde_json::Value) -> (MockServer, Config) {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(status).set_body_json(body))
             .mount(&server)
             .await;
-        let validator = ApiKeyValidator::new(&Config {
+        let config = Config {
             control_plane_url: Some(server.uri()),
             standalone: false,
             ..Default::default()
-        });
-        (server, validator)
+        };
+        (server, config)
+    }
+
+    async fn mock_validator(status: u16, body: serde_json::Value) -> (MockServer, ApiKeyValidator) {
+        let (server, config) = mock_config(status, body).await;
+        (server, ApiKeyValidator::new(&config))
     }
 
     #[tokio::test]
@@ -316,7 +412,8 @@ mod tests {
         validator.validate(&key).await.unwrap();
         validator.validate(&key).await.unwrap();
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
-        assert!(validator.cache.contains_key(&fingerprint(&key)));
+        let cache_key = validator.cache_key.as_ref().unwrap();
+        assert!(validator.cache.contains_key(&fingerprint(cache_key, &key)));
         validator.invalidate(&key);
         validator.validate(&key).await.unwrap();
         assert_eq!(server.received_requests().await.unwrap().len(), 2);

@@ -250,6 +250,84 @@ Platform Team - #ops-alerts
 
 ---
 
+## Pilot exit rehearsal
+
+Run this tabletop exercise on paper with fictional data only. Do not change any environment,
+contact anyone or publish results. Save the blank record for a later rehearsal on the pilot.
+
+**Scope and trigger.** In the fictional Atlas pilot, both chains serve the catalog API in parallel.
+The pilot chain drops a required field from `GET /items`. Limit the fallback to this API,
+its returned files, access rights and support coverage.
+
+**Prerequisites.** Assume the pre-existing chain remains available. Gather the versioned API
+contract and expected operations, the files to return and their checksum manifest, the access
+matrix, and the support roster and escalation route.
+
+### Rehearsal steps
+
+| Phase | Participants | Action and observable outcome | Evidence to keep |
+|---|---|---|---|
+| 1. Prepare | API Owner, On-call DevOps | The owner confirms scope. DevOps records how both chains serve the API in parallel. | Baseline routing, contract version and operations, file inventory and checksums, access matrix and support arrangements |
+| 2. Simulate fallback | API Owner, On-call DevOps | The owner confirms the incompatibility and authorizes the simulation. DevOps shows all Atlas requests going to the pre-existing chain alone. | Trigger, authorization and target routing diagram |
+| 3. Verify | API Owner, On-call DevOps, Platform Team | Compare the simulated state on the pre-existing chain with the baseline using the grid below. Identify differences. | Completed simulation grid with evidence references |
+| 4. Decide whether to stay | API Owner | Apply the four checks to decide whether Atlas can remain on the pre-existing chain alone. | Verdict, rationale and any failed or missing checks |
+| 5. Restore and escalate on `NO GO` | On-call DevOps, Platform Team | DevOps simulates the return to parallel operation and checks it against the baseline. The team reviews unresolved issues. | Restoration comparison and draft escalation |
+
+### Verification grid
+
+Record `True` only when the evidence meets the entire criterion. Record `False` for any mismatch.
+Leave a check absent if its evidence is unavailable.
+
+| Check | Pass criterion on the pre-existing chain | Verifier | Evidence to keep |
+|---|---|---|---|
+| `contract` | The API contract version and all operations match the baseline. | API Owner | Side-by-side comparison of the baseline and recovered contracts |
+| `files` | The returned file inventory and every checksum match the baseline exactly. | On-call DevOps | Compared manifests with per-file checksums |
+| `access` | Every grant and denial matches the baseline, with no lost or extra rights. | On-call DevOps | Before-and-after access matrix |
+| `support` | The designated support team explicitly confirms it can take over and identifies the escalation route. | Platform Team | Simulated acceptance and documented escalation route |
+
+**GO** requires all four checks to be present and explicitly `True`. Any failed check or missing
+evidence means **NO GO**. In that case, On-call DevOps walks through these steps on paper.
+
+1. Abandon the plan to stay on the pre-existing chain alone.
+2. Restore the original parallel routing in the scenario.
+3. Compare both chains and all four checks with the initial baseline.
+4. Record any discrepancies and missing evidence.
+5. Draft a technical escalation to the Platform Team and an update for the API Owner. Send neither.
+
+### Offline decision example with fictional evidence
+
+```python
+>>> def test_pilot_exit_decision(evidence):
+...     required = ("contract", "files", "access", "support")
+...     return "GO" if all(evidence.get(key) is True for key in required) else "NO GO"
+>>> test_pilot_exit_decision({"contract": True, "files": True, "access": True, "support": True})
+'GO'
+>>> test_pilot_exit_decision({"contract": True, "files": False, "access": True, "support": True})
+'NO GO'
+>>> test_pilot_exit_decision({"contract": True, "files": True, "access": True})
+'NO GO'
+
+```
+
+### Blank record for the future pilot rehearsal
+
+| Project | Date | Trigger | Participants and roles | Simulation authorization |
+|---|---|---|---|---|
+| | | | | |
+
+| Check | Baseline reference | Observation after fallback | Evidence reference | Result |
+|---|---|---|---|---|
+| Contract | | | | |
+| Files | | | | |
+| Access | | | | |
+| Support | | | | |
+
+| Decision and rationale | Decision owner | Restoration and baseline comparison | Issues and missing evidence | Escalation |
+|---|---|---|---|---|
+| | | | | |
+
+---
+
 ## 8. References
 
 - [Deployment Best Practices](docs/deployment-guide.md)

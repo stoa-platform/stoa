@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.9.61](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.60...stoa-gateway-v0.9.61) (2026-12-15)
+
+
+### Bug Fixes
+
+* **gateway:** apply ticket acceptance criteria (CAB-3042) ([4059cb9](https://github.com/stoa-platform/stoa/commit/4059cb93806d0c33ffa2e05786c6ab694071dd46))
+* **gateway:** apply ticket acceptance criteria (CAB-3042) ([de9ab81](https://github.com/stoa-platform/stoa/commit/de9ab810e43b32f8095373611a2d614f6cf0f304))
+* **gateway:** apply ticket acceptance criteria (CAB-3042) ([391b328](https://github.com/stoa-platform/stoa/commit/391b328676ca4257f0491bfeae7974e5b7c06cd0))
+* **gateway:** warn on skipped API key cache invalidation (CAB-3042) ([32b7ef6](https://github.com/stoa-platform/stoa/commit/32b7ef6c77f53e021d116b8c153026054b0250a2))
+
 ## [0.9.60](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.59...stoa-gateway-v0.9.60) (2026-12-15)
 
 

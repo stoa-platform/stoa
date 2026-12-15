@@ -62,6 +62,10 @@ print(status, end="")
         ("duplicate", 1, f"multiple enabled gateways named {REQUESTED_GATEWAY}"),
         ("missing", 1, "[FAIL] AT-2 route not synced"),
         ("stale", 1, "[FAIL] AT-2 route not synced"),
+        ("wrong-tenant", 1, "[FAIL] AT-2 route not synced"),
+        ("missing-auth", 1, "[FAIL] AT-2 expected require_auth=true"),
+        ("public", 1, "[FAIL] AT-2 expected require_auth=true"),
+        ("bad-id", 1, "[FAIL] AT-2 invalid catalog UUID"),
         ("wrong-api", 1, "[FAIL] AT-2 route not synced"),
         ("no-gateway", 1, f"no gateway name for deployment {DEPLOYMENT_ID}"),
     ],
@@ -93,7 +97,10 @@ def test_regression_demo_smoke_lifecycle_path(scenario, exit_code, detail):
         ("GET", lookup): (200, state),
         ("POST", validate): validation,
     }
-    at2 = scenario in {"explicit", "inferred", "ambiguous", "duplicate", "missing", "stale", "wrong-api", "no-gateway"}
+    at2 = scenario in {
+        "explicit", "inferred", "ambiguous", "duplicate", "missing", "stale", "wrong-api", "no-gateway",
+        "wrong-tenant", "missing-auth", "public", "bad-id",
+    }
     deploy = f"{lookup}/deployments"
     at2_responses = {}
     if at2:
@@ -119,9 +126,14 @@ def test_regression_demo_smoke_lifecycle_path(scenario, exit_code, detail):
         at2_responses["POST", deploy] = (200, {"deployment_id": DEPLOYMENT_ID, "lifecycle": {"deployments": [older, current]}})
         if scenario != "no-gateway":
             route = {
+                "id": api_id if scenario == "bad-id" else "7e952dff-8688-4029-bdc3-13c73304d851",
+                "tenant_id": "other" if scenario == "wrong-tenant" else tenant_id,
+                "require_auth": scenario != "public",
                 "api_id": "unrelated-api" if scenario == "wrong-api" else api_id,
                 "deployment_id": older["id"] if scenario == "stale" else DEPLOYMENT_ID,
             }
+            if scenario == "missing-auth":
+                del route["require_auth"]
             at2_responses["GET", ROUTES] = (200, [] if scenario == "missing" else [route])
 
     env = {

@@ -5004,6 +5004,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/portal/plans/{tenant_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Portal Plans
+         * @description List active subscription plans for a provider tenant visible in Portal.
+         *
+         *     The admin plans endpoint remains tenant-scoped. Portal users can browse
+         *     cross-tenant APIs, so they also need read-only access to the active plans
+         *     for tenants that expose at least one visible Portal API.
+         */
+        get: operations["list_portal_plans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/proxy-backends": {
         parameters: {
             query?: never;
@@ -30762,6 +30786,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PortalMCPServersResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_portal_plans: {
+        parameters: {
+            query?: {
+                page?: number;
+                page_size?: number;
+            };
+            header?: never;
+            path: {
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanListResponse"];
                 };
             };
             /** @description Validation Error */

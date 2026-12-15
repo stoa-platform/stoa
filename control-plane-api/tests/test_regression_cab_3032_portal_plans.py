@@ -1,0 +1,20 @@
+# Copyright 2026 STOA Platform Authors
+# SPDX-License-Identifier: Apache-2.0
+"""Regression coverage for the portal plan listing in the OpenAPI snapshot (CAB-3032)."""
+
+import json
+from pathlib import Path
+
+SNAPSHOT_PATH = Path(__file__).resolve().parents[1] / "openapi-snapshot.json"
+
+
+def test_regression_cab_3032_portal_plans() -> None:
+    snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+    path_item = snapshot["paths"]["/v1/portal/plans/{tenant_id}"]
+    assert set(path_item) == {"get"}
+
+    operation = path_item["get"]
+    assert operation["operationId"] == "list_portal_plans"
+    response = operation["responses"]["200"]["content"]["application/json"]
+    assert response["schema"]["$ref"] == "#/components/schemas/PlanListResponse"
+    assert "PlanListResponse" in snapshot["components"]["schemas"]

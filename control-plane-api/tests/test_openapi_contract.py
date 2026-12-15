@@ -133,6 +133,13 @@ class TestOpenAPIContract:
         assert snapshot["paths"][path]["get"] == live["paths"][path]["get"]
         assert snapshot["components"]["schemas"][schema] == live["components"]["schemas"][schema]
 
+    def test_regression_cab_2766_portal_plans_in_snapshot(self) -> None:
+        snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        live = self._get_live_schema()
+        path = "/v1/portal/plans/{tenant_id}"
+
+        assert snapshot["paths"][path]["get"] == live["paths"][path]["get"]
+
     # Pydantic internal schemas that vary across versions (e.g. 2.5 vs 2.12)
     PYDANTIC_INTERNAL_SCHEMAS = {"ValidationError", "HTTPValidationError"}
 

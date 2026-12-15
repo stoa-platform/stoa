@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.15.0](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.14.3...control-plane-ui-v1.15.0) (2026-12-15)
+
+
+### Features
+
+* manage gateway auto-deploy assignments from API details (CAB-2953) ([#3630](https://github.com/stoa-platform/stoa/issues/3630)) ([84b0658](https://github.com/stoa-platform/stoa/commit/84b0658a9aacaae8cb4503cab92be35aa4825e66))
+
+
+### Bug Fixes
+
+* **control-plane:** apply ticket acceptance criteria (CAB-2762) ([c082241](https://github.com/stoa-platform/stoa/commit/c082241dc4b611464e1ce743ab87eaae4ebabcfa))
+* **control-plane:** apply ticket acceptance criteria (CAB-2762) ([a1d194b](https://github.com/stoa-platform/stoa/commit/a1d194b705c36bebf800dd6d60b961bbf73ddd33))
+
 ## [1.14.3](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.14.2...control-plane-ui-v1.14.3) (2026-12-14)
 
 

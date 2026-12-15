@@ -17,6 +17,7 @@
 #   API_URL              http://localhost:8000
 #   GATEWAY_URL          http://localhost:8081
 #   GATEWAY_METRICS_URL  ${GATEWAY_URL}/metrics
+#   GATEWAY_LOG_CMD      Fixed selector only: compose (default) or compose-recent (last 200 lines)
 #   MOCK_BACKEND_URL     http://localhost:9090
 #   MOCK_BACKEND_UPSTREAM_URL http://mock-backend:9090
 #   DEMO_UAC_CONTRACT    specs/uac/demo-httpbin.uac.json for real AT-MCP (empty uses legacy REST settings)
@@ -50,6 +51,11 @@ set +x
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+# shellcheck source=scripts/lib/secret-input.sh
+source "$SCRIPT_DIR/lib/secret-input.sh"
+# shellcheck source=scripts/lib/request-id.sh
+source "$SCRIPT_DIR/lib/request-id.sh"
 
 # ── Config ───────────────────────────────────────────────────────────────────
 API_URL="${API_URL:-http://localhost:8000}"
@@ -125,8 +131,6 @@ die() {
 
 check_deps() {
     local missing=0
-# shellcheck source=scripts/lib/secret-input.sh
-source "$(dirname -- "${BASH_SOURCE[0]}")/lib/secret-input.sh"
     for cmd in curl jq; do
         if ! command -v "$cmd" >/dev/null 2>&1; then
             echo "missing: $cmd" >&2
@@ -607,14 +611,12 @@ at4_gateway_call() {
     at_filter_match 4 || { log "  (skipped by AT filter)"; return 0; }
 
     if [[ "$DRY_RUN_CONTRACT" == "1" || ( "$MOCK_MODE" == "all" && "$API_KEY" == stoa_mock* ) ]]; then
-        LAST_REQUEST_ID="mock-req-id"
         record "AT-4" "MOCK" "gateway call skipped for explicit non-real mode"
         return 0
     fi
 
     if [[ -z "$API_KEY" || "$API_KEY" == "__NO_CLEARTEXT_AVAILABLE__" ]]; then
         if mock_allowed; then
-            LAST_REQUEST_ID="mock-req-id"
             record "AT-4" "MOCK" "no real API_KEY, call skipped (mock_mode=all)"
             return 0
         fi
@@ -639,14 +641,12 @@ at4_gateway_call() {
     done
 
     if [[ "$status" == "200" ]]; then
-        LAST_REQUEST_ID="$(grep -i '^x-stoa-request-id:' "$hdr_file" | awk '{print $2}' | tr -d '\r' || true)"
-        # Match the gateway's request ID alphabet and length, rejecting placeholders and duplicates.
-        if ! mock_allowed && [[ ! "$LAST_REQUEST_ID" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+        if ! LAST_REQUEST_ID="$(read_request_id "$hdr_file")"; then
             record "AT-4" "FAIL" "${DEMO_ENDPOINT_METHOD} ${DEMO_GATEWAY_PATH} HTTP 200, no request ID header or invalid ID"
             rm -f "$hdr_file" "$body_file"
             return 1
         fi
-        record "AT-4" "PASS" "${DEMO_ENDPOINT_METHOD} ${DEMO_GATEWAY_PATH} HTTP 200, request_id=${LAST_REQUEST_ID:-n/a}"
+        record "AT-4" "PASS" "${DEMO_ENDPOINT_METHOD} ${DEMO_GATEWAY_PATH} HTTP 200, request_id=${LAST_REQUEST_ID}"
         rm -f "$hdr_file" "$body_file"
         return 0
     fi
@@ -695,7 +695,8 @@ at5_observable() {
     log "=== AT-5  Observable proof ==="
     at_filter_match 5 || { log "  (skipped by AT filter)"; return 0; }
 
-    if ! mock_allowed && [[ "${AT4_STATUS:-}" != "PASS" ]]; then
+    if [[ "${AT4_STATUS:-}" == "FAIL" ]] ||
+        { ! mock_allowed && [[ "${AT4_STATUS:-}" != "PASS" ]]; }; then
         record "AT-5" "FAIL" "depends on AT-4"
         return 1
     fi
@@ -744,27 +745,33 @@ at5_observable() {
     if mock_allowed; then
         # Simulated mode keeps the optional compose correlation; no-log-check may pass.
         if command -v docker >/dev/null 2>&1 && [[ -n "$LAST_REQUEST_ID" ]]; then
-            if demo_compose logs stoa-gateway 2>&1 | grep -q "$LAST_REQUEST_ID"; then
+            if demo_compose logs stoa-gateway 2>&1 | grep -F -- "$LAST_REQUEST_ID" >/dev/null; then
                 log_proof="request_id matched in docker logs"
             fi
         fi
     else
-        local log_output=""
-        if [[ -n "${GATEWAY_LOG_CMD:-}" ]]; then
-            if ! log_output="$(cd -- "$REPO_ROOT/deploy/docker-compose" && bash -c "$GATEWAY_LOG_CMD" 2>&1)"; then
-                record "AT-5" "FAIL" "gateway log source unavailable (${GATEWAY_LOG_CMD})"
+        local -a log_args=(logs --no-log-prefix) log_status
+        # The selector names a fixed collector. Never interpret it as shell code.
+        case "${GATEWAY_LOG_CMD:-}" in
+            ""|compose)
+                log_proof="request_id matched in docker logs"
+                ;;
+            compose-recent)
+                log_proof="request_id matched in gateway logs"
+                log_args+=(--tail 200)
+                ;;
+            *)
+                record "AT-5" "FAIL" "unsupported gateway log source"
                 return 1
-            fi
-            log_proof="request_id matched in gateway logs"
-        else
-            if ! log_output="$(demo_compose logs --no-log-prefix stoa-gateway 2>&1)"; then
-                record "AT-5" "FAIL" "gateway log source unavailable (demo_compose logs --no-log-prefix stoa-gateway)"
-                return 1
-            fi
-            log_proof="request_id matched in docker logs"
+                ;;
+        esac
+        demo_compose "${log_args[@]}" stoa-gateway 2>/dev/null | logs_contain_request_id "$LAST_REQUEST_ID"
+        log_status=("${PIPESTATUS[@]}")
+        if (( log_status[0] != 0 )); then
+            record "AT-5" "FAIL" "gateway log source unavailable"
+            return 1
         fi
-        # Compare whole IDs in both structured JSON and plain-text logs.
-        if ! LC_ALL=C tr -cs 'A-Za-z0-9._-' '\n' <<< "$log_output" | grep -Fx -- "$LAST_REQUEST_ID" >/dev/null; then
+        if (( log_status[1] != 0 )); then
             record "AT-5" "FAIL" "request id not found in gateway logs"
             return 1
         fi

@@ -62,6 +62,9 @@ def run_smoke(tmp_path, monkeypatch):
     curl = tmp_path / "curl"
     curl.write_text('#!/bin/sh\nexec "$REAL_CURL" -q --unix-socket demo.sock "$@"\n')
     curl.chmod(0o755)
+    docker = tmp_path / "docker"
+    docker.write_text("#!/bin/sh\necho request_id=stub-request\n")
+    docker.chmod(0o755)
     env = {
         "REAL_CURL": shutil.which("curl"),
         "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
@@ -69,7 +72,7 @@ def run_smoke(tmp_path, monkeypatch):
         "DEMO_GATEWAY_PATH": "/apis/example/read",
         "DEMO_ENDPOINT_METHOD": "POST",
         "ROUTE_SYNC_GRACE_SECS": "1",
-        "GATEWAY_LOG_CMD": "echo stub-request",
+        "GATEWAY_LOG_CMD": "compose-recent",
         "DEMO_ADMIN_TOKEN": "stub-admin",
     }
     with UnixStreamServer("demo.sock", Gateway) as server:

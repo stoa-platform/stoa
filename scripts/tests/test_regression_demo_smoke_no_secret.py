@@ -125,7 +125,7 @@ def test_gateway_logs_use_compose_service(run_smoke, tmp_path):
     trace = tmp_path / "docker.args"
     shim.write_text(
         f'#!/bin/sh\nprintf "%s\\n" "$PWD" "$COMPOSE_PROJECT_NAME" "$@" >> {shlex.quote(str(trace))}\n'
-        f"printf '%s\\n' {REQUEST_ID}\n"
+        f"printf '%s\\n' 'request_id={REQUEST_ID}'\n"
     )
     shim.chmod(0o755)
     result = run_smoke(

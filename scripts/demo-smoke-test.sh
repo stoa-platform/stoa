@@ -503,13 +503,14 @@ at3_subscription() {
         return 1
     fi
 
+    local -r mock_key="stoa_mock_demokey"
     # The gateway checks subscriptions against route.id, not the REST slug.
     local subscription_api_id="$CATALOG_ID"
     if ! at_filter_match 2; then
         subscription_api_id="$API_ID"  # Standalone AT-3 has no deployment to look up.
     elif [[ -z "$subscription_api_id" ]]; then
         if mock_allowed; then
-            API_KEY="stoa_mock_demokey"
+            API_KEY="$mock_key"
             record "AT-3" "MOCK" "no catalog route, mocked key"
             return 0
         fi
@@ -532,7 +533,7 @@ JSON
         if mock_allowed; then
             APP_ID="mock-app-id"
             SUBSCRIPTION_ID="mock-sub-id"
-            API_KEY="stoa_mock_demokey"
+            API_KEY="$mock_key"
             record "AT-3" "MOCK" "HTTP=${HTTP_STATUS}, mocked app+sub+key"
             return 0
         fi
@@ -569,7 +570,7 @@ JSON
     if [[ "$HTTP_STATUS" != "201" && "$HTTP_STATUS" != "200" ]]; then
         if mock_allowed; then
             SUBSCRIPTION_ID="mock-sub-id"
-            API_KEY="stoa_mock_demokey"
+            API_KEY="$mock_key"
             record "AT-3" "MOCK" "HTTP=${HTTP_STATUS}, mocked sub+key"
             return 0
         fi

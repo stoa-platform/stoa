@@ -1553,6 +1553,91 @@ mod tests {
         backend
     }
 
+    enum RestToken<'a> {
+        Tenant(&'a str),
+        WithoutTenant { role: &'a str },
+        Missing,
+        Malformed,
+    }
+
+    async fn call_protected_rest_route(owner: &str, token: RestToken<'_>) -> (StatusCode, usize) {
+        use crate::auth::jwt::tests::{mint_tenant_payload, validator_against_test_key};
+        use serde_json::json;
+
+        let (validator, issuer, _oidc) = validator_against_test_key().await;
+        let backend = ping_backend().await;
+        let mut state = AppState::new(Default::default());
+        state.jwt_validator = Some(Arc::new(validator));
+
+        // Keep the ping path fixed across isolated registries. Only the JWT policy requires auth.
+        let mut route = admin_ping_route(backend.uri());
+        route.id = format!("{owner}-ping");
+        route.tenant_id = owner.into();
+        state.policy_registry.upsert(jwt_policy(&route.id));
+        state.route_registry.upsert(route);
+
+        let bearer = match token {
+            RestToken::Tenant(tenant) => {
+                Some(mint_tenant_payload(&issuer, json!({"tenant_id": tenant})))
+            }
+            RestToken::WithoutTenant { role } => Some(mint_tenant_payload(
+                &issuer,
+                json!({"realm_access": {"roles": [role]}}),
+            )),
+            RestToken::Missing => None,
+            RestToken::Malformed => Some("not-a-jwt".into()),
+        };
+        let response = call(state, bearer.as_deref()).await;
+        let requests = backend.received_requests().await.unwrap();
+        (response.status(), requests.len())
+    }
+
+    #[tokio::test]
+    async fn regression_rest_route_of_tenant_b_refuses_token_of_tenant_a() {
+        assert_eq!(
+            call_protected_rest_route("tenant-b", RestToken::Tenant("tenant-a")).await,
+            (StatusCode::FORBIDDEN, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn regression_rest_route_of_tenant_a_refuses_token_of_tenant_b() {
+        assert_eq!(
+            call_protected_rest_route("tenant-a", RestToken::Tenant("tenant-b")).await,
+            (StatusCode::FORBIDDEN, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn regression_rest_route_accepts_token_of_its_own_tenant() {
+        for owner in ["tenant-a", "tenant-b"] {
+            assert_eq!(
+                call_protected_rest_route(owner, RestToken::Tenant(owner)).await,
+                (StatusCode::OK, 1),
+                "owner: {owner}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_rest_route_refuses_token_without_tenant_claim() {
+        for role in ["viewer", "cpi-admin"] {
+            assert_eq!(
+                call_protected_rest_route("tenant-a", RestToken::WithoutTenant { role }).await,
+                (StatusCode::FORBIDDEN, 0),
+                "role: {role}"
+            );
+        }
+        assert_eq!(
+            call_protected_rest_route("tenant-a", RestToken::Missing).await,
+            (StatusCode::UNAUTHORIZED, 0)
+        );
+        assert_eq!(
+            call_protected_rest_route("tenant-a", RestToken::Malformed).await,
+            (StatusCode::UNAUTHORIZED, 0)
+        );
+    }
+
     #[tokio::test]
     async fn route_without_auth_policy_is_401_by_default() {
         let backend = ping_backend().await;

@@ -3301,7 +3301,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unknown_tenant_fails_closed() {
+    async fn regression_unknown_tenant_fails_closed() {
         let tmp = tempfile::tempdir().unwrap();
         let signer = RoleSigner::new();
         let trust_path = tmp.path().join("trust.json");
@@ -3318,12 +3318,12 @@ mod tests {
             Some(PolicyTrustStore::open(&trust_path)),
         );
 
-        // Before any refresh, sync evaluators fail closed with ArtifactMissing.
+        // The reserved tenant is rejected before any artifact lookup.
         assert_eq!(
             store
                 .current_role_snapshot("unknown", "reader")
                 .unwrap_err(),
-            RolePolicyError::ArtifactMissing
+            RolePolicyError::InvalidTenant
         );
         assert_eq!(
             store
@@ -3337,25 +3337,25 @@ mod tests {
                     token_constraints: None,
                 })
                 .unwrap_err(),
-            RolePolicyError::ArtifactMissing
+            RolePolicyError::InvalidTenant
         );
         assert_eq!(
             store
                 .effective_allowed_tools("unknown", "reader", 1, None)
                 .unwrap_err(),
-            RolePolicyError::ArtifactMissing
+            RolePolicyError::InvalidTenant
         );
 
-        // Refreshing an unknown tenant fails closed and leaves sync evaluators failing closed.
+        // A failed refresh must not grant access.
         assert_eq!(
             store.refresh_tenant("unknown").await.unwrap_err(),
-            RolePolicyError::ArtifactMissing
+            RolePolicyError::InvalidTenant
         );
         assert_eq!(
             store
                 .current_role_snapshot("unknown", "reader")
                 .unwrap_err(),
-            RolePolicyError::ArtifactMissing
+            RolePolicyError::InvalidTenant
         );
 
         // Invalid tenant identifiers are refused without touching disk or state.

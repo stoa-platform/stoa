@@ -13057,6 +13057,875 @@
         "title": "GatewayModeStats",
         "type": "object"
       },
+      "GatewayOverviewApi": {
+        "description": "API deployment as interpreted for the Gateway Detail page.",
+        "properties": {
+          "api_catalog_id": {
+            "format": "uuid",
+            "title": "Api Catalog Id",
+            "type": "string"
+          },
+          "api_id": {
+            "title": "Api Id",
+            "type": "string"
+          },
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "last_sync_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sync At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "policies_count": {
+            "title": "Policies Count",
+            "type": "integer"
+          },
+          "routes_count": {
+            "title": "Routes Count",
+            "type": "integer"
+          },
+          "routes_preview": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayOverviewRoutePreview"
+            },
+            "title": "Routes Preview",
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/GatewayOverviewApiSource"
+          },
+          "sync_status": {
+            "$ref": "#/components/schemas/GatewayOverviewSyncStatus"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "api_id",
+          "api_catalog_id",
+          "name",
+          "version",
+          "source",
+          "routes_count",
+          "policies_count",
+          "sync_status"
+        ],
+        "title": "GatewayOverviewApi",
+        "type": "object"
+      },
+      "GatewayOverviewApiSource": {
+        "description": "Per-API source metadata.",
+        "properties": {
+          "git_commit_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Commit Sha"
+          },
+          "git_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Path"
+          },
+          "spec_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec Hash"
+          }
+        },
+        "title": "GatewayOverviewApiSource",
+        "type": "object"
+      },
+      "GatewayOverviewDataQuality": {
+        "description": "Freshness and partial-data metadata.",
+        "properties": {
+          "heartbeat_stale_after_seconds": {
+            "title": "Heartbeat Stale After Seconds",
+            "type": "integer"
+          },
+          "metrics_status": {
+            "$ref": "#/components/schemas/GatewayOverviewMetricsStatus"
+          },
+          "metrics_window_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metrics Window Seconds"
+          },
+          "runtime_freshness": {
+            "$ref": "#/components/schemas/GatewayOverviewRuntimeFreshness"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayOverviewWarning"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "runtime_freshness",
+          "heartbeat_stale_after_seconds",
+          "metrics_status"
+        ],
+        "title": "GatewayOverviewDataQuality",
+        "type": "object"
+      },
+      "GatewayOverviewDataQualitySeverity": {
+        "description": "Data-quality warning severity.",
+        "enum": [
+          "info",
+          "warning",
+          "error"
+        ],
+        "title": "GatewayOverviewDataQualitySeverity",
+        "type": "string"
+      },
+      "GatewayOverviewGateway": {
+        "description": "Basic gateway identity for the overview page.",
+        "properties": {
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "environment": {
+            "title": "Environment",
+            "type": "string"
+          },
+          "gateway_type": {
+            "title": "Gateway Type",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "display_name",
+          "gateway_type",
+          "environment",
+          "status"
+        ],
+        "title": "GatewayOverviewGateway",
+        "type": "object"
+      },
+      "GatewayOverviewMetricsStatus": {
+        "description": "Gateway overview metrics status.",
+        "enum": [
+          "available",
+          "partial",
+          "unavailable"
+        ],
+        "title": "GatewayOverviewMetricsStatus",
+        "type": "string"
+      },
+      "GatewayOverviewPolicy": {
+        "description": "Effective enabled policy visible on a gateway.",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "priority": {
+            "title": "Priority",
+            "type": "integer"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "source_binding": {
+            "$ref": "#/components/schemas/GatewayOverviewPolicyBindingSource"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "sync_status": {
+            "$ref": "#/components/schemas/GatewayOverviewSyncStatus"
+          },
+          "target": {
+            "$ref": "#/components/schemas/GatewayOverviewPolicyTarget"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "type",
+          "scope",
+          "target",
+          "enabled",
+          "priority",
+          "summary",
+          "sync_status",
+          "source_binding"
+        ],
+        "title": "GatewayOverviewPolicy",
+        "type": "object"
+      },
+      "GatewayOverviewPolicyBindingSource": {
+        "description": "Source binding used to resolve an effective policy.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          }
+        },
+        "required": [
+          "id",
+          "scope"
+        ],
+        "title": "GatewayOverviewPolicyBindingSource",
+        "type": "object"
+      },
+      "GatewayOverviewPolicyTarget": {
+        "description": "Effective policy target.",
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "GatewayOverviewPolicyTarget",
+        "type": "object"
+      },
+      "GatewayOverviewResolvedConfig": {
+        "description": "Expected Control Plane configuration, without runtime data.",
+        "properties": {
+          "apis": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayOverviewApi"
+            },
+            "title": "Apis",
+            "type": "array"
+          },
+          "policies": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayOverviewPolicy"
+            },
+            "title": "Policies",
+            "type": "array"
+          }
+        },
+        "title": "GatewayOverviewResolvedConfig",
+        "type": "object"
+      },
+      "GatewayOverviewResponse": {
+        "description": "Gateway Detail overview read-model.",
+        "properties": {
+          "data_quality": {
+            "$ref": "#/components/schemas/GatewayOverviewDataQuality"
+          },
+          "gateway": {
+            "$ref": "#/components/schemas/GatewayOverviewGateway"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "resolved_config": {
+            "$ref": "#/components/schemas/GatewayOverviewResolvedConfig"
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/GatewayOverviewRuntime"
+          },
+          "schema_version": {
+            "default": "1.0",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/GatewayOverviewSource"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/GatewayOverviewSummary"
+          },
+          "sync": {
+            "$ref": "#/components/schemas/GatewayOverviewSync"
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/GatewayOverviewVisibility"
+          }
+        },
+        "required": [
+          "generated_at",
+          "gateway",
+          "visibility",
+          "source",
+          "summary",
+          "resolved_config",
+          "sync",
+          "runtime",
+          "data_quality"
+        ],
+        "title": "GatewayOverviewResponse",
+        "type": "object"
+      },
+      "GatewayOverviewRoutePreview": {
+        "description": "Compact route preview row for the UI.",
+        "properties": {
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "method": {
+            "title": "Method",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "method",
+          "path"
+        ],
+        "title": "GatewayOverviewRoutePreview",
+        "type": "object"
+      },
+      "GatewayOverviewRuntime": {
+        "description": "Observed dataplane runtime state.",
+        "properties": {
+          "error_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Rate"
+          },
+          "heartbeat_age_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heartbeat Age Seconds"
+          },
+          "last_heartbeat_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Heartbeat At"
+          },
+          "mcp_tools_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mcp Tools Count"
+          },
+          "memory_usage_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory Usage Bytes"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          },
+          "reported_policies_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Policies Count"
+          },
+          "reported_routes_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Routes Count"
+          },
+          "requests_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requests Total"
+          },
+          "status": {
+            "$ref": "#/components/schemas/GatewayOverviewRuntimeStatus"
+          },
+          "uptime_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uptime Seconds"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "GatewayOverviewRuntime",
+        "type": "object"
+      },
+      "GatewayOverviewRuntimeFreshness": {
+        "description": "Freshness of runtime data.",
+        "enum": [
+          "fresh",
+          "stale",
+          "missing"
+        ],
+        "title": "GatewayOverviewRuntimeFreshness",
+        "type": "string"
+      },
+      "GatewayOverviewRuntimeStatus": {
+        "description": "Gateway overview runtime status.",
+        "enum": [
+          "healthy",
+          "degraded",
+          "stale",
+          "offline",
+          "unknown"
+        ],
+        "title": "GatewayOverviewRuntimeStatus",
+        "type": "string"
+      },
+      "GatewayOverviewSource": {
+        "description": "Top-level source metadata for the overview read-model.",
+        "properties": {
+          "control_plane_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Control Plane Revision"
+          },
+          "last_loaded_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Loaded At"
+          }
+        },
+        "title": "GatewayOverviewSource",
+        "type": "object"
+      },
+      "GatewayOverviewSummary": {
+        "description": "Top-level values used by Gateway Detail summary cards.",
+        "properties": {
+          "apis_count": {
+            "title": "Apis Count",
+            "type": "integer"
+          },
+          "effective_policies_count": {
+            "title": "Effective Policies Count",
+            "type": "integer"
+          },
+          "expected_routes_count": {
+            "title": "Expected Routes Count",
+            "type": "integer"
+          },
+          "failed_policies_count": {
+            "title": "Failed Policies Count",
+            "type": "integer"
+          },
+          "metrics_status": {
+            "$ref": "#/components/schemas/GatewayOverviewMetricsStatus"
+          },
+          "reported_policies_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Policies Count"
+          },
+          "reported_routes_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Routes Count"
+          },
+          "runtime_status": {
+            "$ref": "#/components/schemas/GatewayOverviewRuntimeStatus"
+          },
+          "sync_status": {
+            "$ref": "#/components/schemas/GatewayOverviewSyncStatus"
+          }
+        },
+        "required": [
+          "sync_status",
+          "runtime_status",
+          "metrics_status",
+          "apis_count",
+          "expected_routes_count",
+          "effective_policies_count",
+          "failed_policies_count"
+        ],
+        "title": "GatewayOverviewSummary",
+        "type": "object"
+      },
+      "GatewayOverviewSync": {
+        "description": "Gateway reconciliation state, without runtime metrics.",
+        "properties": {
+          "applied_generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applied Generation"
+          },
+          "desired_generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Desired Generation"
+          },
+          "drift": {
+            "title": "Drift",
+            "type": "boolean"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "last_reconciled_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Reconciled At"
+          },
+          "status": {
+            "$ref": "#/components/schemas/GatewayOverviewSyncStatus"
+          },
+          "steps": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Steps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "drift"
+        ],
+        "title": "GatewayOverviewSync",
+        "type": "object"
+      },
+      "GatewayOverviewSyncStatus": {
+        "description": "Gateway overview sync status.",
+        "enum": [
+          "in_sync",
+          "pending",
+          "drift",
+          "failed",
+          "unknown"
+        ],
+        "title": "GatewayOverviewSyncStatus",
+        "type": "string"
+      },
+      "GatewayOverviewVisibility": {
+        "description": "RBAC visibility metadata for the response.",
+        "properties": {
+          "filtered": {
+            "title": "Filtered",
+            "type": "boolean"
+          },
+          "rbac_scope": {
+            "title": "Rbac Scope",
+            "type": "string"
+          },
+          "tenant_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant Id"
+          }
+        },
+        "required": [
+          "rbac_scope",
+          "filtered"
+        ],
+        "title": "GatewayOverviewVisibility",
+        "type": "object"
+      },
+      "GatewayOverviewWarning": {
+        "description": "Stable data-quality warning returned by the overview endpoint.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/GatewayOverviewDataQualitySeverity"
+          }
+        },
+        "required": [
+          "code",
+          "severity",
+          "message"
+        ],
+        "title": "GatewayOverviewWarning",
+        "type": "object"
+      },
       "GatewayPolicyCreate": {
         "description": "Schema for creating a new gateway policy.",
         "properties": {
@@ -13937,6 +14806,61 @@
           "reason"
         ],
         "title": "GuardrailEvent",
+        "type": "object"
+      },
+      "GuardrailsConfigResponse": {
+        "description": "Effective guardrails runtime/config state per PR-3A contract.",
+        "properties": {
+          "content_filter_enabled": {
+            "title": "Content Filter Enabled",
+            "type": "boolean"
+          },
+          "injection_detection_enabled": {
+            "title": "Injection Detection Enabled",
+            "type": "boolean"
+          },
+          "opa_policy_enabled": {
+            "title": "Opa Policy Enabled",
+            "type": "boolean"
+          },
+          "pii_enabled": {
+            "title": "Pii Enabled",
+            "type": "boolean"
+          },
+          "prompt_guard_enabled": {
+            "title": "Prompt Guard Enabled",
+            "type": "boolean"
+          },
+          "rate_limit_enabled": {
+            "title": "Rate Limit Enabled",
+            "type": "boolean"
+          },
+          "source": {
+            "enum": [
+              "env",
+              "runtime",
+              "config-service"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pii_enabled",
+          "injection_detection_enabled",
+          "prompt_guard_enabled",
+          "content_filter_enabled",
+          "rate_limit_enabled",
+          "opa_policy_enabled",
+          "source",
+          "updated_at"
+        ],
+        "title": "GuardrailsConfigResponse",
         "type": "object"
       },
       "GuardrailsEventsResponse": {
@@ -18654,13 +19578,13 @@
       "PiiErasureResponse": {
         "description": "Response for GDPR Article 17 PII erasure (CAB-1794).",
         "properties": {
-          "os_records_deleted": {
-            "title": "Os Records Deleted",
-            "type": "integer"
-          },
           "erasure_id": {
             "title": "Erasure Id",
             "type": "string"
+          },
+          "os_records_deleted": {
+            "title": "Os Records Deleted",
+            "type": "integer"
           },
           "scope_actor_ids": {
             "items": {
@@ -33755,6 +34679,33 @@
         ]
       }
     },
+    "/v1/admin/gateways/guardrails/config": {
+      "get": {
+        "description": "Effective Guardrails config state for /observability/security.",
+        "operationId": "get_guardrails_config",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuardrailsConfigResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Guardrails Config",
+        "tags": [
+          "Gateway Observability"
+        ]
+      }
+    },
     "/v1/admin/gateways/health-summary": {
       "get": {
         "description": "Gateway health status counts.\n\ncpi-admin sees all gateways; tenant-admin sees only own tenant's gateways.",
@@ -34308,6 +35259,55 @@
         "summary": "Get Gateway Metrics",
         "tags": [
           "Gateway Observability"
+        ]
+      }
+    },
+    "/v1/admin/gateways/{gateway_id}/overview": {
+      "get": {
+        "description": "Get the read-only Control Plane overview for a gateway detail page.",
+        "operationId": "get_gateway_overview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "gateway_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Gateway Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayOverviewResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Gateway Overview",
+        "tags": [
+          "Gateways"
         ]
       }
     },

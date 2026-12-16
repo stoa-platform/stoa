@@ -16,6 +16,7 @@ from ..auth.rbac import decide_tenant_access
 from ..database import get_db
 from ..models.portal_application import SecurityProfile
 from ..models.subscription import Subscription, SubscriptionStatus
+from ..repositories.catalog import CatalogRepository
 from ..repositories.plan import PlanRepository
 from ..repositories.portal_application import PortalApplicationRepository
 from ..repositories.subscription import SubscriptionRepository
@@ -128,17 +129,8 @@ async def create_subscription(
     The consumer's Application keycloak_client_id is stored as oauth_client_id.
     """
     decide_tenant_access(user, request.tenant_id, mode="resource")
-    repo = SubscriptionRepository(db)
 
-    # Check for existing subscription
-    existing = await repo.get_by_application_and_api(request.application_id, request.api_id)
-    if existing:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Subscription already exists for this application and API (status: {existing.status.value})",
-        )
-
-    # Look up PortalApplication to get keycloak_client_id (REQUIRED for OAuth2 flow)
+    # Authorize the application before disclosing whether a subscription exists.
     app_repo = PortalApplicationRepository(db)
     try:
         portal_app = await app_repo.get_by_id(UUID(request.application_id))
@@ -152,6 +144,21 @@ async def create_subscription(
         raise HTTPException(
             status_code=404,
             detail="Application not found. Please create an application first.",
+        )
+
+    if portal_app.tenant_id != request.tenant_id:
+        raise HTTPException(status_code=403, detail="Access denied to this application")
+    if portal_app.owner_id != user.id and not _has_tenant_admin_access(user, request.tenant_id):
+        raise HTTPException(status_code=403, detail="Access denied to this application")
+
+    repo = SubscriptionRepository(db)
+
+    # Check for existing subscription
+    existing = await repo.get_by_application_and_api(request.application_id, request.api_id)
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Subscription already exists for this application and API (status: {existing.status.value})",
         )
 
     if portal_app.security_profile == SecurityProfile.API_KEY:
@@ -1107,6 +1114,16 @@ async def validate_api_key(
                 f"Expires at: {subscription.previous_key_expires_at}"
             )
 
+    # Portal ``api_key`` applications hold the key themselves. The gateway sends no route,
+    # so the key must resolve to exactly one live subscription.
+    if not subscription:
+        portal_app = await PortalApplicationRepository(db).get_active_api_key_app(api_key_hash)
+        if portal_app is not None:
+            live = await repo.list_live_by_application(portal_app, limit=2)
+            if len(live) != 1:
+                raise HTTPException(status_code=403, detail="API key has no single active subscription")
+            subscription = live[0]
+
     if not subscription:
         raise HTTPException(status_code=401, detail="API key not found")
 
@@ -1122,6 +1139,10 @@ async def validate_api_key(
     if subscription.expires_at and now >= subscription.expires_at:
         raise HTTPException(status_code=403, detail="Subscription expired")
 
+    catalog_id = await CatalogRepository(db).get_catalog_id(
+        cast(str, subscription.tenant_id), cast(str, subscription.api_id)
+    )
+
     # Build result with grace period info
     result = {
         "valid": True,
@@ -1130,7 +1151,8 @@ async def validate_api_key(
         "application_id": subscription.application_id,
         "application_name": subscription.application_name,
         "subscriber_id": subscription.subscriber_id,
-        "api_id": subscription.api_id,
+        # Gateway routes are keyed by catalog UUID; Portal subscriptions store the catalog api_id.
+        "api_id": str(catalog_id) if catalog_id else subscription.api_id,
         "api_name": subscription.api_name,
         "tenant_id": subscription.tenant_id,
         "plan_id": subscription.plan_id,

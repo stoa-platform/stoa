@@ -129,7 +129,7 @@ class TestCreateSubscription:
         mock_plan_repo.get_by_id = AsyncMock(return_value=mock_plan)
 
         mock_portal_app_repo = MagicMock()
-        mock_portal_app = MagicMock()
+        mock_portal_app = MagicMock(tenant_id="acme", owner_id="viewer-user-id")
         mock_portal_app.keycloak_client_id = "kc-client-app-1"
         mock_portal_app_repo.get_by_id = AsyncMock(return_value=mock_portal_app)
 
@@ -140,19 +140,19 @@ class TestCreateSubscription:
             patch(EMIT_CREATED_PATH, new=AsyncMock()),
             patch(EMIT_APPROVED_PATH, new=AsyncMock()),
             patch(PROVISION_PATH, new=AsyncMock()),
+            TestClient(app_with_tenant_admin) as client,
         ):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.post(
-                    "/v1/subscriptions",
-                    json={
-                        "application_id": "00000000-0000-4000-8000-000000000001",
-                        "application_name": "Test App",
-                        "api_id": "api-1",
-                        "api_name": "Test API",
-                        "api_version": "1.0",
-                        "tenant_id": "acme",
-                    },
-                )
+            resp = client.post(
+                "/v1/subscriptions",
+                json={
+                    "application_id": "00000000-0000-4000-8000-000000000001",
+                    "application_name": "Test App",
+                    "api_id": "api-1",
+                    "api_name": "Test API",
+                    "api_version": "1.0",
+                    "tenant_id": "acme",
+                },
+            )
 
         assert resp.status_code == 201
         data = resp.json()
@@ -165,19 +165,23 @@ class TestCreateSubscription:
         mock_sub_repo = MagicMock()
         mock_sub_repo.get_by_application_and_api = AsyncMock(return_value=existing)
 
-        with patch(SUB_REPO_PATH, return_value=mock_sub_repo):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.post(
-                    "/v1/subscriptions",
-                    json={
-                        "application_id": "00000000-0000-4000-8000-000000000001",
-                        "application_name": "Test App",
-                        "api_id": "api-1",
-                        "api_name": "Test API",
-                        "api_version": "1.0",
-                        "tenant_id": "acme",
-                    },
-                )
+        app = MagicMock(tenant_id="acme", owner_id="viewer-user-id")
+        with (
+            patch(SUB_REPO_PATH, return_value=mock_sub_repo),
+            patch(PORTAL_APP_REPO_PATH, return_value=MagicMock(get_by_id=AsyncMock(return_value=app))),
+            TestClient(app_with_tenant_admin) as client,
+        ):
+            resp = client.post(
+                "/v1/subscriptions",
+                json={
+                    "application_id": "00000000-0000-4000-8000-000000000001",
+                    "application_name": "Test App",
+                    "api_id": "api-1",
+                    "api_name": "Test API",
+                    "api_version": "1.0",
+                    "tenant_id": "acme",
+                },
+            )
 
         assert resp.status_code == 409
         assert "already exists" in resp.json()["detail"]
@@ -190,7 +194,7 @@ class TestCreateSubscription:
         mock_sub_repo.update_status = AsyncMock(return_value=sub)
 
         mock_portal_app_repo = MagicMock()
-        mock_portal_app = MagicMock()
+        mock_portal_app = MagicMock(tenant_id="acme", owner_id="viewer-user-id")
         mock_portal_app.keycloak_client_id = "kc-client-app-1"
         mock_portal_app_repo.get_by_id = AsyncMock(return_value=mock_portal_app)
 
@@ -200,20 +204,20 @@ class TestCreateSubscription:
             patch(EMIT_CREATED_PATH, new=AsyncMock()),
             patch(EMIT_APPROVED_PATH, new=AsyncMock()),
             patch(PROVISION_PATH, new=AsyncMock()),
+            TestClient(app_with_tenant_admin) as client,
         ):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.post(
-                    "/v1/subscriptions",
-                    json={
-                        "application_id": "00000000-0000-4000-8000-000000000001",
-                        "application_name": "Test App",
-                        "api_id": "api-1",
-                        "api_name": "Test API",
-                        "api_version": "1.0",
-                        "tenant_id": "acme",
-                        "plan_id": None,
-                    },
-                )
+            resp = client.post(
+                "/v1/subscriptions",
+                json={
+                    "application_id": "00000000-0000-4000-8000-000000000001",
+                    "application_name": "Test App",
+                    "api_id": "api-1",
+                    "api_name": "Test API",
+                    "api_version": "1.0",
+                    "tenant_id": "acme",
+                    "plan_id": None,
+                },
+            )
 
         assert resp.status_code == 201
 
@@ -941,12 +945,12 @@ class TestRejectSubscription:
         with (
             patch(SUB_REPO_PATH, return_value=mock_repo),
             patch(EMIT_REJECTED_PATH, new=AsyncMock()),
+            TestClient(app_with_tenant_admin) as client,
         ):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.post(
-                    f"/v1/subscriptions/{sub.id}/reject",
-                    json={"reason": "Not suitable for this API"},
-                )
+            resp = client.post(
+                f"/v1/subscriptions/{sub.id}/reject",
+                json={"reason": "Not suitable for this API"},
+            )
 
         assert resp.status_code == 200
         data = resp.json()
@@ -961,12 +965,11 @@ class TestRejectSubscription:
         mock_repo = MagicMock()
         mock_repo.get_by_id = AsyncMock(return_value=sub)
 
-        with patch(SUB_REPO_PATH, return_value=mock_repo):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.post(
-                    f"/v1/subscriptions/{sub.id}/reject",
-                    json={"reason": "Some reason"},
-                )
+        with patch(SUB_REPO_PATH, return_value=mock_repo), TestClient(app_with_tenant_admin) as client:
+            resp = client.post(
+                f"/v1/subscriptions/{sub.id}/reject",
+                json={"reason": "Some reason"},
+            )
 
         assert resp.status_code == 400
         assert "active" in resp.json()["detail"].lower()
@@ -988,12 +991,12 @@ class TestRejectSubscription:
         with (
             patch(SUB_REPO_PATH, return_value=mock_repo),
             patch(EMIT_REJECTED_PATH, new=AsyncMock()) as mock_emit,
+            TestClient(app_with_tenant_admin) as client,
         ):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.post(
-                    f"/v1/subscriptions/{sub.id}/reject",
-                    json={"reason": "ToS violation"},
-                )
+            resp = client.post(
+                f"/v1/subscriptions/{sub.id}/reject",
+                json={"reason": "ToS violation"},
+            )
 
         assert resp.status_code == 200
         # Verify update_status called with REJECTED + reason + actor
@@ -1025,15 +1028,15 @@ class TestBulkSubscriptionAction:
             patch(SUB_REPO_PATH, return_value=mock_repo),
             patch(EMIT_APPROVED_PATH, new=AsyncMock()),
             patch(PROVISION_PATH, new=AsyncMock()),
+            TestClient(app_with_tenant_admin) as client,
         ):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.post(
-                    "/v1/subscriptions/bulk",
-                    json={
-                        "ids": [str(sub1.id), str(sub2.id)],
-                        "action": "approve",
-                    },
-                )
+            resp = client.post(
+                "/v1/subscriptions/bulk",
+                json={
+                    "ids": [str(sub1.id), str(sub2.id)],
+                    "action": "approve",
+                },
+            )
 
         assert resp.status_code == 200
         data = resp.json()
@@ -1054,16 +1057,16 @@ class TestBulkSubscriptionAction:
         with (
             patch(SUB_REPO_PATH, return_value=mock_repo),
             patch(EMIT_REJECTED_PATH, new=AsyncMock()),
+            TestClient(app_with_tenant_admin) as client,
         ):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.post(
-                    "/v1/subscriptions/bulk",
-                    json={
-                        "ids": [str(sub1.id), str(sub2.id)],
-                        "action": "reject",
-                        "reason": "Batch cleanup",
-                    },
-                )
+            resp = client.post(
+                "/v1/subscriptions/bulk",
+                json={
+                    "ids": [str(sub1.id), str(sub2.id)],
+                    "action": "reject",
+                    "reason": "Batch cleanup",
+                },
+            )
 
         assert resp.status_code == 200
         data = resp.json()
@@ -1095,15 +1098,15 @@ class TestBulkSubscriptionAction:
             patch(SUB_REPO_PATH, return_value=mock_repo),
             patch(EMIT_APPROVED_PATH, new=AsyncMock()),
             patch(PROVISION_PATH, new=AsyncMock()),
+            TestClient(app_with_tenant_admin) as client,
         ):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.post(
-                    "/v1/subscriptions/bulk",
-                    json={
-                        "ids": [str(sub1.id), str(missing_id)],
-                        "action": "approve",
-                    },
-                )
+            resp = client.post(
+                "/v1/subscriptions/bulk",
+                json={
+                    "ids": [str(sub1.id), str(missing_id)],
+                    "action": "approve",
+                },
+            )
 
         assert resp.status_code == 200
         data = resp.json()
@@ -1130,9 +1133,8 @@ class TestSubscriptionStats:
             }
         )
 
-        with patch(SUB_REPO_PATH, return_value=mock_repo):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.get("/v1/subscriptions/tenant/acme/stats")
+        with patch(SUB_REPO_PATH, return_value=mock_repo), TestClient(app_with_tenant_admin) as client:
+            resp = client.get("/v1/subscriptions/tenant/acme/stats")
 
         assert resp.status_code == 200
         data = resp.json()

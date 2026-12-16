@@ -86,7 +86,7 @@ def test_regression_cab_1967_apikey_app_can_subscribe(app_with_tenant_admin, moc
     mock_plan_repo.get_by_id = AsyncMock(return_value=mock_plan)
 
     # api_key app: no keycloak_client_id, security_profile=API_KEY
-    mock_portal_app = MagicMock()
+    mock_portal_app = MagicMock(tenant_id="acme", owner_id="tenant-admin-user-id")
     mock_portal_app.keycloak_client_id = None
     mock_portal_app.security_profile = SecurityProfile.API_KEY
     mock_portal_app_repo = MagicMock()
@@ -125,7 +125,7 @@ def test_regression_cab_1967_oauth2_app_still_requires_kc_client(app_with_tenant
     mock_sub_repo.get_by_application_and_api = AsyncMock(return_value=None)
 
     # OAuth2 app with no keycloak_client_id
-    mock_portal_app = MagicMock()
+    mock_portal_app = MagicMock(tenant_id="acme", owner_id="tenant-admin-user-id")
     mock_portal_app.keycloak_client_id = None
     mock_portal_app.security_profile = SecurityProfile.OAUTH2_PUBLIC
     mock_portal_app_repo = MagicMock()

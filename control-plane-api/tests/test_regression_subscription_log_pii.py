@@ -29,7 +29,12 @@ def test_regression_created_subscription_log_has_no_email(app_with_tenant_admin,
     sub_repo.update_status = AsyncMock(return_value=sub)
     plan = MagicMock(requires_approval=False)
     plan_repo = MagicMock(get_by_id=AsyncMock(return_value=plan))
-    portal_app = MagicMock(keycloak_client_id=None, security_profile=SecurityProfile.API_KEY)
+    portal_app = MagicMock(
+        tenant_id=sub.tenant_id,
+        owner_id=sub.subscriber_id,
+        keycloak_client_id=None,
+        security_profile=SecurityProfile.API_KEY,
+    )
     portal_app_repo = MagicMock(get_by_id=AsyncMock(return_value=portal_app))
 
     with (

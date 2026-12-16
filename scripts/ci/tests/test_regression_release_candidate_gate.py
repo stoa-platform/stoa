@@ -97,6 +97,16 @@ def test_ac1_maintenance_and_creation_are_separate():
         assert result.returncode and "RELEASE_PLEASE_TOKEN" in result.stdout + result.stderr
 
 
+def test_ac1_later_push_cannot_replace_the_pending_merge_run():
+    # GitHub keeps only one pending run per group. B must not evict A.
+    assert "${{ github.sha }}" in FLOW["concurrency"]["group"]
+    for job in ("resolve-candidate", "candidate-manifest", "release-gate", "release-please"):
+        assert JOBS[job]["steps"][0]["with"]["ref"] == "${{ github.sha }}"
+    assert JOBS["release-please"]["concurrency"] == {
+        "group": "release-creation-${{ github.ref }}", "cancel-in-progress": False,
+    }
+
+
 class Output(io.StringIO):
     def close(self):
         pass  # Inspect the runner's output after the workflow step exits.
@@ -282,12 +292,27 @@ def verify(case="valid", phase="gate"):
                   "portal--tag_name": "portal-v" + VERSION, "portal--id": "11"}
     existing = {TAG: 10} if resumed else {}
     uploads = []
+    main = "e" * 40 if case in {"advanced", "diverged", "config-drift"} else R
+    fetched = False
 
     def remote(cmd, **kwargs):
+        nonlocal fetched
+        if cmd[1] == "fetch":
+            assert cmd[-2:] == ["origin", "refs/heads/main"]
+            fetched = case != "fetch-error"
+            return subprocess.CompletedProcess(cmd, 0 if fetched else 128)
+        if cmd[1] == "merge-base":
+            assert cmd[2:] == ["--is-ancestor", R, main]
+            return subprocess.CompletedProcess(cmd, int(case == "diverged"))
+        if cmd[1] == "diff":
+            assert cmd[2:] == ["--quiet", R, main, "--", "release-please-config.json",
+                               ".release-please-manifest.json"]
+            return subprocess.CompletedProcess(cmd, int(case == "config-drift"))
+        assert cmd[1] == "ls-remote" and "--tags" in cmd
         ref = cmd[-2]
         sha = "b" * 40 if case == "tag" else R
         status = 128 if case == "error" else 0
-        if case == "absent" or (phase == "preflight" and "portal-v" in ref):
+        if case == "absent" or (phase == "preflight" and (case == "advanced" or "portal-v" in ref)):
             return subprocess.CompletedProcess(cmd, 2, "")
         if case == "lightweight":
             return subprocess.CompletedProcess(cmd, status, f"{sha}\t{ref}\n")
@@ -295,7 +320,8 @@ def verify(case="valid", phase="gate"):
 
     def github(cmd, **kwargs):
         if cmd[0] == "git":
-            return ("0" * 40 if case == "advanced" else R) + "\trefs/heads/main\n"
+            assert fetched and cmd[1:] == ["rev-parse", "FETCH_HEAD"]
+            return main + "\n"
         if "--method" in cmd:
             name = Path(cmd[-1]).name
             uploads.append(name)
@@ -340,10 +366,28 @@ def test_ac4_gate_checks_documents_pending_set_and_peeled_tags(case):
     assert passed == (case in {"valid", "lightweight", "absent"})
 
 
+def test_regression_cab_3022_ac4_retry_merge_after_main_advances():
+    # Retry A after B lands. The missing tag must still be created at A.
+    assert verify("advanced", "preflight")[0]["create"] == "true"
+    assert verify("advanced", "created")[0]["stoa-go--tag_name"] == TAG
+
+
+@pytest.mark.parametrize("case,reason", [
+    ("diverged", "Qualified commit"),
+    ("config-drift", "Release configuration and versions"),
+    ("fetch-error", "Fetch current main"),
+    ("changed", "Pending and recovered drafts"),
+    ("tag", f"{TAG} targets {R}"),
+])
+def test_ac4_retry_rejects_unverified_main_or_candidate_drift(case, reason):
+    with pytest.raises(SystemExit, match=reason):
+        verify(case, "preflight")
+
+
 def test_ac4_release_retry_and_asset_identity():
     assert verify("absent", "preflight")[0]["create"] == "true"
     assert verify("resume", "preflight")[0]["create"] == "false"
-    for case in ("advanced", "published", "asset", "changed"):
+    for case in ("published", "asset"):
         with pytest.raises(SystemExit):
             verify(case, "preflight")
     for case in ("wrong-output", "extra-output", "absent"):

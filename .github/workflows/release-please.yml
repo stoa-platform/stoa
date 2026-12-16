@@ -9,7 +9,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-orchestration-${{ github.ref }}
+  # A newer push must never replace a queued release merge or its retry.
+  group: release-orchestration-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -403,9 +404,16 @@ jobs:
                   check(hashlib.sha256(content).digest() == hashlib.sha256(data).digest(), f"Verified {tag}/{name}")
 
           if phase == "preflight":
-              head = subprocess.check_output(["git", "ls-remote", "--exit-code", "origin", "refs/heads/main"],
-                                             text=True).strip()
-              check(head == revision + "\trefs/heads/main", "main still points to the qualified commit")
+              # Release Please targets the merged PR's SHA but reads its configuration
+              # from main. Allow unrelated pushes without checking out the new tip.
+              fetch = subprocess.run(["git", "fetch", "--no-tags", "origin", "refs/heads/main"])
+              check(fetch.returncode == 0, "Fetch current main")
+              head = subprocess.check_output(["git", "rev-parse", "FETCH_HEAD"], text=True).strip()
+              check(subprocess.run(["git", "merge-base", "--is-ancestor", revision, head]).returncode == 0,
+                    f"Qualified commit {revision} is still on main at {head}")
+              check(subprocess.run(["git", "diff", "--quiet", revision, head, "--",
+                                    "release-please-config.json", ".release-please-manifest.json"]).returncode == 0,
+                    "Release configuration and versions unchanged since qualification")
               output("previous", json.dumps(drafts))
               output("create", str(set(drafts) != set(tags)).lower())
 
@@ -413,6 +421,10 @@ jobs:
     name: create-releases
     needs: release-gate
     if: needs.release-gate.result == 'success'
+    # Serialize the final pending-set check and creation across revisions.
+    concurrency:
+      group: release-creation-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: read

@@ -435,6 +435,61 @@
         "title": "APIListItem",
         "type": "object"
       },
+      "APIOpenAPISpecResponse": {
+        "properties": {
+          "format": {
+            "default": "unknown",
+            "enum": [
+              "openapi",
+              "swagger",
+              "unknown"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "git_commit_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Commit Sha"
+          },
+          "git_path": {
+            "title": "Git Path",
+            "type": "string"
+          },
+          "is_authoritative": {
+            "default": false,
+            "title": "Is Authoritative",
+            "type": "boolean"
+          },
+          "source": {
+            "enum": [
+              "git",
+              "db_cache",
+              "generated_fallback"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "spec": {
+            "additionalProperties": true,
+            "title": "Spec",
+            "type": "object"
+          }
+        },
+        "required": [
+          "spec",
+          "source",
+          "git_path"
+        ],
+        "title": "APIOpenAPISpecResponse",
+        "type": "object"
+      },
       "APIResponse": {
         "properties": {
           "audience": {
@@ -2275,6 +2330,76 @@
         "title": "AudienceUpdateResponse",
         "type": "object"
       },
+      "AuditActionCount": {
+        "description": "Distinct audit action count.",
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action",
+          "count"
+        ],
+        "title": "AuditActionCount",
+        "type": "object"
+      },
+      "AuditActionsResponse": {
+        "description": "Response for audit action filter endpoint.",
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/AuditActionCount"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning"
+          },
+          "window_end": {
+            "format": "date-time",
+            "title": "Window End",
+            "type": "string"
+          },
+          "window_start": {
+            "format": "date-time",
+            "title": "Window Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "actions",
+          "window_start",
+          "window_end"
+        ],
+        "title": "AuditActionsResponse",
+        "type": "object"
+      },
       "AuditEntry": {
         "description": "An audit log entry.",
         "properties": {
@@ -2474,6 +2599,85 @@
           "created_at"
         ],
         "title": "AuditResponse",
+        "type": "object"
+      },
+      "AuditStatsResponse": {
+        "description": "Response for audit statistics endpoint.",
+        "properties": {
+          "by_action": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Action",
+            "type": "object"
+          },
+          "by_status": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Status",
+            "type": "object"
+          },
+          "failed_count": {
+            "title": "Failed Count",
+            "type": "integer"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "success_count": {
+            "title": "Success Count",
+            "type": "integer"
+          },
+          "total_events": {
+            "title": "Total Events",
+            "type": "integer"
+          },
+          "unique_actors": {
+            "title": "Unique Actors",
+            "type": "integer"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning"
+          },
+          "window_end": {
+            "format": "date-time",
+            "title": "Window End",
+            "type": "string"
+          },
+          "window_start": {
+            "format": "date-time",
+            "title": "Window Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "total_events",
+          "success_count",
+          "failed_count",
+          "unique_actors",
+          "by_action",
+          "by_status",
+          "window_start",
+          "window_end"
+        ],
+        "title": "AuditStatsResponse",
         "type": "object"
       },
       "AuthTypeEnum": {
@@ -11915,6 +12119,44 @@
         "title": "GatewayHealthResponse",
         "type": "object"
       },
+      "GatewayHealthSummaryResponse": {
+        "properties": {
+          "degraded": {
+            "title": "Degraded",
+            "type": "integer"
+          },
+          "health_percentage": {
+            "title": "Health Percentage",
+            "type": "number"
+          },
+          "maintenance": {
+            "title": "Maintenance",
+            "type": "integer"
+          },
+          "offline": {
+            "title": "Offline",
+            "type": "integer"
+          },
+          "online": {
+            "title": "Online",
+            "type": "integer"
+          },
+          "total_gateways": {
+            "title": "Total Gateways",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "online",
+          "offline",
+          "degraded",
+          "maintenance",
+          "total_gateways",
+          "health_percentage"
+        ],
+        "title": "GatewayHealthSummaryResponse",
+        "type": "object"
+      },
       "GatewayInstanceCreate": {
         "description": "Schema for creating a new gateway instance.",
         "properties": {
@@ -13258,6 +13500,11 @@
           "path_prefix": {
             "title": "Path Prefix",
             "type": "string"
+          },
+          "require_auth": {
+            "default": true,
+            "title": "Require Auth",
+            "type": "boolean"
           },
           "spec_hash": {
             "default": "",
@@ -24300,6 +24547,22 @@
             "title": "Application Name",
             "type": "string"
           },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "oauth_client_id": {
+            "title": "Oauth Client Id",
+            "type": "string"
+          },
           "plan_id": {
             "anyOf": [
               {
@@ -24347,6 +24610,7 @@
         "required": [
           "valid",
           "subscription_id",
+          "oauth_client_id",
           "application_id",
           "application_name",
           "subscriber_id",
@@ -33499,7 +33763,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayHealthSummaryResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -37355,6 +37621,54 @@
         ]
       }
     },
+    "/v1/audit/{tenant_id}/actions": {
+      "get": {
+        "description": "Return the top 100 distinct actions for a tenant over the last 30 days.\n\nData sources: PostgreSQL (primary) -> OpenSearch -> explicit demo fallback.",
+        "operationId": "get_audit_actions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditActionsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Audit Actions",
+        "tags": [
+          "Audit"
+        ]
+      }
+    },
     "/v1/audit/{tenant_id}/export/csv": {
       "get": {
         "description": "Export audit log entries as CSV.\n\nReturns a CSV file with all audit entries for the tenant.\nData source: PostgreSQL (primary) -> demo data fallback.",
@@ -37697,6 +38011,164 @@
           }
         ],
         "summary": "Get Security Events",
+        "tags": [
+          "Audit"
+        ]
+      }
+    },
+    "/v1/audit/{tenant_id}/stats": {
+      "get": {
+        "description": "Return filtered audit aggregates for a tenant.\n\nData sources: PostgreSQL (primary) -> OpenSearch -> explicit demo fallback.",
+        "operationId": "get_audit_stats",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Start date (ISO 8601)",
+            "in": "query",
+            "name": "start_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Start date (ISO 8601)",
+              "title": "Start Date"
+            }
+          },
+          {
+            "description": "End date (ISO 8601)",
+            "in": "query",
+            "name": "end_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "End date (ISO 8601)",
+              "title": "End Date"
+            }
+          },
+          {
+            "description": "Filter by action",
+            "in": "query",
+            "name": "action",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by action",
+              "title": "Action"
+            }
+          },
+          {
+            "description": "Filter by status",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by status",
+              "title": "Status"
+            }
+          },
+          {
+            "description": "Filter by resource type",
+            "in": "query",
+            "name": "resource_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by resource type",
+              "title": "Resource Type"
+            }
+          },
+          {
+            "description": "Search in path/resource",
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Search in path/resource",
+              "title": "Search"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditStatsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Audit Stats",
         "tags": [
           "Audit"
         ]
@@ -44421,6 +44893,77 @@
         ]
       }
     },
+    "/v1/portal/plans/{tenant_id}": {
+      "get": {
+        "description": "List active subscription plans for a provider tenant visible in Portal.\n\nThe admin plans endpoint remains tenant-scoped. Portal users can browse\ncross-tenant APIs, so they also need read-only access to the active plans\nfor tenants that expose at least one visible Portal API.",
+        "operationId": "list_portal_plans",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Page Size",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Portal Plans",
+        "tags": [
+          "Portal"
+        ]
+      }
+    },
     "/v1/proxy-backends": {
       "get": {
         "description": "List all registered proxy backends.",
@@ -48545,6 +49088,63 @@
         "summary": "Delete Assignment",
         "tags": [
           "API Deployments"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/apis/{api_id}/openapi": {
+      "get": {
+        "description": "Return the API description document, preferring Git over DB cache.\n\nGit is the configuration source of truth. ``api_catalog.openapi_spec`` is\ntreated only as a compatibility cache for legacy rows and never overrides a\nreadable ``tenants/{tenant}/apis/{api}/openapi.yaml`` file.",
+        "operationId": "get_api_openapi_spec",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "api_id",
+            "required": true,
+            "schema": {
+              "title": "Api Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIOpenAPISpecResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Api Openapi Spec",
+        "tags": [
+          "APIs"
         ]
       }
     },
@@ -57555,6 +58155,85 @@
           }
         ],
         "summary": "Create or update a tool permission",
+        "tags": [
+          "Tenant Tool Permissions"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/tool-permissions/artifact": {
+      "get": {
+        "description": "Return compact JWS bytes; revalidate SQL and signing before every 304.\n\nThe bounded local cache only stabilizes issuance dates for unchanged policies.\nExpiry, content changes and explicit reissue start a fresh validity window.",
+        "operationId": "get_policy_artifact",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Issue fresh control-plane timestamps",
+            "in": "query",
+            "name": "reissue",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Issue fresh control-plane timestamps",
+              "title": "Reissue",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "header",
+            "name": "if-none-match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-None-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/jose": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "304": {
+            "description": "The complete signed artifact is unchanged"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read a complete signed tool policy",
         "tags": [
           "Tenant Tool Permissions"
         ]

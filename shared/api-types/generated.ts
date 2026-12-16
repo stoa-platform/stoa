@@ -2364,6 +2364,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/audit/{tenant_id}/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Audit Actions
+         * @description Return the top 100 distinct actions for a tenant over the last 30 days.
+         *
+         *     Data sources: PostgreSQL (primary) -> OpenSearch -> explicit demo fallback.
+         */
+        get: operations["get_audit_actions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/audit/{tenant_id}/export/csv": {
         parameters: {
             query?: never;
@@ -2451,6 +2473,28 @@ export interface paths {
          *     - Cross-tenant access attempts
          */
         get: operations["get_security_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/audit/{tenant_id}/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Audit Stats
+         * @description Return filtered audit aggregates for a tenant.
+         *
+         *     Data sources: PostgreSQL (primary) -> OpenSearch -> explicit demo fallback.
+         */
+        get: operations["get_audit_stats"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5004,6 +5048,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/portal/plans/{tenant_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Portal Plans
+         * @description List active subscription plans for a provider tenant visible in Portal.
+         *
+         *     The admin plans endpoint remains tenant-scoped. Portal users can browse
+         *     cross-tenant APIs, so they also need read-only access to the active plans
+         *     for tenants that expose at least one visible Portal API.
+         */
+        get: operations["list_portal_plans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/proxy-backends": {
         parameters: {
             query?: never;
@@ -6304,6 +6372,30 @@ export interface paths {
          * @description Remove a gateway assignment.
          */
         delete: operations["delete_assignment"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/tenants/{tenant_id}/apis/{api_id}/openapi": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Api Openapi Spec
+         * @description Return the API description document, preferring Git over DB cache.
+         *
+         *     Git is the configuration source of truth. ``api_catalog.openapi_spec`` is
+         *     treated only as a compatibility cache for legacy rows and never overrides a
+         *     readable ``tenants/{tenant}/apis/{api}/openapi.yaml`` file.
+         */
+        get: operations["get_api_openapi_spec"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -8442,6 +8534,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tenants/{tenant_id}/tool-permissions/artifact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a complete signed tool policy
+         * @description Return compact JWS bytes; revalidate SQL and signing before every 304.
+         *
+         *     The bounded local cache only stabilizes issuance dates for unchanged policies.
+         *     Expiry, content changes and explicit reissue start a fresh validity window.
+         */
+        get: operations["get_policy_artifact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tenants/{tenant_id}/tool-permissions/{permission_id}": {
         parameters: {
             query?: never;
@@ -9411,6 +9526,33 @@ export interface components {
             /** Version */
             version: string;
         };
+        /** APIOpenAPISpecResponse */
+        APIOpenAPISpecResponse: {
+            /**
+             * Format
+             * @default unknown
+             * @enum {string}
+             */
+            format: "openapi" | "swagger" | "unknown";
+            /** Git Commit Sha */
+            git_commit_sha?: string | null;
+            /** Git Path */
+            git_path: string;
+            /**
+             * Is Authoritative
+             * @default false
+             */
+            is_authoritative: boolean;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "git" | "db_cache" | "generated_fallback";
+            /** Spec */
+            spec: {
+                [key: string]: unknown;
+            };
+        };
         /** APIResponse */
         APIResponse: {
             /**
@@ -10183,6 +10325,38 @@ export interface components {
             updated_by: string;
         };
         /**
+         * AuditActionCount
+         * @description Distinct audit action count.
+         */
+        AuditActionCount: {
+            /** Action */
+            action: string;
+            /** Count */
+            count: number;
+        };
+        /**
+         * AuditActionsResponse
+         * @description Response for audit action filter endpoint.
+         */
+        AuditActionsResponse: {
+            /** Actions */
+            actions: components["schemas"]["AuditActionCount"][];
+            /** Source */
+            source?: string | null;
+            /** Warning */
+            warning?: string | null;
+            /**
+             * Window End
+             * Format: date-time
+             */
+            window_end: string;
+            /**
+             * Window Start
+             * Format: date-time
+             */
+            window_start: string;
+        };
+        /**
          * AuditEntry
          * @description An audit log entry.
          */
@@ -10259,6 +10433,42 @@ export interface components {
              * Format: uuid
              */
             instance_id: string;
+        };
+        /**
+         * AuditStatsResponse
+         * @description Response for audit statistics endpoint.
+         */
+        AuditStatsResponse: {
+            /** By Action */
+            by_action: {
+                [key: string]: number;
+            };
+            /** By Status */
+            by_status: {
+                [key: string]: number;
+            };
+            /** Failed Count */
+            failed_count: number;
+            /** Source */
+            source?: string | null;
+            /** Success Count */
+            success_count: number;
+            /** Total Events */
+            total_events: number;
+            /** Unique Actors */
+            unique_actors: number;
+            /** Warning */
+            warning?: string | null;
+            /**
+             * Window End
+             * Format: date-time
+             */
+            window_end: string;
+            /**
+             * Window Start
+             * Format: date-time
+             */
+            window_start: string;
         };
         /**
          * AuthTypeEnum
@@ -14455,6 +14665,21 @@ export interface components {
             /** Status */
             status: string;
         };
+        /** GatewayHealthSummaryResponse */
+        GatewayHealthSummaryResponse: {
+            /** Degraded */
+            degraded: number;
+            /** Health Percentage */
+            health_percentage: number;
+            /** Maintenance */
+            maintenance: number;
+            /** Offline */
+            offline: number;
+            /** Online */
+            online: number;
+            /** Total Gateways */
+            total_gateways: number;
+        };
         /**
          * GatewayInstanceCreate
          * @description Schema for creating a new gateway instance.
@@ -15028,6 +15253,11 @@ export interface components {
             } | null;
             /** Path Prefix */
             path_prefix: string;
+            /**
+             * Require Auth
+             * @default true
+             */
+            require_auth: boolean;
             /**
              * Spec Hash
              * @default
@@ -19832,6 +20062,10 @@ export interface components {
             application_id: string;
             /** Application Name */
             application_name: string;
+            /** Expires At */
+            expires_at?: string | null;
+            /** Oauth Client Id */
+            oauth_client_id: string;
             /** Plan Id */
             plan_id?: string | null;
             /** Plan Name */
@@ -24542,7 +24776,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["GatewayHealthSummaryResponse"];
                 };
             };
         };
@@ -26648,6 +26882,37 @@ export interface operations {
             };
         };
     };
+    get_audit_actions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditActionsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     export_audit_csv: {
         parameters: {
             query?: {
@@ -26781,6 +27046,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SecurityEventsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_audit_stats: {
+        parameters: {
+            query?: {
+                /** @description Start date (ISO 8601) */
+                start_date?: string | null;
+                /** @description End date (ISO 8601) */
+                end_date?: string | null;
+                /** @description Filter by action */
+                action?: string | null;
+                /** @description Filter by status */
+                status?: string | null;
+                /** @description Filter by resource type */
+                resource_type?: string | null;
+                /** @description Search in path/resource */
+                search?: string | null;
+            };
+            header?: never;
+            path: {
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditStatsResponse"];
                 };
             };
             /** @description Validation Error */
@@ -30700,6 +31009,40 @@ export interface operations {
             };
         };
     };
+    list_portal_plans: {
+        parameters: {
+            query?: {
+                page?: number;
+                page_size?: number;
+            };
+            header?: never;
+            path: {
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_proxy_backends: {
         parameters: {
             query?: {
@@ -32990,6 +33333,38 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_openapi_spec: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenant_id: string;
+                api_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIOpenAPISpecResponse"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -37798,6 +38173,49 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TenantToolPermissionResponse"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_policy_artifact: {
+        parameters: {
+            query?: {
+                /** @description Issue fresh control-plane timestamps */
+                reissue?: boolean;
+            };
+            header?: {
+                "if-none-match"?: string | null;
+            };
+            path: {
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/jose": string;
+                };
+            };
+            /** @description The complete signed artifact is unchanged */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

@@ -226,6 +226,7 @@ class TestPortalAPIDetailAudience:
         user = MagicMock()
         user.roles = ["cpi-admin"]
         db = AsyncMock()
+        db.execute.return_value = MagicMock(all=MagicMock(return_value=[]))
 
         with patch("src.routers.portal.CatalogRepository", return_value=mock_repo):
             result = await get_portal_api(api_id="partner-api", user=user, db=db)
@@ -265,6 +266,7 @@ class TestPortalAPIDetailAudience:
         user = MagicMock()
         user.roles = ["tenant-admin"]
         db = AsyncMock()
+        db.execute.return_value = MagicMock(all=MagicMock(return_value=[]))
 
         with patch("src.routers.portal.CatalogRepository", return_value=mock_repo):
             result = await get_portal_api(api_id="int-api", user=user, db=db)

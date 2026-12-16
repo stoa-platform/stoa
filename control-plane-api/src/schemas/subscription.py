@@ -293,6 +293,8 @@ class SubscriptionValidateOAuthResponse(BaseModel):
 
     valid: bool
     subscription_id: str
+    oauth_client_id: str
+    expires_at: datetime | None = None
     application_id: str
     application_name: str
     subscriber_id: str

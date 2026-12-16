@@ -88,6 +88,9 @@ jobs:
             MATRIX="{\"service\":${ALL_SERVICES}}"
           fi
 
+          MATRIX=$(jq -ce --argjson supported "$ALL_SERVICES" '
+            if (.service | length) != (.service | unique | length) or (.service - $supported | length) != 0
+            then error("Expected distinct supported services") else . end' <<< "$MATRIX")
           echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
           if [ "$(printf '%s\n' "${MATRIX}" | jq '.service | length')" -gt 0 ]; then
             echo "has_services=true" >> "$GITHUB_OUTPUT"
@@ -95,42 +98,37 @@ jobs:
             echo "has_services=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # ==========================================================================
-  # Build and Push Multi-Arch Images
-  # ==========================================================================
   build:
-    name: Build ${{ matrix.service }}
-    runs-on: ubuntu-latest
+    name: Verify ${{ matrix.service }} on ${{ matrix.arch }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     needs: setup
     if: ${{ needs.setup.outputs.has_services == 'true' }}
     permissions:
       contents: read
       packages: write
-      id-token: write
-      attestations: write
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
+      matrix:
+        service: ${{ fromJSON(needs.setup.outputs.matrix).service }}
+        arch: [amd64, arm64]
+        exclude:
+          - { service: keycloak, arch: arm64 }
+    env:
+      PLATFORM: linux/${{ matrix.arch }}
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-
-      - name: Install Cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          persist-credentials: false
+
+      - name: Require a native Linux runner and Docker engine
+        env:
+          KERNEL_ARCH: ${{ matrix.arch == 'arm64' && 'aarch64' || 'x86_64' }}
+        run: |
+          test "$(uname -m)" = "$KERNEL_ARCH"
+          test "$(docker info --format '{{.OSType}}/{{.Architecture}}')" = "linux/$KERNEL_ARCH"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Extract metadata
         id: meta
@@ -146,6 +144,13 @@ jobs:
             type=semver,pattern={{version}},enable=${{ github.event_name == 'release' }}
             type=semver,pattern={{major}}.{{minor}},enable=${{ github.event_name == 'release' }}
             type=sha,prefix=sha-
+
+      - name: Prepare a run-specific candidate reference
+        id: candidate
+        env:
+          SERVICE: ${{ matrix.service }}
+          ARCH: ${{ matrix.arch }}
+        run: echo "ref=$IMAGE_PREFIX/$SERVICE:verified-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ARCH" >> "$GITHUB_OUTPUT"
 
       - name: Stage project license and notice
         env:
@@ -170,101 +175,165 @@ jobs:
           # Use repo root context for UI apps that depend on shared/
           context: ${{ (matrix.service == 'portal' || matrix.service == 'control-plane-ui') && '.' || format('./{0}', matrix.service) }}
           file: ./${{ matrix.service }}/Dockerfile
-          platforms: linux/amd64
+          platforms: linux/${{ matrix.arch }}
           push: false
           load: true
-          tags: ${{ steps.meta.outputs.tags }}
+          tags: ${{ steps.candidate.outputs.ref }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.service }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+          cache-from: type=gha,scope=${{ matrix.service }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}-${{ matrix.arch }}
           build-args: ${{ steps.app-version.outputs.build_args }}
 
-      - name: Verify image version
+      - name: Verify the exact loaded image
         id: verify-version
-        if: ${{ steps.app-version.outputs.verify == 'true' }}
         env:
           SERVICE: ${{ matrix.service }}
           APP_VERSION: ${{ steps.app-version.outputs.version }}
-          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
-        run: python3 -B scripts/ci/verify_image_version.py
+          VERIFY: ${{ steps.app-version.outputs.verify }}
+          CANDIDATE: ${{ steps.candidate.outputs.ref }}
+        run: |
+          test "$VERIFY" = true
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$CANDIDATE")" = "$PLATFORM"
+          image_id=$(docker image inspect --format '{{.Id}}' "$CANDIDATE")
+          python3 -B scripts/ci/verify_image_version.py --image-tags "$image_id"
+          echo "image_id=$image_id" >> "$GITHUB_OUTPUT"
 
-      # Publish the already-loaded, already-verified image. A second
-      # build-push-action run could produce a different digest.
-      - name: Push ${{ matrix.service }}
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push the already verified candidate
         id: push
         env:
-          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
-        run: python3 -B scripts/ci/push_loaded_image.py
+          IMAGE_TAGS: ${{ steps.candidate.outputs.ref }}
+          VERIFIED_ID: ${{ steps.verify-version.outputs.image_id }}
+        run: |
+          test "$(docker image inspect --format '{{.Id}}' "$IMAGE_TAGS")" = "$VERIFIED_ID"
+          python3 -B scripts/ci/push_loaded_image.py
+
+      - name: Record verified platform, content and final tag policy
+        env:
+          SERVICE: ${{ matrix.service }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          IMAGE_ID: ${{ steps.verify-version.outputs.image_id }}
+          FINAL_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          mkdir -p receipts
+          jq -n --arg revision "$GITHUB_SHA" --arg repository "$IMAGE_PREFIX/$SERVICE" \
+            --arg platform "$PLATFORM" --arg digest "$DIGEST" --arg image_id "$IMAGE_ID" \
+            --arg tags "$FINAL_TAGS" \
+            '{revision: $revision, repository: $repository, platform: $platform, digest: $digest,
+              image_id: $image_id, tags: ($tags | split("\n") | map(select(length > 0)))}' \
+            > "receipts/${PLATFORM#linux/}.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        with:
+          name: verified-${{ matrix.service }}-${{ matrix.arch }}
+          path: receipts/
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish ${{ matrix.service }}
+    runs-on: ubuntu-24.04
+    needs: [setup, build]
+    if: ${{ needs.setup.outputs.has_services == 'true' && needs.build.result == 'success' }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      SERVICE: ${{ matrix.service }}
+      IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/${{ matrix.service }}
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
+        with:
+          pattern: verified-${{ matrix.service }}-*
+          path: receipts
+          merge-multiple: true
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.4'
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          syft-version: 'v1.57.2'
+
+      - name: Stage and validate the index from the verified manifests
+        id: index
+        run: python3 -B scripts/ci/publish_image_ref.py stage
 
       - name: Validate published image digest
         id: image
         env:
-          IMAGE_NAME: ${{ env.IMAGE_PREFIX }}/${{ matrix.service }}
-          IMAGE_DIGEST: ${{ steps.push.outputs.digest }}
+          IMAGE_DIGEST: ${{ steps.index.outputs.digest }}
         run: python3 -B scripts/ci/publish_image_ref.py
 
-      - name: Sign image with Cosign (keyless)
+      - name: Generate and sign SPDX SBOMs
         env:
           IMAGE_REF: ${{ steps.image.outputs.ref }}
-        run: cosign sign --yes "$IMAGE_REF"
+        run: |
+          bind_sbom() {
+            cosign attach sbom --type spdx --input-format json --sbom "$2" "$1"
+            cosign attest --yes --type spdxjson --predicate "$2" "$1"
+          }
+          for receipt in receipts/*.json; do
+            arch=$(basename "$receipt" .json)
+            child="$IMAGE_NAME@$(jq -er .digest "$receipt")"
+            syft scan "registry:$child" --platform "linux/$arch" -o "spdx-json=evidence/$arch.spdx.json"
+            bind_sbom "$child" "evidence/$arch.spdx.json"
+            cosign sign --yes "$child"
+          done
+          if [[ -f receipts/arm64.json ]]; then
+            python3 -B scripts/ci/publish_image_ref.py index-sbom "$IMAGE_REF" > evidence/index.spdx.json
+            bind_sbom "$IMAGE_REF" evidence/index.spdx.json
+            cosign sign --yes "$IMAGE_REF"
+          fi
 
       - name: Generate SLSA provenance (attestation)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: ${{ env.IMAGE_PREFIX }}/${{ matrix.service }}
-          subject-digest: ${{ steps.push.outputs.digest }}
+          subject-name: ${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.index.outputs.digest }}
           push-to-registry: true
 
-      - name: Generate SBOM
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      - name: Publish final tags for the signed object
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.ref }}
+        run: python3 -B scripts/ci/publish_image_ref.py promote "$IMAGE_REF"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         with:
-          image: ${{ env.IMAGE_PREFIX }}/${{ matrix.service }}@${{ steps.push.outputs.digest }}
-          format: spdx-json
-          output-file: sbom-${{ matrix.service }}.spdx.json
-          upload-artifact: false
+          name: published-${{ matrix.service }}
+          path: |
+            receipts/
+            evidence/
+          if-no-files-found: error
 
-      - name: Attach SBOM to image
-        run: |
-          cosign attach sbom --sbom sbom-${{ matrix.service }}.spdx.json \
-            ${{ steps.image.outputs.ref }}
-
-      - name: Sign SBOM attestation
-        run: |
-          cosign attest --yes --predicate sbom-${{ matrix.service }}.spdx.json \
-            --type spdxjson \
-            ${{ steps.image.outputs.ref }}
-
-      - name: Output image info
-        run: |
-          echo "### ${{ matrix.service }} Image Published" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Image:** \`${{ steps.image.outputs.ref }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "**Tags:**" >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
-          echo "${{ steps.meta.outputs.tags }}" >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
-
-  # ==========================================================================
-  # Summary
-  # ==========================================================================
   summary:
     name: Build Summary
     runs-on: ubuntu-latest
-    needs: [setup, build]
+    needs: [setup, build, publish]
     if: always()
     steps:
       - name: Generate summary
         run: |
-          echo "## Docker Images Build Summary" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Service | Status |" >> $GITHUB_STEP_SUMMARY
-          echo "|---------|--------|" >> $GITHUB_STEP_SUMMARY
-          echo "| Build matrix | ${{ needs.build.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Registry:** \`ghcr.io\`" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### Quick Start Usage" >> $GITHUB_STEP_SUMMARY
-          echo '```bash' >> $GITHUB_STEP_SUMMARY
-          echo "cd deploy/docker-compose" >> $GITHUB_STEP_SUMMARY
-          echo "docker compose up -d" >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
+          {
+            echo "## Docker Images Build Summary"
+            echo "- Native version gates: ${{ needs.build.result }}"
+            echo "- Registry publication: ${{ needs.publish.result }}"
+          } >> "$GITHUB_STEP_SUMMARY"

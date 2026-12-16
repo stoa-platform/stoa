@@ -33,7 +33,7 @@ fn failing_route(id: &str, prefix: &str) -> ApiRoute {
         upstreams: vec![],
         load_balancer: Default::default(),
         trusted_backend: true,
-        public: false,
+        public: true,
         require_auth: false,
     }
 }

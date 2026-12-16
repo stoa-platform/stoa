@@ -117,9 +117,40 @@ impl AuthContext {
             skill_instructions: None,
         }
     }
+
+    async fn check_tool_allowlists(
+        &self,
+        state: &AppState,
+        requested: &str,
+        canonical: &str,
+    ) -> Result<(), String> {
+        if let (true, Some(sub_id)) = (
+            state.config.federation_enabled,
+            self.sub_account_id.as_deref(),
+        ) {
+            let Some(master_id) = self.master_account_id.as_deref() else {
+                return Err(format!("'{requested}' is not allowed for this sub-account"));
+            };
+            let allowed_tools = state
+                .federation_cache
+                .get_allowed_tools(sub_id, &self.tenant_id, master_id)
+                .await;
+            if !federation_allows_tool_call(allowed_tools.as_ref(), requested, canonical) {
+                metrics::record_federation_request(sub_id, master_id, "denied");
+                return Err(format!("'{requested}' is not allowed for this sub-account"));
+            }
+        }
+        if !state
+            .guardrail_policy_store
+            .is_tool_call_allowed(&self.tenant_id, requested, canonical)
+        {
+            return Err(format!("'{requested}' is not permitted for this tenant"));
+        }
+        Ok(())
+    }
 }
 
-/// Authorize A2A using the same identity, CP permissions and OPA policy as MCP.
+/// Authorize A2A using the same identity, CP permissions, allowlists and OPA policy as MCP.
 pub(crate) async fn request_tool_context(
     state: &AppState,
     headers: &HeaderMap,
@@ -137,6 +168,9 @@ pub(crate) async fn request_tool_context(
         .await
         .map_err(|status| (status, "Tool call rejected"))?;
     let tool = tool.ok_or((StatusCode::NOT_FOUND, "Tool not found"))?;
+    auth.check_tool_allowlists(state, tool_name, tool.name())
+        .await
+        .map_err(|_| (StatusCode::FORBIDDEN, "Tool call rejected"))?;
     let mut ctx = auth.tool_context(headers, request_id(headers));
     // A2A is a client surface; its source header cannot assert a trusted origin.
     ctx.from_control_plane = false;
@@ -297,11 +331,11 @@ enum CatalogFederationAccess {
 }
 
 impl CatalogFederationAccess {
-    fn allows(&self, name: &str) -> bool {
+    fn allows(&self, requested: &str, canonical: &str) -> bool {
         match self {
             Self::Unrestricted => true,
             Self::SubAccount(allowlist) => {
-                allowlist.as_ref().is_some_and(|tools| tools.contains(name))
+                federation_allows_tool_call(allowlist.as_ref(), requested, canonical)
             }
         }
     }
@@ -407,12 +441,6 @@ impl ToolCatalogAuthorization {
         tool: &dyn Tool,
     ) -> bool {
         let canonical = tool.name();
-        let name_allowed = |name| {
-            access.federation.allows(name)
-                && self
-                    .guardrail_policy_store
-                    .is_tool_allowed(&ctx.tenant_id, name)
-        };
         access.permissions.as_ref().is_none_or(|state| {
             Config::resolve_mcp_tool_server_id(
                 self.mcp_server_id.as_deref(),
@@ -420,8 +448,12 @@ impl ToolCatalogAuthorization {
                 canonical,
             )
             .is_some_and(|id| state.deny_reason(id, requested, canonical).is_none())
-        }) && name_allowed(canonical)
-            && (requested == canonical || name_allowed(requested))
+        }) && access.federation.allows(requested, canonical)
+            && self.guardrail_policy_store.is_tool_call_allowed(
+                &ctx.tenant_id,
+                requested,
+                canonical,
+            )
             && require_admin_action(ctx.admin_authorization, tool.required_action()).is_ok()
             && check_tool_policy_with(&self.uac_enforcer, tool, ctx).is_ok()
     }
@@ -441,28 +473,9 @@ impl FallbackAuthorizer for FallbackRequestAuthorizer<'_> {
         tool: &dyn Tool,
         ctx: &ToolContext,
     ) -> Result<(), String> {
-        if let (true, Some(sub_id), Some(master_id)) = (
-            self.state.config.federation_enabled,
-            self.auth.sub_account_id.as_deref(),
-            self.auth.master_account_id.as_deref(),
-        ) {
-            let allowed_tools = self
-                .state
-                .federation_cache
-                .get_allowed_tools(sub_id, &ctx.tenant_id, master_id)
-                .await;
-            if !federation_allows_tool_call(allowed_tools.as_ref(), requested, tool.name()) {
-                metrics::record_federation_request(sub_id, master_id, "denied");
-                return Err(format!("'{requested}' is not allowed for this sub-account"));
-            }
-        }
-        if !self.state.guardrail_policy_store.is_tool_call_allowed(
-            &ctx.tenant_id,
-            requested,
-            tool.name(),
-        ) {
-            return Err(format!("'{requested}' is not permitted for this tenant"));
-        }
+        self.auth
+            .check_tool_allowlists(self.state, requested, tool.name())
+            .await?;
         check_tool_permission(self.state, &ctx.tenant_id, requested, tool.name())
             .await
             .map_err(|status| format!("'{requested}' tenant permission {}", status.as_u16()))?;
@@ -1934,12 +1947,13 @@ mod tests {
     #[test]
     fn federation_catalog_requires_an_allowlist_entry() {
         let access = CatalogFederationAccess::SubAccount(Some(HashSet::from(["allowed".into()])));
-        assert!(access.allows("allowed"));
-        assert!(!access.allows("unlisted"));
+        assert!(access.allows("allowed", "allowed"));
+        assert!(!access.allows("allowed", "unlisted"));
+        assert!(!access.allows("unlisted", "allowed"));
 
         // The current cache returns an empty set on fetch errors. An absent
         // decision must also deny if the cache ever returns one.
-        assert!(!CatalogFederationAccess::SubAccount(None).allows("allowed"));
+        assert!(!CatalogFederationAccess::SubAccount(None).allows("allowed", "allowed"));
     }
 
     fn verified_tenant(tenant: Option<&str>) -> Result<String, StatusCode> {

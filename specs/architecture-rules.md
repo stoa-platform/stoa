@@ -74,13 +74,13 @@ un endpoint, un chemin gateway:
 | Champ | Valeur figée |
 |-------|--------------|
 | `name` | `demo-httpbin` |
-| `tenant_id` | `demo` |
+| `tenant_id` | `demo-tenant` |
 | `version` | `1.0.0` |
 | `status` | `published` |
 | `classification` | `H` |
 | `endpoints[0].methods[0]` | `GET` |
 | `endpoints[0].path` | `/get` |
-| `endpoints[0].backend_url` | `http://mock-backend:9090` |
+| `endpoints[0].backend_url` | `http://mock-backend:9090/get` |
 | `endpoints[0].operation_id` | `demo_httpbin_get` |
 | chemin gateway dérivé | `/apis/demo-httpbin/get` |
 
@@ -158,7 +158,7 @@ réels. Renommer/supprimer un champ consommé par le smoke sans compatibilité A
 - Démarre **en moins de 60s** sur un laptop (docker-compose + cargo run + pytest minimal startup)
 - Tourne **offline** une fois les dépendances pulled (pas besoin réseau externe pendant exécution)
 - N'exige **aucun secret en prod** (utilise `.env.demo` figé, clés jetables)
-- Utilise **un seul tenant** nommé `demo`, un seul environnement `demo`
+- Utilise **un seul tenant** nommé `demo-tenant`, un seul environnement `demo`
 
 ## 5. Anti-règles (patterns à refuser en PR)
 

@@ -1,5 +1,91 @@
 # Changelog
 
+## [1.22.5](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.22.4...control-plane-api-v1.22.5) (2026-12-15)
+
+
+### Bug Fixes
+
+* **control-plane:** apply ticket acceptance criteria (CAB-3033) ([6db716d](https://github.com/stoa-platform/stoa/commit/6db716dc61cf91069ac57147d9c0d1df3e4e6b3a))
+* **control-plane:** apply ticket acceptance criteria (CAB-3033) ([dbfbac3](https://github.com/stoa-platform/stoa/commit/dbfbac3bf4183c8738abcaca77ead0b80dcb6e58))
+
+## [1.22.4](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.22.3...control-plane-api-v1.22.4) (2026-12-15)
+
+
+### Bug Fixes
+
+* **control-plane:** apply ticket acceptance criteria (CAB-3032) ([e385b36](https://github.com/stoa-platform/stoa/commit/e385b36b79975bcbb3dfeac12b6187caba23c041))
+
+## [1.22.3](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.22.2...control-plane-api-v1.22.3) (2026-12-15)
+
+
+### Bug Fixes
+
+* **control-plane:** apply ticket acceptance criteria (CAB-3043) ([80a6dcc](https://github.com/stoa-platform/stoa/commit/80a6dcc634fca4215ee28d285c2a2161f4e83841))
+
+## [1.22.2](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.22.1...control-plane-api-v1.22.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* address review findings (CAB-3031) ([4bf4180](https://github.com/stoa-platform/stoa/commit/4bf41809820bbc011f86cc00707046a18f917b08))
+* **control-plane:** apply ticket acceptance criteria (CAB-3031) ([2958da5](https://github.com/stoa-platform/stoa/commit/2958da594b1ab81266f47fa5660326dbaaf6e679))
+
+## [1.22.1](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.22.0...control-plane-api-v1.22.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **control-plane:** apply ticket acceptance criteria (CAB-2762) ([c082241](https://github.com/stoa-platform/stoa/commit/c082241dc4b611464e1ce743ab87eaae4ebabcfa))
+* **control-plane:** apply ticket acceptance criteria (CAB-2762) ([a1d194b](https://github.com/stoa-platform/stoa/commit/a1d194b705c36bebf800dd6d60b961bbf73ddd33))
+
+## [1.22.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.21.0...control-plane-api-v1.22.0) (2026-12-15)
+
+
+### Features
+
+* enforce consumer subscriptions on authenticated published routes (CAB-2971) ([85941cb](https://github.com/stoa-platform/stoa/commit/85941cb7985ebe1d97f460da9ea33319235fe2e4))
+
+
+### Bug Fixes
+
+* **api:** return subscription deadlines and stored OAuth identity (CAB-2971) ([868d05a](https://github.com/stoa-platform/stoa/commit/868d05ac2b31efa0df4469689057dbb269c22a90))
+* cover missing API during promotion auto-deploy (CAB-2905) ([b6bf7d0](https://github.com/stoa-platform/stoa/commit/b6bf7d01a6231dc61f87fa8681143e5c38036c9d))
+* limit new tenant IDs to 64 characters (CAB-2686) ([#3631](https://github.com/stoa-platform/stoa/issues/3631)) ([b3698a6](https://github.com/stoa-platform/stoa/commit/b3698a6e4ffaeaff797914519927016a885078aa))
+
+## [1.21.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.20.0...control-plane-api-v1.21.0) (2026-12-14)
+
+
+### Features
+
+* **api:** fill portal api detail deployments from gateway (CAB-3012) ([#3592](https://github.com/stoa-platform/stoa/issues/3592)) ([84040ca](https://github.com/stoa-platform/stoa/commit/84040ca991887f5d02dcb0836f0ae42ab5cc22d8))
+
+
+### Bug Fixes
+
+* **api:** accept legacy rate-limit keys in webmethods mapper (CAB-2955) ([#3591](https://github.com/stoa-platform/stoa/issues/3591)) ([1fb40ae](https://github.com/stoa-platform/stoa/commit/1fb40ae7143833902e6958f697c560a7bbcfcfd9))
+
+## [1.20.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.19.2...control-plane-api-v1.20.0) (2026-12-14)
+
+
+### Features
+
+* **api:** mark routes sent to the gateway as requiring authentication (CAB-2969) ([#3584](https://github.com/stoa-platform/stoa/issues/3584)) ([014f183](https://github.com/stoa-platform/stoa/commit/014f183970e0c2dde846e9464ab1176661095559))
+
+## [1.19.2](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.19.1...control-plane-api-v1.19.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **api:** enforce tenant scoping on transaction detail lookup (CAB-2870) ([#3580](https://github.com/stoa-platform/stoa/issues/3580)) ([1b24ca5](https://github.com/stoa-platform/stoa/commit/1b24ca5d2315f8b4544b435385e141b624d39f72))
+* **control-plane:** control plane rate limit policy (CAB-2861) ([#3550](https://github.com/stoa-platform/stoa/issues/3550)) ([f0ce752](https://github.com/stoa-platform/stoa/commit/f0ce7521a9fbe1f6e7bf510996a3128d040eda64))
+
+## [1.19.1](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.19.0...control-plane-api-v1.19.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **security:** combine gateway and runtime dependency fixes ([#3563](https://github.com/stoa-platform/stoa/issues/3563)) ([d7ecbf2](https://github.com/stoa-platform/stoa/commit/d7ecbf2fb09e7327b8d62505c47ce94d4c1eae0b))
+
 ## [1.19.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.18.0...control-plane-api-v1.19.0) (2026-12-04)
 
 

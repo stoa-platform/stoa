@@ -125,6 +125,60 @@ fix(auth): handle token refresh on 401
 docs: update installation instructions
 ```
 
+The [Repository contribution policy](../CONTRIBUTING.md) requires both a commit
+signature and a Developer Certificate of Origin (DCO) sign-off. In
+`git commit -S -s`, `-S` cryptographically signs the commit and `-s` adds
+`Signed-off-by` to certify your right to submit the contribution. DCO sign-off
+does not attest to human review. Provenance trailers replace neither requirement.
+
+Use the following trailers when they apply, even though the generic format
+above marks footers as optional.
+
+- **AI-generated content.** Add `AI-Generated-By: <tool>` for each AI tool that
+  produced code, tests, documentation, or other content you submit. Replace
+  `<tool>` with the tool's name and repeat the trailer for each additional tool.
+- **Review pending.** Omit `Human-Verified-By` and state in the pull request that
+  human review is pending.
+- **Verification completed.** Add `Human-Verified-By: <name>` only with the
+  verifier's agreement and only after they have inspected the final diff,
+  checked generated claims and references, and run or reviewed the relevant
+  tests and checks. Passing CI and automated reviews cannot establish that a
+  person did this work or agreed to be named. An AI agent must never name
+  itself as the human verifier or invent an attestation.
+
+Before merging, record completed human verification in the final merge commit
+message. Preserve all applicable provenance trailers when squashing. This
+convention applies to contributions from 2026-11-05 onward. Do not rewrite
+history, add trailers to older commits, or infer their provenance.
+
+When copying trailers from the [Git commit message template](../.gitmessage),
+remove the leading `#`. Leave one blank line after the subject or body, then
+keep all trailers together with `Signed-off-by` in a single final paragraph.
+
+The examples show the same documentation change at two stages of review.
+Replace the placeholders before use. Use the DCO signer's name for
+`<contributor-name>` and keep the angle brackets around their email address.
+Use the verifier's name for `<verifier-name>` only after verification and consent.
+
+#### Human review pending
+
+```text
+docs: clarify AI provenance in contribution guidelines
+
+AI-Generated-By: <tool>
+Signed-off-by: <contributor-name> <contributor-email>
+```
+
+#### Human verification completed
+
+```text
+docs: clarify AI provenance in contribution guidelines
+
+AI-Generated-By: <tool>
+Human-Verified-By: <verifier-name>
+Signed-off-by: <contributor-name> <contributor-email>
+```
+
 ### Go Code Style
 
 - Follow [Effective Go](https://golang.org/doc/effective_go)

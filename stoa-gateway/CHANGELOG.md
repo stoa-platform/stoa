@@ -1,5 +1,80 @@
 # Changelog
 
+## [0.9.61](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.60...stoa-gateway-v0.9.61) (2026-12-15)
+
+
+### Bug Fixes
+
+* **gateway:** apply ticket acceptance criteria (CAB-3042) ([4059cb9](https://github.com/stoa-platform/stoa/commit/4059cb93806d0c33ffa2e05786c6ab694071dd46))
+* **gateway:** apply ticket acceptance criteria (CAB-3042) ([de9ab81](https://github.com/stoa-platform/stoa/commit/de9ab810e43b32f8095373611a2d614f6cf0f304))
+* **gateway:** apply ticket acceptance criteria (CAB-3042) ([391b328](https://github.com/stoa-platform/stoa/commit/391b328676ca4257f0491bfeae7974e5b7c06cd0))
+* **gateway:** warn on skipped API key cache invalidation (CAB-3042) ([32b7ef6](https://github.com/stoa-platform/stoa/commit/32b7ef6c77f53e021d116b8c153026054b0250a2))
+
+## [0.9.60](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.59...stoa-gateway-v0.9.60) (2026-12-15)
+
+
+### Features
+
+* enforce consumer subscriptions on authenticated published routes (CAB-2971) ([85941cb](https://github.com/stoa-platform/stoa/commit/85941cb7985ebe1d97f460da9ea33319235fe2e4))
+* enforce consumer subscriptions on authenticated published routes (CAB-2971) ([f6df4d5](https://github.com/stoa-platform/stoa/commit/f6df4d566f47e054c16501caf936dda918702029))
+
+
+### Bug Fixes
+
+* enforce tool allowlists for aliases and canonical names (CAB-2531) ([e3ff492](https://github.com/stoa-platform/stoa/commit/e3ff492a2f264b5a27b4c09400cf8393d1c727d5))
+* enforce tool allowlists for aliases and canonical names (CAB-2531) ([08fddf0](https://github.com/stoa-platform/stoa/commit/08fddf0399fde32a0b9688c8bd619a5c6ded9b85))
+* **gateway:** bound subscription caches and verify OAuth identity (CAB-2971) ([0b0ea47](https://github.com/stoa-platform/stoa/commit/0b0ea47c94898aa533ac09b79b14cd53bcf2267d))
+* **gateway:** distinguish subscription lookup failures in logs (CAB-2971) ([62ee8b2](https://github.com/stoa-platform/stoa/commit/62ee8b22251558ae82214443418122669385fcbf))
+* supervise gateway tool policy refreshes (CAB-2730) ([67d473e](https://github.com/stoa-platform/stoa/commit/67d473e9cdb84aae1e7fb54cf8a33c55ef2572d8))
+* supervise gateway tool policy refreshes (CAB-2730) ([f719bdb](https://github.com/stoa-platform/stoa/commit/f719bdb4bc7247d8211c88e5d11045e4f5bac250))
+
+## [0.9.59](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.58...stoa-gateway-v0.9.59) (2026-12-14)
+
+
+### Features
+
+* **gateway:** return and log a request id on every response (CAB-3011) ([#3593](https://github.com/stoa-platform/stoa/issues/3593)) ([291fbd8](https://github.com/stoa-platform/stoa/commit/291fbd8f27dc594c02b6594f9c8e630f5be08d5d))
+
+## [0.9.58](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.57...stoa-gateway-v0.9.58) (2026-12-14)
+
+
+### Features
+
+* **gateway:** deny anonymous calls on published routes by default (CAB-2970) ([#3589](https://github.com/stoa-platform/stoa/issues/3589)) ([6177922](https://github.com/stoa-platform/stoa/commit/61779228adaaebc76edc970e4e4250886783020e))
+
+
+### Bug Fixes
+
+* **gateway:** apply ticket acceptance criteria (CAB-2536) ([#3610](https://github.com/stoa-platform/stoa/issues/3610)) ([66beeba](https://github.com/stoa-platform/stoa/commit/66beeba4e9641052a83fb59caf5bae9d5487f924))
+
+## [0.9.57](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.56...stoa-gateway-v0.9.57) (2026-12-13)
+
+
+### Bug Fixes
+
+* **gateway:** return X-Stoa-Request-Id on /apis/ and log it (CAB-2982) ([#3595](https://github.com/stoa-platform/stoa/issues/3595)) ([ddd80b1](https://github.com/stoa-platform/stoa/commit/ddd80b1765e0c2d05053682cccaa16d9c8cf768a))
+
+## [0.9.56](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.55...stoa-gateway-v0.9.56) (2026-12-08)
+
+
+### Features
+
+* **demo:** serve the demo-httpbin UAC operation through MCP (CAB-2998) ([#3576](https://github.com/stoa-platform/stoa/issues/3576)) ([a5259a8](https://github.com/stoa-platform/stoa/commit/a5259a8ae0f3dee620ab741c535d64aa06c52da4))
+
+## [0.9.55](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.54...stoa-gateway-v0.9.55) (2026-12-07)
+
+
+### Bug Fixes
+
+* **demo:** stabilize signed MCP on verified multi-arch images ([#3567](https://github.com/stoa-platform/stoa/issues/3567)) ([1d17e48](https://github.com/stoa-platform/stoa/commit/1d17e48809d07544c6e41541e8562b525c213263))
+
+## [0.9.54](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.53...stoa-gateway-v0.9.54) (2026-12-07)
+
+
+### Bug Fixes
+
+* **security:** combine gateway and runtime dependency fixes ([#3563](https://github.com/stoa-platform/stoa/issues/3563)) ([d7ecbf2](https://github.com/stoa-platform/stoa/commit/d7ecbf2fb09e7327b8d62505c47ce94d4c1eae0b))
+
 ## [0.9.53](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.52...stoa-gateway-v0.9.53) (2026-12-04)
 
 

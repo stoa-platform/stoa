@@ -46,24 +46,33 @@ RUN cd /usr/local/lib/python3.11/lib-dynload && \
 # ldd over /usr/local: libbz2 (bz2), libffi (ctypes, cffi), liblzma (lzma) and
 # libcrypt (crypt). glibc, OpenSSL, zlib, libzstd, libgcc and libstdc++ come with
 # the distroless base.
+# libssl3t64 was pinned to the trixie-security build while the distroless base
+# shipped 3.5.9-1~deb13u1 (CVE-2026-107494, CVE-2026-124709). The current base
+# digest carries 3.5.10-1~deb13u1, the same build, so the pin is redundant and
+# can be removed in a follow-up. Until then its libssl/libcrypto files and its
+# status.d entries overwrite the identical base ones.
+# Each package is recorded in status.d with its control fields and md5sums, as
+# in the distroless base. libssl3t64 also keeps its changelogs: the base ships
+# them, and they must match the new md5sums.
 # Versions are pinned to the trixie packages current for this base digest; a
 # Debian update makes the download fail and must be reviewed with the bump.
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime-libs
 WORKDIR /debs
 RUN apt-get update && \
     apt-get download libbz2-1.0=1.0.8-6 libffi8=3.4.8-2 liblzma5=5.8.1-1+deb13u2 \
-      libcrypt1=1:4.4.38-1 && \
+      libcrypt1=1:4.4.38-1 libssl3t64=3.5.10-1~deb13u1 && \
     mkdir -p /rootfs/var/lib/dpkg/status.d && \
     for deb in ./*.deb; do \
       pkg="$(dpkg-deb --field "$deb" Package)" && \
       dpkg-deb --extract "$deb" /rootfs && \
-      dpkg-deb --field "$deb" > "/rootfs/var/lib/dpkg/status.d/$pkg" ; \
+      dpkg-deb --field "$deb" > "/rootfs/var/lib/dpkg/status.d/$pkg" && \
+      dpkg-deb --info "$deb" md5sums > "/rootfs/var/lib/dpkg/status.d/$pkg.md5sums" ; \
     done && \
-    find /rootfs/usr/share/doc -type f ! -name copyright -delete && \
+    find /rootfs/usr/share/doc -type f ! -name copyright ! -path '*/doc/libssl3t64/*' -delete && \
     rm -rf /rootfs/usr/share/lintian /rootfs/usr/share/man /var/lib/apt/lists/*
 
 # --- Stage 3: runtime (default target, published and scanned) -------------------
-FROM gcr.io/distroless/cc-debian13@sha256:e8343d4a7da8bb210df0c3ea29de38bbadbba6c773bed0cd8bde506fca3a5c44 AS runtime
+FROM gcr.io/distroless/cc-debian13@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a AS runtime
 
 # Preserve the project distribution notices in the runtime image.
 COPY LICENSE NOTICE /usr/share/licenses/stoa/

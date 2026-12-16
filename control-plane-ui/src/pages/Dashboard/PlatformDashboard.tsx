@@ -145,7 +145,7 @@ export function PlatformDashboard() {
 
   const healthData = healthSummary.data;
   const gatewaysOnline = healthData?.online ?? 0;
-  const gatewaysTotal = healthData?.total ?? 0;
+  const gatewaysTotal = healthData?.total_gateways ?? 0;
 
   const topApisCalls = groupByLabel(topApisQuery.data, 'tool');
   const topApisLat = groupByLabel(topApisLatency.data, 'tool');

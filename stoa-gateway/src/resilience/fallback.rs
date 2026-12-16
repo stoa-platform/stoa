@@ -599,6 +599,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_unknown_fallback_alias_preserves_primary_error() {
+        let chain = FallbackChain::new(true, Some(r#"{"tool_a":["legacy_tool"]}"#), 5000);
+        let cb = test_cb_registry();
+        let registry = Arc::new(ToolRegistry::new());
+        registry.register(success_tool("tool_b", None));
+        let ctx = test_ctx();
+        let gate = caller(&ctx, &ALLOW_ALL);
+
+        for target in [None, Some("missing_tool")] {
+            if let Some(target) = target {
+                registry.register_alias("legacy_tool", target);
+            }
+            let result = execute_or_direct(
+                &chain,
+                &cb,
+                &registry,
+                "tool_a",
+                json!({}),
+                &gate,
+                Err(ToolError::ExecutionFailed("primary failed".into())),
+            )
+            .await;
+            assert_primary_error(result);
+        }
+    }
+
+    #[tokio::test]
     async fn regression_other_tenant_fallback_tool_is_not_executed() {
         let chain = FallbackChain::new(true, Some(r#"{"tool_a":["tool_b"]}"#), 5000);
         let cb = test_cb_registry();

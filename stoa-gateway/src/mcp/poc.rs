@@ -977,6 +977,13 @@ async fn decide_poc_tool_access<'a>(
     };
     perm_res.map_err(|_| (-32003, "Tool call rejected"))?;
     let tool = tool.ok_or((-32004, "Tool not found"))?;
+    if !state.guardrail_policy_store.is_tool_call_allowed(
+        &ctx.tenant_id,
+        requested_name,
+        canonical_name,
+    ) {
+        return Err((-32003, "Tool call rejected"));
+    }
 
     // Admin actions are never granted to local agent tokens.
     if matches!(
@@ -1472,6 +1479,104 @@ mod tests {
             let sig = self.kp.sign(input.as_bytes());
             format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref()))
         }
+    }
+
+    #[tokio::test]
+    async fn regression_poc_alias_requires_both_tenant_allowlist_names() {
+        use crate::guardrails::TenantGuardrailPolicy;
+        use crate::mcp::handlers::ToolCatalogAuthorization;
+        use crate::mcp::tools::native_tool::register_native_tools;
+
+        // Both signed policies allow every probe. Only the tenant allowlist varies.
+        let names = [
+            "legacy_tools",
+            "stoa_tools",
+            "unknown_alias",
+            "dangling_alias",
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let signer = PolicyFixtureSigner::new();
+        std::fs::write(
+            dir.path().join("acme.jws"),
+            signer.sign_tool_policy("acme", &names),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("acme.roles.jws"),
+            signer.sign_role_policy("acme", 1, json!({"reader": {"allowed_tools": names}})),
+        )
+        .unwrap();
+        let state = AppState::new(Config {
+            poc_agents_enabled: true,
+            policy_enabled: false,
+            policy_expected_issuer: "stoa-poc-policy".into(),
+            policy_trust_jwks_file: Some(signer.write_trust(dir.path())),
+            policy_local_artifacts_dir: Some(dir.path().display().to_string()),
+            poc_role_artifacts_dir: Some(dir.path().display().to_string()),
+            mcp_server_id: Some("poc-payments".into()),
+            audit_spool_dir: dir.path().join("spool"),
+            ..Config::default()
+        });
+        let registry = &state.tool_registry;
+        register_native_tools(
+            registry,
+            state.http_client.clone(),
+            "",
+            ToolCatalogAuthorization::from_state(&state),
+            None,
+            None,
+            None,
+        );
+        registry.register_alias("legacy_tools", "stoa_tools");
+        registry.register_alias("dangling_alias", "missing_tool");
+        let claims = state
+            .local_agent_auth
+            .as_ref()
+            .unwrap()
+            .issue_parent_token(IssueParentTokenRequest {
+                sub: "agent".into(),
+                tenant_id: "acme".into(),
+                role: "reader".into(),
+                aud: "mcp".into(),
+                cnf_jkt: "test".into(),
+                ttl_secs: 300,
+                policy_version: Some(1),
+            })
+            .unwrap()
+            .claims;
+        state
+            .poc_admission
+            .register_chain(&claims.chain_id, claims.exp, claims.iat)
+            .unwrap();
+        let call = async |name: &str| {
+            let args = PocCallArguments::from_raw_json(r#"{"action":"list"}"#).unwrap();
+            authorize_and_execute_poc_tool(&state, &claims, name, args).await
+        };
+        let allow = |tools: &[&str]| {
+            state.guardrail_policy_store.upsert(
+                claims.tenant_id.clone(),
+                TenantGuardrailPolicy {
+                    allowed_tools: Some(tools.iter().map(|name| (*name).into()).collect()),
+                    ..Default::default()
+                },
+            );
+        };
+
+        for only in ["legacy_tools", "stoa_tools"] {
+            allow(&[only]);
+            assert_eq!(
+                call("legacy_tools").await,
+                Err((-32003, "Tool call rejected")),
+                "{only}"
+            );
+        }
+        allow(&names);
+        for name in ["unknown_alias", "dangling_alias"] {
+            assert_eq!(call(name).await, Err((-32004, "Tool not found")));
+        }
+        assert_eq!(state.poc_admission.chain_used(&claims.chain_id), 0);
+        assert_eq!(call("legacy_tools").await.unwrap()["isError"], false);
+        assert_eq!(state.poc_admission.chain_used(&claims.chain_id), 1);
     }
 
     #[tokio::test]

@@ -1306,17 +1306,7 @@ export interface PaginatedGatewayDeployments {
   page_size: number;
 }
 
-// UI summary types for platform dashboards. The backend endpoints
-// (`/v1/admin/gateways/health-summary`, `/v1/admin/gateways/modes/stats`)
-// are not yet modelled as canonical schemas (returns `unknown`); tracked in
-// BACKEND-GAPS-CAB-2159.md §BUG-9.
-export interface GatewayHealthSummary {
-  online: number;
-  offline: number;
-  degraded: number;
-  maintenance: number;
-  total: number;
-}
+export type GatewayHealthSummary = Schemas['GatewayHealthSummaryResponse'];
 
 export interface GatewayModeStats {
   modes: Array<{

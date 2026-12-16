@@ -27,7 +27,7 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
-    "@playwright/test": "1.65.1",
+    "@playwright/test": "1.65.2",
     "@types/node": "^25.9.12",
     "dotenv": "^17.4.2",
     "playwright-bdd": "^8.5.1",

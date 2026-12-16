@@ -112,7 +112,7 @@ jobs:
 
       # setup-rust-env keys Swatinem/rust-cache on Cargo.lock and the toolchain.
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest@0.9.150
 
@@ -210,7 +210,7 @@ jobs:
       # Use a pinned prebuilt tool instead of compiling it on cache misses.
       - name: Install cargo-llvm-cov
         if: env.RUN_COVERAGE == 'true'
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-llvm-cov@0.9.1
 

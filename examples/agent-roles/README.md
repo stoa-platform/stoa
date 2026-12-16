@@ -2,38 +2,36 @@
 
 > **Status: Preview.** Local, self-contained proof of concept running `stoa-gateway`, a simulated refund backend, and isolated agent containers over Docker Compose. No external IdP, no cloud account, and no provider API key required.
 
-## What this demo proves
+## What the base scenario covers
 
-1. **Key-free agents:** neither agent container receives the upstream API key. `stoa-gateway` injects the backend credential on allowed calls and the upstream mock verifies `caller_auth_headers_seen=0`.
-2. **Signed role with argument cap:** a parent agent bootstraps an Ed25519-signed `refund_operator` role (500 EUR cap) and delegates a narrower child token (`refunds_create`, `customer_id=C-1042`, **50 EUR cap**).
-3. **Auditable refusal with `decision_id`:**
-   - `50 EUR` for `C-1042` → **allowed**, executed once by the simulated backend.
-   - `80 EUR` for `C-1042` → **refused** (`argument_constraint_denied`, `limit_eur=50`), returning a `decision_id` matched by exact UUID equality against the exported NDJSON journal (`decisions.ndjson`), with zero upstream execution.
-   - `50 EUR` for `C-2077` → **refused** (`customer_outside_scope`), matched in the journal.
-   - Parent revokes the chain → child retry `50 EUR` for `C-1042` → **refused** (`chain_revoked`), matched in the journal.
-4. **Clean isolation:** each run creates an isolated Compose project, ephemeral fixtures, and temporary local images, then removes containers, volumes, and local images on exit.
+1. **Key-free agents.** The upstream API key stays out of both agent containers. `stoa-gateway` injects the backend credential on allowed calls, and the demo checks `caller_auth_headers_seen=0` in the upstream mock's counters.
+2. **Signed role with an argument cap.** The parent agent bootstraps an Ed25519-signed `refund_operator` role with a `500 EUR` cap and delegates a child token limited to `refunds_create` for `C-1042` with a `50 EUR` cap.
+3. **Policy enforcement.** The gateway refuses `80 EUR` for `C-1042` and `50 EUR` for `C-2077` before calling the simulated backend. It allows `50 EUR` for `C-1042` and refuses the child's retry after the parent revokes the chain.
+4. **Local cleanup.** The script removes the Compose containers, volumes, and temporary fixtures on exit. The prepared images can be reused.
 
 ## Prerequisites
 
 - Docker Engine + Docker Compose v2
-- `make`, `python3`, `openssl`
+- `openssl` and `python3` with the `cryptography` package installed on the host
 
 ## Run it
 
-From the repository root (or from `examples/agent-roles/`):
+From the repository root, prepare the images and run the base scenario.
 
 ```bash
-make demo
+cd examples/agent-roles
+unset STOA_POC_DECISIONS_EXPORT_DIR
+./scripts/run_demo.sh --prepare
+./scripts/run_demo.sh
 ```
 
-**Cold fresh-clone measurement (no Docker or Go cache):** **1 command** inside
-the clone (`make demo`; 3 commands from scratch with `git clone` and `cd`) and
-**155.9 s** to the first refusal (`80 EUR` denied at the `50 EUR` cap, verified
-against `decisions.ndjson`, including the uncached Docker build of `stoa-gateway`).
+The `make demo` target requires caller-visible `decision_id` values and a
+gateway-written `decisions.ndjson` journal. Both are unavailable with the
+current gateway.
 
 ## Known limits (Preview)
 
 - Simulated refunds against a local mock backend (`upstream_mock.py`).
 - Chain and root-caller budgets live in gateway memory and reset on gateway restart.
 - Local no-IdP bootstrap is for evaluation only; production deployments authenticate behind an enterprise IdP (see [`quickstart/`](../../quickstart/README.md) and [`docs/platform.md`](../../docs/platform.md)).
-- Full operator scripts, rotation proofs, relay dock tests, and interactive Claude Code scenarios are documented in [`OPERATOR.md`](OPERATOR.md).
+- [`OPERATOR.md`](OPERATOR.md) documents the operator scripts and the prerequisites for journal-dependent workflows.

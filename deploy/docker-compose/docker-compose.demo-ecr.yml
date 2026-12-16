@@ -1,0 +1,12 @@
+# OpenSearch registry fallback: the manifest digests match docker-compose.demo.yml.
+services:
+  opensearch-security-init:
+    image: public.ecr.aws/opensearchproject/opensearch:2.11.0@sha256:2f49c399988df5c9a3b25a05ec78ea75ac4b39ae76e1d2609f94a653224bb24b
+  opensearch:
+    image: public.ecr.aws/opensearchproject/opensearch:2.11.0@sha256:2f49c399988df5c9a3b25a05ec78ea75ac4b39ae76e1d2609f94a653224bb24b
+  opensearch-dashboards:
+    image: public.ecr.aws/opensearchproject/opensearch-dashboards:2.11.0@sha256:71355fc2e4dd0b37107971ea632cd280a62364f5f81e6772986380b4acd3ccc6
+  opensearch-init:
+    image: public.ecr.aws/opensearchproject/opensearch:2.11.0@sha256:2f49c399988df5c9a3b25a05ec78ea75ac4b39ae76e1d2609f94a653224bb24b
+  data-prepper:
+    image: public.ecr.aws/opensearchproject/data-prepper:2.14.0@sha256:d9f44eec35ae19d967eaa0baf7dd21b7e29afa573ea302aaf818fcb2b9a0424e

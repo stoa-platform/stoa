@@ -101,7 +101,7 @@ vi.mock('@stoa/shared/components/Toast', () => ({
 }));
 
 vi.mock('@stoa/shared/components/ConfirmDialog', () => ({
-  useConfirm: () => [vi.fn().mockResolvedValue(false), () => null],
+  useConfirm: () => [vi.fn().mockResolvedValue(false), null],
 }));
 
 vi.mock('@stoa/shared/components/EmptyState', () => ({

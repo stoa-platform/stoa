@@ -22,3 +22,10 @@ Feature: Demo - Console Admin Path
     # 10. View API monitoring → metrics visible
     When I navigate to the analytics dashboard
     Then I see the API monitoring page
+
+  @pi2-demo @regression
+  Scenario: Publish the demo HTTP echo contract on the local Compose gateway
+    Given the bootstrap tenant administrator signs in to the Compose console
+    When I register "specs/uac/demo-httpbin.uac.json" as a lifecycle draft in the console
+    And I validate the draft and deploy it to dev in the console
+    Then I can publish it in the console and receive the authorized echo within ten seconds

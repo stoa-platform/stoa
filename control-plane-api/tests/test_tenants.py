@@ -2,11 +2,11 @@
 Tests for Tenants Router - CAB-839
 
 Target: 80%+ coverage on src/routers/tenants.py
-Tests: 16 test cases covering CRUD, RBAC, and multi-tenant isolation.
+Tests cover CRUD, identifier validation, RBAC, and multi-tenant isolation.
 Updated to match DB-backed TenantRepository router (no more git_service).
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -31,8 +31,8 @@ def _make_tenant(
     tenant.status = status
     tenant.provisioning_status = provisioning_status
     tenant.settings = {"owner_email": owner_email}
-    tenant.created_at = datetime(2025, 1, 1, tzinfo=timezone.utc)
-    tenant.updated_at = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    tenant.created_at = datetime(2025, 1, 1, tzinfo=UTC)
+    tenant.updated_at = datetime(2025, 1, 1, tzinfo=UTC)
     return tenant
 
 
@@ -51,9 +51,11 @@ class TestTenantsRouter:
         mock_repo = MagicMock()
         mock_repo.list_for_user = AsyncMock(return_value=tenants)
 
-        with patch("src.routers.tenants.TenantRepository", return_value=mock_repo):
-            with TestClient(app_with_cpi_admin) as client:
-                response = client.get("/v1/tenants")
+        with (
+            patch("src.routers.tenants.TenantRepository", return_value=mock_repo),
+            TestClient(app_with_cpi_admin) as client,
+        ):
+            response = client.get("/v1/tenants")
 
         assert response.status_code == 200
         data = response.json()
@@ -66,9 +68,11 @@ class TestTenantsRouter:
         mock_repo = MagicMock()
         mock_repo.list_for_user = AsyncMock(return_value=[tenant])
 
-        with patch("src.routers.tenants.TenantRepository", return_value=mock_repo):
-            with TestClient(app_with_tenant_admin) as client:
-                response = client.get("/v1/tenants")
+        with (
+            patch("src.routers.tenants.TenantRepository", return_value=mock_repo),
+            TestClient(app_with_tenant_admin) as client,
+        ):
+            response = client.get("/v1/tenants")
 
         assert response.status_code == 200
         data = response.json()
@@ -84,9 +88,11 @@ class TestTenantsRouter:
         mock_repo = MagicMock()
         mock_repo.get_by_id = AsyncMock(return_value=tenant)
 
-        with patch("src.routers.tenants.TenantRepository", return_value=mock_repo):
-            with TestClient(app_with_tenant_admin) as client:
-                response = client.get("/v1/tenants/acme")
+        with (
+            patch("src.routers.tenants.TenantRepository", return_value=mock_repo),
+            TestClient(app_with_tenant_admin) as client,
+        ):
+            response = client.get("/v1/tenants/acme")
 
         assert response.status_code == 200
         data = response.json()
@@ -97,9 +103,11 @@ class TestTenantsRouter:
         mock_repo = MagicMock()
         mock_repo.get_by_id = AsyncMock(return_value=None)
 
-        with patch("src.routers.tenants.TenantRepository", return_value=mock_repo):
-            with TestClient(app_with_cpi_admin) as client:
-                response = client.get("/v1/tenants/nonexistent")
+        with (
+            patch("src.routers.tenants.TenantRepository", return_value=mock_repo),
+            TestClient(app_with_cpi_admin) as client,
+        ):
+            response = client.get("/v1/tenants/nonexistent")
 
         assert response.status_code == 404
         assert "not found" in response.json()["detail"]
@@ -116,8 +124,8 @@ class TestTenantsRouter:
 
     @pytest.mark.parametrize(
         ("name", "tenant_id"),
-        [("New Tenant", "new-tenant"), ("A" * 65, "a" * 65), ("TENANT_.:-" + "z" * 118, "tenant_.:-" + "z" * 118)],
-        ids=["normalized", "65-characters", "128-characters"],
+        [("New Tenant", "new-tenant"), ("7", "7"), ("TENANT_.:-" + "z" * 54, "tenant_.:-" + "z" * 54)],
+        ids=["normalized", "min-length", "max-length"],
     )
     def test_create_tenant_cpi_admin(self, app_with_cpi_admin, mock_db_session, name, tenant_id):
         """Test CPI Admin can create a new tenant."""
@@ -153,6 +161,18 @@ class TestTenantsRouter:
         mock_repo.get_by_id.assert_awaited_once_with(tenant_id)
         assert mock_repo.create.await_args.args[0].id == tenant_id
 
+    @pytest.mark.parametrize("name", ["A" * 65, "A" * 128], ids=["over-limit", "storage-limit"])
+    def test_create_tenant_rejects_long_identifier(self, app_with_cpi_admin, name):
+        with patch("src.routers.tenants.TenantRepository") as repo, TestClient(app_with_cpi_admin) as client:
+            response = client.post(
+                "/v1/tenants",
+                json={"name": name, "display_name": "Long Tenant", "owner_email": "owner@example.com"},
+            )
+
+        assert response.status_code == 422
+        assert response.json() == {"detail": "Invalid tenant identifier"}
+        repo.assert_not_called()
+
     def test_create_tenant_403_not_admin(self, app_with_tenant_admin, mock_db_session):
         """Test non-admin cannot create tenant."""
         with TestClient(app_with_tenant_admin) as client:
@@ -174,17 +194,19 @@ class TestTenantsRouter:
         mock_repo = MagicMock()
         mock_repo.get_by_id = AsyncMock(return_value=existing)
 
-        with patch("src.routers.tenants.TenantRepository", return_value=mock_repo):
-            with TestClient(app_with_cpi_admin) as client:
-                response = client.post(
-                    "/v1/tenants",
-                    json={
-                        "name": "existing-tenant",
-                        "display_name": "Existing",
-                        "description": "Already exists",
-                        "owner_email": "x@x.com",
-                    },
-                )
+        with (
+            patch("src.routers.tenants.TenantRepository", return_value=mock_repo),
+            TestClient(app_with_cpi_admin) as client,
+        ):
+            response = client.post(
+                "/v1/tenants",
+                json={
+                    "name": "existing-tenant",
+                    "display_name": "Existing",
+                    "description": "Already exists",
+                    "owner_email": "x@x.com",
+                },
+            )
 
         assert response.status_code == 409
         assert "already exists" in response.json()["detail"]
@@ -204,7 +226,6 @@ class TestTenantsRouter:
             patch("src.routers.tenants.TenantRepository", return_value=mock_repo),
             patch("src.routers.tenants.kafka_service") as mock_kafka,
         ):
-
             mock_kafka.emit_audit_event = AsyncMock(return_value=True)
 
             with TestClient(app_with_cpi_admin) as client:
@@ -220,12 +241,14 @@ class TestTenantsRouter:
         mock_repo = MagicMock()
         mock_repo.get_by_id = AsyncMock(return_value=None)
 
-        with patch("src.routers.tenants.TenantRepository", return_value=mock_repo):
-            with TestClient(app_with_cpi_admin) as client:
-                response = client.put(
-                    "/v1/tenants/nonexistent",
-                    json={"display_name": "Updated Name"},
-                )
+        with (
+            patch("src.routers.tenants.TenantRepository", return_value=mock_repo),
+            TestClient(app_with_cpi_admin) as client,
+        ):
+            response = client.put(
+                "/v1/tenants/nonexistent",
+                json={"display_name": "Updated Name"},
+            )
 
         assert response.status_code == 404
         assert "not found" in response.json()["detail"]
@@ -241,7 +264,6 @@ class TestTenantsRouter:
             patch("src.routers.tenants.TenantRepository", return_value=mock_repo),
             patch("src.routers.tenants.kafka_service") as mock_kafka,
         ):
-
             mock_kafka.emit_audit_event = AsyncMock(return_value=True)
 
             with TestClient(app_with_cpi_admin) as client:
@@ -269,7 +291,6 @@ class TestTenantsRouter:
             patch("src.routers.tenants.deprovision_tenant", new_callable=AsyncMock),
             patch("src.routers.tenants.kafka_service") as mock_kafka,
         ):
-
             mock_kafka.emit_audit_event = AsyncMock(return_value=True)
 
             with TestClient(app_with_cpi_admin) as client:
@@ -285,9 +306,11 @@ class TestTenantsRouter:
         mock_repo = MagicMock()
         mock_repo.get_by_id = AsyncMock(return_value=None)
 
-        with patch("src.routers.tenants.TenantRepository", return_value=mock_repo):
-            with TestClient(app_with_cpi_admin) as client:
-                response = client.delete("/v1/tenants/nonexistent")
+        with (
+            patch("src.routers.tenants.TenantRepository", return_value=mock_repo),
+            TestClient(app_with_cpi_admin) as client,
+        ):
+            response = client.delete("/v1/tenants/nonexistent")
 
         assert response.status_code == 404
         assert "not found" in response.json()["detail"]
@@ -299,9 +322,11 @@ class TestTenantsRouter:
         mock_repo = MagicMock()
         mock_repo.list_for_user = AsyncMock(side_effect=Exception("DB connection failed"))
 
-        with patch("src.routers.tenants.TenantRepository", return_value=mock_repo):
-            with TestClient(app_with_cpi_admin) as client:
-                response = client.get("/v1/tenants")
+        with (
+            patch("src.routers.tenants.TenantRepository", return_value=mock_repo),
+            TestClient(app_with_cpi_admin) as client,
+        ):
+            response = client.get("/v1/tenants")
 
         assert response.status_code == 200
         data = response.json()
@@ -320,7 +345,6 @@ class TestTenantsRouter:
             patch("src.routers.tenants.provision_tenant", new_callable=AsyncMock),
             patch("src.routers.tenants.kafka_service") as mock_kafka,
         ):
-
             mock_kafka.publish = AsyncMock(return_value=True)
             mock_kafka.emit_audit_event = AsyncMock(return_value=True)
 
@@ -345,12 +369,14 @@ class TestTenantsRouter:
         mock_repo = MagicMock()
         mock_repo.get_by_id = AsyncMock(side_effect=Exception("DB connection timeout"))
 
-        with patch("src.routers.tenants.TenantRepository", return_value=mock_repo):
-            with TestClient(app_with_cpi_admin) as client:
-                response = client.put(
-                    "/v1/tenants/acme",
-                    json={"display_name": "Updated Name"},
-                )
+        with (
+            patch("src.routers.tenants.TenantRepository", return_value=mock_repo),
+            TestClient(app_with_cpi_admin) as client,
+        ):
+            response = client.put(
+                "/v1/tenants/acme",
+                json={"display_name": "Updated Name"},
+            )
 
         assert response.status_code == 500
         assert "Failed to update tenant" in response.json()["detail"]

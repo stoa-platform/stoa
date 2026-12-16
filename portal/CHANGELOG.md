@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.6.5](https://github.com/stoa-platform/stoa/compare/portal-v1.6.4...portal-v1.6.5) (2026-12-15)
+
+
+### Bug Fixes
+
+* give each active API filter clear button a distinct accessible name (CAB-2887) ([5755639](https://github.com/stoa-platform/stoa/commit/57556390719b314e9d2aea855335579de4acd5d7))
+* name the controls for regenerated service account secrets (CAB-2879) ([1fe83f5](https://github.com/stoa-platform/stoa/commit/1fe83f50c45a534a1a4033823fb6ca1810eca82b))
+* **portal:** apply ticket acceptance criteria (CAB-2879) ([3da4b46](https://github.com/stoa-platform/stoa/commit/3da4b46d10f070d451ef0b566e8e229b394ba68e))
+* **portal:** filter api filters (CAB-2887) ([9bd43f7](https://github.com/stoa-platform/stoa/commit/9bd43f716b312c1a3110fc7dd78bc8934e7c0ba0))
+
 ## [1.6.4](https://github.com/stoa-platform/stoa/compare/portal-v1.6.3...portal-v1.6.4) (2026-12-03)
 
 

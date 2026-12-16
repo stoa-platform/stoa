@@ -115,6 +115,34 @@ async def test_regression_canonical_claim_ignores_client_header(
     assert claim_client.fixture_app.state.calls == ["acme"]
 
 
+@pytest.mark.parametrize("name", ["DeFaUlT", "PLATFORM", "__Platform__", "__UNATTRIBUTED__"])
+async def test_regression_admin_cannot_create_mixed_case_reserved_tenant(
+    claim_client: ClaimClient, signing_keys: tuple[bytes, str], name: str
+) -> None:
+    headers = signed_headers(signing_keys, realm_access={"roles": ["cpi-admin"]})
+    response = await claim_client.post(
+        "/v1/tenants",
+        headers=headers,
+        json={"name": name, "display_name": "Reserved Tenant", "owner_email": "owner@example.com"},
+    )
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Invalid tenant identifier"}
+
+
+@pytest.mark.parametrize(
+    ("claim", "target"),
+    [("acme", "personal"), (["acme"], "personal"), ("Default", "default"), ("Platform", "platform")],
+)
+async def test_regression_conflicting_header_cannot_grant_cross_tenant_access(
+    claim_client: ClaimClient, signing_keys: tuple[bytes, str], claim: object, target: str
+) -> None:
+    headers = signed_headers(signing_keys, tenant_id=claim)
+    headers["X-Tenant-ID"] = target
+    response = await claim_client.get(f"/v1/tenants/{target}", headers=headers)
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Access denied to this tenant"}
+
+
 @pytest.mark.parametrize("role", ["viewer", "cpi-admin"])
 @pytest.mark.parametrize("field", ["tenant_id", "tenant"])
 @pytest.mark.parametrize(

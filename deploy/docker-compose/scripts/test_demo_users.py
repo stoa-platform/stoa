@@ -3,20 +3,27 @@
 Run: cd deploy/docker-compose/scripts && python3 -m unittest test_demo_users -v
 """
 
+import errno
 import json
 import os
+import pty
 import re
+import select
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import Mock, call, patch
+
+import demo_users
 
 SCRIPT = Path(__file__).resolve().parent / "demo_users.py"
 # Generated per run so no credential-like literal lives in the source.
@@ -108,7 +115,7 @@ class StubHandler(BaseHTTPRequestHandler):
                 if cred.get("type") != "password" or cred.get("temporary") is not False:
                     return self._reply(400)
                 state.attempted_passwords.append(cred["value"])
-                if match.group(1) == state.fail_password_reset_for:
+                if state.users[match.group(1)]["username"] == state.fail_password_reset_for:
                     return self._reply(500)
                 state.passwords[match.group(1)] = cred["value"]
                 return self._reply(204)
@@ -128,6 +135,111 @@ def policy_compliant(password, username):
     )
 
 
+def read_terminal_lines(master_fd, terminal_fd):
+    # Mark the end after the child exits, keeping the slave open while we drain it.
+    # A PTY hangup can discard buffered output, and a quiet run still needs an end marker.
+    end_marker = b"\x04"
+    os.write(terminal_fd, end_marker)
+    os.set_blocking(master_fd, False)
+    output = bytearray()
+    deadline = time.monotonic() + 5
+    while not output.endswith(end_marker):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([master_fd], [], [], remaining)[0]:
+            raise TimeoutError("timed out draining pseudo-terminal output")
+        try:
+            chunk = os.read(master_fd, 4096)
+        except BlockingIOError:
+            continue
+        if not chunk:
+            raise EOFError("pseudo-terminal closed before the end marker")
+        output.extend(chunk)
+    return output[:-1].decode("utf-8").splitlines()
+
+
+class DemoUsersCliTest(unittest.TestCase):
+    def test_regression_terminal_reader_retries_after_eagain(self):
+        master_fd, terminal_fd = pty.openpty()
+        self.addCleanup(os.close, master_fd)
+        self.addCleanup(os.close, terminal_fd)
+        os.write(terminal_fd, b"first line\nsecond line\n")
+
+        terminal_read = os.read
+
+        def read_after_eagain(fd, size):
+            if read.call_count == 1:
+                raise BlockingIOError(errno.EAGAIN, "try again")
+            return terminal_read(fd, size)
+
+        with patch.object(os, "read", side_effect=read_after_eagain) as read:
+            self.assertEqual(read_terminal_lines(master_fd, terminal_fd), ["first line", "second line"])
+
+    def test_regression_show_once_keeps_password_out_of_status_output(self):
+        kc = Mock(spec=demo_users.Keycloak)
+        kc.find_user.return_value = None
+        kc.create_user.return_value = "demo-user-id"
+        master_fd, terminal_fd = pty.openpty()
+        self.addCleanup(os.close, master_fd)
+        self.addCleanup(os.close, terminal_fd)
+
+        with patch.object(demo_users, "print", create=True) as status:
+            updated = demo_users.ensure_user(
+                kc, "demo-admin", "tenant-admin", "custom-demo", False, Path(os.devnull), terminal_fd
+            )
+        terminal_lines = read_terminal_lines(master_fd, terminal_fd)
+
+        self.assertTrue(updated)
+        kc.create_user.assert_called_once_with("demo-admin", "custom-demo")
+        kc.grant_realm_role.assert_called_once_with("demo-user-id", "tenant-admin")
+        self.assertEqual(kc.set_password.call_count, 1)
+        password = kc.set_password.call_args.args[1]
+        self.assertTrue(
+            status.call_args_list == [call("demo-admin: created with role tenant-admin", flush=True)],
+            "unexpected status output",
+        )
+        self.assertTrue(terminal_lines == [f"demo-admin\t{password}"], "unexpected terminal output")
+
+    def test_regression_show_once_names_account_when_terminal_write_fails(self):
+        kc = Mock(spec=demo_users.Keycloak)
+        kc.find_user.return_value = None
+        kc.create_user.return_value = "demo-user-id"
+        master_fd, terminal_fd = pty.openpty()
+        self.addCleanup(os.close, terminal_fd)
+        master = os.fdopen(master_fd, "rb", buffering=0)
+        self.addCleanup(master.close)
+        kc.set_password.side_effect = lambda *_: master.close()
+
+        with patch.object(demo_users, "print", create=True) as status:
+            with self.assertRaisesRegex(
+                demo_users.Failure,
+                r"^demo-admin: password set but could not be displayed; rerun with --rotate$",
+            ):
+                demo_users.ensure_user(
+                    kc, "demo-admin", "tenant-admin", "custom-demo", False, Path(os.devnull), terminal_fd
+                )
+
+        self.assertEqual(kc.set_password.call_count, 1)
+        status.assert_not_called()
+
+    def test_regression_show_once_requires_controlling_terminal(self):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--show-once"],
+            env={
+                **os.environ,
+                "KEYCLOAK_ADMIN_PASSWORD": STUB_ADMIN_SECRET,
+                "KEYCLOAK_URL": "invalid",
+                "DEMO_TENANT_ID": "demo-tenant",
+            },
+            capture_output=True,
+            text=True,
+            start_new_session=True,
+            timeout=10,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("--show-once requires a controlling terminal", result.stderr)
+
+
 class DemoUsersTest(unittest.TestCase):
     def setUp(self):
         self.state = StubState()
@@ -145,7 +257,7 @@ class DemoUsersTest(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
 
-    def run_script(self, *args, tty=False, script=SCRIPT, admin_password=STUB_ADMIN_SECRET):
+    def run_script(self, *args, terminal_fd=None, script=SCRIPT, admin_password=STUB_ADMIN_SECRET):
         env = {
             key: value
             for key, value in os.environ.items()
@@ -160,23 +272,28 @@ class DemoUsersTest(unittest.TestCase):
         if admin_password is not None:
             env["KEYCLOAK_ADMIN_PASSWORD"] = admin_password
         command = [sys.executable]
-        if tty:
+        pass_fds = ()
+        if terminal_fd is not None:
+            pass_fds = (terminal_fd,)
+            # Attach the terminal independently of the three standard streams.
             command += [
                 "-c",
-                "import runpy\n"
-                "import sys\n"
-                "from unittest.mock import patch\n"
-                "script = sys.argv.pop(1)\n"
-                "with patch.object(sys.stdout, 'isatty', return_value=True), "
-                "patch.object(sys.stderr, 'isatty', return_value=True):\n"
-                "    runpy.run_path(script, run_name='__main__')",
+                "import fcntl, os, sys, termios\n"
+                "terminal_fd = int(sys.argv.pop(1))\n"
+                "fcntl.ioctl(terminal_fd, termios.TIOCSCTTY, 0)\n"
+                "os.close(terminal_fd)\n"
+                "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])",
+                str(terminal_fd),
             ]
         result = subprocess.run(
             [*command, str(script), *args],
             cwd=self.workdir,
             env=env,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            start_new_session=True,
+            pass_fds=pass_fds,
             timeout=60,
         )
         combined = result.stdout + result.stderr
@@ -185,6 +302,15 @@ class DemoUsersTest(unittest.TestCase):
             self.assertFalse(password in combined, "password found in command output")
         self.assert_no_password_in_files(passwords)
         return result
+
+    def run_interactively(self, *args, script=SCRIPT):
+        master_fd, terminal_fd = pty.openpty()
+        try:
+            result = self.run_script(*args, terminal_fd=terminal_fd, script=script)
+            return result, read_terminal_lines(master_fd, terminal_fd)
+        finally:
+            os.close(terminal_fd)
+            os.close(master_fd)
 
     def user_by_name(self, username):
         return next(u for u in self.state.users.values() if u["username"] == username)
@@ -245,9 +371,57 @@ class DemoUsersTest(unittest.TestCase):
         (self.workdir / ".env").unlink()
         (self.password_file.parent / ".env").touch()
 
-        result = self.run_script(tty=True, script=script)
+        result, terminal = self.run_interactively(script=script)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(terminal, "unexpected terminal output")
         self.saved_passwords(result, *EXPECTED)
+
+    def test_regression_show_once_displays_only_new_passwords_on_terminal(self):
+        first, terminal = self.run_interactively("--show-once")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(len(terminal), len(EXPECTED))
+        self.assertFalse(STUB_ADMIN_SECRET in "\n".join(terminal), "admin password displayed")
+        for username, role in EXPECTED.items():
+            user = self.user_by_name(username)
+            password = self.state.passwords[user["id"]]
+            self.assertTrue(policy_compliant(password, username), "policy violation")
+            self.assertTrue(f"{username}\t{password}" in terminal, "saved password not displayed")
+            self.assertIn(f"{username}: created with role {role}", first.stdout)
+            self.assertEqual(user["attributes"], {"tenant_id": ["demo-tenant"]})
+            self.assertEqual(self.state.roles[user["id"]], [role])
+        self.assertFalse(self.password_file.exists())
+
+        self.state.calls.clear()
+        second, terminal = self.run_interactively("--show-once")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertFalse(terminal, "rerun displayed terminal output")
+        self.assertEqual(self.mutating_calls(), [])
+        self.assertFalse(self.password_file.exists())
+
+    def test_regression_show_once_displays_no_password_for_failed_update(self):
+        self.state.fail_password_reset_for = "demo-consumer"
+
+        result, terminal = self.run_interactively("--show-once")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("demo-consumer:", result.stderr)
+        admin_id = self.user_by_name("demo-admin")["id"]
+        consumer_id = self.user_by_name("demo-consumer")["id"]
+        self.assertNotIn(consumer_id, self.state.passwords)
+        self.assertEqual(len(self.state.attempted_passwords), 2)
+        first_password = self.state.attempted_passwords[0]
+        self.assertTrue(self.state.passwords[admin_id] == first_password, "first password changed")
+        self.assertEqual(len(terminal), 1)
+        self.assertTrue(terminal[0] == f"demo-admin\t{first_password}", "unexpected terminal output")
+        self.assertFalse(self.password_file.exists())
+
+        self.state.calls.clear()
+        rerun, terminal = self.run_interactively("--show-once")
+        self.assertEqual(rerun.returncode, 0, rerun.stderr)
+        self.assertIn("demo-consumer: already exists, skipped", rerun.stdout)
+        self.assertFalse(terminal, "rerun displayed terminal output")
+        self.assertEqual(self.mutating_calls(), [])
+        self.assertNotIn(consumer_id, self.state.passwords)
 
     def test_rerun_leaves_existing_accounts_unchanged(self):
         self.first_run()
@@ -275,7 +449,7 @@ class DemoUsersTest(unittest.TestCase):
 
     def test_partial_rotation_keeps_passwords_in_sync_with_keycloak(self):
         old = self.first_run()
-        self.state.fail_password_reset_for = self.user_by_name("demo-consumer")["id"]
+        self.state.fail_password_reset_for = "demo-consumer"
 
         result = self.run_script("--rotate")
         self.assertEqual(result.returncode, 1)

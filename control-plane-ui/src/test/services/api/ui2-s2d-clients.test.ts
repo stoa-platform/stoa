@@ -224,7 +224,14 @@ describe('UI-2 S2d domain clients', () => {
     const modeStats = { modes: [{ mode: 'edge-mcp', total: 1 }], total_gateways: 1 };
     const metrics = { requests_total: 42 };
     const guardrails = { items: [{ id: 'evt-1' }] };
-    const healthSummary = { healthy: 1 };
+    const healthSummary = {
+      online: 1,
+      offline: 0,
+      degraded: 0,
+      maintenance: 0,
+      total_gateways: 1,
+      health_percentage: 100,
+    } satisfies Schemas['GatewayHealthSummaryResponse'];
     const instanceMetrics = {
       gateway_id: 'gw-1',
       name: 'gateway-1',

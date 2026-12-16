@@ -193,7 +193,17 @@ contexts:
 
 ## Contributing
 
-Contributions are welcome! Please read our [Contributing Guide](CONTRIBUTING.md) before submitting a Pull Request.
+Contributions are welcome! Please read our [Contributing Guide](CONTRIBUTING.md)
+before submitting a pull request.
+
+You may use AI tools to explore ideas, explain code, draft code or documentation,
+suggest tests, or help with debugging and review. Keep secrets and private or
+confidential data out of prompts, attachments, and automatically collected context.
+
+You must understand every change you submit and take responsibility for its
+correctness, security, license compliance, and fit for the project. Follow the
+guide's commit message instructions to disclose any AI-generated content you
+submit. A human must verify the final change before merge.
 
 ## License
 

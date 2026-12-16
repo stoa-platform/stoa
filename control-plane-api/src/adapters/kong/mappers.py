@@ -56,8 +56,8 @@ def map_policy_to_kong_plugin(policy_spec: dict, service_name: str) -> dict:
     config = policy_spec.get("config", {})
 
     if policy_type == "rate_limit":
-        max_requests = config.get("maxRequests", 100)
-        interval = config.get("intervalSeconds", 60)
+        max_requests = config.get("maxRequests", config.get("max_requests", 100))
+        interval = config.get("intervalSeconds", config.get("window_seconds", 60))
         if not _is_positive_integer(max_requests):
             raise ValueError("maxRequests must be a positive integer")
         if not _is_positive_integer(interval):

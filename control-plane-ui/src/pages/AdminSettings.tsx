@@ -99,17 +99,21 @@ function SettingRow({
               autoFocus
             />
             <button
+              type="button"
+              aria-label="Save setting"
               onClick={handleSave}
               disabled={isSaving}
               className="p-1 rounded hover:bg-green-100 dark:hover:bg-green-900/30 text-green-600 dark:text-green-400"
             >
-              <Save className="h-4 w-4" />
+              <Save className="h-4 w-4" aria-hidden="true" />
             </button>
             <button
+              type="button"
+              aria-label="Cancel editing"
               onClick={handleCancel}
               className="p-1 rounded hover:bg-neutral-100 dark:hover:bg-neutral-700 text-neutral-500"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         ) : (

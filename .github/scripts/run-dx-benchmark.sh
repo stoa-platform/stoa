@@ -38,11 +38,10 @@
 
 set -euo pipefail
 
-# stoa-quickstart commit the benchmark runs from. TEMPORARY pin: head of
-# stoa-quickstart#9 (not merged yet, 2026-12-04); replace with the merge
-# commit SHA of that PR before this PR is marked ready. Must match the `ref:`
-# of the "Checkout quickstart benchmark" step in .github/workflows/benchmark.yml.
-readonly DX_QUICKSTART_SHA=c95dc0c1328d5bc565e1070d5fad47ce410b03b9
+# stoa-quickstart#9 adds faster startup probes for Postgres and Keycloak.
+# This merge commit must match the `ref:` of the "Checkout quickstart
+# benchmark" step in .github/workflows/benchmark.yml.
+readonly DX_QUICKSTART_SHA=356dcea0a21b4dac0db312f36efdc82a4c9e2651
 
 # Median of exactly 3 non-negative decimal values: sort, take the middle one.
 # The value is printed unchanged (no reformatting).

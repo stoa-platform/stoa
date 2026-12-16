@@ -41,14 +41,13 @@ fn is_bypass_path(path: &str) -> bool {
         "/mcp/ws",
         "/mcp/tools/",
         "/mcp/v1/",
-        "/health",
-        "/ready",
-        "/metrics",
         "/admin/",
     ];
     const BYPASS_EXACT: &[&str] = &["/mcp", "/mcp/capabilities", "/mcp/health"];
 
-    BYPASS_PREFIXES.iter().any(|p| path.starts_with(p)) || BYPASS_EXACT.contains(&path)
+    crate::is_infrastructure_path(path)
+        || BYPASS_PREFIXES.iter().any(|p| path.starts_with(p))
+        || BYPASS_EXACT.contains(&path)
 }
 
 // =============================================================================
@@ -603,6 +602,58 @@ mod tests {
             .unwrap();
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn regression_only_exact_infrastructure_paths_skip_sender_constraint() {
+        let app =
+            Router::new()
+                .fallback(|| async { StatusCode::OK })
+                .layer(axum::middleware::from_fn(|req, next| {
+                    sender_constraint_middleware(enabled_config(true, false), req, next)
+                }));
+        let get = |uri: &'static str| {
+            let request = Request::get(uri)
+                .extension(make_user(None))
+                .body(Body::empty())
+                .unwrap();
+            app.clone().oneshot(request)
+        };
+
+        for uri in [
+            "/health",
+            "/health/live",
+            "/health/ready",
+            "/ready",
+            "/metrics",
+        ] {
+            assert_eq!(get(uri).await.unwrap().status(), StatusCode::OK, "{uri}");
+        }
+        for uri in [
+            "/healthz",
+            "/health-x/api",
+            "/readyz",
+            "/metrics2",
+            "/Healthz",
+            "/HEALTH-x/api",
+            "/ReadyZ",
+            "/Metrics2",
+            "/health%7A",
+            "/health%2Dx/api",
+            "/ready%7a",
+            "/metrics%32",
+            "/health/Live",
+            "/health%2Flive",
+            "/health/%72eady",
+            "/%72eady",
+            "/%6Detrics",
+        ] {
+            assert_eq!(
+                get(uri).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED,
+                "{uri}"
+            );
+        }
     }
 
     #[tokio::test]

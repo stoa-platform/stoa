@@ -1,3 +1,53 @@
+# CAB-2578 — Proposition de scénario et de storyboard
+
+**Version de travail v1 · 150 secondes · Revue humaine en attente**
+
+STOA est une plateforme API et d’intégration souveraine avec module MCP.
+Dans ce cas fictif, l’application Commandes doit savoir si le stock suffit pour livrer trois lampes L-42.
+Son développeur demande à consulter l’API Stocks. La responsable de l’API décide de l’accès et suit l’appel.
+Le résultat attendu est de cinq lampes disponibles. La consultation ne réserve aucun article.
+
+**Extrait autonome de 60 secondes** — `[15, 75)` · « De la découverte d’une API à son utilisation autorisée dans une application métier ».
+Conserver le bandeau « STOA · Cas fictif » dès la première image de l’extrait.
+
+## Storyboard CAB-2578
+
+| Début (s) | Fin (s) | Visuel | Action | Narration | Preuve à vérifier | Extrait 60 s |
+|---:|---:|---|---|---|---|:---:|
+| 0 | 15 | Bon de commande fictif et titre STOA | Entourer la quantité et faire apparaître la question « Stock suffisant ? » | Peut-on livrer trois lampes ? Suivons cette commande avec STOA, une plateforme API et d’intégration souveraine avec module MCP. | À revoir avant capture — Vérifier le positionnement et le cas d’intégration au regard de CAB-1126. | Non |
+| 15 | 30 | Portail STOA, catalogue puis fiche Stocks | Rechercher « Stocks » et ouvrir la documentation de consultation par référence. | L’application Commandes doit vérifier la disponibilité de trois lampes L-42. Dans le portail STOA, son développeur trouve l’API Stocks et la façon de l’interroger. | À revoir avant capture — Fiche Stocks accessible avec la référence en entrée et la quantité disponible en sortie. | Oui |
+| 30 | 45 | Formulaire de souscription à Stocks | Sélectionner Commandes, envoyer la demande et cadrer son état. | Le développeur demande l’accès à Stocks pour l’application Commandes. La demande apparaît en attente de décision. | À revoir avant capture — Demande enregistrée pour le couple Commandes et Stocks, toujours en attente après actualisation. | Oui |
+| 45 | 60 | Console, demandes en attente puis accès actifs | Ouvrir la même demande, vérifier l’application et approuver. | La responsable de l’API vérifie quelle application demande l’accès. Elle approuve la demande de Commandes, qui peut désormais consulter Stocks. | À revoir avant capture — Même identifiant de souscription avant et après le passage de l’état en attente à l’état actif. | Oui |
+| 60 | 75 | Espace de test du portail, référence et réponse | Interroger Stocks pour L-42 avec l’accès de Commandes et souligner la quantité. | Pour la référence L-42, l’API indique cinq lampes disponibles. Le stock suffit donc pour les trois lampes de la commande. | À revoir avant capture — Appel autorisé au titre de cette souscription et réponse synthétique pour L-42 indiquant cinq unités. | Oui |
+| 75 | 95 | Console, liste des transactions puis détail | Retrouver la consultation de L-42 et rapprocher sa trace de celle de l’appel. | Comment reconnaître cette consultation parmi les autres ? La responsable de Stocks retrouve le même identifiant de trace et vérifie que l’appel a abouti. | À revoir avant capture — Identifiant de trace commun, chemin et statut concordants, mode démo désactivé et transaction non simulée. | Non |
+| 95 | 120 | Portail, outil MCP de consultation du stock puis dialogue avec un assistant | Montrer l’outil et lui faire consulter L-42 via l’assistant uniquement après vérification. | Et si on posait la même question à un assistant ? Le module MCP pourrait lui donner accès à un outil de consultation de Stocks. Pour répondre, l’assistant devrait comparer les trois lampes demandées à la quantité renvoyée par l’API. | À revoir avant capture — Outil accessible, appel observé de la même API pour L-42, cinq unités retournées et réponse de l’assistant conforme. | Non |
+| 120 | 135 | Schéma légendé « Architecture prévue », Envoy en pointillé | Situer Envoy entre l’application et l’API, à côté de la trace observée. | Dans le plan de données prévu, Envoy doit acheminer les requêtes vers l’API. La réponse de Stocks ne suffit pas à établir le passage par Envoy. | À revoir avant capture — Vérifier la légende et exiger une trace du même appel côté Envoy avant d’affirmer ce passage. | Non |
+| 135 | 150 | Bon de commande, décision d’accès et résultat côte à côte | Rapprocher les trois lampes demandées des cinq disponibles. | Du portail au suivi de l’appel, nous avons vu qui autorise la consultation et comment Commandes obtient sa réponse. Les trois lampes sont disponibles, sans réservation. | À revoir avant capture — Recouper la conclusion avec la souscription active, la réponse de Stocks et la transaction correspondante. | Non |
+
+## Préparation sur papier
+
+Relire le scénario, chronométrer la narration et préparer les visuels avec les données fictives, sans accès à un environnement.
+Préparer deux pistes de sous-titres, en français et en anglais, synchronisées sur les bornes de chaque scène. Recaler l’extrait à zéro.
+Exclure toute donnée réelle et toute valeur d’authentification des écrans, réponses, journaux, narrations, sous-titres et supports.
+
+## Prérequis avant capture sur environnement réel
+
+- Vérifier les écrans, les habilitations des deux rôles et le jeu de données synthétiques. Répéter la demande, son approbation, l’appel autorisé, sa corrélation et la consultation via MCP.
+- Dans `control-plane-ui/src/pages/APIMonitoring.tsx`, `fetchData` renseigne `demoMode` à partir de `demo_mode`. Une transaction simulée ne prouve pas l’appel présenté.
+- Le [test hors ligne d’Envoy](../docs/testing/o1-offline-envoy.md) et son [workflow manuel](../.github/workflows/o1-envoy-real-proof.yml) ne prouvent pas le trajet de cet appel.
+- Garder la mention « À revoir avant capture » tant que la preuve manque. Reprendre la scène et sa narration avant tournage. Écarter toute certification, performance non mesurée ou fonctionnalité non étayée.
+
+## Grille de revue éditoriale
+
+| Objet de la revue | Version examinée | Date de revue | Rôle du relecteur | Réserves | Décision | Référence de la preuve d’accord |
+|---|---|---|---|---|---|---|
+| Scénario et storyboard CAB-2578 | v1 | À renseigner | À renseigner | Relecture limitée aux exigences de CAB-1126 transmises dans CAB-2578. Texte intégral du parent, preuves de capture et accord humain à obtenir. | `EN_ATTENTE` | À renseigner |
+
+Le test de structure ne vaut pas validation éditoriale. Le critère final reste ouvert et le tournage n’est pas autorisé.
+Pour satisfaire ce critère et autoriser le tournage, il faut lever les réserves bloquantes et consigner un accord humain daté et référencé sur le scénario et le storyboard de la version examinée.
+
+---
+
 # Demo Script — "Excel + mails -> Portal + 2 clics" (5 min)
 
 > **CAB-1074** | Presentation: 24 February 2026

@@ -78,6 +78,14 @@ use mcp::{
 use proxy::{api_proxy_handler, dynamic_proxy, llm_proxy_handler};
 use state::AppState;
 
+/// Match the infrastructure routes shared by all gateway modes.
+fn is_infrastructure_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/health" | "/health/live" | "/health/ready" | "/ready" | "/metrics"
+    )
+}
+
 /// Build the Axum router with all routes.
 ///
 /// Phase 8: Router is built based on gateway mode (ADR-024).
@@ -570,7 +578,7 @@ async fn http_metrics_middleware(
 ) -> axum::response::Response {
     // Skip metrics recording for infrastructure endpoints
     let raw_path = request.uri().path();
-    if raw_path.starts_with("/health") || raw_path.starts_with("/ready") || raw_path == "/metrics" {
+    if is_infrastructure_path(raw_path) {
         return next.run(request).await;
     }
 
@@ -963,8 +971,7 @@ async fn memory_backpressure_middleware(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     // Always allow health/metrics so K8s probes and Prometheus scraping work
-    let path = request.uri().path();
-    if path.starts_with("/health") || path.starts_with("/ready") || path == "/metrics" {
+    if is_infrastructure_path(request.uri().path()) {
         return next.run(request).await;
     }
 
@@ -1008,6 +1015,75 @@ mod tests {
             .layer(axum::middleware::from_fn(move |request, next| {
                 memory_backpressure_middleware(monitor.clone(), request, next)
             }))
+    }
+
+    #[tokio::test]
+    async fn regression_only_exact_infrastructure_paths_are_exempt() {
+        let mut config = config::Config {
+            control_plane_url: None,
+            ..config::Config::default()
+        };
+        config.mtls.enabled = true;
+        config.mtls.required_routes = vec!["/*".into()];
+        let state = AppState::new(config);
+        let monitor = state.memory_monitor.clone();
+        let app = build_router(state);
+        let get = |uri: &'static str| {
+            app.clone()
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        };
+
+        let variants = [
+            "/health-check",
+            "/ready2",
+            "/metrics.json",
+            "/health/live/detail",
+            "/ready/status",
+            "/metrics/prometheus",
+            "/health/",
+            "/health/ready/",
+            "/ready/",
+            "/metrics/",
+            "/health%2flive",
+            "/health/%72eady",
+            "/Health",
+            "/health/Live",
+            "/READY",
+            "/health//ready",
+            "//ready",
+        ];
+        for uri in [
+            "/health",
+            "/health/live",
+            "/health/ready",
+            "/ready",
+            "/metrics",
+            "/ready?check=1",
+        ] {
+            assert_eq!(get(uri).await.unwrap().status(), StatusCode::OK, "{uri}");
+        }
+        for uri in variants {
+            assert_eq!(
+                get(uri).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED,
+                "{uri}"
+            );
+        }
+
+        monitor.observe(monitor.threshold_bytes());
+        for uri in ["/health", "/health/live", "/metrics"] {
+            assert_eq!(get(uri).await.unwrap().status(), StatusCode::OK, "{uri}");
+        }
+        for uri in variants {
+            let response = get(uri).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+            assert!(
+                response
+                    .headers()
+                    .contains_key(axum::http::header::RETRY_AFTER),
+                "{uri}"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

@@ -25,6 +25,13 @@ TAG = "stoa-go-v" + VERSION
 COMPONENTS = {"stoa-go": VERSION}
 CHILDREN = {"amd64": "sha256:" + "b" * 64, "arm64": "sha256:" + "c" * 64}
 REFS = {p: f"ghcr.io/stoa-platform/{p}@sha256:" + "d" * 64 for p in PRODUCTS}
+# Compose pins deliberately differ from the build proofs used for replay.
+COMPOSE_PINS = {
+    "control-plane-api": {"image": "ghcr.io/stoa-platform/control-plane-api@sha256:1111111111111111111111111111111111111111111111111111111111111111"},
+    "control-plane-ui": {"image": "ghcr.io/stoa-platform/control-plane-ui@sha256:2222222222222222222222222222222222222222222222222222222222222222"},
+    "portal": {"image": "ghcr.io/stoa-platform/portal@sha256:3333333333333333333333333333333333333333333333333333333333333333"},
+    "stoa-gateway": {"image": "ghcr.io/stoa-platform/stoa-gateway@sha256:4444444444444444444444444444444444444444444444444444444444444444"},
+}
 
 
 def step(job, key):
@@ -263,7 +270,7 @@ def produce(case="valid", components=COMPONENTS):
     def query(cmd, **kwargs):
         if cmd[0] == "docker":
             assert "--profile" in cmd and "demo" in cmd
-            return json.dumps({"services": {s: {"image": REFS[r]} for s, r in repos.items()}})
+            return json.dumps({"services": {s: COMPOSE_PINS[r] for s, r in repos.items()}})
         if "/attempts/" in cmd[-1]:
             return '{"run_started_at":"2026-01-01"}'
         if "--paginate" in cmd:

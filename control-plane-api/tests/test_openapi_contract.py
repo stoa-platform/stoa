@@ -183,6 +183,28 @@ class TestOpenAPIContract:
         ):
             assert snapshot["components"]["schemas"][name] == live["components"]["schemas"][name], name
 
+    def test_regression_cab_2766_lifecycle_delivery_in_snapshot(self) -> None:
+        """Compare lifecycle delivery operations and models with FastAPI (CAB-3037)."""
+        snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        live = self._get_live_schema()
+        prefix = "/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle"
+
+        for action in ("deployments", "promotions", "publications"):
+            path = f"{prefix}/{action}"
+            assert set(snapshot["paths"][path]) == {"post"}, path
+            assert set(live["paths"][path]) == {"post"}, path
+            assert snapshot["paths"][path]["post"] == live["paths"][path]["post"], path
+
+        for name in (
+            "ApiLifecycleDeployRequest",
+            "ApiLifecycleDeployResponse",
+            "ApiLifecyclePromoteRequest",
+            "ApiLifecyclePromotionRequestResponse",
+            "ApiLifecyclePublishRequest",
+            "ApiLifecyclePublishResponse",
+        ):
+            assert snapshot["components"]["schemas"][name] == live["components"]["schemas"][name], name
+
     def test_regression_cab_2766_tool_permissions_artifact_in_snapshot(self) -> None:
         snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
         live = self._get_live_schema()

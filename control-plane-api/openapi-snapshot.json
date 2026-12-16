@@ -1635,6 +1635,87 @@
         "title": "ApiLifecycleCreateDraftRequest",
         "type": "object"
       },
+      "ApiLifecycleDeployRequest": {
+        "properties": {
+          "environment": {
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Environment",
+            "type": "string"
+          },
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          },
+          "gateway_instance_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gateway Instance Id"
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "title": "ApiLifecycleDeployRequest",
+        "type": "object"
+      },
+      "ApiLifecycleDeployResponse": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "api_id": {
+            "title": "Api Id",
+            "type": "string"
+          },
+          "deployment_id": {
+            "format": "uuid",
+            "title": "Deployment Id",
+            "type": "string"
+          },
+          "deployment_status": {
+            "title": "Deployment Status",
+            "type": "string"
+          },
+          "environment": {
+            "title": "Environment",
+            "type": "string"
+          },
+          "gateway_instance_id": {
+            "format": "uuid",
+            "title": "Gateway Instance Id",
+            "type": "string"
+          },
+          "lifecycle": {
+            "$ref": "#/components/schemas/ApiLifecycleStateResponse"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "api_id",
+          "environment",
+          "gateway_instance_id",
+          "deployment_id",
+          "deployment_status",
+          "action",
+          "lifecycle"
+        ],
+        "title": "ApiLifecycleDeployResponse",
+        "type": "object"
+      },
       "ApiLifecycleGatewayDeploymentResponse": {
         "properties": {
           "desired_generation": {
@@ -1900,6 +1981,128 @@
         "title": "ApiLifecyclePortalResponse",
         "type": "object"
       },
+      "ApiLifecyclePromoteRequest": {
+        "properties": {
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          },
+          "source_environment": {
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Source Environment",
+            "type": "string"
+          },
+          "source_gateway_instance_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Gateway Instance Id"
+          },
+          "target_environment": {
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Target Environment",
+            "type": "string"
+          },
+          "target_gateway_instance_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Gateway Instance Id"
+          }
+        },
+        "required": [
+          "source_environment",
+          "target_environment"
+        ],
+        "title": "ApiLifecyclePromoteRequest",
+        "type": "object"
+      },
+      "ApiLifecyclePromotionRequestResponse": {
+        "properties": {
+          "api_id": {
+            "title": "Api Id",
+            "type": "string"
+          },
+          "deployment_status": {
+            "title": "Deployment Status",
+            "type": "string"
+          },
+          "lifecycle": {
+            "$ref": "#/components/schemas/ApiLifecycleStateResponse"
+          },
+          "promotion_id": {
+            "format": "uuid",
+            "title": "Promotion Id",
+            "type": "string"
+          },
+          "promotion_status": {
+            "title": "Promotion Status",
+            "type": "string"
+          },
+          "result": {
+            "title": "Result",
+            "type": "string"
+          },
+          "source_environment": {
+            "title": "Source Environment",
+            "type": "string"
+          },
+          "source_gateway_instance_id": {
+            "format": "uuid",
+            "title": "Source Gateway Instance Id",
+            "type": "string"
+          },
+          "target_deployment_id": {
+            "format": "uuid",
+            "title": "Target Deployment Id",
+            "type": "string"
+          },
+          "target_environment": {
+            "title": "Target Environment",
+            "type": "string"
+          },
+          "target_gateway_instance_id": {
+            "format": "uuid",
+            "title": "Target Gateway Instance Id",
+            "type": "string"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "api_id",
+          "promotion_id",
+          "source_environment",
+          "target_environment",
+          "source_gateway_instance_id",
+          "target_gateway_instance_id",
+          "target_deployment_id",
+          "promotion_status",
+          "deployment_status",
+          "result",
+          "lifecycle"
+        ],
+        "title": "ApiLifecyclePromotionRequestResponse",
+        "type": "object"
+      },
       "ApiLifecyclePromotionResponse": {
         "properties": {
           "approved_by": {
@@ -1992,6 +2195,92 @@
           "requested_by"
         ],
         "title": "ApiLifecyclePromotionResponse",
+        "type": "object"
+      },
+      "ApiLifecyclePublishRequest": {
+        "properties": {
+          "environment": {
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Environment",
+            "type": "string"
+          },
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          },
+          "gateway_instance_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gateway Instance Id"
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "title": "ApiLifecyclePublishRequest",
+        "type": "object"
+      },
+      "ApiLifecyclePublishResponse": {
+        "properties": {
+          "api_id": {
+            "title": "Api Id",
+            "type": "string"
+          },
+          "deployment_id": {
+            "format": "uuid",
+            "title": "Deployment Id",
+            "type": "string"
+          },
+          "environment": {
+            "title": "Environment",
+            "type": "string"
+          },
+          "gateway_instance_id": {
+            "format": "uuid",
+            "title": "Gateway Instance Id",
+            "type": "string"
+          },
+          "lifecycle": {
+            "$ref": "#/components/schemas/ApiLifecycleStateResponse"
+          },
+          "portal_published": {
+            "title": "Portal Published",
+            "type": "boolean"
+          },
+          "publication_status": {
+            "title": "Publication Status",
+            "type": "string"
+          },
+          "result": {
+            "title": "Result",
+            "type": "string"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "api_id",
+          "environment",
+          "gateway_instance_id",
+          "deployment_id",
+          "publication_status",
+          "portal_published",
+          "result",
+          "lifecycle"
+        ],
+        "title": "ApiLifecyclePublishResponse",
         "type": "object"
       },
       "ApiLifecycleSpecResponse": {
@@ -51028,6 +51317,207 @@
           }
         ],
         "summary": "Get Api Lifecycle State",
+        "tags": [
+          "API Lifecycle"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle/deployments": {
+      "post": {
+        "description": "Request a runtime deployment by creating/updating GatewayDeployment.",
+        "operationId": "deploy_api_to_lifecycle_gateway",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "api_id",
+            "required": true,
+            "schema": {
+              "title": "Api Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiLifecycleDeployRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiLifecycleDeployResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Deploy Api To Lifecycle Gateway",
+        "tags": [
+          "API Lifecycle"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle/promotions": {
+      "post": {
+        "description": "Request a controlled cross-environment API promotion.",
+        "operationId": "promote_api_through_lifecycle",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "api_id",
+            "required": true,
+            "schema": {
+              "title": "Api Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiLifecyclePromoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiLifecyclePromotionRequestResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Promote Api Through Lifecycle",
+        "tags": [
+          "API Lifecycle"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle/publications": {
+      "post": {
+        "description": "Publish a synced GatewayDeployment to the STOA portal catalog.",
+        "operationId": "publish_api_to_lifecycle_portal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "api_id",
+            "required": true,
+            "schema": {
+              "title": "Api Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiLifecyclePublishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiLifecyclePublishResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Publish Api To Lifecycle Portal",
         "tags": [
           "API Lifecycle"
         ]

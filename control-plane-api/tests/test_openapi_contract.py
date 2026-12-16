@@ -161,6 +161,40 @@ class TestOpenAPIContract:
 
         assert snapshot["paths"][path]["get"] == live["paths"][path]["get"]
 
+    def test_regression_cab_2766_gateway_guardrails_and_overview_in_snapshot(self) -> None:
+        snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        live = self._get_live_schema()
+
+        for path in ("/v1/admin/gateways/guardrails/config", "/v1/admin/gateways/{gateway_id}/overview"):
+            assert set(snapshot["paths"][path]) == {"get"}
+            assert snapshot["paths"][path]["get"] == live["paths"][path]["get"], path
+
+        for name in (
+            "GuardrailsConfigResponse",
+            "GatewayOverviewApi",
+            "GatewayOverviewApiSource",
+            "GatewayOverviewDataQuality",
+            "GatewayOverviewDataQualitySeverity",
+            "GatewayOverviewGateway",
+            "GatewayOverviewMetricsStatus",
+            "GatewayOverviewPolicy",
+            "GatewayOverviewPolicyBindingSource",
+            "GatewayOverviewPolicyTarget",
+            "GatewayOverviewResolvedConfig",
+            "GatewayOverviewResponse",
+            "GatewayOverviewRoutePreview",
+            "GatewayOverviewRuntime",
+            "GatewayOverviewRuntimeFreshness",
+            "GatewayOverviewRuntimeStatus",
+            "GatewayOverviewSource",
+            "GatewayOverviewSummary",
+            "GatewayOverviewSync",
+            "GatewayOverviewSyncStatus",
+            "GatewayOverviewVisibility",
+            "GatewayOverviewWarning",
+        ):
+            assert snapshot["components"]["schemas"][name] == live["components"]["schemas"][name], name
+
     # Pydantic internal schemas that vary across versions (e.g. 2.5 vs 2.12)
     PYDANTIC_INTERNAL_SCHEMAS = {"ValidationError", "HTTPValidationError"}
 

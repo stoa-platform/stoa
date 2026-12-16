@@ -56,7 +56,13 @@ def test_regression_cab_3036_lifecycle_state_drafts_validation() -> None:
         assert responses[status]["content"]["application/json"]["schema"] == _ref(response)
         _assert_refs_resolve(operation, schemas)
 
-    creation = paths[drafts]["post"]["requestBody"]
+    create_draft = paths[drafts]["post"]
+    query = {param["name"]: param for param in create_draft["parameters"] if param["in"] == "query"}
+    environment = query["environment"]
+    assert environment["required"] is False
+    assert environment["schema"]["anyOf"] == [{"type": "string"}, {"type": "null"}]
+
+    creation = create_draft["requestBody"]
     assert creation["required"] is True
     assert creation["content"]["application/json"]["schema"] == _ref("ApiLifecycleCreateDraftRequest")
     assert "requestBody" not in paths[state]["get"]

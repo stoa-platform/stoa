@@ -155,7 +155,7 @@ class TestOpenAPIContract:
             assert snapshot["components"]["schemas"][schema] == live["components"]["schemas"][schema]
 
     def test_regression_cab_2766_lifecycle_state_drafts_validation_in_snapshot(self) -> None:
-        """Keep draft creation, lifecycle state and validation in sync with FastAPI (CAB-3036)."""
+        """Verify the CAB-3036 lifecycle operations as part of the CAB-2766 snapshot checks."""
         snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
         live = self._get_live_schema()
 

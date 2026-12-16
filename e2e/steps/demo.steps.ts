@@ -8,7 +8,9 @@
  * - Explicit waits for async content loading
  */
 
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { composeCheck, consumeDemo, sessionWitnesses } from './consumer-flow.steps';
 import type { Locator, Page, Response, TestInfo } from '@playwright/test';
 import { createBdd } from 'playwright-bdd';
 import { test, expect, URLS } from '../fixtures/test-base';
@@ -22,7 +24,7 @@ const DEMO_TIMEOUT = 15000;
 const LOAD_TIMEOUT = 20000;
 
 // Compose uses the browser's own session and a scenario-local identity for the portal leg.
-type DemoApi = {
+export type DemoApi = {
   tenant_id: string;
   api_id: string;
   catalog_id: string;
@@ -30,6 +32,7 @@ type DemoApi = {
   version: string;
   path: string;
   gatewayId: string;
+  consumer?: Awaited<ReturnType<typeof consumeDemo>>;
 };
 const demoApis = new WeakMap<TestInfo, DemoApi>();
 
@@ -58,15 +61,20 @@ async function submit(page: Page, button: Locator, path: string) {
 }
 
 Given('the bootstrap tenant administrator signs in to the Compose console', async ({ page }) => {
-  const { api, keycloak } = test.info().project.metadata;
   const password = process.env.DEMO_ADMIN_PASSWORD;
   if (!password) throw new Error('Supply the interactive bootstrap password via DEMO_ADMIN_PASSWORD');
   await page.goto('/login');
   await page.getByRole('button', { name: /Keycloak/i }).click();
+  await composeLogin(page, 'tenant-admin', password);
+});
+
+async function composeLogin(page: Page, role: 'tenant-admin' | 'viewer', password?: string) {
+  const { api, keycloak } = test.info().project.metadata;
+  const username = role === 'viewer' ? 'demo-consumer' : 'demo-admin';
+  if (!password) throw new Error('Missing Compose viewer password');
   await page.waitForURL((url) => url.origin === keycloak && url.pathname.startsWith('/realms/stoa/'));
 
   // Keep sign-in values out of Playwright fill step titles, including on failure.
-  const username = 'demo-admin';
   try {
     await page.locator('#kc-form-login').evaluate((form, values) => {
       const action = new URL((form as HTMLFormElement).action);
@@ -82,14 +90,15 @@ Given('the bootstrap tenant administrator signs in to the Compose console', asyn
     ]);
     expect(me.status()).toBe(200);
     const user = await me.json();
-    expect(user.username === username && user.roles.includes('tenant-admin')).toBe(true);
+    expect(user.username === username && user.roles.includes(role)).toBe(true);
+    if (role === 'viewer') expect(user.roles).not.toContainEqual(expect.stringMatching(/^(cpi-admin|tenant-admin|devops)$/));
     expect(user.tenant_id).toBe('demo-tenant');
   } catch {
     // Keep a failed login form out of automatic failure snapshots.
     await page.close();
-    throw new Error('Could not confirm the Compose tenant administrator session');
+    throw new Error('Could not confirm the Compose session');
   }
-});
+}
 
 When('I register {string} as a lifecycle draft in the console', async ({ page }, source: string) => {
   expect(source).toBe('specs/uac/demo-httpbin.uac.json');
@@ -216,6 +225,48 @@ Then('I can publish it in the console and receive the authorized echo within ten
     .toMatchObject({ ok: true, service: 'mock-backend', path });
   expect(performance.now()).toBeLessThanOrEqual(deadline);
   await expect(page.getByTestId('api-lifecycle-portal').locator('dd')).toHaveText('published');
+});
+
+When('a fresh viewer verifies the dev deployment, creates an application and subscribes with a plan requiring no approval', async ({ browser }) => {
+  const api = demoApi();
+  if (api.api_id !== 'demo-httpbin' || api.api_name !== api.api_id || api.path !== '/get')
+    throw new Error('Publication does not match the canonical demo route');
+  api.consumer = await consumeDemo(browser, api, page => composeLogin(page, 'viewer', process.env.DEMO_CONSUMER_PASSWORD));
+});
+Then("the viewer's one-time key returns HTTP 200 directly and the private reports pass verification", async ({ page }) => {
+  const result = demoApi().consumer;
+  delete demoApi().consumer;
+  if (!result || result.status !== 200) throw new Error('Expected direct consumer HTTP 200');
+  composeCheck('private evidence verification');
+  try {
+    const login = ['demo-admin', 'demo-consumer', process.env.DEMO_ADMIN_PASSWORD!, process.env.DEMO_CONSUMER_PASSWORD!];
+    const sessions = [...await sessionWitnesses(page), ...result.sessions];
+    const outcomes = { console: true, portal: true, consumerStatus: result.status };
+    const files = new Map([
+      ['results.json', Buffer.from(JSON.stringify(outcomes, null, 2))],
+      ['index.html', Buffer.from('<!doctype html><meta charset="utf-8"><title>Compose</title>' +
+        '<h1>Compose</h1><ol><li>Console publication and echo passed</li><li>Portal subscription active</li>' +
+        `<li>Consumer HTTP ${result.status}</li></ol>`)],
+    ]);
+    for (const value of [...login, ...sessions, result.key]) {
+      if (!value) throw new Error('Missing evidence witness');
+      const variants = [value, encodeURIComponent(value), JSON.stringify(value).slice(1, -1),
+        value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+          .replaceAll('"', '&quot;').replaceAll("'", '&#39;')];
+      if (variants.some(v => [...files.values()].some(bytes => bytes.includes(v)))) throw new Error('Unsafe evidence');
+    }
+    const run = dirname(test.info().project.outputDir);
+    if (run !== process.env.PI2_PLAYWRIGHT_RUN) throw new Error('Unexpected output directory');
+    const stage = join(run, 'stage');
+    mkdirSync(stage, { mode: 0o700 });
+    for (const [name, bytes] of files) writeFileSync(join(stage, name), bytes, { flag: 'wx', mode: 0o600 });
+    const entries = readdirSync(stage, { withFileTypes: true });
+    if (entries.length !== files.size || entries.some(e =>
+      !e.isFile() || !files.get(e.name)?.equals(readFileSync(join(stage, e.name))))) throw new Error('Unexpected export');
+    renameSync(stage, join(run, 'verified'));
+  } catch {
+    throw new Error('Private Compose evidence verification failed');
+  }
 });
 
 // ============================================================================

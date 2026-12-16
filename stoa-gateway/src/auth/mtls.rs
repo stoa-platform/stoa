@@ -339,13 +339,12 @@ fn is_mtls_bypass_path(path: &str) -> bool {
         "/mcp/ws",
         "/mcp/tools/",
         "/mcp/v1/",
-        "/health",
-        "/ready",
-        "/metrics",
     ];
     const BYPASS_EXACT: &[&str] = &["/mcp", "/mcp/capabilities", "/mcp/health"];
 
-    BYPASS_PREFIXES.iter().any(|p| path.starts_with(p)) || BYPASS_EXACT.contains(&path)
+    crate::is_infrastructure_path(path)
+        || BYPASS_PREFIXES.iter().any(|p| path.starts_with(p))
+        || BYPASS_EXACT.contains(&path)
 }
 
 /// Check if a request path matches any of the required routes patterns.
@@ -1099,9 +1098,10 @@ mod tests {
     fn test_bypass_infra_paths() {
         assert!(is_mtls_bypass_path("/health"));
         assert!(is_mtls_bypass_path("/health/live"));
+        assert!(is_mtls_bypass_path("/health/ready"));
         assert!(is_mtls_bypass_path("/ready"));
         assert!(is_mtls_bypass_path("/metrics"));
-        assert!(is_mtls_bypass_path("/metrics/prometheus"));
+        assert!(!is_mtls_bypass_path("/metrics/prometheus"));
     }
 
     #[test]

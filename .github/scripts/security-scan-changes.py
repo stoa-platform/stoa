@@ -22,10 +22,8 @@ FULL_SCAN_EVENTS = {"merge_group", "push", "schedule", "workflow_dispatch"}
 # vulnerability ID, until REPORT_ONLY_UNTIL. Every other HIGH finding blocks,
 # and CRITICAL always blocks (CAB-2588 / #3103). The findings stay visible in
 # the SARIF report (GitHub Security), which never reads this list.
-# CAB-2711 / CAB-2735: guava 33.6.0-jre ships inside the Keycloak distribution
-# (fixed in 33.7.2) and cannot be replaced cleanly in the image; sqlite-libs is
-# patched in keycloak/Dockerfile and is no longer tolerated.
-REPORT_ONLY = {"keycloak": ("CVE-2026-102554",)}
+# Keycloak 26.8.3 ships Guava 33.7.2-jre. No exceptions remain (CAB-3048).
+REPORT_ONLY: dict[str, tuple[str, ...]] = {}
 REPORT_ONLY_UNTIL = date(2026, 12, 31)
 COMMON = {
     "LICENSE", "NOTICE", ".dockerignore", "scripts/ci/release_legal.py",

@@ -326,6 +326,19 @@ def test_ac2_go_only_still_qualifies_four_indexes():
     assert docs["release-candidate.txt"] == f"revision {R}\ntag {TAG}\n{block}\n".encode()
 
 
+def test_ac3_pr_replays_through_the_release_smoke_call():
+    workflow = yaml.safe_load((WORKFLOWS / "demo-candidate-smoke.yml").read_text())
+    assert set(workflow[True]) == {"pull_request"}
+    assert ".github/workflows/release-please.yml" in workflow[True]["pull_request"]["paths"]
+    assert workflow["permissions"] == {"contents": "read"}
+    jobs = workflow["jobs"]
+    assert jobs["demo-smoke-replay"] == JOBS["demo-smoke-replay"]
+    check = jobs["compare"]
+    assert set(check["needs"]) == {"candidate-manifest", "demo-smoke-replay"}
+    for key in ("observed_revision", "observed_images"):
+        assert check["steps"][0]["env"][key.upper()] == step("release-gate", "gate")["env"][key.upper()]
+
+
 def test_ac3_real_smoke_is_mandatory():
     smoke = SMOKE["jobs"]["demo-smoke"]
     assert smoke["env"]["STOA_DISABLE_AUTH"] == "false"

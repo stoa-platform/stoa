@@ -190,17 +190,20 @@ def test_ac1_detect_pending_at_revision(case):
 
 @pytest.mark.parametrize("job", ["resolve-candidate", "release-gate", "release-please"])
 @pytest.mark.parametrize("sha,blocking_pr", [(R, None), ("b" * 40, 1), ("c" * 40, 2)])
-def test_regression_cab_3022_concurrent_pending_merges(job, sha, blocking_pr):
+def test_regression_cab_3022_concurrent_pending_merges(job, sha, blocking_pr, capsys):
     # A can retry after B merges. B and an ordinary push C must not skip earlier pending releases.
     merges = {"1": (R, "control-plane-api"), "2": ("b" * 40, "portal")}
+    merges["3"] = ("d" * 40, "portal")  # Still pending on a divergent history.
 
     def github(cmd, **kwargs):
         if cmd[0] == "git":
             return sha
         if "--paginate" in cmd:
-            return json.dumps([[{"number": n, "pull_request": {}}] for n in (2, 1)])
+            return json.dumps([[{"number": n, "pull_request": {}}] for n in (3, 2, 1)])
         if "/compare/" in cmd[2]:
             other = cmd[2].split("...")[1].split("?")[0]
+            if other == merges["3"][0]:
+                return "diverged"
             assert other in {R, "b" * 40} and other != sha
             assert cmd[2].startswith(f"repos/example/repo/compare/{sha}...")
             assert cmd[-2:] == ["--jq", ".status"]
@@ -220,6 +223,8 @@ def test_regression_cab_3022_concurrent_pending_merges(job, sha, blocking_pr):
                 execute(job, "resolve", GITHUB_SHA=sha)
             return
         out = execute(job, "resolve", GITHUB_SHA=sha)
+    warnings = re.findall(rf"::warning::.*pending PR #(\d+).*status: (\w+).*{sha}", capsys.readouterr().out)
+    assert warnings == [("3", "diverged"), ("2", "ahead")]
     assert out["revision"] == sha
     assert out["present"] == "true"
     assert json.loads(out["components"]) == {"control-plane-api": VERSION}
@@ -227,8 +232,8 @@ def test_regression_cab_3022_concurrent_pending_merges(job, sha, blocking_pr):
     assert json.loads(out["pulls"]) == [1]
 
 
-@pytest.mark.parametrize("status", ["diverged", "identical", "", "unknown", None])
-def test_ac1_reject_unrelated_or_unverified_merge_even_with_a_valid_candidate(status):
+@pytest.mark.parametrize("status", ["identical", "", "unknown", None])
+def test_ac1_reject_unverified_merge_even_with_a_valid_candidate(status):
     def github(cmd, **kwargs):
         if cmd[0] == "git":
             return R

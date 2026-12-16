@@ -101,7 +101,7 @@ jobs:
               merge = pr["merge_commit_sha"]
               if pr["base"]["ref"] != "main" or not re.fullmatch("[0-9a-f]{40}", merge or "") or merge == "0" * 40:
                   raise SystemExit(f"Invalid merge for pending PR #{issue['number']}")
-              # Only a later merge can be skipped when retrying the original push.
+              # Skip only merges confirmed to be outside the revision's history.
               if merge != revision:
                   pending = f"pending PR #{issue['number']} at {merge}"
                   try:
@@ -113,9 +113,9 @@ jobs:
                   if status == "behind":
                       raise SystemExit(f"Blocking release: {pending} is behind revision {revision}. "
                                        "Check its original push run and pending label.")
-                  if status != "ahead":
+                  if status not in {"ahead", "diverged"}:
                       raise SystemExit(f"Cannot order {pending} against revision {revision} (status: {status!r})")
-                  print(f"Skipping {pending} ahead of revision {revision}.")
+                  print(f"::warning::Skipping {pending} (status: {status} relative to revision {revision}).")
                   continue
               match = re.fullmatch(r"chore\(main\): release ([a-z-]+) ([0-9]+\.[0-9]+\.[0-9]+)", pr["title"])
               if not match:

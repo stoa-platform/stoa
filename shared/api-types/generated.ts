@@ -6457,6 +6457,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle/deployments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deploy Api To Lifecycle Gateway
+         * @description Request a runtime deployment by creating/updating GatewayDeployment.
+         */
+        post: operations["deploy_api_to_lifecycle_gateway"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle/promotions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Promote Api Through Lifecycle
+         * @description Request a controlled cross-environment API promotion.
+         */
+        post: operations["promote_api_through_lifecycle"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle/publications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publish Api To Lifecycle Portal
+         * @description Publish a synced GatewayDeployment to the STOA portal catalog.
+         */
+        post: operations["publish_api_to_lifecycle_portal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle/validate": {
         parameters: {
             query?: never;
@@ -10133,6 +10193,42 @@ export interface components {
              */
             version: string;
         };
+        /** ApiLifecycleDeployRequest */
+        ApiLifecycleDeployRequest: {
+            /** Environment */
+            environment: string;
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+            /** Gateway Instance Id */
+            gateway_instance_id?: string | null;
+        };
+        /** ApiLifecycleDeployResponse */
+        ApiLifecycleDeployResponse: {
+            /** Action */
+            action: string;
+            /** Api Id */
+            api_id: string;
+            /**
+             * Deployment Id
+             * Format: uuid
+             */
+            deployment_id: string;
+            /** Deployment Status */
+            deployment_status: string;
+            /** Environment */
+            environment: string;
+            /**
+             * Gateway Instance Id
+             * Format: uuid
+             */
+            gateway_instance_id: string;
+            lifecycle: components["schemas"]["ApiLifecycleStateResponse"];
+            /** Tenant Id */
+            tenant_id: string;
+        };
         /** ApiLifecycleGatewayDeploymentResponse */
         ApiLifecycleGatewayDeploymentResponse: {
             /** Desired Generation */
@@ -10219,6 +10315,60 @@ export interface components {
             /** Status */
             status: string;
         };
+        /** ApiLifecyclePromoteRequest */
+        ApiLifecyclePromoteRequest: {
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+            /** Source Environment */
+            source_environment: string;
+            /** Source Gateway Instance Id */
+            source_gateway_instance_id?: string | null;
+            /** Target Environment */
+            target_environment: string;
+            /** Target Gateway Instance Id */
+            target_gateway_instance_id?: string | null;
+        };
+        /** ApiLifecyclePromotionRequestResponse */
+        ApiLifecyclePromotionRequestResponse: {
+            /** Api Id */
+            api_id: string;
+            /** Deployment Status */
+            deployment_status: string;
+            lifecycle: components["schemas"]["ApiLifecycleStateResponse"];
+            /**
+             * Promotion Id
+             * Format: uuid
+             */
+            promotion_id: string;
+            /** Promotion Status */
+            promotion_status: string;
+            /** Result */
+            result: string;
+            /** Source Environment */
+            source_environment: string;
+            /**
+             * Source Gateway Instance Id
+             * Format: uuid
+             */
+            source_gateway_instance_id: string;
+            /**
+             * Target Deployment Id
+             * Format: uuid
+             */
+            target_deployment_id: string;
+            /** Target Environment */
+            target_environment: string;
+            /**
+             * Target Gateway Instance Id
+             * Format: uuid
+             */
+            target_gateway_instance_id: string;
+            /** Tenant Id */
+            tenant_id: string;
+        };
         /** ApiLifecyclePromotionResponse */
         ApiLifecyclePromotionResponse: {
             /** Approved By */
@@ -10246,6 +10396,44 @@ export interface components {
             target_environment: string;
             /** Target Gateway Ids */
             target_gateway_ids?: string[];
+        };
+        /** ApiLifecyclePublishRequest */
+        ApiLifecyclePublishRequest: {
+            /** Environment */
+            environment: string;
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+            /** Gateway Instance Id */
+            gateway_instance_id?: string | null;
+        };
+        /** ApiLifecyclePublishResponse */
+        ApiLifecyclePublishResponse: {
+            /** Api Id */
+            api_id: string;
+            /**
+             * Deployment Id
+             * Format: uuid
+             */
+            deployment_id: string;
+            /** Environment */
+            environment: string;
+            /**
+             * Gateway Instance Id
+             * Format: uuid
+             */
+            gateway_instance_id: string;
+            lifecycle: components["schemas"]["ApiLifecycleStateResponse"];
+            /** Portal Published */
+            portal_published: boolean;
+            /** Publication Status */
+            publication_status: string;
+            /** Result */
+            result: string;
+            /** Tenant Id */
+            tenant_id: string;
         };
         /** ApiLifecycleSpecResponse */
         ApiLifecycleSpecResponse: {
@@ -34154,6 +34342,114 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiLifecycleStateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    deploy_api_to_lifecycle_gateway: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenant_id: string;
+                api_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApiLifecycleDeployRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiLifecycleDeployResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    promote_api_through_lifecycle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenant_id: string;
+                api_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApiLifecyclePromoteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiLifecyclePromotionRequestResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    publish_api_to_lifecycle_portal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenant_id: string;
+                api_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApiLifecyclePublishRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiLifecyclePublishResponse"];
                 };
             };
             /** @description Validation Error */

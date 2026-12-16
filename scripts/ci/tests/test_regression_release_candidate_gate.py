@@ -189,10 +189,9 @@ def test_ac1_detect_pending_at_revision(case):
 
 
 @pytest.mark.parametrize("job", ["resolve-candidate", "release-gate", "release-please"])
-@pytest.mark.parametrize("sha,component,number", [(R, "control-plane-api", 1), ("b" * 40, "portal", 2),
-                                                ("c" * 40, None, None)])
-def test_regression_cab_3022_concurrent_pending_merges(job, sha, component, number):
-    # B changes the portal version while A is being qualified. C is an ordinary push.
+@pytest.mark.parametrize("sha,blocking_pr", [(R, None), ("b" * 40, 1), ("c" * 40, 2)])
+def test_regression_cab_3022_concurrent_pending_merges(job, sha, blocking_pr):
+    # A can retry after B merges. B and an ordinary push C must not skip earlier pending releases.
     merges = {"1": (R, "control-plane-api"), "2": ("b" * 40, "portal")}
 
     def github(cmd, **kwargs):
@@ -205,7 +204,8 @@ def test_regression_cab_3022_concurrent_pending_merges(job, sha, component, numb
             assert other in {R, "b" * 40} and other != sha
             assert cmd[2].startswith(f"repos/example/repo/compare/{sha}...")
             assert cmd[-2:] == ["--jq", ".status"]
-            return "ahead" if other > sha else "behind"
+            history = [R, "b" * 40, "c" * 40]
+            return "ahead" if history.index(other) > history.index(sha) else "behind"
         commit, name = merges[cmd[-1].split("/")[-1]]
         return json.dumps({"merge_commit_sha": commit, "base": {"ref": "main"}, "merged_at": "today",
                            "title": f"chore(main): release {name} {VERSION}"})
@@ -214,15 +214,20 @@ def test_regression_cab_3022_concurrent_pending_merges(job, sha, component, numb
     config = (ROOT / "release-please-config.json").read_text()
     with patch.object(Path, "read_text", side_effect=[config, json.dumps(versions)]), \
             patch("subprocess.check_output", github):
+        if blocking_pr:
+            merge, _ = merges[str(blocking_pr)]
+            with pytest.raises(SystemExit, match=f"pending PR #{blocking_pr} at {merge}.*behind.*{sha}"):
+                execute(job, "resolve", GITHUB_SHA=sha)
+            return
         out = execute(job, "resolve", GITHUB_SHA=sha)
     assert out["revision"] == sha
-    assert out["present"] == str(bool(component)).lower()
-    assert json.loads(out["components"]) == ({component: VERSION} if component else {})
-    assert json.loads(out["tags"]) == ([f"{component}-v{VERSION}"] if component else [])
-    assert json.loads(out["pulls"]) == ([number] if number else [])
+    assert out["present"] == "true"
+    assert json.loads(out["components"]) == {"control-plane-api": VERSION}
+    assert json.loads(out["tags"]) == [f"control-plane-api-v{VERSION}"]
+    assert json.loads(out["pulls"]) == [1]
 
 
-@pytest.mark.parametrize("status", ["diverged", "identical", "", "unknown"])
+@pytest.mark.parametrize("status", ["diverged", "identical", "", "unknown", None])
 def test_ac1_reject_unrelated_or_unverified_merge_even_with_a_valid_candidate(status):
     def github(cmd, **kwargs):
         if cmd[0] == "git":
@@ -230,6 +235,8 @@ def test_ac1_reject_unrelated_or_unverified_merge_even_with_a_valid_candidate(st
         if "--paginate" in cmd:
             return json.dumps([[{"number": n, "pull_request": {}} for n in (1, 2)]])
         if "/compare/" in cmd[2]:
+            if status is None:
+                raise subprocess.CalledProcessError(1, cmd)
             return status
         return json.dumps({"merge_commit_sha": R if cmd[2].endswith("/1") else "d" * 40,
                            "base": {"ref": "main"}, "merged_at": "today",
@@ -237,7 +244,7 @@ def test_ac1_reject_unrelated_or_unverified_merge_even_with_a_valid_candidate(st
 
     config = (ROOT / "release-please-config.json").read_text()
     with patch.object(Path, "read_text", side_effect=[config, json.dumps(COMPONENTS)]), \
-            patch("subprocess.check_output", github), pytest.raises(SystemExit, match="pending PR #2"):
+            patch("subprocess.check_output", github), pytest.raises(SystemExit, match=f"pending PR #2.*{R}"):
         execute("resolve-candidate", "resolve")
 
 

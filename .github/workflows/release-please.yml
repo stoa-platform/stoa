@@ -101,16 +101,21 @@ jobs:
               merge = pr["merge_commit_sha"]
               if pr["base"]["ref"] != "main" or not re.fullmatch("[0-9a-f]{40}", merge or "") or merge == "0" * 40:
                   raise SystemExit(f"Invalid merge for pending PR #{issue['number']}")
-              # A and B may both be pending. Each run owns only its tested SHA.
-              # Never treat a divergent or unreadable merge as an unrelated push.
+              # Only a later merge can be skipped when retrying the original push.
               if merge != revision:
-                  status = subprocess.check_output([
-                      "gh", "api", f"{repo}/compare/{revision}...{merge}?per_page=1", "--jq", ".status",
-                  ], text=True).strip()
-                  if status not in {"ahead", "behind"}:
-                      raise SystemExit(f"Cannot order pending PR #{issue['number']} at {merge} on main")
-                  print(f"Pending PR #{issue['number']} belongs to {merge} ({status}). "
-                        "Check its original push run and pending label if stale.")
+                  pending = f"pending PR #{issue['number']} at {merge}"
+                  try:
+                      status = subprocess.check_output([
+                          "gh", "api", f"{repo}/compare/{revision}...{merge}?per_page=1", "--jq", ".status",
+                      ], text=True).strip()
+                  except subprocess.CalledProcessError:
+                      raise SystemExit(f"Cannot compare {pending} with revision {revision}")
+                  if status == "behind":
+                      raise SystemExit(f"Blocking release: {pending} is behind revision {revision}. "
+                                       "Check its original push run and pending label.")
+                  if status != "ahead":
+                      raise SystemExit(f"Cannot order {pending} against revision {revision} (status: {status!r})")
+                  print(f"Skipping {pending} ahead of revision {revision}.")
                   continue
               match = re.fullmatch(r"chore\(main\): release ([a-z-]+) ([0-9]+\.[0-9]+\.[0-9]+)", pr["title"])
               if not match:

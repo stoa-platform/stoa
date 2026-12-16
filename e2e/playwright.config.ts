@@ -1,13 +1,54 @@
 import { defineConfig, devices } from '@playwright/test';
 import { defineBddConfig } from 'playwright-bdd';
 import * as dotenv from 'dotenv';
+import { mkdtempSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { basename, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
+const evidenceDir = process.env.PI2_EVIDENCE_DIR;
 dotenv.config();
 
 // Shared CI runs all projects by tag without starting a local stack.
 const composeRequested = process.argv.some((arg, index) =>
   arg === '--project=demo-compose' || (arg === '--project' && process.argv[index + 1] === 'demo-compose'),
 );
+
+function prepareProof() {
+  if (!evidenceDir?.trim()) throw new Error('PI2_EVIDENCE_DIR is required for demo-compose');
+  const repo = realpathSync.native(fileURLToPath(new URL('../', import.meta.url)));
+  const outside = (path: string) => {
+    const diff = relative(repo, path);
+    return diff === '..' || diff.startsWith('..' + sep);
+  };
+  // Resolve links before collapsing "..". Reject ambiguous spellings and missing directories.
+  const root = realpathSync.native(evidenceDir);
+  const absolute = resolve(evidenceDir);
+  if (!outside(absolute) || !outside(root) || realpathSync.native(absolute) !== root || !statSync(root).isDirectory())
+    throw new Error('PI2_EVIDENCE_DIR must resolve outside the repository');
+
+  const run = mkdtempSync(join(root, '.pi2-'));
+  process.env.PI2_PLAYWRIGHT_RUN = run;
+  process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1';
+  process.env.PLAYWRIGHT_LAST_RUN_OUTPUT_FILE = join(run, 'last-run.json');
+  delete process.env.PW_TEST_REPORTER;
+  // Publish only after successful teardown. Never clean the caller's directory.
+  process.once('exit', code => {
+    try {
+      if (code === 0 && !process.argv.includes('--list'))
+        renameSync(join(run, 'verified'), join(root, basename(run).slice(1)));
+    } catch {
+      process.exitCode = 1;
+      console.error('Cannot publish verified Compose evidence');
+    } finally {
+      rmSync(run, { recursive: true, force: true });
+    }
+  });
+  return run;
+}
+
+// Workers reload this config without the runner's command-line arguments.
+const workerRun = process.env.TEST_WORKER_INDEX && process.env.PI2_PLAYWRIGHT_RUN;
+const run = composeRequested ? prepareProof() : workerRun;
 
 const testDir = defineBddConfig({
   features: 'features/**/*.feature',
@@ -27,7 +68,8 @@ export default defineConfig({
     timeout: 10000,
   },
 
-  reporter: [
+  ...(run && { outputDir: join(run, 'work'), preserveOutput: 'never' as const }),
+  reporter: run ? [] : [
     ['html', { outputFolder: 'reports/html', open: 'never' }],
     ['json', { outputFile: 'reports/results.json' }],
     ['list'],
@@ -94,11 +136,12 @@ export default defineConfig({
     {
       name: 'demo-compose',
       testMatch: /demo-console\.feature\.spec\.[cm]?[jt]s$/,
-      testIgnore: composeRequested ? [] : /demo-console/,
+      testIgnore: run ? [] : /demo-console/,
       grep: /@pi2-demo/,
-      timeout: 120_000,
+      timeout: 180_000,
       retries: 0,
       metadata: {
+        portal: `http://localhost:${Number(process.env.PORT_PORTAL || 3002)}`,
         api: `http://localhost:${Number(process.env.PORT_API || 8000)}`,
         keycloak: `http://localhost:${Number(process.env.PORT_KEYCLOAK || 8080)}`,
         gateway: `http://localhost:${Number(process.env.PORT_GATEWAY || 8081)}`,

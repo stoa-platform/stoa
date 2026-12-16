@@ -7,11 +7,124 @@ import { createBdd } from "playwright-bdd";
 import { test, expect } from "../fixtures/test-base";
 import * as path from "path";
 import { fileURLToPath } from "url";
+import type { Browser, Page } from "@playwright/test";
+import type { DemoApi } from "./demo.steps";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const { When, Then } = createBdd(test);
+
+export async function sessionWitnesses(page: Page): Promise<string[]> {
+  const cookies = (await page.context().cookies()).map(c => c.value).filter(Boolean);
+  const tokens: string[] = await page.evaluate(() => {
+    const values = Object.keys(sessionStorage).filter(k => k.startsWith("oidc.user:"));
+    return values.flatMap(k => {
+      const user = JSON.parse(sessionStorage.getItem(k)!);
+      if (!user.access_token) throw new Error();
+      return [user.access_token, user.id_token, user.refresh_token, user.session_state,
+        user.profile?.sid, user.profile?.sub].filter(Boolean);
+    });
+  });
+  if (!tokens.length || !cookies.length) throw new Error("Missing session witnesses");
+  return [...cookies, ...tokens];
+}
+
+export async function consumeDemo(
+  browser: Browser, published: DemoApi, login: (page: Page, role: "viewer") => Promise<void>,
+) {
+  const { portal, gateway, api } = test.info().project.metadata;
+  const { api_id, api_name, tenant_id, version } = published;
+  const context = await browser.newContext({ baseURL: portal, storageState: { cookies: [], origins: [] } });
+  try {
+    const page = await context.newPage();
+    const observe = (path: string, method = "GET") => page.waitForResponse(r =>
+      r.url().split("?")[0] === api + "/v1/" + path && r.request().method() === method && r.ok()
+    ).then(r => r.json());
+    await page.goto("/discover");
+    await page.getByRole("button", { name: "Continue to sign in" }).click();
+    await login(page, "viewer");
+    await page.waitForURL(portal + "/discover");
+    await page.getByRole("button", { name: "APIs", exact: true }).click();
+    await page.getByLabel("Search APIs, AI tools, and more").fill(api_name);
+    const card = page.locator(`a[href="/apis/${api_id}"]`);
+    await expect(card).toHaveCount(1);
+    await expect(card.getByRole("heading", { name: api_name, exact: true })).toBeVisible();
+    const [detail] = await Promise.all([observe("portal/apis/" + api_id), card.click()]);
+    const identity = { id: api_id, name: api_name, version, tenant_id, status: "published", deployments: { dev: true } };
+    expect(detail).toMatchObject(identity);
+    await page.waitForURL(portal + "/apis/" + api_id);
+    await expect(page.getByRole("heading", { name: api_name, level: 1, exact: true })).toBeVisible();
+    await expect(page.getByText("Version " + version, { exact: true })).toBeVisible();
+    const environments = page.getByText("Available in:", { exact: true }).locator("..");
+    const dev = environments.getByText("Dev", { exact: true });
+    await expect(dev.locator("svg.lucide-circle-check, svg.lucide-check-circle-2")).toBeVisible();
+    const subscribe = page.getByRole("button", { name: "Subscribe", exact: true });
+    await expect(subscribe).toBeEnabled();
+
+    // A same-origin popup inherits the viewer's sessionStorage without persisting it.
+    const [apps] = await Promise.all([
+      page.waitForEvent("popup"),
+      page.evaluate(() => { window.open("/workspace?tab=apps", "_blank"); }),
+    ]);
+    const name = "demo-" + crypto.randomUUID();
+    await apps.getByRole("button", { name: "Create Application", exact: true }).click();
+    const create = apps.getByRole("dialog", { name: "Create New Application" });
+    await create.getByPlaceholder("My API Consumer App").fill(name);
+    await create.getByRole("combobox").selectOption({ label: "API Key" });
+    await create.getByRole("button", { name: "Create Application" }).click();
+    await expect(apps.getByText(`Your application "${name}" has been created.`)).toBeVisible();
+    await expect(apps.locator("#client-secret-label")).toHaveText("API Key");
+
+    await page.bringToFront();
+    const [plans, refreshed, applications] = await Promise.all([
+      observe("portal/plans/" + tenant_id), observe("portal/apis/" + api_id), observe("applications"), page.reload(),
+    ]);
+    expect(refreshed).toMatchObject(identity);
+    const matches = applications.items.filter((app: { name: string }) => app.name === name);
+    if (matches.length !== 1 || !matches[0].id) throw new Error("Missing unique demo application");
+    const app = matches[0];
+    expect(app).toMatchObject({ tenant_id, security_profile: "api_key", status: "active" });
+    type Plan = { id: string; name: string; status: string; tenant_id: string };
+    const active = plans.items.filter((p: Plan) => p.status === "active" && p.tenant_id === tenant_id &&
+      (!process.env.DEMO_PLAN_ID || p.id === process.env.DEMO_PLAN_ID));
+    if (active.length !== 1 || !active[0].id) throw new Error("Expected one active demo plan");
+    const plan: Plan = active[0];
+    await subscribe.click();
+    const modal = page.getByRole("dialog", { name: "Subscribe to API" });
+    const select = modal.locator("#application");
+    await expect(select.getByRole("option", { name, exact: true })).toHaveCount(1);
+    const [application_id] = await select.selectOption({ label: name, value: app.id });
+    if (application_id !== app.id) throw new Error("Unexpected application identity");
+    const radio = modal.getByRole("radio").filter({ has: page.getByText(plan.name, { exact: true }) });
+    await radio.click();
+    await expect(radio).toBeChecked();
+    const [subscription] = await Promise.all([
+      observe("subscriptions", "POST"), modal.getByRole("button", { name: "Subscribe" }).click(),
+    ]);
+    expect(subscription).toMatchObject({
+      application_id, application_name: name, api_id, api_name, api_version: version,
+      tenant_id, plan_id: plan.id, status: "active",
+    });
+    await expect(page.getByRole("dialog", { name: "Subscription Created!" })
+      .getByText("Your subscription is now active.", { exact: false })).toBeVisible();
+
+    await apps.bringToFront();
+    const prefix = await apps.locator('[aria-labelledby="client-id-label"] span').innerText();
+    const secret = apps.locator('#client-secret-label + div .font-mono span');
+    await secret.waitFor({ state: "visible" });
+    const key = await secret.innerText();
+    if (!/^stoa_sk_[a-f0-9]{32}$/.test(key) || !prefix || key === prefix || !key.startsWith(prefix))
+      throw new Error("Invalid one-time value");
+    const { status } = await fetch(gateway + "/apis/demo-httpbin/get", {
+      method: "GET", headers: { "X-API-Key": key }, credentials: "omit",
+      redirect: "error", signal: AbortSignal.timeout(10_000),
+    });
+    return { status, key, sessions: [...await sessionWitnesses(page), ...await sessionWitnesses(apps)] };
+  } finally {
+    await context.close();
+  }
+}
 
 // ============================================================================
 // API CATALOG DETAIL STEPS

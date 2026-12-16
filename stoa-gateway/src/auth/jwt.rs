@@ -1154,6 +1154,33 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn regression_signed_admin_tenant_and_viewer_reject_only_exact_unknown() {
+        let (mut validator, issuer, _server) = validator_against_test_key().await;
+        for claim in ["tenant_id", "tenant"] {
+            validator.config.allow_legacy_tenant_claim = claim == "tenant";
+            for role in ["cpi-admin", "viewer"] {
+                let mint = |tenant: &str| {
+                    mint_tenant_payload(
+                        &issuer,
+                        serde_json::json!({(claim): tenant, "realm_access": {"roles": [role]}}),
+                    )
+                };
+                let result = validator.validate(&mint("unknown")).await;
+                assert!(
+                    matches!(result, Err(JwtError::TenantRequired)),
+                    "expected TenantRequired for {claim} and {role}, got {result:?}"
+                );
+
+                for tenant in ["Unknown", "unknown-a", "tenant-a"] {
+                    let claims = validator.validate(&mint(tenant)).await.unwrap();
+                    assert_eq!(claims.tenant_id(), Some(tenant), "{claim} and {role}");
+                    assert!(claims.has_realm_role(role));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn regression_signed_admin_tenant_claim_compares_reserved_ids_case_sensitively() {
         let (validator, issuer, _server) = validator_against_test_key().await;
         for (reserved, accepted) in [("platform", "Platform"), ("default", "DEFAULT")] {

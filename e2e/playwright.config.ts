@@ -2,8 +2,8 @@ import { defineConfig, devices } from '@playwright/test';
 import { defineBddConfig } from 'playwright-bdd';
 import * as dotenv from 'dotenv';
 import { mkdtempSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { basename, join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 const evidenceDir = process.env.PI2_EVIDENCE_DIR;
 dotenv.config();
@@ -15,11 +15,8 @@ const composeRequested = process.argv.some((arg, index) =>
 
 function prepareProof() {
   if (!evidenceDir?.trim()) throw new Error('PI2_EVIDENCE_DIR is required for demo-compose');
-  const repo = realpathSync.native(fileURLToPath(new URL('../', import.meta.url)));
-  const outside = (path: string) => {
-    const diff = relative(repo, path);
-    return diff === '..' || diff.startsWith('..' + sep);
-  };
+  const repo = realpathSync.native(new URL('../', import.meta.url));
+  const outside = (path: string) => relative(repo, path).split(sep)[0] === '..';
   // Resolve links before collapsing "..". Reject ambiguous spellings and missing directories.
   const root = realpathSync.native(evidenceDir);
   const absolute = resolve(evidenceDir);
@@ -49,6 +46,12 @@ function prepareProof() {
 // Workers reload this config without the runner's command-line arguments.
 const workerRun = process.env.TEST_WORKER_INDEX && process.env.PI2_PLAYWRIGHT_RUN;
 const run = composeRequested ? prepareProof() : workerRun;
+
+// playwright-bdd 8.5 loads steps in both phases. Playwright 1.65 moved ESM setup into the transform.
+if (process.env.PLAYWRIGHT_BDD_GEN || workerRun) {
+  const common = createRequire(import.meta.url)('playwright/lib/common');
+  common.esm ??= { registerESMLoader: common.transform.installTransformIfNeeded };
+}
 
 const testDir = defineBddConfig({
   features: 'features/**/*.feature',

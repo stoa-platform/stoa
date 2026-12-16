@@ -30,20 +30,19 @@ export async function sessionWitnesses(page: Page): Promise<string[]> {
   return [...cookies, ...tokens];
 }
 
-export async function consumeDemo(
-  browser: Browser, published: DemoApi, login: (page: Page, role: "viewer") => Promise<void>,
-) {
+export async function consumeDemo(browser: Browser, published: DemoApi, login: (page: Page) => Promise<void>) {
   const { portal, gateway, api } = test.info().project.metadata;
   const { api_id, api_name, tenant_id, version } = published;
   const context = await browser.newContext({ baseURL: portal, storageState: { cookies: [], origins: [] } });
   try {
+    if ((await context.cookies()).length) throw new Error("Unexpected viewer cookies");
     const page = await context.newPage();
     const observe = (path: string, method = "GET") => page.waitForResponse(r =>
       r.url().split("?")[0] === api + "/v1/" + path && r.request().method() === method && r.ok()
     ).then(r => r.json());
     await page.goto("/discover");
     await page.getByRole("button", { name: "Continue to sign in" }).click();
-    await login(page, "viewer");
+    await login(page);
     await page.waitForURL(portal + "/discover");
     await page.getByRole("button", { name: "APIs", exact: true }).click();
     await page.getByLabel("Search APIs, AI tools, and more").fill(api_name);

@@ -227,19 +227,18 @@ Then('I can publish it in the console and receive the authorized echo within ten
   await expect(page.getByTestId('api-lifecycle-portal').locator('dd')).toHaveText('published');
 });
 
-When('a separate portal viewer verifies the dev deployment, creates an application and subscribes to that API', async ({ browser }) => {
+When('a viewer with no existing session verifies the dev deployment, creates an application and subscribes to that API', async ({ browser }) => {
   const api = demoApi();
   if (api.api_id !== 'demo-httpbin' || api.api_name !== api.api_id || api.path !== '/get')
     throw new Error('Publication does not match the canonical demo route');
-  try {
-    api.consumer = await consumeDemo(browser, api, composeLogin);
-  } catch {
+  api.consumer = await consumeDemo(browser, api, page => composeLogin(page, 'viewer')).catch(() => {
     throw new Error('Compose portal subscription or consumer request failed');
-  }
+  });
 });
 
 Then("the viewer's one-time key returns HTTP 200 directly and the private reports pass verification", async ({ page }) => {
   const result = demoApi().consumer;
+  delete demoApi().consumer;
   if (!result || result.status !== 200) throw new Error('Expected direct consumer HTTP 200');
   try {
     const login = ['demo-admin', 'demo-consumer', process.env.DEMO_ADMIN_PASSWORD!, process.env.DEMO_CONSUMER_PASSWORD!];
@@ -265,8 +264,7 @@ Then("the viewer's one-time key returns HTTP 200 directly and the private report
     if (run !== process.env.PI2_PLAYWRIGHT_RUN) throw new Error();
     const stage = join(run, 'stage');
     mkdirSync(stage, { mode: 0o700 });
-    for (const [name, bytes] of files)
-      writeFileSync(join(stage, name), bytes, { flag: 'wx', mode: 0o600 });
+    for (const [name, bytes] of files) writeFileSync(join(stage, name), bytes, { flag: 'wx', mode: 0o600 });
     // A flat allowlist excludes subdirectories, links and embedded archives.
     const entries = readdirSync(stage, { withFileTypes: true });
     if (entries.length !== files.size) throw new Error();
@@ -277,8 +275,6 @@ Then("the viewer's one-time key returns HTTP 200 directly and the private report
     renameSync(stage, join(run, 'verified'));
   } catch {
     throw new Error('Private Compose evidence verification failed');
-  } finally {
-    delete demoApi().consumer;
   }
 });
 

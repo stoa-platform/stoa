@@ -379,7 +379,6 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
 
           bash -n scripts/demo-smoke-test.sh >/dev/null 2>&1 || fail "demo smoke syntax check failed"
-          echo "bash -n scripts/demo-smoke-test.sh exit code=$?"
           {
             printf '%s\n' '| Field | Value |' '|---|---|'
             echo "| Identity | real Keycloak user |"

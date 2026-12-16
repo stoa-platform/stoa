@@ -1042,6 +1042,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/gateways/guardrails/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Guardrails Config
+         * @description Effective Guardrails config state for /observability/security.
+         */
+        get: operations["get_guardrails_config"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/gateways/health-summary": {
         parameters: {
             query?: never;
@@ -1283,6 +1303,26 @@ export interface paths {
          *     cpi-admin sees any gateway; tenant-admin only sees own tenant's gateways.
          */
         get: operations["get_gateway_metrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/gateways/{gateway_id}/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Gateway Overview
+         * @description Get the read-only Control Plane overview for a gateway detail page.
+         */
+        get: operations["get_gateway_overview"];
         put?: never;
         post?: never;
         delete?: never;
@@ -14907,6 +14947,323 @@ export interface components {
             total_gateways: number;
         };
         /**
+         * GatewayOverviewApi
+         * @description API deployment as interpreted for the Gateway Detail page.
+         */
+        GatewayOverviewApi: {
+            /**
+             * Api Catalog Id
+             * Format: uuid
+             */
+            api_catalog_id: string;
+            /** Api Id */
+            api_id: string;
+            /** Backend */
+            backend?: string | null;
+            /** Last Error */
+            last_error?: string | null;
+            /** Last Sync At */
+            last_sync_at?: string | null;
+            /** Name */
+            name: string;
+            /** Policies Count */
+            policies_count: number;
+            /** Routes Count */
+            routes_count: number;
+            /** Routes Preview */
+            routes_preview?: components["schemas"]["GatewayOverviewRoutePreview"][];
+            source: components["schemas"]["GatewayOverviewApiSource"];
+            sync_status: components["schemas"]["GatewayOverviewSyncStatus"];
+            /** Tenant Id */
+            tenant_id: string;
+            /** Version */
+            version: string;
+        };
+        /**
+         * GatewayOverviewApiSource
+         * @description Per-API source metadata.
+         */
+        GatewayOverviewApiSource: {
+            /** Git Commit Sha */
+            git_commit_sha?: string | null;
+            /** Git Path */
+            git_path?: string | null;
+            /** Spec Hash */
+            spec_hash?: string | null;
+        };
+        /**
+         * GatewayOverviewDataQuality
+         * @description Freshness and partial-data metadata.
+         */
+        GatewayOverviewDataQuality: {
+            /** Heartbeat Stale After Seconds */
+            heartbeat_stale_after_seconds: number;
+            metrics_status: components["schemas"]["GatewayOverviewMetricsStatus"];
+            /** Metrics Window Seconds */
+            metrics_window_seconds?: number | null;
+            runtime_freshness: components["schemas"]["GatewayOverviewRuntimeFreshness"];
+            /** Warnings */
+            warnings?: components["schemas"]["GatewayOverviewWarning"][];
+        };
+        /**
+         * GatewayOverviewDataQualitySeverity
+         * @description Data-quality warning severity.
+         * @enum {string}
+         */
+        GatewayOverviewDataQualitySeverity: "info" | "warning" | "error";
+        /**
+         * GatewayOverviewGateway
+         * @description Basic gateway identity for the overview page.
+         */
+        GatewayOverviewGateway: {
+            /** Display Name */
+            display_name: string;
+            /** Environment */
+            environment: string;
+            /** Gateway Type */
+            gateway_type: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Mode */
+            mode?: string | null;
+            /** Name */
+            name: string;
+            /** Status */
+            status: string;
+            /** Version */
+            version?: string | null;
+        };
+        /**
+         * GatewayOverviewMetricsStatus
+         * @description Gateway overview metrics status.
+         * @enum {string}
+         */
+        GatewayOverviewMetricsStatus: "available" | "partial" | "unavailable";
+        /**
+         * GatewayOverviewPolicy
+         * @description Effective enabled policy visible on a gateway.
+         */
+        GatewayOverviewPolicy: {
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Priority */
+            priority: number;
+            /** Scope */
+            scope: string;
+            source_binding: components["schemas"]["GatewayOverviewPolicyBindingSource"];
+            /** Summary */
+            summary: string;
+            sync_status: components["schemas"]["GatewayOverviewSyncStatus"];
+            target: components["schemas"]["GatewayOverviewPolicyTarget"];
+            /** Type */
+            type: string;
+        };
+        /**
+         * GatewayOverviewPolicyBindingSource
+         * @description Source binding used to resolve an effective policy.
+         */
+        GatewayOverviewPolicyBindingSource: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Scope */
+            scope: string;
+            /** Target Id */
+            target_id?: string | null;
+        };
+        /**
+         * GatewayOverviewPolicyTarget
+         * @description Effective policy target.
+         */
+        GatewayOverviewPolicyTarget: {
+            /** Id */
+            id?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Type */
+            type: string;
+        };
+        /**
+         * GatewayOverviewResolvedConfig
+         * @description Expected Control Plane configuration, without runtime data.
+         */
+        GatewayOverviewResolvedConfig: {
+            /** Apis */
+            apis?: components["schemas"]["GatewayOverviewApi"][];
+            /** Policies */
+            policies?: components["schemas"]["GatewayOverviewPolicy"][];
+        };
+        /**
+         * GatewayOverviewResponse
+         * @description Gateway Detail overview read-model.
+         */
+        GatewayOverviewResponse: {
+            data_quality: components["schemas"]["GatewayOverviewDataQuality"];
+            gateway: components["schemas"]["GatewayOverviewGateway"];
+            /**
+             * Generated At
+             * Format: date-time
+             */
+            generated_at: string;
+            resolved_config: components["schemas"]["GatewayOverviewResolvedConfig"];
+            runtime: components["schemas"]["GatewayOverviewRuntime"];
+            /**
+             * Schema Version
+             * @default 1.0
+             */
+            schema_version: string;
+            source: components["schemas"]["GatewayOverviewSource"];
+            summary: components["schemas"]["GatewayOverviewSummary"];
+            sync: components["schemas"]["GatewayOverviewSync"];
+            visibility: components["schemas"]["GatewayOverviewVisibility"];
+        };
+        /**
+         * GatewayOverviewRoutePreview
+         * @description Compact route preview row for the UI.
+         */
+        GatewayOverviewRoutePreview: {
+            /** Backend */
+            backend?: string | null;
+            /** Method */
+            method: string;
+            /** Path */
+            path: string;
+        };
+        /**
+         * GatewayOverviewRuntime
+         * @description Observed dataplane runtime state.
+         */
+        GatewayOverviewRuntime: {
+            /** Error Rate */
+            error_rate?: number | null;
+            /** Heartbeat Age Seconds */
+            heartbeat_age_seconds?: number | null;
+            /** Last Heartbeat At */
+            last_heartbeat_at?: string | null;
+            /** Mcp Tools Count */
+            mcp_tools_count?: number | null;
+            /** Memory Usage Bytes */
+            memory_usage_bytes?: number | null;
+            /** Mode */
+            mode?: string | null;
+            /** Reported Policies Count */
+            reported_policies_count?: number | null;
+            /** Reported Routes Count */
+            reported_routes_count?: number | null;
+            /** Requests Total */
+            requests_total?: number | null;
+            status: components["schemas"]["GatewayOverviewRuntimeStatus"];
+            /** Uptime Seconds */
+            uptime_seconds?: number | null;
+            /** Version */
+            version?: string | null;
+        };
+        /**
+         * GatewayOverviewRuntimeFreshness
+         * @description Freshness of runtime data.
+         * @enum {string}
+         */
+        GatewayOverviewRuntimeFreshness: "fresh" | "stale" | "missing";
+        /**
+         * GatewayOverviewRuntimeStatus
+         * @description Gateway overview runtime status.
+         * @enum {string}
+         */
+        GatewayOverviewRuntimeStatus: "healthy" | "degraded" | "stale" | "offline" | "unknown";
+        /**
+         * GatewayOverviewSource
+         * @description Top-level source metadata for the overview read-model.
+         */
+        GatewayOverviewSource: {
+            /** Control Plane Revision */
+            control_plane_revision?: string | null;
+            /** Last Loaded At */
+            last_loaded_at?: string | null;
+        };
+        /**
+         * GatewayOverviewSummary
+         * @description Top-level values used by Gateway Detail summary cards.
+         */
+        GatewayOverviewSummary: {
+            /** Apis Count */
+            apis_count: number;
+            /** Effective Policies Count */
+            effective_policies_count: number;
+            /** Expected Routes Count */
+            expected_routes_count: number;
+            /** Failed Policies Count */
+            failed_policies_count: number;
+            metrics_status: components["schemas"]["GatewayOverviewMetricsStatus"];
+            /** Reported Policies Count */
+            reported_policies_count?: number | null;
+            /** Reported Routes Count */
+            reported_routes_count?: number | null;
+            runtime_status: components["schemas"]["GatewayOverviewRuntimeStatus"];
+            sync_status: components["schemas"]["GatewayOverviewSyncStatus"];
+        };
+        /**
+         * GatewayOverviewSync
+         * @description Gateway reconciliation state, without runtime metrics.
+         */
+        GatewayOverviewSync: {
+            /** Applied Generation */
+            applied_generation?: number | null;
+            /** Desired Generation */
+            desired_generation?: number | null;
+            /** Drift */
+            drift: boolean;
+            /** Last Error */
+            last_error?: string | null;
+            /** Last Reconciled At */
+            last_reconciled_at?: string | null;
+            status: components["schemas"]["GatewayOverviewSyncStatus"];
+            /** Steps */
+            steps?: {
+                [key: string]: unknown;
+            }[];
+        };
+        /**
+         * GatewayOverviewSyncStatus
+         * @description Gateway overview sync status.
+         * @enum {string}
+         */
+        GatewayOverviewSyncStatus: "in_sync" | "pending" | "drift" | "failed" | "unknown";
+        /**
+         * GatewayOverviewVisibility
+         * @description RBAC visibility metadata for the response.
+         */
+        GatewayOverviewVisibility: {
+            /** Filtered */
+            filtered: boolean;
+            /** Rbac Scope */
+            rbac_scope: string;
+            /** Tenant Id */
+            tenant_id?: string | null;
+        };
+        /**
+         * GatewayOverviewWarning
+         * @description Stable data-quality warning returned by the overview endpoint.
+         */
+        GatewayOverviewWarning: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+            severity: components["schemas"]["GatewayOverviewDataQualitySeverity"];
+        };
+        /**
          * GatewayPolicyCreate
          * @description Schema for creating a new gateway policy.
          */
@@ -15321,6 +15678,34 @@ export interface components {
             tool: string;
             /** Trace Id */
             trace_id: string;
+        };
+        /**
+         * GuardrailsConfigResponse
+         * @description Effective guardrails runtime/config state per PR-3A contract.
+         */
+        GuardrailsConfigResponse: {
+            /** Content Filter Enabled */
+            content_filter_enabled: boolean;
+            /** Injection Detection Enabled */
+            injection_detection_enabled: boolean;
+            /** Opa Policy Enabled */
+            opa_policy_enabled: boolean;
+            /** Pii Enabled */
+            pii_enabled: boolean;
+            /** Prompt Guard Enabled */
+            prompt_guard_enabled: boolean;
+            /** Rate Limit Enabled */
+            rate_limit_enabled: boolean;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "env" | "runtime" | "config-service";
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
         };
         /** GuardrailsEventsResponse */
         GuardrailsEventsResponse: {
@@ -17500,10 +17885,10 @@ export interface components {
          * @description Response for GDPR Article 17 PII erasure (CAB-1794).
          */
         PiiErasureResponse: {
-            /** Os Records Deleted */
-            os_records_deleted: number;
             /** Erasure Id */
             erasure_id: string;
+            /** Os Records Deleted */
+            os_records_deleted: number;
             /** Scope Actor Ids */
             scope_actor_ids: string[];
             /** Scope Event Ids */
@@ -24649,6 +25034,26 @@ export interface operations {
             };
         };
     };
+    get_guardrails_config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GuardrailsConfigResponse"];
+                };
+            };
+        };
+    };
     get_health_summary: {
         parameters: {
             query?: never;
@@ -24998,6 +25403,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GatewayInstanceMetricsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_gateway_overview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gateway_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayOverviewResponse"];
                 };
             };
             /** @description Validation Error */

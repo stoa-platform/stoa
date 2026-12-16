@@ -379,6 +379,7 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
 
           bash -n scripts/demo-smoke-test.sh >/dev/null 2>&1 || fail "demo smoke syntax check failed"
+          echo "bash -n scripts/demo-smoke-test.sh exit code=$?"
           {
             printf '%s\n' '| Field | Value |' '|---|---|'
             echo "| Identity | real Keycloak user |"
@@ -396,7 +397,7 @@ jobs:
               BEGIN { count = split(required, ids, " ") }
               /^[[:space:]]*MOCK_MODE=none$/ { real = 1 }
               /^[[:space:]]*DRY_RUN_CONTRACT=0$/ { live = 1 }
-              /^[[:space:]]*Verdict: / { verdicts++; pass = ($0 ~ /^[[:space:]]*Verdict: REAL_PASS — DEMO READY$/) }
+              /^[[:space:]]*Verdict: / { verdicts++; verdict = $0; pass = ($0 ~ /^[[:space:]]*Verdict: REAL_PASS — DEMO READY$/) }
               /^[[:space:]]*\[(MOCK|FAIL|SKIP)\]|skipped by AT filter|AT-(LLM|MCP) skipped|Verdict: (MOCK_PASS|CONTRACT_DRY_RUN)/ { invalid = 1 }
               $1 == "===" && $2 ~ /^AT-([0-5]|5b|LLM|MCP)$/ { last = $2 }
               $1 == "[WARN]" {
@@ -436,6 +437,7 @@ jobs:
                 if (invalid || !real || !live || verdicts != 1 || !pass) { print "[FAIL] Expected one REAL_PASS verdict without skips"; exit 1 }
                 for (i = 1; i <= count; i++)
                   if (!passed[ids[i]]) { print "[FAIL] Missing mandatory PASS for", ids[i]; exit 1 }
+                print "Smoke exit code=" rc, verdict
               }
             ' "$SMOKE_LOG" | tee -a "$REPORT" "$GITHUB_STEP_SUMMARY"
           }

@@ -7,7 +7,7 @@ import { createBdd } from "playwright-bdd";
 import { test, expect } from "../fixtures/test-base";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import type { Browser, Page } from "@playwright/test";
+import type { Browser, Page, TestInfo } from "@playwright/test";
 import type { DemoApi } from "./demo.steps";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -15,22 +15,31 @@ const __dirname = path.dirname(__filename);
 
 const { When, Then } = createBdd(test);
 
+const composeChecks = ["viewer sign-in", "catalog identity and dev deployment", "application creation",
+  "plan selection", "subscription status", "one-time key", "gateway status", "private evidence verification"] as const;
+export function composeCheck(description: typeof composeChecks[number]) {
+  test.info().annotations.push({ type: "compose-check", description });
+}
+export function lastComposeCheck(annotations: TestInfo["annotations"]) {
+  const last = annotations.filter(a => a.type === "compose-check").at(-1)?.description;
+  return composeChecks.find(check => check === last) ?? "console publication";
+}
 export async function sessionWitnesses(page: Page): Promise<string[]> {
-  const cookies = (await page.context().cookies()).map(c => c.value).filter(Boolean);
-  const tokens: string[] = await page.evaluate(() => {
-    const values = Object.keys(sessionStorage).filter(k => k.startsWith("oidc.user:"));
-    return values.flatMap(k => {
+  const cookies = (await page.context().cookies()).filter(c => c.value.length >= 16 ||
+    /^(AUTH_SESSION_ID|KEYCLOAK_IDENTITY|KEYCLOAK_SESSION)(_LEGACY)?$/.test(c.name)).map(c => c.value);
+  const tokens: string[] = await page.evaluate(() =>
+    Object.keys(sessionStorage).filter(k => k.startsWith("oidc.user:")).flatMap(k => {
       const user = JSON.parse(sessionStorage.getItem(k)!);
-      if (!user.access_token) throw new Error();
+      if (!user.access_token) throw new Error("Missing OIDC access token");
       return [user.access_token, user.id_token, user.refresh_token, user.session_state,
         user.profile?.sid, user.profile?.sub].filter(Boolean);
-    });
-  });
+    }));
   if (!tokens.length || !cookies.length) throw new Error("Missing session witnesses");
   return [...cookies, ...tokens];
 }
 
 export async function consumeDemo(browser: Browser, published: DemoApi, login: (page: Page) => Promise<void>) {
+  composeCheck("viewer sign-in");
   const { portal, gateway, api } = test.info().project.metadata;
   const { api_id, api_name, tenant_id, version } = published;
   const context = await browser.newContext({ baseURL: portal, storageState: { cookies: [], origins: [] } });
@@ -44,6 +53,7 @@ export async function consumeDemo(browser: Browser, published: DemoApi, login: (
     await page.getByRole("button", { name: "Continue to sign in" }).click();
     await login(page);
     await page.waitForURL(portal + "/discover");
+    composeCheck("catalog identity and dev deployment");
     await page.getByRole("button", { name: "APIs", exact: true }).click();
     await page.getByLabel("Search APIs, AI tools, and more").fill(api_name);
     const card = page.locator(`a[href="/apis/${api_id}"]`);
@@ -55,16 +65,13 @@ export async function consumeDemo(browser: Browser, published: DemoApi, login: (
     await page.waitForURL(portal + "/apis/" + api_id);
     await expect(page.getByRole("heading", { name: api_name, level: 1, exact: true })).toBeVisible();
     await expect(page.getByText("Version " + version, { exact: true })).toBeVisible();
-    const environments = page.getByText("Available in:", { exact: true }).locator("..");
-    const dev = environments.getByText("Dev", { exact: true });
+    const dev = page.getByText("Available in:", { exact: true }).locator("..").getByText("Dev", { exact: true });
     await expect(dev.locator("svg.lucide-circle-check, svg.lucide-check-circle-2")).toBeVisible();
     const subscribe = page.getByRole("button", { name: "Subscribe", exact: true });
     await expect(subscribe).toBeEnabled();
-
-    // A same-origin popup inherits the viewer's sessionStorage without persisting it.
+    composeCheck("application creation");
     const [apps] = await Promise.all([
-      page.waitForEvent("popup"),
-      page.evaluate(() => { window.open("/workspace?tab=apps", "_blank"); }),
+      page.waitForEvent("popup"), page.evaluate(() => { window.open("/workspace?tab=apps", "_blank"); }),
     ]);
     const name = "demo-" + crypto.randomUUID();
     await apps.getByRole("button", { name: "Create Application", exact: true }).click();
@@ -74,21 +81,19 @@ export async function consumeDemo(browser: Browser, published: DemoApi, login: (
     await create.getByRole("button", { name: "Create Application" }).click();
     await expect(apps.getByText(`Your application "${name}" has been created.`)).toBeVisible();
     await expect(apps.locator("#client-secret-label")).toHaveText("API Key");
-
     await page.bringToFront();
     const [plans, refreshed, applications] = await Promise.all([
       observe("portal/plans/" + tenant_id), observe("portal/apis/" + api_id), observe("applications"), page.reload(),
     ]);
     expect(refreshed).toMatchObject(identity);
-    const matches = applications.items.filter((app: { name: string }) => app.name === name);
-    if (matches.length !== 1 || !matches[0].id) throw new Error("Missing unique demo application");
-    const app = matches[0];
+    const [app, duplicate] = applications.items.filter((a: { name: string }) => a.name === name);
+    if (!app?.id || duplicate) throw new Error("Missing unique demo application");
     expect(app).toMatchObject({ tenant_id, security_profile: "api_key", status: "active" });
-    type Plan = { id: string; name: string; status: string; tenant_id: string };
-    const active = plans.items.filter((p: Plan) => p.status === "active" && p.tenant_id === tenant_id &&
-      (!process.env.DEMO_PLAN_ID || p.id === process.env.DEMO_PLAN_ID));
-    if (active.length !== 1 || !active[0].id) throw new Error("Expected one active demo plan");
-    const plan: Plan = active[0];
+    composeCheck("plan selection");
+    type Plan = { id: string; name: string; status: string; tenant_id: string; requires_approval: boolean };
+    const [plan, ambiguous] = plans.items.filter((p: Plan) => p.status === "active" && p.tenant_id === tenant_id &&
+      p.requires_approval === false && (!process.env.DEMO_PLAN_ID || p.id === process.env.DEMO_PLAN_ID));
+    if (!plan?.id || ambiguous) throw new Error("Expected one active plan without approval");
     await subscribe.click();
     const modal = page.getByRole("dialog", { name: "Subscribe to API" });
     const select = modal.locator("#application");
@@ -98,6 +103,7 @@ export async function consumeDemo(browser: Browser, published: DemoApi, login: (
     const radio = modal.getByRole("radio").filter({ has: page.getByText(plan.name, { exact: true }) });
     await radio.click();
     await expect(radio).toBeChecked();
+    composeCheck("subscription status");
     const [subscription] = await Promise.all([
       observe("subscriptions", "POST"), modal.getByRole("button", { name: "Subscribe" }).click(),
     ]);
@@ -107,19 +113,19 @@ export async function consumeDemo(browser: Browser, published: DemoApi, login: (
     });
     await expect(page.getByRole("dialog", { name: "Subscription Created!" })
       .getByText("Your subscription is now active.", { exact: false })).toBeVisible();
-
+    composeCheck("one-time key");
     await apps.bringToFront();
     const prefix = await apps.locator('[aria-labelledby="client-id-label"] span').innerText();
-    const secret = apps.locator('#client-secret-label + div .font-mono span');
-    await secret.waitFor({ state: "visible" });
-    const key = await secret.innerText();
-    if (!/^stoa_sk_[a-f0-9]{32}$/.test(key) || !prefix || key === prefix || !key.startsWith(prefix))
-      throw new Error("Invalid one-time value");
+    const key = await apps.locator('#client-secret-label + div .font-mono span:visible').innerText();
+    if (!/^stoa_sk_[a-f0-9]{32}$/.test(key) || key.slice(0, 12) !== prefix) throw new Error("Invalid one-time value");
+    composeCheck("gateway status");
     const { status } = await fetch(gateway + "/apis/demo-httpbin/get", {
       method: "GET", headers: { "X-API-Key": key }, credentials: "omit",
       redirect: "error", signal: AbortSignal.timeout(10_000),
     });
     return { status, key, sessions: [...await sessionWitnesses(page), ...await sessionWitnesses(apps)] };
+  } catch {
+    throw new Error("Compose check failed at " + lastComposeCheck(test.info().annotations));
   } finally {
     await context.close();
   }

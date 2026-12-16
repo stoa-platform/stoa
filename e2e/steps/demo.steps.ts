@@ -10,7 +10,8 @@
 
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { consumeDemo, sessionWitnesses } from './consumer-flow.steps';
+import { composeCheck, consumeDemo, lastComposeCheck, sessionWitnesses } from './consumer-flow.steps';
+import type { TestResult } from '@playwright/test/reporter';
 import type { Locator, Page, Response, TestInfo } from '@playwright/test';
 import { createBdd } from 'playwright-bdd';
 import { test, expect, URLS } from '../fixtures/test-base';
@@ -61,16 +62,17 @@ async function submit(page: Page, button: Locator, path: string) {
 }
 
 Given('the bootstrap tenant administrator signs in to the Compose console', async ({ page }) => {
+  const password = process.env.DEMO_ADMIN_PASSWORD;
+  if (!password) throw new Error('Supply the interactive bootstrap password via DEMO_ADMIN_PASSWORD');
   await page.goto('/login');
   await page.getByRole('button', { name: /Keycloak/i }).click();
-  await composeLogin(page, 'tenant-admin');
+  await composeLogin(page, 'tenant-admin', password);
 });
 
-async function composeLogin(page: Page, role: 'tenant-admin' | 'viewer') {
+async function composeLogin(page: Page, role: 'tenant-admin' | 'viewer', password?: string) {
   const { api, keycloak } = test.info().project.metadata;
   const username = role === 'viewer' ? 'demo-consumer' : 'demo-admin';
-  const password = role === 'viewer' ? process.env.DEMO_CONSUMER_PASSWORD : process.env.DEMO_ADMIN_PASSWORD;
-  if (!password) throw new Error('Missing Compose bootstrap password');
+  if (!password) throw new Error('Missing Compose viewer password');
   await page.waitForURL((url) => url.origin === keycloak && url.pathname.startsWith('/realms/stoa/'));
 
   // Keep sign-in values out of Playwright fill step titles, including on failure.
@@ -90,8 +92,7 @@ async function composeLogin(page: Page, role: 'tenant-admin' | 'viewer') {
     expect(me.status()).toBe(200);
     const user = await me.json();
     expect(user.username === username && user.roles.includes(role)).toBe(true);
-    if (role === 'viewer' && user.roles.some((r: string) => ['cpi-admin', 'tenant-admin', 'devops'].includes(r)))
-      throw new Error('Expected an unprivileged viewer');
+    if (role === 'viewer') expect(user.roles).not.toContainEqual(expect.stringMatching(/^(cpi-admin|tenant-admin|devops)$/));
     expect(user.tenant_id).toBe('demo-tenant');
   } catch {
     // Keep a failed login form out of automatic failure snapshots.
@@ -227,19 +228,23 @@ Then('I can publish it in the console and receive the authorized echo within ten
   await expect(page.getByTestId('api-lifecycle-portal').locator('dd')).toHaveText('published');
 });
 
-When('a viewer with no existing session verifies the dev deployment, creates an application and subscribes to that API', async ({ browser }) => {
+// Only report fixed checkpoints. Playwright errors and action arguments can include credentials.
+export default class ComposeReporter {
+  onTestEnd(_: unknown, result: TestResult) {
+    if (result.status !== 'passed') console.error('Compose failed at', lastComposeCheck(result.annotations));
+  }
+}
+When('a fresh viewer verifies the dev deployment, creates an application and subscribes with a plan requiring no approval', async ({ browser }) => {
   const api = demoApi();
   if (api.api_id !== 'demo-httpbin' || api.api_name !== api.api_id || api.path !== '/get')
     throw new Error('Publication does not match the canonical demo route');
-  api.consumer = await consumeDemo(browser, api, page => composeLogin(page, 'viewer')).catch(() => {
-    throw new Error('Compose portal subscription or consumer request failed');
-  });
+  api.consumer = await consumeDemo(browser, api, page => composeLogin(page, 'viewer', process.env.DEMO_CONSUMER_PASSWORD));
 });
-
 Then("the viewer's one-time key returns HTTP 200 directly and the private reports pass verification", async ({ page }) => {
   const result = demoApi().consumer;
   delete demoApi().consumer;
   if (!result || result.status !== 200) throw new Error('Expected direct consumer HTTP 200');
+  composeCheck('private evidence verification');
   try {
     const login = ['demo-admin', 'demo-consumer', process.env.DEMO_ADMIN_PASSWORD!, process.env.DEMO_CONSUMER_PASSWORD!];
     const sessions = [...await sessionWitnesses(page), ...result.sessions];
@@ -250,28 +255,21 @@ Then("the viewer's one-time key returns HTTP 200 directly and the private report
         '<h1>Compose</h1><ol><li>Console publication and echo passed</li><li>Portal subscription active</li>' +
         `<li>Consumer HTTP ${result.status}</li></ol>`)],
     ]);
-    for (const family of [login, sessions, [result.key]]) {
-      if (!family.length || family.some(value => !value)) throw new Error();
-      const variants = family.flatMap(value => [
-        value, encodeURIComponent(value), JSON.stringify(value).slice(1, -1),
+    for (const value of [...login, ...sessions, result.key]) {
+      if (!value) throw new Error('Missing evidence witness');
+      const variants = [value, encodeURIComponent(value), JSON.stringify(value).slice(1, -1),
         value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-          .replaceAll('"', '&quot;').replaceAll("'", '&#39;'),
-      ]);
-      if (variants.some(value => [...files.values()].some(bytes => bytes.includes(value)))) throw new Error();
+          .replaceAll('"', '&quot;').replaceAll("'", '&#39;')];
+      if (variants.some(v => [...files.values()].some(bytes => bytes.includes(v)))) throw new Error('Unsafe evidence');
     }
-
     const run = dirname(test.info().project.outputDir);
-    if (run !== process.env.PI2_PLAYWRIGHT_RUN) throw new Error();
+    if (run !== process.env.PI2_PLAYWRIGHT_RUN) throw new Error('Unexpected output directory');
     const stage = join(run, 'stage');
     mkdirSync(stage, { mode: 0o700 });
     for (const [name, bytes] of files) writeFileSync(join(stage, name), bytes, { flag: 'wx', mode: 0o600 });
-    // A flat allowlist excludes subdirectories, links and embedded archives.
     const entries = readdirSync(stage, { withFileTypes: true });
-    if (entries.length !== files.size) throw new Error();
-    for (const entry of entries) {
-      const bytes = files.get(entry.name);
-      if (!entry.isFile() || !bytes?.equals(readFileSync(join(stage, entry.name)))) throw new Error();
-    }
+    if (entries.length !== files.size || entries.some(e =>
+      !e.isFile() || !files.get(e.name)?.equals(readFileSync(join(stage, e.name))))) throw new Error('Unexpected export');
     renameSync(stage, join(run, 'verified'));
   } catch {
     throw new Error('Private Compose evidence verification failed');

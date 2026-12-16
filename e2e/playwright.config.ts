@@ -13,29 +13,29 @@ const composeRequested = process.argv.some((arg, index) =>
   arg === '--project=demo-compose' || (arg === '--project' && process.argv[index + 1] === 'demo-compose'),
 );
 
+// From e2e, export DEMO_ADMIN_PASSWORD, DEMO_CONSUMER_PASSWORD and PI2_EVIDENCE_DIR (existing private directory outside the repo).
+// npm run bddgen && npx playwright test --project=demo-compose --grep @pi2-demo
 function prepareProof() {
   if (!evidenceDir?.trim()) throw new Error('PI2_EVIDENCE_DIR is required for demo-compose');
   const repo = realpathSync.native(new URL('../', import.meta.url));
   const outside = (path: string) => relative(repo, path).split(sep)[0] === '..';
-  // Resolve links before collapsing "..". Reject ambiguous spellings and missing directories.
   const root = realpathSync.native(evidenceDir);
   const absolute = resolve(evidenceDir);
   if (!outside(absolute) || !outside(root) || realpathSync.native(absolute) !== root || !statSync(root).isDirectory())
     throw new Error('PI2_EVIDENCE_DIR must resolve outside the repository');
-
   const run = mkdtempSync(join(root, '.pi2-'));
   process.env.PI2_PLAYWRIGHT_RUN = run;
   process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1';
   process.env.PLAYWRIGHT_LAST_RUN_OUTPUT_FILE = join(run, 'last-run.json');
   delete process.env.PW_TEST_REPORTER;
-  // Publish only after successful teardown. Never clean the caller's directory.
+  // Only --list is inspection. Even an empty successful shard must fail without verified proof.
   process.once('exit', code => {
     try {
       if (code === 0 && !process.argv.includes('--list'))
         renameSync(join(run, 'verified'), join(root, basename(run).slice(1)));
     } catch {
       process.exitCode = 1;
-      console.error('Cannot publish verified Compose evidence');
+      console.error('Missing or unpublishable Compose evidence. Run the complete @pi2-demo scenario.');
     } finally {
       rmSync(run, { recursive: true, force: true });
     }
@@ -43,13 +43,14 @@ function prepareProof() {
   return run;
 }
 
-// Workers reload this config without the runner's command-line arguments.
-const workerRun = process.env.TEST_WORKER_INDEX && process.env.PI2_PLAYWRIGHT_RUN;
-const run = composeRequested ? prepareProof() : workerRun;
-
-// playwright-bdd 8.5 loads steps in both phases. Playwright 1.65 moved ESM setup into the transform.
-if (process.env.PLAYWRIGHT_BDD_GEN || workerRun) {
-  const common = createRequire(import.meta.url)('playwright/lib/common');
+const run = composeRequested ? prepareProof() : process.env.TEST_WORKER_INDEX && process.env.PI2_PLAYWRIGHT_RUN;
+// Remove when playwright-bdd no longer calls esm.registerESMLoader during generation and worker setup.
+const load = createRequire(import.meta.url);
+if ((process.env.PLAYWRIGHT_BDD_GEN || run) && load('playwright-bdd/package.json').version === '8.5.1') {
+  const pw = load('playwright/package.json');
+  if (pw.version !== '1.65.2' || !pw.exports?.['./lib/common']) throw new Error('Review Playwright 1.65.2 ESM adapter');
+  const common = load('playwright/lib/common');
+  if (typeof common.transform?.installTransformIfNeeded !== 'function') throw new Error('Missing Playwright ESM transform');
   common.esm ??= { registerESMLoader: common.transform.installTransformIfNeeded };
 }
 
@@ -72,7 +73,7 @@ export default defineConfig({
   },
 
   ...(run && { outputDir: join(run, 'work'), preserveOutput: 'never' as const }),
-  reporter: run ? [] : [
+  reporter: run ? [['./steps/demo.steps.ts']] : [
     ['html', { outputFolder: 'reports/html', open: 'never' }],
     ['json', { outputFile: 'reports/results.json' }],
     ['list'],

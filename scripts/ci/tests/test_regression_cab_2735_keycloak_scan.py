@@ -1,10 +1,11 @@
-"""Regression tests for CAB-2735: Keycloak sqlite-libs patch and guava-only HIGH exception."""
+"""Regression tests for CAB-2735: Keycloak RPM updates and Trivy HIGH gate."""
 
 from __future__ import annotations
 
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 from pathlib import Path
@@ -47,7 +48,7 @@ def test_regression_cab_2735_high_gate_reads_only_matrix_exceptions(tmp_path: Pa
 
 @pytest.mark.skipif(shutil.which("trivy") is None, reason="requires the Trivy executable")
 def test_regression_cab_2735_high_gate_tolerates_only_listed_ids(tmp_path: Path) -> None:
-    """guava stays tolerated until REPORT_ONLY_UNTIL; sqlite-libs (or anything else) blocks again."""
+    """Only explicitly listed IDs are tolerated in this synthetic matrix."""
     job = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["container-scan"]
     gate = next(step for step in job["steps"] if step["name"] == "Run Trivy (fail on fixable HIGH+)")
     ignorefile = _write_high_exceptions(tmp_path, "CVE-2026-102554")
@@ -93,3 +94,26 @@ def test_regression_cab_2735_keycloak_sqlite_libs_is_patched() -> None:
         "/mnt/rootfs/usr/lib64/libsqlite3.so.0.8.6 /usr/lib64/libsqlite3.so.0.8.6",
         "/mnt/rootfs/var/lib/rpm/ /var/lib/rpm/",
     ]
+
+
+def test_regression_cab_3035_keycloak_glibc_accepts_newer_ubi_releases() -> None:
+    """UBI replaces old builds. Select by name and enforce the floor on each installed RPM."""
+    stage = (ROOT / "keycloak/Dockerfile").read_text().split(" AS sqlite-update\n", 1)[1].split("\nFROM ", 1)[0]
+    assert "ARG GLIBC_MIN_VERSION=2.34-290.el9_9.3" in stage
+    upgrade = stage.split("dnf upgrade", 1)[1].split(";", 1)[0]
+    assert "glibc glibc-common glibc-langpack-en" in upgrade
+    check = stage.split("for p in glibc glibc-common glibc-langpack-en; do", 1)[1].split("done;", 1)[0]
+    assert "rpm --root /mnt/rootfs -q" in check and '"$p"' in check
+    assert "rpm.vercmp" in check and "GLIBC_MIN_VERSION" in check and "-ge 0" in check
+
+
+def test_regression_cab_3048_keycloak_guava_is_patched_and_blocking() -> None:
+    """Keycloak 26.8.3 ships Guava 33.7.2-jre in the official distribution."""
+    dockerfile = (ROOT / "keycloak/Dockerfile").read_text()
+    refs = re.findall(r"^(?:FROM |COPY --from=)(quay\.io/keycloak/keycloak:\S+)", dockerfile, re.M)
+    assert len(refs) == 3 and len(set(refs)) == 1
+    version = refs[0].split(":")[1].split("@")[0]
+    assert tuple(map(int, version.split("."))) >= (26, 8, 3)
+    scan = runpy.run_path(str(ROOT / ".github/scripts/security-scan-changes.py"))
+    target, = scan["container_matrix"](["keycloak"], [])["component"]
+    assert target["blocking"] is True and target["high_exceptions"] == ""

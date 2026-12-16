@@ -26,10 +26,10 @@ class PortalApplicationRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
-    async def get_active_api_key_app_id(self, api_key_hash: str) -> UUID | None:
+    async def get_active_api_key_app(self, api_key_hash: str) -> PortalApplication | None:
         """Return the active ``api_key`` application that owns this key hash."""
         return await self.session.scalar(
-            select(PortalApplication.id).where(
+            select(PortalApplication).where(
                 PortalApplication.api_key_hash == api_key_hash,
                 PortalApplication.security_profile == SecurityProfile.API_KEY,
                 PortalApplication.status == PortalAppStatus.ACTIVE,

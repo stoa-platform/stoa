@@ -6,15 +6,17 @@ The gateway sends only the key and compares the answer with its route, keyed by 
 
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.ext.compiler import compiles
 
+from src.auth import User, get_current_user
 from src.database import get_db
 from src.models.catalog import APICatalog
 from src.models.portal_application import PortalApplication, PortalAppStatus, SecurityProfile
@@ -58,7 +60,12 @@ async def session() -> AsyncIterator[AsyncSession]:
 
 
 @pytest.fixture
-async def client(session: AsyncSession) -> AsyncIterator[AsyncClient]:
+def caller() -> User:
+    return User(id="viewer", username="viewer", email="viewer@example.test", tenant_id="acme", roles=["viewer"])
+
+
+@pytest.fixture
+async def client(session: AsyncSession, caller: User, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[AsyncClient]:
     app = FastAPI()
     app.include_router(subscriptions.router)
 
@@ -66,6 +73,9 @@ async def client(session: AsyncSession) -> AsyncIterator[AsyncClient]:
         yield session
 
     app.dependency_overrides[get_db] = db_override
+    app.dependency_overrides[get_current_user] = lambda: caller
+    for name in ("emit_subscription_created", "emit_subscription_approved", "provision_on_approval"):
+        monkeypatch.setattr(subscriptions, name, AsyncMock())
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
         yield http
 
@@ -96,17 +106,19 @@ async def add_subscription(
     status: SubscriptionStatus = SubscriptionStatus.ACTIVE,
     expires_at: datetime | None = None,
     api_key_hash: str | None = None,
+    tenant_id: str = "acme",
+    subscriber_id: str = "viewer",
 ) -> Subscription:
     subscription = Subscription(
         id=uuid4(),
         application_id=application_id,
         application_name="Consumer",
-        subscriber_id="viewer",
+        subscriber_id=subscriber_id,
         subscriber_email="viewer@example.test",
         api_id=api_id,
         api_name=api_id,
         api_version="1.0.0",
-        tenant_id="acme",
+        tenant_id=tenant_id,
         status=status,
         expires_at=expires_at,
         api_key_hash=api_key_hash,
@@ -191,3 +203,72 @@ async def test_regression_application_api_key_validation_subscription_key_route_
 
     assert status == 200
     assert body["api_id"] == expected
+
+
+async def subscribe(client: AsyncClient, app_id: str, tenant_id: str) -> Response:
+    return await client.post(
+        "/v1/subscriptions",
+        json={
+            "application_id": app_id,
+            "application_name": "Consumer",
+            "api_id": "orders",
+            "api_name": "Orders",
+            "api_version": "1.0.0",
+            "tenant_id": tenant_id,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("tenant", "role", "existing"),
+    [
+        pytest.param("other", "tenant-admin", False, id="foreign-admin"),
+        pytest.param("other", "cpi-admin", False, id="platform-admin-wrong-tenant"),
+        pytest.param("acme", "viewer", False, id="non-owner"),
+        pytest.param("acme", "devops", False, id="non-owner-devops"),
+        pytest.param("other", "tenant-admin", True, id="foreign-admin-duplicate"),
+    ],
+)
+async def test_regression_subscription_denies_unauthorized_creation(
+    client: AsyncClient, session: AsyncSession, caller: User, tenant: str, role: str, existing: bool
+) -> None:
+    _, app_id = await add_application(session)
+    if existing:
+        await add_subscription(session, app_id)
+    caller.id = "different-user"  # A matching username is not proof of ownership.
+    caller.tenant_id = tenant
+    caller.roles = [role]
+
+    response = await subscribe(client, app_id, tenant)
+
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize(("tenant", "subscriber"), [("other", "viewer"), ("acme", "different-user")])
+async def test_regression_subscription_rejects_foreign_binding(
+    client: AsyncClient, session: AsyncSession, tenant: str, subscriber: str
+) -> None:
+    key, app_id = await add_application(session)
+    await add_subscription(session, app_id, tenant_id=tenant, subscriber_id=subscriber)
+
+    status, _ = await validate(client, key)
+
+    assert status == 403
+
+
+async def test_regression_subscription_owner_key_ignores_foreign_rows(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    key, app_id = await add_application(session)
+    await add_subscription(session, app_id, api_id="billing", tenant_id="other")
+    await add_subscription(session, app_id, api_id="inventory", subscriber_id="different-user")
+    created = await subscribe(client, app_id, "acme")
+    assert created.status_code == 201
+
+    status, body = await validate(client, key)
+
+    assert status == 200
+    assert body["subscription_id"] == created.json()["id"]
+    assert body["tenant_id"] == "acme"
+    assert body["subscriber_id"] == "viewer"
+    assert body["api_id"] == str(ORDERS)

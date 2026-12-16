@@ -129,17 +129,8 @@ async def create_subscription(
     The consumer's Application keycloak_client_id is stored as oauth_client_id.
     """
     decide_tenant_access(user, request.tenant_id, mode="resource")
-    repo = SubscriptionRepository(db)
 
-    # Check for existing subscription
-    existing = await repo.get_by_application_and_api(request.application_id, request.api_id)
-    if existing:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Subscription already exists for this application and API (status: {existing.status.value})",
-        )
-
-    # Look up PortalApplication to get keycloak_client_id (REQUIRED for OAuth2 flow)
+    # Authorize the application before disclosing whether a subscription exists.
     app_repo = PortalApplicationRepository(db)
     try:
         portal_app = await app_repo.get_by_id(UUID(request.application_id))
@@ -153,6 +144,21 @@ async def create_subscription(
         raise HTTPException(
             status_code=404,
             detail="Application not found. Please create an application first.",
+        )
+
+    if portal_app.tenant_id != request.tenant_id:
+        raise HTTPException(status_code=403, detail="Access denied to this application")
+    if portal_app.owner_id != user.id and not _has_tenant_admin_access(user, request.tenant_id):
+        raise HTTPException(status_code=403, detail="Access denied to this application")
+
+    repo = SubscriptionRepository(db)
+
+    # Check for existing subscription
+    existing = await repo.get_by_application_and_api(request.application_id, request.api_id)
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Subscription already exists for this application and API (status: {existing.status.value})",
         )
 
     if portal_app.security_profile == SecurityProfile.API_KEY:
@@ -1111,9 +1117,9 @@ async def validate_api_key(
     # Portal ``api_key`` applications hold the key themselves. The gateway sends no route,
     # so the key must resolve to exactly one live subscription.
     if not subscription:
-        app_id = await PortalApplicationRepository(db).get_active_api_key_app_id(api_key_hash)
-        if app_id is not None:
-            live = await repo.list_live_by_application(str(app_id), limit=2)
+        portal_app = await PortalApplicationRepository(db).get_active_api_key_app(api_key_hash)
+        if portal_app is not None:
+            live = await repo.list_live_by_application(portal_app, limit=2)
             if len(live) != 1:
                 raise HTTPException(status_code=403, detail="API key has no single active subscription")
             subscription = live[0]

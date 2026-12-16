@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.dependencies import User, get_current_user
+from ..auth.rbac import decide_tenant_access
 from ..database import get_db
 from ..models.portal_application import PortalApplication, PortalAppStatus, SecurityProfile
 from ..repositories.portal_application import PortalApplicationRepository
@@ -221,6 +222,9 @@ async def create_application(
     - fapi_baseline: confidential KC client + FAPI 2.0 Security Profile
     - fapi_advanced: confidential KC client + FAPI 2.0 + DPoP
     """
+    tenant_id = (
+        user.tenant_id if data.tenant_id is None else decide_tenant_access(user, data.tenant_id, mode="resource")
+    )
     repo = PortalApplicationRepository(db)
     profile = data.security_profile
 
@@ -249,9 +253,6 @@ async def create_application(
     existing = await repo.get_by_owner_and_name(user.id, data.name)
     if existing:
         raise HTTPException(status_code=409, detail=f"Application with name '{data.name}' already exists")
-
-    # The Portal form omits the tenant: default to the caller's tenant.
-    tenant_id = data.tenant_id or user.tenant_id
 
     # Build model
     app = PortalApplication(

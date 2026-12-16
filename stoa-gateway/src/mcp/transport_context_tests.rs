@@ -297,10 +297,6 @@ struct AuditBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
 
 impl AuditBuffer {
     fn capture() -> (Self, tracing::Dispatch) {
-        Self::capture_at(tracing::Level::WARN)
-    }
-
-    fn capture_at(level: tracing::Level) -> (Self, tracing::Dispatch) {
         static IDLE_DISPATCH: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
         // Keep a second dispatcher registered so callsite interest is computed
         // across dispatchers when another thread first visits a callsite.
@@ -312,7 +308,7 @@ impl AuditBuffer {
         let subscriber = tracing_subscriber::fmt()
             .json()
             .with_writer(move || writer.clone())
-            .with_max_level(level)
+            .with_max_level(tracing::Level::WARN)
             .finish();
         (buffer, tracing::Dispatch::new(subscriber))
     }
@@ -3212,22 +3208,18 @@ async fn regression_tools_call_of_other_tenant_is_indistinguishable_from_unknown
     let (ctx, server) = (tests::ctx_for_tenant(b), MockServer::start().await);
     let local = || DynamicTool::new("local", "Test", server.uri(), "GET", empty_schema(), a);
     let fed = |name| Arc::new(upstream::federated(name, server.uri())) as Arc<dyn Tool>;
-    let (log, dispatch) = AuditBuffer::capture_at(tracing::Level::DEBUG);
+    let (log, dispatch) = AuditBuffer::capture();
     let _guard = tracing::dispatcher::set_default(&dispatch);
-    let mut tools = vec![fed("upstream_get"), Arc::new(local()), fed("remote")];
-    for tool in &tools {
-        let (start, id) = (log.0.lock().unwrap().len(), tool.name());
-        assert!(tool.execute(json!({}), &ctx).await.is_err());
+    let proxy = Arc::new(private_proxy(&server));
+    let tools = [fed("tenant-a_get"), proxy, Arc::new(local()), fed("remote")];
+    let check_log = |start, id: &str, count| {
         let events = log.events_since(start);
-        let local = id == "local";
-        assert!(local || events.iter().all(|e| !e.to_string().contains(a)));
-        let e = events.iter().find(|e| e["fields"]["tool"] == id).unwrap();
-        assert_eq!(e["level"], if local { "WARN" } else { "DEBUG" });
-        assert_eq!(e["fields"]["message"], "Tenant mismatch");
-        assert_eq!(e["fields"]["caller"], b);
-        assert_eq!(e["fields"].get("owner"), local.then(|| json!(a)).as_ref());
-    }
-    tools.insert(0, Arc::new(private_proxy(&server)));
+        let mismatch = |e: &&Value| e["fields"]["message"] == "Tenant mismatch";
+        let mut denials = events.iter().filter(mismatch);
+        let fields = json!({"message":"Tenant mismatch","tool":id,"caller":b,"owner":a});
+        assert_eq!(denials.clone().count(), count, "{id}");
+        assert!(denials.all(|e| e["level"] == "WARN" && e["fields"] == fields));
+    };
     let cycles = TOOL_DISCOVERY_DURATION.with_label_values(&[b, "success"]);
     let failures = TOOL_DISCOVERY_DURATION.with_label_values(&["offline", "failure"]);
     for (limit, denied) in [(None, 403), (Some(0), 429)] {
@@ -3248,8 +3240,9 @@ async fn regression_tools_call_of_other_tenant_is_indistinguishable_from_unknown
         assert_eq!(tool_call(&f, &token, "new_tool").await, denied);
         let (online, cb) = (f.state.control_plane.clone(), &f.state.circuit_breakers);
         for tool in &tools {
-            let id = tool.name();
-            let fields = json!({"message":"Tenant mismatch","tool":id,"caller":b});
+            let (start, id) = (log.0.lock().unwrap().len(), tool.name());
+            assert!(tool.execute(json!({}), &ctx).await.is_err());
+            check_log(start, id, 1);
             for name in [id, "legacy"] {
                 let body = json!({"content":[{"type":"text","text":format!("Tool '{name}' not found")}],"isError":true});
                 let rpc = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name}});
@@ -3266,19 +3259,21 @@ async fn regression_tools_call_of_other_tenant_is_indistinguishable_from_unknown
                         }
                         assert_eq!(r.get_for_tenant(name, a).is_some(), present);
                         assert!(r.get_for_tenant(name, b).is_none());
-                        for mode in ["offline", "cold", "stale", "fresh"] {
-                            f.state.config.tool_refresh_ttl_secs = 60 * u64::from(mode != "stale");
-                            f.state.control_plane = online.clone().filter(|_| mode != "offline");
-                            let n = cycles.get_sample_count() + u64::from(mode == "cold");
-                            let (before, start) = (calls.get(), log.0.lock().unwrap().len());
-                            let (code, res) = f.post(uri, Some(&token), req.clone()).await;
-                            assert_eq!((code.as_u16(), &res), (status, &want));
-                            let events = log.events_since(start);
-                            let mismatch = |e: &&Value| e["fields"]["message"] == "Tenant mismatch";
-                            let mut denials = events.iter().filter(mismatch).peekable();
-                            assert_eq!(denials.peek().is_some(), present);
-                            assert!(denials.all(|e| e["level"] == "DEBUG" && e["fields"] == fields));
-                            assert_eq!((calls.get(), cycles.get_sample_count()), (before + 1.0, n));
+                        for (cold, ttl) in [(true, 60), (false, 0), (false, 60)] {
+                            f.state.config.tool_refresh_ttl_secs = ttl;
+                            assert_eq!(r.has_been_loaded(b), !cold);
+                            assert_eq!(r.is_stale(b, Duration::from_secs(ttl)), cold || ttl == 0);
+                            for cp in [None, online.clone()] {
+                                let refresh = cp.is_some() && cold;
+                                f.state.control_plane = cp;
+                                let n = cycles.get_sample_count() + u64::from(refresh);
+                                let (before, start) = (calls.get(), log.0.lock().unwrap().len());
+                                let (code, res) = f.post(uri, Some(&token), req.clone()).await;
+                                assert_eq!((code.as_u16(), &res), (status, &want));
+                                check_log(start, id, usize::from(present) * (1 + refresh as usize));
+                                assert_eq!(calls.get(), before + 1.0);
+                                assert_eq!(cycles.get_sample_count(), n);
+                            }
                         }
                     }
                 }
@@ -3880,6 +3875,10 @@ async fn trust_gate_denies_before_catalogue_refresh_and_federation_lookup() {
     let token = fixture.token(json!({}));
     let sub = fixture.token(json!({"sub_account_id": "sub1", "master_account_id": "master1"}));
 
+    let registry = &fixture.state.tool_registry;
+    registry.register(Arc::new(private_proxy(&fixture.server)));
+    let other = fixture.token(json!({"tenant_id":"probe"}));
+    assert_eq!(tool_call(&fixture, &other, "proxy").await, 403);
     // Missing trust: an unknown tool on a never-loaded tenant, then a federation cache miss.
     assert_eq!(tool_call(&fixture, &token, "missing").await, 403);
     assert_eq!(tool_call(&fixture, &sub, "echo_tool").await, 403);

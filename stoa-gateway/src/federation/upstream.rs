@@ -377,7 +377,7 @@ impl Tool for FederatedTool {
         // Tenant isolation check
         if ctx.tenant_id != self.tenant_id {
             let name = &self.name;
-            debug!(tool = %name, caller = %ctx.tenant_id, "Tenant mismatch");
+            warn!(tool = %name, caller = %ctx.tenant_id, owner = %self.tenant_id, "Tenant mismatch");
             return Err(ToolError::NotFound(format!("Tool '{name}' not found")));
         }
 

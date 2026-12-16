@@ -32,15 +32,6 @@ pub struct CapturedTraceId(pub String);
 #[derive(Clone, Debug)]
 pub struct CapturedSpanId(pub String);
 
-/// Paths to skip from access logging (noisy health/metrics endpoints).
-const SKIP_PATHS: &[&str] = &[
-    "/health",
-    "/health/ready",
-    "/health/live",
-    "/ready",
-    "/metrics",
-];
-
 const SERVICE_NAME: &str = "stoa-gateway";
 const SERVICE_VERSION: &str = env!("CARGO_PKG_VERSION");
 const REQUEST_ID_HEADER: &str = "x-stoa-request-id";
@@ -83,7 +74,7 @@ pub async fn access_log_middleware(
     let path = request.uri().path().to_string();
 
     // Skip noisy endpoints
-    if SKIP_PATHS.iter().any(|p| path.starts_with(p)) {
+    if crate::is_infrastructure_path(&path) {
         return next.run(request).await;
     }
 
@@ -290,9 +281,36 @@ mod tests {
 
     #[tokio::test]
     async fn skipped_paths_have_no_request_id_header() {
-        for path in SKIP_PATHS {
+        for path in [
+            "/health",
+            "/health/ready",
+            "/health/live",
+            "/ready",
+            "/metrics",
+        ] {
             let response = send_request(path, Some("client-id")).await;
             assert!(!response.headers().contains_key("x-stoa-request-id"));
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_infrastructure_path_variants_keep_request_id() {
+        for path in [
+            "/healthz",
+            "/health-x/api",
+            "/readyz",
+            "/metrics2",
+            "/health%2Flive",
+        ] {
+            let response = send_request(path, Some("client-id")).await;
+            assert_eq!(
+                response
+                    .headers()
+                    .get(REQUEST_ID_HEADER)
+                    .and_then(|id| id.to_str().ok()),
+                Some("client-id"),
+                "{path}"
+            );
         }
     }
 

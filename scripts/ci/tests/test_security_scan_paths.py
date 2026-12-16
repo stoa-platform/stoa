@@ -244,8 +244,7 @@ def test_cli_diff_add_delete_rename_and_invalid_sha(tmp_path: Path) -> None:
          "context": "." if name in ("portal", "control-plane-ui") else name,
          "dockerfile": "Dockerfile",
          "blocking": True,
-         "high_exceptions": "CVE-2026-102554"
-         if name == "keycloak" and date.today() <= date(2026, 12, 31) else ""}
+         "high_exceptions": ""}
         for name in COMPONENTS]}
     output.unlink()
     env["BASE_SHA"] = "invalid-sha"
@@ -584,15 +583,11 @@ def test_regression_scan_never_reuses_a_cached_os_package_stage(component: str) 
     assert "\nFROM " not in dockerfile.split(" AS runtime\n", 1)[1]
 
 
-def test_only_keycloak_guava_is_report_only() -> None:
-    """Only guava (CVE-2026-102554) in Keycloak is tolerated until 2026-12-31 (CAB-2711 / CAB-2735)."""
+def test_no_report_only_exceptions() -> None:
+    """Every target blocks fixable HIGH findings, including Guava in Keycloak."""
     module = runpy.run_path(str(SCRIPT))
-    assert module["REPORT_ONLY"] == {"keycloak": ("CVE-2026-102554",)}
+    assert module["REPORT_ONLY"] == {}
     assert module["REPORT_ONLY_UNTIL"] == date(2026, 12, 31)
-    assert set(module["REPORT_ONLY"]) <= set(module["COMPONENTS"])
-    # sqlite-libs is patched in the image and must not come back as an exception.
-    assert not {"CVE-2026-119373", "CVE-2026-119379", "CVE-2026-119586"} & {
-        vuln for ids in module["REPORT_ONLY"].values() for vuln in ids}
     # Whole images are no longer report-only: every target blocks on other HIGH findings.
     matrix = module["container_matrix"](list(module["COMPONENTS"]), list(module["AGENT_IMAGES"]))
     assert all(entry["blocking"] is True for entry in matrix["component"])
@@ -609,8 +604,9 @@ def test_report_only_exceptions_expire(monkeypatch: pytest.MonkeyPatch) -> None:
     module = runpy.run_path(str(SCRIPT))
     high_exceptions = module["high_exceptions"]
     assert high_exceptions("portal") == ""
-    expected = "CVE-2026-102554" if date.today() <= date(2026, 12, 31) else ""
-    assert high_exceptions("keycloak") == expected
+    monkeypatch.setitem(high_exceptions.__globals__, "REPORT_ONLY", {"keycloak": ("CVE-2026-1234",)})
+    high_exceptions.__globals__["REPORT_ONLY_UNTIL"] = date(9999, 12, 31)
+    assert high_exceptions("keycloak") == "CVE-2026-1234"
     high_exceptions.__globals__["REPORT_ONLY_UNTIL"] = date(2000, 1, 1)
     assert high_exceptions("keycloak") == ""
     high_exceptions.__globals__["REPORT_ONLY_UNTIL"] = date(9999, 12, 31)
@@ -620,10 +616,10 @@ def test_report_only_exceptions_expire(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_keycloak_is_scanned_from_its_own_context() -> None:
-    """Keycloak is built from keycloak/ and goes through the same Trivy gates; HIGH is report-only."""
+    """Keycloak is built from keycloak/ and goes through the same Trivy gates without exceptions."""
     module = runpy.run_path(str(SCRIPT))
     assert "keycloak" in module["COMPONENTS"] and "keycloak" not in module["WEB"]
-    assert set(module["REPORT_ONLY"]["keycloak"]) == {"CVE-2026-102554"}
+    assert module["high_exceptions"]("keycloak") == ""
     assert select("pull_request", ["keycloak/Dockerfile"]) == ["keycloak"]
     job = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["container-scan"]
     build = next(step for step in job["steps"] if step.get("name") == "Build image for scanning")["with"]

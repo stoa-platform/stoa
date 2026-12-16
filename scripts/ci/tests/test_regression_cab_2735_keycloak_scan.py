@@ -93,3 +93,14 @@ def test_regression_cab_2735_keycloak_sqlite_libs_is_patched() -> None:
         "/mnt/rootfs/usr/lib64/libsqlite3.so.0.8.6 /usr/lib64/libsqlite3.so.0.8.6",
         "/mnt/rootfs/var/lib/rpm/ /var/lib/rpm/",
     ]
+
+
+def test_regression_cab_3035_keycloak_glibc_accepts_newer_ubi_releases() -> None:
+    """UBI replaces old builds. Select by name and enforce the floor on each installed RPM."""
+    stage = (ROOT / "keycloak/Dockerfile").read_text().split(" AS sqlite-update\n", 1)[1].split("\nFROM ", 1)[0]
+    assert "ARG GLIBC_MIN_VERSION=2.34-290.el9_9.3" in stage
+    upgrade = stage.split("dnf upgrade", 1)[1].split(";", 1)[0]
+    assert "glibc glibc-common glibc-langpack-en" in upgrade
+    check = stage.split("for p in glibc glibc-common glibc-langpack-en; do", 1)[1].split("done;", 1)[0]
+    assert "rpm --root /mnt/rootfs -q" in check and '"$p"' in check
+    assert "rpm.vercmp" in check and "GLIBC_MIN_VERSION" in check and "-ge 0" in check

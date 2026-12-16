@@ -14,17 +14,18 @@
 # the rpm database keeps every other package visible to Trivy, then copy only the
 # files owned by the upgraded packages and the rpm database into the runtime image.
 # Remove this stage once an upstream Keycloak digest ships sqlite-libs >= 3.34.1-12.el9_9
-# and glibc >= 2.34-290.el9_9.2.
+# and glibc >= 2.34-290.el9_9.3.
 FROM registry.access.redhat.com/ubi9/ubi:9.9@sha256:3fe9cb1e41ae96bc810fd250c173acc5ec8e4fca154f9888c8d5f33b37d80bb4 AS sqlite-update
 
 ARG SQLITE_LIBS_VERSION=3.34.1-12.el9_9
-ARG GLIBC_VERSION=2.34-290.el9_9.2
+# UBI replaces older glibc builds. Upgrade by name and check the installed RPMs.
+ARG GLIBC_MIN_VERSION=2.34-290.el9_9.3
 COPY --from=quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3 / /mnt/rootfs
 RUN set -eu; \
     rpm --root /mnt/rootfs -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\n' | grep -v -e '^sqlite-libs ' -e '^glibc ' -e '^glibc-common ' -e '^glibc-langpack-en ' -e '^gpg-pubkey ' | sort > /tmp/before; \
     dnf upgrade -y --installroot /mnt/rootfs --releasever 9 --nodocs \
         --setopt install_weak_deps=false "sqlite-libs-${SQLITE_LIBS_VERSION}" \
-        "glibc-${GLIBC_VERSION}" "glibc-common-${GLIBC_VERSION}" "glibc-langpack-en-${GLIBC_VERSION}"; \
+        glibc glibc-common glibc-langpack-en; \
     dnf clean all --installroot /mnt/rootfs; \
     rpm --root /mnt/rootfs -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\n' | grep -v -e '^sqlite-libs ' -e '^glibc ' -e '^glibc-common ' -e '^glibc-langpack-en ' -e '^gpg-pubkey ' | sort > /tmp/after; \
     # Only sqlite-libs, glibc, glibc-common and glibc-langpack-en may change (plus the
@@ -32,7 +33,8 @@ RUN set -eu; \
     test "$(sha256sum < /tmp/before)" = "$(sha256sum < /tmp/after)"; \
     test "$(rpm --root /mnt/rootfs -q --qf '%{VERSION}-%{RELEASE}' sqlite-libs)" = "${SQLITE_LIBS_VERSION}"; \
     for p in glibc glibc-common glibc-langpack-en; do \
-        test "$(rpm --root /mnt/rootfs -q --qf '%{VERSION}-%{RELEASE}' "$p")" = "${GLIBC_VERSION}"; \
+        version="$(rpm --root /mnt/rootfs -q --qf '%{VERSION}-%{RELEASE}' "$p")"; \
+        test "$(rpm --eval "%{lua:print(rpm.vercmp('$version', os.getenv('GLIBC_MIN_VERSION')))}")" -ge 0; \
     done; \
     test -f /mnt/rootfs/usr/lib64/libsqlite3.so.0.8.6; \
     # Stage the files owned by the three glibc packages (no directories, no ghost files),

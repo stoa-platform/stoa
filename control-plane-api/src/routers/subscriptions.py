@@ -16,6 +16,7 @@ from ..auth.rbac import decide_tenant_access
 from ..database import get_db
 from ..models.portal_application import SecurityProfile
 from ..models.subscription import Subscription, SubscriptionStatus
+from ..repositories.catalog import CatalogRepository
 from ..repositories.plan import PlanRepository
 from ..repositories.portal_application import PortalApplicationRepository
 from ..repositories.subscription import SubscriptionRepository
@@ -1107,6 +1108,16 @@ async def validate_api_key(
                 f"Expires at: {subscription.previous_key_expires_at}"
             )
 
+    # Portal ``api_key`` applications hold the key themselves. The gateway sends no route,
+    # so the key must resolve to exactly one live subscription.
+    if not subscription:
+        app_id = await PortalApplicationRepository(db).get_active_api_key_app_id(api_key_hash)
+        if app_id is not None:
+            live = await repo.list_live_by_application(str(app_id), limit=2)
+            if len(live) != 1:
+                raise HTTPException(status_code=403, detail="API key has no single active subscription")
+            subscription = live[0]
+
     if not subscription:
         raise HTTPException(status_code=401, detail="API key not found")
 
@@ -1122,6 +1133,10 @@ async def validate_api_key(
     if subscription.expires_at and now >= subscription.expires_at:
         raise HTTPException(status_code=403, detail="Subscription expired")
 
+    catalog_id = await CatalogRepository(db).get_catalog_id(
+        cast(str, subscription.tenant_id), cast(str, subscription.api_id)
+    )
+
     # Build result with grace period info
     result = {
         "valid": True,
@@ -1130,7 +1145,8 @@ async def validate_api_key(
         "application_id": subscription.application_id,
         "application_name": subscription.application_name,
         "subscriber_id": subscription.subscriber_id,
-        "api_id": subscription.api_id,
+        # Gateway routes are keyed by catalog UUID; Portal subscriptions store the catalog api_id.
+        "api_id": str(catalog_id) if catalog_id else subscription.api_id,
         "api_name": subscription.api_name,
         "tenant_id": subscription.tenant_id,
         "plan_id": subscription.plan_id,

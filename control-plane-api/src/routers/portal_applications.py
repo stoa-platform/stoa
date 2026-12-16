@@ -250,13 +250,16 @@ async def create_application(
     if existing:
         raise HTTPException(status_code=409, detail=f"Application with name '{data.name}' already exists")
 
+    # The Portal form omits the tenant: default to the caller's tenant.
+    tenant_id = data.tenant_id or user.tenant_id
+
     # Build model
     app = PortalApplication(
         name=data.name,
         display_name=data.display_name,
         description=data.description,
         owner_id=user.id,
-        tenant_id=data.tenant_id,
+        tenant_id=tenant_id,
         redirect_uris=data.redirect_uris,
         security_profile=profile,
         jwks_uri=data.jwks_uri,
@@ -277,7 +280,7 @@ async def create_application(
         # All OAuth2/FAPI profiles — create Keycloak client
         try:
             kc_result = await keycloak_service.create_client(
-                tenant_id=data.tenant_id or "default",
+                tenant_id=tenant_id or "default",
                 name=data.name,
                 display_name=data.display_name,
                 redirect_uris=data.redirect_uris,

@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.subscription import Subscription, SubscriptionStatus
@@ -31,6 +31,19 @@ class SubscriptionRepository:
         """Get subscription by API key hash (for validation)"""
         result = await self.session.execute(select(Subscription).where(Subscription.api_key_hash == api_key_hash))
         return result.scalar_one_or_none()
+
+    async def list_live_by_application(self, application_id: str, limit: int) -> list[Subscription]:
+        """List active, unexpired subscriptions of an application (for gateway key validation)."""
+        result = await self.session.execute(
+            select(Subscription)
+            .where(
+                Subscription.application_id == application_id,
+                Subscription.status == SubscriptionStatus.ACTIVE,
+                or_(Subscription.expires_at.is_(None), Subscription.expires_at > datetime.utcnow()),
+            )
+            .limit(limit)
+        )
+        return list(result.scalars().all())
 
     async def get_by_application_and_api(self, application_id: str, api_id: str) -> Subscription | None:
         """Check if subscription already exists for app+api combo"""

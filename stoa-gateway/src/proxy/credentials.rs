@@ -62,8 +62,9 @@ pub struct BackendCredential {
     /// Whether a dynamic tool credential also serves callers of other
     /// tenants. A dynamic tool uses its credential for callers of the tenant
     /// that owns the tool; with this set, it uses it for callers of every
-    /// tenant allowed to call the tool. Default: false. Ignored for keys
-    /// that do not start with [`MCP_TOOL_KEY_PREFIX`].
+    /// tenant allowed to call the tool. Defaults to false. For keys without
+    /// the [`MCP_TOOL_KEY_PREFIX`] prefix, the admin API rejects `true`
+    /// on write and the gateway ignores the flag at runtime.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared_with_tenants: bool,
 }
@@ -589,6 +590,17 @@ mod tests {
         assert!(json.get("shared_with_tenants").is_none());
         let cred: BackendCredential = serde_json::from_value(json).unwrap();
         assert!(!cred.shared_with_tenants);
+
+        let omitted = serde_json::to_value(make_cred("api-proxy:billing")).unwrap();
+        assert!(omitted.get("shared_with_tenants").is_none());
+        let mut explicit_false = omitted.clone();
+        explicit_false["shared_with_tenants"] = false.into();
+        for payload in [omitted, explicit_false] {
+            let cred: BackendCredential = serde_json::from_value(payload).unwrap();
+            assert!(!cred.shared_with_tenants);
+            let serialized = serde_json::to_value(cred).unwrap();
+            assert!(serialized.get("shared_with_tenants").is_none());
+        }
 
         let shared = BackendCredential {
             shared_with_tenants: true,

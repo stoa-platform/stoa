@@ -53,7 +53,7 @@ const modeConfigs: ModeConfig[] = [
   },
   {
     id: 'connect',
-    name: 'Connect',
+    name: 'STOA Link',
     description: 'Lightweight agent bridging third-party gateways to the Control Plane',
     icon: 'M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1',
     color: 'text-teal-600',
@@ -228,7 +228,7 @@ export function GatewayModesDashboard() {
           STOA Gateway Architecture (ADR-024)
         </h2>
         <div className="prose prose-sm text-neutral-600 dark:text-neutral-400">
-          <p>The STOA Gateway uses a unified architecture with 5 runtime modes:</p>
+          <p>This dashboard shows four STOA Gateway runtime modes and the STOA Link agent.</p>
           <ul className="mt-2 space-y-1">
             <li>
               <strong className="text-neutral-900 dark:text-white">Edge MCP:</strong> Native MCP
@@ -247,7 +247,7 @@ export function GatewayModesDashboard() {
               observation for auto-generating API contracts
             </li>
             <li>
-              <strong className="text-neutral-900 dark:text-white">Connect:</strong> Lightweight
+              <strong className="text-neutral-900 dark:text-white">STOA Link:</strong> Lightweight
               agent bridging third-party gateways (Kong, Gravitee, webMethods) to the Control Plane
             </li>
           </ul>

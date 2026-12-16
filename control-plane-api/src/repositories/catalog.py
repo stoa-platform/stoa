@@ -6,7 +6,7 @@ instead of real-time GitLab API calls.
 
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.api_gateway_assignment import ApiGatewayAssignment
@@ -27,6 +27,20 @@ def get_allowed_audiences(roles: list[str]) -> list[str]:
     for role in roles:
         allowed.update(_AUDIENCE_BY_ROLE.get(role, [AudienceEnum.PUBLIC]))
     return sorted(allowed) if allowed else [AudienceEnum.PUBLIC]
+
+
+# Lifecycle publication keeps the catalog status at "ready" so that later deploy and
+# promote transitions still apply. The Portal shows such an API as published.
+portal_status_column = case(
+    (and_(APICatalog.status == "ready", APICatalog.portal_published.is_(True)), "published"),
+    else_=APICatalog.status,
+)
+
+
+def portal_status(api: APICatalog) -> str:
+    """Return the status shown by the Portal, matching ``portal_status_column``."""
+    status = str(api.status or "draft")
+    return "published" if status == "ready" and api.portal_published else status
 
 
 def escape_like(value: str) -> str:
@@ -80,7 +94,7 @@ class CatalogRepository:
 
         # Filter by status
         if status:
-            query = query.where(APICatalog.status == status)
+            query = query.where(portal_status_column == status)
 
         # Filter by tenant_id (single) or tenant_ids (multiple)
         if tenant_ids:
@@ -169,6 +183,16 @@ class CatalogRepository:
             .where(APICatalog.deleted_at.is_(None))
         )
         return result.scalar_one_or_none()
+
+    async def get_catalog_id(self, tenant_id: str, api_id: str) -> UUID | None:
+        """Return the catalog UUID that identifies this API's gateway routes."""
+        return await self.session.scalar(
+            select(APICatalog.id).where(
+                APICatalog.tenant_id == tenant_id,
+                APICatalog.api_id == api_id,
+                APICatalog.deleted_at.is_(None),
+            )
+        )
 
     async def find_api_by_name(
         self,

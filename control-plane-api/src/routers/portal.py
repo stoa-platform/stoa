@@ -26,7 +26,7 @@ from ..models.gateway_deployment import DeploymentSyncStatus, GatewayDeployment
 from ..models.gateway_instance import GatewayInstance
 from ..models.mcp_subscription import MCPServer, MCPServerCategory, MCPServerStatus, MCPServerTool
 from ..models.plan import PlanStatus
-from ..repositories.catalog import CatalogRepository, escape_like, get_allowed_audiences
+from ..repositories.catalog import CatalogRepository, escape_like, get_allowed_audiences, portal_status
 from ..repositories.plan import PlanRepository
 from ..schemas.plan import PlanListResponse, PlanResponse
 from ..schemas.portal import APIListItem, MCPServerListItem
@@ -420,7 +420,7 @@ async def list_portal_apis(
                     description=(api.api_metadata or {}).get("description", ""),
                     tenant_id=api.tenant_id,
                     tenant_name=api.tenant_id,
-                    status=api.status or "draft",
+                    status=portal_status(api),
                     category=api.category,
                     tags=api.tags or [],
                     is_promoted=api.portal_published,
@@ -483,7 +483,7 @@ async def get_portal_api(
             description=metadata.get("description", ""),
             tenant_id=api.tenant_id,
             tenant_name=api.tenant_id,
-            status=api.status or "draft",
+            status=portal_status(api),
             backend_url=metadata.get("backend_url"),
             category=api.category,
             tags=api.tags or [],

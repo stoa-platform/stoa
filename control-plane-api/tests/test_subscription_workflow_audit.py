@@ -707,7 +707,7 @@ class TestPhase3AuditTrail:
             patches["provision"],
         ):
             # Portal app returns valid app with keycloak_client_id
-            mock_app = MagicMock()
+            mock_app = MagicMock(tenant_id=sub.tenant_id, owner_id=sub.subscriber_id)
             mock_app.keycloak_client_id = "kc-client-test"
             mock_app_repo_cls.return_value.get_by_id = AsyncMock(return_value=mock_app)
 
@@ -923,7 +923,7 @@ class TestPhase4GatewayProvisioning:
             patches["emit_approved"],
             patches["provision"] as mock_provision,
         ):
-            mock_app = MagicMock()
+            mock_app = MagicMock(tenant_id=sub.tenant_id, owner_id=sub.subscriber_id)
             mock_app.keycloak_client_id = "kc-client-auto"
             mock_app_repo_cls.return_value.get_by_id = AsyncMock(return_value=mock_app)
 

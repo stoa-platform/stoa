@@ -5,7 +5,7 @@ from uuid import UUID
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.models.portal_application import PortalApplication, PortalAppStatus
+from src.models.portal_application import PortalApplication, PortalAppStatus, SecurityProfile
 
 
 class PortalApplicationRepository:
@@ -25,6 +25,16 @@ class PortalApplicationRepository:
         stmt = select(PortalApplication).where(PortalApplication.id == app_id)
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def get_active_api_key_app(self, api_key_hash: str) -> PortalApplication | None:
+        """Return the active ``api_key`` application that owns this key hash."""
+        return await self.session.scalar(
+            select(PortalApplication).where(
+                PortalApplication.api_key_hash == api_key_hash,
+                PortalApplication.security_profile == SecurityProfile.API_KEY,
+                PortalApplication.status == PortalAppStatus.ACTIVE,
+            )
+        )
 
     async def get_by_owner_and_name(self, owner_id: str, name: str) -> PortalApplication | None:
         """Get application by owner + name (unique pair)."""

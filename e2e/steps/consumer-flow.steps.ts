@@ -7,7 +7,8 @@ import { createBdd } from "playwright-bdd";
 import { test, expect } from "../fixtures/test-base";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import type { Browser, Page, TestInfo } from "@playwright/test";
+import type { Browser, Page } from "@playwright/test";
+import { type composeChecks, lastComposeCheck } from "../reporters/compose-reporter";
 import type { DemoApi } from "./demo.steps";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -15,14 +16,8 @@ const __dirname = path.dirname(__filename);
 
 const { When, Then } = createBdd(test);
 
-const composeChecks = ["viewer sign-in", "catalog identity and dev deployment", "application creation",
-  "plan selection", "subscription status", "one-time key", "gateway status", "private evidence verification"] as const;
 export function composeCheck(description: typeof composeChecks[number]) {
   test.info().annotations.push({ type: "compose-check", description });
-}
-export function lastComposeCheck(annotations: TestInfo["annotations"]) {
-  const last = annotations.filter(a => a.type === "compose-check").at(-1)?.description;
-  return composeChecks.find(check => check === last) ?? "console publication";
 }
 export async function sessionWitnesses(page: Page): Promise<string[]> {
   const cookies = (await page.context().cookies()).filter(c => c.value.length >= 16 ||

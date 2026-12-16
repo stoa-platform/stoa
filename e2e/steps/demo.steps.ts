@@ -10,8 +10,7 @@
 
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { composeCheck, consumeDemo, lastComposeCheck, sessionWitnesses } from './consumer-flow.steps';
-import type { TestResult } from '@playwright/test/reporter';
+import { composeCheck, consumeDemo, sessionWitnesses } from './consumer-flow.steps';
 import type { Locator, Page, Response, TestInfo } from '@playwright/test';
 import { createBdd } from 'playwright-bdd';
 import { test, expect, URLS } from '../fixtures/test-base';
@@ -228,12 +227,6 @@ Then('I can publish it in the console and receive the authorized echo within ten
   await expect(page.getByTestId('api-lifecycle-portal').locator('dd')).toHaveText('published');
 });
 
-// Only report fixed checkpoints. Playwright errors and action arguments can include credentials.
-export default class ComposeReporter {
-  onTestEnd(_: unknown, result: TestResult) {
-    if (result.status !== 'passed') console.error('Compose failed at', lastComposeCheck(result.annotations));
-  }
-}
 When('a fresh viewer verifies the dev deployment, creates an application and subscribes with a plan requiring no approval', async ({ browser }) => {
   const api = demoApi();
   if (api.api_id !== 'demo-httpbin' || api.api_name !== api.api_id || api.path !== '/get')

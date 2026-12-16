@@ -73,7 +73,7 @@ export default defineConfig({
   },
 
   ...(run && { outputDir: join(run, 'work'), preserveOutput: 'never' as const }),
-  reporter: run ? [['./steps/demo.steps.ts']] : [
+  reporter: run ? [['./reporters/compose-reporter.ts']] : [
     ['html', { outputFolder: 'reports/html', open: 'never' }],
     ['json', { outputFile: 'reports/results.json' }],
     ['list'],

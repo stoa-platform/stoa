@@ -154,6 +154,35 @@ class TestOpenAPIContract:
         for schema in ("AuditActionCount", "AuditActionsResponse", "AuditStatsResponse"):
             assert snapshot["components"]["schemas"][schema] == live["components"]["schemas"][schema]
 
+    def test_regression_cab_2766_lifecycle_state_drafts_validation_in_snapshot(self) -> None:
+        """Keep draft creation, lifecycle state and validation in sync with FastAPI (CAB-3036)."""
+        snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        live = self._get_live_schema()
+
+        for path, method in (
+            ("/v1/tenants/{tenant_id}/apis/lifecycle/drafts", "post"),
+            ("/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle", "get"),
+            ("/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle/validate", "post"),
+        ):
+            assert set(snapshot["paths"][path]) == {method}, path
+            assert set(live["paths"][path]) == {method}, path
+            assert snapshot["paths"][path][method] == live["paths"][path][method], path
+
+        for name in (
+            "ApiLifecycleCreateDraftRequest",
+            "ApiLifecycleGatewayDeploymentResponse",
+            "ApiLifecyclePortalPublicationResponse",
+            "ApiLifecyclePortalResponse",
+            "ApiLifecyclePromotionResponse",
+            "ApiLifecycleSpecResponse",
+            "ApiLifecycleStateResponse",
+            "ApiLifecycleSyncStepResponse",
+            "ApiLifecycleValidateDraftRequest",
+            "ApiLifecycleValidateDraftResponse",
+            "ApiLifecycleValidationResultResponse",
+        ):
+            assert snapshot["components"]["schemas"][name] == live["components"]["schemas"][name], name
+
     def test_regression_cab_2766_tool_permissions_artifact_in_snapshot(self) -> None:
         snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
         live = self._get_live_schema()

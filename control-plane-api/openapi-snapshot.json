@@ -1548,6 +1548,815 @@
         "title": "AdminLogQueryResponse",
         "type": "object"
       },
+      "ApiLifecycleCreateDraftRequest": {
+        "properties": {
+          "backend_url": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Backend Url",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "display_name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Display Name",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "openapi_spec": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Openapi Spec"
+          },
+          "owner_team": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Team"
+          },
+          "spec_reference": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec Reference"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
+          "version": {
+            "default": "1.0.0",
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "display_name",
+          "backend_url"
+        ],
+        "title": "ApiLifecycleCreateDraftRequest",
+        "type": "object"
+      },
+      "ApiLifecycleGatewayDeploymentResponse": {
+        "properties": {
+          "desired_generation": {
+            "title": "Desired Generation",
+            "type": "integer"
+          },
+          "environment": {
+            "title": "Environment",
+            "type": "string"
+          },
+          "gateway_instance_id": {
+            "format": "uuid",
+            "title": "Gateway Instance Id",
+            "type": "string"
+          },
+          "gateway_name": {
+            "title": "Gateway Name",
+            "type": "string"
+          },
+          "gateway_resource_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gateway Resource Id"
+          },
+          "gateway_type": {
+            "title": "Gateway Type",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "last_sync_attempt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sync Attempt"
+          },
+          "last_sync_success": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sync Success"
+          },
+          "policy_sync_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Sync Error"
+          },
+          "policy_sync_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Sync Status"
+          },
+          "public_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Public Url"
+          },
+          "sync_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sync Error"
+          },
+          "sync_status": {
+            "title": "Sync Status",
+            "type": "string"
+          },
+          "sync_steps": {
+            "items": {
+              "$ref": "#/components/schemas/ApiLifecycleSyncStepResponse"
+            },
+            "title": "Sync Steps",
+            "type": "array"
+          },
+          "synced_generation": {
+            "title": "Synced Generation",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "environment",
+          "gateway_instance_id",
+          "gateway_name",
+          "gateway_type",
+          "sync_status",
+          "desired_generation",
+          "synced_generation"
+        ],
+        "title": "ApiLifecycleGatewayDeploymentResponse",
+        "type": "object"
+      },
+      "ApiLifecyclePortalPublicationResponse": {
+        "properties": {
+          "deployment_id": {
+            "format": "uuid",
+            "title": "Deployment Id",
+            "type": "string"
+          },
+          "environment": {
+            "title": "Environment",
+            "type": "string"
+          },
+          "gateway_instance_id": {
+            "format": "uuid",
+            "title": "Gateway Instance Id",
+            "type": "string"
+          },
+          "publication_status": {
+            "title": "Publication Status",
+            "type": "string"
+          },
+          "published_at": {
+            "format": "date-time",
+            "title": "Published At",
+            "type": "string"
+          },
+          "result": {
+            "title": "Result",
+            "type": "string"
+          },
+          "spec_hash": {
+            "title": "Spec Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment",
+          "gateway_instance_id",
+          "deployment_id",
+          "publication_status",
+          "result",
+          "spec_hash",
+          "published_at"
+        ],
+        "title": "ApiLifecyclePortalPublicationResponse",
+        "type": "object"
+      },
+      "ApiLifecyclePortalResponse": {
+        "properties": {
+          "last_deployment_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Deployment Id"
+          },
+          "last_environment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Environment"
+          },
+          "last_gateway_instance_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Gateway Instance Id"
+          },
+          "last_published_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Published At"
+          },
+          "last_result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Result"
+          },
+          "publications": {
+            "items": {
+              "$ref": "#/components/schemas/ApiLifecyclePortalPublicationResponse"
+            },
+            "title": "Publications",
+            "type": "array"
+          },
+          "published": {
+            "title": "Published",
+            "type": "boolean"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "published",
+          "status"
+        ],
+        "title": "ApiLifecyclePortalResponse",
+        "type": "object"
+      },
+      "ApiLifecyclePromotionResponse": {
+        "properties": {
+          "approved_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved By"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "requested_by": {
+            "title": "Requested By",
+            "type": "string"
+          },
+          "source_deployment_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Deployment Id"
+          },
+          "source_environment": {
+            "title": "Source Environment",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "target_deployment_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Deployment Id"
+          },
+          "target_environment": {
+            "title": "Target Environment",
+            "type": "string"
+          },
+          "target_gateway_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Target Gateway Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "source_environment",
+          "target_environment",
+          "status",
+          "message",
+          "requested_by"
+        ],
+        "title": "ApiLifecyclePromotionResponse",
+        "type": "object"
+      },
+      "ApiLifecycleSpecResponse": {
+        "properties": {
+          "fallback_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fallback Reason"
+          },
+          "git_commit_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Commit Sha"
+          },
+          "git_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Path"
+          },
+          "has_openapi_spec": {
+            "title": "Has Openapi Spec",
+            "type": "boolean"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "has_openapi_spec"
+        ],
+        "title": "ApiLifecycleSpecResponse",
+        "type": "object"
+      },
+      "ApiLifecycleStateResponse": {
+        "properties": {
+          "api_id": {
+            "title": "Api Id",
+            "type": "string"
+          },
+          "api_name": {
+            "title": "Api Name",
+            "type": "string"
+          },
+          "backend_url": {
+            "title": "Backend Url",
+            "type": "string"
+          },
+          "catalog_id": {
+            "format": "uuid",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "catalog_status": {
+            "title": "Catalog Status",
+            "type": "string"
+          },
+          "deployments": {
+            "items": {
+              "$ref": "#/components/schemas/ApiLifecycleGatewayDeploymentResponse"
+            },
+            "title": "Deployments",
+            "type": "array"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "lifecycle_phase": {
+            "title": "Lifecycle Phase",
+            "type": "string"
+          },
+          "portal": {
+            "$ref": "#/components/schemas/ApiLifecyclePortalResponse"
+          },
+          "portal_published": {
+            "title": "Portal Published",
+            "type": "boolean"
+          },
+          "promotions": {
+            "items": {
+              "$ref": "#/components/schemas/ApiLifecyclePromotionResponse"
+            },
+            "title": "Promotions",
+            "type": "array"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/ApiLifecycleSpecResponse"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "catalog_id",
+          "tenant_id",
+          "api_id",
+          "api_name",
+          "display_name",
+          "version",
+          "description",
+          "backend_url",
+          "catalog_status",
+          "lifecycle_phase",
+          "portal_published",
+          "tags",
+          "spec",
+          "deployments",
+          "promotions",
+          "portal"
+        ],
+        "title": "ApiLifecycleStateResponse",
+        "type": "object"
+      },
+      "ApiLifecycleSyncStepResponse": {
+        "properties": {
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "status"
+        ],
+        "title": "ApiLifecycleSyncStepResponse",
+        "type": "object"
+      },
+      "ApiLifecycleValidateDraftRequest": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "ApiLifecycleValidateDraftRequest",
+        "type": "object"
+      },
+      "ApiLifecycleValidateDraftResponse": {
+        "properties": {
+          "api_id": {
+            "title": "Api Id",
+            "type": "string"
+          },
+          "lifecycle": {
+            "$ref": "#/components/schemas/ApiLifecycleStateResponse"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "validation": {
+            "$ref": "#/components/schemas/ApiLifecycleValidationResultResponse"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "api_id",
+          "status",
+          "validation",
+          "lifecycle"
+        ],
+        "title": "ApiLifecycleValidateDraftResponse",
+        "type": "object"
+      },
+      "ApiLifecycleValidationResultResponse": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "operation_count": {
+            "default": 0,
+            "title": "Operation Count",
+            "type": "integer"
+          },
+          "path_count": {
+            "default": 0,
+            "title": "Path Count",
+            "type": "integer"
+          },
+          "spec_format": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec Format"
+          },
+          "spec_source": {
+            "title": "Spec Source",
+            "type": "string"
+          },
+          "spec_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec Version"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "valid": {
+            "title": "Valid",
+            "type": "boolean"
+          },
+          "validated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Validated At"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "valid",
+          "code",
+          "message",
+          "spec_source"
+        ],
+        "title": "ApiLifecycleValidationResultResponse",
+        "type": "object"
+      },
       "ApplicationCreate": {
         "properties": {
           "api_subscriptions": {
@@ -48492,6 +49301,82 @@
         ]
       }
     },
+    "/v1/tenants/{tenant_id}/apis/lifecycle/drafts": {
+      "post": {
+        "description": "Create an API draft through the canonical lifecycle service.",
+        "operationId": "create_api_draft",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Target environment",
+            "in": "query",
+            "name": "environment",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Target environment",
+              "title": "Environment"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiLifecycleCreateDraftRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiLifecycleStateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Api Draft",
+        "tags": [
+          "API Lifecycle"
+        ]
+      }
+    },
     "/v1/tenants/{tenant_id}/apis/{api_id}": {
       "delete": {
         "description": "Soft-delete API from database catalog",
@@ -49088,6 +49973,137 @@
         "summary": "Delete Assignment",
         "tags": [
           "API Deployments"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle": {
+      "get": {
+        "description": "Get the aggregate lifecycle state calculated from catalog, gateway, and promotion state.",
+        "operationId": "get_api_lifecycle_state",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "api_id",
+            "required": true,
+            "schema": {
+              "title": "Api Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiLifecycleStateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Api Lifecycle State",
+        "tags": [
+          "API Lifecycle"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle/validate": {
+      "post": {
+        "description": "Validate a draft API and transition its catalog status to ready.",
+        "operationId": "validate_api_draft",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "api_id",
+            "required": true,
+            "schema": {
+              "title": "Api Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ApiLifecycleValidateDraftRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Request"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiLifecycleValidateDraftResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Validate Api Draft",
+        "tags": [
+          "API Lifecycle"
         ]
       }
     },

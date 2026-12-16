@@ -514,7 +514,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejected_sharing_does_not_create_a_credential() {
+    async fn regression_rejected_sharing_does_not_create_a_credential() {
         for route_id in ["api-proxy:billing", "r1"] {
             let state = create_test_state(Some("secret"));
             let app = build_full_admin_router(state.clone());
@@ -528,7 +528,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejected_sharing_preserves_the_entire_existing_credential() {
+    async fn regression_rejected_sharing_preserves_the_entire_existing_credential() {
         for route_id in ["api-proxy:billing", "r1"] {
             let state = create_test_state(Some("secret"));
             let app = build_full_admin_router(state.clone());
@@ -557,7 +557,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sharing_error_is_returned_alongside_an_empty_route_id_error() {
+    async fn regression_sharing_error_is_returned_alongside_an_empty_route_id_error() {
         let state = create_test_state(Some("secret"));
         let app = build_full_admin_router(state.clone());
         let mut cred = tool_credential(None);

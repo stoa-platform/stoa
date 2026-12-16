@@ -9,12 +9,17 @@ permissions:
   contents: read
 
 concurrency:
-  # A newer push must never replace a queued release merge or its retry.
+  # Keep distinct from docker-publish's caller workflow/ref concurrency group.
+  # Each release merge needs its own run, including retries after main advances.
   group: release-orchestration-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
   maintain-release-pr:
+    # Serialize edits to the same release PRs across independent push runs.
+    concurrency:
+      group: release-pr-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -71,6 +76,7 @@ jobs:
           config = json.loads(Path("release-please-config.json").read_text())
           versions = json.loads(Path(".release-please-manifest.json").read_text())
           allowed = {"control-plane-api", "control-plane-ui", "portal", "stoa-gateway", "stoa-go"}
+          # Paths are the component names used for changelogs and downstream output keys.
           if config["packages"].keys() != allowed or not all(config[k] is True for k in (
               "draft", "force-tag-creation", "separate-pull-requests", "include-component-in-tag", "include-v-in-tag"
           )):
@@ -85,14 +91,27 @@ jobs:
           if not isinstance(pages, list) or not pages or not all(isinstance(p, list) for p in pages):
               raise SystemExit("Incomplete pending PR response")
           components = {}
+          pulls = []
           for issue in (item for page in pages for item in page):
               if "pull_request" not in issue:
                   continue
               pr = json.loads(subprocess.check_output(["gh", "api", f"{repo}/pulls/{issue['number']}"]))
               if pr["merged_at"] is None:
                   continue
-              if pr["base"]["ref"] != "main" or pr["merge_commit_sha"] != revision:
-                  raise SystemExit(f"Pending PR #{issue['number']} was merged on another revision")
+              merge = pr["merge_commit_sha"]
+              if pr["base"]["ref"] != "main" or not re.fullmatch("[0-9a-f]{40}", merge or "") or merge == "0" * 40:
+                  raise SystemExit(f"Invalid merge for pending PR #{issue['number']}")
+              # A and B may both be pending. Each run owns only its tested SHA.
+              # Never treat a divergent or unreadable merge as an unrelated push.
+              if merge != revision:
+                  status = subprocess.check_output([
+                      "gh", "api", f"{repo}/compare/{revision}...{merge}?per_page=1", "--jq", ".status",
+                  ], text=True).strip()
+                  if status not in {"ahead", "behind"}:
+                      raise SystemExit(f"Cannot order pending PR #{issue['number']} at {merge} on main")
+                  print(f"Pending PR #{issue['number']} belongs to {merge} ({status}). "
+                        "Check its original push run and pending label if stale.")
+                  continue
               match = re.fullmatch(r"chore\(main\): release ([a-z-]+) ([0-9]+\.[0-9]+\.[0-9]+)", pr["title"])
               if not match:
                   raise SystemExit(f"Ambiguous release PR #{issue['number']}")
@@ -101,6 +120,7 @@ jobs:
                       or versions[name] != version):
                   raise SystemExit(f"Unexpected component or version in PR #{issue['number']}")
               components[name] = version
+              pulls.append(issue["number"])
 
           tags = sorted(f"{k}-v{v}" for k, v in components.items())
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
@@ -108,6 +128,7 @@ jobs:
               print(f"revision={revision}", file=out)
               print(f"components={json.dumps(components, sort_keys=True)}", file=out)
               print(f"tags={json.dumps(tags)}", file=out)
+              print(f"pulls={json.dumps(pulls)}", file=out)
 
   build-candidate-images:
     needs: resolve-candidate
@@ -361,8 +382,9 @@ jobs:
 
           if phase == "preflight":
               pending = set(json.loads(env["PENDING"]))
+              # A full rerun rebuilds the evidence and cannot adopt an existing draft.
               check(not drafts or int(env["GITHUB_RUN_ATTEMPT"]) > int(meta["attempt"]),
-                    "Only resume drafts on a retry")
+                    "Only resume drafts on a retry of failed jobs (gh run rerun <original-run-id> --failed)")
               check(pending | drafts.keys() == set(tags), "Pending and recovered drafts cover candidate")
           elif phase == "created":
               previous = json.loads(env["PREVIOUS"])
@@ -404,24 +426,30 @@ jobs:
                   check(hashlib.sha256(content).digest() == hashlib.sha256(data).digest(), f"Verified {tag}/{name}")
 
           if phase == "preflight":
-              # Release Please targets the merged PR's SHA but reads its configuration
-              # from main. Allow unrelated pushes without checking out the new tip.
+              # A separate release PR can advance another package while smoke runs.
               fetch = subprocess.run(["git", "fetch", "--no-tags", "origin", "refs/heads/main"])
               check(fetch.returncode == 0, "Fetch current main")
               head = subprocess.check_output(["git", "rev-parse", "FETCH_HEAD"], text=True).strip()
               check(subprocess.run(["git", "merge-base", "--is-ancestor", revision, head]).returncode == 0,
                     f"Qualified commit {revision} is still on main at {head}")
+              versions = json.loads(subprocess.check_output(["git", "show", head + ":.release-please-manifest.json"]))
               check(subprocess.run(["git", "diff", "--quiet", revision, head, "--",
-                                    "release-please-config.json", ".release-please-manifest.json"]).returncode == 0,
-                    "Release configuration and versions unchanged since qualification")
+                                    "release-please-config.json"]).returncode == 0
+                    and all(versions.get(k) == v for k, v in components.items()),
+                    "Release configuration and versions of qualified components unchanged")
+              plan = {k: {"version": v, "tag_exists": f"{k}-v{v}" in present}
+                      for k, v in components.items() if f"{k}-v{v}" not in drafts}
+              output("plan", json.dumps(plan))
               output("previous", json.dumps(drafts))
-              output("create", str(set(drafts) != set(tags)).lower())
+              output("create", str(bool(plan)).lower())
 
   release-please:
     name: create-releases
     needs: release-gate
     if: needs.release-gate.result == 'success'
     # Serialize the final pending-set check and creation across revisions.
+    # If a newer queued job displaces maintenance or creation, rerun the original
+    # merge run. After partial creation retry failed jobs only to reuse the proof.
     concurrency:
       group: release-creation-${{ github.ref }}
       cancel-in-progress: false
@@ -473,15 +501,46 @@ jobs:
           PENDING: ${{ steps.resolve.outputs.tags }}
         run: *verify
       - *require_token
-      - name: Release Please
+      # The manifest action scans all pending PRs on main, including later,
+      # unqualified merges. Create only the exact refs and drafts authorized above.
+      - name: Create qualified tags and drafts at the tested merge
         id: release
         if: steps.preflight.outputs.create == 'true'
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v4
-        with:
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-          skip-github-pull-request: true
-          config-file: release-please-config.json
-          manifest-file: .release-please-manifest.json
+        shell: python
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          PLAN: ${{ steps.preflight.outputs.plan }}
+        run: |
+          import json, os, re, subprocess
+          from pathlib import Path
+
+          def create(path, **payload):
+              endpoint = "repos/" + os.environ["GITHUB_REPOSITORY"] + path
+              return json.loads(subprocess.check_output(
+                  ["gh", "api", endpoint, "--method", "POST", "--input", "-"], input=json.dumps(payload).encode()
+              ))
+
+          revision = os.environ["GITHUB_SHA"]
+          for name, item in json.loads(os.environ["PLAN"]).items():
+              version = item["version"]
+              tag = f"{name}-v{version}"
+              # Use the release notes committed by Release Please at this SHA.
+              changelog = (Path(name) / "CHANGELOG.md").read_text()
+              sections = re.split(r"^## ", changelog, maxsplit=2, flags=re.M)
+              heading, _, notes = (sections[1] if len(sections) > 1 else "").partition("\n")
+              if not heading.startswith(f"[{version}]") or not notes.strip():
+                  raise SystemExit(f"Missing release notes for {tag}")
+              if not item["tag_exists"]:
+                  create("/git/refs", ref="refs/tags/" + tag, sha=revision)
+              draft = create("/releases", tag_name=tag, target_commitish=revision, draft=True,
+                             name=tag, body=notes.strip())
+              if (draft["draft"] is not True or draft["tag_name"] != tag or draft["target_commitish"] != revision
+                      or type(draft["id"]) is not int):
+                  raise SystemExit(f"Unexpected draft for {tag}")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  for key, value in (("release_created", "true"), ("version", version), ("tag_name", tag),
+                                     ("id", draft["id"]), ("draft", "true")):
+                      print(f"{name}--{key}={value}", file=out)
 
       - name: Verify created and recovered drafts and attach qualified evidence
         id: verified
@@ -492,6 +551,18 @@ jobs:
           PREVIOUS: ${{ steps.preflight.outputs.previous }}
           ACTION: ${{ toJSON(steps.release.outputs) }}
         run: *verify
+
+      - name: Mark only verified release PRs as tagged
+        id: mark
+        shell: python
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          PULLS: ${{ steps.resolve.outputs.pulls }}
+        run: |
+          import json, os, subprocess
+          for number in json.loads(os.environ["PULLS"]):
+              subprocess.run(["gh", "pr", "edit", str(number), "--repo", os.environ["GITHUB_REPOSITORY"],
+                              "--add-label", "autorelease: tagged", "--remove-label", "autorelease: pending"], check=True)
 
       - name: Aggregate release outputs
         id: aggregate

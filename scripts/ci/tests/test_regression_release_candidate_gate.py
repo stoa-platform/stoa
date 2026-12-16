@@ -80,18 +80,23 @@ def test_ac1_maintenance_and_creation_are_separate():
     actions = [(name, i, s) for name, job in JOBS.items()
                for i, s in enumerate(job.get("steps", []))
                if s.get("uses", "").startswith("googleapis/release-please-action@")]
-    assert [name for name, _, _ in actions] == ["maintain-release-pr", "release-please"]
-    for name, i, action in actions:
-        skip = "release" if name == "maintain-release-pr" else "pull-request"
-        assert action["uses"].endswith("@45996ed1f6d02564a971a2fa1b5860e934307cf7")
-        assert action["with"] == {
-            "token": "${{ secrets.RELEASE_PLEASE_TOKEN }}",
-            "config-file": "release-please-config.json",
-            "manifest-file": ".release-please-manifest.json",
-            "skip-github-" + skip: True,
-        }
+    # A second manifest-wide action could tag another pending PR before its replay.
+    assert [name for name, _, _ in actions] == ["maintain-release-pr"]
+    maintenance, index, action = actions[0]
+    token = "${{ secrets.RELEASE_PLEASE_TOKEN }}"
+    assert action["uses"].endswith("@45996ed1f6d02564a971a2fa1b5860e934307cf7")
+    assert action["with"] == {
+        "token": token,
+        "config-file": "release-please-config.json",
+        "manifest-file": ".release-please-manifest.json",
+        "skip-github-release": True,
+    }
+    steps = JOBS["release-please"]["steps"]
+    release = step("release-please", "release")
+    assert release["env"] == {"GH_TOKEN": token, "PLAN": "${{ steps.preflight.outputs.plan }}"}
+    for name, i in [(maintenance, index), ("release-please", steps.index(release))]:
         check = JOBS[name]["steps"][i - 1]
-        assert check["env"] == {"RELEASE_PLEASE_TOKEN": action["with"]["token"]}
+        assert check["env"] == {"RELEASE_PLEASE_TOKEN": token}
         result = subprocess.run(["bash", "-ec", check["run"]], env={"RELEASE_PLEASE_TOKEN": ""},
                                 capture_output=True, text=True)
         assert result.returncode and "RELEASE_PLEASE_TOKEN" in result.stdout + result.stderr
@@ -102,6 +107,9 @@ def test_ac1_later_push_cannot_replace_the_pending_merge_run():
     assert "${{ github.sha }}" in FLOW["concurrency"]["group"]
     for job in ("resolve-candidate", "candidate-manifest", "release-gate", "release-please"):
         assert JOBS[job]["steps"][0]["with"]["ref"] == "${{ github.sha }}"
+    assert JOBS["maintain-release-pr"]["concurrency"] == {
+        "group": "release-pr-${{ github.ref }}", "cancel-in-progress": False,
+    }
     assert JOBS["release-please"]["concurrency"] == {
         "group": "release-creation-${{ github.ref }}", "cancel-in-progress": False,
     }
@@ -115,7 +123,7 @@ class Output(io.StringIO):
 def execute(job, key, **values):
     script = step(job, key)
     assert script["shell"] == "python"
-    env = dict(GITHUB_REPOSITORY="example/repo", GITHUB_SHA=R, GITHUB_RUN_ID="42",
+    env = dict(GITHUB_REPOSITORY="example/repo", GITHUB_SHA=values.pop("GITHUB_SHA", R), GITHUB_RUN_ID="42",
                GITHUB_RUN_ATTEMPT="2", GITHUB_OUTPUT="out", GITHUB_STEP_SUMMARY="summary",
                RUNNER_TEMP="/runner", **values)
     output = Output()
@@ -135,7 +143,7 @@ def execute(job, key, **values):
     return result
 
 
-@pytest.mark.parametrize("case", ["empty", "valid", "stale", "duplicate", "version", "incomplete"])
+@pytest.mark.parametrize("case", ["empty", "valid", "stale", "duplicate", "version", "incomplete", "wrong-base", "malformed"])
 def test_ac1_detect_pending_at_revision(case):
     pr = {"merge_commit_sha": R, "title": "chore(main): release stoa-go " + VERSION,
           "base": {"ref": "main"}, "merged_at": "today"}
@@ -145,6 +153,10 @@ def test_ac1_detect_pending_at_revision(case):
         pr["merge_commit_sha"] = "0" * 40
     if case == "version":
         pr["title"] += "0"
+    if case == "wrong-base":
+        pr["base"]["ref"] = "develop"
+    if case == "malformed":
+        pr["merge_commit_sha"] = "not-a-sha"
     if case == "incomplete":
         del pr["merge_commit_sha"]
 
@@ -167,6 +179,59 @@ def test_ac1_detect_pending_at_revision(case):
         else:
             with pytest.raises((ValueError, KeyError, SystemExit)):
                 execute("resolve-candidate", "resolve")
+
+
+@pytest.mark.parametrize("job", ["resolve-candidate", "release-gate", "release-please"])
+@pytest.mark.parametrize("sha,component,number", [(R, "control-plane-api", 1), ("b" * 40, "portal", 2),
+                                                ("c" * 40, None, None)])
+def test_regression_cab_3022_concurrent_pending_merges(job, sha, component, number):
+    # B changes the portal version while A is being qualified. C is an ordinary push.
+    merges = {"1": (R, "control-plane-api"), "2": ("b" * 40, "portal")}
+
+    def github(cmd, **kwargs):
+        if cmd[0] == "git":
+            return sha
+        if "--paginate" in cmd:
+            return json.dumps([[{"number": n, "pull_request": {}}] for n in (2, 1)])
+        if "/compare/" in cmd[2]:
+            other = cmd[2].split("...")[1].split("?")[0]
+            assert other in {R, "b" * 40} and other != sha
+            assert cmd[2].startswith(f"repos/example/repo/compare/{sha}...")
+            assert cmd[-2:] == ["--jq", ".status"]
+            return "ahead" if other > sha else "behind"
+        commit, name = merges[cmd[-1].split("/")[-1]]
+        return json.dumps({"merge_commit_sha": commit, "base": {"ref": "main"}, "merged_at": "today",
+                           "title": f"chore(main): release {name} {VERSION}"})
+
+    versions = {"control-plane-api": VERSION, "portal": "1.2.2" if sha == R else VERSION}
+    config = (ROOT / "release-please-config.json").read_text()
+    with patch.object(Path, "read_text", side_effect=[config, json.dumps(versions)]), \
+            patch("subprocess.check_output", github):
+        out = execute(job, "resolve", GITHUB_SHA=sha)
+    assert out["revision"] == sha
+    assert out["present"] == str(bool(component)).lower()
+    assert json.loads(out["components"]) == ({component: VERSION} if component else {})
+    assert json.loads(out["tags"]) == ([f"{component}-v{VERSION}"] if component else [])
+    assert json.loads(out["pulls"]) == ([number] if number else [])
+
+
+@pytest.mark.parametrize("status", ["diverged", "identical", "", "unknown"])
+def test_ac1_reject_unrelated_or_unverified_merge_even_with_a_valid_candidate(status):
+    def github(cmd, **kwargs):
+        if cmd[0] == "git":
+            return R
+        if "--paginate" in cmd:
+            return json.dumps([[{"number": n, "pull_request": {}} for n in (1, 2)]])
+        if "/compare/" in cmd[2]:
+            return status
+        return json.dumps({"merge_commit_sha": R if cmd[2].endswith("/1") else "d" * 40,
+                           "base": {"ref": "main"}, "merged_at": "today",
+                           "title": f"chore(main): release stoa-go {VERSION}"})
+
+    config = (ROOT / "release-please-config.json").read_text()
+    with patch.object(Path, "read_text", side_effect=[config, json.dumps(COMPONENTS)]), \
+            patch("subprocess.check_output", github), pytest.raises(SystemExit, match="pending PR #2"):
+        execute("resolve-candidate", "resolve")
 
 
 def test_ac2_build_selection_and_dependencies():
@@ -277,7 +342,9 @@ def verify(case="valid", phase="gate"):
         meta["text_sha"] = "0" * 64
     if case == "input":
         meta["images"] += " "
-    resumed = case in ("resume", "asset", "published", "partial")
+    if case == "full-rerun":
+        meta["attempt"] = "2"
+    resumed = case in ("resume", "asset", "published", "partial", "full-rerun")
     action = {"stoa-go--" + k: v for k, v in {
         "release_created": "true", "version": VERSION, "tag_name": TAG, "id": "10",
     }.items()}
@@ -292,7 +359,7 @@ def verify(case="valid", phase="gate"):
                   "portal--tag_name": "portal-v" + VERSION, "portal--id": "11"}
     existing = {TAG: 10} if resumed else {}
     uploads = []
-    main = "e" * 40 if case in {"advanced", "diverged", "config-drift"} else R
+    main = "e" * 40 if case in {"advanced", "diverged", "config-drift", "version-drift", "other-merge"} else R
     fetched = False
 
     def remote(cmd, **kwargs):
@@ -305,14 +372,13 @@ def verify(case="valid", phase="gate"):
             assert cmd[2:] == ["--is-ancestor", R, main]
             return subprocess.CompletedProcess(cmd, int(case == "diverged"))
         if cmd[1] == "diff":
-            assert cmd[2:] == ["--quiet", R, main, "--", "release-please-config.json",
-                               ".release-please-manifest.json"]
+            assert cmd[2:] == ["--quiet", R, main, "--", "release-please-config.json"]
             return subprocess.CompletedProcess(cmd, int(case == "config-drift"))
         assert cmd[1] == "ls-remote" and "--tags" in cmd
         ref = cmd[-2]
         sha = "b" * 40 if case == "tag" else R
         status = 128 if case == "error" else 0
-        if case == "absent" or (phase == "preflight" and (case == "advanced" or "portal-v" in ref)):
+        if case == "absent" or (phase == "preflight" and (case in {"advanced", "other-merge"} or "portal-v" in ref)):
             return subprocess.CompletedProcess(cmd, 2, "")
         if case == "lightweight":
             return subprocess.CompletedProcess(cmd, status, f"{sha}\t{ref}\n")
@@ -320,6 +386,14 @@ def verify(case="valid", phase="gate"):
 
     def github(cmd, **kwargs):
         if cmd[0] == "git":
+            if cmd[1] == "show":
+                assert fetched and cmd[2:] == [main + ":.release-please-manifest.json"]
+                versions = dict(components)
+                if case == "version-drift":
+                    versions["stoa-go"] = "1.2.4"
+                if case == "other-merge":
+                    versions["portal"] = "2.0.0"
+                return json.dumps(versions)
             assert fetched and cmd[1:] == ["rev-parse", "FETCH_HEAD"]
             return main + "\n"
         if "--method" in cmd:
@@ -372,9 +446,72 @@ def test_regression_cab_3022_ac4_retry_merge_after_main_advances():
     assert verify("advanced", "created")[0]["stoa-go--tag_name"] == TAG
 
 
+@pytest.mark.parametrize("case", ["other-merge", "lightweight", "partial"])
+def test_regression_cab_3022_create_only_qualified_missing_drafts(case):
+    preflight, _ = verify(case, "preflight")
+    assert preflight["create"] == "true"
+    name = "portal" if case == "partial" else "stoa-go"
+    tag = f"{name}-v{VERSION}"
+    calls = []
+
+    def api(cmd, input, **kwargs):
+        assert cmd[:2] == ["gh", "api"] and cmd[3:] == ["--method", "POST", "--input", "-"]
+        calls.append((cmd[2], json.loads(input)))
+        return json.dumps({"id": 11, "draft": True, "tag_name": tag, "target_commitish": R})
+
+    changelog = f"# Changelog\n\n## [{VERSION}](compare)\n\nNew notes\n\n## [1.2.2](old)\nOld notes"
+    with patch("subprocess.check_output", api), patch.object(Path, "read_text", return_value=changelog):
+        outputs = execute("release-please", "release", PLAN=preflight["plan"])
+    assert calls[:-1] == ([] if case == "lightweight" else [
+        ("repos/example/repo/git/refs", {"ref": "refs/tags/" + tag, "sha": R})
+    ])
+    assert calls[-1] == ("repos/example/repo/releases", {
+        "tag_name": tag, "target_commitish": R, "draft": True, "name": tag, "body": "New notes",
+    })
+    assert outputs == {name + "--" + k: v for k, v in {
+        "release_created": "true", "version": VERSION, "tag_name": tag, "id": "11", "draft": "true",
+    }.items()}
+
+
+@pytest.mark.parametrize("notes", ["", "## [1.2.2]\nOld notes", "## [1.2.3]\n\n## [1.2.2]\nOld notes"])
+def test_ac4_no_tag_without_matching_notes(notes):
+    preflight, _ = verify("other-merge", "preflight")
+    with patch("subprocess.check_output") as api, patch.object(Path, "read_text", return_value=notes):
+        with pytest.raises(SystemExit, match="Missing release notes"):
+            execute("release-please", "release", PLAN=preflight["plan"])
+        api.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [{"draft": False}, {"target_commitish": "b" * 40},
+                                    {"tag_name": "portal-v1.2.3"}, {"id": None}])
+def test_ac4_reject_unexpected_creation_response(change):
+    preflight, _ = verify("lightweight", "preflight")
+    reply = {"draft": True, "target_commitish": R, "tag_name": TAG, "id": 11, **change}
+    with patch("subprocess.check_output", return_value=json.dumps(reply)), \
+            patch.object(Path, "read_text", return_value=f"## [{VERSION}]\nNotes"):
+        with pytest.raises(SystemExit, match="Unexpected draft"):
+            execute("release-please", "release", PLAN=preflight["plan"])
+
+
+def test_regression_cab_3022_only_verified_pulls_are_marked():
+    steps = JOBS["release-please"]["steps"]
+    mark = step("release-please", "mark")
+    assert steps.index(mark) > steps.index(step("release-please", "verified"))
+    assert "if" not in mark
+    assert mark["env"] == {"GH_TOKEN": "${{ secrets.RELEASE_PLEASE_TOKEN }}",
+                           "PULLS": "${{ steps.resolve.outputs.pulls }}"}
+    with patch("subprocess.run") as edit:
+        execute("release-please", "mark", PULLS="[1]")
+        edit.assert_called_once_with(["gh", "pr", "edit", "1", "--repo", "example/repo",
+                                     "--add-label", "autorelease: tagged", "--remove-label",
+                                     "autorelease: pending"], check=True)
+
+
 @pytest.mark.parametrize("case,reason", [
+    ("full-rerun", "Only resume drafts on a retry"),
     ("diverged", "Qualified commit"),
     ("config-drift", "Release configuration and versions"),
+    ("version-drift", "Release configuration and versions"),
     ("fetch-error", "Fetch current main"),
     ("changed", "Pending and recovered drafts"),
     ("tag", f"{TAG} targets {R}"),
@@ -408,7 +545,7 @@ def test_ac5_aggregate_created_and_recovered_releases():
     outputs, _ = verify("partial", "created")
     for values, expected in ((outputs, "portal,stoa-go"), ({}, "")):
         rendered = re.sub(r"\$\{\{ steps\.verified\.outputs\['([^']+)'\] \}\}",
-                          lambda m: values.get(m[1], ""), script)
+                          lambda m, values=values: values.get(m[1], ""), script)
         result = subprocess.check_output(["bash", "-ec", rendered], env={}, text=True)
         assert f"any_release={str(bool(expected)).lower()}\nservices={expected}\n" in result
 

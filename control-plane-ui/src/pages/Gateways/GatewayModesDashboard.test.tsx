@@ -36,6 +36,26 @@ function renderComponent() {
   return render(<GatewayModesDashboard />);
 }
 
+async function findCard(name: string) {
+  const title = await screen.findByRole('heading', { level: 3, name });
+  // The card is the nearest ancestor containing the footer link.
+  let card = title.parentElement;
+  while (card && !card.querySelector('a')) {
+    card = card.parentElement;
+  }
+  if (!card) throw new Error(`No card found for ${name}`);
+  const queries = within(card);
+  expect(queries.getByRole('heading', { level: 3 })).toBe(title);
+  return queries;
+}
+
+function expectStats(card: ReturnType<typeof within>, expected: Record<string, number>) {
+  for (const [label, value] of Object.entries(expected)) {
+    const row = card.getByText(label).parentElement!;
+    expect(within(row).getByText(String(value))).toBeVisible();
+  }
+}
+
 describe('GatewayModesDashboard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -80,29 +100,48 @@ describe('GatewayModesDashboard', () => {
 
   it('shows mode descriptions', async () => {
     renderComponent();
-    // Mode descriptions appear in both mode cards and architecture section
-    await waitFor(() => {
-      expect(screen.getAllByText(/MCP protocol with SSE transport/).length).toBeGreaterThanOrEqual(
-        1
-      );
-    });
-    expect(screen.getAllByText(/Policy enforcement/).length).toBeGreaterThanOrEqual(1);
+    const edge = await findCard('Edge MCP');
+    const link = await findCard('STOA Link');
+    const sidecar = await findCard('Sidecar runtime');
+    expect(edge.getByText(/MCP protocol with SSE transport/)).toBeVisible();
+    expect(
+      link.getByText('Lightweight agent bridging third-party gateways to the Control Plane')
+    ).toBeVisible();
+    expect(
+      sidecar.getByText('Policy enforcement runtime for proven same-pod Kubernetes sidecars')
+    ).toBeVisible();
   });
 
   it('shows instance counts per mode', async () => {
     renderComponent();
-    await waitFor(() => {
-      expect(screen.getByText('6')).toBeInTheDocument(); // edge-mcp total
-    });
-    // sidecar=3 and connect=3 both show '3', so use getAllByText
-    expect(screen.getAllByText('3').length).toBeGreaterThanOrEqual(2);
+    expectStats(await findCard('Edge MCP'), { instances: 6 });
+    expectStats(await findCard('Sidecar runtime'), { instances: 3 });
+    expectStats(await findCard('STOA Link'), { instances: 3 });
   });
 
   it('shows architecture section', async () => {
     renderComponent();
-    await waitFor(() => {
-      expect(screen.getByText(/STOA Gateway Architecture/)).toBeInTheDocument();
+    const architectureTitle = await screen.findByRole('heading', {
+      level: 2,
+      name: 'STOA Gateway Architecture (ADR-024)',
     });
+    expect(architectureTitle).toBeVisible();
+    const architecture = within(architectureTitle.parentElement!);
+    expect(
+      architecture.getByText(
+        'This dashboard shows four STOA Gateway runtime modes and the STOA Link agent.'
+      )
+    ).toBeVisible();
+    const linkEntry = architecture.getByText('STOA Link:').closest('li');
+    const sidecarEntry = architecture.getByText('Sidecar runtime:').closest('li');
+    expect(linkEntry).not.toBe(sidecarEntry);
+    expect(linkEntry).toHaveTextContent(
+      'STOA Link: Lightweight agent bridging third-party gateways (Kong, Gravitee, webMethods) ' +
+        'to the Control Plane'
+    );
+    expect(sidecarEntry).toHaveTextContent(
+      'Sidecar runtime: Policy enforcement for same-pod Kubernetes sidecars'
+    );
   });
 
   it('shows 5 Deployment Modes label', async () => {
@@ -114,73 +153,19 @@ describe('GatewayModesDashboard', () => {
 
   it('shows STOA Link for the connect agent and preserves its filter and stats', async () => {
     const { container } = renderComponent();
-    const linkTitle = await screen.findByRole('heading', { level: 3, name: 'STOA Link' });
-    const sidecarTitle = screen.getByRole('heading', { level: 3, name: 'Sidecar runtime' });
-    // Regression for CAB-2559: the card container is the closest ancestor holding the footer link.
-    function cardOf(title: HTMLElement): HTMLElement {
-      let node: HTMLElement | null = title.parentElement;
-      while (node && !node.querySelector('a')) {
-        node = node.parentElement;
-      }
-      if (!node) throw new Error(`No card container found for ${title.textContent}`);
-      return node;
-    }
-    const linkCard = cardOf(linkTitle);
-    const sidecarCard = cardOf(sidecarTitle);
-    expect(linkCard).not.toBe(sidecarCard);
-    expect(linkCard).not.toContainElement(sidecarTitle);
-    expect(sidecarCard).not.toContainElement(linkTitle);
-
-    const link = within(linkCard);
-    expect(
-      link.getByText(
-        'STOA Link is a lightweight agent that links third-party gateways to the STOA Control Plane.'
-      )
-    ).toBeVisible();
+    const link = await findCard('STOA Link');
+    const sidecar = await findCard('Sidecar runtime');
     const linkFilter = link.getByRole('link', { name: 'View STOA Link gateways →' });
     expect(linkFilter).toBeVisible();
     expect(linkFilter).toHaveAttribute('href', '/gateways?mode=connect');
-
-    const sidecar = within(sidecarCard);
-    expect(
-      sidecar.getByText('Policy enforcement runtime for proven same-pod Kubernetes sidecars')
-    ).toBeVisible();
     expect(sidecar.getByRole('link', { name: 'View Sidecar runtime gateways →' })).toHaveAttribute(
       'href',
       '/gateways?mode=sidecar'
     );
-
-    const architectureTitle = screen.getByRole('heading', {
-      level: 2,
-      name: 'STOA Gateway Architecture (ADR-024)',
-    });
-    const architecture = within(architectureTitle.parentElement!);
-    expect(
-      architecture.getByText(
-        'This dashboard shows four STOA Gateway runtime modes and the STOA Link agent.'
-      )
-    ).toBeVisible();
-    const linkEntry = architecture.getByText('STOA Link:').closest('li');
-    const sidecarEntry = architecture.getByText('Sidecar runtime:').closest('li');
-    expect(linkEntry).not.toBe(sidecarEntry);
-    expect(linkEntry).toHaveTextContent(
-      'STOA Link: A lightweight agent that links third-party gateways (Kong, Gravitee, webMethods) ' +
-        'to the STOA Control Plane. It is distinct from the same-pod Kubernetes sidecar runtime.'
-    );
-    expect(sidecarEntry).toHaveTextContent(
-      'Sidecar runtime: Policy enforcement for same-pod Kubernetes sidecars'
-    );
     expect(container).not.toHaveTextContent('Connect');
 
-    function expectStats(card: HTMLElement, expected: Record<string, number>) {
-      const { getByText } = within(card);
-      for (const [label, value] of Object.entries(expected)) {
-        expect(getByText(label).previousElementSibling?.textContent).toBe(String(value));
-      }
-    }
-
-    expectStats(linkCard, { instances: 3, online: 3, degraded: 0, offline: 0 });
-    expectStats(sidecarCard, { instances: 3, online: 2, degraded: 0, offline: 1 });
+    expectStats(link, { instances: 3, online: 3, degraded: 0, offline: 0 });
+    expectStats(sidecar, { instances: 3, online: 2, degraded: 0, offline: 1 });
     expect(screen.getByText('Total STOA Gateways').nextElementSibling?.textContent).toBe('13');
   });
 

@@ -808,8 +808,20 @@ mod tests {
     }
 
     #[test]
+    fn regression_tenant_id_rejects_reserved_unknown() {
+        assert_tenant_id_rejected("unknown");
+    }
+
+    #[test]
     fn regression_tenant_id_accepts_valid_variants_of_reserved_names() {
-        for tenant in ["Default", "Platform", "default-a", "platform-a"] {
+        for tenant in [
+            "Default",
+            "Platform",
+            "default-a",
+            "platform-a",
+            "Unknown",
+            "unknown-a",
+        ] {
             assert_tenant_id_accepted(tenant);
         }
     }

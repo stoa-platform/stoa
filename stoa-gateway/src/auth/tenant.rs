@@ -17,7 +17,8 @@ pub(crate) fn is_identity_header(name: &str) -> bool {
         || matches!(name, "x-tenant-id" | "x-tenant")
 }
 
-/// Validate a tenant identifier using the control plane's format and reserved names.
+/// Use the control plane's format and reserved names. The gateway also
+/// reserves `unknown` for callers without a known tenant.
 pub(crate) fn is_valid_tenant_id(tenant: &str) -> bool {
     let bytes = tenant.as_bytes();
     (1..=128).contains(&bytes.len())
@@ -27,7 +28,7 @@ pub(crate) fn is_valid_tenant_id(tenant: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_.:-".contains(c))
         && !matches!(
             tenant,
-            "default" | "platform" | "__platform__" | "__unattributed__"
+            "default" | "platform" | "__platform__" | "__unattributed__" | "unknown"
         )
 }
 
@@ -207,6 +208,22 @@ mod tests {
         http::{HeaderValue, StatusCode},
         response::IntoResponse,
     };
+
+    #[test]
+    fn regression_tenant_reserves_only_exact_names() {
+        for tenant in [
+            "default",
+            "platform",
+            "__platform__",
+            "__unattributed__",
+            "unknown",
+        ] {
+            assert!(!is_valid_tenant_id(tenant), "{tenant}");
+        }
+        for tenant in ["Unknown", "unknown-a", "tenant-a"] {
+            assert!(is_valid_tenant_id(tenant), "{tenant}");
+        }
+    }
 
     #[tokio::test]
     async fn regression_no_validator_cannot_accept_a_bearer_or_tenant_header() {

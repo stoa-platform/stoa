@@ -257,14 +257,14 @@ mod tests {
             Some(""),
             Some("platform"),
             Some("default"),
+            Some("unknown"),
             Some("a\"}"),
         ] {
             assert!(validated_tenant(tenant).is_none());
         }
-        assert_eq!(
-            validated_tenant(Some("tenant-a")),
-            Some("tenant-a".to_string())
-        );
+        for tenant in ["Unknown", "unknown-a", "tenant-a"] {
+            assert_eq!(validated_tenant(Some(tenant)).as_deref(), Some(tenant));
+        }
         assert!(validated_tenant(Some(&"a".repeat(129))).is_none());
     }
 

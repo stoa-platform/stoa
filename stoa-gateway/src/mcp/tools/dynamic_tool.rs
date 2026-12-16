@@ -20,10 +20,6 @@ use crate::uac::Action;
 /// in particular (coarse catalog discovery).
 pub(crate) const PUBLIC_TENANT_MARKER: &str = "_public";
 
-/// Value standing for an identity that is not known (see
-/// [`ToolContext::consumer_id`]). It is never taken as a caller tenant.
-const UNKNOWN_CALLER: &str = "unknown";
-
 /// Classify the actual HTTP operation; unknown methods require write permission.
 pub(super) fn action_for_http_method(method: &str) -> Action {
     match method.to_ascii_uppercase().as_str() {
@@ -205,18 +201,12 @@ impl DynamicTool {
         has_own_tenant.then_some(tenant)
     }
 
-    /// Tenant of the caller, taken from the call context, which the
-    /// transports fill from the validated token.
-    ///
-    /// `None` when the context names no tenant: an empty value, a value that
-    /// `auth::tenant::require_tenant` does not accept as a tenant identity
-    /// (which includes placeholders such as `default`), or
-    /// [`UNKNOWN_CALLER`].
+    /// Borrow the caller's tenant only if it passes the shared checks in
+    /// [`crate::telemetry::validated_tenant`], even for a directly constructed context.
     fn caller_tenant(ctx: &ToolContext) -> Option<&str> {
         let tenant = ctx.tenant_id.as_str();
-        let is_known =
-            tenant != UNKNOWN_CALLER && crate::telemetry::validated_tenant(Some(tenant)).is_some();
-        is_known.then_some(tenant)
+        crate::telemetry::validated_tenant(Some(tenant))?;
+        Some(tenant)
     }
 
     /// Resolve the upstream auth header from the backend credential store,
@@ -1655,15 +1645,23 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn caller_of_another_tenant_gets_a_credential_shared_with_tenants() {
-        for oauth2 in [false, true] {
-            let (result, received) =
-                call_public_tool("t2", |upstream| shared(orders_credential(oauth2, upstream)))
-                    .await;
+        for caller in ["t2", "Unknown", "unknown-a"] {
+            for oauth2 in [false, true] {
+                let (result, received) = call_public_tool(caller, |upstream| {
+                    shared(orders_credential(oauth2, upstream))
+                })
+                .await;
 
-            assert!(result.is_ok(), "oauth2={oauth2}");
-            let expected = Received::one_call_with_credential(oauth2);
-            assert_eq!(received, expected, "oauth2={oauth2}");
+                assert!(result.is_ok(), "caller={caller} oauth2={oauth2}");
+                let expected = Received::one_call_with_credential(oauth2);
+                assert_eq!(received, expected, "caller={caller} oauth2={oauth2}");
+            }
         }
+    }
+
+    #[test]
+    fn regression_caller_tenant_rejects_unknown() {
+        assert_eq!(DynamicTool::caller_tenant(&ctx_for_tenant("unknown")), None);
     }
 
     #[tokio::test]

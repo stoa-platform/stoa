@@ -282,7 +282,7 @@ fn parse_tool_definition(json: &Value) -> Option<ToolDefinition> {
             idempotent_hint: a.get("idempotentHint").and_then(|v| v.as_bool()),
             open_world_hint: a.get("openWorldHint").and_then(|v| v.as_bool()),
         }),
-        tenant_id: None, // Upstream tools are global
+        tenant_id: None, // Tenant isolation is enforced by FederatedTool
     })
 }
 
@@ -350,6 +350,9 @@ impl FederatedTool {
 
 #[async_trait]
 impl Tool for FederatedTool {
+    fn tenant_id(&self) -> Option<&str> {
+        Some(&self.tenant_id)
+    }
     fn name(&self) -> &str {
         &self.name
     }
@@ -373,10 +376,9 @@ impl Tool for FederatedTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
         // Tenant isolation check
         if ctx.tenant_id != self.tenant_id {
-            return Err(ToolError::PermissionDenied(format!(
-                "Tool {} not available for tenant {}",
-                self.name, ctx.tenant_id
-            )));
+            let name = &self.name;
+            warn!(tool = %name, caller = %ctx.tenant_id, owner = %self.tenant_id, "Tenant mismatch");
+            return Err(ToolError::NotFound(format!("Tool '{name}' not found")));
         }
 
         debug!(
@@ -409,9 +411,29 @@ impl Tool for FederatedTool {
 }
 
 #[cfg(test)]
+pub(crate) fn federated(name: &str, url: String) -> FederatedTool {
+    let base = UpstreamMcpConfig::default();
+    let client = Arc::new(UpstreamMcpClient::new(UpstreamMcpConfig { url, ..base }));
+    let def = parse_tool_definition(&json!({"name":"get","description":"Read"})).unwrap();
+    FederatedTool::new(name.into(), def, client, "get".into(), "tenant-a".into())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[tokio::test]
+    async fn regression_federated_tool_of_other_tenant_is_indistinguishable_from_unknown_tool() {
+        use wiremock::{matchers::body_partial_json, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let tool = federated("remote", server.uri());
+        assert_eq!(tool.definition().tenant_id.as_deref(), Some("tenant-a"));
+        let mock = Mock::given(body_partial_json(json!({"params":{"name":"get"}})));
+        let ok = ResponseTemplate::new(200).set_body_json(json!({"result":{}}));
+        mock.respond_with(ok).mount(&server).await;
+        crate::mcp::tools::dynamic_tool::tests::check_private(&tool, &server).await;
+    }
 
     #[test]
     fn test_transport_type_from_str() {

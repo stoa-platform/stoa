@@ -897,9 +897,17 @@ async fn mcp_tools_call_inner(
     }
 
     // Get tool from registry (CAB-1558: skip sync refresh if cache was ever loaded)
+    let visible_to_caller = |tool: &Arc<dyn Tool>| {
+        if let Some(owner) = tool.tenant_id().filter(|id| *id != auth.tenant_id) {
+            warn!(tool = tool.name(), caller = %auth.tenant_id, owner, "Tenant mismatch");
+            return false;
+        }
+        true
+    };
     let tool = match state
         .tool_registry
-        .get_for_tenant(&request.name, &auth.tenant_id)
+        .get(&request.name)
+        .filter(visible_to_caller)
     {
         Some(t) => t,
         None => {
@@ -928,7 +936,8 @@ async fn mcp_tools_call_inner(
                 // Retry lookup after refresh
                 if let Some(t) = state
                     .tool_registry
-                    .get_for_tenant(&request.name, &auth.tenant_id)
+                    .get(&request.name)
+                    .filter(visible_to_caller)
                 {
                     t
                 } else {

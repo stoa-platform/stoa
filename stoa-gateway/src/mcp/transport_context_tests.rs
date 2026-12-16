@@ -123,6 +123,11 @@ impl Fixture {
             .await
             .unwrap();
         let status = response.status();
+        if uri == "/mcp/tools/call" && status == StatusCode::NOT_FOUND {
+            let h = response.headers();
+            assert!(!h["x-request-id"].is_empty());
+            assert!(!h.keys().any(|k| k.as_str().starts_with("x-ratelimit-")));
+        }
         let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
         (
             status,
@@ -3181,6 +3186,107 @@ async fn regression_permission_catalog_refuses_missing_trust() {
     assert_eq!(cp_requests(&fixture).await, 0);
 }
 
+fn private_proxy(server: &MockServer) -> impl Tool {
+    use crate::{control_plane::ToolProxyClient, mcp::tools::proxy_tool::ProxyTool};
+    let cp = Arc::new(ToolProxyClient::new(&server.uri(), None));
+    ProxyTool::new("proxy", "Test", empty_schema(), Action::Read, cp).with_tenant("tenant-a")
+}
+
+#[tokio::test]
+async fn regression_proxy_tool_of_other_tenant_is_indistinguishable_from_unknown_tool() {
+    let server = MockServer::start().await;
+    let route = Mock::given(path("/v1/mcp/tools/proxy/invoke"));
+    let ok = ResponseTemplate::new(200).set_body_json(json!({}));
+    route.respond_with(ok).expect(1).mount(&server).await;
+    crate::mcp::tools::dynamic_tool::tests::check_private(&private_proxy(&server), &server).await;
+}
+
+#[tokio::test]
+async fn regression_tools_call_of_other_tenant_is_indistinguishable_from_unknown_tool() {
+    use crate::{federation::upstream, mcp::tools::dynamic_tool::tests, metrics::*};
+    let (a, b) = ("tenant-a", "probe");
+    let (ctx, server) = (tests::ctx_for_tenant(b), MockServer::start().await);
+    let local = || DynamicTool::new("local", "Test", server.uri(), "GET", empty_schema(), a);
+    let fed = |name| Arc::new(upstream::federated(name, server.uri())) as Arc<dyn Tool>;
+    let (log, dispatch) = AuditBuffer::capture();
+    let _guard = tracing::dispatcher::set_default(&dispatch);
+    let proxy = Arc::new(private_proxy(&server));
+    let tools = [fed("tenant-a_get"), proxy, Arc::new(local()), fed("remote")];
+    let check_log = |start, id: &str, count| {
+        let events = log.events_since(start);
+        let mismatch = |e: &&Value| e["fields"]["message"] == "Tenant mismatch";
+        let mut denials = events.iter().filter(mismatch);
+        let fields = json!({"message":"Tenant mismatch","tool":id,"caller":b,"owner":a});
+        assert_eq!(denials.clone().count(), count, "{id}");
+        assert!(denials.all(|e| e["level"] == "WARN" && e["fields"] == fields));
+    };
+    let cycles = TOOL_DISCOVERY_DURATION.with_label_values(&[b, "success"]);
+    let failures = TOOL_DISCOVERY_DURATION.with_label_values(&["offline", "failure"]);
+    for (limit, denied) in [(None, 403), (Some(0), 429)] {
+        let mut f = Fixture::new(|c| c.rate_limit_default = limit).await;
+        let mint = |id: &str| f.token(json!({"tenant_id":id}));
+        let (token, before) = (mint(b), failures.get_sample_count());
+        assert_eq!(tool_call(&f, &mint("offline"), "missing").await, 404);
+        assert_eq!(failures.get_sample_count(), before + 1);
+        let rules = vec![permission("remote", true), permission("new_tool", false)];
+        let policy = permissions_response(json!(rules));
+        let route = Mock::given(path("/v1/tenants/probe/tool-permissions/artifact"));
+        route.respond_with(policy).mount(&f.server).await;
+        override_permissions(&f, rules).await;
+        let reply = json!({"tools":[{"name":"new_tool","description":"New","inputSchema":{}}]});
+        let list = Mock::given(path("/v1/mcp/tools"));
+        let ok = ResponseTemplate::new(200).set_body_json(reply);
+        list.respond_with(ok).mount(&f.server).await;
+        assert_eq!(tool_call(&f, &token, "new_tool").await, denied);
+        let (online, cb) = (f.state.control_plane.clone(), &f.state.circuit_breakers);
+        for tool in &tools {
+            let (start, id) = (log.0.lock().unwrap().len(), tool.name());
+            assert!(tool.execute(json!({}), &ctx).await.is_err());
+            check_log(start, id, 1);
+            for name in [id, "legacy"] {
+                let body = json!({"content":[{"type":"text","text":format!("Tool '{name}' not found")}],"isError":true});
+                let rpc = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name}});
+                let error = json!({"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Tool call rejected","data":{"httpStatus":404,"result":body}}});
+                let calls = MCP_TOOL_CALLS_TOTAL.with_label_values(&[name, b, "not_found"]);
+                let http = ("/mcp/tools/call", json!({"name":name}), 404, body);
+                for (uri, req, status, want) in [http, ("/mcp", rpc, 200, error)] {
+                    for present in [false, true] {
+                        f.state.tool_registry = Arc::default();
+                        let r = &f.state.tool_registry;
+                        if present {
+                            r.register(tool.clone());
+                            r.register_alias("legacy", id);
+                        }
+                        assert_eq!(r.get_for_tenant(name, a).is_some(), present);
+                        assert!(r.get_for_tenant(name, b).is_none());
+                        for (cold, ttl) in [(true, 60), (false, 0), (false, 60)] {
+                            f.state.config.tool_refresh_ttl_secs = ttl;
+                            assert_eq!(r.has_been_loaded(b), !cold);
+                            assert_eq!(r.is_stale(b, Duration::from_secs(ttl)), cold || ttl == 0);
+                            for cp in [None, online.clone()] {
+                                let refresh = cp.is_some() && cold;
+                                f.state.control_plane = cp;
+                                let n = cycles.get_sample_count() + u64::from(refresh);
+                                let (before, start) = (calls.get(), log.0.lock().unwrap().len());
+                                let (code, res) = f.post(uri, Some(&token), req.clone()).await;
+                                assert_eq!((code.as_u16(), &res), (status, &want));
+                                check_log(start, id, usize::from(present) * (1 + refresh as usize));
+                                assert_eq!(calls.get(), before + 1.0);
+                                assert_eq!(cycles.get_sample_count(), n);
+                            }
+                        }
+                    }
+                }
+                assert!(cb.get(&format!("tool:{name}")).is_none());
+                assert_eq!(FALLBACK_ATTEMPTS.with_label_values(&[name]).get(), 0.0);
+            }
+        }
+        assert_permission_catalog(&f.state, Some(&f.token(json!({}))), &["remote"], &[]).await;
+        assert_permission_catalog(&f.state, Some(&token), &[], &["remote"]).await;
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn regression_permission_catalog_respects_registered_tool_ownership() {
     let fixture = Fixture::new(|_| {}).await;
@@ -3769,6 +3875,10 @@ async fn trust_gate_denies_before_catalogue_refresh_and_federation_lookup() {
     let token = fixture.token(json!({}));
     let sub = fixture.token(json!({"sub_account_id": "sub1", "master_account_id": "master1"}));
 
+    let registry = &fixture.state.tool_registry;
+    registry.register(Arc::new(private_proxy(&fixture.server)));
+    let other = fixture.token(json!({"tenant_id":"probe"}));
+    assert_eq!(tool_call(&fixture, &other, "proxy").await, 403);
     // Missing trust: an unknown tool on a never-loaded tenant, then a federation cache miss.
     assert_eq!(tool_call(&fixture, &token, "missing").await, 403);
     assert_eq!(tool_call(&fixture, &sub, "echo_tool").await, 403);

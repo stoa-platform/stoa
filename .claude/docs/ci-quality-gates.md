@@ -236,7 +236,7 @@ so repository ignore files cannot suppress findings in reports or in the
 CRITICAL gate. The fixable HIGH+ gate reads a file generated for each run under
 `runner.temp` from `REPORT_ONLY` in `.github/scripts/security-scan-changes.py`:
 vulnerability IDs per scan target, all expiring on `REPORT_ONLY_UNTIL`
-(2026-12-31). Today it lists only guava in Keycloak (CVE-2026-102554, CAB-2735).
+(2026-12-31). The list is empty since Keycloak 26.8.3 fixed Guava (CVE-2026-102554, CAB-3048).
 The repository `.trivyignore`, VEX documents, and whole-image exceptions are
 never used. A target with `blocking: false` keeps the HIGH gate green through its
 exit code, so it never turns the job or "Scan results" red.

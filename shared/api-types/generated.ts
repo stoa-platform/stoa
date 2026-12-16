@@ -2404,6 +2404,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/audit/{tenant_id}/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Audit Actions
+         * @description Return the top 100 distinct actions for a tenant over the last 30 days.
+         *
+         *     Data sources: PostgreSQL (primary) -> OpenSearch -> explicit demo fallback.
+         */
+        get: operations["get_audit_actions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/audit/{tenant_id}/export/csv": {
         parameters: {
             query?: never;
@@ -2491,6 +2513,28 @@ export interface paths {
          *     - Cross-tenant access attempts
          */
         get: operations["get_security_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/audit/{tenant_id}/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Audit Stats
+         * @description Return filtered audit aggregates for a tenant.
+         *
+         *     Data sources: PostgreSQL (primary) -> OpenSearch -> explicit demo fallback.
+         */
+        get: operations["get_audit_stats"];
         put?: never;
         post?: never;
         delete?: never;
@@ -10321,6 +10365,38 @@ export interface components {
             updated_by: string;
         };
         /**
+         * AuditActionCount
+         * @description Distinct audit action count.
+         */
+        AuditActionCount: {
+            /** Action */
+            action: string;
+            /** Count */
+            count: number;
+        };
+        /**
+         * AuditActionsResponse
+         * @description Response for audit action filter endpoint.
+         */
+        AuditActionsResponse: {
+            /** Actions */
+            actions: components["schemas"]["AuditActionCount"][];
+            /** Source */
+            source?: string | null;
+            /** Warning */
+            warning?: string | null;
+            /**
+             * Window End
+             * Format: date-time
+             */
+            window_end: string;
+            /**
+             * Window Start
+             * Format: date-time
+             */
+            window_start: string;
+        };
+        /**
          * AuditEntry
          * @description An audit log entry.
          */
@@ -10397,6 +10473,42 @@ export interface components {
              * Format: uuid
              */
             instance_id: string;
+        };
+        /**
+         * AuditStatsResponse
+         * @description Response for audit statistics endpoint.
+         */
+        AuditStatsResponse: {
+            /** By Action */
+            by_action: {
+                [key: string]: number;
+            };
+            /** By Status */
+            by_status: {
+                [key: string]: number;
+            };
+            /** Failed Count */
+            failed_count: number;
+            /** Source */
+            source?: string | null;
+            /** Success Count */
+            success_count: number;
+            /** Total Events */
+            total_events: number;
+            /** Unique Actors */
+            unique_actors: number;
+            /** Warning */
+            warning?: string | null;
+            /**
+             * Window End
+             * Format: date-time
+             */
+            window_end: string;
+            /**
+             * Window Start
+             * Format: date-time
+             */
+            window_start: string;
         };
         /**
          * AuthTypeEnum
@@ -27206,6 +27318,37 @@ export interface operations {
             };
         };
     };
+    get_audit_actions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditActionsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     export_audit_csv: {
         parameters: {
             query?: {
@@ -27339,6 +27482,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SecurityEventsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_audit_stats: {
+        parameters: {
+            query?: {
+                /** @description Start date (ISO 8601) */
+                start_date?: string | null;
+                /** @description End date (ISO 8601) */
+                end_date?: string | null;
+                /** @description Filter by action */
+                action?: string | null;
+                /** @description Filter by status */
+                status?: string | null;
+                /** @description Filter by resource type */
+                resource_type?: string | null;
+                /** @description Search in path/resource */
+                search?: string | null;
+            };
+            header?: never;
+            path: {
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditStatsResponse"];
                 };
             };
             /** @description Validation Error */

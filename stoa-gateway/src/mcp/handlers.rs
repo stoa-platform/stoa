@@ -898,8 +898,11 @@ async fn mcp_tools_call_inner(
 
     // Get tool from registry (CAB-1558: skip sync refresh if cache was ever loaded)
     let visible_to_caller = |tool: &Arc<dyn Tool>| {
-        if let Some(owner) = tool.tenant_id().filter(|id| *id != auth.tenant_id) {
-            warn!(tool = tool.name(), caller = %auth.tenant_id, owner, "Tenant mismatch");
+        if tool
+            .tenant_id()
+            .is_some_and(|id| id != auth.tenant_id.as_str())
+        {
+            warn!(tool = tool.name(), caller = %auth.tenant_id, "Tenant mismatch");
             return false;
         }
         true

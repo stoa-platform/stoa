@@ -1119,7 +1119,8 @@ mod tests {
     #[tokio::test]
     async fn regression_validate_key_sends_gateway_key() {
         let server = wiremock::MockServer::start().await;
-        let body = serde_json::json!({"api_key": "consumer-key"});
+        let consumer_key = "consumer-key";
+        let body = serde_json::json!({"api_key": consumer_key});
         let state = mock_validation(&server, "validate-key", body).await;
         let validator = state.api_key_validator;
         validator.validate("consumer-key").await.unwrap();

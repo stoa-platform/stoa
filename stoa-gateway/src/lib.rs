@@ -985,11 +985,19 @@ async fn memory_backpressure_middleware(
 }
 
 async fn prometheus_metrics(axum::extract::State(state): axum::extract::State<AppState>) -> String {
-    use prometheus::Encoder;
+    use prometheus::{core::Collector, Encoder, IntGauge};
     // Sync OTel spans counter before scrape (CAB-1831)
     metrics::sync_otel_spans_gauge();
     let encoder = prometheus::TextEncoder::new();
     let mut metric_families = prometheus::gather();
+    // Export independently of the optional policy families, including in standalone mode.
+    let configured = IntGauge::new(
+        "stoa_tool_permission_service_configured",
+        "Whether the gateway has a tool permission service (1 if configured, 0 otherwise)",
+    )
+    .expect("Failed to create tool permission service gauge");
+    configured.set(i64::from(state.tool_permissions.is_some()));
+    metric_families.extend(configured.collect());
     if let Some(permissions) = &state.tool_permissions {
         metric_families.extend(permissions.collect_policy_metrics());
     }
@@ -1437,6 +1445,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_tool_policy_metrics_without_permission_service() {
+        let state = AppState::new(config::Config {
+            control_plane_url: None,
+            quota_enforcement_enabled: false,
+            ..config::Config::default()
+        });
+        assert!(state.tool_permissions.is_none());
+        let body = prometheus_metrics(axum::extract::State(state)).await;
+        assert!(body
+            .lines()
+            .any(|line| line == "stoa_tool_permission_service_configured 0"));
+        assert!(!body.contains("stoa_tool_policy_readiness"));
+        assert!(!body.contains("stoa_tool_policy_refresh_failures_total"));
+    }
+
+    #[tokio::test]
     async fn tool_policy_metrics_are_exposed_on_metrics_endpoint() {
         let mut state = AppState::new(config::Config {
             control_plane_url: None,
@@ -1459,6 +1483,9 @@ mod tests {
             .await
             .unwrap();
         let body = std::str::from_utf8(&body).unwrap();
+        assert!(body
+            .lines()
+            .any(|line| line == "stoa_tool_permission_service_configured 1"));
         assert!(body.lines().any(|line| {
             line == r#"stoa_tool_policy_readiness{reason="trust_set_not_loaded"} 1"#
         }));

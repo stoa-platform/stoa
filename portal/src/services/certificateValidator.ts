@@ -7,6 +7,7 @@
 
 import axios from 'axios';
 import { config } from '../config';
+import { apiClient } from './api';
 
 export interface CertificateInfo {
   subject: string;
@@ -54,8 +55,8 @@ const API_BASE_URL = config.api.baseUrl || '/api';
  */
 export async function validateCertificate(pemData: string): Promise<CertificateValidationResult> {
   try {
-    const response = await axios.post<CertificateValidationResult>(
-      `${API_BASE_URL}/v1/certificates/validate`,
+    const response = await apiClient.post<CertificateValidationResult>(
+      '/v1/certificates/validate',
       { pem_data: pemData }
     );
     return response.data;
@@ -85,8 +86,8 @@ export async function uploadCertificate(file: File): Promise<CertificateValidati
     const formData = new FormData();
     formData.append('file', file);
 
-    const response = await axios.post<CertificateValidationResult>(
-      `${API_BASE_URL}/v1/certificates/upload`,
+    const response = await apiClient.post<CertificateValidationResult>(
+      '/v1/certificates/upload',
       formData,
       {
         headers: {

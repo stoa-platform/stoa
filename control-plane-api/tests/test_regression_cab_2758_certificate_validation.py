@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from tests.certificate_helpers import make_cert_pem
 
 
-def test_regression_cab_2758_validate_self_signed_certificate(client: TestClient) -> None:
+def test_regression_cab_2758_validate_self_signed_certificate(client_as_viewer: TestClient) -> None:
     now = datetime.now(UTC)
     common_name = "client.example.com"
     pem_data = make_cert_pem(
@@ -16,7 +16,7 @@ def test_regression_cab_2758_validate_self_signed_certificate(client: TestClient
         common_name=common_name,
     )
 
-    response = client.post("/v1/certificates/validate", json={"pem_data": pem_data})
+    response = client_as_viewer.post("/v1/certificates/validate", json={"pem_data": pem_data})
 
     assert response.status_code == 200
     data = response.json()

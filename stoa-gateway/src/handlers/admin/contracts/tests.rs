@@ -381,6 +381,31 @@ async fn test_contract_routes_have_classification() {
 }
 
 #[tokio::test]
+async fn test_regression_cab_2777_bound_tool_refuses_invalid_backend() {
+    use super::{ContractBinders, RealBinders};
+    use crate::mcp::tools::{dynamic_tool::tests::ctx_for_tenant, ToolError};
+
+    let state = create_test_state(None);
+    let mut contract: crate::uac::UacContractSpec =
+        serde_json::from_value(sample_contract_json()).unwrap();
+    contract.endpoints[0].backend_url = "file:///blocked".into();
+    RealBinders::from_state(&state)
+        .bind_mcp(&contract)
+        .await
+        .unwrap();
+    let name = &state.tool_registry.list(Some(&contract.tenant_id))[0].name;
+    let tool = state
+        .tool_registry
+        .get_for_tenant(name, &contract.tenant_id)
+        .unwrap();
+    let ctx = ctx_for_tenant(&contract.tenant_id);
+    let result = tool.execute(serde_json::json!({}), &ctx).await;
+    assert!(
+        matches!(result, Err(ToolError::ExecutionFailed(msg)) if msg == "Upstream destination blocked")
+    );
+}
+
+#[tokio::test]
 async fn test_contract_upsert_generates_mcp_tools() {
     let state = create_test_state(Some("secret"));
     let app = build_full_admin_router(state.clone());

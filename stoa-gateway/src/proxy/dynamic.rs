@@ -537,6 +537,23 @@ async fn proxy_route(
         target_url.push_str(q);
     }
 
+    // Contract targets must pass DNS validation even when registered by an admin.
+    // Keep retries on the same addresses and bypass the unpinned Pingora pool.
+    let pinned = if route.contract_key.is_some() {
+        match state
+            .outbound_policy
+            .validate_and_build_client(&target_url, Duration::from_secs(30))
+            .await
+        {
+            Ok(client) => Some(client),
+            Err(_) => {
+                return (StatusCode::FORBIDDEN, "Backend destination blocked").into_response()
+            }
+        }
+    } else {
+        None
+    };
+
     // SSRF protection: block requests to private/internal IP ranges (defense-in-depth).
     // Skip for admin-registered routes (trusted_backend) — URLs are admin-managed (CAB-1893).
     if !route.trusted_backend && is_blocked_url(&target_url) {
@@ -625,7 +642,8 @@ async fn proxy_route(
     // Pingora path: use shared connection pool when available (CAB-1849).
     // Falls back to reqwest when pingora feature is disabled or pool is absent.
     #[cfg(feature = "pingora")]
-    let mut response = if let Some(ref pool) = state.pingora_pool {
+    let mut response = if let Some(pool) = state.pingora_pool.as_ref().filter(|_| pinned.is_none())
+    {
         forward_request_pingora(
             pool,
             request,
@@ -643,6 +661,7 @@ async fn proxy_route(
             resolved_header.as_ref(),
             trace_ctx.as_ref(),
             route.upstream_http_version,
+            pinned.as_ref(),
         )
         .await
     };
@@ -655,6 +674,7 @@ async fn proxy_route(
         resolved_header.as_ref(),
         trace_ctx.as_ref(),
         route.upstream_http_version,
+        pinned.as_ref(),
     )
     .await;
 
@@ -684,6 +704,7 @@ async fn proxy_route(
                     headers,
                     resolved_header.as_ref(),
                     trace_ctx.as_ref(),
+                    pinned.as_ref(),
                 )
                 .await;
                 if !is_retryable_status(response.status()) {
@@ -910,8 +931,9 @@ async fn forward_request(
     resolved_header: Option<&(String, String)>,
     trace_ctx: Option<&crate::trace_context::RequestTraceContext>,
     http_version: UpstreamHttpVersion,
+    pinned: Option<&reqwest::Client>,
 ) -> Response {
-    let client = match get_client_for_version(http_version) {
+    let client = match pinned.map_or_else(|| get_client_for_version(http_version), Ok) {
         Ok(client) => client,
         Err(response) => return *response,
     };
@@ -1062,8 +1084,9 @@ async fn retry_forward(
     headers: &HeaderMap<HeaderValue>,
     resolved_header: Option<&(String, String)>,
     trace_ctx: Option<&crate::trace_context::RequestTraceContext>,
+    pinned: Option<&reqwest::Client>,
 ) -> Response {
-    let client = match get_proxy_client() {
+    let client = match pinned.map_or_else(|| get_client_for_version(UpstreamHttpVersion::H1), Ok) {
         Ok(client) => client,
         Err(response) => return *response,
     };
@@ -1569,6 +1592,16 @@ mod tests {
         // A bearer does not open a route that declares no caller authentication.
         let response = call(state, Some("any-token")).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_regression_cab_2777_contract_backend_is_checked_even_when_trusted() {
+        let state = AppState::new(crate::config::Config::default());
+        let mut route = ping_route();
+        route.public = true;
+        route.backend_url = "file:///blocked".into();
+        state.route_registry.upsert(route);
+        assert_eq!(call(state, None).await.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
@@ -2203,7 +2236,10 @@ mod tests {
             .mount(&backend)
             .await;
 
-        let state = AppState::new(crate::config::Config::default());
+        let state = AppState::new(crate::config::Config {
+            poc_outbound_allowed_origins: vec![backend.uri()],
+            ..Default::default()
+        });
         let mut route = ping_route();
         route.public = true;
         route.backend_url = backend.uri();
@@ -2526,6 +2562,7 @@ mod tests {
                 None,
                 None,
                 UpstreamHttpVersion::H1,
+                None,
             )
             .await;
             assert_eq!(response.status(), status);

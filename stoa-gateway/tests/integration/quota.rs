@@ -159,6 +159,7 @@ async fn assert_published_contract_quota(quota_enforcement_enabled: bool) {
     let mut config = jwt::config(&oidc);
     config.admin_api_token = Some(admin.clone());
     config.quota_enforcement_enabled = quota_enforcement_enabled;
+    config.poc_outbound_allowed_origins = vec![upstream.uri()];
     let app = stoa_gateway::build_router(stoa_gateway::state::AppState::new(config));
     let contract = quota_contract(&upstream.uri());
     let push = || {

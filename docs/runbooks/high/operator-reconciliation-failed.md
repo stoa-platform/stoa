@@ -244,13 +244,13 @@ curl -s http://localhost:8000/metrics | grep stoa_resources_managed
 2. **Check reconciliation error rate** — `rate(stoa_reconciliations_total{status="error"}[5m])` should be 0
 3. **Review drift metrics** — sustained drift indicates config divergence
 4. **Keep CRDs in sync** — apply CRDs before deploying operator updates
-5. **Operator image versioning** — use tagged versions (`ghcr.io/stoa-platform/stoa-operator:0.3.0`), not `latest` in production
+5. **Operator image versioning** — use tagged versions (`ghcr.io/stoa-platform/stoa-operator:0.3.0@sha256:8038e1efc0a9425b895ba619a21fde18247ee9d87ae26167bf62c39ec2fcbe41`), not `latest` in production
 
 ### Deployment Info
 
 | Cluster | Image | Status |
 |---------|-------|--------|
-| OVH Prod | `ghcr.io/stoa-platform/stoa-operator:0.3.0` | Running |
+| OVH Prod | `ghcr.io/stoa-platform/stoa-operator:0.3.0@sha256:8038e1efc0a9425b895ba619a21fde18247ee9d87ae26167bf62c39ec2fcbe41` | Running |
 
 ---
 

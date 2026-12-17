@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import User, get_current_user
+from ..auth.gateway_key import require_gateway_key
 from ..auth.rbac import decide_tenant_access
 from ..database import get_db
 from ..models.portal_application import SecurityProfile
@@ -1061,7 +1062,7 @@ class _ValidateKeyBody(BaseModel):
     api_key: str
 
 
-@router.post("/validate-key", deprecated=True)
+@router.post("/validate-key", deprecated=True, dependencies=[Depends(require_gateway_key)])
 async def validate_api_key(
     response: Response,
     body: _ValidateKeyBody | None = None,
@@ -1171,7 +1172,11 @@ async def validate_api_key(
 # ============== OAuth2 Subscription Validation Endpoint (Gateway) ==============
 
 
-@router.post("/validate-subscription", response_model=SubscriptionValidateOAuthResponse)
+@router.post(
+    "/validate-subscription",
+    response_model=SubscriptionValidateOAuthResponse,
+    dependencies=[Depends(require_gateway_key)],
+)
 async def validate_subscription_oauth(
     body: SubscriptionValidateOAuthRequest,
     db: AsyncSession = Depends(get_db),

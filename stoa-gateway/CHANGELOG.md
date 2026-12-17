@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.9.62](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.61...stoa-gateway-v0.9.62) (2026-12-17)
+
+
+### Bug Fixes
+
+* **gateway:** align tenant warnings and cover cache misses (CAB-2634) ([a1c1f6d](https://github.com/stoa-platform/stoa/commit/a1c1f6d7030f4adc0e521109e62cd11765ff9d24))
+* **gateway:** bound lookups for unknown API keys (CAB-3040) ([ed85a07](https://github.com/stoa-platform/stoa/commit/ed85a07ec39e8658daa22dec3705adeb365105cd))
+* **gateway:** bound lookups for unknown API keys (CAB-3040) ([e276667](https://github.com/stoa-platform/stoa/commit/e27666758d9ed4d785a5c3ce5e52214f4dfb940d))
+* **gateway:** gateway mcp (CAB-2634) ([5127915](https://github.com/stoa-platform/stoa/commit/5127915cde998557933f27b4cdea1f8e294d7307))
+* **gateway:** gateway mcp (CAB-2634) ([a655460](https://github.com/stoa-platform/stoa/commit/a655460538d6cfbb78f8e451d46dcb88191c5f7b))
+* **gateway:** hide cross-tenant proxy tools and limit refusal logs ([6bb7e4f](https://github.com/stoa-platform/stoa/commit/6bb7e4fc54cea6767201f1568a28084db6a2b173))
+* **gateway:** logs tenant (CAB-3057) ([0b81d46](https://github.com/stoa-platform/stoa/commit/0b81d46c147015b6992392c3cd6455b838049ba4))
+* **gateway:** logs tenant (CAB-3057) ([c33cccc](https://github.com/stoa-platform/stoa/commit/c33cccc3654a93f1985bb1146395dd7346710834))
+* **gateway:** match exempt health paths exactly ([7063922](https://github.com/stoa-platform/stoa/commit/706392256e21e2966965bf5d4811dd7914d9b6b9))
+* **gateway:** match exempt health paths exactly ([e0f508f](https://github.com/stoa-platform/stoa/commit/e0f508f0c9a1de95900e7f0397a2578ab7951191))
+* **gateway:** omit tenant owner from federated tool denial logs ([241ef3f](https://github.com/stoa-platform/stoa/commit/241ef3fcfbeee31d777f7c0b7d38f26cbc7ed779))
+* **gateway:** reserve unknown in tenant validation (CAB-2675) ([b52cf56](https://github.com/stoa-platform/stoa/commit/b52cf5631a52105d74a552aafcf147627d1c0403))
+* **gateway:** reserve unknown in tenant validation (CAB-2675) ([7447110](https://github.com/stoa-platform/stoa/commit/7447110db942d0cc57cf434877ca29afbb10d53b))
+* **gateway:** restrict tenant sharing to mcp tool keys (CAB-2676) ([e2b3cf6](https://github.com/stoa-platform/stoa/commit/e2b3cf6a0a81d10962276978d8ea1682a1a5cfda))
+* **gateway:** restrict tenant sharing to mcp tool keys (CAB-2676) ([7a14dcd](https://github.com/stoa-platform/stoa/commit/7a14dcd87f844182a6335f7abd1e724dbe1ed7c8))
+* **gateway:** share exact infrastructure path matching across middleware ([32527a6](https://github.com/stoa-platform/stoa/commit/32527a626a39631f8dd8ed4047eb02b9a2dc8ff0))
+* **gateway:** tenants routes (CAB-2662) ([8f70235](https://github.com/stoa-platform/stoa/commit/8f702356f4b186a7920953898720f2c83ee34370))
+
 ## [0.9.61](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.60...stoa-gateway-v0.9.61) (2026-12-15)
 
 

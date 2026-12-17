@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.6.6](https://github.com/stoa-platform/stoa/compare/portal-v1.6.5...portal-v1.6.6) (2026-12-17)
+
+
+### Bug Fixes
+
+* **portal:** portal after (CAB-3045) ([5c39c2b](https://github.com/stoa-platform/stoa/commit/5c39c2be8b9f20d10b39334fe7eea22a4f0e23c5))
+* **portal:** refresh application lists after creation (CAB-3045) ([df4d4f0](https://github.com/stoa-platform/stoa/commit/df4d4f0863c06a2616c5b6152456cd6019e93e0c))
+
 ## [1.6.5](https://github.com/stoa-platform/stoa/compare/portal-v1.6.4...portal-v1.6.5) (2026-12-15)
 
 

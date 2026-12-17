@@ -290,6 +290,7 @@ async fn standalone_flag_restores_contract_and_cap_on_restart_with_fresh_counter
     let start = |cp_url| {
         let (mut command, base) = gateway_command(dir.path(), &admin, true, cp_url);
         command
+            .env("STOA_POC_OUTBOUND_ALLOWED_ORIGINS", upstream.uri())
             .env(
                 "STOA_KEYCLOAK_URL",
                 oidc_config.keycloak_url.as_deref().unwrap(),

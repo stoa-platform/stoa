@@ -4,9 +4,8 @@ The control plane runs next to internal services (Vault, Keycloak, the
 Kubernetes API, cloud metadata endpoints). A URL taken from a request body
 must only reach public http(s) addresses, on every hop, redirects included.
 
-Residual risk: DNS can change between this check and the connection (DNS
-rebinding). Every hop is checked again, which narrows but does not close
-that window.
+Use pin_outbound_request with a direct, single-request client to prevent
+DNS rebinding. The validation-only hook does not pin connections.
 """
 
 from __future__ import annotations
@@ -45,16 +44,19 @@ async def _resolve(host: str, port: int) -> list[str]:
     return [str(info[4][0]) for info in infos]
 
 
-async def ensure_public_http_url(url: str) -> None:
-    """Raise UnsafeOutboundURLError unless every address of the URL host is public."""
-    parts = urlsplit(url)
+async def ensure_public_http_url(url: str) -> str:
+    """Return a pinning address only if every address of the URL host is public."""
+    try:
+        parts = urlsplit(url)
+    except ValueError as exc:
+        raise UnsafeOutboundURLError("invalid URL") from exc
     scheme = parts.scheme.lower()
     if scheme not in _ALLOWED_SCHEMES:
         raise UnsafeOutboundURLError("only http and https URLs are allowed")
     host = parts.hostname
     if not host:
         raise UnsafeOutboundURLError("URL has no host")
-    if parts.username or parts.password:
+    if parts.username is not None or parts.password is not None:
         raise UnsafeOutboundURLError("URL must not carry credentials")
     try:
         port = parts.port or _DEFAULT_PORTS[scheme]
@@ -72,6 +74,14 @@ async def ensure_public_http_url(url: str) -> None:
 
     if not addresses or not all(_is_public_ip(address) for address in addresses):
         raise UnsafeOutboundURLError("URL targets a non-public address")
+    return addresses[0]
+
+
+async def pin_outbound_request(request: httpx.Request) -> None:
+    """Pin one direct request while retaining the original Host header and TLS identity."""
+    address = await ensure_public_http_url(str(request.url))
+    request.extensions["sni_hostname"] = request.url.raw_host.decode("ascii")
+    request.url = request.url.copy_with(host=address)
 
 
 async def guard_outbound_request(request: httpx.Request) -> None:

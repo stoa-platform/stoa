@@ -42,7 +42,8 @@ impl RealBinders {
                 state.policy_registry.clone(),
             ),
             mcp: McpBinder::new(state.tool_registry.clone())
-                .with_credential_store(state.credential_store.clone()),
+                .with_credential_store(state.credential_store.clone())
+                .with_outbound_policy(state.outbound_policy.clone()),
         }
     }
 }

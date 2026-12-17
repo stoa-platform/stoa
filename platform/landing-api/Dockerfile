@@ -1,17 +1,17 @@
 # syntax=docker/dockerfile:1
 
 # Keep CPython 3.12 and its native dependencies on the same Debian release.
-FROM python:3.12-slim@sha256:b18b261e1b4974b4f321451ad5251ded85abb22c2b8b262da527dda1d031ab30 AS python-base
+FROM python:3.12-slim@sha256:b18b261e1b4974b4f321451ad5251ded85abb22c2b8b262da527dda1d031ab30 AS pythonbase
 
 # Isolate Poetry and its dependencies from the application.
-FROM python-base AS exporter
+FROM pythonbase AS exporter
 WORKDIR /app
 COPY requirements-poetry.txt ./
 RUN pip install --no-cache-dir --require-hashes -r requirements-poetry.txt
 COPY pyproject.toml poetry.lock ./
 RUN poetry export -f requirements.txt --output requirements.txt --without dev
 
-FROM python-base AS builder
+FROM pythonbase AS builder
 COPY --from=exporter /app/requirements.txt .
 RUN pip install --no-cache-dir --no-compile --require-hashes -r requirements.txt && \
     pip uninstall -y pip && \

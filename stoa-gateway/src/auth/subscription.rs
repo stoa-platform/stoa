@@ -35,6 +35,7 @@ pub struct SubscriptionInfo {
 pub struct SubscriptionValidator {
     cache: Cache<String, Cached<SubscriptionInfo>>,
     control_plane_url: String,
+    gateway_key: Option<String>,
     http_client: reqwest::Client,
 }
 
@@ -49,8 +50,14 @@ impl SubscriptionValidator {
         Self {
             cache,
             control_plane_url,
+            gateway_key: None,
             http_client,
         }
+    }
+
+    pub fn with_api_key(mut self, key: String) -> Self {
+        self.gateway_key = Some(key);
+        self
     }
 
     /// Validate that `oauth_client_id` has an active subscription for `api_id`.
@@ -103,9 +110,11 @@ impl SubscriptionValidator {
             self.control_plane_url
         );
 
-        let response = self
-            .http_client
-            .post(&url)
+        let mut request = self.http_client.post(&url);
+        if let Some(key) = &self.gateway_key {
+            request = request.header("X-Gateway-Key", key);
+        }
+        let response = request
             .json(&serde_json::json!({
                 "oauth_client_id": oauth_client_id,
                 "api_id": api_id

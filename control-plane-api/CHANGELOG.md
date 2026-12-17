@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.22.6](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.22.5...control-plane-api-v1.22.6) (2026-12-17)
+
+
+### Bug Fixes
+
+* address review findings (CAB-3034) ([d7cfbf9](https://github.com/stoa-platform/stoa/commit/d7cfbf910916358fedfeb2c48bcc861e961c6dbb))
+* **api:** bind application-key fallback and subscription creation to the application tenant and owner (CAB-3049) ([2832839](https://github.com/stoa-platform/stoa/commit/283283927310d4d2f1e3f2218dd1f2adb73af766))
+* **api:** let Portal consumers subscribe and call with an application key (CAB-3049) ([6dc6d5f](https://github.com/stoa-platform/stoa/commit/6dc6d5f8dad5ada28cc9e96822fe674a74602341))
+* **api:** let Portal consumers subscribe and call with an application key (CAB-3049) ([03345ce](https://github.com/stoa-platform/stoa/commit/03345ce67e6ba272e1f15cbc2956c9b0c03ec598))
+* **api:** omit internal fields from portal plans (CAB-3046) ([04aa3dc](https://github.com/stoa-platform/stoa/commit/04aa3dc0e07ba90772a3409d96b270ce80d14672))
+* **api:** omit internal fields from portal plans (CAB-3046) ([6117bc4](https://github.com/stoa-platform/stoa/commit/6117bc4c339362d23206c719c464eae95006c8ce))
+* **control-plane:** apply ticket acceptance criteria (CAB-3034) ([205cd7f](https://github.com/stoa-platform/stoa/commit/205cd7fd6ab93b99dbd2a0b9a22ab598734d133e))
+* **control-plane:** apply ticket acceptance criteria (CAB-3034) ([57c52a9](https://github.com/stoa-platform/stoa/commit/57c52a91cbb8dd580e420a831f96f27ae6e22e47))
+* **control-plane:** apply ticket acceptance criteria (CAB-3035) ([e0f57eb](https://github.com/stoa-platform/stoa/commit/e0f57ebdaaa8a34ff090e4c265f459c4230d803f))
+* **control-plane:** apply ticket acceptance criteria (CAB-3035) ([2cd5111](https://github.com/stoa-platform/stoa/commit/2cd5111e7bcdbd98363e9dbe1795119363420704))
+* **control-plane:** apply ticket acceptance criteria (CAB-3036) ([b16ec4b](https://github.com/stoa-platform/stoa/commit/b16ec4b9933d03dfffacca2e5e16417d7b59ee2d))
+* **control-plane:** apply ticket acceptance criteria (CAB-3036) ([a53500b](https://github.com/stoa-platform/stoa/commit/a53500ba19596630be07af2ed792661935fda463))
+* **control-plane:** apply ticket acceptance criteria (CAB-3036) ([e72569a](https://github.com/stoa-platform/stoa/commit/e72569a36e1768592fa157a9b55794e08afc5361))
+* **control-plane:** apply ticket acceptance criteria (CAB-3037) ([b787f35](https://github.com/stoa-platform/stoa/commit/b787f358e9ddb96fe57def85ae7455625ef64a69))
+* **control-plane:** apply ticket acceptance criteria (CAB-3037) ([60d08d9](https://github.com/stoa-platform/stoa/commit/60d08d92c1917a9830f48beedb3c8aafa92e0db5))
+* **control-plane:** apply ticket acceptance criteria (CAB-3050) ([1f3f2f4](https://github.com/stoa-platform/stoa/commit/1f3f2f4e85e0f713e7aff5e0d15615fc6ebc93e6))
+* **control-plane:** apply ticket acceptance criteria (CAB-3050) ([a077d53](https://github.com/stoa-platform/stoa/commit/a077d5397f3e064e0bea7818b2177ad7b937cde5))
+
 ## [1.22.5](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.22.4...control-plane-api-v1.22.5) (2026-12-15)
 
 

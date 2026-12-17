@@ -16,6 +16,7 @@ changes are covered by the version sections below and by the per-component
 
 ### Changed
 
+- Add a short "Your first contribution" path to `CONTRIBUTING.md`, a first-response target to `SUPPORT.md`, and replace expired or wrong Discord invite links with `discord.gostoa.dev`.
 - Clarify the public README with the API and agent gateway positioning, a focused access-control quickstart, deployment limits, and current CAB/Labs links.
 - Remove the deprecated configuration value for per-operation tool expansion. Use `STOA_TOOL_EXPANSION_MODE=per-op` to enable it (CAB-2729).
 

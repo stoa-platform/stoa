@@ -1,19 +1,10 @@
-# Council Stage 3 — Automated 4-axis Code Review
-# Runs scripts/council-review.sh on every PR in SHADOW MODE.
-# - Does NOT block merges (continue-on-error: true on the job)
-# - Posts review results as a PR comment (scores + 4 axes + blockers)
-# - Feature flag: set vars.COUNCIL_S3_ENABLED=false in repo variables to disable
-# - Kill-switch: secrets.ANTHROPIC_API_KEY missing → script exits 0 (no-op)
-#
-# Shadow mode window: 2-3 weeks. After metrics validation,
-# remove `continue-on-error: true` to promote to required check.
-
+# Council Stage 3 — advisory only. Review code comes exclusively from the base.
 name: Council Gate S3
 
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
 
 concurrency:
   group: council-gate-${{ github.event.pull_request.number }}
@@ -21,7 +12,6 @@ concurrency:
 
 permissions:
   contents: read
-  pull-requests: write
 
 jobs:
   council-review:
@@ -30,6 +20,7 @@ jobs:
     if: |
       vars.COUNCIL_S3_ENABLED != 'false' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft &&
       github.actor != 'dependabot[bot]' &&
       github.actor != 'claude[bot]' &&
       github.actor != 'github-actions[bot]'
@@ -38,154 +29,49 @@ jobs:
     continue-on-error: true  # SHADOW MODE — never blocks the PR
 
     steps:
-      - name: Checkout (full history for diff)
+      - name: Check out the trusted base only
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
 
-      - name: Install dependencies (jq, gitleaks, sqlite3, timeout)
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends jq sqlite3 coreutils
-          # gitleaks: use prebuilt binary from official releases
-          GITLEAKS_VERSION="8.18.4"
-          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
-            | sudo tar -xz -C /usr/local/bin gitleaks
-          gitleaks version
-
-      - name: Download Trivy report (best-effort)
-        id: trivy-download
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: trivy-report
-          path: .
-
-      - name: Compute diff range
-        id: range
-        run: |
-          BASE_SHA="${{ github.event.pull_request.base.sha }}"
-          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
-          {
-            echo "base=${BASE_SHA}"
-            echo "head=${HEAD_SHA}"
-            echo "range=${BASE_SHA}..${HEAD_SHA}"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Extract ticket ID from branch/title
-        id: ticket
+      # The head is a Git object for diffing only. Never load PR artifacts.
+      - name: Verify the range and scan the patch before review
         env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
         run: |
-          # Try branch first (e.g. feat/topic-description), then title
-          TICKET=$(echo "${PR_BRANCH}" | grep -oiE 'cab-[0-9]+' | head -1 | tr '[:lower:]' '[:upper:]')
-          if [ -z "$TICKET" ]; then
-            TICKET=$(echo "${PR_TITLE}" | grep -oiE 'cab-[0-9]+' | head -1 | tr '[:lower:]' '[:upper:]')
-          fi
-          echo "id=${TICKET}" >> "$GITHUB_OUTPUT"
-          echo "Detected ticket: ${TICKET:-<none>}"
+          test "$(git rev-parse HEAD)" = "$BASE"
+          git diff --no-ext-diff --no-textconv "$BASE...$HEAD_SHA" -- > "$RUNNER_TEMP/review.patch"
+          mkdir "$RUNNER_TEMP/scanner"
+          cd "$RUNNER_TEMP/scanner"
+          curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz -o scanner.tgz
+          echo 'a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb  scanner.tgz' | sha256sum -c -
+          tar -xzf scanner.tgz gitleaks
+          ./gitleaks stdin --redact --no-banner < "$RUNNER_TEMP/review.patch" > /dev/null 2>&1
+          echo "$RUNNER_TEMP/scanner" >> "$GITHUB_PATH"
 
       - name: Run Council S3 Review
-        id: council
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
-          COUNCIL_HISTORY_FILE: ${{ github.workspace }}/council-history.jsonl
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          COUNCIL_HISTORY_FILE: ${{ runner.temp }}/council-history.jsonl
+        shell: bash
         run: |
           if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
             echo "::warning::ANTHROPIC_API_KEY not set — skipping Council S3 (no-op)"
-            echo '{"status":"SKIPPED","reason":"no_api_key"}' > council-summary.json
             exit 0
           fi
 
-          TICKET_FLAG=()
-          if [ -n "${{ steps.ticket.outputs.id }}" ]; then
-            TICKET_FLAG=(--ticket "${{ steps.ticket.outputs.id }}")
-          fi
-
-          TRIVY_FLAG=()
-          if [ -f trivy-report.json ]; then
-            TRIVY_FLAG=(--trivy-report trivy-report.json)
-          fi
-
-          set +e
-          ./scripts/council-review.sh \
-            --diff "${{ steps.range.outputs.range }}" \
-            "${TICKET_FLAG[@]}" \
-            "${TRIVY_FLAG[@]}"
-          SCRIPT_EXIT=$?
-          set -e
-
-          echo "script_exit=${SCRIPT_EXIT}" >> "$GITHUB_OUTPUT"
-
-          # Extract the last entry from council-history.jsonl for PR comment
-          if [ -f council-history.jsonl ]; then
-            tail -1 council-history.jsonl > council-summary.json
-          else
-            echo '{"status":"ERROR","reason":"no_history_file"}' > council-summary.json
-          fi
-
-          cat council-summary.json
-
-      - name: Post results to PR
-        if: always()
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-        with:
-          script: |
-            const fs = require('fs');
-            if (!fs.existsSync('council-summary.json')) {
-              core.info('No summary file — skipping PR comment');
-              return;
-            }
-            const summary = JSON.parse(fs.readFileSync('council-summary.json', 'utf8'));
-            const status = summary.status || 'UNKNOWN';
-            const score = summary.global_score ?? summary.score ?? 'n/a';
-            const diffLines = summary.diff_lines ?? 'n/a';
-            const dbFresh = summary.db_fresh ?? true;
-            const cost = summary.cost_eur ?? 'n/a';
-            const duration = summary.duration_ms ?? 'n/a';
-            const axes = summary.axes || {};
-            const axisScore = (name) => (axes[name] && axes[name].score != null) ? axes[name].score : '—';
-            const emoji = {
-              APPROVED: '✅', REWORK: '⚠️', SKIPPED: '⏭️',
-              BYPASSED: '🔕', ERROR: '🚨',
-            }[status] || '❓';
-            const dbWarning = dbFresh === false
-              ? '\n\n> ⚠️ **DB stale** — `docs/internal/stoa-impact.db` > 7 days old, `contract_impact` axis skipped. Score computed over 3 axes only.'
-              : '';
-            const body = [
-              `## ${emoji} Council Stage 3 — ${status}`,
-              '',
-              `**Global score**: \`${score}\`  ·  **Diff**: ${diffLines} lines  ·  **Cost**: €${cost}  ·  **Duration**: ${duration}ms`,
-              '',
-              '| Axis | Score |',
-              '|------|-------|',
-              `| Conformance (plan↔code) | \`${axisScore('conformance')}\` |`,
-              `| Dette technique | \`${axisScore('debt')}\` |`,
-              `| Surface d'attaque | \`${axisScore('attack_surface')}\` |`,
-              `| Impact contracts | \`${axisScore('contract_impact')}\` |`,
-              dbWarning,
-              '',
-              `<sub>🌑 **Shadow mode** — non-blocking. Kill-switch: \`vars.COUNCIL_S3_ENABLED=false\` in repo variables.`,
-              `[workflow source](https://github.com/${context.repo.owner}/${context.repo.repo}/blob/main/.github/workflows/council-gate.yml)</sub>`,
-            ].join('\n');
-            try {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: context.issue.number,
-                body,
-              });
-            } catch (err) {
-              core.warning(`Failed to post PR comment: ${err.message}`);
-            }
-
-      - name: Upload council-history.jsonl artifact
-        if: always() && hashFiles('council-history.jsonl') != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: council-history-pr-${{ github.event.pull_request.number }}
-          path: council-history.jsonl
-          retention-days: 30
+          # Do not publish model text, history, or diagnostics from the script.
+          rc=0
+          ./scripts/council-review.sh --diff "$BASE...$HEAD_SHA" >/dev/null 2>&1 || rc=$?
+          case "$rc" in
+            0) result="completed" ;;
+            1) result="rework" ;;
+            *) echo "::warning::Council unavailable. Human review required."; exit "$rc" ;;
+          esac
+          echo "Council (advisory only): $result. Human review required." >> "$GITHUB_STEP_SUMMARY"

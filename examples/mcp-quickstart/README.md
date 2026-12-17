@@ -32,6 +32,7 @@ The official quickstart binds these services to loopback:
 ```bash
 export STOA_REPO="$HOME/src/stoa"
 
+umask 077   # .env is created readable by you only
 cat > "$STOA_REPO/quickstart/.env" <<EOF
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
 KC_BOOTSTRAP_ADMIN_PASSWORD=$(openssl rand -hex 24)

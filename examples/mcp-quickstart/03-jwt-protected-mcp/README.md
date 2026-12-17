@@ -25,5 +25,5 @@ cd "$STOA_REPO/quickstart"
 set -a
 . ./.env
 set +a
-curl -sS -X DELETE http://127.0.0.1:8081/admin/contracts/quickstart:jwt-mcp -H "authorization: Bearer $STOA_ADMIN_API_TOKEN"
+printf 'authorization: Bearer %s\n' "$STOA_ADMIN_API_TOKEN" | curl -sS -X DELETE http://127.0.0.1:8081/admin/contracts/quickstart:jwt-mcp -H @-
 ```

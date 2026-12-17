@@ -55,11 +55,13 @@ GOOS=linux GOARCH="$(go env GOARCH)" CGO_ENABLED=0 go -C stoa-go build -o stoact
 docker build -f stoa-go/Dockerfile -t stoactl:local stoa-go
 ```
 
-Start the locally tagged stoactl image and pass the `version` command:
+The image entrypoint is `stoactl`. The image is built locally, so it has no registry digest. Print its local image ID:
 
 ```bash
-docker run --rm stoactl:local version
+docker image inspect --format '{{.Id}}' stoactl:local
 ```
+
+Start a container from that image ID and pass a subcommand such as `version`.
 
 ## Quick Start
 

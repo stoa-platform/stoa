@@ -23,9 +23,9 @@ cat "$bad_body"
 echo
 rm -f "$bad_body"
 
-token="$(fetch_client_credentials_token)"
+auth_header="$(fetch_client_credentials_token)"
 good_body="$(mktemp)"
-good_code="$(curl -sS --max-time 20 -o "$good_body" -w '%{http_code}' -X POST "$GATEWAY_URL/mcp" -H 'accept: application/json, text/event-stream' -H 'content-type: application/json' -H "authorization: Bearer $token" --data "$payload" || true)"
+good_code="$(curl -sS --max-time 20 -o "$good_body" -w '%{http_code}' -X POST "$GATEWAY_URL/mcp" -H 'accept: application/json, text/event-stream' -H 'content-type: application/json' -H @"$auth_header" --data "$payload" || true)"
 echo "POST /mcp with valid token $good_code"
 cat "$good_body"
 echo

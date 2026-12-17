@@ -1,14 +1,30 @@
 #!/usr/bin/env bash
 set -euo pipefail
 set +x
+# Files created by these examples (headers, secrets, response bodies) are private to the user.
+umask 077
 
 STACK_DIR="${STACK_DIR:-}"
 GATEWAY_URL="${GATEWAY_URL:-http://127.0.0.1:8081}"
 CONTROL_PLANE_URL="${CONTROL_PLANE_URL:-http://127.0.0.1:8000}"
 KEYCLOAK_URL="${KEYCLOAK_URL:-http://127.0.0.1:8080}"
-REALM="${REALM:-quickstart}"
-CLIENT_ID="${CLIENT_ID:-quickstart-caller}"
 TENANT_ID="${TENANT_ID:-quickstart}"
+
+# The examples delete and recreate a Keycloak client. That is only allowed on the
+# demo realm and client created by quickstart/verify.sh, never on another one.
+QS_DEMO_REALM="quickstart"
+QS_DEMO_CLIENT_ID="quickstart-caller"
+if [[ -n "${REALM:-}" && "$REALM" != "$QS_DEMO_REALM" ]] || [[ -n "${CLIENT_ID:-}" && "$CLIENT_ID" != "$QS_DEMO_CLIENT_ID" ]]; then
+  echo "REALM and CLIENT_ID are fixed to $QS_DEMO_REALM / $QS_DEMO_CLIENT_ID for these examples. Unset them and retry." >&2
+  exit 1
+fi
+REALM="$QS_DEMO_REALM"
+CLIENT_ID="$QS_DEMO_CLIENT_ID"
+readonly QS_DEMO_REALM QS_DEMO_CLIENT_ID REALM CLIENT_ID
+
+# Private scratch directory for header and credential files, removed on exit.
+QS_PRIVATE_DIR="$(mktemp -d)"
+trap 'rm -rf "$QS_PRIVATE_DIR"' EXIT
 
 require_stoa_repo() {
   if [[ -z "${STOA_REPO:-}" ]]; then
@@ -91,44 +107,68 @@ kc_login() {
   dc exec -T keycloak sh -eu -c 'set +x; export KC_CLI_PASSWORD="${KC_BOOTSTRAP_ADMIN_PASSWORD:?missing bootstrap credential}"; exec /opt/keycloak/bin/kcadm.sh config credentials --server http://127.0.0.1:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME"' >/dev/null
 }
 
-recreate_quickstart_caller() {
-  local existing_id client_secret protocol_mappers
-  kc_login
-  existing_id="$(dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get clients -r "$REALM" -q "clientId=$CLIENT_ID" --fields id --format csv --noquotes 2>/dev/null | tr -d '\r' | awk 'NF && $0 != "id" { print; exit }' || true)"
-  if [[ -n "$existing_id" ]]; then
-    dc exec -T keycloak /opt/keycloak/bin/kcadm.sh delete "clients/$existing_id" -r "$REALM" >/dev/null
-  fi
-  client_secret="$(openssl rand -hex 24)"
-  protocol_mappers='[{"name":"quickstart-gateway-audience","protocol":"openid-connect","protocolMapper":"oidc-audience-mapper","config":{"included.custom.audience":"stoa-mcp-gateway","access.token.claim":"true","id.token.claim":"false"}},{"name":"quickstart-tenant","protocol":"openid-connect","protocolMapper":"oidc-hardcoded-claim-mapper","config":{"claim.name":"tenant_id","claim.value":"quickstart","jsonType.label":"String","access.token.claim":"true","id.token.claim":"false"}}]'
-  printf '{"secret":"%s"}\n' "$client_secret" | dc exec -T keycloak /opt/keycloak/bin/kcadm.sh create clients -r "$REALM" -f - -s "clientId=$CLIENT_ID" -s serviceAccountsEnabled=true -s publicClient=false -s standardFlowEnabled=false -s directAccessGrantsEnabled=false -s protocol=openid-connect -s "protocolMappers=$protocol_mappers" >/dev/null
-  printf '%s' "$client_secret"
+# write_bearer_header FILE VALUE: store an authorization header in a 0600 file so
+# that the bearer value never appears in a curl command line (visible in ps).
+write_bearer_header() {
+  printf 'authorization: Bearer %s\n' "$2" >"$1"
 }
 
-get_quickstart_caller_secret() {
+# Recreate the demo client and write its new credential to the file given as $1.
+recreate_quickstart_caller() {
+  local cred_file="$1" existing_id protocol_mappers
+  [[ "$REALM" == "$QS_DEMO_REALM" && "$CLIENT_ID" == "$QS_DEMO_CLIENT_ID" ]] || { echo "Refusing to touch a non-demo Keycloak client." >&2; return 1; }
+  kc_login
+  existing_id="$(dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get clients -r "$QS_DEMO_REALM" -q "clientId=$QS_DEMO_CLIENT_ID" --fields id --format csv --noquotes 2>/dev/null | tr -d '\r' | awk 'NF && $0 != "id" { print; exit }' || true)"
+  if [[ -n "$existing_id" ]]; then
+    dc exec -T keycloak /opt/keycloak/bin/kcadm.sh delete "clients/$existing_id" -r "$QS_DEMO_REALM" >/dev/null
+  fi
+  openssl rand -hex 24 >"$cred_file"
+  protocol_mappers='[{"name":"quickstart-gateway-audience","protocol":"openid-connect","protocolMapper":"oidc-audience-mapper","config":{"included.custom.audience":"stoa-mcp-gateway","access.token.claim":"true","id.token.claim":"false"}},{"name":"quickstart-tenant","protocol":"openid-connect","protocolMapper":"oidc-hardcoded-claim-mapper","config":{"claim.name":"tenant_id","claim.value":"quickstart","jsonType.label":"String","access.token.claim":"true","id.token.claim":"false"}}]'
+  # The credential reaches kcadm on stdin (-f -), not as an argument.
+  printf '{"secret":"%s"}\n' "$(<"$cred_file")" | dc exec -T keycloak /opt/keycloak/bin/kcadm.sh create clients -r "$QS_DEMO_REALM" -f - -s "clientId=$QS_DEMO_CLIENT_ID" -s serviceAccountsEnabled=true -s publicClient=false -s standardFlowEnabled=false -s directAccessGrantsEnabled=false -s protocol=openid-connect -s "protocolMappers=$protocol_mappers" >/dev/null
+}
+
+# Write the demo client credential to the file given as $1.
+load_quickstart_caller_credential() {
+  local cred_file="$1"
   if [[ -n "${QUICKSTART_CALLER_CLIENT_SECRET:-}" ]]; then
-    printf '%s' "$QUICKSTART_CALLER_CLIENT_SECRET"
+    printf '%s' "$QUICKSTART_CALLER_CLIENT_SECRET" >"$cred_file"
     return 0
   fi
-  recreate_quickstart_caller
+  recreate_quickstart_caller "$cred_file"
 }
 
+# Get a client-credentials token for the demo client and print the path of a
+# 0600 header file that holds "authorization: Bearer <token>".
+# Use it with: curl -H @"$auth_header" ...
 fetch_client_credentials_token() {
-  local client_secret token_json access_token
-  client_secret="$(get_quickstart_caller_secret)"
-  token_json="$(curl -sS --max-time 20 -X POST "$KEYCLOAK_URL/realms/$REALM/protocol/openid-connect/token" -H 'content-type: application/x-www-form-urlencoded' --data-urlencode 'grant_type=client_credentials' --data-urlencode "client_id=$CLIENT_ID" --data-urlencode "client_secret=$client_secret")"
-  access_token="$(printf '%s' "$token_json" | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')"
-  if [[ -z "$access_token" ]]; then
+  local cred_file="$QS_PRIVATE_DIR/caller.cred" header_file="$QS_PRIVATE_DIR/caller.header" token_json
+  load_quickstart_caller_credential "$cred_file"
+  # The form, credential included, is sent on stdin (--data-binary @-), not as an argument.
+  token_json="$(printf 'grant_type=client_credentials&client_id=%s&client_secret=%s' "$QS_DEMO_CLIENT_ID" "$(<"$cred_file")" \
+    | curl -sS --max-time 20 -X POST "$KEYCLOAK_URL/realms/$QS_DEMO_REALM/protocol/openid-connect/token" -H 'content-type: application/x-www-form-urlencoded' --data-binary @-)"
+  rm -f "$cred_file"
+  # Write the header file straight from the response: the token is never held in a variable.
+  printf '%s' "$token_json" | sed -n 's/.*"access_token" *: *"\([^"]*\)".*/authorization: Bearer \1/p' >"$header_file"
+  if [[ ! -s "$header_file" ]]; then
     echo "Token request did not return an access token." >&2
     return 1
   fi
-  printf '%s' "$access_token"
+  printf '%s' "$header_file"
+}
+
+admin_header_file() {
+  local header_file="$QS_PRIVATE_DIR/admin.header"
+  require_admin_token
+  write_bearer_header "$header_file" "$STOA_ADMIN_API_TOKEN"
+  printf '%s' "$header_file"
 }
 
 admin_contract_upsert() {
-  local file="$1" code body
-  require_admin_token
+  local file="$1" code body admin_header
+  admin_header="$(admin_header_file)"
   body="$(mktemp)"
-  code="$(curl -sS --max-time 20 -o "$body" -w '%{http_code}' -X POST "$GATEWAY_URL/admin/contracts" -H "authorization: Bearer $STOA_ADMIN_API_TOKEN" -H 'content-type: application/json' --data @"$file")"
+  code="$(curl -sS --max-time 20 -o "$body" -w '%{http_code}' -X POST "$GATEWAY_URL/admin/contracts" -H @"$admin_header" -H 'content-type: application/json' --data @"$file")"
   if [[ "$code" != "200" && "$code" != "201" ]]; then
     cat "$body" >&2
     rm -f "$body"
@@ -139,17 +179,19 @@ admin_contract_upsert() {
 }
 
 delete_contract() {
-  local key="$1"
-  require_admin_token
-  curl -sS --max-time 20 -X DELETE "$GATEWAY_URL/admin/contracts/$key" -H "authorization: Bearer $STOA_ADMIN_API_TOKEN" >/dev/null
+  local key="$1" admin_header
+  admin_header="$(admin_header_file)"
+  curl -sS --max-time 20 -X DELETE "$GATEWAY_URL/admin/contracts/$key" -H @"$admin_header" >/dev/null
 }
 
+# mcp_call HEADER_FILE PAYLOAD: HEADER_FILE comes from fetch_client_credentials_token
+# (pass "" to call without a token).
 mcp_call() {
-  local token="$1" payload="$2"
+  local header_file="$1" payload="$2"
   local -a auth
   auth=()
-  if [[ -n "$token" ]]; then
-    auth=(-H "authorization: Bearer $token")
+  if [[ -n "$header_file" ]]; then
+    auth=(-H @"$header_file")
   fi
   curl -sS --max-time 20 -X POST "$GATEWAY_URL/mcp" -H 'accept: application/json, text/event-stream' -H 'content-type: application/json' "${auth[@]}" --data "$payload"
 }

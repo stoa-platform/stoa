@@ -7,12 +7,12 @@ source "$SCRIPT_DIR/../common/lib.sh"
 
 setup_example
 admin_contract_upsert "$SCRIPT_DIR/contract.json"
-token="$(fetch_client_credentials_token)"
+auth_header="$(fetch_client_credentials_token)"
 
 echo "initialize"
-mcp_call "$token" '{"jsonrpc":"2.0","id":"init-1","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"stoa-quickstart","version":"0.1.0"}}}'
+mcp_call "$auth_header" '{"jsonrpc":"2.0","id":"init-1","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"stoa-quickstart","version":"0.1.0"}}}'
 echo
 
 echo "tools/list"
-mcp_call "$token" '{"jsonrpc":"2.0","id":"list-1","method":"tools/list","params":{}}'
+mcp_call "$auth_header" '{"jsonrpc":"2.0","id":"list-1","method":"tools/list","params":{}}'
 echo

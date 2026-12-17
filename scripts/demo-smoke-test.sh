@@ -412,24 +412,37 @@ at2_provision_route() {
         return 1
     fi
 
-    local body filters gateway_instance_id="" gateway_name page=1 target_count=0 page_targets
+    local body filters gateway_instance_id="" gateway_name page=1 target_count=0 page_targets page_match
     filters="$(jq -nr --arg env "$DEMO_DEPLOY_ENV" --arg tenant "$TENANT_ID" \
         '"environment=\($env | @uri)&tenant_id=\($tenant | @uri)"')"
     while :; do
         http_call GET "${API_URL}/v1/admin/gateways?${filters}&page_size=100&page=${page}"
-        [[ "$HTTP_STATUS" == "200" ]] || break
-        gateway_instance_id="$(jq -r --arg name "$GATEWAY_ID" \
-            '.items[]? | select(.name == $name and .enabled != false) | .id | strings' <<< "$HTTP_BODY")"
-        [[ -z "$gateway_instance_id" ]] || break
+        # Without inventory access, let lifecycle resolve the environment. Never use a partial match.
+        if [[ "$HTTP_STATUS" != "200" ]]; then
+            [[ "$page" == 1 ]] && break
+            record "AT-2" "FAIL" "incomplete gateway inventory for ${DEMO_DEPLOY_ENV} (page ${page}, HTTP=${HTTP_STATUS})"
+            return 1
+        fi
+        if ! page_match="$(jq -er --arg name "$GATEWAY_ID" --argjson page "$page" '
+            select($page == 1 or (.page == $page and (.items | type) == "array"))
+            | [.items[]? | select(.name == $name and .enabled != false) | .id | strings]
+            | join("\n")' <<< "$HTTP_BODY")"; then
+            record "AT-2" "FAIL" "invalid gateway inventory on page ${page}"
+            return 1
+        fi
+        if [[ -n "$page_match" ]]; then
+            if [[ -n "$gateway_instance_id" || "$page_match" == *$'\n'* ]]; then
+                record "AT-2" "FAIL" "multiple enabled gateways named ${GATEWAY_ID} in ${DEMO_DEPLOY_ENV}"
+                return 1
+            fi
+            gateway_instance_id="$page_match"
+        fi
         page_targets="$(jq -r '[.items[]? | select(.enabled != false)] | length' <<< "$HTTP_BODY")" || break
         target_count=$((target_count + page_targets))
         jq -e --argjson page "$page" '.page == $page and .total > (.page * .page_size)' <<< "$HTTP_BODY" >/dev/null || break
         page=$((page + 1))
     done
-    if [[ "$gateway_instance_id" == *$'\n'* ]]; then
-        record "AT-2" "FAIL" "multiple enabled gateways named ${GATEWAY_ID} in ${DEMO_DEPLOY_ENV}"
-        return 1
-    elif [[ -z "$gateway_instance_id" && "$target_count" -gt 1 ]]; then
+    if [[ -z "$gateway_instance_id" && "$target_count" -gt 1 ]]; then
         record "AT-2" "FAIL" "multiple gateways in ${DEMO_DEPLOY_ENV}; set GATEWAY_ID to a matching name"
         return 1
     fi

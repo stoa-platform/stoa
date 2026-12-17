@@ -127,13 +127,13 @@ The DCO is:
 - **Standard**: Used by Linux, Kubernetes, and many CNCF projects
 - **Compatible**: Works with Apache 2.0 licensing
 
-## CI Enforcement
+## How Sign-off Is Verified
 
-All pull requests are automatically checked for DCO compliance. If your PR fails the DCO check:
+Sign-off is mandatory. Maintainers verify the `Signed-off-by` trailer on each commit during pull request review.
 
-1. Ensure all commits have the `Signed-off-by` line
-2. Follow the instructions above to fix unsigned commits
-3. Push the updated commits
+No pull request check verifies the trailer today. The `DCO Check` workflow was removed on 2026-03-05 (#1467). The required `Verify Signed Commits` check verifies commit signatures (GPG or SSH) only.
+
+If you missed a sign-off, follow the instructions above to add the `Signed-off-by` line to each affected commit, then push the updated commits.
 
 ## Questions?
 

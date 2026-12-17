@@ -97,9 +97,7 @@ class TestOpenAPIContract:
         removed = snapshot_paths - live_paths
 
         assert not added and not removed, (
-            f"API paths changed. Update the snapshot.\n"
-            f"  Added: {sorted(added)[:10]}\n"
-            f"  Removed: {sorted(removed)[:10]}"
+            f"API paths changed. Update the snapshot.\n  Added: {sorted(added)[:10]}\n  Removed: {sorted(removed)[:10]}"
         )
 
     @pytest.mark.skip(
@@ -205,6 +203,20 @@ class TestOpenAPIContract:
         ):
             assert snapshot["components"]["schemas"][name] == live["components"]["schemas"][name], name
 
+    def test_regression_cab_2766_internal_audit_excluded_from_public_contract(self) -> None:
+        """Keep internal audit emission and its request model out of the public snapshot."""
+        snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        assert isinstance(snapshot, dict)
+        paths = snapshot["paths"]
+        components = snapshot["components"]
+        assert isinstance(paths, dict)
+        assert isinstance(components, dict)
+        schemas = components["schemas"]
+        assert isinstance(schemas, dict)
+
+        assert "/v1/internal/audit/emit" not in paths, "The public snapshot includes /v1/internal/audit/emit"
+        assert "AuditEmitRequest" not in schemas, "The public snapshot includes AuditEmitRequest"
+
     def test_regression_cab_2766_tool_permissions_artifact_in_snapshot(self) -> None:
         snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
         live = self._get_live_schema()
@@ -304,7 +316,7 @@ class TestOpenAPIContract:
             props = set(schemas[schema_name].get("properties", {}).keys())
             for field in required_fields:
                 assert field in props, (
-                    f"Required field '{field}' missing from schema '{schema_name}'. " f"Available: {sorted(props)[:15]}"
+                    f"Required field '{field}' missing from schema '{schema_name}'. Available: {sorted(props)[:15]}"
                 )
 
     def test_openapi_schema_field_types_stable(self):
@@ -376,9 +388,9 @@ class TestCAB2159BackendGaps:
         to ``AdminApplicationResponse`` so only one class owns the short name.
         """
         schemas = self._get_schemas()
-        assert (
-            "ApplicationResponse" in schemas
-        ), "ApplicationResponse missing — portal class must own the canonical name"
+        assert "ApplicationResponse" in schemas, (
+            "ApplicationResponse missing — portal class must own the canonical name"
+        )
         assert "AdminApplicationResponse" in schemas, (
             "AdminApplicationResponse missing — admin router class must be renamed "
             "to free the canonical name for portal"
@@ -386,8 +398,7 @@ class TestCAB2159BackendGaps:
         # Namespaced aliases must NOT leak — they are the symptom of the collision
         namespaced = [k for k in schemas if k.startswith("src__routers__") and "ApplicationResponse" in k]
         assert not namespaced, (
-            f"Namespaced ApplicationResponse variants still present: {namespaced}. "
-            "Both class names must be distinct."
+            f"Namespaced ApplicationResponse variants still present: {namespaced}. Both class names must be distinct."
         )
 
     # ---------------------------------------------------------------------
@@ -415,7 +426,7 @@ class TestCAB2159BackendGaps:
 
         for field in ("gateway_type", "mode", "status", "source"):
             assert _has_enum(props.get(field, {})), (
-                f"GatewayInstanceResponse.{field} must be Literal[...] not plain str. " f"Current: {props.get(field)}"
+                f"GatewayInstanceResponse.{field} must be Literal[...] not plain str. Current: {props.get(field)}"
             )
 
     # ---------------------------------------------------------------------
@@ -428,7 +439,7 @@ class TestCAB2159BackendGaps:
         props = ar.get("properties", {})
         for field in ("created_at", "updated_at", "audience"):
             assert field in props, (
-                f"APIResponse.{field} missing — UI consumes all three " f"(see control-plane-ui/rewrite-bugs.md BUG-4)"
+                f"APIResponse.{field} missing — UI consumes all three (see control-plane-ui/rewrite-bugs.md BUG-4)"
             )
 
     def test_bug4_api_response_audience_is_enum(self):

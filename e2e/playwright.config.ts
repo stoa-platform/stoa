@@ -2,7 +2,6 @@ import { defineConfig, devices } from '@playwright/test';
 import { defineBddConfig } from 'playwright-bdd';
 import * as dotenv from 'dotenv';
 import { mkdtempSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { basename, join, relative, resolve, sep } from 'node:path';
 
 const evidenceDir = process.env.PI2_EVIDENCE_DIR;
@@ -44,15 +43,6 @@ function prepareProof() {
 }
 
 const run = composeRequested ? prepareProof() : process.env.TEST_WORKER_INDEX && process.env.PI2_PLAYWRIGHT_RUN;
-// Remove when playwright-bdd no longer calls esm.registerESMLoader during generation and worker setup.
-const load = createRequire(import.meta.url);
-if ((process.env.PLAYWRIGHT_BDD_GEN || run) && load('playwright-bdd/package.json').version === '8.5.1') {
-  const pw = load('playwright/package.json');
-  if (pw.version !== '1.65.2' || !pw.exports?.['./lib/common']) throw new Error('Review Playwright 1.65.2 ESM adapter');
-  const common = load('playwright/lib/common');
-  if (typeof common.transform?.installTransformIfNeeded !== 'function') throw new Error('Missing Playwright ESM transform');
-  common.esm ??= { registerESMLoader: common.transform.installTransformIfNeeded };
-}
 
 const testDir = defineBddConfig({
   features: 'features/**/*.feature',

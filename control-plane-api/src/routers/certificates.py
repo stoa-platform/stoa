@@ -10,8 +10,14 @@ Provides endpoints for validating client certificates for mTLS subscriptions.
 
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, status
+from fastapi.params import Form
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
+from starlette.types import Message, Receive, Scope, Send
+
+from ..auth import get_current_user
+from ..middleware.rate_limit import limit_subscription
 
 # Import cryptography for certificate parsing
 try:
@@ -26,7 +32,35 @@ try:
 except ImportError:
     CRYPTOGRAPHY_AVAILABLE = False
 
-router = APIRouter(prefix="/v1/certificates", tags=["certificates"])
+MAX_CERTIFICATE_BYTES = 1024 * 1024
+MULTIPART_OVERHEAD_BYTES = 8 * 1024
+
+
+class CertificateRoute(APIRoute):
+    """Bound the stream before FastAPI buffers JSON or spools multipart files."""
+
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if self.body_field is None:
+            return await super().handle(scope, receive, send)
+
+        remaining = MAX_CERTIFICATE_BYTES
+        if isinstance(self.body_field.field_info, Form):
+            remaining += MULTIPART_OVERHEAD_BYTES
+
+        async def bounded_receive() -> Message:
+            nonlocal remaining
+            message = await receive()
+            remaining -= len(message.get("body", b""))
+            if remaining < 0:
+                raise HTTPException(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail="Certificate request too large"
+                )
+            return message
+
+        await super().handle(scope, bounded_receive, send)
+
+
+router = APIRouter(prefix="/v1/certificates", tags=["certificates"], route_class=CertificateRoute)
 
 # Warning threshold for certificate expiration (days)
 EXPIRY_WARNING_DAYS = 30
@@ -145,7 +179,11 @@ def _parse_certificate(pem_data: str) -> tuple[CertificateInfo | None, list[str]
             pass
 
         # Get signature algorithm
-        sig_algo = cert.signature_algorithm_oid._name if hasattr(cert.signature_algorithm_oid, "_name") else str(cert.signature_algorithm_oid)
+        sig_algo = (
+            cert.signature_algorithm_oid._name
+            if hasattr(cert.signature_algorithm_oid, "_name")
+            else str(cert.signature_algorithm_oid)
+        )
 
         cert_info = CertificateInfo(
             subject=_format_name(cert.subject),
@@ -174,10 +212,12 @@ def _parse_certificate(pem_data: str) -> tuple[CertificateInfo | None, list[str]
 @router.post(
     "/validate",
     response_model=CertificateValidationResponse,
+    dependencies=[Depends(get_current_user)],
     summary="Validate a PEM certificate",
     description="Parse and validate a PEM-encoded X.509 certificate. Returns certificate details and validation status.",
 )
-async def validate_certificate(request: CertificateValidationRequest) -> CertificateValidationResponse:
+@limit_subscription()
+async def validate_certificate(request: Request, body: CertificateValidationRequest) -> CertificateValidationResponse:
     """
     Validate a PEM-encoded certificate.
 
@@ -195,7 +235,7 @@ async def validate_certificate(request: CertificateValidationRequest) -> Certifi
             detail="Certificate validation not available: cryptography library not installed",
         )
 
-    cert_info, errors, warnings = _parse_certificate(request.pem_data)
+    cert_info, errors, warnings = _parse_certificate(body.pem_data)
 
     return CertificateValidationResponse(
         valid=cert_info is not None and len(errors) == 0,
@@ -208,10 +248,12 @@ async def validate_certificate(request: CertificateValidationRequest) -> Certifi
 @router.post(
     "/upload",
     response_model=CertificateValidationResponse,
+    dependencies=[Depends(get_current_user)],
     summary="Upload and validate a certificate file",
     description="Upload a .pem or .crt file for validation.",
 )
-async def upload_certificate(file: UploadFile) -> CertificateValidationResponse:
+@limit_subscription()
+async def upload_certificate(request: Request, file: UploadFile) -> CertificateValidationResponse:
     """
     Upload and validate a certificate file (.pem or .crt).
     """
@@ -220,6 +262,18 @@ async def upload_certificate(file: UploadFile) -> CertificateValidationResponse:
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail="Certificate validation not available: cryptography library not installed",
         )
+
+    # Check the file separately from its multipart envelope.
+    try:
+        content = await file.read(MAX_CERTIFICATE_BYTES + 1)
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to read file: {e!s}",
+        )
+
+    if len(content) > MAX_CERTIFICATE_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail="Certificate file too large")
 
     # Validate file extension
     if file.filename:
@@ -231,19 +285,12 @@ async def upload_certificate(file: UploadFile) -> CertificateValidationResponse:
                 detail=f"Invalid file extension. Allowed: {', '.join(allowed_extensions)}",
             )
 
-    # Read file content
     try:
-        content = await file.read()
         pem_data = content.decode("utf-8")
     except UnicodeDecodeError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid file encoding. Certificate must be PEM-encoded (base64 text).",
-        )
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Failed to read file: {e!s}",
         )
 
     cert_info, errors, warnings = _parse_certificate(pem_data)

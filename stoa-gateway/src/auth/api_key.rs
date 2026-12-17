@@ -11,7 +11,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use moka::sync::Cache;
+use moka::{future::Cache as AsyncCache, sync::Cache};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -63,10 +63,31 @@ fn fingerprint(key: &hmac::Key, api_key: &str) -> [u8; 32] {
         .expect("SHA-256 tag length")
 }
 
+const REJECTION_TTL: Duration = Duration::from_secs(5);
+const REJECTION_CAPACITY: u64 = 1_024;
+
+#[derive(Clone)]
+enum ValidationOutcome {
+    Accepted(Cached<ApiKeyInfo>),
+    Rejected,
+}
+
+impl ValidationOutcome {
+    fn into_result(self) -> Result<ApiKeyInfo, ApiKeyError> {
+        match self {
+            Self::Accepted(entry) if entry.is_live() => Ok(entry.value),
+            Self::Accepted(_) => Err(ApiKeyError::InactiveSubscription),
+            Self::Rejected => Err(ApiKeyError::Invalid),
+        }
+    }
+}
+
 /// API Key validator with caching
 pub struct ApiKeyValidator {
     cache_key: CacheKey,
     cache: Cache<[u8; 32], Cached<ApiKeyInfo>>,
+    rejections: Cache<[u8; 32], ()>,
+    in_flight: AsyncCache<[u8; 32], ValidationOutcome>,
     standalone: bool,
     control_plane_url: String,
     http_client: reqwest::Client,
@@ -92,6 +113,12 @@ impl ApiKeyValidator {
         Self {
             cache_key,
             cache,
+            rejections: Cache::builder()
+                .max_capacity(REJECTION_CAPACITY)
+                .time_to_live(REJECTION_TTL)
+                .build(),
+            // Share concurrent initializers without retaining completed lookups.
+            in_flight: AsyncCache::new(0),
             standalone: config.standalone,
             control_plane_url: config.control_plane_url.clone().unwrap_or_default(),
             http_client: reqwest::Client::new(),
@@ -110,28 +137,48 @@ impl ApiKeyValidator {
             ));
         }
         let digest = fingerprint(key, api_key);
-        if let Some(entry) = self.cache.get(&digest) {
-            if entry.is_live() {
-                debug!("API key cache hit");
-                return Ok(entry.value);
-            }
-            self.cache.invalidate(&digest);
+        if let Some(outcome) = self.cached_outcome(&digest) {
+            return outcome.into_result();
         }
 
-        let entry = self.validate_with_control_plane(api_key).await?;
-        if !entry.is_live() {
-            return Err(ApiKeyError::InactiveSubscription);
+        self.in_flight
+            .try_get_with(digest, async {
+                // Another lookup may have finished since the first cache check.
+                if let Some(outcome) = self.cached_outcome(&digest) {
+                    return Ok(outcome);
+                }
+                let outcome = self.validate_with_control_plane(api_key).await?;
+                match &outcome {
+                    ValidationOutcome::Accepted(entry) if entry.cacheable && entry.is_live() => {
+                        self.cache.insert(digest, entry.clone());
+                    }
+                    ValidationOutcome::Accepted(_) => {}
+                    ValidationOutcome::Rejected => self.rejections.insert(digest, ()),
+                }
+                Ok(outcome)
+            })
+            .await
+            .map_err(ApiKeyError::from_shared)?
+            .into_result()
+    }
+
+    fn cached_outcome(&self, digest: &[u8; 32]) -> Option<ValidationOutcome> {
+        if let Some(entry) = self.cache.get(digest) {
+            if entry.is_live() {
+                debug!("API key cache hit");
+                return Some(ValidationOutcome::Accepted(entry));
+            }
+            self.cache.invalidate(digest);
         }
-        if entry.cacheable {
-            self.cache.insert(digest, entry.clone());
-        }
-        Ok(entry.value)
+        self.rejections
+            .get(digest)
+            .map(|()| ValidationOutcome::Rejected)
     }
 
     async fn validate_with_control_plane(
         &self,
         api_key: &str,
-    ) -> Result<Cached<ApiKeyInfo>, ApiKeyError> {
+    ) -> Result<ValidationOutcome, ApiKeyError> {
         if self.control_plane_url.is_empty() {
             return Err(ApiKeyError::ConfigError(
                 "Control Plane URL not configured".into(),
@@ -157,8 +204,13 @@ impl ApiKeyValidator {
                 .await
                 .map_err(|_| ApiKeyError::ParseError("invalid_response".into()))?;
 
-            if cp_resp["valid"] != true {
-                return Err(ApiKeyError::Invalid);
+            match cp_resp["valid"].as_bool() {
+                Some(true) => {}
+                // Keep invalid deadlines and missing grace periods retryable.
+                Some(false) if Cached::from_response((), &cp_resp).is_ok_and(|e| e.is_live()) => {
+                    return Ok(ValidationOutcome::Rejected);
+                }
+                _ => return Err(ApiKeyError::Invalid),
             }
             let subscription_id = cp_resp["subscription_id"].as_str().unwrap_or_default();
             let info = ApiKeyInfo {
@@ -170,11 +222,12 @@ impl ApiKeyValidator {
                 valid: true,
             };
             Cached::from_response(info, &cp_resp)
+                .map(ValidationOutcome::Accepted)
                 .map_err(|reason| ApiKeyError::ParseError(reason.into()))
         } else if status.as_u16() == 403 {
             Err(ApiKeyError::InactiveSubscription)
         } else if status.as_u16() == 401 {
-            Err(ApiKeyError::Invalid)
+            Ok(ValidationOutcome::Rejected)
         } else {
             Err(ApiKeyError::ControlPlaneError(format!(
                 "Unexpected status: {}",
@@ -189,7 +242,9 @@ impl ApiKeyValidator {
             warn!("API key cache invalidation skipped: cache key initialization failed");
             return;
         };
-        self.cache.invalidate(&fingerprint(key, api_key));
+        let digest = fingerprint(key, api_key);
+        self.cache.invalidate(&digest);
+        self.rejections.invalidate(&digest);
         debug!("API key cache invalidated");
     }
 
@@ -221,6 +276,21 @@ pub enum ApiKeyError {
 
     #[error("Configuration error: {0}")]
     ConfigError(String),
+}
+
+impl ApiKeyError {
+    // Moka shares errors across waiters. Only copy messages for concurrent callers.
+    fn from_shared(error: Arc<Self>) -> Self {
+        Arc::try_unwrap(error).unwrap_or_else(|shared| match shared.as_ref() {
+            Self::Invalid => Self::Invalid,
+            Self::InactiveSubscription => Self::InactiveSubscription,
+            Self::Missing => Self::Missing,
+            Self::NetworkError(message) => Self::NetworkError(message.clone()),
+            Self::ParseError(message) => Self::ParseError(message.clone()),
+            Self::ControlPlaneError(message) => Self::ControlPlaneError(message.clone()),
+            Self::ConfigError(message) => Self::ConfigError(message.clone()),
+        })
+    }
 }
 
 /// A successful validation response must carry concrete tenant ownership.
@@ -286,7 +356,9 @@ mod tests {
 
     use serde_json::json;
     use std::cell::Cell;
-    use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Barrier;
+    use wiremock::{matchers::method, Mock, MockServer, Respond, ResponseTemplate};
 
     #[tokio::test]
     async fn hmac_startup_initializes_once() {
@@ -352,9 +424,13 @@ mod tests {
     }
 
     async fn mock_config(status: u16, body: serde_json::Value) -> (MockServer, Config) {
+        mock_responder(ResponseTemplate::new(status).set_body_json(body)).await
+    }
+
+    async fn mock_responder(responder: impl Respond + 'static) -> (MockServer, Config) {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .respond_with(responder)
             .mount(&server)
             .await;
         let config = Config {
@@ -370,32 +446,184 @@ mod tests {
         (server, ApiKeyValidator::new(&config))
     }
 
+    async fn then_valid(first: ResponseTemplate, count: usize) -> (MockServer, ApiKeyValidator) {
+        let calls = AtomicUsize::new(0);
+        let (server, config) = mock_responder(move |_: &wiremock::Request| {
+            if calls.fetch_add(1, Ordering::Relaxed) < count {
+                first.clone()
+            } else {
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"tenant_id":"demo", "valid":true, "expires_at":null}))
+            }
+        })
+        .await;
+        (server, ApiKeyValidator::new(&config))
+    }
+
+    async fn assert_invalid(validator: &ApiKeyValidator, key: &str) {
+        assert!(matches!(
+            validator.validate(key).await,
+            Err(ApiKeyError::Invalid)
+        ));
+    }
+
     #[tokio::test]
-    async fn regression_rejected_keys_are_never_cached() {
-        for (status, body) in [
-            (401, json!({})),
-            (200, json!({"tenant_id":"demo", "valid":false})),
+    async fn concurrent_unknown_key_lookups_are_coalesced() {
+        const CLIENTS: usize = 16;
+        let (server, config) =
+            mock_responder(ResponseTemplate::new(401).set_delay(Duration::from_millis(150))).await;
+        let validator = Arc::new(ApiKeyValidator::new(&config));
+        let barrier = Arc::new(Barrier::new(CLIENTS));
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..CLIENTS {
+            let validator = validator.clone();
+            let barrier = barrier.clone();
+            tasks.spawn(async move {
+                barrier.wait().await;
+                assert_invalid(&validator, "unknown").await;
+            });
+        }
+        tasks.join_all().await;
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    async fn assert_cached_rejection(status: u16, body: serde_json::Value) {
+        let (server, validator) = mock_validator(status, body).await;
+        for _ in 0..3 {
+            assert_invalid(&validator, "unknown").await;
+        }
+        validator.cache.run_pending_tasks();
+        assert_eq!(validator.cache_size(), 0);
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn regression_unauthorized_is_negatively_cached() {
+        assert_cached_rejection(401, json!({})).await;
+    }
+
+    #[tokio::test]
+    async fn regression_explicit_false_is_negatively_cached() {
+        assert_cached_rejection(200, json!({"valid":false})).await;
+    }
+
+    #[tokio::test]
+    async fn transient_failures_are_not_negatively_cached() {
+        for timeout in [false, true] {
+            let mut first = ResponseTemplate::new(503);
+            if timeout {
+                first = first.set_delay(Duration::from_secs(6));
+            }
+            let (server, validator) = then_valid(first, 1).await;
+            let error = validator.validate("retry").await.unwrap_err();
+            if timeout {
+                assert!(matches!(error, ApiKeyError::NetworkError(_)));
+            } else {
+                assert!(matches!(error, ApiKeyError::ControlPlaneError(_)));
+            }
+            validator.validate("retry").await.unwrap();
+            validator.validate("retry").await.unwrap();
+            assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn negative_cache_expiry_is_not_sliding() {
+        let (server, validator) = then_valid(ResponseTemplate::new(401), 1).await;
+        assert_invalid(&validator, "rotated").await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_invalid(&validator, "rotated").await;
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        validator.validate("rotated").await.unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn invalidation_removes_negative_entry() {
+        let (server, validator) = then_valid(ResponseTemplate::new(401), 1).await;
+        assert_invalid(&validator, "rotated").await;
+        assert_invalid(&validator, "rotated").await;
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        validator.invalidate("rotated");
+        validator.validate("rotated").await.unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn distinct_keys_are_isolated() {
+        let (server, validator) = then_valid(ResponseTemplate::new(401), 2).await;
+        assert_invalid(&validator, "first").await;
+        assert_invalid(&validator, "second").await;
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        validator.validate("third").await.unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn malformed_valid_or_invalid_rejection_deadlines_are_not_cached() {
+        for body in [
+            json!({}),
+            json!({"valid":null}),
+            json!({"valid":"false"}),
+            json!({"valid":false, "expires_at":"invalid"}),
+            json!({"valid":false, "key_expires_at":"2020-01-01T00:00:00Z"}),
+            json!({"valid":false, "using_previous_key":true}),
+        ] {
+            let (server, validator) = mock_validator(200, body).await;
+            assert_invalid(&validator, "unknown").await;
+            assert_invalid(&validator, "unknown").await;
+            assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn forbidden_and_malformed_responses_are_revalidated() {
+        for status in [403, 200] {
+            let (server, config) =
+                mock_responder(ResponseTemplate::new(status).set_body_string("{")).await;
+            let validator = ApiKeyValidator::new(&config);
+            for _ in 0..2 {
+                let error = validator.validate("retry").await.unwrap_err();
+                if status == 403 {
+                    assert!(matches!(error, ApiKeyError::InactiveSubscription));
+                } else {
+                    assert!(matches!(error, ApiKeyError::ParseError(_)));
+                }
+            }
+            assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_invalid_deadlines_are_never_cached() {
+        for (body, expired) in [
             (
-                200,
                 json!({"tenant_id":"demo", "valid":true, "expires_at":"2020-01-01T00:00:00Z"}),
+                true,
             ),
             (
-                200,
                 json!({"tenant_id":"demo", "valid":true, "key_expires_at":"2020-01-01T00:00:00"}),
+                true,
             ),
             (
-                200,
                 json!({"tenant_id":"demo", "valid":true, "using_previous_key":true}),
+                false,
             ),
             (
-                200,
                 json!({"tenant_id":"demo", "valid":true, "expires_at":"invalid"}),
+                false,
             ),
         ] {
-            let (server, validator) = mock_validator(status, body).await;
+            let (server, validator) = mock_validator(200, body).await;
             let key = uuid::Uuid::new_v4().to_string();
             for _ in 0..2 {
-                assert!(validator.validate(&key).await.is_err());
+                let error = validator.validate(&key).await.unwrap_err();
+                if expired {
+                    assert!(matches!(error, ApiKeyError::InactiveSubscription));
+                } else {
+                    assert!(matches!(error, ApiKeyError::ParseError(_)));
+                }
             }
             validator.cache.run_pending_tasks();
             assert_eq!(validator.cache_size(), 0);

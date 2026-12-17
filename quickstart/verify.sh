@@ -84,7 +84,7 @@ on_expire() {
 }
 
 trap on_expire TERM
-trap 'status=$?; if [[ "$status" != 0 && "$expired" != 1 ]]; then dump_logs; fi' EXIT
+trap 'if [[ "$?" != 0 && "$expired" != 1 ]]; then dump_logs; fi' EXIT
 
 # Test hook: a foreground child that ignores TERM. Only a group KILL stops it.
 if [[ "${VERIFY_BOUND_FIXTURE:-}" == "1" ]]; then
@@ -102,11 +102,14 @@ gw_code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$GATEWAY_URL/h
 echo "gateway /health $gw_code"
 [[ "$gw_code" == "200" ]] || fail "gateway /health returned $gw_code"
 
-kc_user="$(docker compose exec -T keycloak printenv KC_BOOTSTRAP_ADMIN_USERNAME)"
-admin_token="$(docker compose exec -T gateway printenv STOA_ADMIN_API_TOKEN)"
-kc_user="${kc_user//$'\r'/}"
-admin_token="${admin_token//$'\r'/}"
-[[ -n "$kc_user" && -n "$admin_token" ]] || fail "missing demo credentials in the running containers"
+# Read the running container's value for both Compose .env and CI inputs.
+gateway_id="$(docker compose ps -q gateway)"
+[[ -n "$gateway_id" ]] || fail "gateway is not running"
+admin_token="$(
+  docker inspect --format '{{range .Config.Env}}{{if eq (index (split . "=") 0) "STOA_ADMIN_API_TOKEN"}}{{println .}}{{end}}{{end}}' "$gateway_id"
+)"
+admin_token="${admin_token#STOA_ADMIN_API_TOKEN=}"
+[[ -n "$admin_token" ]] || fail "missing gateway admin token"
 
 echo "configuring keycloak realm"
 # Keycloak 26.8.2 reads KC_CLI_PASSWORD without a console or a password argument.
@@ -116,7 +119,7 @@ docker compose exec -T keycloak sh -eu -c '
   exec /opt/keycloak/bin/kcadm.sh config credentials \
     --server http://127.0.0.1:8080 \
     --realm master \
-    --user "$KC_BOOTSTRAP_ADMIN_USERNAME"
+    --user "${KC_BOOTSTRAP_ADMIN_USERNAME:?missing bootstrap username}"
 ' >/dev/null
 
 if ! docker compose exec -T keycloak /opt/keycloak/bin/kcadm.sh get "realms/$REALM" >/dev/null 2>&1; then
@@ -198,9 +201,10 @@ if [[ "$bad_code" != "401" ]]; then
   fail "expected 401 with an invalid token, got $bad_code"
 fi
 
+keycloak_address="$(docker compose port keycloak 8080)"
 token_json="$(
-  docker compose exec -T gateway curl -sS --max-time 20 -X POST \
-    "http://keycloak:8080/realms/$REALM/protocol/openid-connect/token" \
+  curl -fsS --max-time 20 -X POST \
+    "http://$keycloak_address/realms/$REALM/protocol/openid-connect/token" \
     -H 'content-type: application/x-www-form-urlencoded' \
     --data-urlencode 'grant_type=client_credentials' \
     --data-urlencode "client_id=$CLIENT_ID" \

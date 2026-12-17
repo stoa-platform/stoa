@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src.models.subscription import SubscriptionStatus
@@ -819,17 +820,17 @@ class TestReactivateSubscription:
 
 
 class TestValidateApiKey:
-    """POST /v1/subscriptions/validate-key (no auth required)"""
+    """POST /v1/subscriptions/validate-key with gateway identity."""
 
-    def _get_no_auth_client(self, app, mock_db_session):
-        """Create a client with only db override (no auth override)."""
+    @pytest.fixture(autouse=True)
+    def gateway_identity(self, app, mock_db_session, gateway_key_headers, monkeypatch):
         from src.database import get_db
 
         async def override_get_db():
             yield mock_db_session
 
-        app.dependency_overrides[get_db] = override_get_db
-        return app
+        monkeypatch.setitem(app.dependency_overrides, get_db, override_get_db)
+        self.headers = gateway_key_headers
 
     def test_validate_key_success(self, app, mock_db_session):
         sub = _mock_subscription(status=SubscriptionStatus.ACTIVE, expires_at=None)
@@ -838,7 +839,6 @@ class TestValidateApiKey:
         mock_sub_repo.get_by_api_key_hash = AsyncMock(return_value=sub)
         mock_sub_repo.get_by_previous_key_hash = AsyncMock(return_value=None)
 
-        self._get_no_auth_client(app, mock_db_session)
         with (
             patch(SUB_REPO_PATH, return_value=mock_sub_repo),
             patch(API_KEY_SVC_PATH) as MockKey,
@@ -846,6 +846,7 @@ class TestValidateApiKey:
             MockKey.validate_format.return_value = True
             MockKey.hash_key.return_value = "hash123"
             with TestClient(app) as client:
+                client.headers.update(self.headers)
                 resp = client.post("/v1/subscriptions/validate-key?api_key=stoa_sk_validkey123")
 
         assert resp.status_code == 200
@@ -853,10 +854,10 @@ class TestValidateApiKey:
         assert data["valid"] is True
 
     def test_validate_key_401_invalid_format(self, app, mock_db_session):
-        self._get_no_auth_client(app, mock_db_session)
         with patch(API_KEY_SVC_PATH) as MockKey:
             MockKey.validate_format.return_value = False
             with TestClient(app) as client:
+                client.headers.update(self.headers)
                 resp = client.post("/v1/subscriptions/validate-key?api_key=badformat")
 
         assert resp.status_code == 401
@@ -867,7 +868,6 @@ class TestValidateApiKey:
         mock_sub_repo.get_by_api_key_hash = AsyncMock(return_value=None)
         mock_sub_repo.get_by_previous_key_hash = AsyncMock(return_value=None)
 
-        self._get_no_auth_client(app, mock_db_session)
         with (
             patch(SUB_REPO_PATH, return_value=mock_sub_repo),
             patch(API_KEY_SVC_PATH) as MockKey,
@@ -875,9 +875,11 @@ class TestValidateApiKey:
             MockKey.validate_format.return_value = True
             MockKey.hash_key.return_value = "hash-not-found"
             with TestClient(app) as client:
+                client.headers.update(self.headers)
                 resp = client.post("/v1/subscriptions/validate-key?api_key=stoa_sk_validkey123")
 
         assert resp.status_code == 401
+        assert resp.json()["detail"] == "API key not found"
 
     def test_validate_key_403_not_active(self, app, mock_db_session):
         sub = _mock_subscription(status=SubscriptionStatus.REVOKED)
@@ -885,7 +887,6 @@ class TestValidateApiKey:
         mock_sub_repo.get_by_api_key_hash = AsyncMock(return_value=sub)
         mock_sub_repo.get_by_previous_key_hash = AsyncMock(return_value=None)
 
-        self._get_no_auth_client(app, mock_db_session)
         with (
             patch(SUB_REPO_PATH, return_value=mock_sub_repo),
             patch(API_KEY_SVC_PATH) as MockKey,
@@ -893,6 +894,7 @@ class TestValidateApiKey:
             MockKey.validate_format.return_value = True
             MockKey.hash_key.return_value = "hash123"
             with TestClient(app) as client:
+                client.headers.update(self.headers)
                 resp = client.post("/v1/subscriptions/validate-key?api_key=stoa_sk_validkey123")
 
         assert resp.status_code == 403
@@ -906,7 +908,6 @@ class TestValidateApiKey:
         mock_sub_repo.get_by_api_key_hash = AsyncMock(return_value=None)
         mock_sub_repo.get_by_previous_key_hash = AsyncMock(return_value=sub)
 
-        self._get_no_auth_client(app, mock_db_session)
         with (
             patch(SUB_REPO_PATH, return_value=mock_sub_repo),
             patch(API_KEY_SVC_PATH) as MockKey,
@@ -914,6 +915,7 @@ class TestValidateApiKey:
             MockKey.validate_format.return_value = True
             MockKey.hash_key.return_value = "old-hash"
             with TestClient(app) as client:
+                client.headers.update(self.headers)
                 resp = client.post("/v1/subscriptions/validate-key?api_key=stoa_sk_oldkey123")
 
         assert resp.status_code == 200
@@ -1206,7 +1208,7 @@ class TestSubscriptionsEnvironmentFilter:
 class TestValidateSubscriptionOAuth:
     """POST /v1/subscriptions/validate-subscription."""
 
-    def test_validate_success(self, app_with_tenant_admin, mock_db_session):
+    def test_validate_success(self, app_with_tenant_admin, gateway_key_headers):
         """Returns valid subscription info for active subscription."""
         sub = _mock_subscription(oauth_client_id="kc-client-123", api_id="api-weather")
         mock_sub_repo = MagicMock()
@@ -1215,6 +1217,7 @@ class TestValidateSubscriptionOAuth:
         with patch(SUB_REPO_PATH, return_value=mock_sub_repo), TestClient(app_with_tenant_admin) as client:
             resp = client.post(
                 "/v1/subscriptions/validate-subscription",
+                headers=gateway_key_headers,
                 json={"oauth_client_id": "kc-client-123", "api_id": "api-weather"},
             )
 
@@ -1224,7 +1227,7 @@ class TestValidateSubscriptionOAuth:
         assert data["subscription_id"] == str(sub.id)
         assert data["api_id"] == "api-weather"
 
-    def test_validate_not_found(self, app_with_tenant_admin, mock_db_session):
+    def test_validate_not_found(self, app_with_tenant_admin, gateway_key_headers):
         """Returns 404 when no active subscription exists."""
         mock_sub_repo = MagicMock()
         mock_sub_repo.get_by_oauth_client_and_api = AsyncMock(return_value=None)
@@ -1232,13 +1235,14 @@ class TestValidateSubscriptionOAuth:
         with patch(SUB_REPO_PATH, return_value=mock_sub_repo), TestClient(app_with_tenant_admin) as client:
             resp = client.post(
                 "/v1/subscriptions/validate-subscription",
+                headers=gateway_key_headers,
                 json={"oauth_client_id": "unknown-client", "api_id": "api-weather"},
             )
 
         assert resp.status_code == 404
         assert "No active subscription" in resp.json()["detail"]
 
-    def test_validate_expired(self, app_with_tenant_admin, mock_db_session):
+    def test_validate_expired(self, app_with_tenant_admin, gateway_key_headers):
         """Returns 403 when subscription is expired."""
         sub = _mock_subscription(
             oauth_client_id="kc-client-123",
@@ -1251,6 +1255,7 @@ class TestValidateSubscriptionOAuth:
         with patch(SUB_REPO_PATH, return_value=mock_sub_repo), TestClient(app_with_tenant_admin) as client:
             resp = client.post(
                 "/v1/subscriptions/validate-subscription",
+                headers=gateway_key_headers,
                 json={"oauth_client_id": "kc-client-123", "api_id": "api-weather"},
             )
 

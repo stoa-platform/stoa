@@ -986,6 +986,10 @@ class TestPhase4GatewayProvisioning:
 class TestPhase1ValidateEndpoints:
     """Verify validation endpoints respect subscription status and expiration."""
 
+    @pytest.fixture(autouse=True)
+    def gateway_identity(self, gateway_key_headers):
+        self.headers = gateway_key_headers
+
     def test_validate_key_active_subscription(self, app_with_tenant_admin):
         """Active subscription with valid key returns valid=true."""
         sub = _make_sub(
@@ -1006,6 +1010,7 @@ class TestPhase1ValidateEndpoints:
             client = TestClient(app_with_tenant_admin)
             resp = client.post(
                 "/v1/subscriptions/validate-key",
+                headers=self.headers,
                 json={"api_key": "stoa_sk_test1234567890123456"},
             )
 
@@ -1031,6 +1036,7 @@ class TestPhase1ValidateEndpoints:
             client = TestClient(app_with_tenant_admin)
             resp = client.post(
                 "/v1/subscriptions/validate-key",
+                headers=self.headers,
                 json={"api_key": "stoa_sk_test1234567890123456"},
             )
 
@@ -1056,6 +1062,7 @@ class TestPhase1ValidateEndpoints:
             client = TestClient(app_with_tenant_admin)
             resp = client.post(
                 "/v1/subscriptions/validate-key",
+                headers=self.headers,
                 json={"api_key": "stoa_sk_test1234567890123456"},
             )
 
@@ -1081,6 +1088,7 @@ class TestPhase1ValidateEndpoints:
             client = TestClient(app_with_tenant_admin)
             resp = client.post(
                 "/v1/subscriptions/validate-subscription",
+                headers=self.headers,
                 json={"oauth_client_id": "kc-client-oauth", "api_id": "api-1"},
             )
 
@@ -1101,6 +1109,7 @@ class TestPhase1ValidateEndpoints:
             client = TestClient(app_with_tenant_admin)
             resp = client.post(
                 "/v1/subscriptions/validate-subscription",
+                headers=self.headers,
                 json={"oauth_client_id": "kc-client-expired", "api_id": "api-1"},
             )
 
@@ -1115,6 +1124,7 @@ class TestPhase1ValidateEndpoints:
             client = TestClient(app_with_tenant_admin)
             resp = client.post(
                 "/v1/subscriptions/validate-subscription",
+                headers=self.headers,
                 json={"oauth_client_id": "unknown", "api_id": "api-1"},
             )
 
@@ -1141,6 +1151,7 @@ class TestPhase1ValidateEndpoints:
             client = TestClient(app_with_tenant_admin)
             resp = client.post(
                 "/v1/subscriptions/validate-key",
+                headers=self.headers,
                 json={"api_key": "stoa_sk_test1234567890123456"},
             )
 

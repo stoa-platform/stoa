@@ -90,6 +90,7 @@ pub struct ApiKeyValidator {
     in_flight: AsyncCache<[u8; 32], ValidationOutcome>,
     standalone: bool,
     control_plane_url: String,
+    gateway_key: Option<String>,
     http_client: reqwest::Client,
 }
 
@@ -120,6 +121,7 @@ impl ApiKeyValidator {
             // Share concurrent initializers without retaining completed lookups.
             in_flight: AsyncCache::new(0),
             standalone: config.standalone,
+            gateway_key: config.control_plane_api_key.clone(),
             control_plane_url: config.control_plane_url.clone().unwrap_or_default(),
             http_client: reqwest::Client::new(),
         }
@@ -187,9 +189,11 @@ impl ApiKeyValidator {
 
         let url = format!("{}/v1/subscriptions/validate-key", self.control_plane_url);
 
-        let response = self
-            .http_client
-            .post(&url)
+        let mut request = self.http_client.post(&url);
+        if let Some(key) = &self.gateway_key {
+            request = request.header("X-Gateway-Key", key);
+        }
+        let response = request
             .json(&serde_json::json!({"api_key": api_key}))
             .timeout(Duration::from_secs(5))
             .send()

@@ -128,13 +128,19 @@ async def add_subscription(
     return subscription
 
 
-async def validate(client: AsyncClient, key: str) -> tuple[int, dict]:
-    response = await client.post("/v1/subscriptions/validate-key", json={"api_key": key})
-    return response.status_code, response.json()
+@pytest.fixture
+def validate(gateway_key_headers: dict[str, str]):
+    url = "/v1/subscriptions/validate-key"
+
+    async def post(client: AsyncClient, key: str) -> tuple[int, dict]:
+        response = await client.post(url, json={"api_key": key}, headers=gateway_key_headers)
+        return response.status_code, response.json()
+
+    return post
 
 
 async def test_regression_application_api_key_validation_resolves_route(
-    client: AsyncClient, session: AsyncSession
+    client: AsyncClient, session: AsyncSession, validate
 ) -> None:
     key, app_id = await add_application(session)
     await add_subscription(session, app_id, api_id="billing", status=SubscriptionStatus.REVOKED)
@@ -160,7 +166,7 @@ async def test_regression_application_api_key_validation_resolves_route(
     ],
 )
 async def test_regression_application_api_key_validation_refuses_without_single_active_subscription(
-    client: AsyncClient, session: AsyncSession, subscribed: list[tuple[SubscriptionStatus, int | None]]
+    client: AsyncClient, session: AsyncSession, validate, subscribed: list[tuple[SubscriptionStatus, int | None]]
 ) -> None:
     key, app_id = await add_application(session)
     now = datetime.now(UTC).replace(tzinfo=None)
@@ -176,14 +182,15 @@ async def test_regression_application_api_key_validation_refuses_without_single_
 
 
 async def test_regression_application_api_key_validation_ignores_suspended_application(
-    client: AsyncClient, session: AsyncSession
+    client: AsyncClient, session: AsyncSession, validate
 ) -> None:
     key, app_id = await add_application(session, status=PortalAppStatus.SUSPENDED)
     await add_subscription(session, app_id)
 
-    status, _ = await validate(client, key)
+    status, body = await validate(client, key)
 
     assert status == 401
+    assert body["detail"] == "API key not found"
 
 
 @pytest.mark.parametrize(
@@ -194,7 +201,7 @@ async def test_regression_application_api_key_validation_ignores_suspended_appli
     ],
 )
 async def test_regression_application_api_key_validation_subscription_key_route_identity(
-    client: AsyncClient, session: AsyncSession, stored: str, expected: str
+    client: AsyncClient, session: AsyncSession, validate, stored: str, expected: str
 ) -> None:
     key, key_hash, _ = APIKeyService.generate_key()
     await add_subscription(session, str(uuid4()), api_id=stored, api_key_hash=key_hash)
@@ -246,7 +253,7 @@ async def test_regression_subscription_denies_unauthorized_creation(
 
 @pytest.mark.parametrize(("tenant", "subscriber"), [("other", "viewer"), ("acme", "different-user")])
 async def test_regression_subscription_rejects_foreign_binding(
-    client: AsyncClient, session: AsyncSession, tenant: str, subscriber: str
+    client: AsyncClient, session: AsyncSession, validate, tenant: str, subscriber: str
 ) -> None:
     key, app_id = await add_application(session)
     await add_subscription(session, app_id, tenant_id=tenant, subscriber_id=subscriber)
@@ -257,7 +264,7 @@ async def test_regression_subscription_rejects_foreign_binding(
 
 
 async def test_regression_subscription_owner_key_ignores_foreign_rows(
-    client: AsyncClient, session: AsyncSession
+    client: AsyncClient, session: AsyncSession, validate
 ) -> None:
     key, app_id = await add_application(session)
     await add_subscription(session, app_id, api_id="billing", tenant_id="other")

@@ -527,10 +527,13 @@ impl AppState {
             .unwrap_or_default();
 
         // OAuth2 subscription validator — reuses shared HTTP client (Council adj #6)
-        let subscription_validator = Arc::new(SubscriptionValidator::new(
+        let mut subscription_validator = SubscriptionValidator::new(
             config.control_plane_url.clone().unwrap_or_default(),
             http_client.clone(),
-        ));
+        );
+        if let Some(key) = &config.control_plane_api_key {
+            subscription_validator = subscription_validator.with_api_key(key.clone());
+        }
 
         // Keycloak admin token cache: 4-min TTL, max 64 entries (CAB-1542)
         let admin_token_cache = moka::sync::Cache::builder()
@@ -742,7 +745,7 @@ impl AppState {
             pending_requests: Arc::new(PendingRequestTracker::new()),
             rate_limiter,
             api_key_validator,
-            subscription_validator,
+            subscription_validator: Arc::new(subscription_validator),
             uac_enforcer,
             control_plane,
             route_registry,
@@ -1087,7 +1090,49 @@ impl UacEnforcer {
 mod tests {
     use super::*;
     use crate::config::Environment;
+    use serde_json::Value;
     use std::io::Write;
+
+    async fn mock_validation(server: &wiremock::MockServer, route: &str, body: Value) -> AppState {
+        use wiremock::matchers::{body_json, header, method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/subscriptions/{route}")))
+            .and(header("X-Gateway-Key", "gateway-service"))
+            .and(body_json(body))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "valid": true, "tenant_id": "demo", "subscription_id": "sub",
+                "oauth_client_id": "consumer", "api_id": "orders", "expires_at": null
+            })))
+            .expect(1)
+            .mount(server)
+            .await;
+        AppState::new(Config {
+            standalone: false,
+            control_plane_url: Some(server.uri()),
+            control_plane_api_key: Some("gateway-service".into()),
+            ..Config::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn regression_validate_key_sends_gateway_key() {
+        let server = wiremock::MockServer::start().await;
+        let body = serde_json::json!({"api_key": "consumer-key"});
+        let state = mock_validation(&server, "validate-key", body).await;
+        let validator = state.api_key_validator;
+        validator.validate("consumer-key").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn regression_validate_subscription_sends_gateway_key() {
+        let server = wiremock::MockServer::start().await;
+        let body = serde_json::json!({"oauth_client_id": "consumer", "api_id": "orders"});
+        let state = mock_validation(&server, "validate-subscription", body).await;
+        let validator = state.subscription_validator;
+        validator.validate("consumer", "orders").await.unwrap();
+    }
 
     fn make_disabled_enforcer() -> UacEnforcer {
         let engine = PolicyEngine::new(PolicyEngineConfig {

@@ -147,9 +147,17 @@ async def test_mutation_guards_preserve_roles(resource_app, resource, role, tena
     response = await client.delete(
         f"/v1/tenants/{target}/{resource}/{ids[resource, 'tenant-a']}", headers={"X-Tenant-ID": target}
     )
-    expected = 204 if resource == "contracts" and tenant == "tenant-a" else 403
-    assert response.status_code == expected
-    assert bool(statements) == (expected == 204)
+    assert response.status_code == 403
+    assert statements == []
+
+
+@pytest.mark.parametrize("role,tenant", [("tenant-admin", "tenant-a"), ("cpi-admin", None)])
+async def test_contract_admins_can_delete(resource_app, role, tenant):
+    app, client, ids, statements = resource_app
+    identify(app, role, tenant)
+    response = await client.delete(f"/v1/tenants/tenant-a/contracts/{ids['contracts', 'tenant-a']}")
+    assert response.status_code == 204
+    assert statements
 
 
 @pytest.mark.parametrize(

@@ -492,6 +492,18 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    fn contract_route_state(
+        validator: JwtValidator,
+        server: &wiremock::MockServer,
+    ) -> crate::state::AppState {
+        let mut state = crate::state::AppState::new(crate::config::Config {
+            poc_outbound_allowed_origins: vec![server.uri()],
+            ..Default::default()
+        });
+        state.jwt_validator = Some(Arc::new(validator));
+        state
+    }
+
     #[tokio::test]
     async fn published_contract_enforces_its_resource_audience() {
         use crate::uac::binders::ProtocolBinder;
@@ -503,8 +515,7 @@ pub(crate) mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_string("accepted"))
             .mount(&server)
             .await;
-        let mut state = crate::state::AppState::new(crate::config::Config::default());
-        state.jwt_validator = Some(Arc::new(validator));
+        let state = contract_route_state(validator, &server);
         let contract: crate::uac::UacContractSpec = serde_json::from_value(serde_json::json!({
             "name": "sample", "tenant_id": "sandbox", "version": "1",
             "status": "published", "inboundAuth": "jwt", "inboundAuthAudience": "items-read",
@@ -556,8 +567,7 @@ pub(crate) mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_string("accepted"))
             .mount(&server)
             .await;
-        let mut state = crate::state::AppState::new(crate::config::Config::default());
-        state.jwt_validator = Some(Arc::new(validator));
+        let state = contract_route_state(validator, &server);
         let binder = crate::uac::binders::rest::RestBinder::with_policies(
             state.route_registry.clone(),
             state.policy_registry.clone(),
@@ -661,8 +671,7 @@ pub(crate) mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_string("accepted"))
             .mount(&server)
             .await;
-        let mut state = crate::state::AppState::new(crate::config::Config::default());
-        state.jwt_validator = Some(Arc::new(validator));
+        let state = contract_route_state(validator, &server);
         let contract: crate::uac::UacContractSpec = serde_json::from_value(serde_json::json!({
             "name": "orders", "tenant_id": "tenant-a", "version": "1", "status": "published",
             "inboundAuth": "jwt",

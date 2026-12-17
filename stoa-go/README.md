@@ -53,23 +53,30 @@ Build a static Linux binary and package it with [`stoa-go/Dockerfile`](Dockerfil
 ```bash
 GOOS=linux GOARCH="$(go env GOARCH)" CGO_ENABLED=0 go -C stoa-go build -o stoactl ./cmd/stoactl
 docker build -f stoa-go/Dockerfile -t stoactl:local stoa-go
-Start the locally tagged stoactl image and pass the `version` command
 ```
+
+The image entrypoint is `stoactl`. The image is built locally, so it has no registry digest. Print its local image ID:
+
+```bash
+docker image inspect --format '{{.Id}}' stoactl:local
+```
+
+Start a container from that image ID and pass a subcommand such as `version`.
 
 ## Quick Start
 
 ### 1. Configure a context
 
 ```bash
-stoactl config set-context prod \
-  --server=https://api.gostoa.dev \
+stoactl config set-context local \
+  --server=http://localhost:8000 \
   --tenant=acme
 ```
 
 ### 2. Switch to the context
 
 ```bash
-stoactl config use-context prod
+stoactl config use-context local
 ```
 
 ### 3. Authenticate
@@ -161,14 +168,14 @@ land in K8s namespace `stoa-demo`.
 stoactl stores configuration in `~/.stoactl/config.yaml`:
 
 ```yaml
-current-context: prod
+current-context: local
 contexts:
-  prod:
-    server: https://api.gostoa.dev
+  local:
+    server: http://localhost:8000
     tenant: acme
-  dev:
-    server: https://api.dev.gostoa.dev
-    tenant: acme-dev
+  prod:
+    server: https://api.example.com
+    tenant: acme
 ```
 
 ## Exit Codes

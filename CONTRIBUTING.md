@@ -6,6 +6,29 @@ First off, thank you for considering contributing to STOA! 🏛️
 
 This project and everyone participating in it is governed by our [Code of Conduct](CODE_OF_CONDUCT.md). By participating, you are expected to uphold this code. Please report unacceptable behavior to conduct@gostoa.dev.
 
+## Your first contribution
+
+New to STOA? This is the short path. The rest of this guide is reference
+material you can read later.
+
+1. **Pick an issue.** Browse issues labeled
+   [`good first issue`](https://github.com/stoa-platform/stoa/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+   and comment on the one you want, so nobody else picks it at the same time.
+   Not sure where to start? Ask in
+   [Discussions](https://github.com/stoa-platform/stoa/discussions).
+2. **Set up only what you touch.** You do not need the full platform. Install
+   the toolchain of the component named in the issue (for example Python for
+   `control-plane-api/`, Node.js for `portal/`, Rust for `stoa-gateway/`) and
+   run its tests as described in
+   [DEVELOPMENT.md](DEVELOPMENT.md#component-setup).
+3. **Open a pull request.** Fork the repository, create a branch
+   (`docs/…`, `fix/…`, `test/…`), and open a pull request that links the issue.
+   Commits must be signed and signed off (`git commit -S -s`); see
+   [Developer Certificate of Origin](#developer-certificate-of-origin-dco).
+4. **Expect a first response.** We aim to reply to external contributors within
+   3 business days (see [SUPPORT.md](SUPPORT.md#first-response)). Small, focused
+   pull requests are reviewed fastest.
+
 ## How Can I Contribute?
 
 ### Reporting Bugs
@@ -431,7 +454,7 @@ make help
 
 ## Community
 
-- [Discord](https://discord.gg/j8tHSSes) — Chat with the community
+- [Discord](https://discord.gostoa.dev) — Chat with the community
 - [Twitter/X](https://x.com/gostoa) — Follow for updates
 - [Email](mailto:hello@gostoa.dev) — Reach out directly
 

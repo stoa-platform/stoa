@@ -225,7 +225,7 @@ This triggers:
 
 ## Community
 
-- 💬 [Discord](https://discord.gg/stoa) — Chat with the community
+- 💬 [Discord](https://discord.gostoa.dev) — Chat with the community
 - 📧 [Email](mailto:hello@gostoa.dev) — Reach out directly
 
 ## Recognition

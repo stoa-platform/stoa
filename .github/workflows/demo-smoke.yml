@@ -398,14 +398,14 @@ jobs:
               /^[[:space:]]*DRY_RUN_CONTRACT=0$/ { live = 1 }
               /^[[:space:]]*Verdict: / { verdicts++; verdict = $0; pass = ($0 ~ /^[[:space:]]*Verdict: REAL_PASS — DEMO READY$/) }
               /^[[:space:]]*\[(MOCK|FAIL|SKIP)\]|skipped by AT filter|AT-(LLM|MCP) skipped|Verdict: (MOCK_PASS|CONTRACT_DRY_RUN)/ { invalid = 1 }
-              $1 == "===" && $2 ~ /^AT-([0-5]|5b|LLM|MCP)$/ { last = $2 }
+              $1 == "===" && $2 ~ /^AT-([0-5]|4b|5b|LLM|MCP)$/ { last = $2 }
               $1 == "[WARN]" {
                 if ($2 == "Set" && $3 == "DEMO_ADMIN_TOKEN") print "[WARN] Check demo authentication"
                 else if ($2 == "API" && $4 == "could") print "[WARN] Check API lifecycle state"
                 else if ($2 == "API" && $4 == "has") print "[WARN] Missing OpenAPI spec"
                 else print "[WARN] Smoke warning"
               }
-              $1 ~ /^\[(PASS|FAIL|MOCK|SKIP)\]$/ && $2 ~ /^(UAC|AT-([0-5]|LLM|MCP))$/ {
+              $1 ~ /^\[(PASS|FAIL|MOCK|SKIP)\]$/ && $2 ~ /^(UAC|AT-([0-5]|4b|LLM|MCP))$/ {
                 if ($1 == "[PASS]") { passed[$2]++; print $1, $2; next }
                 if ($1 != "[FAIL]") { print $1, $2; next }
                 sub(/ body=.*/, "")
@@ -495,7 +495,7 @@ jobs:
             verify_smoke "$rc" "$@"
             (( remaining > 0 )) || fail "MCP token safety margin exhausted"
           }
-          run_smoke "${AT%,MCP}" UAC AT-0 AT-1 AT-2 AT-3 AT-4 AT-5 AT-LLM
+          run_smoke "${AT%,MCP}" UAC AT-0 AT-1 AT-2 AT-3 AT-4 AT-4b AT-5 AT-LLM
           run_smoke MCP AT-MCP
           unset mcp_token
           echo '```' >> "$GITHUB_STEP_SUMMARY"

@@ -243,7 +243,9 @@ impl ApiKeyValidator {
     /// Invalidate cached key (call on key rotation)
     pub fn invalidate(&self, api_key: &str) {
         let Ok(key) = &self.cache_key else {
-            warn!("API key cache invalidation skipped: cache key initialization failed");
+            self.cache.invalidate_all();
+            self.rejections.invalidate_all();
+            warn!("API key caches cleared because cache key initialization failed");
             return;
         };
         let digest = fingerprint(key, api_key);
@@ -418,13 +420,30 @@ mod tests {
             tracing::subscriber::with_default(subscriber, || validator.invalidate("example"));
             let bytes = logs.0.lock();
             let output = String::from_utf8_lossy(&bytes);
-            assert!(output.contains("API key cache invalidation skipped"));
+            assert!(output.contains("API key caches cleared"));
             assert!(!output.contains("example"));
             validator.cache.run_pending_tasks();
             assert_eq!(validator.cache_size(), 0);
         }
         assert_eq!(calls.get(), 1);
         assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn regression_invalidation_without_hmac_clears_both_caches() {
+        let (_server, mut validator) = then_valid(ResponseTemplate::new(401), 1).await;
+        assert_invalid(&validator, "rejected").await;
+        validator.validate("accepted").await.unwrap();
+        let key = validator.cache_key.as_ref().unwrap();
+        let accepted = fingerprint(key, "accepted");
+        let rejected = fingerprint(key, "rejected");
+        assert!(validator.cache.contains_key(&accepted));
+        assert!(validator.rejections.contains_key(&rejected));
+
+        validator.cache_key = Err(CacheKeyError);
+        validator.invalidate("accepted");
+        assert!(!validator.cache.contains_key(&accepted));
+        assert!(!validator.rejections.contains_key(&rejected));
     }
 
     async fn mock_config(status: u16, body: serde_json::Value) -> (MockServer, Config) {

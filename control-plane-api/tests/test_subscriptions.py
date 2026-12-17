@@ -435,7 +435,7 @@ class TestSubscriptionsRouter:
 
     # ============== Validate API Key Tests ==============
 
-    def test_validate_api_key_success(self, app, mock_db_session, sample_subscription_data):
+    def test_validate_api_key_success(self, app, mock_db_session, sample_subscription_data, gateway_key_headers):
         """Test gateway can validate active subscription API key."""
         from src.database import get_db
 
@@ -460,7 +460,7 @@ class TestSubscriptionsRouter:
             MockKeyService.validate_format.return_value = True
             MockKeyService.hash_key.return_value = "hashed_key_test_123"
 
-            with TestClient(app) as client:
+            with TestClient(app, headers=gateway_key_headers) as client:
                 response = client.post("/v1/subscriptions/validate-key?api_key=stoa_sk_test1234567890abcdef12345678")
 
             assert response.status_code == 200
@@ -472,7 +472,7 @@ class TestSubscriptionsRouter:
 
         app.dependency_overrides.clear()
 
-    def test_validate_key_via_body(self, app, mock_db_session, sample_subscription_data):
+    def test_validate_key_via_body(self, app, mock_db_session, sample_subscription_data, gateway_key_headers):
         """Test POST /validate-key with JSON body (preferred, PII-safe)."""
         from src.database import get_db
 
@@ -497,7 +497,7 @@ class TestSubscriptionsRouter:
             MockKeyService.validate_format.return_value = True
             MockKeyService.hash_key.return_value = "hashed_key_test_123"
 
-            with TestClient(app) as client:
+            with TestClient(app, headers=gateway_key_headers) as client:
                 response = client.post(
                     "/v1/subscriptions/validate-key",
                     json={"api_key": "stoa_sk_test1234567890abcdef12345678"},
@@ -726,7 +726,7 @@ class TestSubscriptionsRouter:
 
     # ============== Phase 2: Validate-Key Error Tests ==============
 
-    def test_validate_api_key_401_invalid_format(self, app, mock_db_session):
+    def test_validate_api_key_401_invalid_format(self, app, mock_db_session, gateway_key_headers):
         """Test validation fails with invalid API key format."""
         from src.database import get_db
 
@@ -738,7 +738,7 @@ class TestSubscriptionsRouter:
         with patch("src.routers.subscriptions.APIKeyService") as MockKeyService:
             MockKeyService.validate_format.return_value = False
 
-            with TestClient(app) as client:
+            with TestClient(app, headers=gateway_key_headers) as client:
                 response = client.post("/v1/subscriptions/validate-key?api_key=invalid_key_format")
 
             assert response.status_code == 401
@@ -746,7 +746,7 @@ class TestSubscriptionsRouter:
 
         app.dependency_overrides.clear()
 
-    def test_validate_api_key_401_not_found(self, app, mock_db_session):
+    def test_validate_api_key_401_not_found(self, app, mock_db_session, gateway_key_headers):
         """Test validation fails when API key not found."""
         from src.database import get_db
 
@@ -766,7 +766,7 @@ class TestSubscriptionsRouter:
             MockKeyService.validate_format.return_value = True
             MockKeyService.hash_key.return_value = "unknown_hash"
 
-            with TestClient(app) as client:
+            with TestClient(app, headers=gateway_key_headers) as client:
                 response = client.post("/v1/subscriptions/validate-key?api_key=stoa_sk_unknown1234567890abcdef")
 
             assert response.status_code == 401
@@ -774,7 +774,7 @@ class TestSubscriptionsRouter:
 
         app.dependency_overrides.clear()
 
-    def test_validate_api_key_403_suspended(self, app, mock_db_session, sample_subscription_data):
+    def test_validate_api_key_403_suspended(self, app, mock_db_session, sample_subscription_data, gateway_key_headers):
         """Test validation fails for suspended subscription."""
         from src.database import get_db
 
@@ -796,7 +796,7 @@ class TestSubscriptionsRouter:
             MockKeyService.validate_format.return_value = True
             MockKeyService.hash_key.return_value = "hashed_key_test_123"
 
-            with TestClient(app) as client:
+            with TestClient(app, headers=gateway_key_headers) as client:
                 response = client.post("/v1/subscriptions/validate-key?api_key=stoa_sk_test1234567890abcdef12345678")
 
             assert response.status_code == 403
@@ -1141,7 +1141,9 @@ class TestSubscriptionsRouter:
 
     # ============== Phase 3: Validate-Key Grace Period (Lines 617-658) ==============
 
-    def test_validate_api_key_previous_key_valid(self, app, mock_db_session, sample_subscription_data):
+    def test_validate_api_key_previous_key_valid(
+        self, app, mock_db_session, sample_subscription_data, gateway_key_headers
+    ):
         """Test POST /validate-key with previous key during grace period → 200."""
         from src.database import get_db
 
@@ -1168,7 +1170,7 @@ class TestSubscriptionsRouter:
             MockKeyService.validate_format.return_value = True
             MockKeyService.hash_key.return_value = "old_hashed_key"
 
-            with TestClient(app) as client:
+            with TestClient(app, headers=gateway_key_headers) as client:
                 response = client.post("/v1/subscriptions/validate-key?api_key=stoa_sk_old1234567890abcdef12345678")
 
             assert response.status_code == 200
@@ -1181,7 +1183,9 @@ class TestSubscriptionsRouter:
 
         app.dependency_overrides.clear()
 
-    def test_validate_api_key_subscription_expired(self, app, mock_db_session, sample_subscription_data):
+    def test_validate_api_key_subscription_expired(
+        self, app, mock_db_session, sample_subscription_data, gateway_key_headers
+    ):
         """Test POST /validate-key on expired subscription → 403."""
         from src.database import get_db
 
@@ -1205,7 +1209,7 @@ class TestSubscriptionsRouter:
             MockKeyService.validate_format.return_value = True
             MockKeyService.hash_key.return_value = "hashed_key_test_123"
 
-            with TestClient(app) as client:
+            with TestClient(app, headers=gateway_key_headers) as client:
                 response = client.post("/v1/subscriptions/validate-key?api_key=stoa_sk_test1234567890abcdef12345678")
 
             assert response.status_code == 403

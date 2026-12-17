@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.15.1](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.15.0...control-plane-ui-v1.15.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* address review findings (CAB-2559) ([70041b7](https://github.com/stoa-platform/stoa/commit/70041b732e64d9981ba63c6ebad100eb38a6f09c))
+* **console:** align STOA Link copy and regression checks (CAB-2559) ([308a8cb](https://github.com/stoa-platform/stoa/commit/308a8cb673651f0f7ce041ad77a3e875bb0e9ca3))
+* **portal:** link agent (CAB-2559) ([db54c4a](https://github.com/stoa-platform/stoa/commit/db54c4abf344ef35621c364a75607f34f5b33835))
+* **portal:** link agent (CAB-2559) ([ba81a4a](https://github.com/stoa-platform/stoa/commit/ba81a4ad585b0ee6cac2f7587fa5cca64bbc9b34))
+* **portal:** link agent (CAB-2559) ([f1fb3fe](https://github.com/stoa-platform/stoa/commit/f1fb3feaf524fb6bac36f50f56e80b6c2153fcc0))
+* **portal:** link agent (CAB-2559) ([ea2751c](https://github.com/stoa-platform/stoa/commit/ea2751cccb59ef975fd51f78cf9bfecf5da190e6))
+
 ## [1.15.0](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.14.3...control-plane-ui-v1.15.0) (2026-12-15)
 
 

@@ -1,0 +1,13 @@
+# Compose override for the official stoa/quickstart stack.
+# The official quickstart/docker-compose.yml does not set STOA_MCP_AUDIENCE on the
+# gateway. Without it, the gateway rejects authenticated MCP requests
+# (stoa-gateway/src/config.rs: "when unset, MCP entrypoints reject authenticated requests").
+# stoa-mcp-gateway is the audience that quickstart/verify.sh puts in the
+# quickstart-caller tokens.
+#
+# Use it from the official quickstart directory:
+#   docker compose -f docker-compose.yml -f <path-to>/stoa-quickstart/common/docker-compose.mcp.yml up -d --wait gateway
+services:
+  gateway:
+    environment:
+      STOA_MCP_AUDIENCE: stoa-mcp-gateway

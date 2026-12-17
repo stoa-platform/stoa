@@ -46,7 +46,7 @@ Third-party images and the control plane image are pinned by digest. None use a 
 
 The gateway container is built from this repository with the default features: no Kafka and no Pingora. Compose builds it locally under its default project image name; it is not a pull of a registry image, and its version is the crate version in `stoa-gateway/Cargo.toml`. The image on GHCR is built with Pingora, and that proxy closes the connection when it forwards the quickstart call, so this stack does not pull it.
 
-The Compose file uses placeholder bootstrap passwords for this isolated check. `verify.sh` generates the caller client secret at runtime and keeps it out of the output.
+The Compose file ships no default credentials. It refuses to start until the five variables listed in [Required variables](#required-variables) are set. `verify.sh` generates the caller client secret at runtime and keeps it out of the output.
 
 ## R1 declaration is the gateway admin API
 
@@ -65,6 +65,32 @@ and `inboundAuth` set to `jwt`. That stores a `jwt_validation` policy on the rou
 - no `Authorization` header → `401`
 - `Authorization: Bearer invalid` → `401`
 - Keycloak client-credentials token → `200` from the fake backend
+
+## Required variables
+
+`docker-compose.yml` requires these variables and stops with an `is required` error when one is missing:
+
+| Variable | Used by |
+| --- | --- |
+| `POSTGRES_PASSWORD` | PostgreSQL and the control plane database URL |
+| `KC_BOOTSTRAP_ADMIN_PASSWORD` | Keycloak bootstrap admin |
+| `KEYCLOAK_CLIENT_SECRET` | Control plane Keycloak client |
+| `KEYCLOAK_ADMIN_CLIENT_SECRET` | Control plane Keycloak admin client |
+| `STOA_ADMIN_API_TOKEN` | Gateway admin API bearer token |
+
+Docker Compose reads them from a `.env` file in this directory. Generate one with random values:
+
+```bash
+umask 077
+{
+  for name in POSTGRES_PASSWORD KC_BOOTSTRAP_ADMIN_PASSWORD KEYCLOAK_CLIENT_SECRET \
+              KEYCLOAK_ADMIN_CLIENT_SECRET STOA_ADMIN_API_TOKEN; do
+    printf '%s=%s\n' "$name" "$(openssl rand -hex 24)"
+  done
+} > .env
+```
+
+`.env` is ignored by git. Do not commit it, and do not reuse these values outside this local check.
 
 ## Run
 

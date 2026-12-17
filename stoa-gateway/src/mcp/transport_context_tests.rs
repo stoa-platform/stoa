@@ -3201,6 +3201,93 @@ async fn regression_proxy_tool_of_other_tenant_is_indistinguishable_from_unknown
     crate::mcp::tools::dynamic_tool::tests::check_private(&private_proxy(&server), &server).await;
 }
 
+fn assert_tenant_mismatch_warnings(
+    log: &AuditBuffer,
+    start: usize,
+    tool: &str,
+    caller: &str,
+    count: usize,
+) {
+    let denials: Vec<_> = log
+        .events_since(start)
+        .into_iter()
+        .filter(|event| event["fields"]["message"] == "Tenant mismatch")
+        .collect();
+    assert_eq!(denials.len(), count, "{tool}");
+    let expected = json!({"message": "Tenant mismatch", "tool": tool, "caller": caller});
+    for event in denials {
+        let fields = &event["fields"];
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(fields["tool"], tool);
+        assert_eq!(fields["caller"], caller);
+        assert!(fields.get("owner").is_none(), "{tool} logged owner");
+        assert_eq!(fields, &expected);
+    }
+}
+
+#[tokio::test]
+async fn regression_cab_3057_handlers_warn_without_owner() {
+    let fixture = Fixture::new(|_| {}).await;
+    let name = "cab3057_private";
+    let tool = DynamicTool::new(
+        name,
+        "Test",
+        fixture.server.uri(),
+        "GET",
+        empty_schema(),
+        "tenant-a",
+    );
+    fixture.state.tool_registry.register(Arc::new(tool));
+    fixture.state.tool_registry.mark_loaded("probe");
+    let token = fixture.token(json!({"tenant_id": "probe"}));
+    let (log, dispatch) = AuditBuffer::capture();
+    let _guard = tracing::dispatcher::set_default(&dispatch);
+
+    assert_eq!(tool_call(&fixture, &token, name).await, 404);
+    assert_tenant_mismatch_warnings(&log, 0, name, "probe", 1);
+}
+
+async fn assert_private_tool_denial(tool: &dyn Tool, name: &str, server: &MockServer) {
+    use crate::mcp::tools::dynamic_tool::tests::ctx_for_tenant;
+
+    let ctx = ctx_for_tenant("probe");
+    let (log, dispatch) = AuditBuffer::capture();
+    let _guard = tracing::dispatcher::set_default(&dispatch);
+    let err = tool.execute(json!({}), &ctx).await.unwrap_err();
+
+    let expected = format!("Tool '{name}' not found");
+    assert!(matches!(err, ToolError::NotFound(message) if message == expected));
+    assert!(server.received_requests().await.unwrap().is_empty());
+    assert_tenant_mismatch_warnings(&log, 0, name, "probe", 1);
+}
+
+#[tokio::test]
+async fn regression_cab_3057_upstream_warn_without_owner() {
+    let server = MockServer::start().await;
+    let tool = crate::federation::upstream::federated("remote", server.uri());
+    assert_private_tool_denial(&tool, "remote", &server).await;
+}
+
+#[tokio::test]
+async fn regression_cab_3057_dynamic_tool_warn_without_owner() {
+    let server = MockServer::start().await;
+    let tool = DynamicTool::new(
+        "local",
+        "Test",
+        server.uri(),
+        "GET",
+        empty_schema(),
+        "tenant-a",
+    );
+    assert_private_tool_denial(&tool, "local", &server).await;
+}
+
+#[tokio::test]
+async fn regression_cab_3057_proxy_tool_warn_without_owner() {
+    let server = MockServer::start().await;
+    assert_private_tool_denial(&private_proxy(&server), "proxy", &server).await;
+}
+
 #[tokio::test]
 async fn regression_tools_call_of_other_tenant_is_indistinguishable_from_unknown_tool() {
     use crate::{federation::upstream, mcp::tools::dynamic_tool::tests, metrics::*};
@@ -3212,14 +3299,8 @@ async fn regression_tools_call_of_other_tenant_is_indistinguishable_from_unknown
     let _guard = tracing::dispatcher::set_default(&dispatch);
     let proxy = Arc::new(private_proxy(&server));
     let tools = [fed("tenant-a_get"), proxy, Arc::new(local()), fed("remote")];
-    let check_log = |start, id: &str, count| {
-        let events = log.events_since(start);
-        let mismatch = |e: &&Value| e["fields"]["message"] == "Tenant mismatch";
-        let mut denials = events.iter().filter(mismatch);
-        let fields = json!({"message":"Tenant mismatch","tool":id,"caller":b,"owner":a});
-        assert_eq!(denials.clone().count(), count, "{id}");
-        assert!(denials.all(|e| e["level"] == "WARN" && e["fields"] == fields));
-    };
+    let check_log =
+        |start, id: &str, count| assert_tenant_mismatch_warnings(&log, start, id, b, count);
     let cycles = TOOL_DISCOVERY_DURATION.with_label_values(&[b, "success"]);
     let failures = TOOL_DISCOVERY_DURATION.with_label_values(&["offline", "failure"]);
     for (limit, denied) in [(None, 403), (Some(0), 429)] {

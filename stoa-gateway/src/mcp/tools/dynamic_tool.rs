@@ -332,7 +332,7 @@ impl Tool for DynamicTool {
         // Public tools (catalog API bridge) skip this check
         if !self.public && ctx.tenant_id != self.tenant_id {
             let name = &self.name;
-            warn!(tool = %name, caller = %ctx.tenant_id, owner = %self.tenant_id, "Tenant mismatch");
+            warn!(tool = %name, caller = %ctx.tenant_id, "Tenant mismatch");
             return Err(ToolError::NotFound(format!("Tool '{name}' not found")));
         }
 

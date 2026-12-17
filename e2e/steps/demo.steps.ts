@@ -91,7 +91,7 @@ async function composeLogin(page: Page, role: 'tenant-admin' | 'viewer', passwor
     expect(me.status()).toBe(200);
     const user = await me.json();
     expect(user.username === username && user.roles.includes(role)).toBe(true);
-    if (role === 'viewer') expect(user.roles).not.toContainEqual(expect.stringMatching(/^(cpi-admin|tenant-admin|devops)$/));
+    if (role === 'viewer') expect(user.roles).toEqual(['viewer']);
     expect(user.tenant_id).toBe('demo-tenant');
   } catch {
     // Keep a failed login form out of automatic failure snapshots.

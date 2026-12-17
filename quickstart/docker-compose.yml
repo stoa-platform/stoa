@@ -127,12 +127,14 @@ services:
       STOA_KEYCLOAK_URL: http://keycloak:8080
       STOA_KEYCLOAK_REALM: quickstart
       STOA_CONTROL_PLANE_URL: http://control-plane:8000
+      # Only the local mock used by the contract in verify.sh may resolve privately.
+      STOA_POC_OUTBOUND_ALLOWED_ORIGINS: "http://backend:80"
       STOA_AUDIT_SPOOL_DIR: /tmp/audit-spool
       RUST_LOG: info
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      test: ["CMD", "/app/stoa-gateway", "healthcheck"]
       interval: 3s
-      timeout: 3s
+      timeout: 5s
       retries: 20
       start_period: 3s
 

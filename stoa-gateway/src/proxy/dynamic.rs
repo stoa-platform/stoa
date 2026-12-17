@@ -1795,7 +1795,7 @@ mod tests {
 
         const ISOLATED: &[(&str, u16)] = &[("A", 200), ("A", 429), ("B", 200)];
         key_scenarios! {
-            Daily => api_key_daily_quota_and_audit_are_isolated, ISOLATED;
+            Daily => regression_api_key_daily_quota_and_audit_are_isolated, ISOLATED;
             Rate => api_key_rate_limit_is_isolated, ISOLATED;
             Disabled => api_key_disabled_quotas_still_audit, &[("A", 200), ("A", 200)];
             Retry => api_key_retry_counts_and_audits_once, &[("A", 200)];

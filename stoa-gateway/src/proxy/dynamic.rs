@@ -268,8 +268,13 @@ pub async fn dynamic_proxy(State(state): State<AppState>, mut request: Request<B
             Ok(info)
                 if info.tenant_id == route.tenant_id
                     && info.api_id == route.id
+                    && !info.subscription_id.trim().is_empty()
                     && !route.id.is_empty() =>
             {
+                request.extensions_mut().insert(SubscribedKey {
+                    tenant_id: info.tenant_id,
+                    subscription_id: info.subscription_id,
+                });
                 None
             }
             Err(crate::auth::api_key::ApiKeyError::Invalid) => Some(StatusCode::UNAUTHORIZED),
@@ -279,7 +284,6 @@ pub async fn dynamic_proxy(State(state): State<AppState>, mut request: Request<B
             record_proxy_status(status.as_u16());
             return status.into_response();
         }
-        request.extensions_mut().insert(SubscribedKey);
     } else if requires_auth {
         if let Err(response) =
             require_published_route_jwt(&state, &route, audience.as_deref(), &mut request).await
@@ -301,6 +305,8 @@ pub async fn dynamic_proxy(State(state): State<AppState>, mut request: Request<B
         );
     }
 
+    let subscribed = request.extensions().get::<SubscribedKey>().cloned();
+    let mut usage = None;
     let rate_limit = if let Some((contract, quotas)) = contract_quota {
         let identity = request
             .extensions()
@@ -339,10 +345,37 @@ pub async fn dynamic_proxy(State(state): State<AppState>, mut request: Request<B
                 return response;
             }
         }
+    } else if let (Some(key), true) = (&subscribed, state.config.quota_enforcement_enabled) {
+        let id = key.consumer_id();
+        let limiter = &state.consumer_rate_limiter;
+        let check = limiter
+            .check_rate_limit(&id)
+            .and_then(|info| state.quota_manager.check_quota(&id).map(|()| info));
+        let info = match check {
+            Ok(info) => info,
+            Err(error) => {
+                record_proxy_status(429);
+                let mut response = quota_error_response(&error);
+                let info = limiter.get_rate_limit_info(&id);
+                if info.limit > 0 {
+                    add_rate_limit_headers(&mut response, &info);
+                }
+                key.audit(&route.id, response.status());
+                return response;
+            }
+        };
+        usage = Some((state.quota_manager.clone(), id));
+        (info.limit > 0).then_some(info)
     } else {
         None
     };
-    let mut response = proxy_route(state, request, route, path, method).await;
+    let mut response = proxy_route(state, request, route.clone(), path, method).await;
+    if let Some((manager, id)) = usage {
+        manager.record_request(&id);
+    }
+    if let Some(key) = subscribed {
+        key.audit(&route.id, response.status());
+    }
     if let Some(info) = rate_limit {
         add_rate_limit_headers(&mut response, &info);
     }
@@ -350,7 +383,28 @@ pub async fn dynamic_proxy(State(state): State<AppState>, mut request: Request<B
 }
 
 #[derive(Clone)]
-struct SubscribedKey;
+struct SubscribedKey {
+    tenant_id: String,
+    subscription_id: String,
+}
+
+impl SubscribedKey {
+    fn consumer_id(&self) -> String {
+        let tenant = &self.tenant_id;
+        format!("api-key:{}:{tenant}:{}", tenant.len(), self.subscription_id)
+    }
+
+    fn audit(&self, route_id: &str, status: StatusCode) {
+        tracing::info!(
+            audit = true,
+            tenant_id = %self.tenant_id,
+            subscription_id = %self.subscription_id,
+            route_id,
+            status = status.as_u16(),
+            "API key request completed"
+        );
+    }
+}
 
 async fn proxy_route(
     state: AppState,
@@ -380,8 +434,13 @@ async fn proxy_route(
     if let (Some(classification), Some(ref enforcer)) =
         (route.classification, &state.classification_enforcer)
     {
-        let user_id = extract_user_id(request.extensions());
-        let ctx = crate::uac::enforcer::EnforcementContext::new(&route.tenant_id, &user_id);
+        use crate::uac::enforcer::EnforcementContext;
+        let ctx = match request.extensions().get::<SubscribedKey>() {
+            Some(key) => EnforcementContext::new(&key.tenant_id, &key.subscription_id),
+            None => {
+                EnforcementContext::new(&route.tenant_id, extract_user_id(request.extensions()))
+            }
+        };
         let decision = enforcer.enforce(classification, &route.methods, &ctx);
         if decision.is_allowed() {
             debug!(
@@ -1707,6 +1766,183 @@ mod tests {
         };
 
         const CATALOG_ID: &str = "90c34cbf-087f-45bf-9038-aceb49a7ade3";
+
+        #[test]
+        fn api_key_consumer_id_is_unambiguous() {
+            let id = |tenant: &str, sub: &str| {
+                SubscribedKey {
+                    tenant_id: tenant.into(),
+                    subscription_id: sub.into(),
+                }
+                .consumer_id()
+            };
+            assert_eq!(id("demo", "A"), "api-key:4:demo:A");
+            assert_ne!(id("demo", "A"), id("other", "A"));
+            assert_ne!(id("a:b", "c"), id("a", "b:c"));
+        }
+
+        macro_rules! key_scenarios {
+            ($($case:ident => $name:ident, $expected:expr;)*) => {
+                enum Scenario { $($case,)* }
+                $(
+                    #[tokio::test]
+                    async fn $name() {
+                        exercise_keys(Scenario::$case, $expected).await;
+                    }
+                )*
+            };
+        }
+
+        const ISOLATED: &[(&str, u16)] = &[("A", 200), ("A", 429), ("B", 200)];
+        key_scenarios! {
+            Daily => api_key_daily_quota_and_audit_are_isolated, ISOLATED;
+            Rate => api_key_rate_limit_is_isolated, ISOLATED;
+            Disabled => api_key_disabled_quotas_still_audit, &[("A", 200), ("A", 200)];
+            Retry => api_key_retry_counts_and_audits_once, &[("A", 200)];
+            Classified => api_key_classification_preserves_byok_isolation, &[("A", 200)];
+            Rejected => api_key_rejections_do_not_consume_quota, &[];
+            Jwt => api_key_cannot_bypass_jwt_authentication, &[];
+        }
+        use Scenario::*;
+
+        async fn exercise_keys(case: Scenario, expected: &[(&str, u16)]) {
+            use crate::control_plane::tool_proxy::tests::LogBuffer;
+            use crate::proxy::consumer_credentials::ConsumerCredential;
+            use serde_json::Value;
+            let cp = wiremock::MockServer::start().await;
+            let backend = ping_backend().await;
+            let enabled = !matches!(case, Disabled);
+            let rate = if matches!(case, Rate) { 1 } else { 60 };
+            let state = AppState::new(crate::config::Config {
+                control_plane_url: Some(cp.uri()),
+                standalone: false,
+                quota_enforcement_enabled: enabled,
+                quota_default_daily_limit: u32::from(!matches!(case, Rate)),
+                quota_default_rate_per_minute: rate,
+                classification_enforcement_enabled: true,
+                ..Default::default()
+            });
+            let mut route = require_auth_route(backend.uri());
+            route.id = CATALOG_ID.into();
+            if matches!(case, Retry) {
+                Mock::given(method("GET"))
+                    .respond_with(ResponseTemplate::new(503))
+                    .with_priority(1)
+                    .up_to_n_times(1)
+                    .mount(&backend)
+                    .await;
+            }
+            if matches!(case, Classified) {
+                route.classification = Some(Default::default());
+                state.consumer_credential_store.upsert(ConsumerCredential {
+                    route_id: CATALOG_ID.into(),
+                    consumer_id: "A".into(),
+                    auth_type: Default::default(),
+                    header_name: "x-individual".into(),
+                    header_value: uuid::Uuid::new_v4().to_string(),
+                });
+            }
+            state.credential_store.upsert(route_credential(CATALOG_ID));
+            state.route_registry.upsert(route);
+            let request = |key: &str| {
+                Request::builder()
+                    .uri("/apis/demo/live-api/ping")
+                    .header("x-api-key", key)
+                    .header("x-tenant-id", "other")
+                    .body(Body::empty())
+                    .unwrap()
+            };
+            let validate = async |status: u16, fields: Value| {
+                let key = uuid::Uuid::new_v4().to_string();
+                let mut body =
+                    json!({"valid":true,"api_id":CATALOG_ID,"tenant_id":"demo","expires_at":null});
+                body.as_object_mut()
+                    .unwrap()
+                    .extend(fields.as_object().unwrap().clone());
+                Mock::given(path("/v1/subscriptions/validate-key"))
+                    .and(body_json(json!({"api_key":key})))
+                    .respond_with(ResponseTemplate::new(status).set_body_json(body))
+                    .mount(&cp)
+                    .await;
+                key
+            };
+            let a = validate(200, json!({"subscription_id":"A"})).await;
+            let b = validate(200, json!({"subscription_id":"B"})).await;
+            let send = |req| dynamic_proxy(State(state.clone()), req);
+            if matches!(case, Rejected) {
+                for (status, fields) in [
+                    (200, json!({})),
+                    (200, json!({"subscription_id":""})),
+                    (200, json!({"subscription_id":"  "})),
+                    (200, json!({"subscription_id":"A","tenant_id":"other"})),
+                    (200, json!({"subscription_id":"A","api_id":"other"})),
+                    (403, json!({})),
+                    (401, json!({})),
+                ] {
+                    let key = validate(status, fields).await;
+                    let code = if status == 401 { 401 } else { 403 };
+                    assert_eq!(send(request(&key)).await.status(), code);
+                }
+            }
+            if matches!(case, Jwt) {
+                let mut req = request(&a);
+                req.headers_mut()
+                    .insert("authorization", HeaderValue::from_static("invalid"));
+                assert_eq!(send(req).await.status(), 401);
+                state.policy_registry.upsert(jwt_policy(CATALOG_ID));
+                assert_eq!(send(request(&a)).await.status(), 401);
+            }
+            let logs = LogBuffer::default();
+            let subscriber = tracing_subscriber::fmt().json().with_writer(logs.clone());
+            let _guard = tracing::subscriber::set_default(subscriber.finish());
+            for &(sub, status) in expected {
+                let response = send(request(if sub == "A" { &a } else { &b })).await;
+                assert_eq!(response.status(), status);
+                let headers = response.headers();
+                if enabled {
+                    assert_eq!(headers["x-ratelimit-limit"], rate.to_string());
+                    assert!(headers.contains_key("x-ratelimit-reset"));
+                    if rate == 1 && status == 429 {
+                        assert_eq!(headers["x-ratelimit-remaining"], "0");
+                        assert!(headers.contains_key("retry-after"));
+                    }
+                    let id = format!("api-key:4:demo:{sub}");
+                    let stats = state.quota_manager.get_stats(&id).unwrap();
+                    assert_eq!((stats.daily_count, stats.monthly_count), (1, 1));
+                }
+            }
+            if !enabled || expected.is_empty() {
+                assert!(state.quota_manager.get_stats("api-key:4:demo:A").is_none());
+                assert_eq!(state.quota_manager.consumer_count(), 0);
+                assert_eq!(state.consumer_rate_limiter.bucket_count(), 0);
+            }
+            let requests = backend.received_requests().await.unwrap();
+            let admitted = expected.iter().filter(|e| e.1 == 200).count();
+            let retries = usize::from(matches!(case, Retry));
+            assert_eq!(requests.len(), admitted + retries);
+            for req in requests {
+                assert!(!req.headers.contains_key("x-api-key"));
+                assert!(req.headers.contains_key("x-backend-key"));
+                assert!(!req.headers.contains_key("x-individual"));
+            }
+            let captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+            assert!(!captured.contains(&a) && !captured.contains(&b));
+            let mut audits = expected.iter();
+            let mut classified = false;
+            for line in captured.lines() {
+                let f = &serde_json::from_str::<Value>(line).unwrap()["fields"];
+                classified |= f["tenant"] == "demo" && f["user"] == "A";
+                if f["audit"] == true {
+                    let &(sub, status) = audits.next().unwrap();
+                    assert_eq!(f["tenant_id"], "demo");
+                    assert_eq!(f["subscription_id"], sub);
+                    assert_eq!(f["route_id"], CATALOG_ID);
+                    assert_eq!(f["status"], status);
+                }
+            }
+            assert!(audits.next().is_none());
+            assert_eq!(classified, matches!(case, Classified));
+        }
 
         async fn check(key: bool, status: u16, api: &str, tenant: &str, expected: StatusCode) {
             let (validator, issuer, cp) = validator_against_test_key().await;

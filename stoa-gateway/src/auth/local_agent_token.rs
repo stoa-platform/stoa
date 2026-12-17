@@ -1211,7 +1211,7 @@ mod tests {
                         child_dpop_jwk: child_key.jwk.clone(),
                         allowed_tools: vec!["payments_list".to_string()],
                         arg_constraints: None,
-                        ttl_secs: Some(60),
+                        ttl_secs: None,
                     },
                 )
                 .expect("issue delegated child");

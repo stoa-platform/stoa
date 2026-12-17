@@ -655,6 +655,7 @@ at4_gateway_call() {
 
     if [[ "$status" == "200" ]]; then
         if ! LAST_REQUEST_ID="$(read_request_id "$hdr_file")"; then
+            LAST_REQUEST_ID=""
             record "AT-4" "FAIL" "${DEMO_ENDPOINT_METHOD} ${DEMO_GATEWAY_PATH} HTTP 200, no request ID header or invalid ID"
             rm -f "$hdr_file" "$body_file"
             return 1
@@ -676,8 +677,9 @@ at4_gateway_call() {
 }
 
 gateway_status() {
-    curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -X "$DEMO_ENDPOINT_METHOD" \
-        "$@" "${GATEWAY_URL}${DEMO_GATEWAY_PATH}" 2>/dev/null
+    # Ignore local curl settings and keep the optional test header out of argv.
+    command curl -q -sS -o /dev/null -w '%{http_code}' --max-time 10 -X "$DEMO_ENDPOINT_METHOD" \
+        -H @- "${GATEWAY_URL}${DEMO_GATEWAY_PATH}" <<<"${1:-}" 2>/dev/null
 }
 
 at4b_negative_calls() {
@@ -688,8 +690,8 @@ at4b_negative_calls() {
     if [[ "${AT4_STATUS:-SKIP}" == "PASS" ]]; then
         local anonymous key bearer status=FAIL invalid_key="stoa_invalid_smoke_$$"
         anonymous="$(gateway_status)" || anonymous=000
-        key="$(gateway_status -H "X-Api-Key: $invalid_key")" || key=000
-        bearer="$(gateway_status -H 'Authorization: Bearer invalid-smoke-token')" || bearer=000
+        key="$(gateway_status "X-Api-Key: $invalid_key")" || key=000
+        bearer="$(gateway_status 'Authorization: Bearer invalid-smoke-token')" || bearer=000
         [[ "$anonymous" == 401 && "$key" == 401 && "$bearer" == 401 ]] && status=PASS
         record "AT-4b" "$status" "no-credential=$anonymous invalid-api-key=$key invalid-bearer=$bearer"
         [[ "$status" == PASS ]]
@@ -758,7 +760,10 @@ at5_observable() {
     if mock_allowed; then
         # Simulated mode keeps the optional compose correlation; no-log-check may pass.
         if command -v docker >/dev/null 2>&1 && [[ -n "$LAST_REQUEST_ID" ]]; then
-            if demo_compose logs stoa-gateway 2>&1 | grep -F -- "$LAST_REQUEST_ID" >/dev/null; then
+            # Drain prefixed Compose output after a match to avoid SIGPIPE under pipefail.
+            if demo_compose logs stoa-gateway 2>/dev/null | {
+                grep -Fq -- "$LAST_REQUEST_ID" && cat >/dev/null
+            }; then
                 log_proof="request_id matched in docker logs"
             fi
         fi

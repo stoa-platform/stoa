@@ -6,9 +6,8 @@
 # Used by the Quick Start docker-compose setup
 #
 # Trigger modes:
-#   1. Published GitHub Release: builds matching component(s) from the
-#      release tag (component-v* or legacy v*). Draft releases do not start
-#      this workflow.
+#   1. Published GitHub Release: promote tested component indexes or build
+#      all services for legacy v* tags. Drafts do not start this workflow.
 #   2. Reusable workflow (workflow_call): builds only the requested components.
 #   3. Manual dispatch: builds selected services or all
 # =============================================================================
@@ -55,6 +54,8 @@ jobs:
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
       has_services: ${{ steps.set-matrix.outputs.has_services }}
+      component: ${{ steps.set-matrix.outputs.component }}
+      promote_candidate: ${{ steps.set-matrix.outputs.promote_candidate }}
     steps:
       - name: Set build matrix
         id: set-matrix
@@ -73,6 +74,11 @@ jobs:
             # Component-scoped tag: extract service name
             SERVICE=$(printf '%s\n' "${TAG}" | sed 's/-v[0-9].*//')
             MATRIX="{\"service\":[\"${SERVICE}\"]}"
+            if [ "$EVENT_NAME" = release ] && [ -z "$SERVICES_INPUT" ]; then
+              echo "component=$SERVICE" >> "$GITHUB_OUTPUT"
+              echo "promote_candidate=true" >> "$GITHUB_OUTPUT"
+              MATRIX='{"service":[]}'
+            fi
           elif [ "${EVENT_NAME}" = "release" ]; then
             # Keep the previous tag-push scope: only legacy v* tags (no slash)
             # build all services. Other published tags (for example stoa-go-v*)
@@ -324,10 +330,186 @@ jobs:
             evidence/
           if-no-files-found: error
 
+  promote-tested-release:
+    needs: setup
+    if: needs.setup.outputs.promote_candidate == 'true'
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: promote-${{ needs.setup.outputs.component }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+      attestations: read
+    env:
+      SERVICE: ${{ needs.setup.outputs.component }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: refs/tags/${{ github.event.release.tag_name }}
+          persist-credentials: false
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ${{ env.IMAGE_PREFIX }}/${{ env.SERVICE }}
+          flavor: latest=false
+          tags: |
+            type=match,pattern=${{ env.SERVICE }}-v(.*),group=1
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.4'
+      - name: Verify release evidence and promote only missing tags
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINAL_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          import base64, hashlib, http.client, json, os, re, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts/ci")
+          from demo_candidate_images import PREFIX, REPOS
+          from release_app_version import version_from_tag
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          env, run = os.environ, subprocess.check_output
+          service, revision = env["SERVICE"], env["GITHUB_SHA"]
+          release = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())["release"]
+          tag, repo = release["tag_name"], "stoa-platform/stoa"
+          head = run(["git", "rev-parse", f"refs/tags/{tag}^{{commit}}"], text=True).strip()
+          require(env["GITHUB_REPOSITORY"] == repo and head == revision and re.fullmatch("[0-9a-f]{40}", head),
+                  "Unexpected repository or release commit")
+          api = f"repos/{repo}/releases"
+          pages = json.loads(run(["gh", "api", "--paginate", "--slurp", f"{api}/{release['id']}/assets?per_page=100"]))
+          require(isinstance(pages, list) and pages and all(isinstance(p, list) for p in pages), "Invalid asset list")
+
+          def asset(name):
+              event = [a for a in release["assets"] if a["name"] == name]
+              listed = [a for page in pages for a in page if a["name"] == name]
+              require(len(event) == len(listed) == 1, f"Expected exactly one {name}")
+              expected, current = event[0], listed[0]
+              require(current["id"] == expected["id"], f"Replaced {name}")
+              data = run(["gh", "api", f"{api}/assets/{current['id']}", "-H", "Accept: application/octet-stream"])
+              require("sha256:" + hashlib.sha256(data).hexdigest() == expected["digest"] == current["digest"],
+                      f"Invalid {name} digest")
+              return data
+
+          # Reproduce both canonical representations from the release gate, byte for byte.
+          raw = asset("release-candidate.json")
+          candidate = json.loads(raw)
+          components, refs = candidate["components"], candidate["images"]
+          canonical = {"revision": revision, "components": components, "images": refs}
+          require(raw == (json.dumps(canonical, sort_keys=True) + "\n").encode(), "Noncanonical or stale candidate")
+          require(len(REPOS) == 9 and refs.keys() == set(REPOS.values()) and all(
+              re.fullmatch(re.escape(PREFIX + name) + r"@sha256:[0-9a-f]{64}", ref) for name, ref in refs.items()
+          ), "Incomplete or invalid image references")
+          tags = sorted(f"{k}-v{v}" for k, v in components.items())
+          require(tag == f"{service}-v{components[service]}" and components.keys() <= refs.keys() | {"stoa-go"} and all(
+              isinstance(v, str) and version_from_tag(f"{k}-v{v}", k) == v for k, v in components.items()
+          ), "Invalid candidate tags")
+          images = [f"image {s} built {refs[r]}" for s, r in sorted(REPOS.items())]
+          lines = [f"revision {revision}", *("tag " + t for t in tags), *images]
+          require(asset("release-candidate.txt") == ("\n".join(lines) + "\n").encode(), "Candidate text mismatch")
+
+          ref = refs[service]
+          image, digest = ref.split("@")
+          version = components[service]
+          targets = list(dict.fromkeys(env["FINAL_TAGS"].splitlines()))
+          required = {f"{image}:{version}", f"{image}:sha-{revision[:7]}"}
+          minor = image + ":" + ".".join(version.split(".")[:2])
+          require(len(version) <= 128 and "+" not in version and required <= set(targets) <= required | {minor},
+                  "Unexpected release aliases")
+          summary = open(env["GITHUB_STEP_SUMMARY"], "a", buffering=1)
+          print(f"### Release {release['id']} • {tag} • {revision}\n\n`{ref}`\n", file=summary)
+
+          def verify():
+              signer = repo + "/.github/workflows/docker-publish.yml"
+              run(["cosign", "verify", "--certificate-identity", f"https://github.com/{signer}@refs/heads/main",
+                   "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", ref])
+              print("- Index signature verified", file=summary)
+              results = json.loads(run(["gh", "attestation", "verify", "oci://" + ref, "--repo", repo,
+                  "--signer-workflow", signer, "--source-ref", "refs/heads/main", "--source-digest", revision,
+                  "--predicate-type", "https://slsa.dev/provenance/v1", "--format", "json"]))
+              subject = {"name": image, "digest": {"sha256": digest[7:]}}
+              source = {"uri": f"git+https://github.com/{repo}@refs/heads/main", "digest": {"gitCommit": revision}}
+              for result in results:
+                  statement = result["verificationResult"]["statement"]
+                  build = statement["predicate"]["buildDefinition"]
+                  if subject in statement["subject"] and build["resolvedDependencies"] == [source]:
+                      print("- Index provenance verified", file=summary)
+                      return
+              raise SystemExit("No verified statement binds the index to the release commit")
+
+          registry, path = image.split("/", 1)
+          auth = base64.b64encode(f"{env['GITHUB_ACTOR']}:{env['GH_TOKEN']}".encode()).decode()
+          def get(url, authorization, accept="application/json"):
+              conn = http.client.HTTPSConnection(registry, timeout=30)
+              conn.request("GET", url, headers={"Authorization": authorization, "Accept": accept})
+              response = conn.getresponse()
+              return response, response.read()
+
+          response, body = get(f"/token?service={registry}&scope=repository:{path}:pull", "Basic " + auth)
+          require(response.status == 200, "Registry authentication failed")
+          bearer = "Bearer " + json.loads(body)["token"]
+          accept = ("application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, "
+                    "application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json")
+
+          def inspect(alias):
+              response, body = get(f"/v2/{path}/manifests/{alias}", bearer, accept)
+              if response.status == 404:
+                  error, = json.loads(body)["errors"]
+                  if error["code"] == "MANIFEST_UNKNOWN":
+                      return "missing"
+              actual = response.getheader("Docker-Content-Digest")
+              require(response.status == 200 and actual == "sha256:" + hashlib.sha256(body).hexdigest(),
+                      f"Indeterminate registry response for {alias}")
+              return actual
+
+          def audit(phase):
+              states = {}
+              for target in targets:
+                  try:
+                      states[target] = inspect(target.split(":")[1])
+                  except (Exception, SystemExit):
+                      states[target] = "unknown"
+                  print(f"- {phase} `{target}` → `{states[target]}`", file=summary)
+              return states
+
+          require(inspect(digest) == digest, "Missing source index")
+          verify()
+          before = audit("Before")
+          require(set(before.values()) <= {"missing", digest}, "Conflicting or unreadable destination")
+          try:
+              for target, previous in before.items():
+                  if previous == digest:
+                      continue
+                  current = inspect(target.split(":")[1])
+                  if current == digest:
+                      continue
+                  require(current == "missing", f"Destination changed: {target}")
+                  Path("evidence").mkdir(exist_ok=True)
+                  publication = {"revision": revision, "ref": ref, "tags": [target]}
+                  Path("evidence/publication.json").write_text(json.dumps(publication))
+                  subprocess.run(["python3", "-B", "scripts/ci/publish_image_ref.py", "promote", ref], check=True)
+          finally:
+              after = audit("After")
+          require(set(after.values()) == {digest}, "Incomplete promotion")
+          verify()
+
   summary:
     name: Build Summary
     runs-on: ubuntu-latest
-    needs: [setup, build, publish]
+    needs: [setup, build, publish, promote-tested-release]
     if: always()
     steps:
       - name: Generate summary
@@ -336,4 +518,7 @@ jobs:
             echo "## Docker Images Build Summary"
             echo "- Native version gates: ${{ needs.build.result }}"
             echo "- Registry publication: ${{ needs.publish.result }}"
+            if [ "${{ needs.setup.outputs.promote_candidate }}" = true ]; then
+              echo "- Tested release promotion: ${{ needs.promote-tested-release.result }}"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

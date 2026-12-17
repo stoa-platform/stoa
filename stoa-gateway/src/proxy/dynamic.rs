@@ -1768,7 +1768,7 @@ mod tests {
         const CATALOG_ID: &str = "90c34cbf-087f-45bf-9038-aceb49a7ade3";
 
         #[test]
-        fn api_key_consumer_id_is_unambiguous() {
+        fn regression_api_key_consumer_id_is_unambiguous() {
             let id = |tenant: &str, sub: &str| {
                 SubscribedKey {
                     tenant_id: tenant.into(),

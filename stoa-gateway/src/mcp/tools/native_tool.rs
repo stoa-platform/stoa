@@ -473,10 +473,10 @@ impl NativeTool {
                 let mut query_parts = vec![];
 
                 if let Some(status) = args.get("status").and_then(|v| v.as_str()) {
-                    query_parts.push(format!("status={}", status));
+                    query_parts.push(format!("status={}", urlencoding::encode(status)));
                 }
                 if let Some(category) = args.get("category").and_then(|v| v.as_str()) {
-                    query_parts.push(format!("category={}", category));
+                    query_parts.push(format!("category={}", urlencoding::encode(category)));
                 }
                 if let Some(page) = args.get("page").and_then(|v| v.as_i64()) {
                     query_parts.push(format!("page={}", page));
@@ -1537,7 +1537,7 @@ mod tests {
 
     mod http {
         use super::*;
-        use wiremock::matchers::{method, path};
+        use wiremock::matchers::{method, path, query_param};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         async fn make_mock_tool(mock: &MockServer, name: &str) -> NativeTool {
@@ -1712,6 +1712,31 @@ mod tests {
             };
             let v: Value = serde_json::from_str(text).unwrap();
             assert!(v["apis"].is_array());
+        }
+
+        #[tokio::test]
+        async fn regression_catalog_list_encodes_filter_values() {
+            let mock = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/v1/portal/apis"))
+                .and(query_param("category", "R&D + Finance"))
+                .and(query_param("status", "active"))
+                .and(query_param("page", "2"))
+                .and(query_param("page_size", "25"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"apis": []})))
+                .expect(1)
+                .mount(&mock)
+                .await;
+
+            let tool = make_mock_tool(&mock, "stoa_catalog").await;
+            let args = json!({
+                "action": "list",
+                "category": "R&D + Finance",
+                "status": "active",
+                "page": 2,
+                "page_size": 25
+            });
+            tool.handle_catalog(&args, &make_ctx()).await.unwrap();
         }
 
         #[tokio::test]

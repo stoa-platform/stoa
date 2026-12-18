@@ -12,6 +12,7 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { apiService, type ApiLifecycleCreateDraftRequest } from '../services/api';
+import { OpenApiDraftEditor } from '../components/OpenApiDraftEditor';
 import { useAuth } from '../contexts/AuthContext';
 import { useEnvironment } from '../contexts/EnvironmentContext';
 import { useEnvironmentMode } from '../hooks/useEnvironmentMode';
@@ -1150,8 +1151,26 @@ paths:
               badge={mode === 'lifecycle' ? 'Required' : 'Optional'}
               defaultExpanded={mode === 'lifecycle'}
               variant="bordered"
+              // Allow endpoint rows to grow beyond the height measured when the section opened.
+              className={
+                mode === 'lifecycle' ? '[&>button[aria-expanded=true]+div]:!max-h-none' : undefined
+              }
             >
               <div className="space-y-3">
+                {mode === 'lifecycle' && !isEdit && (
+                  <OpenApiDraftEditor
+                    info={{
+                      title: formData.display_name,
+                      version: formData.version,
+                      description: formData.description,
+                    }}
+                    hasSpec={Boolean(formData.openapi_spec)}
+                    onGenerate={(openapi_spec) => {
+                      setFormData({ ...formData, openapi_spec });
+                      setParseError(null);
+                    }}
+                  />
+                )}
                 <Field>
                   <FieldLabel className="block text-sm font-medium text-neutral-700 dark:text-neutral-300 mb-1">
                     OpenAPI Spec

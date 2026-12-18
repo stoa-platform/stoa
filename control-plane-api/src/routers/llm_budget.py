@@ -81,7 +81,7 @@ async def delete_provider(
 
     service = LlmBudgetService(db)
     try:
-        await service.delete_provider(provider_id)
+        await service.delete_provider(provider_id, tenant_id=tenant_id)
     except ValueError:
         raise HTTPException(status_code=404, detail="Provider not found")
 

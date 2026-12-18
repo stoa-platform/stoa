@@ -40,21 +40,35 @@ interface ServerWithTools {
 }
 
 async function loadToolPermissions(tenantId: string) {
+  const fetchPage = (page: number) =>
+    apiService.listToolPermissions(tenantId, { page, page_size: 100 });
+  const firstPage = await fetchPage(1);
+  const { total, page_size } = firstPage;
+  if (
+    !Number.isSafeInteger(total) ||
+    total < 0 ||
+    !Number.isSafeInteger(page_size) ||
+    page_size <= 0
+  ) {
+    throw new Error('Incomplete tool permissions');
+  }
+
+  const maxPages = Math.max(1, Math.ceil(total / page_size));
   const permissions = new Map<string, TenantToolPermission>();
-  for (let page = 1; ; page++) {
-    const { items, total, page_size } = await apiService.listToolPermissions(tenantId, {
-      page,
-      page_size: 100,
-    });
-    for (const item of items) {
+  for (let page = 1; page <= maxPages; page++) {
+    const response = page === 1 ? firstPage : await fetchPage(page);
+    if (response.page !== page || response.total !== total || response.page_size !== page_size) {
+      throw new Error('Incomplete tool permissions');
+    }
+    if (response.items.length === 0) break;
+    for (const item of response.items) {
       permissions.set(`${item.mcp_server_id}:${item.tool_name}`, item);
     }
-    if (page * page_size >= total || items.length === 0) {
-      // Overlapping or incomplete pages must not turn a missing allow into a denial.
-      if (permissions.size !== total) throw new Error('Incomplete tool permissions');
-      return permissions;
-    }
   }
+
+  // Overlapping or incomplete pages must not turn a missing allow into a denial.
+  if (permissions.size !== total) throw new Error('Incomplete tool permissions');
+  return permissions;
 }
 
 export function ToolPermissionsMatrix() {

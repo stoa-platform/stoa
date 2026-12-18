@@ -222,15 +222,42 @@ describe('ToolPermissionsMatrix', () => {
     expect(toolRow('linear_list_issues').getByText('Allowed')).toBeInTheDocument();
   });
 
-  it('rejects overlapping pages that leave a permission unaccounted for', async () => {
+  it.each([
+    ['a zero page size', { page_size: 0 }],
+    ['a negative page size', { page_size: -1 }],
+    ['a fractional page size', { page_size: 1.5 }],
+    ['a negative total', { total: -1 }],
+    ['a fractional total', { total: 1.5 }],
+    ['an infinite total', { total: Infinity }],
+    ['the wrong page number', { page: 2 }],
+  ])('stops after the first page with %s', async (_, metadata) => {
     vi.mocked(useAuth).mockReturnValue(createAuthMock('tenant-admin'));
-    vi.mocked(apiService.listToolPermissions)
-      .mockResolvedValueOnce(firstPage)
-      .mockResolvedValueOnce({ ...firstPage, page: 2, items: [firstPage.items[0]] });
+    vi.mocked(apiService.listToolPermissions).mockResolvedValueOnce({ ...firstPage, ...metadata });
 
     renderWithProviders(<ToolPermissionsMatrix />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load tool permissions');
     expect(screen.queryByText('Linear')).not.toBeInTheDocument();
+    expect(apiService.listToolPermissions).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a growing total', { total: 201 }],
+    ['a shrinking total', { total: 100, items: [firstPage.items[0]] }],
+    ['a zero page size', { page_size: 0 }],
+    ['a negative page size', { page_size: -1 }],
+    ['a changed page size', { page_size: 99 }],
+    ['a repeated page number', { page: 1 }],
+    ['an overlapping permission', { items: [firstPage.items[0]] }],
+  ])('stops after the second page with %s', async (_, changes) => {
+    vi.mocked(useAuth).mockReturnValue(createAuthMock('tenant-admin'));
+    vi.mocked(apiService.listToolPermissions)
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce({ ...firstPage, page: 2, items: mockPermissions.items, ...changes });
+
+    renderWithProviders(<ToolPermissionsMatrix />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load tool permissions');
+    expect(screen.queryByText('Linear')).not.toBeInTheDocument();
+    expect(apiService.listToolPermissions).toHaveBeenCalledTimes(2);
   });
 
   it('hides the matrix if a later permission page fails', async () => {

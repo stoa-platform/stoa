@@ -11,6 +11,8 @@ from contextlib import asynccontextmanager, suppress
 import httpx
 import sqlalchemy.exc
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -703,6 +705,17 @@ app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 
 
 # === CAB-1122: Global exception handlers — structured error taxonomy ===
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    route_path = getattr(request.scope.get("route"), "path", "")
+    if not route_path.startswith((external_mcp_servers_admin_router.prefix, tenant_mcp_servers_router.prefix)):
+        return await request_validation_exception_handler(request, exc)
+
+    # A missing field can attach the entire unvalidated body, including credentials.
+    detail = [{key: error[key] for key in ("loc", "msg", "type")} for error in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": detail})
+
+
 @app.exception_handler(sqlalchemy.exc.IntegrityError)
 async def integrity_error_handler(request: Request, exc: sqlalchemy.exc.IntegrityError) -> JSONResponse:
     detail = str(exc.orig) if exc.orig else str(exc)

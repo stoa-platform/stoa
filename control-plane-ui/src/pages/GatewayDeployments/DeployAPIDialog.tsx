@@ -79,12 +79,12 @@ export function DeployAPIDialog({
         tenantList = tenantResult.value;
         setTenants(tenantList);
       } else {
-        console.error('Failed to load tenants:', tenantResult.reason);
+        console.error('Failed to load tenants');
       }
       if (gwResult.status === 'fulfilled') {
         setGateways(gwResult.value.items);
       } else {
-        console.error('Failed to load gateway instances:', gwResult.reason);
+        console.error('Failed to load gateway instances');
       }
 
       // Auto-select first tenant (or preselected)

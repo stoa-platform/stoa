@@ -129,8 +129,8 @@ export function SubscribeModal({
       setSelectedAppId(created.id);
       setShowCreateApp(false);
       setNewAppName('');
-    } catch (err) {
-      setCreateAppError(err instanceof Error ? err.message : 'Failed to create application');
+    } catch {
+      setCreateAppError('Failed to create application');
     }
   };
 

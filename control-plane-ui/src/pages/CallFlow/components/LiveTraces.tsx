@@ -241,6 +241,7 @@ export function LiveTraces({
           </span>
           <div className="flex items-center gap-1">
             <button
+              aria-label="Previous page"
               onClick={() => setPage(Math.max(0, effectivePage - 1))}
               disabled={effectivePage === 0}
               className="p-1 rounded hover:bg-neutral-100 dark:hover:bg-neutral-700 disabled:opacity-30"
@@ -261,6 +262,7 @@ export function LiveTraces({
               </button>
             ))}
             <button
+              aria-label="Next page"
               onClick={() => setPage(Math.min(lastPage, effectivePage + 1))}
               disabled={effectivePage === lastPage}
               className="p-1 rounded hover:bg-neutral-100 dark:hover:bg-neutral-700 disabled:opacity-30"

@@ -26,6 +26,8 @@ from ..config import settings
 from ..database import _get_session_factory
 from ..models.external_mcp_server import ExternalMCPServer, ExternalMCPServerTool
 from ..models.gateway_instance import GatewayInstance, GatewayInstanceStatus, GatewayType
+from ..schemas.external_mcp_server import TOOL_DISCOVERY_FAILED
+from ..schemas.mcp_connector import mask_connector_url
 from ..services.credential_resolver import (
     AgentManagedGatewayError,
     create_adapter_with_credentials,
@@ -83,7 +85,7 @@ class GatewayHealthWorker:
             try:
                 await self._check_gateway_health()
             except Exception as e:
-                logger.error("Error in gateway health check: %s", e, exc_info=True)
+                logger.error("Error in gateway health check: %s", type(e).__name__)
 
             await asyncio.sleep(self._check_interval)
 
@@ -238,9 +240,11 @@ class GatewayHealthWorker:
                 logger.debug("Gateway %s (%s) health check: ONLINE", gateway.name, gw_type)
             else:
                 consecutive_failures += 1
-                error_msg = check_result.error or "health_check returned success=False"
+                error_msg = "Gateway health check failed."
                 self._handle_failure(gateway, health_details, consecutive_failures, error_msg, now)
-                logger.warning("Gateway %s (%s) health check failed: %s", gateway.name, gw_type, error_msg)
+                logger.warning(
+                    "Gateway %s health check failed for %s", gateway.name, mask_connector_url(str(gateway.base_url))
+                )
 
         except AgentManagedGatewayError:
             logger.debug("Skipping active health poll for agent-managed gateway %s", gateway.name)
@@ -255,8 +259,9 @@ class GatewayHealthWorker:
 
         except Exception as e:
             consecutive_failures += 1
-            self._handle_failure(gateway, health_details, consecutive_failures, str(e), now)
-            logger.warning("Gateway %s (%s) health check error: %s", gateway.name, gw_type, e)
+            self._handle_failure(gateway, health_details, consecutive_failures, type(e).__name__, now)
+            url = mask_connector_url(str(gateway.base_url))
+            logger.warning("Gateway %s health check error for %s: %s", gateway.name, url, type(e).__name__)
 
     async def _sync_platform_mcp_tools(self, session: AsyncSession):
         """Discover and sync tools from platform MCP servers (is_platform=True).
@@ -334,8 +339,8 @@ class GatewayHealthWorker:
                 )
 
             except Exception as e:
-                server.sync_error = str(e)
-                logger.warning("Platform MCP tool sync failed for %s: %s", server.name, e)
+                server.sync_error = TOOL_DISCOVERY_FAILED
+                logger.warning("Platform MCP tool sync failed for %s: %s", server.name, type(e).__name__)
 
     def _handle_failure(
         self,

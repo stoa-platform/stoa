@@ -179,6 +179,17 @@ class TestStart:
             await worker.start()
 
         assert any("gateway health check" in msg.lower() for msg in caplog.messages)
+        assert "ValueError" in caplog.text
+        assert "boom" not in caplog.text
+
+    async def test_platform_sync_error_is_safe(self, caplog: pytest.LogCaptureFixture) -> None:
+        server = MagicMock()
+        with patch("src.workers.gateway_health_worker.get_mcp_client_service") as client:
+            client.return_value.list_tools = AsyncMock(side_effect=RuntimeError("dummy-token"))
+            await GatewayHealthWorker()._sync_platform_mcp_tools(_make_session([server]))
+        assert server.sync_error == "Failed to discover tools."
+        assert "RuntimeError" in caplog.text
+        assert "dummy-token" not in caplog.text
 
 
 # ---------------------------------------------------------------------------

@@ -11,7 +11,14 @@ authors = ["STOA Platform <contact@gostoa.dev>"]
 description = "STOA MCP Gateway - Legacy-to-AI Bridge"
 license = "Apache-2.0"
 
+[workspace]
+members = ["crates/stoa-uac"]
+default-members = [".", "crates/stoa-uac"]
+resolver = "2"
+
 [dependencies]
+stoa-uac = { path = "crates/stoa-uac" }
+
 # === Existing (keep these) ===
 axum = { version = "0.7", features = ["macros", "ws"] }
 tokio = { version = "1", features = ["full"] }

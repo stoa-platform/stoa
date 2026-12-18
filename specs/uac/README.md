@@ -28,7 +28,7 @@ Smoke proves.
 |---|---|
 | JSON Schema canonique | [`../../control-plane-api/src/schemas/uac_contract_v1_schema.json`](../../control-plane-api/src/schemas/uac_contract_v1_schema.json) |
 | Pydantic (cp-api) | [`../../control-plane-api/src/schemas/uac.py`](../../control-plane-api/src/schemas/uac.py) |
-| Rust (gateway, parité) | [`../../stoa-gateway/src/uac/schema.rs`](../../stoa-gateway/src/uac/schema.rs) |
+| Rust (stoa-uac) | [`../../stoa-gateway/crates/stoa-uac/src/schema.rs`](../../stoa-gateway/crates/stoa-uac/src/schema.rs) |
 | Validator sémantique | [`../../control-plane-api/src/services/uac_validator.py`](../../control-plane-api/src/services/uac_validator.py) |
 
 La parité cross-langage est enforced par le JSON Schema. Toute évolution doit

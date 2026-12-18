@@ -8,6 +8,7 @@ on:
     paths:
       - "quickstart/**"
       - "stoa-gateway/Cargo.lock"
+      - "stoa-gateway/crates/stoa-uac/**"
       - ".github/workflows/quickstart.yml"
       - "!**/*.md"
       - "!**/*.mdx"
@@ -17,6 +18,7 @@ on:
     paths:
       - "quickstart/**"
       - "stoa-gateway/Cargo.lock"
+      - "stoa-gateway/crates/stoa-uac/**"
       - ".github/workflows/quickstart.yml"
   workflow_dispatch:
 

@@ -267,15 +267,24 @@ fn tungstenite_to_axum(msg: &tokio_tungstenite::tungstenite::Message) -> Option<
     }
 }
 
+fn frame_preview(text: &str) -> String {
+    const LIMIT: usize = 200;
+    if text.len() <= LIMIT {
+        return text.to_string();
+    }
+
+    let mut end = LIMIT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
+}
+
 /// Audit log an axum WebSocket frame (DEBUG level — opt-in).
 fn log_frame(direction: &str, route_id: &str, msg: &Message) {
     match msg {
         Message::Text(text) => {
-            let preview = if text.len() > 200 {
-                format!("{}...", &text[..200])
-            } else {
-                text.to_string()
-            };
+            let preview = frame_preview(text);
             debug!(
                 direction,
                 route_id,
@@ -314,11 +323,7 @@ fn log_frame_tungstenite(
     use tokio_tungstenite::tungstenite::Message as TMsg;
     match msg {
         TMsg::Text(text) => {
-            let preview = if text.len() > 200 {
-                format!("{}...", &text[..200])
-            } else {
-                text.to_string()
-            };
+            let preview = frame_preview(text);
             debug!(
                 direction,
                 route_id,
@@ -352,6 +357,42 @@ fn log_frame_tungstenite(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regression_frame_preview_utf8() {
+        for len in 197..200 {
+            let prefix = "a".repeat(len);
+            assert_eq!(
+                frame_preview(&format!("{prefix}🦀")),
+                format!("{prefix}...")
+            );
+        }
+    }
+
+    #[test]
+    fn regression_frame_preview_ascii() {
+        assert_eq!(frame_preview("hello"), "hello");
+        assert_eq!(
+            frame_preview(&"a".repeat(201)),
+            format!("{}...", "a".repeat(200))
+        );
+    }
+
+    #[test]
+    fn regression_frame_preview_exact_limit() {
+        let text = "é".repeat(100);
+        assert_eq!(frame_preview(&text), text);
+        assert_eq!(frame_preview(&format!("{text}x")), format!("{text}..."));
+    }
+
+    #[test]
+    fn regression_frame_preview_both_directions() {
+        use tokio_tungstenite::tungstenite::Message as TMsg;
+
+        let text = format!("{}é", "a".repeat(199));
+        log_frame("client→backend", "route", &Message::Text(text.clone()));
+        log_frame_tungstenite("backend→client", "route", &TMsg::Text(text.into()));
+    }
 
     #[test]
     fn test_http_to_ws_url() {

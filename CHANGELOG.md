@@ -36,6 +36,7 @@ changes are covered by the version sections below and by the per-component
 - Accessibility improvements across the Console and the Developer Portal, including form labels bound to their controls (#2870, #2895).
 
 ### Fixed
+- Aggressive token optimization now preserves both fields when a JSON object contains a long key and its short form, such as `properties` and `props`.
 - The gateway keeps enforcing the last valid OPA policy after a failed reload. Staging and production report ready only when policy enforcement is enabled and a policy is loaded.
 - The MCP catalog, A2A bridge and local agents now check both the requested alias and the canonical tool name against each applicable tool allowlist (CAB-2531).
 - With access logging enabled, the gateway returns `X-Stoa-Request-Id` on `/apis/` requests and records the same ID in the access log.

@@ -43,7 +43,16 @@ async def test_regression_cab_2892_validate_draft_rejects_invalid_info_or_versio
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", ["30.0.0", "3foo", "3.0.invalid"])
+@pytest.mark.parametrize(
+    "version",
+    [
+        "30.0.0",
+        "3foo",
+        "3.0.invalid",
+        pytest.param("3.\u0660.\u0661", id="arabic-indic-digits"),
+        pytest.param("3.\uff10.\uff10", id="fullwidth-digits"),
+    ],
+)
 async def test_regression_validate_draft_rejects_malformed_openapi_versions(version: str) -> None:
     spec = {**OPENAPI_SPEC, "openapi": version}
     service, repository, _ = _service()

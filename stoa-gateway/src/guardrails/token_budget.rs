@@ -12,9 +12,8 @@
 //!
 //! # Window reset
 //!
-//! Uses a simple sliding window: when `now >= window_start + window_secs`,
-//! the counter is atomically reset (first writer wins, concurrent resets are
-//! harmless — the window_start CAS prevents double-reset).
+//! Writers serialize per key. A rollover clears settled usage, while outstanding
+//! reservations remain charged until the request finishes or is cancelled.
 //!
 //! # Pipeline position
 //!
@@ -29,7 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
 
 // ============================================
@@ -74,6 +73,7 @@ pub enum BudgetStatus {
 // ============================================
 
 struct TenantBudget {
+    reserved: Mutex<u64>,
     tokens_used: AtomicU64,
     /// Unix seconds when the current window started
     window_start: AtomicU64,
@@ -83,27 +83,31 @@ struct TenantBudget {
 impl TenantBudget {
     fn new(limit: u64) -> Self {
         Self {
+            reserved: Mutex::new(0),
             tokens_used: AtomicU64::new(0),
             window_start: AtomicU64::new(unix_now()),
             limit,
         }
     }
 
-    /// Record token usage, resetting the window if expired.
-    fn record(&self, tokens: u64, window_secs: u64) {
+    /// Serialize every window transition with admission and settlement.
+    fn window(&self, window_secs: u64) -> parking_lot::MutexGuard<'_, u64> {
+        let reserved = self.reserved.lock();
         let now = unix_now();
-        let ws = self.window_start.load(Ordering::Relaxed);
-        if now >= ws + window_secs {
-            // Claim the reset via CAS — first writer wins, others see updated window_start
-            if self
-                .window_start
-                .compare_exchange(ws, now, Ordering::SeqCst, Ordering::Relaxed)
-                .is_ok()
-            {
-                self.tokens_used.store(0, Ordering::SeqCst);
-            }
+        if now.saturating_sub(self.window_start.load(Ordering::Relaxed)) >= window_secs {
+            self.window_start.store(now, Ordering::Relaxed);
+            self.tokens_used.store(0, Ordering::Relaxed);
         }
-        self.tokens_used.fetch_add(tokens, Ordering::Relaxed);
+        reserved
+    }
+
+    fn committed(&self) -> u64 {
+        let reserved = self.reserved.lock();
+        let used = self.tokens_used.load(Ordering::Relaxed);
+        // An unexpectedly large provider total can consume capacity held by
+        // another request. Keep the actual debit even if that request cancels.
+        let available = self.limit.saturating_sub(used);
+        used.saturating_add((*reserved).min(available))
     }
 
     /// Return current budget status (OK / Warning / Exceeded).
@@ -111,11 +115,11 @@ impl TenantBudget {
         if self.limit == 0 {
             return BudgetStatus::OK;
         }
-        let used = self.tokens_used.load(Ordering::Relaxed);
+        let used = self.committed();
         if used >= self.limit {
             return BudgetStatus::Exceeded;
         }
-        let pct = (used * 100 / self.limit) as u8;
+        let pct = (u128::from(used) * 100 / u128::from(self.limit)) as u8;
         if pct >= 80 {
             BudgetStatus::Warning { pct }
         } else {
@@ -128,10 +132,46 @@ impl TenantBudget {
 // TokenBudgetTracker
 // ============================================
 
+/// A dropped request releases its reservation without charging for generation.
+pub(crate) struct Reservation {
+    budget: Arc<TenantBudget>,
+    amount: u64,
+    window_secs: u64,
+}
+
+impl Reservation {
+    /// Charge the full reservation when a successful response lacks reliable usage.
+    pub(crate) fn finish(mut self, actual: Option<u64>) {
+        let amount = actual.filter(|&n| n > 0).unwrap_or(self.amount);
+        let mut reserved = self.budget.window(self.window_secs);
+        let used = self.budget.tokens_used.load(Ordering::Relaxed);
+        let mut total = used.saturating_add(amount);
+        if self.budget.limit != 0 && total > self.budget.limit {
+            tracing::warn!(
+                amount,
+                reserved = self.amount,
+                "Provider usage exceeded available budget"
+            );
+            total = self.budget.limit;
+        }
+        self.budget.tokens_used.store(total, Ordering::Relaxed);
+        *reserved -= self.amount;
+        self.amount = 0;
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if self.amount > 0 {
+            *self.budget.reserved.lock() -= self.amount;
+        }
+    }
+}
+
 /// Per-tenant token budget tracker.
 ///
 /// Holds one `TenantBudget` per tenant (created lazily on first use).
-/// Thread-safe: outer `RwLock` only for insertions; per-tenant ops use atomics.
+/// Thread-safe: outer `RwLock` only for insertions; each key serializes its own writes.
 pub struct TokenBudgetTracker {
     tenants: RwLock<HashMap<String, Arc<TenantBudget>>>,
     default_limit: u64,
@@ -148,12 +188,37 @@ impl TokenBudgetTracker {
         }
     }
 
+    pub(crate) fn is_unlimited(&self) -> bool {
+        self.default_limit == 0
+    }
+
+    pub(crate) fn reserve(&self, key: &str, amount: u64) -> Option<Reservation> {
+        let budget = self.get_or_create(key);
+        let mut reserved = budget.window(self.window_secs);
+        let next = reserved.checked_add(amount)?;
+        let used = budget.tokens_used.load(Ordering::Relaxed);
+        if !self.is_unlimited() && next > self.default_limit.saturating_sub(used) {
+            return None;
+        }
+        *reserved = next;
+        drop(reserved);
+        Some(Reservation {
+            budget,
+            amount,
+            window_secs: self.window_secs,
+        })
+    }
+
     /// Record token usage for a tenant.
     ///
     /// Creates the tenant's budget on first use. Thread-safe.
     pub fn record_usage(&self, tenant_id: &str, tokens: u64) {
         let budget = self.get_or_create(tenant_id);
-        budget.record(tokens, self.window_secs);
+        let _guard = budget.window(self.window_secs);
+        let used = budget.tokens_used.load(Ordering::Relaxed);
+        budget
+            .tokens_used
+            .store(used.saturating_add(tokens), Ordering::Relaxed);
     }
 
     /// Check budget status for a tenant (does NOT modify state).
@@ -168,7 +233,7 @@ impl TokenBudgetTracker {
         if budget.limit == 0 {
             return 0.0;
         }
-        let used = budget.tokens_used.load(Ordering::Relaxed) as f64;
+        let used = budget.committed() as f64;
         used / budget.limit as f64 * 100.0
     }
 
@@ -338,6 +403,45 @@ mod tests {
     }
 
     // --- TokenBudgetTracker ---
+
+    #[test]
+    fn regression_simultaneous_reservations_never_exceed_capacity() {
+        let tracker = TokenBudgetTracker::new(100, 3600);
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let workers = [(); 4].map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    tracker.reserve("key", 50)
+                })
+            });
+            let holds = workers.map(|worker| worker.join().unwrap());
+            assert_eq!(holds.iter().flatten().count(), 2);
+            assert_eq!(tracker.usage_pct("key"), 100.0);
+        });
+        assert_eq!(tracker.usage_pct("key"), 0.0);
+    }
+
+    #[test]
+    fn regression_reservations_reconcile_and_survive_rollover() {
+        let tracker = TokenBudgetTracker::new(100, 3600);
+        let first = tracker.reserve("key", 60).unwrap();
+        tracker
+            .get_or_create("key")
+            .window_start
+            .store(0, Ordering::Relaxed);
+        assert!(tracker.reserve("key", 41).is_none());
+        let second = tracker.reserve("key", 40).unwrap();
+        second.finish(Some(20));
+        assert!(tracker.reserve("key", 21).is_none());
+        drop(first);
+        assert_eq!(tracker.usage_pct("key"), 20.0);
+        let pending = tracker.reserve("key", 40).unwrap();
+        tracker.reserve("key", 40).unwrap().finish(Some(u64::MAX));
+        assert_eq!(tracker.usage_pct("key"), 100.0);
+        drop(pending);
+        assert!(tracker.reserve("key", 1).is_none());
+    }
 
     #[test]
     fn test_tracker_record_and_check_ok() {

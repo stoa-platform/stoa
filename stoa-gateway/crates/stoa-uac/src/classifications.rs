@@ -1,13 +1,11 @@
 //! API Classifications
 //!
-//! CAB-912: H/VH/VVH classification definitions with required policies and rate limits.
+//! H/VH/VVH classification definitions with required policies and rate limits.
 //!
 //! Classification Levels:
 //! - H (High): Standard APIs, auto-approved, 50 requests/hour
 //! - VH (Very High): Sensitive APIs, requires review, 10 requests/hour
 //! - VVH (Very Very High): Critical APIs, requires review, 2 requests/hour
-
-#![allow(dead_code)] // Infrastructure for UAC enforcement, wired incrementally
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -31,7 +29,7 @@ pub enum Classification {
 
 impl Classification {
     /// Parse classification from string (case-insensitive).
-    #[allow(clippy::should_implement_trait)]
+    #[allow(clippy::should_implement_trait)] // Preserve the existing Option-returning API.
     pub fn from_str(s: &str) -> Option<Self> {
         match s.to_uppercase().as_str() {
             "H" => Some(Classification::H),

@@ -16,6 +16,7 @@ RUN apk add --no-cache musl-dev g++ make cmake perl pkgconf linux-headers git
 WORKDIR /app
 # rust-toolchain.toml stays out of the image: channel "stable" would change the compiler.
 COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
 COPY src ./src
 COPY policies ./policies
 COPY benches ./benches

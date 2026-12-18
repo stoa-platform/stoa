@@ -45,6 +45,7 @@ ENV LIBZ_SYS_STATIC=1 \
 FROM chef AS planner
 WORKDIR /app
 COPY Cargo.toml Cargo.lock* ./
+COPY crates ./crates
 COPY src ./src
 COPY policies ./policies
 COPY benches ./benches
@@ -80,6 +81,7 @@ RUN echo "Build revision: ${CACHEBUST}"
 # Build the actual application (only this layer rebuilds on src changes).
 # The build fails if the binary asks for a dynamic loader or a shared library.
 COPY Cargo.toml Cargo.lock* ./
+COPY crates ./crates
 COPY src ./src
 COPY policies ./policies
 COPY benches ./benches

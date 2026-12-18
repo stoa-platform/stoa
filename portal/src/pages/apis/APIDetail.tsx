@@ -36,6 +36,7 @@ import {
 } from '../../components/consumers/SubscribeWithPlanModal';
 import { config } from '../../config';
 import { ChatCompletionsEnrichment } from '../../components/apis/ChatCompletionsEnrichment';
+import { OpenAPISummary } from '../../components/apis/OpenAPISummary';
 import {
   CHAT_COMPLETIONS_API_NAME,
   PLANS as CHAT_COMPLETIONS_PLANS,
@@ -564,6 +565,7 @@ export function APIDetail() {
               </div>
             ) : openApiSpec ? (
               <div>
+                <OpenAPISummary spec={openApiSpec} methodColors={methodColors} />
                 <div className="flex items-center justify-between mb-4">
                   <h3 className="text-lg font-semibold text-neutral-900 dark:text-white">
                     OpenAPI Specification

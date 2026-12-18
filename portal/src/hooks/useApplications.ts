@@ -71,11 +71,13 @@ export function useUpdateApplication(id: string) {
  */
 export function useDeleteApplication() {
   const queryClient = useQueryClient();
+  const { activeEnvironment } = usePortalEnvironment();
 
-  return useMutation<void, Error, string>({
+  return useMutation<void, Error, string, PortalEnvironment>({
     mutationFn: (id) => applicationsService.deleteApplication(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['applications'] });
+    onMutate: () => activeEnvironment,
+    onSuccess: (_data, _id, environment) => {
+      queryClient.invalidateQueries({ queryKey: [environment, 'applications'] });
     },
   });
 }

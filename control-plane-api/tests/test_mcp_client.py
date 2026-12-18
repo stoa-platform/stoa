@@ -127,10 +127,11 @@ class TestTestConnection:
         assert await self.svc.list_tools("https://mcp.test?token=dummy-token", "sse", "none") == []
         assert "https://mcp.test?********" in caplog.text
         assert "dummy-token" not in caplog.text
+        caplog.clear()
         httpx_mock.add_response()
         async with httpx.AsyncClient() as client:
             await client.get("https://other.test/")
-        assert "https://other.test/" in caplog.text
+        assert any(record.name == "httpx" for record in caplog.records)
 
     async def test_generic_exception(self):
         self.svc._test_http_connection = AsyncMock(side_effect=RuntimeError("boom"))

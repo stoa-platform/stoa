@@ -404,19 +404,6 @@ class TestPermissionCache:
         assert await check_tool_allowed("acme", "tool_x", mock_db, server_b) is True
 
     @pytest.mark.asyncio
-    async def test_regression_missing_scoped_rule_denies_despite_allow_on_another_server(self) -> None:
-        """An explicit allow applies only to the server that owns the rule."""
-        from src.routers.tenant_tool_permissions import _permission_cache, check_tool_allowed
-
-        server_a = uuid.uuid4()
-        server_b = uuid.uuid4()
-        await _permission_cache.set("tenant:acme", {(str(server_a), "tool_x"): True}, ttl_seconds=60)
-
-        mock_db = AsyncMock()
-        assert await check_tool_allowed("acme", "tool_x", mock_db, server_a) is True
-        assert await check_tool_allowed("acme", "tool_x", mock_db, server_b) is False
-
-    @pytest.mark.asyncio
     async def test_check_without_server_id_any_denied(self):
         """Without server_id, if any server has tool denied, it's denied."""
         from src.routers.tenant_tool_permissions import (

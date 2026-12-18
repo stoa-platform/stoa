@@ -11,9 +11,11 @@ use std::collections::VecDeque;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::Json;
+use axum::{Extension, Json};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
+
+use crate::hegemon::identity::AgentIdentity;
 
 // =============================================================================
 // Configuration
@@ -405,12 +407,34 @@ pub async fn get_inbox(
     .into_response()
 }
 
+fn require_inbox_owner(
+    identity: Option<Extension<AgentIdentity>>,
+    agent_name: &str,
+) -> Result<(), (StatusCode, Json<ErrorResponse>)> {
+    if identity.is_some_and(|Extension(agent)| agent.worker_name == agent_name) {
+        return Ok(());
+    }
+
+    Err((
+        StatusCode::FORBIDDEN,
+        Json(ErrorResponse {
+            error: "forbidden".to_string(),
+            message: "Agents can only mark messages in their own inbox as read".to_string(),
+        }),
+    ))
+}
+
 /// `POST /hegemon/messages/:agent_name/read` — mark a message as read.
 pub async fn mark_message_read(
     State(state): State<crate::state::AppState>,
     Path(agent_name): Path<String>,
+    identity: Option<Extension<AgentIdentity>>,
     Json(body): Json<MarkReadRequest>,
 ) -> impl IntoResponse {
+    if let Err(error) = require_inbox_owner(identity, &agent_name) {
+        return error.into_response();
+    }
+
     let Some(ref heg) = state.hegemon else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -449,7 +473,12 @@ pub async fn mark_message_read(
 pub async fn mark_all_messages_read(
     State(state): State<crate::state::AppState>,
     Path(agent_name): Path<String>,
+    identity: Option<Extension<AgentIdentity>>,
 ) -> impl IntoResponse {
+    if let Err(error) = require_inbox_owner(identity, &agent_name) {
+        return error.into_response();
+    }
+
     let Some(ref heg) = state.hegemon else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -557,6 +586,61 @@ mod tests {
         let hub = MessageHub::new();
         let inbox = hub.inbox("nonexistent", false);
         assert!(inbox.is_empty());
+    }
+
+    #[tokio::test]
+    async fn regression_mark_read_rejects_mismatched_agent_identity() {
+        use axum::{body::Body, http::Request, routing::post, Router};
+        use tower::ServiceExt;
+
+        let state = crate::state::AppState::new(crate::config::Config {
+            hegemon_enabled: true,
+            ..Default::default()
+        });
+        let hub = &state.hegemon.as_ref().unwrap().message_hub;
+        let first = hub.send("worker-1", "worker-2", None, "first");
+        hub.send("worker-1", "worker-2", None, "second");
+        let app = Router::new()
+            .route("/:agent_name/read", post(mark_message_read))
+            .route("/:agent_name/read-all", post(mark_all_messages_read))
+            .with_state(state.clone());
+
+        let request = |action: &str, worker: Option<&str>| {
+            let mut req = Request::post(format!("/worker-2/{action}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"message_id": first.id}).to_string(),
+                ))
+                .unwrap();
+            if let Some(name) = worker {
+                req.extensions_mut().insert(AgentIdentity {
+                    worker_name: name.into(),
+                    worker_roles: vec![],
+                    subject: "test-subject".into(),
+                    supervision_tier: crate::supervision::SupervisionTier::Autopilot,
+                });
+            }
+            app.clone().oneshot(req)
+        };
+
+        for action in ["read", "read-all"] {
+            for worker in [Some("worker-1"), None] {
+                let response = request(action, worker).await.unwrap();
+                assert_eq!(response.status(), StatusCode::FORBIDDEN);
+                let body = axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .unwrap();
+                let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(error["error"], "forbidden");
+                assert_eq!(hub.inbox("worker-2", true).len(), 2);
+            }
+        }
+
+        for (action, unread) in [("read", 1), ("read-all", 0)] {
+            let response = request(action, Some("worker-2")).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(hub.inbox("worker-2", true).len(), unread);
+        }
     }
 
     #[test]

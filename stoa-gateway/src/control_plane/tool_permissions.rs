@@ -5,7 +5,7 @@
 //! was adding ~200-300ms of unnecessary latency per tool call.
 //!
 //! Only an explicit allow in a complete fresh policy permits a tool call.
-//! After boot nothing is allowed, and readiness stays down, until a fresh policy loads (ADR-070).
+//! Readiness requires a fresh policy for every configured boot tenant (ADR-070).
 
 use super::policy_artifact::{PolicyArtifactError, PolicyArtifactVerifier, VerifiedPolicyArtifact};
 use super::policy_trust::PolicyTrustStore;
@@ -25,7 +25,7 @@ use tracing::warn;
 
 /// Hard cap on the permission cache TTL and the readiness window (ADR-070 §4, A4).
 pub const MAX_POLICY_AGE: Duration = Duration::from_secs(3600);
-/// Retry interval while no policy has been loaded since boot.
+/// Retry interval while any boot tenant lacks a fresh policy.
 const BOOT_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 /// Maximum fraction removed from the refresh and retry delays.
 const MAX_JITTER_DIVISOR: u32 = 5;
@@ -138,16 +138,24 @@ impl PermissionState {
 
 #[derive(Debug, Clone)]
 struct CachedPermissions {
-    artifact: String,
+    policy: Arc<LoadedPolicy>,
     rules: PermissionRules,
-    fetched_at: Instant,
     expires_at: Instant,
 }
 
+#[derive(Debug)]
 struct LoadedPolicy {
     tenant_id: String,
     artifact: String,
     fetched_at: Instant,
+}
+
+#[derive(Default)]
+struct PolicyReadiness {
+    /// Keep the last complete load beyond cache eviction, only for boot tenants.
+    boot: HashMap<String, Option<Arc<LoadedPolicy>>>,
+    /// Services without a boot list retain the last successful load.
+    last: Option<Arc<LoadedPolicy>>,
 }
 
 #[derive(Clone, Copy)]
@@ -185,8 +193,7 @@ pub struct ToolPermissionService {
     cache_ttl: Duration,
     cache: Arc<Cache<String, CachedPermissions>>,
     last_failure: Arc<RwLock<Option<PermissionDenyReason>>>,
-    /// Last successful complete policy load for any tenant since boot.
-    loaded_policy: Arc<RwLock<Option<LoadedPolicy>>>,
+    readiness: Arc<Mutex<PolicyReadiness>>,
     refresh_supervisors: Arc<Mutex<JoinSet<()>>>,
     refresh_failures: IntCounterVec,
     warning_windows: Arc<Mutex<HashMap<PolicyWarningCause, PolicyWarningWindow>>>,
@@ -221,7 +228,7 @@ impl ToolPermissionService {
             cache_ttl: cache_ttl.min(MAX_POLICY_AGE),
             cache: Arc::new(Cache::builder().max_capacity(10_000).build()),
             last_failure: Arc::new(RwLock::new(None)),
-            loaded_policy: Arc::new(RwLock::new(None)),
+            readiness: Arc::default(),
             refresh_supervisors: Arc::default(),
             refresh_failures: crate::metrics::new_tool_policy_refresh_failures(),
             warning_windows: Arc::new(Mutex::new(HashMap::new())),
@@ -357,32 +364,61 @@ impl ToolPermissionService {
             .and_then(|reason| reason.map(PermissionDenyReason::as_str))
     }
 
-    /// Why `/ready` must fail: no policy loaded since boot, or the last load is
-    /// older than the hard cap (ADR-070 §4). Per-tenant denials never trip it.
-    /// A configured signer trust set that is not loaded fails it as well.
+    /// Register the full boot list before the first fetch or probe. Preserve
+    /// load times across worker restarts and for policies already cached.
+    fn register_boot_tenants(&self, tenants: &[String]) {
+        if tenants.is_empty() {
+            return;
+        }
+        let mut readiness = self.readiness.lock();
+        for tenant in tenants {
+            if !readiness.boot.contains_key(tenant) {
+                let policy = self.cache.get(tenant).map(|cached| cached.policy);
+                readiness.boot.insert(tenant.clone(), policy);
+            }
+        }
+        readiness.last = None;
+    }
+
+    /// Every boot tenant needs a complete load within the hard cap (ADR-070 §4)
+    /// that still verifies against the current trust set and wall clock.
     pub fn policy_readiness_failure(&self) -> Option<&'static str> {
+        self.policy_readiness_failure_for(&[])
+    }
+
+    pub(crate) fn policy_readiness_failure_for(&self, tenants: &[String]) -> Option<&'static str> {
+        // A probe may run before the background refresher starts.
+        self.register_boot_tenants(tenants);
         if self.trust_set_not_loaded() {
             return Some(PermissionDenyReason::TrustSetNotLoaded.as_str());
         }
-        let loaded = self.loaded_policy.read().ok();
-        match loaded.as_deref().and_then(|policy| policy.as_ref()) {
-            None => Some("policy_not_loaded"),
-            Some(policy)
-                if policy.fetched_at.elapsed() > self.max_policy_age
-                    || self
-                        .verify_artifact(&policy.tenant_id, &policy.artifact)
-                        .is_err() =>
-            {
-                Some("policy_stale")
+        // Snapshot before signature verification so probes never block updates.
+        let policies = {
+            let readiness = self.readiness.lock();
+            if readiness.boot.is_empty() {
+                readiness.last.clone().map(|policy| vec![policy])
+            } else {
+                readiness.boot.values().cloned().collect::<Option<Vec<_>>>()
             }
-            Some(_) => None,
+        };
+        let Some(policies) = policies else {
+            return Some("policy_not_loaded");
+        };
+        if policies.iter().any(|policy| {
+            policy.fetched_at.elapsed() > self.max_policy_age
+                || self
+                    .verify_artifact(&policy.tenant_id, &policy.artifact)
+                    .is_err()
+        }) {
+            return Some("policy_stale");
         }
+        None
     }
 
-    pub(crate) fn collect_policy_metrics(&self) -> Vec<MetricFamily> {
+    pub(crate) fn collect_policy_metrics(&self, tenants: &[String]) -> Vec<MetricFamily> {
         // Readiness can change between loads as policy artifacts age or trust changes.
         crate::metrics::collect_tool_policy_metrics(
-            self.policy_readiness_failure(),
+            self.policy_readiness_failure_for(tenants),
             &self.refresh_failures,
         )
     }
@@ -401,6 +437,7 @@ impl ToolPermissionService {
     /// Load the given tenants' policies at startup (always a fresh fetch, ADR-070
     /// A7) and keep them refreshed, recovering once the Control Plane is back.
     pub fn spawn_policy_refresher(self: &Arc<Self>, tenants: Vec<String>) {
+        self.register_boot_tenants(&tenants);
         let tenants: Arc<[String]> = tenants.into();
         self.supervise_policy_refresher(move |service| {
             let tenants = Arc::clone(&tenants);
@@ -437,6 +474,7 @@ impl ToolPermissionService {
     }
 
     async fn refresh_policies(&self, tenants: &[String], sample: f64) -> Instant {
+        self.register_boot_tenants(tenants);
         let refresh_delay = jittered(self.cache_ttl, POLICY_REFRESH_JITTER, sample);
         let retry_delay = jittered(BOOT_RETRY_INTERVAL, POLICY_REFRESH_JITTER, sample);
         let mut next_refresh = Instant::now() + refresh_delay;
@@ -478,11 +516,13 @@ impl ToolPermissionService {
             // Reverify against the current trust set and wall clock: neither a
             // removed signer nor signed expiry may be bypassed by a cache hit.
             if Instant::now() < cached.expires_at
-                && self.verify_artifact(tenant_id, &cached.artifact).is_ok()
+                && self
+                    .verify_artifact(tenant_id, &cached.policy.artifact)
+                    .is_ok()
             {
                 return PermissionState::Fresh {
                     rules: cached.rules,
-                    fetched_at: cached.fetched_at,
+                    fetched_at: cached.policy.fetched_at,
                 };
             }
             // Expired: drop the entry and attempt a refetch before deciding.
@@ -493,22 +533,22 @@ impl ToolPermissionService {
         match self.fetch_permissions(tenant_id).await {
             Ok(cached) => {
                 let rules = cached.rules.clone();
-                let fetched_at = cached.fetched_at;
-                if let Ok(mut loaded) = self.loaded_policy.write() {
-                    *loaded = Some(LoadedPolicy {
-                        tenant_id: tenant_id.to_owned(),
-                        artifact: cached.artifact.clone(),
-                        fetched_at,
-                    });
-                }
+                let policy = Arc::clone(&cached.policy);
+                let fetched_at = policy.fetched_at;
                 self.cache.insert(cache_key, cached);
+                let mut readiness = self.readiness.lock();
+                if readiness.boot.is_empty() {
+                    readiness.last = Some(policy);
+                } else if let Some(slot) = readiness.boot.get_mut(tenant_id) {
+                    *slot = Some(policy);
+                }
                 PermissionState::Fresh { rules, fetched_at }
             }
             Err(reason) => {
                 self.record_policy_load_failure(tenant_id, reason);
                 // A failed refetch over an expired entry still denies, but
                 // as `Stale` (prior data exists) — distinct from a cold
-                // `Unavailable`. Both deny and both surface in readiness.
+                // `Unavailable`. Neither advances the last successful load.
                 match expired_entry {
                     Some((rules, expired_at)) => PermissionState::Stale { rules, expired_at },
                     None => PermissionState::Unavailable { reason },
@@ -797,9 +837,12 @@ impl ToolPermissionService {
         };
         let fetched_at = Instant::now();
         Ok(CachedPermissions {
-            artifact,
+            policy: Arc::new(LoadedPolicy {
+                tenant_id: verified.tenant_id,
+                artifact,
+                fetched_at,
+            }),
             rules: PermissionRules { overrides },
-            fetched_at,
             expires_at: fetched_at + self.cache_ttl.min(refresh_after),
         })
     }
@@ -1702,11 +1745,20 @@ pub(crate) mod tests {
             )
             .mount(&server)
             .await;
+        serve_tenant_policy(&server, "tenant-b", ok_tool_policy()).await;
+        let tenants = ["tenant-a".to_owned(), "tenant-b".to_owned()];
+        service.refresh_policies(&tenants, 0.0).await;
         assert!(service.is_tool_allowed("tenant-a", S1, "allowed").await);
         assert_eq!(service.policy_readiness_failure(), None);
+
         tokio::time::sleep(Duration::from_millis(2050)).await;
+        service.cache.invalidate("tenant-b");
+        service.load_policy("tenant-b").await.unwrap();
         assert_eq!(service.policy_readiness_failure(), Some("policy_stale"));
         assert!(!service.is_tool_allowed("tenant-a", S1, "allowed").await);
+        assert!(encode_policy_metrics(&service)
+            .lines()
+            .any(|line| line == r#"stoa_tool_policy_readiness{reason="policy_stale"} 1"#));
     }
 
     #[tokio::test]
@@ -1748,9 +1800,10 @@ pub(crate) mod tests {
             loop {
                 assert_eq!(service.policy_readiness_failure(), None);
                 let verified = {
-                    let loaded = service.loaded_policy.read().unwrap();
+                    let readiness = service.readiness.lock();
+                    let loaded = readiness.boot["tenant-a"].as_ref().unwrap();
                     service
-                        .verify_artifact("tenant-a", &loaded.as_ref().unwrap().artifact)
+                        .verify_artifact("tenant-a", &loaded.artifact)
                         .unwrap()
                 };
                 if verified.expires_at > original_expiry {
@@ -2270,7 +2323,7 @@ pub(crate) mod tests {
 
         let mut output = Vec::new();
         prometheus::TextEncoder::new()
-            .encode(&service.collect_policy_metrics(), &mut output)
+            .encode(&service.collect_policy_metrics(&[]), &mut output)
             .unwrap();
         String::from_utf8(output).unwrap()
     }
@@ -2714,8 +2767,7 @@ pub(crate) mod tests {
         // 5s boot retry shortened by the full 20% jitter.
         let retry_delay = Duration::from_secs(4);
         assert!((before + retry_delay..=after + retry_delay).contains(&deadline));
-        // One loaded policy keeps readiness open; the last decision is the failure.
-        assert_eq!(svc.policy_readiness_failure(), None);
+        assert_eq!(svc.policy_readiness_failure(), Some("policy_not_loaded"));
         assert_eq!(svc.readiness_failure_reason(), Some("cp_unreachable"));
     }
 
@@ -2733,9 +2785,34 @@ pub(crate) mod tests {
         // A later success does not lift the retry bound set by the earlier failure.
         let retry_delay = Duration::from_secs(4);
         assert!((before + retry_delay..=after + retry_delay).contains(&deadline));
-        assert_eq!(svc.policy_readiness_failure(), None);
+        assert_eq!(svc.policy_readiness_failure(), Some("policy_not_loaded"));
         // Last decision wins: the trailing success clears the recorded failure.
         assert_eq!(svc.readiness_failure_reason(), None);
+    }
+
+    #[tokio::test]
+    async fn regression_readiness_recovers_only_when_missing_boot_tenant_loads() {
+        let server = MockServer::start().await;
+        serve_policy_once(&server, ok_tool_policy()).await;
+        serve_policy_once(&server, ResponseTemplate::new(503)).await;
+        serve_policy_once(&server, ok_tool_policy()).await;
+        serve_policy_once(&server, ok_tool_policy()).await;
+        let svc = authenticated_service(&server, Duration::from_secs(60)).await;
+        let tenants = ["tenant-a".into(), "tenant-b".into()];
+        svc.refresh_policies(&tenants, 0.0).await;
+        assert_eq!(svc.policy_readiness_failure(), Some("policy_not_loaded"));
+
+        svc.load_policy("other").await.unwrap();
+        assert_eq!(svc.policy_readiness_failure(), Some("policy_not_loaded"));
+        assert!(encode_policy_metrics(&svc)
+            .lines()
+            .any(|line| line == r#"stoa_tool_policy_readiness{reason="policy_not_loaded"} 1"#));
+
+        svc.load_policy("tenant-b").await.unwrap();
+        assert_eq!(svc.policy_readiness_failure(), None);
+        assert!(encode_policy_metrics(&svc)
+            .lines()
+            .any(|line| line == r#"stoa_tool_policy_readiness{reason="ok"} 1"#));
     }
 
     /// Accept a freshly signed policy expiring `signed_validity` from now and
@@ -2753,7 +2830,7 @@ pub(crate) mod tests {
         let cached = service
             .parse_and_accept_artifact(artifact, verified)
             .unwrap();
-        cached.expires_at - cached.fetched_at
+        cached.expires_at - cached.policy.fetched_at
     }
 
     #[test]

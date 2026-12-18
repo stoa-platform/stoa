@@ -21971,10 +21971,7 @@ export interface components {
          * @description Request body for creating/updating a tool permission.
          */
         TenantToolPermissionCreate: {
-            /**
-             * Allowed
-             * @default true
-             */
+            /** Allowed */
             allowed: boolean;
             /**
              * Mcp Server Id

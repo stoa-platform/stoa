@@ -28,7 +28,9 @@ def migrate(connection: Connection, direction: str = "upgrade") -> None:
 
 
 def permission(tenant: str = "tenant-a", tool: str = "read") -> TenantToolPermission:
-    return TenantToolPermission(tenant_id=tenant, mcp_server_id=uuid4(), tool_name=tool, created_by="test")
+    return TenantToolPermission(
+        tenant_id=tenant, mcp_server_id=uuid4(), tool_name=tool, allowed=True, created_by="test"
+    )
 
 
 @pytest.fixture
@@ -40,7 +42,13 @@ async def policy_db() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
         await connection.run_sync(TenantToolPermission.__table__.create)
         await connection.execute(
             TenantToolPermission.__table__.insert(),
-            {"tenant_id": "existing", "mcp_server_id": uuid4(), "tool_name": "read", "created_by": "test"},
+            {
+                "tenant_id": "existing",
+                "mcp_server_id": uuid4(),
+                "tool_name": "read",
+                "allowed": True,
+                "created_by": "test",
+            },
         )
         await connection.run_sync(migrate)
     try:
@@ -176,7 +184,13 @@ async def test_migration_downgrade_and_upgrade(policy_db) -> None:
         assert await connection.scalar(text("SELECT to_regclass('tool_policy_versions')")) is None
         await connection.execute(
             TenantToolPermission.__table__.insert(),
-            {"tenant_id": "downgraded", "mcp_server_id": uuid4(), "tool_name": "read", "created_by": "test"},
+            {
+                "tenant_id": "downgraded",
+                "mcp_server_id": uuid4(),
+                "tool_name": "read",
+                "allowed": True,
+                "created_by": "test",
+            },
         )
         await connection.run_sync(migrate)
     async with policy_db() as session:

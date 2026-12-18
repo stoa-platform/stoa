@@ -24,7 +24,7 @@ pub enum RoutingStrategy {
     LowestCost,
     /// Pick the provider with the lowest recent p50 latency (falls back to priority).
     LowestLatency,
-    /// Honour the `X-Stoa-Llm-Provider` request header; fall back to priority if absent.
+    /// Honour `X-Stoa-Llm-Provider` if the provider is enabled and healthy. Otherwise use priority.
     HeaderOverride,
 }
 
@@ -79,7 +79,9 @@ impl LlmRouter {
                 if let Some(name) = header_provider {
                     if let Some(provider) = self.parse_provider(name) {
                         if self.is_healthy(provider) {
-                            return self.registry.get(provider);
+                            if let Some(config) = self.registry.get(provider) {
+                                return Some(config);
+                            }
                         }
                     }
                 }
@@ -359,6 +361,41 @@ mod tests {
             .select(Some(RoutingStrategy::HeaderOverride), Some("unknown-llm"))
             .expect("should fall back to priority");
         assert_eq!(selected.provider, LlmProvider::OpenAi);
+    }
+
+    #[test]
+    fn regression_header_override_unconfigured_provider() {
+        let router = make_router(
+            vec![make_provider(LlmProvider::OpenAi, 1, 5.0)],
+            RoutingStrategy::HeaderOverride,
+        );
+
+        let selected = router.select(None, Some("anthropic")).map(|p| p.provider);
+        assert_eq!(selected, Some(LlmProvider::OpenAi));
+    }
+
+    #[test]
+    fn regression_header_override_disabled_provider() {
+        let mut anthropic = make_provider(LlmProvider::Anthropic, 1, 3.0);
+        anthropic.enabled = false;
+        let router = make_router(
+            vec![
+                anthropic,
+                make_provider(LlmProvider::Google, 3, 1.0),
+                make_provider(LlmProvider::OpenAi, 2, 5.0),
+            ],
+            RoutingStrategy::HeaderOverride,
+        );
+
+        let selected = router.select(None, Some("anthropic")).map(|p| p.provider);
+        assert_eq!(selected, Some(LlmProvider::OpenAi));
+    }
+
+    #[test]
+    fn regression_header_override_empty_registry() {
+        let router = make_router(vec![], RoutingStrategy::HeaderOverride);
+
+        assert!(router.select(None, Some("anthropic")).is_none());
     }
 
     #[test]

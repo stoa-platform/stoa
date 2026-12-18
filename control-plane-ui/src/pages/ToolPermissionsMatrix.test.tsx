@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, waitFor, fireEvent } from '@testing-library/react';
+import { screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { ToolPermissionsMatrix } from './ToolPermissionsMatrix';
 import { createAuthMock, renderWithProviders } from '../test/helpers';
 import { useAuth } from '../contexts/AuthContext';
@@ -83,6 +83,21 @@ const mockPermissions = {
   page_size: 100,
 };
 
+const firstPage = {
+  ...mockPermissions,
+  items: Array.from({ length: 100 }, (_, i) => ({
+    ...mockPermissions.items[0],
+    id: `perm-${i}`,
+    tool_name: i === 0 ? 'linear_list_issues' : `other_tool_${i}`,
+    allowed: true,
+  })),
+  total: 101,
+};
+
+function toolRow(name: string) {
+  return within(screen.getByRole('group', { name }));
+}
+
 describe('ToolPermissionsMatrix', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -121,17 +136,13 @@ describe('ToolPermissionsMatrix', () => {
       });
     });
 
-    it('shows denied status for tools with allowed=false', async () => {
+    it('shows both explicit denials and missing permissions as denied', async () => {
       renderWithProviders(<ToolPermissionsMatrix />);
-      await waitFor(() => expect(screen.getByText('Linear')).toBeInTheDocument());
-      fireEvent.click(screen.getByText('Linear'));
+      fireEvent.click(await screen.findByText('Linear'));
 
-      await waitFor(() => {
-        // linear_create_issue has allowed=false in mockPermissions
-        expect(screen.getByText('Denied')).toBeInTheDocument();
-        // linear_list_issues has no permission row → default allowed
-        expect(screen.getByText('Allowed')).toBeInTheDocument();
-      });
+      expect(screen.getByText(/Tools are denied by default/)).toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: 'Denied' })).toHaveLength(2);
+      expect(screen.getByRole('button', { name: 'Deny all' })).toBeDisabled();
     });
 
     it('shows save and reset buttons', async () => {
@@ -141,36 +152,30 @@ describe('ToolPermissionsMatrix', () => {
       expect(screen.getByText('Reset')).toBeInTheDocument();
     });
 
-    it('enables save button after toggling a tool', async () => {
+    it('allows a missing tool on toggle and restores the default on reset', async () => {
       renderWithProviders(<ToolPermissionsMatrix />);
-      await waitFor(() => expect(screen.getByText('Linear')).toBeInTheDocument());
-      fireEvent.click(screen.getByText('Linear'));
+      fireEvent.click(await screen.findByText('Linear'));
+      const tool = toolRow('linear_list_issues');
+      fireEvent.click(tool.getByRole('button', { name: 'Denied' }));
 
-      await waitFor(() => expect(screen.getByText('Allowed')).toBeInTheDocument());
-
-      // Toggle the allowed tool to denied
-      fireEvent.click(screen.getByText('Allowed'));
-
-      // Save should now be enabled (no longer disabled)
-      const saveBtn = screen.getByText('Save Changes');
-      expect(saveBtn.closest('button')).not.toBeDisabled();
+      expect(tool.getByRole('button', { name: 'Allowed' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+      expect(tool.getByRole('button', { name: 'Denied' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
     });
 
-    it('calls upsertToolPermission on save', async () => {
+    it('saves an explicit allow for a previously missing rule', async () => {
       renderWithProviders(<ToolPermissionsMatrix />);
-      await waitFor(() => expect(screen.getByText('Linear')).toBeInTheDocument());
-      fireEvent.click(screen.getByText('Linear'));
-
-      await waitFor(() => expect(screen.getByText('Allowed')).toBeInTheDocument());
-      fireEvent.click(screen.getByText('Allowed'));
-
+      fireEvent.click(await screen.findByText('Linear'));
+      fireEvent.click(toolRow('linear_list_issues').getByRole('button', { name: 'Denied' }));
       fireEvent.click(screen.getByText('Save Changes'));
 
       await waitFor(() =>
         expect(apiService.upsertToolPermission).toHaveBeenCalledWith('test-tenant', {
           mcp_server_id: 'srv-1',
           tool_name: 'linear_list_issues',
-          allowed: false,
+          allowed: true,
         })
       );
     });
@@ -194,6 +199,49 @@ describe('ToolPermissionsMatrix', () => {
       // No save/reset buttons for read-only users
       expect(screen.queryByText('Save Changes')).not.toBeInTheDocument();
     });
+  });
+
+  it('shows an explicit allow beyond the first 100 permissions', async () => {
+    vi.mocked(useAuth).mockReturnValue(createAuthMock('tenant-admin'));
+    vi.mocked(apiService.listToolPermissions)
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce({
+        ...firstPage,
+        page: 2,
+        items: [{ ...mockPermissions.items[0], id: 'perm-100', allowed: true }],
+      });
+
+    renderWithProviders(<ToolPermissionsMatrix />);
+    fireEvent.click(await screen.findByText('Linear'));
+    expect(apiService.listToolPermissions).toHaveBeenCalledTimes(2);
+    expect(apiService.listToolPermissions).toHaveBeenLastCalledWith('test-tenant', {
+      page: 2,
+      page_size: 100,
+    });
+    expect(toolRow('linear_create_issue').getByText('Allowed')).toBeInTheDocument();
+    expect(toolRow('linear_list_issues').getByText('Allowed')).toBeInTheDocument();
+  });
+
+  it('rejects overlapping pages that leave a permission unaccounted for', async () => {
+    vi.mocked(useAuth).mockReturnValue(createAuthMock('tenant-admin'));
+    vi.mocked(apiService.listToolPermissions)
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce({ ...firstPage, page: 2, items: [firstPage.items[0]] });
+
+    renderWithProviders(<ToolPermissionsMatrix />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load tool permissions');
+    expect(screen.queryByText('Linear')).not.toBeInTheDocument();
+  });
+
+  it('hides the matrix if a later permission page fails', async () => {
+    vi.mocked(useAuth).mockReturnValue(createAuthMock('tenant-admin'));
+    vi.mocked(apiService.listToolPermissions)
+      .mockResolvedValueOnce(firstPage)
+      .mockRejectedValueOnce(new Error('Page unavailable'));
+
+    renderWithProviders(<ToolPermissionsMatrix />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load tool permissions');
+    expect(screen.queryByText('Linear')).not.toBeInTheDocument();
   });
 
   it('shows no-tenant message when no tenant selected', () => {

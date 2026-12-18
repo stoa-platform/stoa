@@ -3,9 +3,7 @@
  *
  * Displays MCP servers and their tools in a matrix layout.
  * Tenant admins can toggle allowed/denied per tool and bulk-toggle per server.
- * Default-allow: tools without an explicit permission row are allowed.
- *
- * CAB-1982
+ * Tools are denied unless explicitly allowed on the selected server.
  */
 import { useState, useCallback, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -39,6 +37,24 @@ type ServerPermissions = Map<string, PermissionDraft>;
 interface ServerWithTools {
   server: ExternalMCPServer;
   tools: { name: string; description?: string }[];
+}
+
+async function loadToolPermissions(tenantId: string) {
+  const permissions = new Map<string, TenantToolPermission>();
+  for (let page = 1; ; page++) {
+    const { items, total, page_size } = await apiService.listToolPermissions(tenantId, {
+      page,
+      page_size: 100,
+    });
+    for (const item of items) {
+      permissions.set(`${item.mcp_server_id}:${item.tool_name}`, item);
+    }
+    if (page * page_size >= total || items.length === 0) {
+      // Overlapping or incomplete pages must not turn a missing allow into a denial.
+      if (permissions.size !== total) throw new Error('Incomplete tool permissions');
+      return permissions;
+    }
+  }
 }
 
 export function ToolPermissionsMatrix() {
@@ -91,21 +107,15 @@ export function ToolPermissionsMatrix() {
     enabled: servers.length > 0,
   });
 
-  const { data: permissionsResponse, isLoading: permissionsLoading } = useQuery({
+  const {
+    data: permissionMap,
+    isPending: permissionsLoading,
+    error: permissionsError,
+  } = useQuery({
     queryKey: ['tool-permissions', tenantId],
-    queryFn: () => apiService.listToolPermissions(tenantId, { page_size: 100 }),
+    queryFn: () => loadToolPermissions(tenantId),
     enabled: !!tenantId,
   });
-
-  // Build a lookup: `${server_id}:${tool_name}` → permission
-  const permissionMap = useMemo(() => {
-    const items = permissionsResponse?.items ?? [];
-    const map = new Map<string, TenantToolPermission>();
-    for (const p of items) {
-      map.set(`${p.mcp_server_id}:${p.tool_name}`, p);
-    }
-    return map;
-  }, [permissionsResponse]);
 
   // Build server+tools list — platform servers first
   const serversWithTools: ServerWithTools[] = useMemo(() => {
@@ -128,9 +138,8 @@ export function ToolPermissionsMatrix() {
       if (serverDraft?.has(toolName)) {
         return serverDraft.get(toolName)!;
       }
-      // Check existing permissions (default-allow if no row)
-      const existing = permissionMap.get(`${serverId}:${toolName}`);
-      return existing?.allowed ?? true;
+      const existing = permissionMap?.get(`${serverId}:${toolName}`);
+      return existing?.allowed ?? false;
     },
     [draft, permissionMap]
   );
@@ -255,7 +264,7 @@ export function ToolPermissionsMatrix() {
             Tool Permissions
           </h1>
           <p className="mt-1 text-sm text-zinc-400">
-            Control which MCP tools are available for this tenant. Tools are allowed by default.
+            Control which MCP tools are available for this tenant. Tools are denied by default.
           </p>
         </div>
         {canEdit && (
@@ -282,7 +291,7 @@ export function ToolPermissionsMatrix() {
             </button>
             <button
               onClick={() => saveMutation.mutate()}
-              disabled={!hasChanges || saveMutation.isPending}
+              disabled={!hasChanges || saveMutation.isPending || !!permissionsError}
               className="flex items-center gap-1.5 px-4 py-1.5 text-sm rounded-lg bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
               {saveMutation.isPending ? (
@@ -312,14 +321,19 @@ export function ToolPermissionsMatrix() {
       )}
 
       {/* Error */}
-      {serversError && (
-        <div className="p-4 bg-red-900/20 border border-red-800/50 rounded-lg text-red-300">
-          Failed to load MCP servers. Please try again.
+      {(serversError || permissionsError) && (
+        <div
+          role="alert"
+          className="p-4 bg-red-900/20 border border-red-800/50 rounded-lg text-red-300"
+        >
+          {serversError
+            ? 'Failed to load MCP servers. Please try again.'
+            : 'Failed to load tool permissions. Please try again.'}
         </div>
       )}
 
       {/* Empty state */}
-      {!isLoading && !serversError && serversWithTools.length === 0 && (
+      {!isLoading && !serversError && !permissionsError && serversWithTools.length === 0 && (
         <div className="flex flex-col items-center justify-center h-48 text-zinc-400">
           <Server className="h-10 w-10 mb-2 opacity-50" />
           <p>No MCP servers with tools found.</p>
@@ -329,6 +343,7 @@ export function ToolPermissionsMatrix() {
 
       {/* Server list */}
       {!isLoading &&
+        !permissionsError &&
         serversWithTools.map((swt) => {
           const isExpanded = expandedServers.has(swt.server.id);
           const stats = getServerStats(swt);
@@ -416,6 +431,8 @@ export function ToolPermissionsMatrix() {
                     return (
                       <div
                         key={tool.name}
+                        role="group"
+                        aria-label={tool.name}
                         className={`flex items-center justify-between px-4 py-2.5 pl-10 ${
                           isDrafted ? 'bg-amber-900/10' : ''
                         }`}

@@ -2,6 +2,7 @@
 
 Covers auth headers, HTTP transport, SSE transport (httpx-sse), tool discovery.
 """
+
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -110,11 +111,33 @@ class TestTestConnection:
         assert result.success is False
         assert "timeout" in result.error.lower()
 
+    @pytest.mark.parametrize("transport", ["sse", "http"])
+    async def test_safe_connection_logs(self, transport: str, caplog: pytest.LogCaptureFixture) -> None:
+        url = "https://user:dummy-pass@mcp.test:dummy-port/sse?token=dummy-token"
+        result = await self.svc.test_connection(url, transport, "none")
+        assert not result.success
+        assert "InvalidURL" in caplog.text
+        assert "dummy-" not in caplog.text
+        assert "dummy-" not in result.error
+        assert all(record.exc_info is None for record in caplog.records)
+
+    async def test_sse_transport_logs_hide_query(self, httpx_mock, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level("INFO", logger="httpx")
+        httpx_mock.add_response(headers={"Content-Type": "text/event-stream"}, text=": end\n\n")
+        assert await self.svc.list_tools("https://mcp.test?token=dummy-token", "sse", "none") == []
+        assert "https://mcp.test?********" in caplog.text
+        assert "dummy-token" not in caplog.text
+        caplog.clear()
+        httpx_mock.add_response()
+        async with httpx.AsyncClient() as client:
+            await client.get("https://other.test/")
+        assert any(record.name == "httpx" for record in caplog.records)
+
     async def test_generic_exception(self):
         self.svc._test_http_connection = AsyncMock(side_effect=RuntimeError("boom"))
         result = await self.svc.test_connection("http://host", "http", "none")
         assert result.success is False
-        assert "boom" in result.error
+        assert result.error == "RuntimeError"
 
     async def test_sse_success(self):
         mock_result = TestConnectionResult(success=True, server_info={"transport": "sse"})
@@ -145,9 +168,7 @@ class TestSSEConnection:
 
     async def test_success(self):
         """SSE connection succeeds when _sse_initialize returns endpoint + server_info."""
-        self.svc._sse_initialize = AsyncMock(
-            return_value=("http://host/messages/1", {"name": "test-server"})
-        )
+        self.svc._sse_initialize = AsyncMock(return_value=("http://host/messages/1", {"name": "test-server"}))
         self.svc._sse_tools_count = AsyncMock(return_value=3)
 
         result = await self.svc._test_sse_connection("http://host", "none", None)
@@ -181,9 +202,7 @@ class TestHTTPConnection:
     async def test_success_with_result(self):
         init_response = MagicMock()
         init_response.status_code = 200
-        init_response.json.return_value = {
-            "result": {"serverInfo": {"name": "test-server"}}
-        }
+        init_response.json.return_value = {"result": {"serverInfo": {"name": "test-server"}}}
 
         mock_client = AsyncMock()
         mock_client.post = AsyncMock(return_value=init_response)
@@ -209,6 +228,7 @@ class TestHTTPConnection:
             result = await self.svc._test_http_connection("http://host/mcp", "none", None)
         assert result.success is False
         assert "MCP error" in result.error
+        assert "bad request" not in result.error
 
     async def test_non_200(self):
         response = MagicMock()
@@ -224,6 +244,7 @@ class TestHTTPConnection:
             result = await self.svc._test_http_connection("http://host/mcp", "none", None)
         assert result.success is False
         assert "500" in result.error
+        assert response.text not in result.error
 
     async def test_connect_error(self):
         mock_client = AsyncMock()
@@ -247,9 +268,7 @@ class TestDiscoverToolsCount:
     async def test_http_success(self):
         response = MagicMock()
         response.status_code = 200
-        response.json.return_value = {
-            "result": {"tools": [{"name": "a"}, {"name": "b"}]}
-        }
+        response.json.return_value = {"result": {"tools": [{"name": "a"}, {"name": "b"}]}}
         mock_client = AsyncMock()
         mock_client.post = AsyncMock(return_value=response)
         count = await self.svc._discover_tools_count_http("http://host", {}, mock_client)

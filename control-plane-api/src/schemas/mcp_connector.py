@@ -3,6 +3,7 @@
 App Store pattern: browse catalog, authorize via OAuth, auto-configure server.
 """
 
+import re
 from typing import Annotated
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
@@ -11,6 +12,8 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 CONNECTOR_MASK = "********"
 _PUBLIC_MCP_PATHS = {"", "/", "/mcp", "/mcp/", "/sse", "/sse/"}
+# Only display a complete host and optional port, including bracketed IPv6.
+_DISPLAY_AUTHORITY = re.compile(r"(?:[a-zA-Z0-9._-]+|\[[a-fA-F0-9:.]+\])(?::[0-9]+)?")
 
 
 def mask_connector_url(value: str) -> str:
@@ -26,7 +29,7 @@ def mask_connector_url(value: str) -> str:
     if (
         parts.scheme not in {"http", "https", "ws", "wss"}
         or not hostname
-        or "%" in hostname
+        or not _DISPLAY_AUTHORITY.fullmatch(authority)
         or "\\" in parts.netloc
         or any(ord(char) <= 32 or ord(char) == 127 for char in value)
     ):

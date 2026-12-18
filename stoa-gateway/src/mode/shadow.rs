@@ -788,7 +788,12 @@ impl ShadowService {
                 operation_id: self.generate_operation_id(&p.method, &p.path_pattern),
                 description: format!("{} {} endpoint", p.method, p.path_pattern),
                 request_schema: p.request_schema.clone(),
-                response_schema: p.response_schemas.get(&200).cloned(),
+                response_schema: p
+                    .response_schemas
+                    .iter()
+                    .filter(|(status, _)| (200..=299).contains(*status))
+                    .min_by_key(|(status, _)| **status)
+                    .map(|(_, schema)| schema.clone()),
                 scopes: vec!["stoa:read".to_string()], // Default scope
             })
             .collect();
@@ -1380,6 +1385,62 @@ mod tests {
         // Check it's stored
         let status = service.status().await;
         assert_eq!(status.uacs_generated, 1);
+    }
+
+    #[tokio::test]
+    async fn regression_shadow_uac_preserves_201_response_schema() {
+        let service = make_service(3);
+        let mut empty = make_tx("tx-1", "POST", "/items", 200, 10);
+        empty.response.body = None;
+        service.capture(empty).await;
+        service
+            .capture(make_tx("tx-2", "POST", "/items", 202, 10))
+            .await;
+        let mut created = make_tx("tx-3", "POST", "/items", 201, 10);
+        created.response.body = Some(serde_json::json!({"id": 42}));
+        service.capture(created).await;
+
+        let uac = service
+            .generate_uac("Items", "https://items.example.com")
+            .await
+            .unwrap();
+        let schema = uac.endpoints[0].response_schema.as_ref().unwrap();
+        assert_eq!(schema["properties"]["id"]["type"], "integer");
+    }
+
+    #[tokio::test]
+    async fn regression_shadow_uac_prefers_200_response_schema() {
+        let service = make_service(2);
+        let mut created = make_tx("tx-1", "POST", "/items", 201, 10);
+        created.response.body = Some(serde_json::json!({"id": 42}));
+        service.capture(created).await;
+        service
+            .capture(make_tx("tx-2", "POST", "/items", 200, 10))
+            .await;
+
+        let uac = service
+            .generate_uac("Items", "https://items.example.com")
+            .await
+            .unwrap();
+        let schema = uac.endpoints[0].response_schema.as_ref().unwrap();
+        assert_eq!(schema["properties"]["ok"]["type"], "boolean");
+    }
+
+    #[tokio::test]
+    async fn regression_shadow_uac_ignores_error_response_schema() {
+        let service = make_service(2);
+        service
+            .capture(make_tx("tx-1", "POST", "/items", 400, 10))
+            .await;
+        service
+            .capture(make_tx("tx-2", "POST", "/items", 500, 10))
+            .await;
+
+        let uac = service
+            .generate_uac("Items", "https://items.example.com")
+            .await
+            .unwrap();
+        assert!(uac.endpoints[0].response_schema.is_none());
     }
 
     // === Export YAML test ===

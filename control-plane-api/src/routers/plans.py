@@ -74,9 +74,9 @@ async def create_plan(
 
     try:
         plan = await repo.create(plan)
-        logger.info(f"Created plan {plan.id} slug={request.slug} tenant={tenant_id} by={user.email}")
+        logger.info("Created plan %s slug=%s tenant=%s by=%s", plan.id, request.slug, tenant_id, user.id)
     except Exception as e:
-        logger.error(f"Failed to create plan: {e}")
+        logger.error("Failed to create plan: %s", type(e).__name__)
         raise HTTPException(status_code=500, detail="Failed to create plan")
 
     return PlanResponse.model_validate(plan)
@@ -187,7 +187,7 @@ async def update_plan(
 
     plan = await repo.update(plan)
 
-    logger.info(f"Updated plan {plan_id} by {user.email}")
+    logger.info("Updated plan %s by %s", plan_id, user.id)
 
     return PlanResponse.model_validate(plan)
 
@@ -214,4 +214,4 @@ async def delete_plan(
 
     await repo.delete(plan)
 
-    logger.info(f"Deleted plan {plan_id} by {user.email}")
+    logger.info("Deleted plan %s by %s", plan_id, user.id)

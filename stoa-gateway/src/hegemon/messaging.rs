@@ -126,10 +126,10 @@ impl AgentInbox {
             .collect()
     }
 
-    /// Mark a message as read by ID. Returns true if found.
+    /// Mark a non-expired message as read by ID. Returns true if found.
     fn mark_read(&mut self, message_id: &str) -> bool {
         for msg in &mut self.messages {
-            if msg.id == message_id {
+            if msg.id == message_id && !msg.is_expired() {
                 msg.read = true;
                 return true;
             }
@@ -137,11 +137,11 @@ impl AgentInbox {
         false
     }
 
-    /// Mark all messages as read. Returns count of newly marked.
+    /// Mark all non-expired messages as read. Returns count of newly marked.
     fn mark_all_read(&mut self) -> usize {
         let mut count = 0;
         for msg in &mut self.messages {
-            if !msg.read {
+            if !msg.read && !msg.is_expired() {
                 msg.read = true;
                 count += 1;
             }
@@ -594,6 +594,41 @@ mod tests {
         let hub = MessageHub::new();
         let count = hub.mark_all_read("nonexistent");
         assert_eq!(count, 0);
+    }
+
+    fn inbox_with_expired_message() -> AgentInbox {
+        let mut inbox = AgentInbox::new();
+        for id in ["expired", "first", "second"] {
+            let mut msg = AgentMessage::new("worker-1", "worker-2", None, id);
+            msg.id = id.to_string();
+            inbox.push(msg);
+        }
+        // Backdate after the last push so the expired message stays in the inbox.
+        inbox.messages[0].timestamp = "2020-01-01T00:00:00+00:00".to_string();
+        inbox
+    }
+
+    #[test]
+    fn regression_mark_read_rejects_expired() {
+        let mut inbox = inbox_with_expired_message();
+
+        assert!(!inbox.mark_read("expired"));
+        assert!(!inbox.messages[0].read);
+        assert_eq!(inbox.unread_count(), 2);
+
+        assert!(inbox.mark_read("first"));
+        assert!(inbox.mark_read("first"));
+        assert_eq!(inbox.unread_count(), 1);
+    }
+
+    #[test]
+    fn regression_mark_all_read_skips_expired() {
+        let mut inbox = inbox_with_expired_message();
+
+        assert_eq!(inbox.mark_all_read(), 2);
+        assert_eq!(inbox.unread_count(), 0);
+        assert_eq!(inbox.mark_all_read(), 0);
+        assert!(!inbox.messages[0].read);
     }
 
     #[test]

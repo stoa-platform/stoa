@@ -43,6 +43,37 @@ async def test_regression_cab_2892_validate_draft_rejects_invalid_info_or_versio
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("version", ["30.0.0", "3foo", "3.0.invalid"])
+async def test_regression_validate_draft_rejects_malformed_openapi_versions(version: str) -> None:
+    spec = {**OPENAPI_SPEC, "openapi": version}
+    service, repository, _ = _service()
+    actor = _actor()
+    draft = await service.create_draft(_command(openapi_spec=spec), actor)
+    command = ValidateApiDraftCommand(tenant_id=draft.tenant_id, api_id=draft.api_id)
+
+    with pytest.raises(ApiLifecycleSpecValidationError) as exc:
+        await service.validate_draft(command, actor)
+
+    assert exc.value.code == "openapi_version_unsupported"
+    assert repository.rows[(draft.tenant_id, draft.api_id)].status == "draft"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", ["3.0.3", "3.1.0"])
+async def test_regression_validate_draft_accepts_valid_openapi_versions(version: str) -> None:
+    spec = {**OPENAPI_SPEC, "openapi": version}
+    service, repository, _ = _service()
+    actor = _actor()
+    draft = await service.create_draft(_command(openapi_spec=spec), actor)
+    command = ValidateApiDraftCommand(tenant_id=draft.tenant_id, api_id=draft.api_id)
+
+    outcome = await service.validate_draft(command, actor)
+
+    assert outcome.validation.spec_version == version
+    assert repository.rows[(draft.tenant_id, draft.api_id)].status == "ready"
+
+
+@pytest.mark.asyncio
 async def test_regression_validate_draft_accepts_swagger_2_0() -> None:
     service, repository, _ = _service()
     actor = _actor()

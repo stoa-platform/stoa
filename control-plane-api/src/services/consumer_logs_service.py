@@ -40,9 +40,8 @@ class ConsumerLogsService:
     ) -> LogQueryResponse:
         t0 = time.monotonic()
 
-        now = datetime.now(UTC)
-        end_time = params.end_time or now
-        start_time = params.start_time or (now - timedelta(hours=DEFAULT_LOOKBACK_HOURS))
+        end_time = params.end_time or datetime.now(UTC)
+        start_time = params.start_time or (end_time - timedelta(hours=DEFAULT_LOOKBACK_HOURS))
 
         # Enforce max time range
         if (end_time - start_time) > timedelta(hours=MAX_TIME_RANGE_HOURS):

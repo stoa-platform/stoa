@@ -144,17 +144,16 @@ export function Applications() {
     if (appsResult.status === 'fulfilled') {
       setApplications(appsResult.value);
     } else {
-      console.error('Failed to load applications:', appsResult.reason);
+      console.error('Failed to load applications');
     }
     if (apisResult.status === 'fulfilled') {
       setApis(apisResult.value);
     } else {
-      console.error('Failed to load APIs:', apisResult.reason);
+      console.error('Failed to load APIs');
     }
 
     if (appsResult.status === 'rejected' && apisResult.status === 'rejected') {
-      const reason: any = appsResult.reason;
-      setError(reason?.message || 'Failed to load data');
+      setError('Failed to load data');
     }
     setLoading(false);
   }

@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createAuthMock } from '../test/helpers';
 import { useAuth } from '../contexts/AuthContext';
+import { apiService } from '../services/api';
 import type { PersonaRole } from '../test/helpers';
 
 // ---------------------------------------------------------------------------
@@ -96,7 +98,7 @@ vi.mock('@stoa/shared/hooks', () => ({
 }));
 
 vi.mock('@stoa/shared/components/ConfirmDialog', () => ({
-  useConfirm: () => [vi.fn().mockResolvedValue(true), () => null],
+  useConfirm: () => [vi.fn().mockResolvedValue(true), null],
 }));
 
 vi.mock('@stoa/shared/components/EmptyState', () => ({
@@ -149,6 +151,49 @@ describe('Applications', () => {
     renderApplications();
     expect(await screen.findByText('Mobile App')).toBeInTheDocument();
     expect(screen.getByText('Web Application')).toBeInTheDocument();
+  });
+
+  describe('loading failures', () => {
+    const sentinel = 'SENTINEL_REQUEST_DETAIL';
+
+    beforeEach(() => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      return () => error.mockRestore();
+    });
+
+    function expectOnlyMessages(...messages: string[]) {
+      expect(vi.mocked(console.error).mock.calls).toEqual(messages.map((message) => [message]));
+      expect(document.body).not.toHaveTextContent(sentinel);
+    }
+
+    it('keeps API subscriptions available when applications fail to load', async () => {
+      vi.mocked(apiService.getApplications).mockRejectedValueOnce(new Error(sentinel));
+      const user = userEvent.setup();
+      renderApplications();
+
+      await user.click(await screen.findByRole('button', { name: 'Create Application' }));
+      expect(await screen.findByText('Payment API')).toBeInTheDocument();
+      expect(screen.queryByText('Failed to load data')).not.toBeInTheDocument();
+      expectOnlyMessages('Failed to load applications');
+    });
+
+    it('keeps applications visible when APIs fail to load', async () => {
+      vi.mocked(apiService.getApis).mockRejectedValueOnce(new Error(sentinel));
+      renderApplications();
+
+      expect(await screen.findByText('Mobile App')).toBeInTheDocument();
+      expect(screen.queryByText('Failed to load data')).not.toBeInTheDocument();
+      expectOnlyMessages('Failed to load APIs');
+    });
+
+    it('shows a generic message when both requests fail', async () => {
+      vi.mocked(apiService.getApplications).mockRejectedValueOnce(new Error(sentinel));
+      vi.mocked(apiService.getApis).mockRejectedValueOnce(new Error(sentinel));
+      renderApplications();
+
+      expect(await screen.findByText('Failed to load data')).toBeInTheDocument();
+      expectOnlyMessages('Failed to load applications', 'Failed to load APIs');
+    });
   });
 
   it('renders application descriptions', async () => {

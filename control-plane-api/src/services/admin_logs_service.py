@@ -112,7 +112,9 @@ class AdminLogsService:
 
         parts = [selector, "| json"]
 
-        if tenant_id:
+        if tenant_id is not None:
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", tenant_id):
+                raise ValueError("Invalid tenant_id filter")
             parts.append(f'| tenant_id="{tenant_id}"')
 
         if level:

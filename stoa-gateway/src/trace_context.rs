@@ -61,7 +61,7 @@ pub async fn trace_context_middleware(mut request: Request, next: Next) -> Respo
 ///
 /// Validation rules (W3C spec):
 /// - Exactly 4 fields separated by `-`
-/// - version: 2 hex chars
+/// - version: 2 hex chars, excluding the reserved value `ff`
 /// - trace_id: 32 hex chars, not all zeros
 /// - parent_id: 16 hex chars, not all zeros
 /// - trace_flags: 2 hex chars
@@ -86,8 +86,10 @@ fn parse_traceparent(value: &str) -> Option<RequestTraceContext> {
     let parent_span_id = parts[2];
     let trace_flags = parts[3];
 
-    // Version: 2 hex chars
-    if version.len() != 2 || !version.chars().all(|c| c.is_ascii_hexdigit()) {
+    if version.len() != 2
+        || !version.chars().all(|c| c.is_ascii_hexdigit())
+        || version.eq_ignore_ascii_case("ff")
+    {
         return None;
     }
 
@@ -182,6 +184,23 @@ mod tests {
     fn test_parse_traceparent_invalid_version() {
         let tp = "GG-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
         assert!(parse_traceparent(tp).is_none());
+    }
+
+    #[test]
+    fn regression_rejects_reserved_version_ff_in_any_case() {
+        for version in ["ff", "FF", "fF", "Ff"] {
+            let tp = format!("{version}-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+            assert!(parse_traceparent(&tp).is_none(), "version {version}");
+        }
+    }
+
+    #[test]
+    fn regression_accepts_valid_versions_with_ff_flags() {
+        for version in ["00", "01", "fe"] {
+            let tp = format!("{version}-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-ff");
+            let ctx = parse_traceparent(&tp).expect("valid version and flags");
+            assert_eq!(ctx.traceparent, tp);
+        }
     }
 
     #[test]
@@ -338,6 +357,32 @@ mod tests {
             .await
             .expect("body");
         assert_eq!(&body[..], b"missing");
+    }
+
+    #[tokio::test]
+    async fn regression_middleware_ignores_reserved_version_ff() {
+        let app = Router::new()
+            .route(
+                "/test",
+                get(|request: Request| async move {
+                    assert!(request.extensions().get::<RequestTraceContext>().is_none());
+                    StatusCode::OK
+                }),
+            )
+            .layer(axum::middleware::from_fn(trace_context_middleware));
+
+        let req = Request::builder()
+            .uri("/test")
+            .header(
+                "traceparent",
+                "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            )
+            .body(Body::empty())
+            .expect("request");
+        let resp = app.oneshot(req).await.expect("response");
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(!resp.headers().contains_key("traceparent"));
+        assert!(!resp.headers().contains_key("x-stoa-trace-id"));
     }
 
     #[tokio::test]

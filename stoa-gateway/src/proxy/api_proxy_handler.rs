@@ -22,6 +22,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::auth::access_requirement::{authorize, Identity, TypClaimPolicy};
 use crate::auth::middleware::AuthenticatedUser;
+use crate::auth::tenant::is_identity_header;
 use crate::metrics;
 use crate::state::AppState;
 
@@ -584,13 +585,13 @@ const GATEWAY_CREDENTIAL_HEADERS: [&str; 3] = ["authorization", "cookie", "dpop"
 
 /// Whether a caller request header is relayed to the backend.
 ///
-/// Hop-by-hop headers, gateway credentials, `x-stoa-*` headers and the backend's own credential header are also
-/// dropped, since the gateway sets them itself.
+/// Exclude hop-by-hop headers, caller identity, gateway credentials and
+/// the credential header that the gateway sets for the backend.
 fn is_forwarded_request_header(name: &str, backend_auth_header: &str) -> bool {
     let name = name.to_ascii_lowercase();
     !HOP_BY_HOP_HEADERS.contains(&name.as_str())
         && !GATEWAY_CREDENTIAL_HEADERS.contains(&name.as_str())
-        && !name.starts_with("x-stoa-")
+        && !is_identity_header(&name)
         && !name.eq_ignore_ascii_case(backend_auth_header)
 }
 
@@ -705,6 +706,9 @@ mod tests {
             assert!(!is_forwarded_request_header(name, "X-API-Key"), "{name}");
         }
         for name in ["Host", "Connection", "Proxy-Authorization", "X-Stoa-Tenant"] {
+            assert!(!is_forwarded_request_header(name, "X-API-Key"), "{name}");
+        }
+        for &name in crate::auth::tenant::IDENTITY_HEADER_CASES {
             assert!(!is_forwarded_request_header(name, "X-API-Key"), "{name}");
         }
         assert!(!is_forwarded_request_header("x-api-key", "X-API-Key"));

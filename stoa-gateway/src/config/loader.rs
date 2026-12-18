@@ -94,6 +94,12 @@ pub enum ConfigError {
     #[error("tcp_rate_limit_per_ip must be a finite positive f64 when set (got {0})")]
     TcpRateLimitNotFinite(f64),
 
+    /// The quota reset timer requires a nonzero interval.
+    #[error(
+        "STOA_QUOTA_SYNC_INTERVAL_SECS must be greater than 0 when quota enforcement is enabled"
+    )]
+    InvalidQuotaSyncInterval,
+
     /// Backpressure watermarks must satisfy `0 < low <= high <= 1` (finite).
     /// An inverted pair would release before activating and flap on every sample.
     #[error(
@@ -359,6 +365,10 @@ impl Config {
             if !rate.is_finite() || rate <= 0.0 {
                 return Err(ConfigError::TcpRateLimitNotFinite(rate));
             }
+        }
+
+        if self.quota_enforcement_enabled && self.quota_sync_interval_secs == 0 {
+            return Err(ConfigError::InvalidQuotaSyncInterval);
         }
 
         let (high, low) = (
@@ -1055,6 +1065,45 @@ mod tests {
             ..Config::default()
         };
         config.validate().expect("positive finite must validate");
+    }
+
+    #[test]
+    fn regression_quota_sync_interval_rejects_zero_when_enabled() {
+        let config = Config {
+            quota_enforcement_enabled: true,
+            quota_sync_interval_secs: 0,
+            ..Config::default()
+        };
+        let error = config
+            .validate()
+            .expect_err("zero interval must be rejected");
+        assert!(matches!(error, ConfigError::InvalidQuotaSyncInterval));
+        assert!(error.to_string().contains("STOA_QUOTA_SYNC_INTERVAL_SECS"));
+    }
+
+    #[test]
+    fn regression_quota_sync_interval_accepts_one_when_enabled() {
+        let config = Config {
+            quota_enforcement_enabled: true,
+            quota_sync_interval_secs: 1,
+            ..Config::default()
+        };
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn regression_quota_sync_interval_accepts_zero_when_disabled() {
+        let config = Config {
+            quota_enforcement_enabled: false,
+            quota_sync_interval_secs: 0,
+            ..Config::default()
+        };
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn regression_quota_sync_interval_accepts_default_config() {
+        assert!(Config::default().validate().is_ok());
     }
 
     #[test]

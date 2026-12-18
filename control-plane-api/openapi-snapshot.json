@@ -60907,7 +60907,7 @@
     },
     "/v1/tenants/{tenant_id}/tool-permissions/{permission_id}": {
       "delete": {
-        "description": "Delete a tool permission (reverts to default-allow). Requires stoa:write.",
+        "description": "Delete a tool permission (reverts to default-deny). Requires stoa:write.",
         "operationId": "delete_permission",
         "parameters": [
           {

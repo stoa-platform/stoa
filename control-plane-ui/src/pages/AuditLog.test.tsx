@@ -231,22 +231,24 @@ describe('AuditLog', () => {
     }
   });
 
-  it('ignores stale audit results after a newer search succeeds', async () => {
-    const older = await renderWithPendingSearch();
-    await act(async () => older.resolve());
+  describe('regression/audit-log-stale-response', () => {
+    it('ignores stale audit results after a newer search succeeds', async () => {
+      const older = await renderWithPendingSearch();
+      await act(async () => older.resolve());
 
-    expect(screen.queryByText('api/a')).not.toBeInTheDocument();
-    expect(screen.getByText('api/ab')).toBeInTheDocument();
-    expect(screen.getByText('17')).toBeInTheDocument();
-  });
+      expect(screen.queryByText('api/a')).not.toBeInTheDocument();
+      expect(screen.getByText('api/ab')).toBeInTheDocument();
+      expect(screen.getByText('17')).toBeInTheDocument();
+    });
 
-  it('ignores stale audit failures after a newer search succeeds', async () => {
-    const older = await renderWithPendingSearch();
-    await act(async () => older.reject(new Error('Earlier search failed')));
+    it('ignores stale audit failures after a newer search succeeds', async () => {
+      const older = await renderWithPendingSearch();
+      await act(async () => older.reject(new Error('Earlier search failed')));
 
-    expect(screen.queryByText(/Refresh failed/i)).not.toBeInTheDocument();
-    expect(screen.getByText('api/ab')).toBeInTheDocument();
-    expect(screen.getByText('17')).toBeInTheDocument();
+      expect(screen.queryByText(/Refresh failed/i)).not.toBeInTheDocument();
+      expect(screen.getByText('api/ab')).toBeInTheDocument();
+      expect(screen.getByText('17')).toBeInTheDocument();
+    });
   });
 
   it('stats endpoint populates KPIs and removes page-only subtitles', async () => {

@@ -351,8 +351,13 @@ fn parse_rpc_method(line: &str, documentation: Option<String>) -> Option<ProtoMe
 
 /// Split a string at the "returns" keyword.
 fn split_at_keyword(s: &str, keyword: &str) -> Option<(String, String)> {
-    let lower = s.to_lowercase();
-    let pos = lower.find(keyword)?;
+    if keyword.is_empty() || !keyword.is_ascii() {
+        return None;
+    }
+    let pos = s
+        .as_bytes()
+        .windows(keyword.len())
+        .position(|w| w.eq_ignore_ascii_case(keyword.as_bytes()))?;
     let before = s[..pos].trim().to_string();
     let after = s[pos + keyword.len()..].trim().to_string();
     Some((before, after))
@@ -635,6 +640,14 @@ message HealthCheckResponse {
         assert_eq!(check.output_type, "HealthCheckResponse");
         assert!(!check.client_streaming);
         assert!(!check.server_streaming);
+    }
+
+    #[test]
+    fn regression_split_at_keyword_unicode_case_expansion() {
+        assert_eq!(
+            split_at_keyword("(İReq) returns (Resp)", "returns"),
+            Some(("(İReq)".to_string(), "(Resp)".to_string()))
+        );
     }
 
     #[test]

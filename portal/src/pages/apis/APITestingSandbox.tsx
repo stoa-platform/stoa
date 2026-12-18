@@ -6,7 +6,7 @@
  */
 
 import { useState, useEffect } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useLocation, useParams, useNavigate, Link } from 'react-router-dom';
 import {
   ArrowLeft,
   FlaskConical,
@@ -26,6 +26,7 @@ import {
   SandboxConfirmationModal,
 } from '../../components/testing';
 import type { Environment } from '../../components/testing';
+import { supportsBody } from '../../components/testing/http';
 import type { RequestConfig } from '../../components/testing';
 import type { ResponseData } from '../../components/testing';
 
@@ -83,6 +84,7 @@ interface TestHistoryItem {
 export function APITestingSandbox() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const request: RequestConfig | undefined = useLocation().state?.request;
 
   const { data: api, isLoading: apiLoading, isError, error } = useAPI(id);
 
@@ -161,9 +163,7 @@ export function APITestingSandbox() {
         method: requestConfig.method,
         headers,
         body:
-          ['POST', 'PUT', 'PATCH'].includes(requestConfig.method) && requestConfig.body
-            ? requestConfig.body
-            : undefined,
+          supportsBody(requestConfig.method) && requestConfig.body ? requestConfig.body : undefined,
         credentials: 'include', // Include cookies for auth
       });
 
@@ -357,6 +357,7 @@ export function APITestingSandbox() {
             <RequestBuilder
               baseUrl={requestBaseUrl}
               initialPath={defaultPath}
+              initialRequest={request}
               onSubmit={executeRequest}
               isLoading={isRequestLoading}
               disabled={!selectedEnvironment}

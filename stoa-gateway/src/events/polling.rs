@@ -153,6 +153,16 @@ pub struct PollResponse {
     pub server_time: String,
 }
 
+fn parse_type_prefixes(types: Option<&str>) -> Option<Vec<String>> {
+    let prefixes: Vec<_> = types?
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    (!prefixes.is_empty()).then_some(prefixes)
+}
+
 /// GET /mcp/events — Polling fallback for MCP clients without SSE support
 pub async fn poll_events(
     State(state): State<AppState>,
@@ -181,10 +191,7 @@ pub async fn poll_events(
             .map(|dt| dt.with_timezone(&Utc))
     });
 
-    let types: Option<Vec<String>> = query
-        .types
-        .as_ref()
-        .map(|t| t.split(',').map(|s| s.trim().to_string()).collect());
+    let types = parse_type_prefixes(query.types.as_deref());
 
     let limit = query.limit.unwrap_or(DEFAULT_POLL_LIMIT).min(1000);
 
@@ -257,6 +264,50 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].id, "e1");
         assert_eq!(events[1].id, "e3");
+    }
+
+    fn matching_types(types: Option<&str>) -> Vec<String> {
+        let buffer = EventBuffer::new();
+        buffer.push(make_event("e1", "api-created", "acme"));
+        buffer.push(make_event("e2", "user-added", "acme"));
+        buffer.push(make_event("e3", "billing-updated", "acme"));
+
+        let prefixes = parse_type_prefixes(types);
+        buffer
+            .query("acme", None, prefixes.as_deref(), 100)
+            .into_iter()
+            .map(|event| event.type_)
+            .collect()
+    }
+
+    #[test]
+    fn regression_trailing_comma_keeps_type_filter() {
+        assert_eq!(matching_types(Some("api,")), ["api-created"]);
+    }
+
+    #[test]
+    fn regression_blank_prefix_between_types_is_ignored() {
+        assert_eq!(
+            matching_types(Some("api, ,billing")),
+            ["api-created", "billing-updated"]
+        );
+    }
+
+    #[test]
+    fn regression_blank_or_absent_types_return_all_events() {
+        for types in [Some(", ,"), None] {
+            assert_eq!(parse_type_prefixes(types), None);
+            assert_eq!(
+                matching_types(types),
+                ["api-created", "user-added", "billing-updated"]
+            );
+        }
+    }
+
+    #[test]
+    fn regression_single_type_prefix_matches_only_that_prefix() {
+        assert_eq!(matching_types(Some("api")), ["api-created"]);
+        assert_eq!(matching_types(Some(" api ")), ["api-created"]);
     }
 
     #[test]

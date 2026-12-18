@@ -18,9 +18,21 @@ export const emptyRow = {
   responses: [emptyResponse],
 };
 
-// Allow URI path characters, complete percent escapes and named path parameters.
-const pathPattern = /^\/(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|%[\da-fA-F]{2}|\{[\w.-]+\})*$/;
 const placeholder = /\{([\w.-]+)\}/g;
+
+function isLiteralPath(path: string) {
+  if (!path.startsWith('/')) return false;
+
+  for (let i = 1; i < path.length; i++) {
+    if (path[i] === '%') {
+      if (!/^[0-9a-fA-F]{2}$/.test(path.slice(i + 1, i + 3))) return false;
+      i += 2;
+    } else if (!/[A-Za-z0-9._~!$&'()*+,;=:@/-]/.test(path[i])) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function parseExample(text: string, label: string): unknown {
   try {
@@ -98,7 +110,8 @@ export function buildPaths(rows: (typeof emptyRow)[]) {
   const templates = new Map<string, string>();
   for (const [index, row] of rows.entries()) {
     const { path, method } = row;
-    if (!pathPattern.test(path)) {
+    // Validate the literal parts while leaving unmatched braces visible to the scanner.
+    if (!isLiteralPath(path.replace(placeholder, 'x'))) {
       return `Endpoint ${index + 1} needs a literal path starting with / or a template like /orders/{id}.`;
     }
     const template = path.replace(placeholder, '{}');

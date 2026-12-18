@@ -12,8 +12,8 @@ use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use prometheus::{
     core::Collector, proto::MetricFamily, register_counter_vec, register_gauge, register_gauge_vec,
-    register_histogram_vec, register_int_counter, CounterVec, Gauge, GaugeVec, HistogramVec,
-    IntCounter, IntCounterVec, IntGaugeVec, Opts,
+    register_histogram_vec, register_int_counter, register_int_counter_vec, CounterVec, Gauge,
+    GaugeVec, HistogramVec, IntCounter, IntCounterVec, IntGaugeVec, Opts,
 };
 
 // === HTTP Metrics (all requests) ===
@@ -220,6 +220,16 @@ pub static CIRCUIT_BREAKER_STATE: Lazy<GaugeVec> = Lazy::new(|| {
         &["upstream"]
     )
     .expect("Failed to create stoa_circuit_breaker_state metric")
+});
+
+/// Counter of circuit breaker state transitions per upstream.
+pub static CIRCUIT_BREAKER_TRANSITIONS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    register_int_counter_vec!(
+        "stoa_circuit_breaker_transitions_total",
+        "Total circuit breaker state transitions per upstream",
+        &["upstream", "from", "to"]
+    )
+    .expect("Failed to create stoa_circuit_breaker_transitions_total metric")
 });
 
 // === mTLS Metrics (CAB-864) ===
@@ -1133,12 +1143,28 @@ pub fn update_rate_limit_buckets(count: usize) {
 
 // === Circuit Breaker metrics helpers ===
 
+/// Return a cached Prometheus gauge handle for a circuit breaker upstream.
+///
+/// Caching the handle on `CircuitBreaker` keeps gauge updates inside the
+/// state write lock free of label-map lookups.
+pub fn circuit_breaker_state_gauge(upstream: &str) -> Gauge {
+    CIRCUIT_BREAKER_STATE.with_label_values(&[upstream])
+}
+
 /// Update circuit breaker state for an upstream.
 /// State values: 0 = closed, 1 = open, 2 = half_open
 pub fn update_circuit_breaker_state(upstream: &str, state: f64) {
     CIRCUIT_BREAKER_STATE
         .with_label_values(&[upstream])
         .set(state);
+}
+
+/// Record a circuit breaker state transition for an upstream.
+/// `from` and `to` use the bounded state label strings (`closed`, `open`, `half_open`).
+pub fn record_circuit_breaker_transition(upstream: &str, from: &str, to: &str) {
+    CIRCUIT_BREAKER_TRANSITIONS_TOTAL
+        .with_label_values(&[upstream, from, to])
+        .inc();
 }
 
 // === Quota metrics helpers ===
@@ -1541,6 +1567,7 @@ pub fn init_all_metrics() {
     Lazy::force(&RATE_LIMIT_HITS);
     Lazy::force(&RATE_LIMIT_BUCKETS);
     Lazy::force(&CIRCUIT_BREAKER_STATE);
+    Lazy::force(&CIRCUIT_BREAKER_TRANSITIONS_TOTAL);
     Lazy::force(&GUARDRAILS_PII_DETECTED);
     Lazy::force(&GUARDRAILS_INJECTION_BLOCKED);
     Lazy::force(&GUARDRAILS_CONTENT_FILTERED);

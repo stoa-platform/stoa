@@ -450,12 +450,12 @@ async def get_metrics(
 
     avg_time_to_tool = (
         float(timing_row.avg_time_to_tool)
-        if timing_row and timing_row.avg_time_to_tool
+        if timing_row is not None and timing_row.avg_time_to_tool is not None
         else None
     )
     avg_time_to_open = (
         float(timing_row.avg_time_to_open)
-        if timing_row and timing_row.avg_time_to_open
+        if timing_row is not None and timing_row.avg_time_to_open is not None
         else None
     )
 

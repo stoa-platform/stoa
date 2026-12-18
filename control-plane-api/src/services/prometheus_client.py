@@ -644,7 +644,7 @@ class PrometheusClient:
                 for timestamp, value in item.get("values", []):
                     date = datetime.utcfromtimestamp(timestamp).strftime("%Y-%m-%d")
                     raw_value = float(value)
-                    if raw_value != raw_value:  # NaN check
+                    if not math.isfinite(raw_value):
                         raw_value = 0
                     daily.append(
                         {

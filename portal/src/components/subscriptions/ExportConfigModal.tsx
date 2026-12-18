@@ -35,6 +35,7 @@ export function ExportConfigModal({ subscription, isOpen, onClose }: ExportConfi
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
 
   // Generate slug from tool_id
   const toolSlug = subscription.tool_id
@@ -88,18 +89,27 @@ export function ExportConfigModal({ subscription, isOpen, onClose }: ExportConfi
   const handleCopy = async () => {
     if (!config) return;
 
+    setCopied(false);
+    setCopyFailed(false);
     try {
+      if (!navigator.clipboard?.writeText) {
+        setCopyFailed(true);
+        return;
+      }
+
       await navigator.clipboard.writeText(JSON.stringify(config, null, 2));
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      // Clipboard API failed silently
+      setCopyFailed(true);
     }
   };
 
   const handleClose = () => {
     setClientId('');
     setClientSecret('');
+    setCopied(false);
+    setCopyFailed(false);
     onClose();
   };
 
@@ -276,6 +286,12 @@ export function ExportConfigModal({ subscription, isOpen, onClose }: ExportConfi
               </div>
             )}
           </div>
+
+          {copyFailed && (
+            <p role="alert" className="px-6 pb-4 text-sm text-red-700 dark:text-red-400">
+              Could not copy the configuration. Use Download instead.
+            </p>
+          )}
 
           {/* Footer */}
           <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 rounded-b-xl">

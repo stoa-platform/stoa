@@ -96,7 +96,7 @@ def _validate_spec_version(spec: dict[str, Any]) -> tuple[str, str]:
     swagger_version = spec.get("swagger")
     if openapi_version:
         version = str(openapi_version)
-        if not re.fullmatch(r"3\.\d+\.\d+", version):
+        if not re.fullmatch(r"3\.[0-9]+\.[0-9]+", version):
             _invalid("openapi_version_unsupported", f"Unsupported OpenAPI version: {version}. Supported: 3.x")
         return "openapi", version
     if swagger_version:

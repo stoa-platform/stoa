@@ -40,3 +40,28 @@ describe('regression/CAB-2801', () => {
     expect(await totalRequests.findByText('241')).toBeVisible();
   });
 });
+
+describe('regression/request-explorer-non-finite-requests', () => {
+  it('skips non-finite request counts and preserves valid endpoints', async () => {
+    server.use(
+      http.get(`${config.api.baseUrl}/v1/metrics/query`, ({ request }) => {
+        const query = new URL(request.url).searchParams.get('query');
+        const result = query?.startsWith('topk(')
+          ? [
+              { metric: { method: 'GET', path: '/nan' }, value: [1, 'NaN'] },
+              { metric: { method: 'GET', path: '/inf' }, value: [1, '+Inf'] },
+              { metric: { method: 'GET', path: '/valid' }, value: [1, '42'] },
+            ]
+          : [];
+
+        return HttpResponse.json({ status: 'success', data: { resultType: 'vector', result } });
+      })
+    );
+
+    renderWithProviders(<RequestExplorerDashboard />);
+    const row = await screen.findByRole('row', { name: /\/valid GET 42/ });
+    expect(row).toBeVisible();
+    expect(screen.queryByText('/nan')).not.toBeInTheDocument();
+    expect(screen.queryByText('/inf')).not.toBeInTheDocument();
+  });
+});

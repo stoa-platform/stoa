@@ -43,3 +43,20 @@ def test_regression_loki_entries_all_invalid() -> None:
     data = {"result": [{"values": [["bad", "skip"], ["1000000000"], None]}]}
 
     assert LokiClient()._extract_log_entries(data) == []
+
+
+def _assert_skips_stream(stream: object) -> None:
+    first = {"values": [["2000000000", "first"]]}
+    last = {"values": [["1000000000", "last"]]}
+
+    entries = LokiClient()._extract_log_entries({"result": [first, stream, last]})
+
+    assert [entry["raw"] for entry in entries] == ["first", "last"]
+
+
+def test_regression_loki_entries_skip_null_stream() -> None:
+    _assert_skips_stream(None)
+
+
+def test_regression_loki_entries_skip_null_values() -> None:
+    _assert_skips_stream({"values": None})

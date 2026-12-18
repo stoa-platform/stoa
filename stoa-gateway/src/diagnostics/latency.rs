@@ -119,9 +119,12 @@ impl LatencyTracker {
     /// Record a completed stage with a pre-measured duration.
     ///
     /// Use this when the caller already measured timing externally
-    /// (e.g., from HTTP headers or upstream telemetry). The duration
-    /// is stored in `overrides` and merged during `finalize()`.
+    /// (e.g., from HTTP headers or upstream telemetry). Only finite,
+    /// non-negative durations are merged during `finalize()`.
     pub fn record_stage(&mut self, stage: Stage, duration_ms: f64) {
+        if !duration_ms.is_finite() || duration_ms < 0.0 {
+            return;
+        }
         self.overrides.push((stage, duration_ms));
     }
 
@@ -324,6 +327,29 @@ mod tests {
         assert_eq!(tracker.checkpoints.len(), 2);
         assert_eq!(tracker.checkpoints[0].0, Stage::Auth);
         assert_eq!(tracker.checkpoints[1].0, Stage::PolicyEval);
+    }
+
+    #[test]
+    fn regression_record_stage_rejects_invalid_durations() {
+        for duration_ms in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+            let mut tracker = LatencyTracker::new();
+            tracker.record_stage(Stage::Transport, duration_ms);
+
+            let breakdown = tracker.finalize();
+            assert_eq!(breakdown.transport_ms, None, "duration: {duration_ms}");
+            assert!(breakdown.checkpoints.is_empty());
+            assert!(!to_server_timing(&breakdown).contains("transport"));
+        }
+    }
+
+    #[test]
+    fn regression_record_stage_preserves_zero_duration() {
+        let mut tracker = LatencyTracker::new();
+        tracker.record_stage(Stage::Transport, 0.0);
+
+        let breakdown = tracker.finalize();
+        assert_eq!(breakdown.transport_ms, Some(0.0));
+        assert!(to_server_timing(&breakdown).contains("transport;dur=0.00"));
     }
 
     #[test]

@@ -163,7 +163,9 @@ export function UsageStats({ stats, className = '' }: UsageStatsProps) {
                   : 'bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400'
             }
             label="Success rate"
-            value={displayStats.successRate ? `${displayStats.successRate.toFixed(1)}%` : '-'}
+            value={
+              displayStats.successRate != null ? `${displayStats.successRate.toFixed(1)}%` : '-'
+            }
             subtext={displayStats.errorCount ? `${displayStats.errorCount} errors` : undefined}
           />
 

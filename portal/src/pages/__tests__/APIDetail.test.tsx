@@ -8,6 +8,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { Route, Routes } from 'react-router-dom';
+import { APITestingSandbox } from '../apis/APITestingSandbox';
 import { APIDetail } from '../apis/APIDetail';
 import { renderWithProviders, createAuthMock, mockAPI, type PersonaRole } from '../../test/helpers';
 
@@ -32,9 +34,15 @@ vi.mock('../../contexts/AuthContext', () => ({
   useAuth: () => mockUseAuth(),
 }));
 
+vi.mock('../../contexts/EnvironmentContext', () => ({
+  usePortalEnvironment: () => ({}),
+}));
+
 // Mock config
 vi.mock('../../config', () => ({
   config: {
+    testing: { availableEnvironments: ['dev'] },
+    baseDomain: 'example.com',
     features: {
       enableSubscriptions: true,
       enableAPITesting: true,
@@ -81,10 +89,18 @@ describe('APIDetail', () => {
         ],
       });
 
+      const put = {
+        parameters: [
+          { in: 'path', name: 'id', example: 42 },
+          { in: 'query', name: 'currency', example: 'EUR' },
+          { in: 'header', name: 'X-Region', example: 'west' },
+        ],
+        requestBody: { content: { 'application/json': { example: { amount: 10 } } } },
+      };
       const mockOpenAPISpecData = {
         openapi: '3.0.0',
         info: { title: 'Payment API', version: '2.1.0' },
-        paths: {},
+        paths: { '/orders/{id}': { put } },
       };
 
       beforeEach(() => {
@@ -224,7 +240,7 @@ describe('APIDetail', () => {
           await user.click(screen.getByRole('button', { name: /OpenAPI Spec/ }));
 
           expect(screen.getByText('OpenAPI Specification')).toBeInTheDocument();
-          expect(screen.getByText(/openapi/)).toBeInTheDocument();
+          expect(screen.getByText(/PUT \/orders\/42/)).toBeVisible();
         });
       });
 
@@ -252,14 +268,41 @@ describe('APIDetail', () => {
           expect(copyButtons.length).toBeGreaterThan(0);
         });
 
-        it('should show spec JSON', async () => {
+        it('switches between examples and the complete raw specification', async () => {
           const user = userEvent.setup();
           renderWithProviders(<APIDetail />, { route: '/apis/api-1' });
 
           await user.click(screen.getByRole('button', { name: /OpenAPI Spec/ }));
 
-          // Check for JSON content in the spec
-          expect(screen.getByText(/"openapi": "3.0.0"/)).toBeInTheDocument();
+          const raw = /"openapi": "3.0.0"/;
+          expect(screen.queryByText(raw)).not.toBeInTheDocument();
+          await user.click(screen.getByRole('button', { name: 'Raw OpenAPI' }));
+          const json = JSON.stringify(mockOpenAPISpecData, null, 2);
+          expect(screen.getByText(raw).textContent).toBe(json);
+          expect(screen.queryByTestId('openapi-summary')).not.toBeInTheDocument();
+          await user.click(screen.getByRole('button', { name: 'Examples' }));
+          expect(screen.queryByText(raw)).not.toBeInTheDocument();
+          expect(screen.getByTestId('openapi-summary')).toBeVisible();
+        });
+
+        it('opens the editable sandbox with the documented request', async () => {
+          const user = userEvent.setup();
+          renderWithProviders(
+            <Routes>
+              <Route path="/apis/:id" element={<APIDetail />} />
+              <Route path="/apis/:id/test" element={<APITestingSandbox />} />
+            </Routes>,
+            { route: '/apis/api-1' }
+          );
+          await user.click(screen.getByRole('button', { name: 'OpenAPI Spec' }));
+          await user.click(screen.getByRole('button', { name: /Try It/ }));
+          expect(screen.getByLabelText('HTTP method')).toHaveValue('PUT');
+          expect(screen.getByLabelText('Request path')).toHaveValue('/orders/42');
+          expect(screen.getByLabelText('Query parameter value 1')).toHaveValue('EUR');
+          await user.click(screen.getByRole('button', { name: /^Headers/ }));
+          expect(screen.getByDisplayValue('west')).toBeEnabled();
+          await user.click(screen.getByRole('button', { name: /^Body/ }));
+          expect(screen.getByLabelText(/Request body/)).toHaveValue('{\n  "amount": 10\n}');
         });
       });
 

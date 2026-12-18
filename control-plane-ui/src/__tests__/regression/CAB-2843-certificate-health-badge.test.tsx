@@ -31,4 +31,23 @@ describe('regression/CAB-2843: certificate health badge thresholds', () => {
 
     expect(screen.getByText(label)).toBeInTheDocument();
   });
+
+  describe('regression/certificate-subday-expiry', () => {
+    it.each([1000, millisecondsPerDay / 2])('shows Critical with %i ms remaining', (ms) => {
+      const notAfter = new Date(now.getTime() + ms).toISOString();
+      render(<CertificateHealthBadge status="active" notAfter={notAfter} />);
+
+      expect(screen.getByText('Critical')).toHaveAttribute(
+        'title',
+        expect.stringMatching(/^Expires in 1 day /)
+      );
+    });
+
+    it.each([0, -1000])('shows Expired with %i ms remaining', (ms) => {
+      const notAfter = new Date(now.getTime() + ms).toISOString();
+      render(<CertificateHealthBadge status="active" notAfter={notAfter} />);
+
+      expect(screen.getByText('Expired')).toBeInTheDocument();
+    });
+  });
 });

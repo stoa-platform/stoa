@@ -193,7 +193,7 @@ def _map_spans(trace_data: dict, tenant_id: str | None = None) -> tuple[list[Tra
             if key.startswith("http."):
                 # Flatten http attributes
                 short_key = key.replace("http.", "")
-                metadata[short_key] = val.get("stringValue") or val.get("intValue") or val.get("boolValue")
+                metadata[short_key] = val.get("stringValue", val.get("intValue", val.get("boolValue")))
 
         result_spans.append(
             TransactionSpan(

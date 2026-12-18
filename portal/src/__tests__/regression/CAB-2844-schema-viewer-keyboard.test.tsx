@@ -37,3 +37,26 @@ describe('regression/CAB-2844', () => {
     expect(screen.getByText('city')).toBeVisible();
   });
 });
+
+describe('regression/schema-viewer-nested-required', () => {
+  const address = {
+    type: 'object',
+    properties: { city: { type: 'string' }, region: { type: 'string' } },
+    required: ['city'],
+  };
+
+  it('honors required fields in nested objects', () => {
+    render(<SchemaViewer schema={{ type: 'object', properties: { address } }} />);
+
+    expect(screen.getByText('city').parentElement).toHaveTextContent('required');
+    expect(screen.getByText('region').parentElement).toHaveTextContent('optional');
+  });
+
+  it('honors required fields in array item objects', () => {
+    const addresses = { type: 'array', items: address };
+    render(<SchemaViewer schema={{ type: 'object', properties: { addresses } }} />);
+
+    expect(screen.getByText('city').parentElement).toHaveTextContent('required');
+    expect(screen.getByText('region').parentElement).toHaveTextContent('optional');
+  });
+});

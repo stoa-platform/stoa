@@ -50,7 +50,7 @@ async def create_provider(
     service = LlmBudgetService(db)
     provider = await service.create_provider(tenant_id, request)
     await db.commit()
-    logger.info("Created LLM provider %s for tenant %s by %s", provider.id, tenant_id, user.email)
+    logger.info("Created LLM provider %s for tenant %s by %s", provider.id, tenant_id, user.id)
     return provider
 
 
@@ -86,7 +86,7 @@ async def delete_provider(
         raise HTTPException(status_code=404, detail="Provider not found")
 
     await db.commit()
-    logger.info("Deleted LLM provider %s by %s", provider_id, user.email)
+    logger.info("Deleted LLM provider %s by %s", provider_id, user.id)
 
 
 # ---- Budget endpoints ----
@@ -110,7 +110,7 @@ async def create_budget(
         raise HTTPException(status_code=409, detail=str(e))
 
     await db.commit()
-    logger.info("Created LLM budget for tenant %s by %s", tenant_id, user.email)
+    logger.info("Created LLM budget for tenant %s by %s", tenant_id, user.id)
     return budget
 
 
@@ -149,7 +149,7 @@ async def update_budget(
         raise HTTPException(status_code=404, detail="Budget not found")
 
     await db.commit()
-    logger.info("Updated LLM budget for tenant %s by %s", tenant_id, user.email)
+    logger.info("Updated LLM budget for tenant %s by %s", tenant_id, user.id)
     return budget
 
 

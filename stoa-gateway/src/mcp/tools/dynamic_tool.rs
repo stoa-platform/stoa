@@ -5,6 +5,7 @@
 
 #![allow(dead_code)]
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -57,7 +58,7 @@ pub struct DynamicTool {
     /// Skip tenant isolation check (for catalog API tools accessible to all)
     public: bool,
     /// Optional OpenAPI path pattern with `{name}` placeholders (CAB-2113 Phase 0).
-    /// When set, the final URL is `endpoint + substituted(path_pattern)`.
+    /// The substituted path must stay under the endpoint and fixed pattern prefix.
     /// Tokens are pulled from the tool args and removed before the remainder is
     /// sent as query string (GET/DELETE) or JSON body (POST/PUT/PATCH).
     path_pattern: Option<String>,
@@ -107,7 +108,7 @@ impl DynamicTool {
 
     /// Attach an OpenAPI path pattern (e.g. `/customers/{id}`) for per-op tools.
     /// At execute-time, `{name}` tokens are substituted from the tool args and
-    /// appended to `endpoint` to form the final request URL.
+    /// resolved under the configured endpoint.
     pub fn with_path_pattern(mut self, pattern: impl Into<String>) -> Self {
         self.path_pattern = Some(pattern.into());
         self
@@ -336,13 +337,16 @@ impl Tool for DynamicTool {
             return Err(ToolError::NotFound(format!("Tool '{name}' not found")));
         }
 
-        // CAB-2113 Phase 0: when a path pattern is attached, substitute `{name}`
-        // tokens from args into the path and append to endpoint. The matched
-        // args are removed so they don't leak into the query/body.
+        // Resolve the target before address validation, OAuth2 or request construction.
         let (final_url, remaining_args) = match &self.path_pattern {
             Some(pattern) => {
                 let (path, stripped) = substitute_path_pattern(pattern, args, &self.name)?;
-                (format!("{}{}", self.endpoint, path), stripped)
+                let url = resolve_tool_url(&self.endpoint, pattern, &path).ok_or_else(|| {
+                    ToolError::ExecutionFailed(
+                        "Tool path does not apply to the configured endpoint prefix".to_string(),
+                    )
+                })?;
+                (url, stripped)
             }
             None => (self.endpoint.clone(), args),
         };
@@ -468,6 +472,77 @@ impl Tool for DynamicTool {
 
         Ok(ToolResult::text(body))
     }
+}
+
+/// Only change the path of the authorized URL. A pattern cannot supply an authority.
+fn resolve_tool_url(endpoint: &str, pattern: &str, path: &str) -> Option<String> {
+    let mut url = url::Url::parse(endpoint).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !pattern.starts_with('/')
+        || pattern.starts_with("//")
+        || pattern.contains(['?', '#', '\\'])
+    {
+        return None;
+    }
+
+    // Normalize the literal directories against the endpoint first. Substituted
+    // segments cannot pop those directories, even if they later re-enter them.
+    let boundary = pattern
+        .split_once('{')
+        .and_then(|(literal, _)| literal.rfind('/'))
+        .unwrap_or(0);
+    let (fixed, suffix) = path.split_at_checked(boundary)?;
+    if !fixed.is_empty() {
+        append_normalized_path(&mut url, fixed)?;
+    }
+    append_normalized_path(&mut url, suffix)?;
+    Some(url.into())
+}
+
+/// Bound the work on nested escapes and reject any remaining encoding layers.
+fn decode_path_segment(segment: &str) -> Option<Cow<'_, str>> {
+    let mut decoded = Cow::Borrowed(segment);
+    for _ in 0..=4 {
+        let next = urlencoding::decode(&decoded).ok()?;
+        if next == decoded {
+            return Some(decoded);
+        }
+        decoded = Cow::Owned(next.into_owned());
+    }
+    None
+}
+
+/// Keep the original encoding of ordinary values (including escaped slashes).
+/// Check parents before URL parsing can silently remove them or clamp them at root.
+fn append_normalized_path(url: &mut url::Url, suffix: &str) -> Option<()> {
+    let mut segments = Vec::new();
+    let mut trailing_slash = false;
+    for segment in suffix.split('/') {
+        match decode_path_segment(segment)?.as_ref() {
+            "" | "." => trailing_slash = true,
+            ".." => {
+                segments.pop()?;
+                trailing_slash = true;
+            }
+            value => {
+                if value.chars().any(char::is_control)
+                    || value.split(['/', '\\']).any(|part| part == "..")
+                {
+                    return None;
+                }
+                segments.push(segment);
+                trailing_slash = false;
+            }
+        }
+    }
+    let prefix = format!("{}/", url.path().trim_end_matches('/'));
+    let mut path = prefix.clone();
+    path.push_str(&segments.join("/"));
+    if trailing_slash && !segments.is_empty() {
+        path.push('/');
+    }
+    url.set_path(&path);
+    url.path().starts_with(&prefix).then_some(())
 }
 
 /// Substitute `{name}` tokens in an OpenAPI path pattern from a JSON args object.
@@ -1253,6 +1328,97 @@ pub(crate) mod tests {
 
     fn orders_tool(upstream: &wiremock::MockServer) -> DynamicTool {
         tool_for_tenant("t1_orders", "t1", upstream)
+    }
+
+    #[tokio::test]
+    async fn dynamic_tool_rejects_parent_segment_outside_prefix() {
+        let upstream = orders_upstream().await;
+        let store = store_of(orders_credential(true, &upstream));
+        for pattern in [
+            "/../orders-admin",
+            "/../orders/reentry",
+            "/items/{id}/admin",
+        ] {
+            let tool = orders_tool(&upstream)
+                .with_path_pattern(pattern)
+                .with_credential_store(store.clone());
+            let result = tool
+                .execute(json!({"id": ".."}), &ctx_with_caller_bearer())
+                .await;
+            assert!(result.is_err(), "{pattern}");
+            // The same server handles OAuth2 and tool requests.
+            assert!(
+                upstream.received_requests().await.unwrap().is_empty(),
+                "{pattern}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn dynamic_tool_rejects_encoded_path_traversal() {
+        let upstream = orders_upstream().await;
+        let tool = orders_tool(&upstream).with_path_pattern("/{id}");
+        for id in [
+            "../admin",
+            "%2e%2E",
+            ".%2e%2fadmin",
+            "..%2Fadmin",
+            "%252E%252e%255cadmin",
+        ] {
+            let result = tool.execute(json!({"id": id}), &ctx_for_tenant("t1")).await;
+            assert!(result.is_err(), "{id}");
+            assert!(
+                upstream.received_requests().await.unwrap().is_empty(),
+                "{id}"
+            );
+        }
+        for pattern in ["/%2e%2e/admin", "/.%2E%2Fadmin", "/%252e%252E%252fadmin"] {
+            let tool = orders_tool(&upstream).with_path_pattern(pattern);
+            assert!(tool
+                .execute(json!({}), &ctx_for_tenant("t1"))
+                .await
+                .is_err());
+            assert!(
+                upstream.received_requests().await.unwrap().is_empty(),
+                "{pattern}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn dynamic_tool_preserves_normalized_path_within_prefix() {
+        let upstream = orders_upstream().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(200))
+            .mount(&upstream)
+            .await;
+        let tool = orders_tool(&upstream)
+            .with_path_pattern("/./drafts/../order items/temp/%252e%252E/{id}")
+            .with_credential_store(api_key_store(&[ORDERS_KEY], &upstream.uri()));
+        tool.execute(json!({"id": "a/b c", "page": 2}), &ctx_with_caller_bearer())
+            .await
+            .unwrap();
+        let requests = upstream.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].url.path(), "/orders/order%20items/a%2Fb%20c");
+        assert_eq!(requests[0].url.query(), Some("page=2"));
+        assert_eq!(requests[0].headers["x-api-key"], api_key_for(ORDERS_KEY));
+    }
+
+    #[tokio::test]
+    async fn regression_dynamic_tool_rejects_origin_change_without_credentials() {
+        let upstream = orders_upstream().await;
+        let elsewhere = orders_upstream().await;
+        let mut tool =
+            orders_tool(&upstream).with_path_pattern(format!("@{}/orders", elsewhere.address()));
+        tool.endpoint = upstream.uri();
+        assert!(tool
+            .execute(json!({}), &ctx_for_tenant("t1"))
+            .await
+            .is_err());
+        for server in [&upstream, &elsewhere] {
+            assert!(server.received_requests().await.unwrap().is_empty());
+        }
     }
 
     /// Call `tool` as a caller of tenant `caller`, with a caller bearer in

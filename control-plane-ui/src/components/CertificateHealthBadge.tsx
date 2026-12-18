@@ -9,7 +9,9 @@ interface Props {
 function getDaysUntilExpiry(notAfter: string): number {
   const now = new Date();
   const expiry = new Date(notAfter);
-  return Math.floor((expiry.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+  const remainingMs = expiry.getTime() - now.getTime();
+  const days = Math.floor(remainingMs / (1000 * 60 * 60 * 24));
+  return remainingMs > 0 ? Math.max(1, days) : days;
 }
 
 type HealthLevel = 'valid' | 'expiring-soon' | 'expiring' | 'critical' | 'expired' | 'revoked';

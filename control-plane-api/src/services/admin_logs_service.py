@@ -27,6 +27,11 @@ SERVICE_JOB_MAP = {
 _LOKI_LABEL = os.environ.get("LOKI_SERVICE_LABEL", "job")
 
 
+def validate_service_filter(service: str) -> None:
+    if service != "all" and service not in SERVICE_JOB_MAP:
+        raise ValueError("Invalid service filter")
+
+
 class AdminLogsService:
     """Service for admin-level structured log access via Loki."""
 
@@ -95,13 +100,14 @@ class AdminLogsService:
         search: str | None,
         tenant_id: str | None,
     ) -> str:
+        validate_service_filter(service)
         # Stream selector (label name varies: "job" in K8s, "service" in docker-compose)
         label = _LOKI_LABEL
         if service == "all":
             values = "|".join(SERVICE_JOB_MAP.values())
             selector = f'{{{label}=~"{values}"}}'
         else:
-            value = SERVICE_JOB_MAP.get(service, service)
+            value = SERVICE_JOB_MAP[service]
             selector = f'{{{label}="{value}"}}'
 
         parts = [selector, "| json"]

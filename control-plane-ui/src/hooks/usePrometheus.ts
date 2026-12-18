@@ -170,7 +170,7 @@ export function groupByLabel(
   label: string
 ): Record<string, number> {
   if (!results) return {};
-  const groups: Record<string, number> = {};
+  const groups = Object.create(null) as Record<string, number>;
   for (const r of results) {
     const raw = r.metric[label];
     const key = raw && raw.trim() ? raw : UNLABELLED_LABEL;

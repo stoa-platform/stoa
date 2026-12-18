@@ -185,7 +185,7 @@ impl TokenOptimizer {
             input_bytes: input_size,
             output_bytes: output_size,
             reduction_pct: if input_size > 0 {
-                ((input_size - output_size) as f64 / input_size as f64 * 100.0) as u8
+                (input_size.saturating_sub(output_size) as f64 / input_size as f64 * 100.0) as u8
             } else {
                 0
             },
@@ -482,6 +482,38 @@ mod tests {
             items[5].as_str().unwrap(),
             "...and 7 more. Use pagination to see all."
         );
+    }
+
+    fn moderate_optimizer_with_one_item_limit() -> TokenOptimizer {
+        TokenOptimizer::new(OptimizationSettings {
+            level: OptimizationLevel::Moderate,
+            max_response_tokens: Some(100),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn regression_pagination_expansion_zero_reduction() {
+        let (_, stats) = moderate_optimizer_with_one_item_limit().optimize(&json!([1, 2]));
+
+        assert!(stats.output_bytes > stats.input_bytes);
+        assert_eq!(stats.reduction_pct, 0);
+    }
+
+    #[test]
+    fn regression_equal_size_zero_reduction() {
+        let (_, stats) = moderate_optimizer_with_one_item_limit().optimize(&json!([1]));
+
+        assert_eq!(stats.output_bytes, stats.input_bytes);
+        assert_eq!(stats.reduction_pct, 0);
+    }
+
+    #[test]
+    fn regression_smaller_output_positive_reduction() {
+        let (_, stats) = moderate_optimizer_with_one_item_limit().optimize(&json!([1, null]));
+
+        assert!(stats.output_bytes < stats.input_bytes);
+        assert!((1..=100).contains(&stats.reduction_pct));
     }
 
     #[test]

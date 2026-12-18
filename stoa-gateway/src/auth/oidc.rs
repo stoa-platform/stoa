@@ -317,14 +317,10 @@ impl OidcProvider {
             .await
             .map_err(|e| OidcError::ConfigFetchError(e.to_string()))?;
 
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            error!(status = %status, body = %body, "Failed to fetch OIDC config");
-            return Err(OidcError::ConfigFetchError(format!(
-                "HTTP {}: {}",
-                status, body
-            )));
+        let status = response.status();
+        if !status.is_success() {
+            error!(status = %status, "Failed to fetch OIDC config");
+            return Err(OidcError::ConfigFetchError(format!("HTTP {status}")));
         }
 
         let config: OidcConfig = response
@@ -383,14 +379,10 @@ impl OidcProvider {
             .await
             .map_err(|e| OidcError::JwksFetchError(e.to_string()))?;
 
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            error!(status = %status, body = %body, "Failed to fetch JWKS");
-            return Err(OidcError::JwksFetchError(format!(
-                "HTTP {}: {}",
-                status, body
-            )));
+        let status = response.status();
+        if !status.is_success() {
+            error!(status = %status, "Failed to fetch JWKS");
+            return Err(OidcError::JwksFetchError(format!("HTTP {status}")));
         }
 
         let jwks: Jwks = response
@@ -492,12 +484,61 @@ mod tests {
             .await;
     }
 
+    const FAILURE_BODY: &str = "synthetic-upstream-response";
+
     async fn identity_down(server: &wiremock::MockServer) {
         server.reset().await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
-            .respond_with(wiremock::ResponseTemplate::new(503))
+            .respond_with(wiremock::ResponseTemplate::new(503).set_body_string(FAILURE_BODY))
             .mount(server)
             .await;
+    }
+
+    async fn assert_failure_omits_body<T: std::fmt::Debug>(
+        fetch: impl std::future::Future<Output = Result<T, OidcError>>,
+        operation: &str,
+    ) -> OidcError {
+        use crate::control_plane::tool_proxy::tests::LogBuffer;
+
+        // Keep callsite registration independent of parallel tests without a subscriber.
+        let _quiet = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+        let logs = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(logs.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let err = fetch.await.unwrap_err();
+
+        let bytes = logs.0.lock();
+        let traces = String::from_utf8_lossy(&bytes);
+        assert!(traces.contains(operation));
+        assert!(traces.contains("status=503"));
+        assert!(!traces.contains(FAILURE_BODY));
+        let message = err.to_string();
+        assert!(message.contains(operation));
+        assert!(message.contains("HTTP 503"));
+        assert!(!message.contains(FAILURE_BODY));
+        err
+    }
+
+    #[tokio::test]
+    async fn regression_oidc_discovery_failure_omits_response_body() {
+        let (provider, server, _) = degraded_mode_fixture(Duration::from_secs(300)).await;
+        identity_down(&server).await;
+        let err =
+            assert_failure_omits_body(provider.get_config(), "Failed to fetch OIDC config").await;
+        assert!(matches!(err, OidcError::ConfigFetchError(_)));
+    }
+
+    #[tokio::test]
+    async fn regression_jwks_failure_omits_response_body() {
+        let (provider, server, _) = degraded_mode_fixture(Duration::from_secs(300)).await;
+        provider.get_config().await.expect("cache discovery");
+        identity_down(&server).await;
+        let err = assert_failure_omits_body(provider.get_jwks(), "Failed to fetch JWKS").await;
+        assert!(matches!(err, OidcError::JwksFetchError(_)));
     }
 
     #[tokio::test]

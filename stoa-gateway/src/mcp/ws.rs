@@ -32,7 +32,7 @@ use crate::auth::{
 };
 use crate::mcp::handlers::extract_auth_context;
 use crate::mcp::pending_requests::{PendingRequestTracker, ServerRequestResult};
-use crate::mcp::session::Session;
+use crate::mcp::session::{Session, SessionOwner};
 use crate::mcp::sse::{
     extract_bearer_token, process_single_request, JsonRpcRequest, JsonRpcResponse, SseQueryParams,
 };
@@ -52,14 +52,17 @@ pub async fn handle_ws_upgrade(
         return (StatusCode::NOT_FOUND, "WebSocket transport is not enabled").into_response();
     }
 
-    let (synthetic_headers, tenant_id, expires_at) =
-        match websocket_identity(&state, &headers).await {
-            Ok(identity) => identity,
-            Err(error) => return error.into_response(),
-        };
+    let (synthetic_headers, tenant_id, claims) = match websocket_identity(&state, &headers).await {
+        Ok(identity) => identity,
+        Err(error) => return error.into_response(),
+    };
 
     // Keep the push connection bounded by the verified token's lifetime.
-    let deadline = authorization_deadline(expires_at);
+    let deadline = authorization_deadline(claims.exp);
+    let session = Session::owned(
+        uuid::Uuid::new_v4().to_string(),
+        SessionOwner::from_claims(&tenant_id, &claims),
+    );
 
     // Check if browser is using subprotocol auth — we need to echo back the subprotocol
     let selected_protocol = extract_subprotocol(&headers);
@@ -71,7 +74,7 @@ pub async fn handle_ws_upgrade(
     };
 
     upgrade.on_upgrade(move |socket| {
-        handle_ws_connection(socket, state, synthetic_headers, tenant_id, deadline)
+        handle_ws_connection(socket, state, synthetic_headers, session, deadline)
     })
 }
 
@@ -79,7 +82,7 @@ pub async fn handle_ws_upgrade(
 pub(crate) async fn websocket_identity(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<(HeaderMap, String, i64), AuthError> {
+) -> Result<(HeaderMap, String, crate::auth::claims::Claims), AuthError> {
     let token =
         extract_ws_token(headers).ok_or_else(|| AuthError::unauthorized("Missing Bearer token"))?;
     let authorization = HeaderValue::from_str(&format!("Bearer {token}"))
@@ -98,7 +101,7 @@ pub(crate) async fn websocket_identity(
     if let Ok(subject) = HeaderValue::from_str(&claims.sub) {
         synthetic_headers.insert("x-user-id", subject);
     }
-    Ok((synthetic_headers, tenant_id.to_owned(), claims.exp))
+    Ok((synthetic_headers, tenant_id.to_owned(), claims))
 }
 
 /// Main WebSocket connection loop.
@@ -111,13 +114,11 @@ async fn handle_ws_connection(
     mut socket: WebSocket,
     state: AppState,
     headers: HeaderMap,
-    tenant_id: String,
+    session: Session,
     authorization_deadline: tokio::time::Instant,
 ) {
-    let session_id = uuid::Uuid::new_v4().to_string();
-
-    // Create MCP session
-    let session = Session::new(session_id.clone(), tenant_id.clone());
+    let session_id = session.id.clone();
+    let tenant_id = session.tenant_id.clone();
     state.session_manager.create(session).await;
 
     // Register WS notification channel
@@ -315,7 +316,14 @@ async fn handle_ws_text_message(
     session_id: &str,
 ) -> Result<Option<String>, String> {
     let parsed: Result<Value, _> = serde_json::from_str(text);
-    if let Err((_, message)) = extract_auth_context(state, headers).await {
+    let authorized = extract_auth_context(state, headers).await.and_then(|auth| {
+        state
+            .session_manager
+            .touch_owned(session_id, SessionOwner::from_auth(&auth))
+            .then_some(())
+            .ok_or((StatusCode::FORBIDDEN, "Session owner mismatch"))
+    });
+    if let Err((_, message)) = authorized {
         let response = match &parsed {
             Ok(Value::Array(items)) => serde_json::to_string(
                 &items
@@ -898,6 +906,29 @@ mod message_context_tests {
     use tokio_tungstenite::tungstenite::Message as ClientMessage;
 
     #[tokio::test]
+    async fn human_approval_reply_cannot_resolve_another_owners_request() {
+        let state = AppState::new(crate::config::Config {
+            environment: crate::config::Environment::Dev,
+            environment_explicit: true,
+            ..Default::default()
+        });
+        let headers = HeaderMap::new();
+        let auth = extract_auth_context(&state, &headers).await.unwrap();
+        let mut session = Session::owned("ws".into(), SessionOwner::from_auth(&auth));
+        session.user_id = "another-user".into();
+        state.session_manager.create(session).await;
+        let rx = state.pending_requests.register("ws", "prompt");
+        let reply = r#"{"jsonrpc":"2.0","id":"prompt","result":{"action":"accept","content":{"approved":true}}}"#;
+        assert!(handle_ws_text_message(reply, &state, &headers, "ws")
+            .await
+            .is_err());
+        assert!(rx.is_empty());
+        assert!(state
+            .pending_requests
+            .resolve("ws", "prompt", ServerRequestResult::Timeout));
+    }
+
+    #[tokio::test]
     async fn denied_messages_preserve_request_ids() {
         let state = AppState::new(crate::config::Config::default());
         let headers = HeaderMap::new();
@@ -939,7 +970,7 @@ mod message_context_tests {
                                 socket,
                                 state,
                                 HeaderMap::new(),
-                                "tenant-a".into(),
+                                Session::new("test-ws".into(), "tenant-a".into()),
                                 deadline,
                             )
                         })

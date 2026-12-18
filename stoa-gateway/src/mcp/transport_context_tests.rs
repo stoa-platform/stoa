@@ -1625,10 +1625,20 @@ async fn sse_tenant_headers_preserve_token_expiry() {
 #[tokio::test]
 async fn tenant_headers_cannot_authorize_sse_sessions() {
     let fixture = Fixture::new(|_| {}).await;
-    assert!(fixture
+    let token = fixture.token(json!({}));
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("Authorization", format!("Bearer {token}").parse().unwrap());
+    let auth = super::handlers::extract_auth_context(&fixture.state, &headers)
+        .await
+        .unwrap();
+    fixture
         .state
         .session_manager
-        .ensure_tenant_session("owned", "tenant-a"));
+        .create(super::session::Session::owned(
+            "owned".into(),
+            super::session::SessionOwner::from_auth(&auth),
+        ))
+        .await;
     let tenantless = fixture.token(json!({"tenant_id": null}));
     let foreign = fixture.token(json!({"tenant_id": "tenant-b"}));
     for (token, expected) in [
@@ -1661,7 +1671,6 @@ async fn tenant_headers_cannot_authorize_sse_sessions() {
             );
         }
     }
-    let token = fixture.token(json!({}));
     let response = crate::build_router(fixture.state.clone())
         .oneshot(
             Request::builder()
@@ -4421,16 +4430,26 @@ mod human_approval {
         f
     }
 
-    async fn elicit(f: &Fixture, result: Option<Value>) -> Value {
-        let token = f.token(json!({}));
-        let router = crate::build_router(f.state.clone());
+    async fn open_stream(
+        router: &axum::Router,
+        token: &str,
+    ) -> (String, axum::body::BodyDataStream) {
         let get = Request::get("/mcp/sse").header("Authorization", format!("Bearer {token}"));
         let get = get.body(Body::empty()).unwrap();
         let response = router.clone().oneshot(get).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
         let mut stream = response.into_body().into_data_stream();
         let endpoint = stream.next().await.unwrap().unwrap();
         let endpoint = String::from_utf8_lossy(&endpoint);
         let session = endpoint.split_once("sessionId=").unwrap().1.trim();
+        (session.to_owned(), stream)
+    }
+
+    async fn elicit(f: &Fixture, result: Option<Value>) -> Value {
+        let token = f.token(json!({}));
+        let router = crate::build_router(f.state.clone());
+        let (id, mut stream) = open_stream(&router, &token).await;
+        let session = id.as_str();
         let post = |id: &str, bearer: &str, uri: &str, body: &Value| {
             let req = Request::post(uri)
                 .header("Authorization", format!("Bearer {bearer}"))
@@ -4441,7 +4460,7 @@ mod human_approval {
             router.clone().oneshot(req)
         };
         let request = json!({"jsonrpc":"2.0","id":7,"method":"tools/call",
-            "params":{"name":"legacy_echo","arguments":{}}});
+            "params":{"name":"legacy_echo","arguments":{"item":42}}});
         let call = post(session, &token, "/mcp", &request);
         let client = async {
             let prompt: Value = loop {
@@ -4454,7 +4473,10 @@ mod human_approval {
             };
             assert_eq!(prompt["method"], "elicitation/create");
             let params = &prompt["params"];
-            assert_eq!(params["message"], "Approve execution of echo_tool?");
+            assert_eq!(
+                params["message"],
+                r#"Approve echo_tool (UAC Read) with arguments {"item":42}?"#
+            );
             assert!(f.state.circuit_breakers.get("tool:echo_tool").is_none());
             let Some(result) = result else {
                 tokio::time::pause();
@@ -4464,8 +4486,10 @@ mod human_approval {
             let reply = json!({"jsonrpc":"2.0","id":prompt["id"],"result":result});
             let uri = params["_meta"]["stoa/responseUri"].as_str().unwrap();
             let other = f.token(json!({"sub":"another-user"}));
+            let other_client = f.token(json!({"azp":"another-client"}));
             for (id, bearer, expected) in [
                 (session, &other, 403),
+                (session, &other_client, 403),
                 ("wrong", &token, 403),
                 (session, &token, 202),
                 (session, &token, 403),
@@ -4480,6 +4504,57 @@ mod human_approval {
     }
 
     #[tokio::test]
+    async fn same_tenant_different_user_cannot_hijack_human_approval_session() {
+        let f = fixture(true, 0).await;
+        let router = crate::build_router(f.state.clone());
+        let (id, mut stream) = open_stream(&router, &f.token(json!({}))).await;
+        let session = id.as_str();
+        let params = json!({"name":"legacy_echo","arguments":{}});
+        let rpc = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":params});
+        for claims in [
+            json!({"sub":"another-user"}),
+            json!({"azp":"another-client"}),
+            json!({"azp":null}),
+        ] {
+            let token = f.token(claims);
+            let stream_uri = format!("/mcp/sse?sessionId={session}");
+            for (method, uri, body) in [
+                ("POST", "/mcp/tools/call", &params),
+                ("POST", "/mcp", &rpc),
+                ("GET", &stream_uri, &Value::Null),
+                ("DELETE", &stream_uri, &Value::Null),
+            ] {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Mcp-Session-Id", session)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap();
+                let response =
+                    tokio::time::timeout(Duration::from_secs(3), router.clone().oneshot(request))
+                        .await
+                        .expect("a foreign call must not wait for approval")
+                        .unwrap();
+                assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {uri}");
+            }
+        }
+        // The original stream is still bound and no prompt precedes this event.
+        assert!(f
+            .state
+            .session_manager
+            .send_to_session(session, "message", "sentinel"));
+        loop {
+            let frame = stream.next().await.unwrap().unwrap();
+            if let Some((_, data)) = std::str::from_utf8(&frame).unwrap().split_once("data:") {
+                assert_eq!(data.trim(), "sentinel");
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn tools_call_denies_missing_or_declined_approval() {
         let f = fixture(true, 0).await;
         let tool = f.state.tool_registry.get("echo_tool").unwrap();
@@ -4489,7 +4564,7 @@ mod human_approval {
         assert_eq!(tool_call(&f, &f.token(json!({})), "echo_tool").await, 403);
         let cache = &f.state.semantic_cache;
         cache
-            .put("legacy_echo", "tenant-a", &json!({}), Value::Null)
+            .put("legacy_echo", "tenant-a", &json!({"item":42}), Value::Null)
             .await;
         for result in [
             Some(json!({"action":"decline"})),

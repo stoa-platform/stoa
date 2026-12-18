@@ -47,7 +47,9 @@
 
 use super::handlers::AuthContext;
 use super::pending_requests::{PendingRequestTracker, ServerRequestResult};
+use super::session::SessionOwner;
 use crate::state::AppState;
+use crate::uac::Action;
 use axum::http::HeaderMap;
 use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
@@ -189,17 +191,25 @@ impl PendingElicitation {
 pub struct HumanApproval(());
 
 // Bind HTTP replies to the initiating principal without logging claims in tracker keys.
-pub(super) async fn correlation(
+pub(super) fn correlation(
     state: &AppState,
     headers: &HeaderMap,
     auth: &AuthContext,
     nonce: &str,
 ) -> Option<(String, String)> {
     let id = headers.get("mcp-session-id")?.to_str().ok()?;
-    let session = state.session_manager.get(id).await?;
+    // A missing authorized party maps to the metering fallback, not an identity.
+    if auth.consumer_id.trim().is_empty()
+        || auth.consumer_id == "unknown"
+        || !state
+            .session_manager
+            .touch_owned(id, SessionOwner::from_auth(auth))
+    {
+        return None;
+    }
     let identity = json!([auth.tenant_id, auth.user_id, auth.consumer_id, nonce]);
     let key = BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(identity.to_string()));
-    (session.tenant_id == auth.tenant_id).then_some((session.id, key))
+    Some((id.to_owned(), key))
 }
 
 // Drop also runs when the HTTP call is cancelled while waiting for the user.
@@ -211,17 +221,33 @@ impl Drop for Pending<'_> {
     }
 }
 
+fn approval_message(tool: &str, action: Action, arguments: &Value) -> String {
+    // Limit serialization itself so large inputs never become large prompts.
+    let mut buffer = [0; 320];
+    let mut output = std::io::Cursor::new(&mut buffer[..]);
+    let truncated = serde_json::to_writer(&mut output, arguments).is_err();
+    let len = output.position() as usize;
+    let summary = String::from_utf8_lossy(&buffer[..len]);
+    let suffix = if truncated { "…" } else { "" };
+    let tool = &tool[..tool.floor_char_boundary(96)];
+    let mut message = format!("Approve {tool} (UAC {action}) with arguments {summary}{suffix}?");
+    message.retain(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'));
+    message
+}
+
 pub(super) async fn request_approval(
     state: &AppState,
     headers: &HeaderMap,
     auth: &AuthContext,
     tool: &str,
+    action: Action,
+    arguments: &Value,
 ) -> Option<HumanApproval> {
     let schema = json!({
         "type":"object", "properties":{"approved":{"type":"boolean"}}, "required":["approved"]
     });
-    let prompt = ElicitationRequest::new(format!("Approve execution of {tool}?"), schema);
-    let (id, key) = correlation(state, headers, auth, &prompt.id).await?;
+    let prompt = ElicitationRequest::new(approval_message(tool, action, arguments), schema);
+    let (id, key) = correlation(state, headers, auth, &prompt.id)?;
     let tracker = &state.pending_requests;
     let rx = tracker.register(&id, &key);
     let _pending = Pending(tracker, &id, &key);
@@ -251,6 +277,19 @@ pub(super) async fn request_approval(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn human_approval_message_is_bounded_and_single_line() {
+        let args = json!({"target": "orders\n\r\u{1b}\u{2028}\u{202e}", "value": "é".repeat(4096) + "hidden-tail"});
+        let message = approval_message("remove\n\torders", Action::Delete, &args);
+        assert!(message.starts_with("Approve removeorders (UAC Delete) with arguments "));
+        assert!(message.contains(r#""target":"orders"#));
+        assert!(!message.chars().any(char::is_control));
+        assert!(!message.contains(['\u{2028}', '\u{202e}']));
+        assert!(!message.contains("hidden-tail"));
+        assert!(message.ends_with("…?"));
+        assert!(approval_message(&"é".repeat(999), Action::ManageContracts, &args).len() <= 512);
+    }
 
     #[test]
     fn test_elicitation_request_serialization() {

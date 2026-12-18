@@ -711,7 +711,7 @@ pub async fn mcp_rest_tools_invoke(
                 Ok(auth) => auth,
                 Err(error) => return auth_failure(error),
             };
-            let key = elicitation::correlation(&state, &headers, &auth, &id).await;
+            let key = elicitation::correlation(&state, &headers, &auth, &id);
             let result = ServerRequestResult::Success(result);
             let accepted = jsonrpc == "2.0"
                 && key.is_some_and(|(id, key)| state.pending_requests.resolve(&id, &key, result));
@@ -1495,7 +1495,15 @@ async fn mcp_tools_call_inner(
 
     let mut approval = None;
     if tool.requires_human_approval() {
-        approval = elicitation::request_approval(&state, &headers, &auth, tool.name()).await;
+        approval = elicitation::request_approval(
+            &state,
+            &headers,
+            &auth,
+            tool.name(),
+            required_action,
+            &arguments,
+        )
+        .await;
         if approval.is_none() {
             return auth_failure((StatusCode::FORBIDDEN, "Human approval required"));
         }

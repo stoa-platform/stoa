@@ -785,14 +785,14 @@ class TestChatTokenUsageRepositoryEdgeCases:
         assert stats["daily_breakdown"][0]["tokens"] == 8000
 
     @pytest.mark.asyncio
-    async def test_usage_window_one_day_excludes_yesterday(self) -> None:
+    async def test_regression_usage_window_one_day_excludes_yesterday(self) -> None:
         stats = await self._usage_stats_for_window(1, {-1: 100, 0: 40})
 
         assert stats["total_tokens"] == stats["today_tokens"] == 40
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("group_by_source", [False, True])
-    async def test_usage_window_seven_days_boundaries(self, group_by_source: bool) -> None:
+    async def test_regression_usage_window_seven_days_boundaries(self, group_by_source: bool) -> None:
         stats = await self._usage_stats_for_window(7, {-7: 100, -6: 20, 0: 40, 1: 200}, group_by_source=group_by_source)
 
         assert stats["total_tokens"] == 60

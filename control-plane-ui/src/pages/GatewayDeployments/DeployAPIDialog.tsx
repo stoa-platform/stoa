@@ -320,6 +320,7 @@ export function DeployAPIDialog({
                     value={selectedTenant}
                     onChange={(e) => {
                       setSelectedTenant(e.target.value);
+                      setApiSearchTerm('');
                       setSelectedApi('');
                       setSelectedEnv('');
                       setSelectedGateways([]);

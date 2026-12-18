@@ -5,6 +5,7 @@ Uses httpx.AsyncClient with context managers following existing patterns.
 """
 
 import logging
+import math
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -542,8 +543,7 @@ class PrometheusClient:
                 values = result.get("result", [])
                 if values:
                     raw_value = float(values[0].get("value", [0, 0])[1])
-                    # Handle NaN and Inf
-                    if raw_value != raw_value or raw_value == float("inf"):
+                    if not math.isfinite(raw_value):
                         return default
                     return int(raw_value)
             return default
@@ -559,7 +559,7 @@ class PrometheusClient:
                 values = result.get("result", [])
                 if values:
                     raw_value = float(values[0].get("value", [0, 0])[1])
-                    if raw_value != raw_value or raw_value == float("inf"):
+                    if not math.isfinite(raw_value):
                         return default
                     return raw_value
             return default

@@ -83,6 +83,12 @@ async def claim_client(monkeypatch: pytest.MonkeyPatch, signing_keys: tuple[byte
     async def global_read(user: User = Depends(get_current_user)) -> dict:
         return {"tenant_id": decide_tenant_access(user, mode="global")}
 
+    @app.get("/v1/me/tenant")
+    @app.post("/v1/me")
+    @app.get("/v1/me/settings")
+    async def protected(user: User = Depends(get_current_user)) -> dict:
+        return {"tenant_id": user.tenant_id}
+
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as connection:
         await connection.run_sync(Tenant.__table__.create)
@@ -161,6 +167,8 @@ async def test_regression_conflicting_header_cannot_grant_cross_tenant_access(
         "-acme",
         "default",
         "platform",
+        "unknown",
+        ["unknown"],
         "__platform__",
         "__unattributed__",
         [],
@@ -190,8 +198,15 @@ async def test_regression_malformed_claims_fail_authentication(
 @pytest.mark.parametrize("field", ["tenant_id", "tenant"])
 @pytest.mark.parametrize(
     "claim",
-    ["7", "Default", "Platform", "A_.:-" + "z" * 123],
-    ids=["min-length", "mixed-case-default", "mixed-case-platform", "max-length"],
+    ["7", "Default", "Platform", "Unknown", "unknown-a", "A_.:-" + "z" * 123],
+    ids=[
+        "min-length",
+        "mixed-case-default",
+        "mixed-case-platform",
+        "mixed-case-unknown",
+        "unknown-prefix",
+        "max-length",
+    ],
 )
 async def test_regression_tenant_claim_preserves_valid_values(
     claim_client: ClaimClient, signing_keys: tuple[bytes, str], field: str, claim: str
@@ -201,7 +216,7 @@ async def test_regression_tenant_claim_preserves_valid_values(
     assert response.json()["tenant_id"] == (claim if field == "tenant_id" else None)
 
 
-@pytest.mark.parametrize("claims", [{}, {"tenant": "acme"}])
+@pytest.mark.parametrize("claims", [{}, {"tenant": "acme"}, {"tenant": ["acme"]}])
 @pytest.mark.parametrize("role", ["viewer", "tenant-admin", "devops", "cpi-admin", "tenant-acme"])
 async def test_regression_unscoped_bootstrap_and_admin_contract(
     claim_client: ClaimClient, signing_keys: tuple[bytes, str], claims: dict, role: str
@@ -223,6 +238,21 @@ async def test_regression_unscoped_bootstrap_and_admin_contract(
     response = await claim_client.get("/tenants/acme", headers=headers)
     assert response.status_code == (200 if is_admin else 403)
     assert claim_client.fixture_app.state.calls == (["acme"] if is_admin else [])
+
+
+@pytest.mark.parametrize("legacy", ["acme", ["acme"]])
+async def test_regression_legacy_only_claim_is_limited_to_bootstrap(
+    claim_client: ClaimClient, signing_keys: tuple[bytes, str], legacy: object
+) -> None:
+    headers = signed_headers(signing_keys, tenant=legacy)
+    for method, path in [("GET", "/v1/me/tenant"), ("POST", "/v1/me"), ("GET", "/v1/me/settings")]:
+        response = await claim_client.request(method, path, headers=headers)
+        assert response.status_code == 403
+
+    headers = signed_headers(signing_keys, tenant_id="acme", tenant=legacy)
+    response = await claim_client.get("/v1/me/settings", headers=headers)
+    assert response.status_code == 200
+    assert response.json() == {"tenant_id": "acme"}
 
 
 @pytest.mark.parametrize("role", ["viewer", "cpi-admin"])

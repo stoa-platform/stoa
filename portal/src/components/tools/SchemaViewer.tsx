@@ -204,7 +204,7 @@ function PropertyRow({ name, property, isRequired, depth = 0 }: PropertyRowProps
               key={childName}
               name={childName}
               property={childProp as MCPPropertySchema}
-              isRequired={false}
+              isRequired={property.required?.includes(childName) ?? false}
               depth={depth + 1}
             />
           ))}
@@ -221,7 +221,7 @@ function PropertyRow({ name, property, isRequired, depth = 0 }: PropertyRowProps
                 key={childName}
                 name={childName}
                 property={childProp as MCPPropertySchema}
-                isRequired={false}
+                isRequired={property.items?.required?.includes(childName) ?? false}
                 depth={depth + 1}
               />
             ))

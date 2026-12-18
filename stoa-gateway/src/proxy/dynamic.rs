@@ -20,6 +20,7 @@ use std::cell::RefCell;
 
 use crate::auth::jwt::{JwtError, JwtValidator, ValidatedToken};
 use crate::auth::middleware::AuthenticatedUser;
+use crate::auth::tenant::is_identity_header;
 use crate::proxy::credentials::{AuthType, BackendCredential};
 use crate::proxy::hop_detection;
 use crate::quota::{add_rate_limit_headers, quota_error_response, ContractQuotaKey};
@@ -824,9 +825,8 @@ async fn forward_request_pingora(
 ) -> Response {
     let mut headers = HeaderMap::new();
 
-    // Copy request headers, excluding hop-by-hop
     for (name, value) in request.headers().iter() {
-        if !is_hop_by_hop(name.as_str()) {
+        if is_forwarded_request_header(name.as_str()) {
             headers.insert(name.clone(), value.clone());
         }
     }
@@ -1002,7 +1002,11 @@ async fn forward_request(
     }
 }
 
-/// Copy request headers except hop-by-hop headers and the injected traceparent.
+fn is_forwarded_request_header(name: &str) -> bool {
+    !is_hop_by_hop(name) && !is_identity_header(name)
+}
+
+/// Copy allowed request headers except the injected traceparent.
 ///
 /// reqwest 0.12 and axum 0.7 share the same `http` 1.0 types,
 /// so HeaderName/HeaderValue can be cloned directly (no conversion needed).
@@ -1011,7 +1015,7 @@ fn copy_headers(
     headers: &HeaderMap<HeaderValue>,
 ) -> reqwest::RequestBuilder {
     for (name, value) in headers.iter() {
-        if name.as_str() != "traceparent" && !is_hop_by_hop(name.as_str()) {
+        if name.as_str() != "traceparent" && is_forwarded_request_header(name.as_str()) {
             builder = builder.header(name.clone(), value.clone());
         }
     }
@@ -1643,6 +1647,51 @@ mod tests {
             .mount(&backend)
             .await;
         backend
+    }
+
+    #[tokio::test]
+    async fn regression_upstream_requests_strip_caller_identity() {
+        let backend = ping_backend().await;
+        let url = backend.uri();
+        let mut headers = HeaderMap::new();
+        for &name in crate::auth::tenant::IDENTITY_HEADER_CASES {
+            headers.insert(name, HeaderValue::from_static("client"));
+        }
+        headers.append("X-User-Roles", HeaderValue::from_static("second"));
+        headers.insert("X-Request-ID", HeaderValue::from_static("keep"));
+        let request = || {
+            let mut req = Request::new(Body::empty());
+            *req.headers_mut() = headers.clone();
+            req
+        };
+        let first = forward_request(
+            request(),
+            &Method::GET,
+            &url,
+            None,
+            None,
+            UpstreamHttpVersion::H1,
+            None,
+        )
+        .await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let retry = retry_forward(&Method::GET, &url, &headers, None, None, None).await;
+        assert_eq!(retry.status(), StatusCode::OK);
+        #[cfg(feature = "pingora")]
+        {
+            let pool = Arc::new(crate::proxy::pingora_pool::PingoraPool::new());
+            let response =
+                forward_request_pingora(&pool, request(), &Method::GET, &url, None, None).await;
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        let requests = backend.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2 + usize::from(cfg!(feature = "pingora")));
+        for req in requests {
+            assert_eq!(req.headers["x-request-id"], "keep");
+            for &name in crate::auth::tenant::IDENTITY_HEADER_CASES {
+                assert!(!req.headers.contains_key(name), "{name}");
+            }
+        }
     }
 
     enum RestToken<'a> {

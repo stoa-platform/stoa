@@ -27,6 +27,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use crate::auth::{
+    claims::Claims,
     middleware::AuthError,
     tenant::{authorization_deadline, is_identity_header, request_identity, require_tenant},
 };
@@ -82,7 +83,7 @@ pub async fn handle_ws_upgrade(
 pub(crate) async fn websocket_identity(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<(HeaderMap, String, crate::auth::claims::Claims), AuthError> {
+) -> Result<(HeaderMap, String, Claims), AuthError> {
     let token =
         extract_ws_token(headers).ok_or_else(|| AuthError::unauthorized("Missing Bearer token"))?;
     let authorization = HeaderValue::from_str(&format!("Bearer {token}"))
@@ -93,15 +94,23 @@ pub(crate) async fn websocket_identity(
         &metrics::MCP_WS_IGNORED_IDENTITY_HEADERS_TOTAL,
     );
     let (claims, _) = request_identity(state, &synthetic_headers).await?;
-    let tenant_id = require_tenant(&claims)?;
+    let tenant_id = insert_identity_headers(&mut synthetic_headers, &claims)?;
+    Ok((synthetic_headers, tenant_id, claims))
+}
+
+fn insert_identity_headers(headers: &mut HeaderMap, claims: &Claims) -> Result<String, AuthError> {
+    let tenant_id = require_tenant(claims)?;
     let tenant = HeaderValue::from_str(tenant_id)
         .map_err(|_| AuthError::forbidden("Invalid tenant claim"))?;
-    synthetic_headers.insert("x-tenant-id", tenant.clone());
-    synthetic_headers.insert("x-stoa-tenant-id", tenant);
-    if let Ok(subject) = HeaderValue::from_str(&claims.sub) {
-        synthetic_headers.insert("x-user-id", subject);
+    headers.insert("x-tenant-id", tenant.clone());
+    headers.insert("x-stoa-tenant-id", tenant);
+    // HeaderValue accepts non-ASCII bytes, but the identity header must be ASCII.
+    if claims.sub.is_ascii() {
+        if let Ok(subject) = HeaderValue::from_str(&claims.sub) {
+            headers.insert("x-user-id", subject);
+        }
     }
-    Ok((synthetic_headers, tenant_id.to_owned(), claims))
+    Ok(tenant_id.to_owned())
 }
 
 /// Main WebSocket connection loop.
@@ -706,6 +715,36 @@ mod tests {
         assert_eq!(headers["X-Request-ID"], "request-1");
         assert_eq!(headers[header::AUTHORIZATION], "Bearer selected");
         assert_eq!(counter.get(), 3);
+    }
+
+    #[test]
+    fn regression_identity_headers_omit_invalid_subject_and_reject_invalid_tenant() {
+        let valid: Claims = serde_json::from_value(serde_json::json!({
+            "sub": "user", "tenant_id": "demo", "iat": 0, "exp": 100, "iss": "issuer"
+        }))
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        insert_identity_headers(&mut headers, &valid).unwrap();
+        assert_eq!(headers["x-user-id"], "user");
+
+        for value in ["a\rb", "a\nb", "a\r\nb", "café"] {
+            let mut headers = HeaderMap::new();
+            let mut claims = valid.clone();
+            claims.sub = value.into();
+            insert_identity_headers(&mut headers, &claims).unwrap();
+            assert!(!headers.contains_key("x-user-id"), "{value:?}");
+            assert_eq!(headers["x-tenant-id"], "demo");
+            assert_eq!(headers["x-stoa-tenant-id"], "demo");
+
+            let mut headers = HeaderMap::new();
+            let mut claims = valid.clone();
+            claims.tenant = Some(value.into());
+            assert!(
+                insert_identity_headers(&mut headers, &claims).is_err(),
+                "{value:?}"
+            );
+            assert!(headers.is_empty());
+        }
     }
 
     #[test]

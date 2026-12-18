@@ -45,7 +45,7 @@ async def create_budget(
     service = BillingService(db)
     budget = await service.create_budget(tenant_id, request, created_by=user.email)
     await db.commit()
-    logger.info("Created budget %s for tenant %s by %s", budget.id, tenant_id, user.email)
+    logger.info("Created budget %s for tenant %s", budget.id, tenant_id)
     return budget
 
 
@@ -105,7 +105,7 @@ async def update_billing_budget(
         raise HTTPException(status_code=404, detail="Budget not found")
 
     await db.commit()
-    logger.info("Updated budget %s by %s", budget_id, user.email)
+    logger.info("Updated budget %s for tenant %s", budget_id, tenant_id)
     return budget
 
 
@@ -127,4 +127,4 @@ async def delete_budget(
 
     await service.repo.delete(budget_obj)
     await db.commit()
-    logger.info("Deleted budget %s by %s", budget_id, user.email)
+    logger.info("Deleted budget %s for tenant %s", budget_id, tenant_id)

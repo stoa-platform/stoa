@@ -485,7 +485,7 @@ export function TryItForm({
   };
 
   const handleCopyResponse = async () => {
-    if (!response) return;
+    if (response === null || response === undefined) return;
     try {
       await navigator.clipboard.writeText(JSON.stringify(response, null, 2));
       setCopied(true);

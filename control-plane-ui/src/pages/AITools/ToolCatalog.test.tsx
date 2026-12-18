@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { createAuthMock } from '../../test/helpers';
@@ -68,6 +68,12 @@ vi.mock('@stoa/shared/components/Skeleton', () => ({
 }));
 
 import { ToolCatalog } from './ToolCatalog';
+
+function spyOnConsoleError() {
+  const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  onTestFinished(() => spy.mockRestore());
+  return spy;
+}
 
 function renderComponent() {
   return render(
@@ -154,16 +160,31 @@ describe('ToolCatalog', () => {
     expect(screen.getByText('Translate API')).toBeInTheDocument();
   });
 
-  it('shows service-unavailable state when tools endpoint returns 503', async () => {
-    mockGetTools.mockRejectedValueOnce(new Error('503 Service Unavailable'));
+  it('shows the service-unavailable state when the tools request rejects', async () => {
+    const consoleError = spyOnConsoleError();
+    mockGetTools.mockRejectedValueOnce(new Error('503 tools-rejection-marker'));
     renderComponent();
-    await waitFor(() => {
-      expect(screen.getByTestId('empty-state')).toBeInTheDocument();
-    });
-    expect(screen.getByTestId('empty-state')).toHaveAttribute(
+
+    expect(await screen.findByTestId('empty-state')).toHaveAttribute(
       'data-variant',
       'service-unavailable'
     );
+    expect(document.body).not.toHaveTextContent('tools-rejection-marker');
+    expect(consoleError).toHaveBeenCalledExactlyOnceWith('Failed to load tools');
+  });
+
+  it('shows a fixed message and Retry when getTools throws synchronously', async () => {
+    const consoleError = spyOnConsoleError();
+    mockGetTools.mockImplementationOnce(() => {
+      throw new Error('tools-throw-marker');
+    });
+    renderComponent();
+
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeVisible();
+    expect(screen.getByText('Failed to load tools')).toBeVisible();
+    expect(document.body).not.toHaveTextContent('tools-throw-marker');
+    expect(screen.queryAllByTestId('card-skeleton')).toHaveLength(0);
+    expect(consoleError).toHaveBeenCalledExactlyOnceWith('Failed to load tools');
   });
 
   describe.each<PersonaRole>(['cpi-admin', 'tenant-admin', 'devops', 'viewer'])(

@@ -317,8 +317,7 @@ pub struct Config {
     #[serde(default)]
     pub policy_trust_jwks_file: Option<String>,
 
-    /// Dedicated Ed25519 JWKS for MCP source observations. Unset disables enrichment.
-    /// Env: STOA_SOURCE_RIGHTS_JWKS_FILE
+    /// STOA_SOURCE_RIGHTS_JWKS_FILE enables MCP evidence with a dedicated Ed25519 JWKS.
     #[serde(default)]
     pub source_rights_jwks_file: Option<String>,
 

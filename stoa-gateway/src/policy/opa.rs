@@ -13,6 +13,8 @@ use tracing::{debug, error, info, warn};
 
 use crate::uac::Action;
 
+const ALLOW_RULE: &str = "data.stoa.authz.allow";
+
 // ============================================
 // Configuration
 // ============================================
@@ -117,8 +119,6 @@ pub struct PolicyEngine {
 impl PolicyEngine {
     /// Create a new policy engine with configuration
     pub fn new(config: PolicyEngineConfig) -> Result<Self, String> {
-        let mut engine = Engine::new();
-
         // Load policy from file or default
         let policy_source = if let Some(ref path) = config.policy_path {
             if Path::new(path).exists() {
@@ -134,10 +134,8 @@ impl PolicyEngine {
             config.default_policy.clone()
         };
 
-        // Add policy to engine
-        engine
-            .add_policy("stoa".to_string(), policy_source)
-            .map_err(|e| format!("Failed to add policy: {}", e))?;
+        let engine =
+            Self::build_engine(policy_source).map_err(|e| format!("Failed to add policy: {e}"))?;
 
         info!("OPA policy engine initialized");
 
@@ -145,6 +143,18 @@ impl PolicyEngine {
             engine: Arc::new(RwLock::new(engine)),
             config,
         })
+    }
+
+    fn build_engine(source: String) -> Result<Engine, String> {
+        let mut engine = Engine::new();
+        engine
+            .add_policy("stoa".to_string(), source)
+            .map_err(|e| e.to_string())?;
+        // Parsing alone does not check that the authorization rule exists.
+        engine
+            .compile_with_entrypoint(&ALLOW_RULE.into())
+            .map_err(|e| format!("Failed to compile {ALLOW_RULE}: {e}"))?;
+        Ok(engine)
     }
 
     /// Create with default configuration
@@ -193,7 +203,7 @@ impl PolicyEngine {
         engine.set_input(input_value);
 
         // Evaluate the allow rule
-        let result = engine.eval_rule("data.stoa.authz.allow".to_string());
+        let result = engine.eval_rule(ALLOW_RULE.to_string());
 
         match result {
             Ok(value) => {
@@ -252,12 +262,9 @@ impl PolicyEngine {
                 let policy_source = std::fs::read_to_string(path)
                     .map_err(|e| format!("Failed to read policy file: {}", e))?;
 
-                let mut engine = self.engine.write();
-                // Clear and reload
-                *engine = Engine::new();
-                engine
-                    .add_policy("stoa".to_string(), policy_source)
-                    .map_err(|e| format!("Failed to reload policy: {}", e))?;
+                let candidate = Self::build_engine(policy_source)
+                    .map_err(|e| format!("Failed to reload policy: {e}"))?;
+                *self.engine.write() = candidate;
 
                 info!(path = %path, "Policies reloaded successfully");
                 Ok(())
@@ -272,6 +279,14 @@ impl PolicyEngine {
     /// Check if engine is enabled
     pub fn is_enabled(&self) -> bool {
         self.config.enabled
+    }
+
+    /// Whether the active engine contains a validated policy.
+    pub fn is_loaded(&self) -> bool {
+        self.engine
+            .read()
+            .get_policies()
+            .is_ok_and(|policies| !policies.is_empty())
     }
 }
 
@@ -313,6 +328,69 @@ mod tests {
             scopes: scopes.iter().map(|s| s.to_string()).collect(),
             roles: roles.iter().map(|s| s.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn regression_gateway_invalid_reload_preserves_last_valid_policy() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path();
+        std::fs::write(path, "package stoa.authz\ndefault allow := false").unwrap();
+        let engine = PolicyEngine::new(PolicyEngineConfig {
+            policy_path: Some(path.display().to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+        let read = make_input(Action::Read, vec![], vec![]);
+        let write = make_input(Action::Create, vec![], vec![]);
+        assert!(!engine.evaluate(&read).is_allowed());
+
+        std::fs::write(
+            path,
+            "package stoa.authz\nallow if input.action == \"Read\"",
+        )
+        .unwrap();
+        engine.reload().unwrap();
+        assert!(engine.evaluate(&read).is_allowed());
+        assert!(!engine.evaluate(&write).is_allowed());
+
+        for invalid in [
+            "package stoa.authz\nallow if {",
+            "package stoa.authz\ndefault other := true",
+        ] {
+            std::fs::write(path, invalid).unwrap();
+            assert!(engine.reload().is_err());
+            assert!(engine.evaluate(&read).is_allowed());
+            assert!(!engine.evaluate(&write).is_allowed());
+        }
+    }
+
+    #[test]
+    fn regression_gateway_policy_readiness_tracks_the_loaded_engine() {
+        use crate::config::{Config, Environment};
+        use crate::state::AppState;
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path();
+        std::fs::write(path, "package stoa.authz\ndefault allow := false").unwrap();
+        let state = AppState::new(Config {
+            environment: Environment::Prod,
+            policy_enabled: true,
+            policy_path: Some(path.display().to_string()),
+            ..Config::default()
+        });
+        let policy = state.uac_enforcer.policy_engine();
+        assert!(state.policy_ready());
+
+        // Simulate an empty engine while enforcement is still configured.
+        *policy.engine.write() = Engine::new();
+        assert!(policy.is_enabled());
+        assert!(!state.policy_ready());
+        policy.reload().unwrap();
+        assert!(state.policy_ready());
+
+        std::fs::write(path, "package stoa.authz\nallow if {").unwrap();
+        assert!(policy.reload().is_err());
+        assert!(state.policy_ready());
     }
 
     #[test]

@@ -803,8 +803,9 @@ impl AppState {
     }
 
     pub fn policy_ready(&self) -> bool {
+        let policy = self.uac_enforcer.policy_engine();
         !is_regulated_profile(self.config.environment)
-            || self.uac_enforcer.policy_engine().is_enabled()
+            || (policy.is_enabled() && policy.is_loaded())
     }
 
     /// True when running in dev mode without a Control Plane or startup policy tenants.
@@ -1185,6 +1186,7 @@ mod tests {
     fn regression_gateway_allows_policy_disabled_only_in_dev_profile() {
         let dev_engine = AppState::new(config_with_policy(Environment::Dev, false));
         assert!(!dev_engine.uac_enforcer.policy_engine().is_enabled());
+        assert!(dev_engine.policy_ready());
 
         let prod_result = std::panic::catch_unwind(|| {
             AppState::new(config_with_policy(Environment::Prod, false));

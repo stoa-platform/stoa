@@ -2,6 +2,7 @@
 Consumer Logs Service (CAB-793)
 Orchestrates Loki queries + PII masking for self-service logs.
 """
+
 import csv
 import io
 import time
@@ -67,10 +68,7 @@ class ConsumerLogsService:
         if has_more:
             raw_logs = raw_logs[: params.limit]
 
-        masked_logs = [
-            LogEntryResponse(**self._mask_entry(entry))
-            for entry in raw_logs
-        ]
+        masked_logs = [LogEntryResponse(**self._mask_entry(entry)) for entry in raw_logs]
 
         query_time_ms = (time.monotonic() - t0) * 1000
 
@@ -109,22 +107,31 @@ class ConsumerLogsService:
 
         output = io.StringIO()
         writer = csv.writer(output)
-        writer.writerow([
-            "timestamp", "request_id", "tool_id", "tool_name",
-            "status", "latency_ms", "error_message",
-        ])
+        writer.writerow(
+            [
+                "timestamp",
+                "request_id",
+                "tool_id",
+                "tool_name",
+                "status",
+                "latency_ms",
+                "error_message",
+            ]
+        )
 
         for entry in raw_logs:
             masked = self._mask_entry(entry)
-            writer.writerow([
-                masked.get("timestamp", ""),
-                masked.get("id", ""),
-                masked.get("tool_id", ""),
-                masked.get("tool_name", ""),
-                masked.get("status", ""),
-                masked.get("latency_ms", ""),
-                masked.get("error_message", ""),
-            ])
+            writer.writerow(
+                [
+                    masked.get("timestamp", ""),
+                    masked.get("request_id", ""),
+                    masked.get("tool_id", ""),
+                    masked.get("tool_name", ""),
+                    masked.get("status", ""),
+                    masked.get("duration_ms", ""),
+                    masked.get("error_message", ""),
+                ]
+            )
 
         return output.getvalue()
 

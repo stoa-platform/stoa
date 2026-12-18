@@ -614,7 +614,8 @@ fn create_gateway_response(task: &Task) -> Message {
             text: format!(
                 "STOA Gateway processed your request: \"{}\". Governance policies applied.",
                 if last_user_text.len() > 200 {
-                    format!("{}...", &last_user_text[..200])
+                    let end = last_user_text.floor_char_boundary(200);
+                    format!("{}...", &last_user_text[..end])
                 } else {
                     last_user_text
                 }
@@ -843,8 +844,7 @@ mod tests {
         assert_eq!(resp.error.unwrap().code, -32600);
     }
 
-    #[test]
-    fn test_create_gateway_response() {
+    fn assert_gateway_preview(input: &str, expected: &str) {
         let task = Task {
             id: "t1".to_string(),
             context_id: None,
@@ -856,7 +856,7 @@ mod tests {
             history: vec![Message {
                 role: MessageRole::User,
                 parts: vec![Part::Text {
-                    text: "What can you do?".to_string(),
+                    text: input.to_string(),
                 }],
                 metadata: Default::default(),
             }],
@@ -868,9 +868,32 @@ mod tests {
         let response = create_gateway_response(&task);
         assert_eq!(response.role, MessageRole::Agent);
         match &response.parts[0] {
-            Part::Text { text } => assert!(text.contains("What can you do?")),
+            Part::Text { text } => assert!(text.contains(&format!("\"{expected}\""))),
             _ => panic!("Expected text part"),
         }
+    }
+
+    #[test]
+    fn test_create_gateway_response() {
+        assert_gateway_preview("What can you do?", "What can you do?");
+    }
+
+    #[test]
+    fn regression_a2a_preview_utf8_boundary() {
+        let prefix = "a".repeat(199);
+        assert_gateway_preview(&format!("{prefix}é"), &format!("{prefix}..."));
+    }
+
+    #[test]
+    fn regression_a2a_preview_exact_limit() {
+        let input = "é".repeat(100);
+        assert_gateway_preview(&input, &input);
+    }
+
+    #[test]
+    fn regression_a2a_preview_ascii_overflow() {
+        let prefix = "a".repeat(200);
+        assert_gateway_preview(&format!("{prefix}b"), &format!("{prefix}..."));
     }
 
     #[tokio::test]

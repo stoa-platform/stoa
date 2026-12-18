@@ -97,7 +97,7 @@ def _map_trace_to_summary(trace: dict) -> APITransactionSummary:
     root = trace.get("rootServiceName", "unknown")
     root_trace_name = trace.get("rootTraceName", "")
     trace_id = trace.get("traceID", "")
-    duration_ms = _ns_to_ms(trace.get("durationMs", 0) * 1_000_000)  # durationMs is already ms
+    duration_ms = max(0, int(trace.get("durationMs") or 0))
     start_time = trace.get("startTimeUnixNano", 0)
     span_count = trace.get("spanSets", [{}])[0].get("matchCount", 0) if trace.get("spanSets") else 0
 
@@ -128,7 +128,7 @@ def _map_trace_to_summary(trace: dict) -> APITransactionSummary:
         status_text="",
         error_source=None,
         started_at=_ns_to_iso(start_time) if start_time else "",
-        total_duration_ms=int(trace.get("durationMs", duration_ms)),
+        total_duration_ms=duration_ms,
         spans_count=span_count or int(trace.get("spanCount", 1)),
     )
 

@@ -18,6 +18,28 @@ describe('regression/marketplace load', () => {
   afterEach(() => server.resetHandlers());
   afterAll(() => server.close());
 
+  it('includes APIs beyond the first catalog page', async () => {
+    const apis = Array.from({ length: 101 }, (_, i) => ({
+      id: String(i + 1),
+      name: `API ${i + 1}`,
+    }));
+    server.use(
+      http.get(apisUrl, ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get('page'));
+        return HttpResponse.json({
+          apis: apis.slice((page - 1) * 100, page * 100),
+          total: apis.length,
+          page,
+          page_size: 100,
+        });
+      })
+    );
+
+    const { items, stats } = await marketplaceService.getItems({ search: 'API 101' });
+    expect(stats.totalAPIs).toBe(101);
+    expect(items.map((item) => item.name)).toEqual(['API 101']);
+  });
+
   it.each([apisUrl, serversUrl])('rejects when %s returns HTTP 500', async (url) => {
     server.use(http.get(url, () => new HttpResponse(null, { status: 500 })));
 

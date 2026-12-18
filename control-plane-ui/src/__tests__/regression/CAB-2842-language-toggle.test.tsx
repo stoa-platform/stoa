@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import i18n from 'i18next';
 import { LanguageToggle } from '../../components/LanguageToggle';
 import { LANGUAGE_KEY } from '../../i18n';
@@ -16,14 +17,16 @@ describe('regression/CAB-2842 LanguageToggle', () => {
 
   it.each([
     ['en', 'fr'],
-    ['fr', 'en'],
+    ['fr', 'zh-CN'],
+    ['zh-CN', 'en'],
   ])('persists the selected language when switching from %s to %s', async (current, next) => {
     await i18n.changeLanguage(current);
     localStorage.setItem(LANGUAGE_KEY, current);
     render(<LanguageToggle />);
 
-    fireEvent.click(screen.getByRole('button'));
+    await userEvent.click(screen.getByRole('button'));
 
+    expect(i18n.language).toBe(next);
     expect(localStorage.getItem(LANGUAGE_KEY)).toBe(next);
   });
 });

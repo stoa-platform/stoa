@@ -7,7 +7,7 @@
  * Reference: Linear CAB-247
  */
 
-import { useState } from 'react';
+import { useRef, useState, type KeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -40,7 +40,8 @@ import { StatCardWithIconSkeleton, ServerCardSkeletonGrid } from '../../componen
 import type { MCPSubscription } from '../../types';
 
 type StatusFilter = 'all' | 'active' | 'expired' | 'revoked' | 'pending' | 'suspended';
-type TabType = 'servers' | 'tools' | 'apis';
+const tabOrder = ['servers', 'tools', 'apis'] as const;
+type TabType = (typeof tabOrder)[number];
 
 const statusConfig: Record<
   string,
@@ -100,6 +101,7 @@ export function MySubscriptions() {
 
   // 5 useState total (was 11)
   const [activeTab, setActiveTab] = useState<TabType>('servers');
+  const tabRefs = useRef<Partial<Record<TabType, HTMLButtonElement | null>>>({});
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeModal, setActiveModal] = useState<ModalState>(null);
@@ -157,6 +159,45 @@ export function MySubscriptions() {
   });
 
   const revokeMutation = useRevokeSubscription();
+
+  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, tab: TabType) {
+    const index = tabOrder.indexOf(tab);
+    const count = tabOrder.length;
+    let nextIndex: number;
+    switch (event.key) {
+      case 'ArrowRight':
+        nextIndex = (index + 1) % count;
+        break;
+      case 'ArrowLeft':
+        nextIndex = (index + count - 1) % count;
+        break;
+      case 'Home':
+        nextIndex = 0;
+        break;
+      case 'End':
+        nextIndex = count - 1;
+        break;
+      default:
+        return;
+    }
+
+    event.preventDefault();
+    const nextTab = tabOrder[nextIndex];
+    setActiveTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  }
+
+  function getTabProps(tab: TabType) {
+    return {
+      ref: (button: HTMLButtonElement | null) => {
+        tabRefs.current[tab] = button;
+      },
+      'aria-selected': activeTab === tab,
+      tabIndex: activeTab === tab ? 0 : -1,
+      onClick: () => setActiveTab(tab),
+      onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => handleTabKeyDown(event, tab),
+    };
+  }
 
   const handleRevokeSubscription = (subscriptionId: string) => {
     setRevokeState((prev) => ({ ...prev, confirmId: subscriptionId }));
@@ -333,9 +374,8 @@ export function MySubscriptions() {
       <div className="border-b border-neutral-200 dark:border-neutral-700">
         <div className="flex gap-8" role="tablist" aria-label="Subscription tabs">
           <button
-            onClick={() => setActiveTab('servers')}
+            {...getTabProps('servers')}
             role="tab"
-            aria-selected={activeTab === 'servers'}
             data-testid="subscriptions-tab-servers"
             className={`pb-4 px-1 border-b-2 font-medium text-sm transition-colors ${
               activeTab === 'servers'
@@ -354,9 +394,8 @@ export function MySubscriptions() {
             </span>
           </button>
           <button
-            onClick={() => setActiveTab('tools')}
+            {...getTabProps('tools')}
             role="tab"
-            aria-selected={activeTab === 'tools'}
             data-testid="subscriptions-tab-tools"
             className={`pb-4 px-1 border-b-2 font-medium text-sm transition-colors ${
               activeTab === 'tools'
@@ -375,9 +414,8 @@ export function MySubscriptions() {
             </span>
           </button>
           <button
-            onClick={() => setActiveTab('apis')}
+            {...getTabProps('apis')}
             role="tab"
-            aria-selected={activeTab === 'apis'}
             data-testid="subscriptions-tab-apis"
             className={`pb-4 px-1 border-b-2 font-medium text-sm transition-colors ${
               activeTab === 'apis'

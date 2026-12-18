@@ -107,6 +107,6 @@ async def reset_consumer_quota(
     if not usage:
         raise HTTPException(status_code=404, detail="No quota usage found for this consumer")
 
-    logger.info(f"Quota reset for consumer {consumer_id} tenant={tenant_id} by={user.email}")
+    logger.info("Quota reset for consumer %s tenant=%s", consumer_id, tenant_id)
 
     return QuotaUsageResponse.model_validate(usage)

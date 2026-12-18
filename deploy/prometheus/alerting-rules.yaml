@@ -81,6 +81,20 @@ spec:
             summary: "STOA Gateway tool policy metrics missing"
             description: "The permission service is configured. Tool policy readiness or refresh failure metrics have been missing from successful scrapes for 5 minutes."
 
+        - alert: StoaGatewayToolPolicyStale
+          expr: |
+            stoa_tool_policy_readiness{job="stoa-gateway",reason="policy_stale"} == 1
+            and on (job, instance) (stoa_tool_permission_service_configured{job="stoa-gateway"} == 1)
+            and on (job, instance) (up{job="stoa-gateway"} == 1)
+          for: 1m
+          labels:
+            severity: critical
+            component: stoa-gateway
+          annotations:
+            summary: "STOA Gateway tool policy is stale"
+            description: "The last loaded policy on {{ $labels.instance }} has failed readiness checks for 1 minute. Check refresh failures and signer trust."
+            runbook_url: "https://github.com/stoa-platform/stoa/blob/main/docs/runbooks/tool-permissions-deny-by-default.md#denials-before-readiness-drops"
+
         - alert: StoaGatewayOidcFailure
           expr: |
             sum(rate(stoa_mcp_tools_calls_total{status="error"}[5m])) > 0

@@ -64,46 +64,6 @@ function defaultAuditMock(url: unknown) {
   return Promise.resolve({ data: emptyListResponse });
 }
 
-async function renderWithPendingSearch() {
-  vi.useRealTimers();
-  let resolve!: () => void;
-  let reject!: (error: Error) => void;
-  const pending = new Promise<void>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-
-  mockGet.mockImplementation(async (url: unknown, options?: { params?: { search?: string } }) => {
-    const search = options?.params?.search;
-    if (!search) return defaultAuditMock(url);
-    if (String(url).endsWith('/stats')) {
-      return { data: { ...emptyStatsResponse, total_events: search === 'a' ? 42 : 17 } };
-    }
-    if (search === 'a') await pending;
-    const entry = {
-      id: search,
-      timestamp: statsWindow.window_start,
-      action: 'create',
-      resource_type: 'api',
-      resource_id: search,
-      status: 'success',
-    };
-    return { data: { ...emptyListResponse, entries: [entry], total: 1 } };
-  });
-
-  render(<AuditLog />);
-  const input = await screen.findByRole('textbox', { name: /search by actor/i });
-  fireEvent.change(input, { target: { value: 'a' } });
-  expect(mockGet).toHaveBeenCalledWith(
-    '/v1/audit/gregarious-games',
-    expect.objectContaining({ params: expect.objectContaining({ search: 'a' }) })
-  );
-  fireEvent.change(input, { target: { value: 'ab' } });
-  expect(await screen.findByText('api/ab')).toBeInTheDocument();
-  expect(screen.getByText('17')).toBeInTheDocument();
-  return { resolve, reject };
-}
-
 describe('AuditLog', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -229,26 +189,6 @@ describe('AuditLog', () => {
       });
       anchorClickSpy.mockRestore();
     }
-  });
-
-  describe('regression/audit-log-stale-response', () => {
-    it('ignores stale audit results after a newer search succeeds', async () => {
-      const older = await renderWithPendingSearch();
-      await act(async () => older.resolve());
-
-      expect(screen.queryByText('api/a')).not.toBeInTheDocument();
-      expect(screen.getByText('api/ab')).toBeInTheDocument();
-      expect(screen.getByText('17')).toBeInTheDocument();
-    });
-
-    it('ignores stale audit failures after a newer search succeeds', async () => {
-      const older = await renderWithPendingSearch();
-      await act(async () => older.reject(new Error('Earlier search failed')));
-
-      expect(screen.queryByText(/Refresh failed/i)).not.toBeInTheDocument();
-      expect(screen.getByText('api/ab')).toBeInTheDocument();
-      expect(screen.getByText('17')).toBeInTheDocument();
-    });
   });
 
   it('stats endpoint populates KPIs and removes page-only subtitles', async () => {

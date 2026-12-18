@@ -219,3 +219,34 @@ describe('regression/CAB-1917 catalog load error', () => {
     expect(result.current.data).toBeUndefined();
   });
 });
+
+describe('regression/catalog-prefetch-environment', () => {
+  const key = ['prod', 'api', 'api-weather'];
+
+  async function hoverWeatherAPI() {
+    const user = userEvent.setup();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    renderWithProviders(<APICatalog />, { route: '/apis', queryClient });
+    await user.hover(await screen.findByText('weather-api'));
+    return queryClient;
+  }
+
+  it('prefetches API details only under the active environment key', async () => {
+    const queryClient = await hoverWeatherAPI();
+
+    await waitFor(() => expect(queryClient.getQueryData(key)).toMatchObject({ id: 'api-weather' }));
+    expect(queryClient.getQueryState(['api', 'api-weather'])).toBeUndefined();
+  });
+
+  it('leaves no cached data when the API lookup returns HTTP 500', async () => {
+    server.use(
+      http.get(`${CATALOG_URL}/api-weather`, () => new HttpResponse(null, { status: 500 }))
+    );
+    const queryClient = await hoverWeatherAPI();
+
+    await waitFor(() => expect(queryClient.getQueryState(key)?.status).toBe('error'));
+    expect(queryClient.getQueryData(key)).toBeUndefined();
+  });
+});

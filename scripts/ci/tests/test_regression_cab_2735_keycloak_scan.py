@@ -1,4 +1,4 @@
-"""Regression tests for CAB-2735: Keycloak RPM updates and Trivy HIGH gate."""
+"""Regression tests for Keycloak RPM updates and the Trivy HIGH gate."""
 
 from __future__ import annotations
 
@@ -6,76 +6,110 @@ import json
 import os
 import re
 import runpy
-import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
+SELECTOR = ROOT / ".github/scripts/security-scan-changes.py"
+ADVISORY = "CVE-2026-102554"
+WORKFLOW = (ROOT / ".github/workflows/security-scan.yml").read_text()
+JOBS = yaml.safe_load(WORKFLOW)["jobs"]
+STEPS = {step["name"]: step for step in JOBS["container-scan"]["steps"]}
 
 
-def _write_high_exceptions(tmp_path: Path, exceptions: str) -> Path:
-    """Run the workflow step that writes the HIGH gate exception file."""
-    job = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["container-scan"]
-    step = next(step for step in job["steps"] if step["name"] == "Write HIGH gate exceptions")
-    ignorefile = tmp_path / "runner-temp" / "trivy-high-exceptions"
-    ignorefile.parent.mkdir(exist_ok=True)
-    assert step["env"]["IGNOREFILE"] == "${{ runner.temp }}/trivy-high-exceptions"
-    assert step["env"]["EXCEPTIONS"] == "${{ matrix.component.high_exceptions }}"
-    proc = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=tmp_path,
-                          env=dict(os.environ, EXCEPTIONS=exceptions, IGNOREFILE=str(ignorefile)),
-                          capture_output=True, text=True)
-    assert proc.returncode == 0, proc.stderr
-    return ignorefile
+def test_matrix_carries_report_only_deadline(tmp_path: Path) -> None:
+    detector = JOBS["scan-changes"]
+    step = next(step for step in detector["steps"] if step.get("id") == "matrix")
+    assert step["env"]["MATRIX"] == "${{ steps.diff.outputs.container-matrix }}"
+    assert detector["outputs"]["container-matrix"] == "${{ steps.matrix.outputs.container-matrix }}"
+    assert JOBS["container-scan"]["strategy"]["matrix"] == "${{ fromJSON(needs.scan-changes.outputs.container-matrix) }}"
+    scan = runpy.run_path(str(SELECTOR))
+    assert scan["REPORT_ONLY_UNTIL"].isoformat() not in WORKFLOW
+    matrix = scan["container_matrix"](["keycloak"], ["agent-roles"])
+    output = tmp_path / "output"
+    subprocess.run([sys.executable, "-c", step["run"]], check=True, cwd=ROOT,
+                   env=dict(os.environ, MATRIX=json.dumps(matrix), GITHUB_OUTPUT=str(output)))
+    key, value = output.read_text().strip().split("=", 1)
+    assert key == "container-matrix"
+    for target in matrix["component"]:
+        target["report_only_until"] = scan["REPORT_ONLY_UNTIL"].isoformat()
+    assert json.loads(value) == matrix
+
+
+def _write_high_exceptions(
+    tmp_path: Path, deadline: str, exceptions: str = ADVISORY, component: str = "keycloak",
+) -> Path | None:
+    """Execute the same exception policy generator as the container scan."""
+    writer = STEPS["Write HIGH gate exceptions"]
+    gate = STEPS["Run Trivy (fail on fixable HIGH+)"]
+    assert writer["shell"] == "python"
+    assert list(STEPS).index(writer["name"]) < list(STEPS).index(gate["name"])
+    assert writer["env"] == {
+        "COMPONENT": "${{ matrix.component.name }}",
+        "EXCEPTIONS": "${{ matrix.component.high_exceptions }}",
+        "REPORT_ONLY_UNTIL": "${{ matrix.component.report_only_until }}",
+    }
+    assert gate["with"]["ignore-policy"] == "${{ steps." + writer["id"] + ".outputs.policy }}"
+    output, summary = tmp_path / "output", tmp_path / "summary"
+    output.write_text("")
+    summary.write_text("")
+    env = dict(os.environ, COMPONENT=component, EXCEPTIONS=exceptions, REPORT_ONLY_UNTIL=deadline,
+               RUNNER_TEMP=str(tmp_path), GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary))
+    subprocess.run([sys.executable, "-c", writer["run"]], cwd=tmp_path, env=env, check=True)
+    if not output.read_text():
+        return None
+    assert deadline in summary.read_text()
+    key, path = output.read_text().strip().split("=", 1)
+    assert key == "policy" and Path(path).parent == tmp_path
+    return Path(path)
 
 
 def test_regression_cab_2735_high_gate_reads_only_matrix_exceptions(tmp_path: Path) -> None:
-    """The HIGH gate ignore file is generated per run from REPORT_ONLY, never read from the repository."""
-    job = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["container-scan"]
-    names = [step["name"] for step in job["steps"]]
-    gate = job["steps"][names.index("Run Trivy (fail on fixable HIGH+)")]
-    assert gate["env"]["TRIVY_IGNOREFILE"] == "${{ runner.temp }}/trivy-high-exceptions"
-    assert not gate["with"].get("trivyignores")
-    assert names.index("Write HIGH gate exceptions") < names.index("Run Trivy (fail on fixable HIGH+)")
-    (tmp_path / ".trivyignore").write_text("CVE-2000-0001\n")
-    assert _write_high_exceptions(tmp_path, "").read_text() == ""
-    listed = _write_high_exceptions(tmp_path, "CVE-2026-102554 CVE-2026-1").read_text()
-    assert listed == "CVE-2026-102554\nCVE-2026-1\n"
-    assert "CVE-2000-0001" not in listed
+    assert _write_high_exceptions(tmp_path, "2099-01-01", "") is None
+    with pytest.raises(subprocess.CalledProcessError):
+        _write_high_exceptions(tmp_path, "2099-01-01", component="portal")
+    with pytest.raises(subprocess.CalledProcessError):
+        _write_high_exceptions(tmp_path, "2099-01-01", ADVISORY + " CVE-2026-1234")
 
 
-@pytest.mark.skipif(shutil.which("trivy") is None, reason="requires the Trivy executable")
 def test_regression_cab_2735_high_gate_tolerates_only_listed_ids(tmp_path: Path) -> None:
-    """Only explicitly listed IDs are tolerated in this synthetic matrix."""
-    job = yaml.safe_load((ROOT / ".github/workflows/security-scan.yml").read_text())["jobs"]["container-scan"]
-    gate = next(step for step in job["steps"] if step["name"] == "Run Trivy (fail on fixable HIGH+)")
-    ignorefile = _write_high_exceptions(tmp_path, "CVE-2026-102554")
-    exit_code = gate["with"]["exit-code"].replace("${{ matrix.component.blocking && '1' || '0' }}", "1")
+    """Replay the same advisory across packages, severities and expiry dates with real Trivy."""
+    gate = STEPS["Run Trivy (fail on fixable HIGH+)"]
     env = {key: value for key, value in os.environ.items() if not key.startswith("TRIVY_")}
-    env["TRIVY_IGNOREFILE"] = str(ignorefile)
+    env["TRIVY_IGNOREFILE"] = gate["env"]["TRIVY_IGNOREFILE"]
+    (tmp_path / ".trivyignore").write_text(ADVISORY + "\n")
 
-    def replay(findings: list[dict[str, str]]) -> subprocess.CompletedProcess[str]:
+    def replay(findings: list[dict[str, str]], deadline: str = "2099-01-01") -> list[dict[str, str]]:
+        policy = _write_high_exceptions(tmp_path, deadline)
         report = tmp_path / "report.json"
         report.write_text(json.dumps({"SchemaVersion": 2, "ArtifactName": "fixture",
                                      "ArtifactType": "container_image", "Results": [
                                          {"Target": "fixture", "Class": "lang-pkgs", "Type": "jar",
                                           "Vulnerabilities": findings}]}))
-        return subprocess.run(["trivy", "convert", "--format", "json", "--severity", gate["with"]["severity"],
-                               "--exit-code", exit_code, str(report)],
-                              cwd=tmp_path, env=env, capture_output=True, text=True)
+        args = ["trivy", "convert", "--format", "json", "--severity", gate["with"]["severity"],
+                "--exit-code", gate["with"]["exit-code"]]
+        if policy:
+            args.extend(["--ignore-policy", str(policy)])
+        proc = subprocess.run([*args, str(report)], cwd=tmp_path, env=env, capture_output=True, text=True)
+        assert proc.stdout, proc.stderr
+        remaining = json.loads(proc.stdout)["Results"][0].get("Vulnerabilities", [])
+        assert proc.returncode == int(bool(remaining)), proc.stderr
+        return remaining
 
-    guava = {"VulnerabilityID": "CVE-2026-102554", "PkgName": "com.google.guava:guava",
+    guava = {"VulnerabilityID": ADVISORY, "PkgName": "com.google.guava:guava",
              "InstalledVersion": "33.6.0-jre", "FixedVersion": "33.7.2", "Severity": "HIGH"}
+    other = dict(guava, PkgName="org.example:other")
     sqlite = {"VulnerabilityID": "CVE-2026-119373", "PkgName": "sqlite-libs",
               "InstalledVersion": "3.34.1-11.el9_8", "FixedVersion": "3.34.1-12.el9_9", "Severity": "HIGH"}
-    tolerated = replay([guava])
-    assert tolerated.returncode == 0, tolerated.stderr
-    blocked = replay([guava, sqlite])
-    assert blocked.returncode == 1, blocked.stderr
-    remaining = json.loads(blocked.stdout)["Results"][0]["Vulnerabilities"]
-    assert [v["VulnerabilityID"] for v in remaining] == ["CVE-2026-119373"]
+    assert replay([guava]) == []
+    assert {v["PkgName"] for v in replay([guava, other, sqlite])} == {other["PkgName"], sqlite["PkgName"]}
+    assert replay([dict(guava, Severity="CRITICAL")])
+    assert replay([dict(guava, VulnerabilityID="CVE-2026-1234")])
+    assert replay([guava], "2000-01-01")
 
 
 def test_regression_cab_2735_keycloak_sqlite_libs_is_patched() -> None:
@@ -88,7 +122,6 @@ def test_regression_cab_2735_keycloak_sqlite_libs_is_patched() -> None:
     assert re.search(r"^COPY --from=quay\.io/keycloak/keycloak:\S+ / /mnt/rootfs$", stage, flags=re.M)
     assert "--installroot /mnt/rootfs" in stage
     runtime = dockerfile.rsplit("\nFROM ", 1)[1]
-    # CAB-2735 also stages the patched glibc tree from the same build stage.
     assert sorted(re.findall(r"^COPY --from=sqlite-update (.+)$", runtime, flags=re.M)) == [
         "/mnt/glibc-out/ /",
         "/mnt/rootfs/usr/lib64/libsqlite3.so.0.8.6 /usr/lib64/libsqlite3.so.0.8.6",
@@ -114,6 +147,6 @@ def test_regression_cab_3048_keycloak_guava_is_patched_and_blocking() -> None:
     assert len(refs) == 3 and len(set(refs)) == 1
     version = refs[0].split(":")[1].split("@")[0]
     assert tuple(map(int, version.split("."))) >= (26, 8, 3)
-    scan = runpy.run_path(str(ROOT / ".github/scripts/security-scan-changes.py"))
+    scan = runpy.run_path(str(SELECTOR))
     target, = scan["container_matrix"](["keycloak"], [])["component"]
     assert target["blocking"] is True and target["high_exceptions"] == ""

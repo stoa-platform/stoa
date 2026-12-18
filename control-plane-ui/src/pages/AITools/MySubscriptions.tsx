@@ -47,9 +47,9 @@ export function MySubscriptions() {
           })
         );
         setTools(toolMap);
-      } catch (err) {
-        console.error('Failed to load subscriptions:', err);
-        setError(err instanceof Error ? err.message : 'Failed to load subscriptions');
+      } catch {
+        console.error('Failed to load subscriptions');
+        setError('Failed to load subscriptions');
       } finally {
         setLoading(false);
       }
@@ -64,8 +64,8 @@ export function MySubscriptions() {
       setUnsubscribing(subscription.id);
       await mcpGatewayService.unsubscribeTool(subscription.id);
       setSubscriptions((prev) => prev.filter((s) => s.id !== subscription.id));
-    } catch (err) {
-      console.error('Failed to unsubscribe:', err);
+    } catch {
+      console.error('Failed to unsubscribe');
     } finally {
       setUnsubscribing(null);
     }

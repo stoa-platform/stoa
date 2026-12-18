@@ -4,7 +4,7 @@
 //! - Auth validated on HTTP upgrade (JWT/API key from Authorization header)
 //! - Per-message rate limiting (token bucket per connection)
 //! - Prometheus metrics (active connections, messages, duration, rate-limited)
-//! - Audit logging of frames (opt-in, via tracing at DEBUG level)
+//! - Frame metadata logging (opt-in, via tracing at DEBUG level)
 //!
 //! Route: `GET /ws/:route_id` — looks up backend URL from RouteRegistry,
 //! upgrades to WebSocket, and relays frames bidirectionally.
@@ -267,29 +267,15 @@ fn tungstenite_to_axum(msg: &tokio_tungstenite::tungstenite::Message) -> Option<
     }
 }
 
-fn frame_preview(text: &str) -> String {
-    const LIMIT: usize = 200;
-    if text.len() <= LIMIT {
-        return text.to_string();
-    }
-
-    let mut end = LIMIT;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}...", &text[..end])
-}
-
-/// Audit log an axum WebSocket frame (DEBUG level — opt-in).
+/// Log axum WebSocket frame metadata at DEBUG level.
 fn log_frame(direction: &str, route_id: &str, msg: &Message) {
     match msg {
         Message::Text(text) => {
-            let preview = frame_preview(text);
             debug!(
                 direction,
                 route_id,
                 frame_type = "text",
-                preview,
+                len = text.len(),
                 "WS frame"
             );
         }
@@ -314,7 +300,7 @@ fn log_frame(direction: &str, route_id: &str, msg: &Message) {
     }
 }
 
-/// Audit log a tungstenite WebSocket frame (DEBUG level — opt-in).
+/// Log tungstenite WebSocket frame metadata at DEBUG level.
 fn log_frame_tungstenite(
     direction: &str,
     route_id: &str,
@@ -323,12 +309,11 @@ fn log_frame_tungstenite(
     use tokio_tungstenite::tungstenite::Message as TMsg;
     match msg {
         TMsg::Text(text) => {
-            let preview = frame_preview(text);
             debug!(
                 direction,
                 route_id,
                 frame_type = "text",
-                preview,
+                len = text.len(),
                 "WS frame"
             );
         }
@@ -359,39 +344,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn regression_frame_preview_utf8() {
-        for len in 197..200 {
-            let prefix = "a".repeat(len);
-            assert_eq!(
-                frame_preview(&format!("{prefix}🦀")),
-                format!("{prefix}...")
-            );
-        }
-    }
-
-    #[test]
-    fn regression_frame_preview_ascii() {
-        assert_eq!(frame_preview("hello"), "hello");
-        assert_eq!(
-            frame_preview(&"a".repeat(201)),
-            format!("{}...", "a".repeat(200))
-        );
-    }
-
-    #[test]
-    fn regression_frame_preview_exact_limit() {
-        let text = "é".repeat(100);
-        assert_eq!(frame_preview(&text), text);
-        assert_eq!(frame_preview(&format!("{text}x")), format!("{text}..."));
-    }
-
-    #[test]
-    fn regression_frame_preview_both_directions() {
+    fn regression_ws_text_len_only() {
+        use crate::control_plane::tool_proxy::tests::LogBuffer;
         use tokio_tungstenite::tungstenite::Message as TMsg;
 
+        let logs = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(logs.clone())
+            .finish();
+
         let text = format!("{}é", "a".repeat(199));
-        log_frame("client→backend", "route", &Message::Text(text.clone()));
-        log_frame_tungstenite("backend→client", "route", &TMsg::Text(text.into()));
+        tracing::subscriber::with_default(subscriber, || {
+            log_frame("client→backend", "route", &Message::Text(text.clone()));
+            log_frame_tungstenite("backend→client", "route", &TMsg::Text(text.into()));
+        });
+
+        let captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+        assert_eq!(captured.matches(r#""len":201"#).count(), 2);
+        assert!(!captured.contains(r#""preview""#));
+        assert!(!captured.contains("aaaa"));
+        assert!(!captured.contains('é'));
     }
 
     #[test]

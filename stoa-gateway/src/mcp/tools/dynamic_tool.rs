@@ -424,52 +424,48 @@ impl Tool for DynamicTool {
         }
 
         // Execute request
-        let response = req.send().await.map_err(|e| {
-            if self.outbound_policy.is_some() {
-                warn!(
-                    tool = %self.name,
-                    error = %e.without_url(),
-                    "Dynamic tool HTTP request failed"
-                );
-                ToolError::ExecutionFailed("Upstream HTTP request failed".to_string())
-            } else {
-                warn!(tool = %self.name, error = %e, "Dynamic tool HTTP request failed");
-                ToolError::ExecutionFailed(format!("HTTP request failed: {}", e))
-            }
+        let mut response = req.send().await.map_err(|e| {
+            warn!(
+                tool = %self.name,
+                error = %e.without_url(),
+                "Dynamic tool HTTP request failed"
+            );
+            ToolError::ExecutionFailed("Upstream HTTP request failed".to_string())
         })?;
 
         let status = response.status();
-        let body = response.text().await.map_err(|e| {
-            if self.outbound_policy.is_some() {
-                warn!(
-                    tool = %self.name,
-                    error = %e.without_url(),
-                    "Failed to read dynamic tool response body"
-                );
-                ToolError::ExecutionFailed("Failed to read upstream response body".to_string())
-            } else {
-                ToolError::ExecutionFailed(format!("Failed to read response body: {}", e))
-            }
-        })?;
-
         if !status.is_success() {
-            if self.outbound_policy.is_some() {
-                warn!(
-                    tool = %self.name,
-                    status = status.as_u16(),
-                    "Dynamic tool upstream returned non-success status"
-                );
-                return Err(ToolError::ExecutionFailed(format!(
-                    "Upstream returned HTTP {}",
-                    status.as_u16()
-                )));
+            warn!(
+                tool = %self.name,
+                status = status.as_u16(),
+                "Dynamic tool upstream returned non-success status"
+            );
+            // Keep a bounded diagnostic in debug logs only. A body read failure
+            // must not replace the status already received from the upstream.
+            if tracing::enabled!(tracing::Level::DEBUG) {
+                if let Ok(Some(chunk)) = response.chunk().await {
+                    debug!(
+                        tool = %self.name,
+                        status = status.as_u16(),
+                        body = ?String::from_utf8_lossy(&chunk[..chunk.len().min(512)]),
+                        "Dynamic tool upstream error detail"
+                    );
+                }
             }
             return Err(ToolError::ExecutionFailed(format!(
-                "HTTP {} from {}: {}",
-                status, self.endpoint, body
+                "Upstream returned HTTP {}",
+                status.as_u16()
             )));
         }
 
+        let body = response.text().await.map_err(|e| {
+            warn!(
+                tool = %self.name,
+                error = %e.without_url(),
+                "Failed to read dynamic tool response body"
+            );
+            ToolError::ExecutionFailed("Failed to read upstream response body".to_string())
+        })?;
         Ok(ToolResult::text(body))
     }
 }
@@ -1563,12 +1559,13 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn upstream_redirect_is_not_followed() {
+    async fn regression_upstream_redirect_is_not_followed_or_exposed() {
         let redirect_target = orders_upstream().await;
         let upstream = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::path("/orders"))
             .respond_with(
                 wiremock::ResponseTemplate::new(302)
+                    .set_body_string("internal redirect details")
                     .insert_header("Location", format!("{}/orders", redirect_target.uri())),
             )
             .mount(&upstream)
@@ -1578,7 +1575,10 @@ pub(crate) mod tests {
 
         let result = tool.execute(json!({}), &ctx_with_caller_bearer()).await;
 
-        assert!(result.is_err());
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "Execution failed: Upstream returned HTTP 302"
+        );
         assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
         assert!(redirect_target
             .received_requests()
@@ -2044,7 +2044,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn dynamic_tool_without_outbound_policy_preserves_upstream_error_details() {
+    async fn dynamic_tool_without_outbound_policy_masks_upstream_error() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -2071,15 +2071,57 @@ pub(crate) mod tests {
             .unwrap_err()
             .to_string();
 
-        assert_eq!(
-            err,
-            format!(
-                "Execution failed: HTTP {} from {}: {}",
-                reqwest::StatusCode::BAD_GATEWAY,
-                endpoint,
-                upstream_body
-            )
-        );
+        assert_eq!(err, "Execution failed: Upstream returned HTTP 502");
+        assert!(!err.contains(&endpoint));
+        assert!(!err.contains(upstream_body));
+    }
+
+    #[tokio::test]
+    async fn dynamic_tool_upstream_4xx_never_exposes_body_or_endpoint() {
+        use crate::proxy::outbound_policy::OutboundAddressPolicy;
+
+        let server = wiremock::MockServer::start().await;
+        let body = "internal-order-validation-detail";
+        wiremock::Mock::given(wiremock::matchers::path("/orders"))
+            .respond_with(wiremock::ResponseTemplate::new(422).set_body_string(body))
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let policy = Arc::new(OutboundAddressPolicy::new([server.uri()]));
+        for policy in [None, Some(policy)] {
+            let tool = orders_tool(&server).with_outbound_policy(policy);
+            let err = tool
+                .execute(json!({}), &ctx_for_tenant("t1"))
+                .await
+                .unwrap_err()
+                .to_string();
+
+            assert_eq!(err, "Execution failed: Upstream returned HTTP 422");
+            assert!(!err.contains(&server.uri()));
+            assert!(!err.contains(body));
+        }
+    }
+
+    #[tokio::test]
+    async fn dynamic_tool_success_preserves_upstream_body() {
+        use crate::mcp::tools::ToolContent;
+
+        let server = wiremock::MockServer::start().await;
+        let body = r#"{ "orders": [42] }"#;
+        wiremock::Mock::given(wiremock::matchers::path("/orders"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+
+        let result = orders_tool(&server)
+            .execute(json!({}), &ctx_for_tenant("t1"))
+            .await
+            .unwrap();
+        assert!(matches!(
+            result.content.as_slice(),
+            [ToolContent::Text { text }] if text == body
+        ));
     }
 
     #[tokio::test]

@@ -53,6 +53,13 @@ const statusColors: Record<string, { bg: string; text: string }> = {
   deprecated: { bg: 'bg-red-100 dark:bg-red-900/30', text: 'text-red-700 dark:text-red-400' },
 };
 
+const subscriptionLabels = new Map<MCPServerSubscription['status'], string>([
+  ['active', 'Subscribed'],
+  ['pending', 'Pending'],
+  ['suspended', 'Suspended'],
+  ['revoked', 'Revoked'],
+]);
+
 export function MCPServersPage() {
   const { user, isAuthenticated, accessToken } = useAuth();
   const [searchQuery, setSearchQuery] = useState('');
@@ -290,15 +297,9 @@ export function MCPServersPage() {
                             : 'bg-amber-100 text-amber-700'
                         }`}
                       >
-                        {subscription.status === 'active' ? (
-                          <>
-                            <CheckCircle className="h-3 w-3" /> Subscribed
-                          </>
-                        ) : (
-                          <>
-                            <Clock className="h-3 w-3" /> Pending
-                          </>
-                        )}
+                        {subscription.status === 'active' && <CheckCircle className="h-3 w-3" />}
+                        {subscription.status === 'pending' && <Clock className="h-3 w-3" />}
+                        {subscriptionLabels.get(subscription.status) ?? 'Unknown'}
                       </span>
                     )}
                     <span

@@ -154,14 +154,11 @@ impl HopDetector {
         }
 
         let total_detected = hops.len();
-        let total_latency_ms = {
-            let sum: f64 = hops.iter().filter_map(|h| h.latency_ms).sum();
-            if sum > 0.0 {
-                Some(sum)
-            } else {
-                None
-            }
-        };
+        let total_latency_ms = hops
+            .iter()
+            .filter_map(|h| h.latency_ms)
+            .reduce(|a, b| a + b)
+            .filter(|sum| sum.is_finite() && *sum >= 0.0);
 
         HopChain {
             hops,
@@ -348,6 +345,37 @@ mod tests {
         assert_eq!(chain.hops[0].name, "backend");
         assert_eq!(chain.hops[0].latency_ms, Some(120.5));
         assert!(chain.total_latency_ms.is_some());
+    }
+
+    #[test]
+    fn regression_hop_latency_zero_duration() {
+        let headers = HopHeaders {
+            server_timing: Some("backend;dur=0".to_string()),
+            ..Default::default()
+        };
+        let chain = HopDetector::detect(&headers);
+        assert_eq!(chain.total_latency_ms, Some(0.0));
+    }
+
+    #[test]
+    fn regression_hop_latency_without_measurement() {
+        let headers = HopHeaders {
+            via: Some("1.1 proxy-a".to_string()),
+            ..Default::default()
+        };
+        let chain = HopDetector::detect(&headers);
+        assert_eq!(chain.total_detected, 1);
+        assert_eq!(chain.total_latency_ms, None);
+    }
+
+    #[test]
+    fn regression_hop_latency_mixed_durations() {
+        let headers = HopHeaders {
+            server_timing: Some("gateway;dur=0, backend;dur=12.5".to_string()),
+            ..Default::default()
+        };
+        let chain = HopDetector::detect(&headers);
+        assert_eq!(chain.total_latency_ms, Some(12.5));
     }
 
     #[test]

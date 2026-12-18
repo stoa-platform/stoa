@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.schemas.contract import ContractPolicy
+from src.schemas.mcp_connector import ConnectorDisplayURL
 
 # ============ Export Schemas ============
 
@@ -158,7 +159,7 @@ class ExportedExternalMcpServer(BaseModel):
 
     id: UUID
     name: str
-    base_url: str
+    base_url: ConnectorDisplayURL
     description: str | None = None
     enabled: bool = True
     tools: list[dict] = Field(default_factory=list)

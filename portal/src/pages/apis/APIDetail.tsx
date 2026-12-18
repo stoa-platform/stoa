@@ -71,6 +71,7 @@ export function APIDetail() {
   const [activeTab, setActiveTab] = useState<TabType>('overview');
   const [expandedEndpoints, setExpandedEndpoints] = useState<Set<string>>(new Set());
   const [copiedSpec, setCopiedSpec] = useState(false);
+  const [copySpecFailed, setCopySpecFailed] = useState(false);
   const [isSubscribeModalOpen, setIsSubscribeModalOpen] = useState(false);
   const [subscribeError, setSubscribeError] = useState<string | null>(null);
   const [subscriptionResult, setSubscriptionResult] = useState<SubscribeToAPIResponse | null>(null);
@@ -154,10 +155,19 @@ export function APIDetail() {
   };
 
   const copyOpenAPISpec = async () => {
-    if (openApiSpec) {
+    if (!openApiSpec) return;
+
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard unavailable');
+      }
       await navigator.clipboard.writeText(JSON.stringify(openApiSpec, null, 2));
+      setCopySpecFailed(false);
       setCopiedSpec(true);
       setTimeout(() => setCopiedSpec(false), 2000);
+    } catch {
+      setCopiedSpec(false);
+      setCopySpecFailed(true);
     }
   };
 
@@ -587,6 +597,12 @@ export function APIDetail() {
                     )}
                   </button>
                 </div>
+                {copySpecFailed && (
+                  <p role="alert" className="mb-4 text-sm text-red-600 dark:text-red-400">
+                    Could not copy the OpenAPI specification. Try again or copy the text below
+                    manually.
+                  </p>
+                )}
                 <pre className="bg-neutral-900 text-neutral-100 p-4 rounded-lg overflow-auto max-h-[600px] text-sm">
                   <code>{JSON.stringify(openApiSpec, null, 2)}</code>
                 </pre>

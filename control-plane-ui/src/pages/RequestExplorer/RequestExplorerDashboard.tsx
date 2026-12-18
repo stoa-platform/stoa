@@ -119,7 +119,7 @@ export function RequestExplorerDashboard() {
     }
     for (const r of topEndpoints.data) {
       const reqs = parseFloat(r.value?.[1] || '0');
-      if (reqs < 1) continue;
+      if (!Number.isFinite(reqs) || reqs < 1) continue;
       const key = `${r.metric.method}:${r.metric.path}`;
       const errors = errorMap[key] || 0;
       endpointRows.push({

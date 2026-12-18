@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 # ==============================================================================
 # Agent roles image: multi-stage build onto a distroless runtime (CAB-2703)
@@ -65,8 +65,13 @@ RUN cd /usr/local/lib/python3.12/lib-dynload && \
 # Each package is recorded in status.d with its control fields and md5sums, as
 # in the distroless base. libssl3t64 also keeps its changelogs: the base ships
 # them, and they must match the new md5sums.
-# Versions are pinned to the trixie packages current for this base digest; a
-# Debian update makes the download fail and must be reviewed with the bump.
+# Refresh these pins on a Debian base update or if a version disappears.
+# 1. In a disposable container from the exact Debian digest below, run
+#    apt-get update && apt-cache policy libbz2-1.0 libffi8 liblzma5 libcrypt1 libssl3t64
+# 2. Review the candidates against the distroless runtime to avoid downgrades.
+#    Copy the full versions (including epochs) into apt-get download in both
+#    examples/agent-roles/Dockerfile.agent and deploy/poc-roles-agents/Dockerfile.agent.
+# 3. Rebuild both images with --no-cache and run the PoC and example scenarios.
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime-libs
 WORKDIR /debs
 RUN apt-get update && \

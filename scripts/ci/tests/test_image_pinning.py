@@ -15,6 +15,25 @@ D = "sha256:" + "a" * 64
 
 
 class PinningTests(unittest.TestCase):
+    def test_dockerfile_syntax_requires_literal_digest(self):
+        frontend = "docker/dockerfile:1"
+        for value in (frontend, frontend + "@sha256:abc", frontend + "@sha256:" + "g" * 64,
+                      frontend + "@${DIGEST}", frontend + " # pinned@" + D, ""):
+            with self.subTest(value=value):
+                self.assertEqual(guard.findings("Dockerfile.agent", "# syntax=" + value),
+                                 [(1, "syntax-unpinned")])
+        self.assertFalse(guard.findings("Dockerfile", "# syntax=" + frontend + "@" + D + "\nFROM scratch"))
+        self.assertEqual(guard.findings("Dockerfile", "\ufeff#syntax=" + frontend), [(1, "syntax-unpinned")])
+        self.assertFalse(guard.findings("Dockerfile", "FROM scratch"))
+
+    def test_dockerfile_syntax_context(self):
+        directive = "  #SyNtAx = docker/dockerfile:1"
+        self.assertEqual(guard.findings("build.Dockerfile", directive), [(1, "syntax-unpinned")])
+        self.assertEqual(guard.findings("guide.md", "```dockerfile\n" + directive + "\n```"),
+                         [(2, "syntax-unpinned")])
+        for path in ("example.py", "config.yaml", "guide.md"):
+            self.assertFalse(guard.findings(path, directive))
+
     def test_consumers(self):
         for prefix in ("image: ", "FROM ", "docker" + " run --rm -p example:80 ", "kubectl run app --" + "image="):
             for value in ("nginx", "nginx:latest", "nginx:alpine", "nginx:8.13.4", "ghcr.io/team/app:" + "dev-latest", "${IMAGE}", "${IMAGE:-nginx:latest}", "nginx@sha256:${DIGEST}"):

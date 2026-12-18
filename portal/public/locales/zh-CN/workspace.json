@@ -1,0 +1,10 @@
+{
+  "title": "我的工作区",
+  "subtitle": "管理应用、订阅和合约",
+  "tabs": {
+    "apps": "应用",
+    "subscriptions": "订阅",
+    "contracts": "合约",
+    "approvals": "审批"
+  }
+}

@@ -1,76 +1,58 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import i18n, { LANGUAGE_KEY, ready } from '../../i18n';
+import { renderWithProviders } from '../../test/helpers';
+import { server } from '../../test/mocks/server';
 import { LanguageToggle } from './LanguageToggle';
 
-// Mock react-i18next
-const mockChangeLanguage = vi.fn();
-let mockLanguage = 'en';
+beforeAll(async () => {
+  await ready;
+  server.listen();
+  server.use(
+    http.get('*/locales/:language/:file', ({ params }) =>
+      HttpResponse.json(
+        JSON.parse(readFileSync(`public/locales/${params.language}/${params.file}`, 'utf8'))
+      )
+    )
+  );
+});
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-    i18n: {
-      get language() {
-        return mockLanguage;
-      },
-      changeLanguage: mockChangeLanguage,
-    },
-  }),
-}));
-
-// Mock i18n module
-vi.mock('../../i18n', () => ({
-  LANGUAGE_KEY: 'stoa:language',
-  loadNamespace: vi.fn(),
-}));
+afterAll(() => {
+  server.close();
+  localStorage.removeItem(LANGUAGE_KEY);
+});
 
 describe('LanguageToggle', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockLanguage = 'en';
-    localStorage.clear();
-  });
-
-  it('should render with current language label', () => {
-    render(<LanguageToggle />);
-
-    expect(screen.getByText('EN')).toBeInTheDocument();
-    expect(screen.getByLabelText('Switch language (current: EN)')).toBeInTheDocument();
-  });
-
-  it('should show FR when language is French', () => {
-    mockLanguage = 'fr';
-    render(<LanguageToggle />);
-
-    expect(screen.getByText('FR')).toBeInTheDocument();
-  });
-
-  it('should toggle to French when clicking from English', async () => {
+  it('preloads every namespace before switching and persists each language in order', async () => {
     const user = userEvent.setup();
-    render(<LanguageToggle />);
+    const namespaces = ['common', 'onboarding', 'catalog', 'workspace', 'apps', 'usage'];
+    const missing: string[] = [];
+    const checkBundles = (language: string) => {
+      for (const ns of namespaces) {
+        if (!i18n.hasResourceBundle(language, ns)) missing.push(`${language}/${ns}`);
+      }
+    };
+    i18n.on('languageChanged', checkBundles);
+    renderWithProviders(<LanguageToggle />);
+    const button = screen.getByRole('button', { name: 'Switch language (current: EN)' });
+    expect(button).toHaveTextContent('EN');
+    expect(button.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
 
-    await user.click(screen.getByLabelText('Switch language (current: EN)'));
-
-    expect(mockChangeLanguage).toHaveBeenCalledWith('fr');
-    expect(localStorage.getItem('stoa:language')).toBe('fr');
-  });
-
-  it('should toggle to English when clicking from French', async () => {
-    mockLanguage = 'fr';
-    const user = userEvent.setup();
-    render(<LanguageToggle />);
-
-    await user.click(screen.getByLabelText('Switch language (current: FR)'));
-
-    expect(mockChangeLanguage).toHaveBeenCalledWith('en');
-    expect(localStorage.getItem('stoa:language')).toBe('en');
-  });
-
-  it('should have a globe icon', () => {
-    render(<LanguageToggle />);
-
-    const button = screen.getByRole('button');
-    expect(button).toBeInTheDocument();
+    for (const [language, label] of [
+      ['fr', 'FR'],
+      ['zh-CN', 'ZH'],
+      ['en', 'EN'],
+    ]) {
+      await user.click(button);
+      await screen.findByRole('button', { name: `Switch language (current: ${label})` });
+      expect(button).toHaveTextContent(label);
+      expect(i18n.resolvedLanguage).toBe(language);
+      expect(localStorage.getItem(LANGUAGE_KEY)).toBe(language);
+      expect(missing).toEqual([]);
+    }
+    i18n.off('languageChanged', checkBundles);
   });
 });

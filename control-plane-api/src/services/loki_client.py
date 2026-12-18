@@ -181,18 +181,16 @@ class LokiClient:
     def _extract_log_entries(self, data: dict) -> list[dict[str, Any]]:
         """Extract log entries from Loki response."""
         entries = []
-        try:
-            for stream in data.get("result", []):
-                stream_labels = stream.get("stream", {})
-                for value in stream.get("values", []):
+        for stream in data.get("result", []):
+            stream_labels = stream.get("stream", {})
+            for value in stream.get("values", []):
+                try:
                     timestamp_ns, log_line = value
-                    entries.append({
-                        "timestamp": datetime.utcfromtimestamp(int(timestamp_ns) / 1e9),
-                        "raw": log_line,
-                        "labels": stream_labels,
-                    })
-        except Exception as e:
-            logger.warning(f"Error extracting log entries: {e}")
+                    timestamp = datetime.utcfromtimestamp(int(timestamp_ns) / 1e9)
+                except (TypeError, ValueError, OverflowError, OSError):
+                    logger.debug("Skipping malformed Loki entry")
+                    continue
+                entries.append({"timestamp": timestamp, "raw": log_line, "labels": stream_labels})
         return entries
 
     def _format_call_entries(self, entries: list[dict]) -> list[dict[str, Any]]:

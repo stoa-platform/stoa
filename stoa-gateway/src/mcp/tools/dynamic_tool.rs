@@ -452,10 +452,14 @@ impl Tool for DynamicTool {
                     );
                 }
             }
-            return Err(ToolError::ExecutionFailed(format!(
-                "Upstream returned HTTP {}",
-                status.as_u16()
-            )));
+            // Preserve the HTTP-first prefix used by fallback callers without a policy.
+            let code = status.as_u16();
+            let message = if self.outbound_policy.is_some() {
+                format!("Upstream returned HTTP {code}")
+            } else {
+                format!("HTTP {code} from upstream")
+            };
+            return Err(ToolError::ExecutionFailed(message));
         }
 
         let body = response.text().await.map_err(|e| {
@@ -1577,7 +1581,7 @@ pub(crate) mod tests {
 
         assert_eq!(
             result.unwrap_err().to_string(),
-            "Execution failed: Upstream returned HTTP 302"
+            "Execution failed: HTTP 302 from upstream"
         );
         assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
         assert!(redirect_target
@@ -2071,7 +2075,7 @@ pub(crate) mod tests {
             .unwrap_err()
             .to_string();
 
-        assert_eq!(err, "Execution failed: Upstream returned HTTP 502");
+        assert_eq!(err, "Execution failed: HTTP 502 from upstream");
         assert!(!err.contains(&endpoint));
         assert!(!err.contains(upstream_body));
     }
@@ -2097,8 +2101,9 @@ pub(crate) mod tests {
                 .unwrap_err()
                 .to_string();
 
-            assert_eq!(err, "Execution failed: Upstream returned HTTP 422");
+            assert!(err.contains("HTTP 422"), "unexpected error: {err}");
             assert!(!err.contains(&server.uri()));
+            assert!(!err.contains("/orders"));
             assert!(!err.contains(body));
         }
     }

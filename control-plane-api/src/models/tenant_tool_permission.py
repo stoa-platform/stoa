@@ -23,15 +23,11 @@ class TenantToolPermission(Base):
 
     __tablename__ = "tenant_tool_permissions"
 
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    mcp_server_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), nullable=False, index=True
-    )
+    mcp_server_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
     tool_name: Mapped[str] = mapped_column(String(255), nullable=False)
-    allowed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    allowed: Mapped[bool] = mapped_column(Boolean, nullable=False)
 
     # Audit fields
     created_by: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -56,7 +52,4 @@ class TenantToolPermission(Base):
     )
 
     def __repr__(self) -> str:
-        return (
-            f"<TenantToolPermission tenant={self.tenant_id} "
-            f"tool={self.tool_name} allowed={self.allowed}>"
-        )
+        return f"<TenantToolPermission tenant={self.tenant_id} tool={self.tool_name} allowed={self.allowed}>"

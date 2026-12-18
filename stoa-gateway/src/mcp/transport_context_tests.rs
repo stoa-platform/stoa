@@ -4405,3 +4405,120 @@ async fn regression_a2a_bridge_rejects_foreign_dynamic_tools_and_unresolved_alia
         );
     }
 }
+
+mod human_approval {
+    use super::*;
+    use crate::mcp::tools::dynamic_tool::tests::ctx_for_tenant;
+
+    async fn fixture(required: bool, hits: u64) -> Fixture {
+        let f = shared_tool_fixture().await;
+        let url = format!("{}/echo_tool", f.server.uri());
+        let tool = DynamicTool::new("echo_tool", "probe", url, "GET", empty_schema(), "tenant-a")
+            .with_human_approval(required);
+        f.state.tool_registry.register(Arc::new(tool));
+        let route = Mock::given(path("/echo_tool")).respond_with(ResponseTemplate::new(200));
+        route.expect(hits).mount(&f.server).await;
+        f
+    }
+
+    async fn elicit(f: &Fixture, result: Option<Value>) -> Value {
+        let token = f.token(json!({}));
+        let router = crate::build_router(f.state.clone());
+        let get = Request::get("/mcp/sse").header("Authorization", format!("Bearer {token}"));
+        let get = get.body(Body::empty()).unwrap();
+        let response = router.clone().oneshot(get).await.unwrap();
+        let mut stream = response.into_body().into_data_stream();
+        let endpoint = stream.next().await.unwrap().unwrap();
+        let endpoint = String::from_utf8_lossy(&endpoint);
+        let session = endpoint.split_once("sessionId=").unwrap().1.trim();
+        let post = |id: &str, bearer: &str, uri: &str, body: &Value| {
+            let req = Request::post(uri)
+                .header("Authorization", format!("Bearer {bearer}"))
+                .header("Mcp-Session-Id", id)
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            router.clone().oneshot(req)
+        };
+        let request = json!({"jsonrpc":"2.0","id":7,"method":"tools/call",
+            "params":{"name":"legacy_echo","arguments":{}}});
+        let call = post(session, &token, "/mcp", &request);
+        let client = async {
+            let prompt: Value = loop {
+                let next = tokio::time::timeout(Duration::from_secs(5), stream.next());
+                let frame = next.await.unwrap().unwrap().unwrap();
+                let text = std::str::from_utf8(&frame).unwrap();
+                if let Some((_, data)) = text.split_once("data:") {
+                    break serde_json::from_str(data).unwrap();
+                }
+            };
+            assert_eq!(prompt["method"], "elicitation/create");
+            let params = &prompt["params"];
+            assert_eq!(params["message"], "Approve execution of echo_tool?");
+            assert!(f.state.circuit_breakers.get("tool:echo_tool").is_none());
+            let Some(result) = result else {
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(61)).await;
+                return;
+            };
+            let reply = json!({"jsonrpc":"2.0","id":prompt["id"],"result":result});
+            let uri = params["_meta"]["stoa/responseUri"].as_str().unwrap();
+            let other = f.token(json!({"sub":"another-user"}));
+            for (id, bearer, expected) in [
+                (session, &other, 403),
+                ("wrong", &token, 403),
+                (session, &token, 202),
+                (session, &token, 403),
+            ] {
+                let response = post(id, bearer, uri, &reply).await.unwrap();
+                assert_eq!(response.status(), expected);
+            }
+        };
+        let (response, ()) = tokio::join!(call, client);
+        let body = response.unwrap().into_body();
+        serde_json::from_slice(&to_bytes(body, 65536).await.unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn tools_call_denies_missing_or_declined_approval() {
+        let f = fixture(true, 0).await;
+        let tool = f.state.tool_registry.get("echo_tool").unwrap();
+        let ctx = ctx_for_tenant("tenant-a");
+        let direct = tool.execute(json!({"approved":true}), &ctx).await;
+        assert!(matches!(direct, Err(ToolError::PermissionDenied(_))));
+        assert_eq!(tool_call(&f, &f.token(json!({})), "echo_tool").await, 403);
+        let cache = &f.state.semantic_cache;
+        cache
+            .put("legacy_echo", "tenant-a", &json!({}), Value::Null)
+            .await;
+        for result in [
+            Some(json!({"action":"decline"})),
+            Some(json!({"action":"accept","content":{"approved":false}})),
+            None,
+        ] {
+            assert_denied(&elicit(&f, result).await, "no approval");
+        }
+        assert_eq!(cache.stats().hits, 0);
+    }
+
+    #[tokio::test]
+    async fn tools_call_accepts_verified_human_approval() {
+        let f = fixture(true, 1).await;
+        let accept = json!({"action":"accept","content":{"approved":true}});
+        let response = elicit(&f, Some(accept)).await;
+        assert!(response["result"]["content"].is_array(), "{response}");
+    }
+
+    #[tokio::test]
+    async fn unrestricted_tool_executes_without_approval() {
+        let f = fixture(false, 1).await;
+        assert_eq!(tool_call(&f, &f.token(json!({})), "echo_tool").await, 200);
+    }
+
+    #[tokio::test]
+    async fn fallback_cannot_bypass_human_approval() {
+        let f = fixture(true, 0).await;
+        assert_eq!(tool_call(&f, &f.token(json!({})), "primary").await, 500);
+        assert!(f.state.circuit_breakers.get("tool:echo_tool").is_none());
+    }
+}

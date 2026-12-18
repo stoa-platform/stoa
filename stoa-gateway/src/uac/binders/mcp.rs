@@ -219,6 +219,12 @@ impl McpBinder {
                     &contract.tenant_id,
                 )
                 .with_action(action)
+                .with_human_approval(
+                    endpoint
+                        .llm
+                        .as_ref()
+                        .is_some_and(|llm| llm.requires_human_approval),
+                )
                 .with_annotations(ToolAnnotations::from_action(action))
                 .with_credential_store(self.credential_store.clone())
                 .with_outbound_policy(self.outbound_policy.clone());
@@ -395,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn test_generate_definitions_description_uses_llm_metadata() {
+    fn binder_propagates_human_approval_requirement() {
         let mut contract = sample_contract();
         contract.endpoints[1].llm = Some(EndpointLlm {
             summary: "Delete a payment.".to_string(),
@@ -420,6 +426,11 @@ mod tests {
             .description
             .contains("Requires human approval: true"));
         assert!(defs[1].description.contains("HUMAN APPROVAL REQUIRED"));
+
+        let tools = McpBinder::new(Arc::default()).create_dynamic_tools(&contract);
+        assert!(tools[1].requires_human_approval());
+        assert!(!tools[0].requires_human_approval());
+        assert_eq!(tools[1].description(), defs[1].description);
     }
 
     #[test]

@@ -17,6 +17,7 @@ pub mod proxy_tool;
 pub mod stoa_tools;
 pub mod validation;
 
+use super::elicitation::HumanApproval;
 use crate::resilience::CircuitBreaker;
 use crate::uac::Action;
 
@@ -272,6 +273,19 @@ pub trait Tool: Send + Sync {
             Some(_) => format!("tool:{}", self.name()),
             None => format!("tool:{}:{}", self.name(), ctx.tenant_id),
         }
+    }
+
+    fn requires_human_approval(&self) -> bool {
+        false
+    }
+
+    async fn execute_with_approval(
+        &self,
+        args: Value,
+        ctx: &ToolContext,
+        _approval: Option<HumanApproval>,
+    ) -> Result<ToolResult, ToolError> {
+        self.execute(args, ctx).await
     }
 
     /// Execute the tool with given arguments

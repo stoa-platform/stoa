@@ -30,7 +30,14 @@ export function ExecutionHistoryPage() {
   const [dateFrom, setDateFrom] = useState<string>('');
   const [dateTo, setDateTo] = useState<string>('');
 
-  const { data: executions, isLoading } = useExecutions({
+  const {
+    data: executions,
+    isLoading,
+    isError,
+    isFetched,
+    isFetching,
+    refetch,
+  } = useExecutions({
     page,
     page_size: 20,
     status: statusFilter || undefined,
@@ -41,6 +48,9 @@ export function ExecutionHistoryPage() {
   });
   const { data: taxonomy } = useExecutionTaxonomy();
 
+  // A retry without cached data returns to loading after the first failed fetch.
+  const isRetrying = isLoading && isFetched;
+  const showError = (isError || isRetrying) && !executions?.items.length;
   const totalPages = executions ? Math.ceil(executions.total / executions.page_size) : 0;
   const hasActiveFilters = statusFilter || categoryFilter || apiNameFilter || dateFrom || dateTo;
 
@@ -171,7 +181,19 @@ export function ExecutionHistoryPage() {
 
       {/* Executions Table */}
       <div className="bg-white dark:bg-neutral-800 rounded-lg shadow dark:shadow-none overflow-hidden">
-        {isLoading ? (
+        {showError ? (
+          <div role="alert" data-testid="execution-history-error" className="p-8 text-center">
+            <p className="text-red-700 dark:text-red-400">Failed to load execution history.</p>
+            <button
+              type="button"
+              onClick={() => refetch()}
+              disabled={isFetching}
+              className="mt-3 rounded bg-blue-700 px-3 py-2 text-sm text-white hover:bg-blue-800 disabled:opacity-50"
+            >
+              Retry
+            </button>
+          </div>
+        ) : isLoading ? (
           <div className="p-8 text-center text-neutral-500 dark:text-neutral-400">Loading...</div>
         ) : !executions || executions.items.length === 0 ? (
           <div className="p-8 text-center text-neutral-500 dark:text-neutral-400">

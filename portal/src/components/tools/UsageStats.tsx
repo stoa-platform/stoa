@@ -106,7 +106,7 @@ export function UsageStats({ stats, className = '' }: UsageStatsProps) {
     errorCount: 0,
   };
 
-  const hasStats = displayStats.callsThisMonth && displayStats.callsThisMonth > 0;
+  const hasStats = (displayStats.callsThisMonth ?? 0) > 0;
 
   return (
     <div

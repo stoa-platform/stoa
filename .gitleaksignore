@@ -1,2 +1,50 @@
-# Reviewed synthetic fixtures; exact no-git Gitleaks fingerprints only.
-# Negative JWT test: wrong issuer/signing key, expected response is rejection.
+# Reviewed findings for working tree scans (path:rule:line).
+
+# Invalid PEM inputs and synthetic API keys for masking, rate limits and subscriptions.
+control-plane-api/tests/test_jwks_utils.py:private-key:72
+control-plane-api/tests/test_pii_masking.py:stripe-access-token:71
+control-plane-api/tests/test_pii_masking.py:stripe-access-token:72
+control-plane-api/tests/test_pii_patterns.py:stripe-access-token:74
+control-plane-api/tests/test_policy_artifact_signer.py:private-key:86
+control-plane-api/tests/test_rate_limit.py:stripe-access-token:74
+control-plane-api/tests/test_subscriptions.py:generic-api-key:503
+
+# Mock OAuth session and token redaction inputs and assertions.
+control-plane-api/tests/test_regression_cab_1790_non_dcr.py:hardcoded-client-secret:79
+control-plane-api/tests/test_regression_cp1_token_leak.py:github-pat:42
+control-plane-api/tests/test_regression_cp1_token_leak.py:gitlab-pat:318
+control-plane-api/tests/test_regression_cp1_token_leak.py:gitlab-pat:321
+control-plane-api/tests/test_regression_cp1_token_leak.py:github-pat:328
+control-plane-api/tests/test_regression_cp1_token_leak.py:github-pat:331
+control-plane-api/tests/test_regression_cp1_token_leak.py:github-oauth:349
+control-plane-api/tests/test_regression_cp1_token_leak.py:github-oauth:353
+
+# Invalid bearer token, local health check default and synthetic signing key.
+stoa-gateway/tests/e2e/test-auth.sh:curl-auth-header:36
+stoa-gateway/tests/e2e/test-health.sh:shell-password-default:7
+stoa-gateway/tests/fixtures/signing.rs:private-key:2
+
+# Sample review cost and load test documentation placeholder.
+tests/fixtures/council/conformance-diff.patch:financial-data:10
+tests/load/README.md:hardcoded-client-secret:134
+
+# Demo refund amounts and documented demo client settings.
+docs/internal/demo/demo-stable-2026-04-25.md:hardcoded-client-secret:22
+docs/internal/demo/demo-stable-2026-04-25.md:hardcoded-client-secret:58
+examples/agent-roles/scripts/agent_demo_client.py:financial-data:24
+examples/agent-roles/scripts/agent_demo_client.py:financial-data:25
+examples/agent-roles/scripts/agent_demo_client.py:financial-data:27
+
+# Demo requests with an invalid token and a default gateway login.
+scripts/demo/opensearch-live-demo.sh:curl-auth-header:154
+scripts/demo/smoke-test-production.sh:curl-auth-user:173
+
+# Local traffic generator defaults and commented configuration examples.
+scripts/traffic/docker-entrypoint.sh:shell-password-default:14
+scripts/traffic/local-traffic-seed.sh:shell-password-default:56
+scripts/traffic/local-traffic-seed.sh:shell-password-default:59
+scripts/traffic/local-traffic-seed.sh:shell-password-default:61
+scripts/traffic/local-traffic-seed.sh:shell-password-default:93
+scripts/traffic/seed-common.sh:shell-password-default:37
+scripts/traffic/seed.conf:hardcoded-client-secret:29
+scripts/traffic/seed.conf:hardcoded-client-secret:31

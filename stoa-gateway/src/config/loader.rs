@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 use tracing::info;
 
+use super::path_safety::is_path_outside_safe_prefixes;
 use super::Config;
 
 /// Errors returned by [`Config::load`] / [`Config::validate`].
@@ -470,10 +471,13 @@ impl Config {
         if let Some(ref p) = self.policy_path {
             super::path_safety::warn_if_unsafe("policy_path", p);
         }
-        if let Some(ref p) = self.policy_trust_jwks_file {
+        for (field, path) in [
+            ("policy_trust_jwks_file", &self.policy_trust_jwks_file),
+            ("source_rights_jwks_file", &self.source_rights_jwks_file),
+        ] {
             // Field only: the trust key set location never reaches the logs.
-            if super::path_safety::is_path_outside_safe_prefixes(p) {
-                tracing::warn!(field = "policy_trust_jwks_file", "outside safe prefixes");
+            if path.as_deref().is_some_and(is_path_outside_safe_prefixes) {
+                tracing::warn!(field, "outside safe prefixes");
             }
         }
         if let Some(ref p) = self.ip_blocklist_file {
@@ -593,6 +597,7 @@ mod tests {
         let path = "/srv/synthetic-mount/trust-keys.json";
         let config = Config {
             policy_trust_jwks_file: Some(path.to_string()),
+            source_rights_jwks_file: Some(path.to_string()),
             ..Config::default()
         };
         let logs = LogBuffer::default();
@@ -603,6 +608,7 @@ mod tests {
         tracing::subscriber::with_default(subscriber, || config.validate().unwrap());
         let captured = String::from_utf8(logs.0.lock().clone()).unwrap();
         assert!(captured.contains("policy_trust_jwks_file"), "{captured}");
+        assert!(captured.contains("source_rights_jwks_file"), "{captured}");
         assert!(!captured.contains(path), "{captured}");
         assert!(!format!("{config:?}").contains(path));
     }

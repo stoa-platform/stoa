@@ -401,6 +401,7 @@ impl Default for Config {
             policy_enabled: default_policy_enabled(),
             policy_boot_tenants: Vec::new(),
             policy_trust_jwks_file: None,
+            source_rights_jwks_file: None,
             policy_expected_issuer: default_policy_expected_issuer(),
             policy_audience: default_policy_audience(),
             log_level: default_log_level(),

@@ -1,18 +1,18 @@
 #!/bin/bash
 # Configure ArgoCD with Git repository (GitLab or GitHub)
-# Supports GIT_PROVIDER=gitlab (default) or GIT_PROVIDER=github
+# Supports GIT_PROVIDER=github (default) or GIT_PROVIDER=gitlab
 set -e
 
 NAMESPACE="argocd"
-GIT_PROVIDER="${GIT_PROVIDER:-gitlab}"
+GIT_PROVIDER="${GIT_PROVIDER:-github}"
 
 echo "=== Configuring ArgoCD Git Integration (provider: ${GIT_PROVIDER}) ==="
 
 if [ "$GIT_PROVIDER" = "github" ]; then
   # GitHub configuration
-  GITHUB_ORG="${GITHUB_ORG:-stoa-platform}"
-  GITHUB_GITOPS_REPO="${GITHUB_GITOPS_REPO:-stoa-gitops}"
-  GIT_REPO="https://github.com/${GITHUB_ORG}/${GITHUB_GITOPS_REPO}.git"
+  GITHUB_GITOPS_OWNER="${GITHUB_GITOPS_OWNER:-caboulicam}"
+  GITHUB_GITOPS_REPO="${GITHUB_GITOPS_REPO:-stoa-infra}"
+  GIT_REPO="https://github.com/${GITHUB_GITOPS_OWNER}/${GITHUB_GITOPS_REPO}.git"
 
   if [ -z "$GITHUB_TOKEN" ]; then
     echo "Error: GITHUB_TOKEN environment variable not set"
@@ -24,12 +24,11 @@ if [ "$GIT_PROVIDER" = "github" ]; then
   GIT_PASSWORD="${GITHUB_TOKEN}"
   SECRET_NAME="github-repo-creds"
 else
-  # GitLab configuration (default)
-  GIT_REPO="https://gitlab.com/cab6961310/stoa-gitops.git"
+  GIT_REPO="https://gitlab.com/${GITLAB_GITOPS_PROJECT_PATH:?Set GITLAB_GITOPS_PROJECT_PATH for GitLab}.git"
 
   if [ -z "$GITLAB_TOKEN" ]; then
     echo "Error: GITLAB_TOKEN environment variable not set"
-    echo "Usage: GITLAB_TOKEN=glpat-xxx ./setup-argocd-git.sh"
+    echo "Set GIT_PROVIDER=gitlab, GITLAB_GITOPS_PROJECT_PATH and GITLAB_TOKEN."
     exit 1
   fi
 
@@ -57,7 +56,7 @@ cat <<EOF | kubectl apply -f -
 apiVersion: v1
 kind: Secret
 metadata:
-  name: stoa-gitops-repo
+  name: stoa-infra-repo
   namespace: ${NAMESPACE}
   labels:
     argocd.argoproj.io/secret-type: repository

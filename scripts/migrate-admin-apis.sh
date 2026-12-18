@@ -1,9 +1,9 @@
 #!/bin/bash
 # migrate-admin-apis.sh
-# Migrate admin APIs from stoa-gitops/webmethods to stoa-catalog/tenants/stoa-platform
+# Migrate admin APIs from the legacy webMethods directory to stoa-catalog/tenants/stoa-platform
 #
 # Usage:
-#   ./migrate-admin-apis.sh --gitops-dir=/path/to/stoa-gitops --catalog-dir=/path/to/stoa-catalog
+#   ./migrate-admin-apis.sh --gitops-dir=/path/to/legacy-checkout --catalog-dir=/path/to/stoa-catalog
 #   ./migrate-admin-apis.sh --dry-run  # Simulate without changes
 
 set -euo pipefail
@@ -40,7 +40,7 @@ while [[ $# -gt 0 ]]; do
             echo "Usage: $0 [OPTIONS]"
             echo ""
             echo "Options:"
-            echo "  --gitops-dir=PATH   Path to stoa-gitops repository"
+            echo "  --gitops-dir=PATH   Path to the legacy checkout containing webmethods/"
             echo "  --catalog-dir=PATH  Path to stoa-catalog repository"
             echo "  --dry-run           Simulate without making changes"
             echo "  -h, --help          Show this help message"
@@ -209,11 +209,11 @@ metadata:
   version: "1.0"
   labels:
     managed-by: gitops
-    migrated-from: stoa-gitops
+    migrated-from: legacy-gitops
 
 spec:
   displayName: $api_name
-  description: "Migrated from stoa-gitops/webmethods/apis"
+  description: "Migrated from the legacy webmethods/apis directory"
   status: published
   category: platform
 
@@ -257,7 +257,7 @@ $(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
 ## What Changed
 
-1. Admin APIs moved from \`stoa-gitops/webmethods/apis/\` to \`stoa-catalog/tenants/stoa-platform/apis/\`
+1. Admin APIs moved from the legacy \`webmethods/apis/\` to \`stoa-catalog/tenants/stoa-platform/apis/\`
 2. New \`tenant.yaml\` with \`portalVisibility: internal\` controls portal visibility
 3. Single source of truth: \`stoa-catalog\` repository
 

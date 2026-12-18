@@ -162,7 +162,8 @@ describe('regression/CAB-3045', () => {
       await act(() => result.current.mutateAsync(application.id));
 
       expect(client.getQueryState(inactive)?.isInvalidated).toBe(true);
-      for (const key of [staging, detail, unrelated]) {
+      expect(client.getQueryState(detail)).toBeUndefined();
+      for (const key of [staging, unrelated]) {
         expect(client.getQueryState(key)?.isInvalidated).toBe(false);
       }
     });

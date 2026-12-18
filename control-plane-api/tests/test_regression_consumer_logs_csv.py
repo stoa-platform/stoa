@@ -8,8 +8,33 @@ from unittest.mock import patch
 
 import pytest
 
+from src.schemas.logs import LogQueryParams, LogQueryResponse
 from src.services.consumer_logs_service import get_consumer_logs_service
 from src.services.loki_client import loki_client
+
+
+async def _query_logs(params: LogQueryParams) -> LogQueryResponse:
+    service = get_consumer_logs_service("acme")
+    with patch.object(loki_client, "get_recent_calls", return_value=[]) as calls:
+        result = await service.query_logs("user-1", "acme", params)
+    assert calls.await_args.kwargs["from_date"] == result.time_range_start
+    assert calls.await_args.kwargs["to_date"] == result.time_range_end
+    return result
+
+
+async def test_regression_consumer_logs_historical_end_time() -> None:
+    end = datetime(2025, 1, 1, 12, tzinfo=UTC)
+    result = await _query_logs(LogQueryParams(end_time=end))
+    assert result.time_range_start == end - timedelta(hours=1)
+    assert result.time_range_end == end
+
+
+async def test_regression_consumer_logs_preserves_explicit_start() -> None:
+    end = datetime(2025, 1, 1, 12, tzinfo=UTC)
+    start = end - timedelta(hours=3)
+    result = await _query_logs(LogQueryParams(start_time=start, end_time=end))
+    assert result.time_range_start == start
+    assert result.time_range_end == end
 
 
 async def _export_entry(**fields: object) -> csv.DictReader:

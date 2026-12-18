@@ -170,6 +170,11 @@ def findings(path, source):
                 fence = None
             stages.clear()
         docker_context = dockerfile_path(path) or bool(fence and fence[2] in {"dockerfile", "docker"})
+        if docker_context:
+            # BuildKit uses the first token as the frontend, even with trailing arguments.
+            syntax = re.match(r"^\ufeff?\s*#\s*syntax\s*=\s*(\S*)", line, re.I)
+            if syntax and not DIGEST.fullmatch(syntax[1]):
+                add(index, "syntax-unpinned")
         match = KEY.match(line)
         if match:
             indent, key, value = match.groups()

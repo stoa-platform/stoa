@@ -147,12 +147,7 @@ impl GitHubClient {
             .send()
             .await?;
 
-        if !response.status().is_success() {
-            let status = response.status().as_u16();
-            let message = response.text().await.unwrap_or_default();
-            error!(status, %message, "GitHub API error fetching file");
-            return Err(GitHubError::Api { status, message });
-        }
+        Self::check_status(response.status(), "Failed to fetch file content")?;
 
         let entry: ContentsEntry = response.json().await?;
         self.decode_content(&entry, path)
@@ -183,12 +178,7 @@ impl GitHubClient {
             .send()
             .await?;
 
-        if !response.status().is_success() {
-            let status = response.status().as_u16();
-            let message = response.text().await.unwrap_or_default();
-            error!(status, %message, "GitHub API error listing files");
-            return Err(GitHubError::Api { status, message });
-        }
+        Self::check_status(response.status(), "Failed to list files")?;
 
         let entries: Vec<ContentsEntry> = response.json().await?;
         let files = entries
@@ -216,12 +206,7 @@ impl GitHubClient {
             .send()
             .await?;
 
-        if !response.status().is_success() {
-            let status = response.status().as_u16();
-            let message = response.text().await.unwrap_or_default();
-            error!(status, %message, "GitHub API error fetching repo info");
-            return Err(GitHubError::Api { status, message });
-        }
+        Self::check_status(response.status(), "Failed to fetch repository info")?;
 
         let info: RepoInfo = response.json().await?;
         info!(repo = %info.full_name, default_branch = %info.default_branch, "Fetched repo info");
@@ -264,12 +249,7 @@ impl GitHubClient {
             .send()
             .await?;
 
-        if !response.status().is_success() {
-            let status = response.status().as_u16();
-            let message = response.text().await.unwrap_or_default();
-            error!(status, %message, "GitHub API error creating webhook");
-            return Err(GitHubError::Api { status, message });
-        }
+        Self::check_status(response.status(), "Failed to create webhook")?;
 
         let hook: WebhookInfo = response.json().await?;
         info!(id = hook.id, "GitHub webhook created");
@@ -280,6 +260,19 @@ impl GitHubClient {
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
+
+    fn check_status(status: reqwest::StatusCode, message: &'static str) -> Result<(), GitHubError> {
+        if status.is_success() {
+            return Ok(());
+        }
+
+        let status = status.as_u16();
+        error!(status, "GitHub API error: {message}");
+        Err(GitHubError::Api {
+            status,
+            message: message.to_owned(),
+        })
+    }
 
     fn auth_header(&self) -> String {
         format!("Bearer {}", self.token)
@@ -310,6 +303,80 @@ impl GitHubClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control_plane::tool_proxy::tests::LogBuffer;
+    use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+
+    async fn assert_api_error<T: std::fmt::Debug>(
+        expected_status: u16,
+        expected_message: &str,
+        request: impl AsyncFnOnce(GitHubClient) -> Result<T, GitHubError>,
+    ) {
+        const MARKER: &str = "github-upstream-body-marker";
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(expected_status).set_body_string(MARKER))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = GitHubClient::with_base_url("tok", "org", server.uri()).unwrap();
+
+        let logs = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(logs.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let error = request(client).await.unwrap_err();
+
+        let captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+        let status_field = format!("status={expected_status}");
+        assert!(captured
+            .lines()
+            .any(|line| line.contains(expected_message) && line.contains(&status_field)));
+        assert!(!captured.contains(MARKER));
+        assert!(!error.to_string().contains(MARKER));
+        assert!(!format!("{error:?}").contains(MARKER));
+        let GitHubError::Api { status, message } = error else {
+            panic!("expected a GitHub API error");
+        };
+        assert_eq!(status, expected_status);
+        assert_eq!(message, expected_message);
+    }
+
+    #[tokio::test]
+    async fn regression_get_file_content_omits_response_body() {
+        assert_api_error(404, "Failed to fetch file content", async |client| {
+            client.get_file_content("repo", "file.txt", "main").await
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn regression_list_files_omits_response_body() {
+        assert_api_error(403, "Failed to list files", async |client| {
+            client.list_files("repo", "dir", "main").await
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn regression_get_repo_info_omits_response_body() {
+        assert_api_error(502, "Failed to fetch repository info", async |client| {
+            client.get_repo_info("repo").await
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn regression_create_webhook_omits_response_body() {
+        assert_api_error(422, "Failed to create webhook", async |client| {
+            client
+                .create_webhook("repo", "https://example.com/hook", "test", &["push"])
+                .await
+        })
+        .await;
+    }
 
     #[test]
     fn test_client_new_strips_trailing_slash() {

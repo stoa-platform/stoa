@@ -31,6 +31,7 @@ use crate::federation::context::allows_tool_call as federation_allows_tool_call;
 use crate::federation::FederationCache;
 use crate::guardrails::{GuardrailMetricDecision, GuardrailMetricEvent, GuardrailPolicyStore};
 use crate::mcp::tools::{record_tool_result, Tool, ToolContext, ToolDefinition, ToolRegistry};
+use crate::mcp::{elicitation, pending_requests::ServerRequestResult};
 use crate::metering::{
     cost::compute_cost, ErrorSnapshot, EventStatus, GatewaySnapshot, MeteringProducerTrait,
     ToolCallEvent,
@@ -473,6 +474,10 @@ impl FallbackAuthorizer for FallbackRequestAuthorizer<'_> {
         tool: &dyn Tool,
         ctx: &ToolContext,
     ) -> Result<(), String> {
+        // Approval of the primary operation never covers an alternate target.
+        if tool.requires_human_approval() {
+            return Err("Human approval required".into());
+        }
         self.auth
             .check_tool_allowlists(self.state, requested, tool.name())
             .await?;
@@ -614,6 +619,17 @@ pub struct RestToolInvokeRequest {
     pub arguments: Value,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum InvokeMessage {
+    Call(RestToolInvokeRequest),
+    Reply {
+        jsonrpc: String,
+        id: String,
+        result: Value,
+    },
+}
+
 // === Handlers ===
 
 /// GET /mcp/v1/tools — REST-style tool listing (no body required)
@@ -682,8 +698,29 @@ pub async fn mcp_rest_tools_list(
 pub async fn mcp_rest_tools_invoke(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(request): Json<RestToolInvokeRequest>,
+    Json(request): Json<InvokeMessage>,
 ) -> impl IntoResponse {
+    let request = match request {
+        InvokeMessage::Call(request) => request,
+        InvokeMessage::Reply {
+            jsonrpc,
+            id,
+            result,
+        } => {
+            let auth = match extract_auth_context(&state, &headers).await {
+                Ok(auth) => auth,
+                Err(error) => return auth_failure(error),
+            };
+            let key = elicitation::correlation(&state, &headers, &auth, &id);
+            let result = ServerRequestResult::Success(result);
+            let accepted = jsonrpc == "2.0"
+                && key.is_some_and(|(id, key)| state.pending_requests.resolve(&id, &key, result));
+            if accepted {
+                return StatusCode::ACCEPTED.into_response();
+            }
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    };
     // Delegate to the existing mcp_tools_call pipeline via internal conversion
     let call_request = ToolsCallRequest {
         name: request.tool,
@@ -1456,6 +1493,22 @@ async fn mcp_tools_call_inner(
     let t_policy = t_policy_start.elapsed();
     drop(_opa_span);
 
+    let mut approval = None;
+    if tool.requires_human_approval() {
+        approval = elicitation::request_approval(
+            &state,
+            &headers,
+            &auth,
+            tool.name(),
+            required_action,
+            &arguments,
+        )
+        .await;
+        if approval.is_none() {
+            return auth_failure((StatusCode::FORBIDDEN, "Human approval required"));
+        }
+    }
+
     // Phase 6: Check semantic cache for read-only tools
     let annotations = tool.definition().annotations;
     let is_read_only = annotations
@@ -1562,7 +1615,9 @@ async fn mcp_tools_call_inner(
 
     // Execute tool (measure backend time separately)
     let t_backend_start = Instant::now();
-    let primary_result = tool.execute(arguments.clone(), &ctx).await;
+    let primary_result = tool
+        .execute_with_approval(arguments.clone(), &ctx, approval)
+        .await;
 
     record_tool_result(&tool_cb, &primary_result);
 

@@ -24,7 +24,7 @@ use crate::mcp::handlers::{
     extract_auth_context, list_permitted_tools, AuthContext, AuthError, ToolsCallRequest,
 };
 use crate::mcp::resources::read_permitted_tool_resource;
-use crate::mcp::session::Session;
+use crate::mcp::session::{Session, SessionOwner};
 use crate::mcp::tools::ToolContext;
 use crate::metrics;
 use crate::optimization::{OptimizationSettings, TokenOptimizer};
@@ -279,21 +279,20 @@ async fn handle_sse_post_inner(
         Ok(auth) => auth,
         Err(error) => return rpc_auth_failure(error, request.id),
     };
-    let tenant_id = auth.tenant_id.clone();
+    let owner = SessionOwner::from_auth(&auth);
 
     // Resolve or create session
     let session_id = match params.session_id {
         Some(ref id) => {
-            match state.session_manager.get(id).await {
-                Some(session) if session.tenant_id == tenant_id => {}
-                _ => return StatusCode::FORBIDDEN.into_response(),
+            if !state.session_manager.touch_owned(id, owner) {
+                return StatusCode::FORBIDDEN.into_response();
             }
             id.clone()
         }
         None => {
             // First request (initialize) — create a session
             let id = Uuid::new_v4().to_string();
-            let session = Session::new(id.clone(), tenant_id.clone());
+            let session = Session::owned(id.clone(), owner);
             state.session_manager.create(session).await;
             metrics::update_session_count(state.session_manager.count());
             id
@@ -450,9 +449,9 @@ pub async fn handle_sse_get(
         Err(error) => return error.into_response(),
     };
     let (tx, rx) = mpsc::channel::<Event>(32);
-    if !state.session_manager.register_tenant_channel(
+    if !state.session_manager.register_owned_channel(
         &session_id,
-        &tenant_id,
+        SessionOwner::from_claims(&tenant_id, &claims),
         tx.clone(),
         create_session,
     ) {
@@ -545,7 +544,10 @@ pub async fn handle_sse_delete(
         let tenant = claims
             .tenant_id()
             .expect("request_mcp_identity requires tenant");
-        if state.session_manager.remove_for_tenant(&session_id, tenant) {
+        if state
+            .session_manager
+            .remove_for_owner(&session_id, SessionOwner::from_claims(tenant, &claims))
+        {
             info!(session_id = %session_id, "Session closed");
             metrics::update_session_count(state.session_manager.count());
             StatusCode::NO_CONTENT.into_response()
@@ -679,9 +681,11 @@ async fn process_authenticated_request(
         .clone()
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     if let Some(id) = &params.session_id {
-        match state.session_manager.get(id).await {
-            Some(session) if session.tenant_id == auth.tenant_id => {}
-            _ => return JsonRpcResponse::error(request.id, -32003, "Session tenant mismatch"),
+        if !state
+            .session_manager
+            .touch_owned(id, SessionOwner::from_auth(&auth))
+        {
+            return JsonRpcResponse::error(request.id, -32003, "Session owner mismatch");
         }
     }
     let ctx = identity_context(auth.clone());
@@ -1332,7 +1336,12 @@ mod tests {
     async fn full_sse_queue_does_not_block_authorization_expiry() {
         let sessions = super::super::session::SessionManager::default();
         let (tx, mut rx) = mpsc::channel(1);
-        assert!(sessions.register_tenant_channel("test-session", "test-tenant", tx.clone(), true));
+        assert!(sessions.register_owned_channel(
+            "test-session",
+            SessionOwner::test("test-tenant"),
+            tx.clone(),
+            true
+        ));
         tx.try_send(Event::default().comment("buffered")).unwrap();
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);

@@ -54,6 +54,7 @@ pub struct DynamicTool {
     annotations: Option<ToolAnnotations>,
     /// Required UAC action
     action: Action,
+    requires_human_approval: bool,
     /// Tenant ID for isolation (from CRD namespace)
     tenant_id: String,
     /// Skip tenant isolation check (for catalog API tools accessible to all)
@@ -92,6 +93,7 @@ impl DynamicTool {
             output_schema: None,
             annotations: None,
             action,
+            requires_human_approval: false,
             tenant_id: tenant_id.into(),
             public: false,
             path_pattern: None,
@@ -122,6 +124,11 @@ impl DynamicTool {
 
     pub fn with_annotations(mut self, annotations: ToolAnnotations) -> Self {
         self.annotations = Some(annotations);
+        self
+    }
+
+    pub fn with_human_approval(mut self, required: bool) -> Self {
+        self.requires_human_approval = required;
         self
     }
 
@@ -330,12 +337,31 @@ impl Tool for DynamicTool {
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
+        self.execute_with_approval(args, ctx, None).await
+    }
+
+    fn requires_human_approval(&self) -> bool {
+        self.requires_human_approval
+    }
+
+    async fn execute_with_approval(
+        &self,
+        args: Value,
+        ctx: &ToolContext,
+        approval: Option<super::HumanApproval>,
+    ) -> Result<ToolResult, ToolError> {
         // Tenant isolation: CRD namespace must match caller tenant
         // Public tools (catalog API bridge) skip this check
         if !self.public && ctx.tenant_id != self.tenant_id {
             let name = &self.name;
             warn!(tool = %name, caller = %ctx.tenant_id, "Tenant mismatch");
             return Err(ToolError::NotFound(format!("Tool '{name}' not found")));
+        }
+
+        if self.requires_human_approval && approval.is_none() {
+            return Err(ToolError::PermissionDenied(
+                "Human approval required".into(),
+            ));
         }
 
         // Resolve the target before address validation, OAuth2 or request construction.

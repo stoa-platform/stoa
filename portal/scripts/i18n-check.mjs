@@ -16,7 +16,7 @@
  *   --fail-on-missing  Exit with code 1 if any missing keys found (default: warning only)
  */
 
-import { readFileSync, readdirSync, existsSync } from 'fs';
+import { readFileSync, readdirSync, existsSync, realpathSync } from 'fs';
 import { join, resolve } from 'path';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -191,4 +191,13 @@ function main() {
   }
 }
 
-if (process.argv[1] === import.meta.filename) main();
+function isEntryPoint() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(import.meta.filename);
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint()) main();

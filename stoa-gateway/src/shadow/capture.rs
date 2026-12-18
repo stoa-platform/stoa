@@ -467,7 +467,7 @@ impl TrafficCapture {
         // Parse request line
         let request_line = lines.next()?;
         let parts: Vec<&str> = request_line.split_whitespace().collect();
-        if parts.len() < 2 {
+        if parts.len() < 2 || parts[0].starts_with("HTTP/") {
             return None;
         }
 
@@ -633,6 +633,31 @@ mod tests {
         let response = TrafficCapture::parse_response(raw).unwrap();
         assert_eq!(response.status_code, 200);
         assert!(response.body.is_some());
+    }
+
+    #[test]
+    fn regression_shadow_dispatch_http_response() {
+        let raw = b"HTTP/1.1 200 OK\r\n\r\n";
+        assert!(TrafficCapture::parse_request(raw).is_none());
+        let response = TrafficCapture::parse_response(raw).unwrap();
+        assert_eq!(response.status_code, 200);
+    }
+
+    #[test]
+    fn regression_shadow_dispatch_error_response() {
+        let raw = b"HTTP/1.0 404 Not Found\r\n\r\n";
+        assert!(TrafficCapture::parse_request(raw).is_none());
+        let response = TrafficCapture::parse_response(raw).unwrap();
+        assert_eq!(response.status_code, 404);
+    }
+
+    #[test]
+    fn regression_shadow_dispatch_valid_request() {
+        let raw = b"GET /items?page=1 HTTP/1.1\r\n\r\n";
+        let request = TrafficCapture::parse_request(raw).unwrap();
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.path, "/items");
+        assert_eq!(request.query_params["page"], "1");
     }
 
     #[test]

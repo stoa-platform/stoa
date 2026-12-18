@@ -62,6 +62,15 @@ class ImageContextRegressionTests(unittest.TestCase):
             (7, "image-unpinned"), (9, "image-unpinned"),
         ])
 
+    def test_regression_copy_from_stages_are_local_to_docker_fences(self):
+        copy = "COPY --from=builder /app /"
+        source = "\n".join([
+            copy, "```dockerfile", "FROM scratch AS builder", "FROM scratch", copy, "```",
+            "```docker", copy, "```",
+        ])
+        self.assertEqual(guard.findings("guide.md", source), [(8, "image-unpinned")])
+        self.assertFalse(guard.findings("example.py", copy))
+
     def test_regression_sbom_accepts_loaded_image_publisher_digest(self):
         source = "\n".join([
             "name: Build", "jobs:", "  publish:", "    runs-on: ubuntu-latest",

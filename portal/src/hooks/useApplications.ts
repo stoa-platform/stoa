@@ -76,8 +76,9 @@ export function useDeleteApplication() {
   return useMutation<void, Error, string, PortalEnvironment>({
     mutationFn: (id) => applicationsService.deleteApplication(id),
     onMutate: () => activeEnvironment,
-    onSuccess: (_data, _id, environment) => {
+    onSuccess: (_data, id, environment) => {
       queryClient.invalidateQueries({ queryKey: [environment, 'applications'] });
+      queryClient.removeQueries({ queryKey: [environment, 'application', id] });
     },
   });
 }

@@ -143,11 +143,7 @@ export const marketplaceService = {
       return { items: paginated, total: filtered.length, stats };
     } catch (error) {
       console.error('Failed to fetch marketplace items:', error);
-      return {
-        items: [],
-        total: 0,
-        stats: { totalAPIs: 0, totalMCPServers: 0, totalItems: 0, categories: [] },
-      };
+      throw error;
     }
   },
 

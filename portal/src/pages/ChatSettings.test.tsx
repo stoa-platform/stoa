@@ -18,6 +18,10 @@ vi.mock('../contexts/AuthContext', () => ({
 import { useAuth } from '../contexts/AuthContext';
 import { ChatSettings } from './ChatSettings';
 
+function createChatAuthMock(role: PersonaRole) {
+  return { ...createAuthMock(role), register: vi.fn() };
+}
+
 const defaultSettings = {
   chat_console_enabled: true,
   chat_portal_enabled: true,
@@ -27,13 +31,16 @@ const defaultSettings = {
 describe('ChatSettings', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(useAuth).mockReturnValue(createAuthMock('tenant-admin'));
+    vi.mocked(useAuth).mockReturnValue(createChatAuthMock('tenant-admin'));
     mockGetChatSettings.mockResolvedValue({ ...defaultSettings });
     mockUpdateChatSettings.mockResolvedValue({ ...defaultSettings });
   });
 
   it('renders the heading and description', async () => {
     renderWithProviders(<ChatSettings />);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Save Settings' })).toBeEnabled()
+    );
     expect(screen.getByRole('heading', { name: /chat agent settings/i })).toBeInTheDocument();
     expect(screen.getByText(/configure the ai chat agent/i)).toBeInTheDocument();
   });
@@ -107,34 +114,44 @@ describe('ChatSettings', () => {
     expect(screen.getByText(/settings saved successfully/i)).toBeInTheDocument();
   });
 
-  it('shows error when loading fails', async () => {
-    mockGetChatSettings.mockRejectedValue(new Error('Network error'));
-    renderWithProviders(<ChatSettings />);
+  describe.each([
+    { type: 'Error', reason: new Error('PRIVATE_MARKER') },
+    { type: 'string', reason: 'PRIVATE_MARKER' },
+  ])('$type rejection', ({ reason }) => {
+    it('shows the load failure and keeps the default settings available', async () => {
+      mockGetChatSettings.mockRejectedValue(reason);
+      renderWithProviders(<ChatSettings />);
 
-    await waitFor(() => {
-      expect(screen.getByText(/failed to load settings: network error/i)).toBeInTheDocument();
-    });
-  });
-
-  it('shows error when saving fails', async () => {
-    const user = userEvent.setup();
-    mockUpdateChatSettings.mockRejectedValue(new Error('Forbidden'));
-    renderWithProviders(<ChatSettings />);
-    await waitFor(() => {
-      expect(mockGetChatSettings).toHaveBeenCalled();
+      expect(await screen.findByText('Failed to load settings')).toBeInTheDocument();
+      expect(document.body).not.toHaveTextContent('PRIVATE_MARKER');
+      expect(screen.getByLabelText(/daily token budget/i)).toHaveValue(100_000);
+      expect(screen.getByRole('button', { name: 'Save Settings' })).toBeEnabled();
+      expect(screen.queryByText('Settings saved successfully.')).not.toBeInTheDocument();
     });
 
-    await user.click(screen.getByRole('button', { name: /save settings/i }));
+    it('shows the save failure and keeps edits available for retry', async () => {
+      const user = userEvent.setup();
+      mockUpdateChatSettings.mockRejectedValue(reason);
+      renderWithProviders(<ChatSettings />);
+      const saveButton = screen.getByRole('button', { name: 'Save Settings' });
+      await waitFor(() => expect(saveButton).toBeEnabled());
 
-    await waitFor(() => {
-      expect(screen.getByText(/failed to save settings: forbidden/i)).toBeInTheDocument();
+      await user.click(screen.getAllByRole('switch')[0]);
+      await user.click(saveButton);
+
+      expect(await screen.findByText('Failed to save settings')).toBeInTheDocument();
+      expect(document.body).not.toHaveTextContent('PRIVATE_MARKER');
+      expect(screen.getAllByRole('switch')[0]).toHaveAttribute('aria-checked', 'false');
+      expect(screen.getByRole('button', { name: 'Save Settings' })).toBeEnabled();
+      expect(screen.queryByText('Settings saved successfully.')).not.toBeInTheDocument();
     });
   });
 
   it('shows "No tenant available" when user has no tenant', () => {
+    const auth = createChatAuthMock('viewer');
     vi.mocked(useAuth).mockReturnValue({
-      ...createAuthMock('viewer'),
-      user: { ...createAuthMock('viewer').user, tenant_id: '' },
+      ...auth,
+      user: { ...auth.user, tenant_id: '' },
     });
     renderWithProviders(<ChatSettings />);
     expect(screen.getByText(/no tenant available/i)).toBeInTheDocument();
@@ -173,7 +190,7 @@ describe('ChatSettings', () => {
     'persona: %s',
     (role) => {
       it('renders the page', async () => {
-        vi.mocked(useAuth).mockReturnValue(createAuthMock(role));
+        vi.mocked(useAuth).mockReturnValue(createChatAuthMock(role));
         renderWithProviders(<ChatSettings />);
         await waitFor(() => {
           expect(mockGetChatSettings).toHaveBeenCalled();

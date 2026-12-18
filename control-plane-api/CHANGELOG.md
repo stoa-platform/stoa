@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.22.7](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.22.6...control-plane-api-v1.22.7) (2026-12-18)
+
+
+### Bug Fixes
+
+* **auth:** require gateway identity for subscription validation ([1e0902a](https://github.com/stoa-platform/stoa/commit/1e0902a56640d6075d89c23e8282bf32b26fd3d7))
+* **auth:** require gateway identity for subscription validation ([e4db4c7](https://github.com/stoa-platform/stoa/commit/e4db4c78591c74f59bf89aa2b87a47e57a19dcfe))
+* **control-plane:** bound guardrails events query params (CAB-2767) ([2c5aed2](https://github.com/stoa-platform/stoa/commit/2c5aed27c0f57b426e0a1b9f1ac0a01e7d31d9d3))
+* **control-plane:** bound guardrails events query params (CAB-2767) ([96479d1](https://github.com/stoa-platform/stoa/commit/96479d1422c52fdd4b63e53d91783040337d358d))
+* **control-plane:** guard outbound contract fetches (CAB-2777) ([e4559d8](https://github.com/stoa-platform/stoa/commit/e4559d82437b4df9875f4650849147d20e248a00))
+* **control-plane:** guard outbound contract fetches (CAB-2777) ([4380140](https://github.com/stoa-platform/stoa/commit/4380140f5dcaee5d13b02a09a09cf808601930ec))
+* **control-plane:** require auth on certificate endpoints (CAB-2768) ([693f4e1](https://github.com/stoa-platform/stoa/commit/693f4e160673d68d90e211fe95b4cea4139b9aa8))
+* **control-plane:** require auth on certificate endpoints (CAB-2768) ([d0014f7](https://github.com/stoa-platform/stoa/commit/d0014f7b9f722deb58fd4feee90c71877d25cb8f))
+
 ## [1.22.6](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.22.5...control-plane-api-v1.22.6) (2026-12-17)
 
 

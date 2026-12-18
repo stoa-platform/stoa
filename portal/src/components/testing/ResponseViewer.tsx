@@ -4,7 +4,7 @@
  * Displays API response with status, headers, body, and timing information.
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   CheckCircle,
   XCircle,
@@ -83,11 +83,36 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
 }
 
+function copyWithFallback(text: string): boolean {
+  let textarea: HTMLTextAreaElement | undefined;
+  try {
+    textarea = document.createElement('textarea');
+    textarea.value = text;
+    document.body.appendChild(textarea);
+    textarea.select();
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    textarea?.remove();
+  }
+}
+
 export function ResponseViewer({ response, isLoading }: ResponseViewerProps) {
   const [activeTab, setActiveTab] = useState<'body' | 'headers'>('body');
   const [showRawBody, setShowRawBody] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copying' | 'copied' | 'error'>('idle');
   const [headersExpanded, setHeadersExpanded] = useState(true);
+
+  useEffect(() => {
+    setCopyStatus('idle');
+  }, [response]);
+
+  useEffect(() => {
+    if (copyStatus !== 'copied') return;
+    const timer = setTimeout(() => setCopyStatus('idle'), 2000);
+    return () => clearTimeout(timer);
+  }, [copyStatus]);
 
   if (isLoading) {
     return (
@@ -125,20 +150,12 @@ export function ResponseViewer({ response, isLoading }: ResponseViewerProps) {
   const bodySize = new Blob([bodyString]).size;
 
   const copyToClipboard = async () => {
+    setCopyStatus('copying');
     try {
       await navigator.clipboard.writeText(bodyString);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setCopyStatus('copied');
     } catch {
-      // Fallback for older browsers
-      const textarea = document.createElement('textarea');
-      textarea.value = bodyString;
-      document.body.appendChild(textarea);
-      textarea.select();
-      document.execCommand('copy');
-      document.body.removeChild(textarea);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setCopyStatus(copyWithFallback(bodyString) ? 'copied' : 'error');
     }
   };
 
@@ -168,10 +185,12 @@ export function ResponseViewer({ response, isLoading }: ResponseViewerProps) {
 
         {/* Copy Button */}
         <button
+          type="button"
           onClick={copyToClipboard}
+          disabled={copyStatus === 'copying'}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg transition-colors"
         >
-          {copied ? (
+          {copyStatus === 'copied' ? (
             <>
               <Check className="h-4 w-4 text-green-500" />
               Copied!
@@ -184,6 +203,12 @@ export function ResponseViewer({ response, isLoading }: ResponseViewerProps) {
           )}
         </button>
       </div>
+
+      {copyStatus === 'error' && (
+        <p role="alert" className="px-4 py-2 text-sm text-red-700 dark:text-red-400">
+          Could not copy the response. Select the text and copy it manually.
+        </p>
+      )}
 
       {/* Error Message */}
       {response.error && (

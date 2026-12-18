@@ -467,8 +467,22 @@ export function ExternalMCPServerDetail() {
                   {/* Input Schema Preview */}
                   {tool.input_schema && (
                     <button
-                      onClick={() => {
-                        navigator.clipboard.writeText(JSON.stringify(tool.input_schema, null, 2));
+                      onClick={async () => {
+                        try {
+                          if (!navigator.clipboard?.writeText) {
+                            toast.error('Copy failed', 'Clipboard access is unavailable');
+                            return;
+                          }
+                          await navigator.clipboard.writeText(
+                            JSON.stringify(tool.input_schema, null, 2)
+                          );
+                        } catch {
+                          toast.error(
+                            'Copy failed',
+                            'Could not copy the input schema to the clipboard'
+                          );
+                          return;
+                        }
                         toast.info('Schema copied', 'Input schema copied to clipboard');
                       }}
                       className="text-xs text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-200"

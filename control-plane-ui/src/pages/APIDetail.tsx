@@ -324,6 +324,7 @@ function OverviewTab({ api }: { api: API }) {
 }
 
 function SpecTab({ api }: { api: API }) {
+  const toast = useToastActions();
   const [copied, setCopied] = useState(false);
   const { data, isLoading, error } = useQuery({
     queryKey: ['api-openapi', api.tenant_id, api.name],
@@ -371,7 +372,17 @@ function SpecTab({ api }: { api: API }) {
   const prettySpec = JSON.stringify(data.spec, null, 2);
 
   const copySpec = async () => {
-    await navigator.clipboard.writeText(prettySpec);
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard unavailable');
+      }
+      await navigator.clipboard.writeText(prettySpec);
+    } catch {
+      setCopied(false);
+      toast.error('Failed to copy OpenAPI specification');
+      return;
+    }
+
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1500);
   };

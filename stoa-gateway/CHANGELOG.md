@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.9.63](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.62...stoa-gateway-v0.9.63) (2026-12-18)
+
+
+### Bug Fixes
+
+* **auth:** require gateway identity for subscription validation ([1e0902a](https://github.com/stoa-platform/stoa/commit/1e0902a56640d6075d89c23e8282bf32b26fd3d7))
+* **control-plane:** guard outbound contract fetches (CAB-2777) ([e4559d8](https://github.com/stoa-platform/stoa/commit/e4559d82437b4df9875f4650849147d20e248a00))
+* **control-plane:** guard outbound contract fetches (CAB-2777) ([4380140](https://github.com/stoa-platform/stoa/commit/4380140f5dcaee5d13b02a09a09cf808601930ec))
+* **observability:** handle missing permission series in alerts (CAB-2754) ([7389bf6](https://github.com/stoa-platform/stoa/commit/7389bf695aaf73520c7bec816c2b46e11bd294bf))
+* **observability:** handle missing permission series in alerts (CAB-2754) ([51c89c1](https://github.com/stoa-platform/stoa/commit/51c89c13eeca027645cfba09edb5833825c0ec3f))
+* **security:** address minor review follow-ups (CAB-3047) ([385ae93](https://github.com/stoa-platform/stoa/commit/385ae93b92bc816b197cbb9931d4d3ec1e506088))
+* **security:** address minor review follow-ups (CAB-3047) ([9b11109](https://github.com/stoa-platform/stoa/commit/9b1110944556e75505e329786baf78d49c2e2a62))
+
 ## [0.9.62](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.61...stoa-gateway-v0.9.62) (2026-12-17)
 
 

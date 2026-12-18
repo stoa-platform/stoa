@@ -807,7 +807,7 @@ async def revoke_subscription(
         actor_id=user.id,
     )
 
-    logger.info(f"Subscription {subscription_id} revoked by {user.email} " f"reason={request.reason}")
+    logger.info("Subscription %s revoked", subscription_id)
 
     # Emit webhook event (CAB-315)
     try:
@@ -940,7 +940,7 @@ async def reject_subscription(
         actor_id=user.id,
     )
 
-    logger.info(f"Subscription {subscription_id} rejected by {user.email} " f"reason={request.reason}")
+    logger.info("Subscription %s rejected", subscription_id)
 
     # Emit webhook event
     try:

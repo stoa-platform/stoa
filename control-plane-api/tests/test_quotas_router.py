@@ -3,6 +3,7 @@
 Covers: /v1/admin/quotas (list, stats, get consumer, reset).
 """
 
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -122,16 +123,18 @@ class TestGetConsumerQuota:
 class TestResetConsumerQuota:
     """Tests for POST /v1/admin/quotas/{tenant_id}/{consumer_id}/reset."""
 
-    def test_reset_success(self, client_as_tenant_admin):
+    def test_reset_success(self, client_as_tenant_admin, mock_user_tenant_admin, caplog) -> None:
         usage = _make_quota_usage(request_count_daily=0, request_count_monthly=0)
         mock_repo = MagicMock()
         mock_repo.reset = AsyncMock(return_value=usage)
 
-        with patch(REPO_PATH) as MockRepo:
+        with patch(REPO_PATH) as MockRepo, caplog.at_level(logging.INFO, logger="src.routers.quotas"):
             MockRepo.return_value = mock_repo
             resp = client_as_tenant_admin.post(f"/v1/admin/quotas/{TENANT_ID}/{CONSUMER_ID}/reset")
 
         assert resp.status_code == 200
+        assert mock_user_tenant_admin.email not in caplog.text
+        assert f"Quota reset for consumer {CONSUMER_ID} tenant={TENANT_ID}" in caplog.messages
 
     def test_reset_404(self, client_as_tenant_admin):
         mock_repo = MagicMock()

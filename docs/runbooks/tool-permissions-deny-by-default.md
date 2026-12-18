@@ -112,3 +112,34 @@ the standard rollback procedure. Retain seed rows for investigation and review
 the permission behavior of the target version before rolling back. Do not bulk-delete seed rows: rows may since have been reviewed
 or changed, and deletion under the new check revokes access. Future tenants and
 new tools must receive explicit reviewed allows before use.
+
+## Denials before readiness drops
+
+The gateway caches each tenant's policy for up to 60 seconds. Signed expiry
+can shorten that interval. Jitter cuts up to 20% off the refresh delay
+(48 to 60 seconds for the default TTL). An early wake-up can reuse a valid
+entry, so replicas can still reach the same cache expiry together.
+
+At cache expiry the gateway tries to fetch a fresh policy. If that fails,
+it denies the affected tenant's calls immediately, even for a previous allow.
+The failed refresh over an expired entry yields `permission_cache_expired`.
+Once the gateway discards the entry, later attempts can report the fetch
+error directly, such as `cp_unreachable`.
+
+The policy check on `/ready` tracks the last successful load across tenants.
+It can stay green while one tenant sees denials. It reports `policy_stale`
+when that artifact fails verification (including signed expiry or signer
+removal) or its age exceeds one hour. Another tenant's successful load can
+keep readiness green. Other checks, including Control Plane health, can
+fail independently.
+
+1. For early warning, check refresh failures by instance and cause with
+   `sum by (instance, reason) (increase(stoa_tool_policy_refresh_failures_total{job="stoa-gateway"}[5m]))`.
+   Match the instance and tenant in the gateway logs.
+2. `StoaGatewayToolPolicyStale` fires after one minute with
+   `stoa_tool_policy_readiness{reason="policy_stale"} == 1` on a configured
+   gateway with successful scrapes. Check Control Plane connectivity and
+   authentication, the artifact's validity period and the trusted signers.
+3. Restore policy delivery and confirm that the affected tenant loads a
+   fresh policy. Verify `stoa_tool_policy_readiness{reason="ok"} == 1` and
+   repeat the tenant's allow and deny checks on the affected replica.

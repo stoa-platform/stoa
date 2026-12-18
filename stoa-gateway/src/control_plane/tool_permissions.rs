@@ -1257,6 +1257,29 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn regression_jitter_spreads_refresh_deadlines_before_shared_cache_expiry() {
+        let (_files, service) = local_policy_service(serde_json::json!([]));
+        let tenants = ["tenant-a".to_owned()];
+        service.load_policy(&tenants[0]).await.unwrap();
+        let expiry = service.cache.get(&tenants[0]).unwrap().expires_at;
+
+        // Hold the loaded policy and its expiry fixed across replica samples.
+        let mut previous = service.refresh_policies(&tenants, 0.0).await;
+        assert_eq!(previous, expiry);
+        for (sample, seconds) in [(0.5, 54), (1.0, 48)] {
+            let delay = Duration::from_secs(seconds);
+            let before = Instant::now();
+            let deadline = service.refresh_policies(&tenants, sample).await;
+            let after = Instant::now();
+
+            assert!((before + delay..=after + delay).contains(&deadline));
+            assert!(deadline < previous);
+            previous = deadline;
+        }
+        assert_eq!(service.cache.get(&tenants[0]).unwrap().expires_at, expiry);
+    }
+
+    #[tokio::test]
     async fn regression_policy_refresh_deadline_respects_cache_expiry() {
         let svc = ToolPermissionService::new(Client::new(), "", Duration::from_secs(60))
             .with_trust_store(Some(test_trust_store()));

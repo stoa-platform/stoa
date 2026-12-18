@@ -13,7 +13,6 @@ description = "Allowlist for false positives"
 paths = [
   '''scripts/e2e/.*''',
   '''.*\.example''',
-  '''tests/.*''',
   # Docker compose main files (env var defaults for local dev only)
   '''deploy/docker-compose/docker-compose\.yml''',
   '''deploy/docker-compose/docker-compose\..*\.yml''',
@@ -65,12 +64,6 @@ paths = [
   '''scripts/ops/.*''',
   '''scripts/verify-vault-db-credentials\.sh''',
   '''scripts/cab-[0-9]+-infra-fix\.sh''',
-  # Demo scripts (smoke tests, live demos with dev credentials)
-  '''scripts/demo/.*''',
-  # Traffic scripts (arena benchmarks with VPS IPs)
-  '''scripts/traffic/.*''',
-  # Helm chart templates (use {{ .Values }} not real secrets)
-  '''charts/.*''',
   # Internal documentation (curl examples with default creds, IPs, JWT examples)
   '''docs/ibm/.*''',
   '''docs/runbooks/.*''',
@@ -78,12 +71,12 @@ paths = [
   '''docs/MCP-CLAUDEAI-INTEGRATION\.md''',
   '''docs/PORTAL\.md''',
   # Demo POC scripts (one-off demo with dev creds)
-  '''demo/.*''',
+  '''^demo/[^/]+$''',
   # State files (contain IP references in text, not actual secrets)
   '''memory\.md''',
   '''plan\.md''',
   # Root README (historical example URLs)
-  '''README\.md''',
+  '''^README\.md$''',
 ]
 
 regexes = [
@@ -151,7 +144,6 @@ allowlist = { regexes = [
   '''example''',
 ], paths = [
   '''.github/workflows/.*''',
-  '''tests/.*''',
   '''.claude/hooks/.*''',
   '''deploy/secrets/.*\.template''',
   '''deploy/docker-compose/.*''',
@@ -159,7 +151,7 @@ allowlist = { regexes = [
   '''deploy/demo-tenants/.*''',
   '''deploy/observability/.*\.sh''',
   '''scripts/setup-.*''',
-  '''scripts/validate-.*''',
+  '''^scripts/validate-.*''',
 ]}
 
 # Plaintext password in YAML comments (leaks real passwords as documentation)
@@ -176,7 +168,6 @@ allowlist = { regexes = [
   '''Set via''',
 ], paths = [
   '''.claude/hooks/.*''',
-  '''tests/.*''',
 ]}
 
 # bcrypt hashes (often leaked in OpenSearch, htpasswd configs)
@@ -185,7 +176,6 @@ id = "bcrypt-hash"
 description = "Bcrypt hash committed to repository"
 regex = '''\$2[aby]?\$[0-9]+\$[./A-Za-z0-9]{53}'''
 allowlist = { paths = [
-  '''tests/.*''',
   '''stoa-gateway/src/.*\.rs''',  # test fixtures in #[cfg(test)]
 ]}
 
@@ -211,11 +201,8 @@ id = "shell-password-default"
 description = "Shell variable with hardcoded password default"
 regex = '''(?i)(?:PASSWORD|SECRET|TOKEN).*:-[A-Za-z0-9!@#$%^&*_\-]{6,}'''
 allowlist = { paths = [
-  '''tests/.*''',
   '''\.claude/rules/.*\.md''',
-  # Local dev scripts — default values for local Keycloak/gateway (not real secrets)
-  '''scripts/traffic/.*''',
-  '''scripts/demo/.*''',
+  # Local deployment defaults for Keycloak and the gateway
   '''deploy/local/.*''',
 ], commits = [
   # Only the commit that added GH_TOKEN:-$GITHUB_TOKEN. The next commit removed it.
@@ -228,12 +215,8 @@ id = "hardcoded-client-secret"
 description = "Hardcoded OIDC client secret"
 regex = '''(?i)client_secret[=:]["']?[a-z][\w-]{8,}["']?'''
 allowlist = { paths = [
-  '''tests/.*''',
   '''\.claude/rules/.*\.md''',
   '''deploy/demo-federation/keycloak/.*\.json''',
-  # Local dev scripts — dev-only client secrets for local Keycloak
-  '''scripts/traffic/.*''',
-  '''scripts/demo/.*''',
   # API source — client_secret field references in routers/services (not hardcoded values)
   '''control-plane-api/src/routers/.*''',
   '''control-plane-api/src/services/.*''',

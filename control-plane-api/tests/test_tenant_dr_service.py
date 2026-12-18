@@ -7,7 +7,7 @@ Covers:
 
 import uuid
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import ValidationError
@@ -15,13 +15,8 @@ from pydantic import ValidationError
 from src.models.contract import Contract
 from src.schemas.tenant_dr import (
     ExportedBackendApi,
-    ExportedConsumer,
-    ExportedContract,
     ExportedExternalMcpServer,
     ExportedPlan,
-    ExportedPolicy,
-    ExportedSkill,
-    ExportedWebhook,
     ImportMode,
     TenantExportResponse,
     TenantImportRequest,
@@ -269,6 +264,7 @@ class TestExportFull:
         skill = _make_skill()
         webhook = _make_webhook()
         server = _make_mcp_server()
+        server.base_url = "https://user:dummy-pass@mcp.test/sse?token=dummy-token"
         tool = _make_mcp_tool()
 
         db = AsyncMock()
@@ -299,6 +295,9 @@ class TestExportFull:
         assert result.metadata.resource_counts["skills"] == 1
         assert result.metadata.resource_counts["webhooks"] == 1
         assert result.metadata.resource_counts["external_mcp_servers"] == 1
+        assert result.external_mcp_servers[0].base_url == "https://********@mcp.test/sse?********"
+        assert "dummy-" not in result.model_dump_json()
+        assert "dummy-pass" in server.base_url
         assert len(result.backend_apis) == 1
         assert result.backend_apis[0].name == "test-api"
         assert len(result.contracts) == 1
@@ -583,11 +582,7 @@ class TestImportSubscriptionsSkipped:
         svc = TenantImportService(db)
 
         archive = _empty_archive()
-        archive.subscriptions = [
-            ExportedBackendApi(  # just needs to be truthy list
-                id=uuid.uuid4(), name="sub"
-            )
-        ]
+        archive.subscriptions = [ExportedBackendApi(id=uuid.uuid4(), name="sub")]  # just needs to be truthy list
         request = TenantImportRequest(archive=archive)
         result = await svc.import_tenant(TENANT_ID, request)
 
@@ -642,15 +637,16 @@ class TestImportMultipleResources:
         svc = TenantImportService(db)
 
         archive = _empty_archive()
-        archive.backend_apis = [
-            ExportedBackendApi(id=uuid.uuid4(), name="api-1", backend_url="https://a.com")
-        ]
-        archive.plans = [
-            ExportedPlan(id=uuid.uuid4(), slug="basic", name="Basic")
+        archive.backend_apis = [ExportedBackendApi(id=uuid.uuid4(), name="api-1", backend_url="https://a.com")]
+        archive.plans = [ExportedPlan(id=uuid.uuid4(), slug="basic", name="Basic")]
+        archive.external_mcp_servers = [
+            ExportedExternalMcpServer(id=uuid.uuid4(), name="masked", base_url="https://********@mcp.test/sse?********")
         ]
         request = TenantImportRequest(archive=archive)
         result = await svc.import_tenant(TENANT_ID, request)
 
         assert result.created.get("backend_apis") == 1
         assert result.created.get("plans") == 1
+        assert result.skipped == {"external_mcp_servers": 1}
+        assert db.add.call_count == 2
         assert result.success is True

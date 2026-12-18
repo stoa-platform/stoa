@@ -149,7 +149,6 @@ export function UsagePage() {
             subtitle={i18nEnabled ? t('successfulCalls') : 'Successful calls'}
             icon={<CheckCircle className="w-5 h-5" />}
             color={periodStats && periodStats.success_rate >= 95 ? 'emerald' : 'amber'}
-            trend={periodStats ? { value: 2.3, isPositive: true } : undefined}
             isLoading={summaryLoading}
           />
 

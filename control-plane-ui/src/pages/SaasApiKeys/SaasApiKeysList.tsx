@@ -100,7 +100,16 @@ export function SaasApiKeysList() {
 
   const handleCopyKey = useCallback(async () => {
     if (!revealedKey) return;
-    await navigator.clipboard.writeText(revealedKey.key);
+    try {
+      if (typeof navigator.clipboard?.writeText !== 'function') {
+        throw new Error('Clipboard unavailable');
+      }
+      await navigator.clipboard.writeText(revealedKey.key);
+    } catch {
+      setCopied(false);
+      toast.error('Copy failed', 'Select and copy the key manually.');
+      return;
+    }
     setCopied(true);
     toast.success('Copied!', 'API key copied to clipboard');
     setTimeout(() => setCopied(false), 2000);

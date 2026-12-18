@@ -22,7 +22,8 @@ describe('portal route titles', () => {
     for (const path of paths)
       expect(
         routeTitles.some(
-          ([pattern, title]) => pattern === path && title.en.trim() && title.fr.trim()
+          ([pattern, title]) =>
+            pattern === path && title.en.trim() && title.fr.trim() && title['zh-CN'].trim()
         )
       ).toBe(true);
   });
@@ -48,15 +49,29 @@ describe('portal route titles', () => {
     expect(document.title).toBe("Bac à sable de test d'API | STOA Portal");
   });
 
-  it('keeps the English title when i18n is disabled', async () => {
-    config.features.enableI18n = false;
-    await act(() => i18n.changeLanguage('fr'));
+  it('uses the Simplified Chinese sandbox title and language tag', async () => {
+    await act(() => i18n.changeLanguage('zh-CN'));
     render(
       <MemoryRouter initialEntries={['/apis/example/test']}>
         <RouteMetadata />
       </MemoryRouter>
     );
-    expect(document.documentElement.lang).toBe('en');
-    expect(document.title).toBe('API Testing Sandbox | STOA Portal');
+    expect(document.documentElement.lang).toBe('zh-CN');
+    expect(document.title).toBe('API 测试沙箱 | STOA Portal');
   });
+
+  it.each(['fr', 'zh-CN'])(
+    'keeps the English title when i18n is disabled for %s',
+    async (language) => {
+      config.features.enableI18n = false;
+      await act(() => i18n.changeLanguage(language));
+      render(
+        <MemoryRouter initialEntries={['/apis/example/test']}>
+          <RouteMetadata />
+        </MemoryRouter>
+      );
+      expect(document.documentElement.lang).toBe('en');
+      expect(document.title).toBe('API Testing Sandbox | STOA Portal');
+    }
+  );
 });

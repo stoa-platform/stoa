@@ -1,0 +1,16 @@
+{
+  "title": "用量仪表盘",
+  "subtitle": "监控 MCP 工具的用量和性能",
+  "refresh": "刷新",
+  "totalCalls": "总调用次数",
+  "successRate": "成功率",
+  "successfulCalls": "成功调用次数",
+  "avgLatency": "平均延迟",
+  "responseTime": "响应时间",
+  "errors": "错误数",
+  "failedCalls": "失败调用次数",
+  "viewPeriod": "查看时段：",
+  "today": "今天",
+  "thisWeek": "本周",
+  "thisMonth": "本月"
+}

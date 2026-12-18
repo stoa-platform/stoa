@@ -182,8 +182,13 @@ class LokiClient:
         """Extract log entries from Loki response."""
         entries = []
         for stream in data.get("result", []):
+            if not isinstance(stream, dict):
+                continue
+            values = stream.get("values")
+            if not isinstance(values, list):
+                continue
             stream_labels = stream.get("stream", {})
-            for value in stream.get("values", []):
+            for value in values:
                 try:
                     timestamp_ns, log_line = value
                     timestamp = datetime.utcfromtimestamp(int(timestamp_ns) / 1e9)

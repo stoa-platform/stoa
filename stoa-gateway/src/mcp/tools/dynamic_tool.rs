@@ -15,6 +15,7 @@ use tracing::{debug, warn};
 
 use super::{Tool, ToolAnnotations, ToolContext, ToolError, ToolResult, ToolSchema};
 use crate::proxy::credentials::{url_origin, AuthType, CredentialStore, MCP_TOOL_KEY_PREFIX};
+use crate::proxy::outbound_policy::OutboundPolicyError;
 use crate::uac::Action;
 
 /// Tenant marker of shared catalog tools that are registered for no tenant
@@ -365,8 +366,14 @@ impl Tool for DynamicTool {
                 policy
                     .validate_and_build_client(&final_url, std::time::Duration::from_secs(30))
                     .await
-                    .map_err(|_| {
-                        ToolError::ExecutionFailed("Upstream destination blocked".to_string())
+                    .map_err(|error| {
+                        let message = "Upstream destination blocked".to_string();
+                        match error {
+                            OutboundPolicyError::DnsResolutionFailed => {
+                                ToolError::UpstreamUnavailable(message)
+                            }
+                            _ => ToolError::ExecutionFailed(message),
+                        }
                     })?,
             ),
             None => None,
@@ -425,12 +432,18 @@ impl Tool for DynamicTool {
 
         // Execute request
         let mut response = req.send().await.map_err(|e| {
+            let transport = e.is_timeout() || e.is_connect() || e.is_request() || e.is_body();
             warn!(
                 tool = %self.name,
                 error = %e.without_url(),
                 "Dynamic tool HTTP request failed"
             );
-            ToolError::ExecutionFailed("Upstream HTTP request failed".to_string())
+            let message = "Upstream HTTP request failed".to_string();
+            if transport {
+                ToolError::UpstreamUnavailable(message)
+            } else {
+                ToolError::ExecutionFailed(message)
+            }
         })?;
 
         let status = response.status();
@@ -459,7 +472,11 @@ impl Tool for DynamicTool {
             } else {
                 format!("HTTP {code} from upstream")
             };
-            return Err(ToolError::ExecutionFailed(message));
+            return Err(if status.is_server_error() {
+                ToolError::UpstreamUnavailable(message)
+            } else {
+                ToolError::ExecutionFailed(message)
+            });
         }
 
         let body = response.text().await.map_err(|e| {
@@ -468,7 +485,7 @@ impl Tool for DynamicTool {
                 error = %e.without_url(),
                 "Failed to read dynamic tool response body"
             );
-            ToolError::ExecutionFailed("Failed to read upstream response body".to_string())
+            ToolError::UpstreamUnavailable("Failed to read upstream response body".to_string())
         })?;
         Ok(ToolResult::text(body))
     }
@@ -2045,6 +2062,64 @@ pub(crate) mod tests {
         assert!(err.contains("502"), "unexpected error: {err}");
         assert!(!err.contains("internal-stack-trace-xyz"));
         assert!(!err.contains(&allowed_server.uri()));
+    }
+
+    #[tokio::test]
+    async fn regression_request_builder_error_is_not_a_transport_failure() {
+        let server = wiremock::MockServer::start().await;
+        let mut ctx = ctx_for_tenant("t1");
+        ctx.skill_instructions = Some("invalid\nheader".into());
+        let result = orders_tool(&server).execute(json!({}), &ctx).await;
+        assert!(matches!(result, Err(ToolError::ExecutionFailed(_))));
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn tool_transport_5xx_and_timeouts_trip_breaker() {
+        use crate::mcp::tools::record_tool_result;
+        use crate::resilience::{CircuitBreaker, CircuitBreakerConfig};
+        use std::time::Duration;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::path("/orders"))
+            .respond_with(ResponseTemplate::new(502))
+            .mount(&server)
+            .await;
+        Mock::given(wiremock::matchers::path("/slow"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(2)))
+            .mount(&server)
+            .await;
+        let mut slow = orders_tool(&server);
+        slow.endpoint = format!("{}/slow", server.uri());
+        slow.client = Client::builder()
+            .timeout(Duration::from_millis(100))
+            .build()
+            .unwrap();
+
+        // Accept and close the connection without sending any HTTP response.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut disconnected = orders_tool(&server);
+        disconnected.endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { drop(listener.accept().await.unwrap()) });
+
+        for (case, tool) in [
+            ("transport", disconnected),
+            ("5xx", orders_tool(&server)),
+            ("timeout", slow),
+        ] {
+            let breaker = CircuitBreaker::new(
+                case,
+                CircuitBreakerConfig {
+                    failure_threshold: 1,
+                    ..Default::default()
+                },
+            );
+            let result = tool.execute(json!({}), &ctx_for_tenant("t1")).await;
+            record_tool_result(&breaker, &result);
+            assert!(!breaker.allow_request(), "{case}: {result:?}");
+            assert!(!result.unwrap_err().to_string().contains(&tool.endpoint));
+        }
     }
 
     #[tokio::test]

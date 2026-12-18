@@ -519,7 +519,7 @@ async fn tool_denials_preserve_request_correlation() {
             let circuit = fixture
                 .state
                 .circuit_breakers
-                .get_or_create("tool:echo_tool");
+                .get_or_create("tool:echo_tool:tenant-a");
             for _ in 0..fixture.state.config.cb_failure_threshold {
                 circuit.record_failure();
             }
@@ -3629,6 +3629,135 @@ async fn regression_alias_explicit_deny_wins_and_canonical_allow_still_works() {
         call_tool_everywhere(&fixture, &token, "echo_tool").await,
         (StatusCode::OK, StatusCode::OK)
     );
+}
+
+async fn shared_tool_fixture() -> Fixture {
+    let fixture = Fixture::new(|config| {
+        config.cb_failure_threshold = 1;
+        config.fallback_enabled = true;
+        config.fallback_chains = Some(r#"{"primary":["legacy_echo"]}"#.into());
+        config.fallback_timeout_ms = 250;
+    })
+    .await;
+    let permissions = ["primary", "legacy_echo", "echo_tool"].map(|name| permission(name, true));
+    override_permissions(&fixture, permissions.to_vec()).await;
+    Mock::given(path("/v1/tenants/tenant-b/tool-permissions/artifact"))
+        .respond_with(permissions_response(json!(permissions)))
+        .mount(&fixture.server)
+        .await;
+    for name in ["primary", "echo_tool"] {
+        let url = format!("{}/{name}", fixture.server.uri());
+        let tool = DynamicTool::new(name, "probe", url, "GET", empty_schema(), "tenant-b");
+        fixture
+            .state
+            .tool_registry
+            .register(Arc::new(tool.into_public()));
+    }
+    fixture
+        .state
+        .tool_registry
+        .register_alias("legacy_echo", "echo_tool");
+    fixture
+}
+
+fn assert_shared_breaker_isolation(fixture: &Fixture) {
+    let breakers = &fixture.state.circuit_breakers;
+    assert!(breakers.is_open("tool:echo_tool:tenant-a"));
+    let owner = breakers.get("tool:echo_tool:tenant-b").unwrap();
+    assert_eq!(owner.stats().success_count, 1);
+}
+
+#[tokio::test]
+async fn shared_tool_breaker_isolated_by_caller_tenant() {
+    let fixture = shared_tool_fixture().await;
+    Mock::given(path("/echo_tool"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&fixture.server)
+        .await;
+    Mock::given(path("/echo_tool"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&fixture.server)
+        .await;
+    let caller = fixture.token(json!({}));
+    let owner = fixture.token(json!({"tenant_id": "tenant-b"}));
+    assert_eq!(tool_call(&fixture, &caller, "legacy_echo").await, 500);
+    assert_eq!(tool_call(&fixture, &caller, "echo_tool").await, 503);
+    assert_eq!(tool_call(&fixture, &owner, "legacy_echo").await, 200);
+    assert_shared_breaker_isolation(&fixture);
+}
+
+#[tokio::test]
+async fn tool_4xx_and_validation_errors_do_not_trip_breaker() {
+    let fixture = Fixture::new(|config| config.cb_failure_threshold = 1).await;
+    let token = fixture.token(json!({}));
+    let tool = DynamicTool::new(
+        "echo_tool",
+        "probe",
+        fixture.server.uri(),
+        "GET",
+        empty_schema(),
+        "tenant-a",
+    )
+    .with_path_pattern("/orders/{id}");
+    fixture.state.tool_registry.register(Arc::new(tool));
+    Mock::given(path("/orders/42"))
+        .respond_with(ResponseTemplate::new(422))
+        .expect(2)
+        .mount(&fixture.server)
+        .await;
+    for args in [json!({}), json!({"id": 42}), json!({"id": 42})] {
+        let body = json!({"name": "echo_tool", "arguments": args});
+        let (status, _) = fixture.post("/mcp/tools/call", Some(&token), body).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    let breaker = fixture
+        .state
+        .circuit_breakers
+        .get("tool:echo_tool")
+        .unwrap();
+    assert_eq!(breaker.stats().failure_count, 0);
+}
+
+#[tokio::test]
+async fn fallback_respects_caller_tenant_breaker() {
+    let fixture = shared_tool_fixture().await;
+    // The primary always returns 404. Only the fallback timeout should count.
+    for (priority, response) in [
+        (1, ResponseTemplate::new(422)),
+        (
+            2,
+            ResponseTemplate::new(200).set_delay(Duration::from_secs(2)),
+        ),
+        (3, ResponseTemplate::new(200)),
+    ] {
+        Mock::given(path("/echo_tool"))
+            .respond_with(response)
+            .with_priority(priority)
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&fixture.server)
+            .await;
+    }
+    let caller = fixture.token(json!({}));
+    let owner = fixture.token(json!({"tenant_id": "tenant-b"}));
+    for expected in ["HTTP 422", "timed out", "HTTP 404"] {
+        let body = json!({"name": "primary", "arguments": {}});
+        let (status, response) = fixture.post("/mcp/tools/call", Some(&caller), body).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(
+            response["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(expected),
+            "{response}"
+        );
+    }
+    assert_eq!(tool_call(&fixture, &caller, "echo_tool").await, 503);
+    assert_eq!(tool_call(&fixture, &owner, "primary").await, 200);
+    assert_shared_breaker_isolation(&fixture);
 }
 
 #[tokio::test]

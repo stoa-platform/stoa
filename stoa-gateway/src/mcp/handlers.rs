@@ -30,7 +30,7 @@ use crate::control_plane::{
 use crate::federation::context::allows_tool_call as federation_allows_tool_call;
 use crate::federation::FederationCache;
 use crate::guardrails::{GuardrailMetricDecision, GuardrailMetricEvent, GuardrailPolicyStore};
-use crate::mcp::tools::{Tool, ToolContext, ToolDefinition, ToolRegistry};
+use crate::mcp::tools::{record_tool_result, Tool, ToolContext, ToolDefinition, ToolRegistry};
 use crate::metering::{
     cost::compute_cost, ErrorSnapshot, EventStatus, GatewaySnapshot, MeteringProducerTrait,
     ToolCallEvent,
@@ -1513,8 +1513,7 @@ async fn mcp_tools_call_inner(
         }
     }
 
-    // CAB-1317: Per-tool circuit breaker — fast-fail if tool backend is unhealthy
-    let tool_cb_key = format!("tool:{}", request.name);
+    let tool_cb_key = tool.circuit_breaker_key(&ctx);
     let tool_cb = state.circuit_breakers.get_or_create(&tool_cb_key);
     let cb_allowed = {
         let _cb_span =
@@ -1565,11 +1564,7 @@ async fn mcp_tools_call_inner(
     let t_backend_start = Instant::now();
     let primary_result = tool.execute(arguments.clone(), &ctx).await;
 
-    // Record success/failure on per-tool circuit breaker
-    match &primary_result {
-        Ok(_) => tool_cb.record_success(),
-        Err(_) => tool_cb.record_failure(),
-    }
+    record_tool_result(&tool_cb, &primary_result);
 
     // CAB-708: Fallback chain — try alternate providers if primary failed.
     // Each target is authorized like the primary call before it runs.

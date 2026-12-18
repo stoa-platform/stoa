@@ -80,10 +80,15 @@ def test_regression_release_candidate_gate_requires_real_replay():
 
 
 def test_ac1_maintenance_and_creation_are_separate():
-    assert FLOW[True] == {"push": {"branches": ["main"]}}
+    assert FLOW[True] == {
+        "push": {"branches": ["main"], "paths": [".release-please-manifest.json"]},
+        "schedule": [{"cron": "0 */2 * * *"}],
+        "workflow_dispatch": None,
+    }
     assert FLOW["concurrency"]["cancel-in-progress"] is False
     assert FLOW["concurrency"]["group"].startswith("release-")
     assert JOBS["resolve-candidate"]["needs"] == "maintain-release-pr"
+    assert JOBS["resolve-candidate"]["if"] == "github.event_name == 'push'"
     actions = [(name, i, s) for name, job in JOBS.items()
                for i, s in enumerate(job.get("steps", []))
                if s.get("uses", "").startswith("googleapis/release-please-action@")]
@@ -115,7 +120,7 @@ def test_ac1_later_push_cannot_replace_the_pending_merge_run():
     for job in ("resolve-candidate", "candidate-manifest", "release-gate", "release-please"):
         assert JOBS[job]["steps"][0]["with"]["ref"] == "${{ github.sha }}"
     assert JOBS["maintain-release-pr"]["concurrency"] == {
-        "group": "release-pr-${{ github.ref }}", "cancel-in-progress": False,
+        "group": "release-please-${{ github.ref }}", "cancel-in-progress": True,
     }
     assert JOBS["release-please"]["concurrency"] == {
         "group": "release-creation-${{ github.ref }}", "cancel-in-progress": False,

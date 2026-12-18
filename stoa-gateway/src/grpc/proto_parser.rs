@@ -638,7 +638,7 @@ message HealthCheckResponse {
     }
 
     #[test]
-    fn test_parse_compact_unary_rpc() {
+    fn regression_parse_compact_unary_rpc() {
         let proto_content = r#"
 syntax = "proto3";
 package example;
@@ -661,7 +661,7 @@ service Greeter {
     }
 
     #[test]
-    fn test_parse_compact_streaming_rpc() {
+    fn regression_parse_compact_streaming_rpc() {
         let proto_content = r#"
 syntax = "proto3";
 service Messenger {

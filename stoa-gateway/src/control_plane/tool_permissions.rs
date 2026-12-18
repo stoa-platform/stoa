@@ -61,6 +61,7 @@ struct PermissionItem {
 
 #[derive(Debug, Clone)]
 pub struct PermissionRules {
+    version: u64,
     overrides: HashMap<String, HashMap<String, bool>>,
 }
 
@@ -295,12 +296,29 @@ impl ToolPermissionService {
         requested_name: &str,
         canonical_name: &str,
     ) -> Option<PermissionDenyReason> {
-        let Some(server_id) = server_id.map(str::trim).filter(|id| !id.is_empty()) else {
-            return Some(PermissionDenyReason::ServerIdNotConfigured);
-        };
-        self.permission_state_for_decision(tenant_id)
+        self.evaluate_call(tenant_id, server_id, requested_name, canonical_name)
             .await
-            .deny_reason(server_id, requested_name, canonical_name)
+            .0
+    }
+
+    async fn evaluate_call(
+        &self,
+        tenant_id: &str,
+        server_id: Option<&str>,
+        requested: &str,
+        canonical: &str,
+    ) -> (Option<PermissionDenyReason>, Option<u64>) {
+        let Some(server_id) = server_id.map(str::trim).filter(|id| !id.is_empty()) else {
+            return (Some(PermissionDenyReason::ServerIdNotConfigured), None);
+        };
+        let state = self.permission_state_for_decision(tenant_id).await;
+        let version = match &state {
+            PermissionState::Fresh { rules, .. } | PermissionState::Stale { rules, .. } => {
+                Some(rules.version)
+            }
+            PermissionState::Unavailable { .. } => None,
+        };
+        (state.deny_reason(server_id, requested, canonical), version)
     }
 
     /// Load the verified tenant state once for one or more quiet decisions.
@@ -334,24 +352,35 @@ impl ToolPermissionService {
         requested_name: &str,
         canonical_name: &str,
     ) -> bool {
-        match self
-            .check_tool_permission_decision(tenant_id, server_id, requested_name, canonical_name)
+        self.tool_call_decision(tenant_id, server_id, requested_name, canonical_name)
             .await
-        {
-            None => true,
-            Some(reason) => {
-                warn!(
-                    audit_event = "tool_call_denied",
-                    tenant_id = %tenant_id,
-                    mcp_server_id = ?server_id,
-                    tool_name = %canonical_name,
-                    requested_name = %requested_name,
-                    reason = %reason.as_str(),
-                    "Tool permission fail-closed deny"
-                );
-                false
-            }
+            .0
+            .is_none()
+    }
+
+    /// Keep the version tied to the exact rules evaluated, even during refresh.
+    pub(crate) async fn tool_call_decision(
+        &self,
+        tenant_id: &str,
+        server_id: Option<&str>,
+        requested_name: &str,
+        canonical_name: &str,
+    ) -> (Option<PermissionDenyReason>, Option<u64>) {
+        let decision = self
+            .evaluate_call(tenant_id, server_id, requested_name, canonical_name)
+            .await;
+        if let Some(reason) = decision.0 {
+            warn!(
+                audit_event = "tool_call_denied",
+                tenant_id = %tenant_id,
+                mcp_server_id = ?server_id,
+                tool_name = %canonical_name,
+                requested_name = %requested_name,
+                reason = %reason.as_str(),
+                "Tool permission fail-closed deny"
+            );
         }
+        decision
     }
 
     pub fn readiness_failure_reason(&self) -> Option<&'static str> {
@@ -665,7 +694,10 @@ impl ToolPermissionService {
         })
     }
 
-    fn accept_policy(&self, verified: &VerifiedPolicyArtifact) -> Result<(), PermissionDenyReason> {
+    fn accept_policy(
+        &self,
+        verified: &VerifiedPolicyArtifact,
+    ) -> Result<u64, PermissionDenyReason> {
         let identity = Self::policy_identity(verified)?;
         let mut accepted = self
             .accepted_policies
@@ -679,7 +711,7 @@ impl ToolPermissionService {
             return Err(PermissionDenyReason::PolicyArtifactInvalid);
         }
         accepted.insert(verified.tenant_id.clone(), identity);
-        Ok(())
+        Ok(identity.version)
     }
 
     async fn read_policy_body(
@@ -829,7 +861,7 @@ impl ToolPermissionService {
             return Err(PermissionDenyReason::PolicyArtifactInvalid);
         }
         // Publish the floor only after the entire permission set is valid.
-        self.accept_policy(&verified)?;
+        let version = self.accept_policy(&verified)?;
         let refresh_after = if remaining > POLICY_REFRESH_MARGIN {
             remaining - POLICY_REFRESH_MARGIN
         } else {
@@ -842,7 +874,7 @@ impl ToolPermissionService {
                 artifact,
                 fetched_at,
             }),
-            rules: PermissionRules { overrides },
+            rules: PermissionRules { version, overrides },
             expires_at: fetched_at + self.cache_ttl.min(refresh_after),
         })
     }
@@ -884,6 +916,7 @@ pub(crate) mod tests {
 
     fn rules_with_alias_permission(alias_allowed: bool) -> PermissionRules {
         PermissionRules {
+            version: 1,
             overrides: HashMap::from([(
                 "srv1".to_owned(),
                 HashMap::from([
@@ -978,6 +1011,7 @@ pub(crate) mod tests {
     #[test]
     fn permission_rules_allows_denies_missing_or_empty_server_rules() {
         let rules = PermissionRules {
+            version: 1,
             overrides: HashMap::from([("empty".to_string(), HashMap::new())]),
         };
 
@@ -1009,6 +1043,7 @@ pub(crate) mod tests {
 
         for (case, tools, expected) in cases {
             let rules = PermissionRules {
+                version: 1,
                 overrides: HashMap::from([(
                     "server".to_string(),
                     tools
@@ -1025,6 +1060,7 @@ pub(crate) mod tests {
     #[test]
     fn permission_rules_allows_ignores_allows_on_other_servers() {
         let rules = PermissionRules {
+            version: 1,
             overrides: HashMap::from([
                 (
                     "alias-only".to_string(),

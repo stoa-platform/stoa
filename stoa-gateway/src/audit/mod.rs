@@ -1,3 +1,4 @@
+pub(crate) mod decision_journal;
 pub mod event;
 pub mod spool;
 

@@ -178,6 +178,10 @@ pub struct Config {
     #[serde(default)]
     pub control_plane_api_key: Option<String>,
 
+    /// Append-only MCP decision journal directory (STOA_DECISIONS_DIR).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions_dir: Option<PathBuf>,
+
     // === Audit spool ===
     /// Directory for durable gateway audit WAL segments.
     /// Env: STOA_AUDIT_SPOOL_DIR

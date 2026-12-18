@@ -80,7 +80,8 @@ export function ServerDetailPage() {
           const existingSub = subs.find((s) => s.server_id === serverId);
           setSubscription(existingSub || null);
         } catch {
-          setSubscription(null);
+          setError('Failed to load server subscriptions');
+          return;
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to load server');

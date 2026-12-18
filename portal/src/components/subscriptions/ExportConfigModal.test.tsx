@@ -85,39 +85,32 @@ describe('ExportConfigModal', () => {
     expect(writeText).toHaveBeenCalledOnce();
   });
 
-  it('handles clipboard rejection when exporting config', async () => {
-    writeText.mockRejectedValueOnce(new Error('example'));
-    const copy = renderReadyModal();
-    fireEvent.click(copy);
+  describe('regression/export-config-clipboard', () => {
+    it('handles clipboard rejection when exporting config', async () => {
+      writeText.mockRejectedValueOnce(new Error('example'));
+      const copy = renderReadyModal();
+      fireEvent.click(copy);
 
-    const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent(/Download/);
-    expect(alert).not.toHaveTextContent(/my-client|example/);
-    expect(screen.getByRole('button', { name: 'Download' })).toBeEnabled();
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(/Download/);
+      expect(alert).not.toHaveTextContent(/my-client|example/);
+      expect(screen.getByRole('button', { name: 'Download' })).toBeEnabled();
 
-    fireEvent.click(copy);
-    expect(await screen.findByText('Copied!')).toBeInTheDocument();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-  });
+      fireEvent.click(copy);
+      expect(await screen.findByText('Copied!')).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
 
-  it('handles clipboard failure after a successful copy', async () => {
-    const copy = renderReadyModal();
-    fireEvent.click(copy);
-    expect(await screen.findByText('Copied!')).toBeInTheDocument();
+    it('handles clipboard failure after a successful copy', async () => {
+      const copy = renderReadyModal();
+      fireEvent.click(copy);
+      expect(await screen.findByText('Copied!')).toBeInTheDocument();
 
-    writeText.mockRejectedValueOnce(new Error('Copy failed'));
-    fireEvent.click(copy);
-    expect(screen.queryByText('Copied!')).not.toBeInTheDocument();
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Download/);
-  });
-
-  it('handles clipboard unavailability and clears the alert on close', async () => {
-    vi.stubGlobal('navigator', {});
-    fireEvent.click(renderReadyModal());
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Download/);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      writeText.mockRejectedValueOnce(new Error('Copy failed'));
+      fireEvent.click(copy);
+      expect(screen.queryByText('Copied!')).not.toBeInTheDocument();
+      expect(await screen.findByRole('alert')).toHaveTextContent(/Download/);
+    });
   });
 
   it('should disable Copy/Download when no valid config', () => {

@@ -57,7 +57,14 @@ describe('OpenApiDraftEditor', () => {
     expect(onGenerate).not.toHaveBeenCalled();
   });
 
-  it.each(['', 'orders', '/{id}', '/id}', '/a b', '/a ', '/a?b', '/a#b'])(
+  it.each(['/', "/Az09._~!$&'()*+,;=:@-//%2F%af/"])('preserves literal path "%s"', (path) => {
+    const onGenerate = setup();
+    change('Path 1', path);
+    generate();
+    expect(Object.keys(JSON.parse(onGenerate.mock.calls[0][0]).paths)).toEqual([path]);
+  });
+
+  it.each(['', 'orders', '/{id}', '/id}', '/a b', '/a ', '/a?b', '/a#b', '/%', '/%2', '/%2G'])(
     'rejects invalid path "%s"',
     (path) => {
       const onGenerate = setup();

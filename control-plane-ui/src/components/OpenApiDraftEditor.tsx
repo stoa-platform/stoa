@@ -12,6 +12,20 @@ const emptyRow = { id: 0, method: 'GET', path: '', summary: '' };
 const inputClass =
   'mt-1 block w-full rounded border border-neutral-300 bg-white p-2 text-sm dark:border-neutral-600 dark:bg-neutral-700';
 
+function isLiteralPath(path: string) {
+  if (!path.startsWith('/')) return false;
+
+  for (let i = 1; i < path.length; i++) {
+    if (path[i] === '%') {
+      if (!/^[0-9a-fA-F]{2}$/.test(path.slice(i + 1, i + 3))) return false;
+      i += 2;
+    } else if (!/[A-Za-z0-9._~!$&'()*+,;=:@/-]/.test(path[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function buildSpec(info: EditorProps['info'], rows: (typeof emptyRow)[]) {
   if (Object.values(info).some((value) => typeof value !== 'string' || !value.trim())) {
     return 'Fill in Display Name, Version and Description under Basic Information.';
@@ -20,7 +34,7 @@ function buildSpec(info: EditorProps['info'], rows: (typeof emptyRow)[]) {
 
   const paths: Record<string, Record<string, unknown>> = {};
   for (const [index, { method, path, summary }] of rows.entries()) {
-    if (!/^\/(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|%[\da-fA-F]{2})*$/.test(path)) {
+    if (!isLiteralPath(path)) {
       return `Endpoint ${index + 1} needs a literal path starting with / without spaces, braces, queries or fragments.`;
     }
     const operations = (paths[path] ??= {});

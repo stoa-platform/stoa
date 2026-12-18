@@ -462,6 +462,70 @@ def _trivy_steps(job: dict) -> list[dict]:
             if str(step.get("uses", "")).startswith("aquasecurity/trivy-action@")]
 
 
+def test_regression_tls_cert_monitor_scans_loaded_image_before_push() -> None:
+    job = _trivy_job(".github/workflows/build-tls-cert-monitor.yml", "publish")
+    steps = job["steps"]
+    (build,) = [step for step in steps if step.get("uses", "").startswith("docker/build-push-action@")]
+    assert build["with"]["push"] is False
+    assert build["with"]["load"] is True
+    assert "outputs" not in build["with"]
+    assert not any(re.search(r"\bdocker (?:image )?push\b|--push\b", step.get("run", "")) for step in steps)
+    tag = "${{ steps.meta.outputs.tags }}"
+    assert build["with"]["tags"] == tag
+    assert job["env"]["TRIVY_IMAGE_SRC"] == "docker"
+
+    report, fixable, critical = _trivy_steps(job)
+    assert report["with"]["format"] == "sarif"
+    assert "if" not in report
+    for scan in (report, fixable, critical):
+        assert scan["with"]["image-ref"] == tag
+        assert scan["with"]["vuln-type"] == "os,library"
+        assert scan["env"]["TRIVY_IGNOREFILE"] == "/dev/null"
+        assert not scan.get("continue-on-error", False)
+    for gate, severity, ignore_unfixed in ((fixable, "CRITICAL,HIGH", True), (critical, "CRITICAL", False)):
+        assert gate["if"] == "${{ !cancelled() && steps.loaded.outcome == 'success' }}"
+        assert gate["with"]["severity"] == severity
+        assert gate["with"]["ignore-unfixed"] is ignore_unfixed
+        assert gate["with"]["exit-code"] == "1"
+
+    loaded = next(step for step in steps if step.get("id") == "loaded")
+    (login,) = [step for step in steps if step.get("uses", "").startswith("docker/login-action@")]
+    verify = next(step for step in steps if step.get("id") == "verify")
+    (push,) = [step for step in steps if "push_loaded_image.py" in step.get("run", "")]
+    ordered = [build, loaded, report, fixable, critical, login, verify, push]
+    assert sorted(ordered, key=steps.index) == ordered
+    inspect = "docker image inspect --format '{{.Id}}' \"$IMAGE_TAGS\""
+    assert inspect in loaded["run"]
+    assert verify["run"].strip() == f'test "$({inspect})" = "$SCANNED_ID"'
+    assert verify["env"]["SCANNED_ID"] == "${{ steps.loaded.outputs.image_id }}"
+    for step in (loaded, verify, push):
+        assert step["env"]["IMAGE_TAGS"] == tag
+        assert "if" not in step
+        assert not step.get("continue-on-error", False)
+    assert push["id"] == "push"
+    assert push["run"] == "python3 -B scripts/ci/push_loaded_image.py"
+
+
+def test_regression_tls_cert_monitor_signs_and_attests_pushed_digest() -> None:
+    steps = _trivy_job(".github/workflows/build-tls-cert-monitor.yml", "publish")["steps"]
+    push = next(step for step in steps if step.get("id") == "push")
+    image = next(step for step in steps if step.get("id") == "image")
+    digest = "${{ steps.push.outputs.digest }}"
+    assert steps.index(push) < steps.index(image)
+    assert image["env"]["IMAGE_DIGEST"] == digest
+    assert image["run"] == "python3 -B scripts/ci/publish_image_ref.py"
+    consumers = steps[steps.index(image) + 1:]
+    for command in ("cosign sign", "cosign attest"):
+        step = next(step for step in consumers if command in step.get("run", ""))
+        assert step["env"]["IMAGE_REF"] == "${{ steps.image.outputs.ref }}"
+        assert '"$IMAGE_REF"' in step["run"]
+    provenance = next(step for step in consumers
+                      if step.get("uses", "").startswith("actions/attest-build-provenance@"))
+    assert provenance["with"]["subject-digest"] == digest
+    sbom = next(step for step in consumers if step.get("uses", "").startswith("anchore/sbom-action@"))
+    assert sbom["with"]["image"] == "${{ env.IMAGE }}@" + digest
+
+
 @pytest.mark.parametrize(("path", "job_name"), TRIVY_WORKFLOWS)
 def test_regression_trivy_db_is_cached_daily_and_reused(path: str, job_name: str) -> None:
     """The DB is restored once per day at the action cache-dir; later steps skip updates (CAB-2895)."""

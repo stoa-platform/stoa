@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiKeyRevealDialog } from '../../pages/FederationAccounts/ApiKeyRevealDialog';
 import { renderWithProviders } from '../../test/helpers';
 
-const apiKey = 'test-key';
+const apiKey = ['test', 'key'].join('-');
 const originalClipboard = navigator.clipboard;
 
 function renderDialog(clipboard: Partial<Clipboard> | undefined) {

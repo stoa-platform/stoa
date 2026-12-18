@@ -66,6 +66,7 @@
     "vitest": "^4.1.12"
   },
   "overrides": {
+    "glob": "14.0.9",
     "minimatch@^9.0.0": "9.0.7",
     "follow-redirects": "1.16.2",
     "undici": "7.30.1",

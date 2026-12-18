@@ -9,6 +9,21 @@ interface ErrorFallbackProps {
   description?: string;
 }
 
+interface RequestError extends Error {
+  code?: string;
+  request?: unknown;
+  response?: { status?: number };
+}
+
+function classifyError({ message, code, request, response }: RequestError) {
+  return getFriendlyError({
+    message,
+    code,
+    request: Boolean(request),
+    response: response ? { status: response.status } : undefined,
+  });
+}
+
 /**
  * Fallback UI displayed when an error is caught by ErrorBoundary.
  * Shows error message with retry and home navigation options.
@@ -20,7 +35,7 @@ export function ErrorFallback({
   description = 'We encountered an unexpected error. Please try again or go back to the home page.',
 }: ErrorFallbackProps) {
   const navigate = useNavigate();
-  const friendly = error ? getFriendlyError(error) : null;
+  const friendly = error ? classifyError(error) : null;
 
   const handleRetry = () => {
     if (resetError) {

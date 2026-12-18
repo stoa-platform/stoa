@@ -422,6 +422,7 @@ export function Consumers() {
                   onClick: () => {
                     handleSearchChange('');
                     handleStatusChange('');
+                    setCertFilter('');
                   },
                 }
               : undefined

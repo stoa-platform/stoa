@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from ..auth import User, require_role
 from ..core.pii import PIIMasker
 from ..schemas.logs import AdminLogQueryResponse, LogLevel
-from ..services.admin_logs_service import AdminLogsService
+from ..services.admin_logs_service import AdminLogsService, validate_service_filter
 from ..services.loki_client import loki_client
 
 router = APIRouter(
@@ -74,6 +74,7 @@ async def get_admin_logs(
         tenant_id = user.tenant_id
 
     try:
+        validate_service_filter(service)
         result = await svc.query_logs(
             service=service,
             level=level,

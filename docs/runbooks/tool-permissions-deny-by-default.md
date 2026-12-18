@@ -126,12 +126,17 @@ The failed refresh over an expired entry yields `permission_cache_expired`.
 Once the gateway discards the entry, later attempts can report the fetch
 error directly, such as `cp_unreachable`.
 
-The policy check on `/ready` tracks the last successful load across tenants.
-It can stay green while one tenant sees denials. It reports `policy_stale`
-when that artifact fails verification (including signed expiry or signer
-removal) or its age exceeds one hour. Another tenant's successful load can
-keep readiness green. Other checks, including Control Plane health, can
-fail independently.
+The policy check on `/ready` requires a fresh policy for every configured
+boot tenant. With signer trust loaded, the readiness metric reports
+`policy_not_loaded` until each boot tenant has loaded a policy at least
+once. It then reports `policy_stale` if any boot tenant's last successful
+load is more than one hour old or its artifact fails verification, including
+signed expiry or signer removal. A successful load for another tenant
+cannot clear either condition.
+
+A failed refresh can still cause denials before readiness drops if that
+tenant's last successful load remains within the one-hour limit and still
+verifies. Other checks, including Control Plane health, can fail independently.
 
 1. For early warning, check refresh failures by instance and cause with
    `sum by (instance, reason) (increase(stoa_tool_policy_refresh_failures_total{job="stoa-gateway"}[5m]))`.

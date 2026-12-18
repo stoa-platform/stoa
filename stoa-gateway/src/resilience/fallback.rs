@@ -22,7 +22,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::{info, warn};
 
-use crate::mcp::tools::{Tool, ToolContext, ToolError, ToolRegistry, ToolResult};
+use crate::mcp::tools::{
+    record_tool_result, Tool, ToolContext, ToolError, ToolRegistry, ToolResult,
+};
 use crate::metrics;
 use crate::resilience::CircuitBreakerRegistry;
 
@@ -137,15 +139,6 @@ pub async fn execute_or_direct(
     let mut last_error = primary_err;
 
     for fallback_name in chain {
-        // Skip if circuit breaker is open for this provider
-        if circuit_breakers.is_open(fallback_name) {
-            warn!(
-                fallback = %fallback_name,
-                "Skipping fallback — circuit breaker open"
-            );
-            continue;
-        }
-
         // Resolve within the caller's tenant scope, exactly like the primary lookup
         let fallback_tool = match tool_registry.get_for_tenant(fallback_name, &ctx.tenant_id) {
             Some(t) => t,
@@ -170,10 +163,27 @@ pub async fn execute_or_direct(
             continue;
         }
 
-        // Execute with timeout
+        let breaker = circuit_breakers.get_or_create(&fallback_tool.circuit_breaker_key(ctx));
+        if !breaker.allow_request() {
+            warn!(
+                fallback = %fallback_name,
+                "Skipping fallback — circuit breaker open"
+            );
+            continue;
+        }
+
         let timeout = fallback_chain.timeout();
-        match tokio::time::timeout(timeout, fallback_tool.execute(arguments.clone(), ctx)).await {
-            Ok(Ok(result)) => {
+        let result = tokio::time::timeout(timeout, fallback_tool.execute(arguments.clone(), ctx))
+            .await
+            .unwrap_or_else(|_| {
+                Err(ToolError::UpstreamUnavailable(format!(
+                    "Fallback '{fallback_name}' timed out after {}ms",
+                    timeout.as_millis()
+                )))
+            });
+        record_tool_result(&breaker, &result);
+        match result {
+            Ok(result) => {
                 info!(
                     tool = %tool_name,
                     fallback = %fallback_name,
@@ -181,24 +191,13 @@ pub async fn execute_or_direct(
                 );
                 return Ok(result);
             }
-            Ok(Err(e)) => {
+            Err(e) => {
                 warn!(
                     fallback = %fallback_name,
                     error = %e,
                     "Fallback tool failed"
                 );
                 last_error = e;
-            }
-            Err(_) => {
-                warn!(
-                    fallback = %fallback_name,
-                    timeout_ms = timeout.as_millis(),
-                    "Fallback tool timed out"
-                );
-                last_error = ToolError::ExecutionFailed(format!(
-                    "Fallback '{fallback_name}' timed out after {}ms",
-                    timeout.as_millis()
-                ));
             }
         }
     }

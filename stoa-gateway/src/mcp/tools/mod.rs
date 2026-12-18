@@ -17,6 +17,7 @@ pub mod proxy_tool;
 pub mod stoa_tools;
 pub mod validation;
 
+use crate::resilience::CircuitBreaker;
 use crate::uac::Action;
 
 // ============================================
@@ -265,6 +266,14 @@ pub trait Tool: Send + Sync {
         None
     }
 
+    /// Aliases share the registered name. Shared tools isolate each caller's failures.
+    fn circuit_breaker_key(&self, ctx: &ToolContext) -> String {
+        match self.tenant_id() {
+            Some(_) => format!("tool:{}", self.name()),
+            None => format!("tool:{}:{}", self.name(), ctx.tenant_id),
+        }
+    }
+
     /// Execute the tool with given arguments
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError>;
 
@@ -293,6 +302,10 @@ pub enum ToolError {
     #[error("Execution failed: {0}")]
     ExecutionFailed(String),
 
+    /// Transport failure, timeout or HTTP 5xx. Keep the same masked wire format.
+    #[error("Execution failed: {0}")]
+    UpstreamUnavailable(String),
+
     #[error("Permission denied: {0}")]
     PermissionDenied(String),
 
@@ -301,6 +314,15 @@ pub enum ToolError {
 
     #[error("Internal error: {0}")]
     Internal(String),
+}
+
+pub(crate) fn record_tool_result(breaker: &CircuitBreaker, result: &Result<ToolResult, ToolError>) {
+    match result {
+        Ok(_) => breaker.record_success(),
+        Err(ToolError::UpstreamUnavailable(_)) => breaker.record_failure(),
+        // Client and validation errors provide no evidence of upstream health.
+        Err(_) => {}
+    }
 }
 
 /// Registry of available tools with per-tenant staleness tracking (CAB-1317)

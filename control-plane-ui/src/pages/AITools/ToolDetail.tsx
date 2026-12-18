@@ -31,6 +31,8 @@ export function ToolDetail() {
 
   // Load data
   useEffect(() => {
+    let cancelled = false;
+
     async function loadTool() {
       if (!toolName) return;
 
@@ -43,6 +45,7 @@ export function ToolDetail() {
         mcpGatewayService.getTool(toolName),
         mcpGatewayService.getToolUsage(toolName, { period: 'month' }),
       ]);
+      if (cancelled) return;
 
       if (toolResult.status === 'fulfilled') {
         setTool(toolResult.value);
@@ -60,6 +63,9 @@ export function ToolDetail() {
     }
 
     loadTool();
+    return () => {
+      cancelled = true;
+    };
   }, [toolName]);
 
   const methodColors: Record<string, string> = {

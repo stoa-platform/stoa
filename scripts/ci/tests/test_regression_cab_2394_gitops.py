@@ -35,18 +35,31 @@ def test_deploy_repositories(environment):
     assert "GIT_PROVIDER=github" in settings
     assert "GITHUB_ORG=stoa-platform" in settings
     assert "GITHUB_CATALOG_REPO=stoa-catalog" in settings
-    assert "GITHUB_GITOPS_OWNER=caboulicam" in settings
+    assert "GITHUB_GITOPS_OWNER=${GITHUB_ORG}" in settings
     assert "GITHUB_GITOPS_REPO=stoa-infra" in settings
+
+
+@pytest.mark.parametrize("script", ["init-gitops.sh", "setup-argocd-git.sh"])
+@pytest.mark.parametrize("env", [{}, {"GITHUB_GITOPS_OWNER": ""}], ids=["unset", "empty"])
+def test_github_requires_gitops_owner(script, env):
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts" / script)],
+        env=env,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode != 0
+    assert "Set GITHUB_GITOPS_OWNER" in result.stderr
 
 
 @pytest.mark.parametrize(
     ("script", "url"),
     [
-        ("init-gitops.sh", "git@github.com:caboulicam/stoa-infra.git"),
-        ("setup-argocd-git.sh", "https://github.com/caboulicam/stoa-infra.git"),
+        ("init-gitops.sh", "git@github.com:example-org/stoa-infra.git"),
+        ("setup-argocd-git.sh", "https://github.com/example-org/stoa-infra.git"),
     ],
 )
-def test_default_repository_url(script, url, tmp_path):
+def test_repository_url_uses_explicit_owner(script, url, tmp_path):
     # Capture the clone URL and repository manifest without remote access.
     (tmp_path / "_defaults.yaml").touch()
     (tmp_path / "environments").mkdir()
@@ -70,7 +83,12 @@ def test_default_repository_url(script, url, tmp_path):
             "bash",
             str(ROOT / "scripts" / script),
         ],
-        env={"GITHUB_TOKEN": "test", "TEMPLATES_DIR": str(tmp_path), "TMPDIR": str(tmp_path)},
+        env={
+            "GITHUB_GITOPS_OWNER": "example-org",
+            "GITHUB_TOKEN": "test",
+            "TEMPLATES_DIR": str(tmp_path),
+            "TMPDIR": str(tmp_path),
+        },
         input="n",
         text=True,
         capture_output=True,

@@ -10,13 +10,13 @@ echo "=== Configuring ArgoCD Git Integration (provider: ${GIT_PROVIDER}) ==="
 
 if [ "$GIT_PROVIDER" = "github" ]; then
   # GitHub configuration
-  GITHUB_GITOPS_OWNER="${GITHUB_GITOPS_OWNER:-caboulicam}"
+  : "${GITHUB_GITOPS_OWNER:?Set GITHUB_GITOPS_OWNER}"
   GITHUB_GITOPS_REPO="${GITHUB_GITOPS_REPO:-stoa-infra}"
   GIT_REPO="https://github.com/${GITHUB_GITOPS_OWNER}/${GITHUB_GITOPS_REPO}.git"
 
   if [ -z "$GITHUB_TOKEN" ]; then
     echo "Error: GITHUB_TOKEN environment variable not set"
-    echo "Usage: GIT_PROVIDER=github GITHUB_TOKEN=ghp_xxx ./setup-argocd-git.sh"
+    echo "Set GIT_PROVIDER=github, GITHUB_GITOPS_OWNER and GITHUB_TOKEN."
     exit 1
   fi
 

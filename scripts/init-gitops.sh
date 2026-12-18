@@ -6,7 +6,7 @@ set -e
 GIT_PROVIDER="${GIT_PROVIDER:-github}"
 
 if [ "$GIT_PROVIDER" = "github" ]; then
-  GITHUB_GITOPS_OWNER="${GITHUB_GITOPS_OWNER:-caboulicam}"
+  : "${GITHUB_GITOPS_OWNER:?Set GITHUB_GITOPS_OWNER}"
   GITHUB_GITOPS_REPO="${GITHUB_GITOPS_REPO:-stoa-infra}"
   REPO_URL="${REPO_URL:-git@github.com:${GITHUB_GITOPS_OWNER}/${GITHUB_GITOPS_REPO}.git}"
 else

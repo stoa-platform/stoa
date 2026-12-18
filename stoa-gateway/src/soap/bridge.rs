@@ -110,6 +110,14 @@ pub fn soap_response_to_json(xml: &str) -> Result<Value, String> {
                     }
                 }
             }
+            Ok(Event::CData(ref e)) if in_body && (in_fault_string || in_fault_code) => {
+                let text = e.decode().map_err(|e| format!("XML parse error: {e}"))?;
+                if in_fault_string {
+                    fault_string = Some(text.into_owned());
+                } else {
+                    fault_code = Some(text.into_owned());
+                }
+            }
             Ok(Event::Text(ref e)) if in_body => {
                 let decoded = e.decode().unwrap_or_default();
                 let text = unescape(&decoded).unwrap_or_default().to_string();
@@ -414,6 +422,44 @@ mod tests {
         let err = result.unwrap_err();
         assert!(err.contains("SOAP Fault"));
         assert!(err.contains("Invalid operation"));
+    }
+
+    fn parse_fault(fields: &str) -> Result<Value, String> {
+        soap_response_to_json(&format!(
+            r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body><soap:Fault>{fields}</soap:Fault></soap:Body>
+</soap:Envelope>"#
+        ))
+    }
+
+    #[test]
+    fn regression_soap_fault_cdata_message() {
+        let result = parse_fault(
+            "<faultcode>soap:Client</faultcode>
+             <faultstring><![CDATA[Invalid operation]]></faultstring>",
+        );
+        assert_eq!(
+            result,
+            Err("SOAP Fault [soap:Client]: Invalid operation".into())
+        );
+    }
+
+    #[test]
+    fn regression_soap_fault_cdata_code_and_message() {
+        let result = parse_fault(
+            "<faultcode><![CDATA[soap:Server]]></faultcode>
+             <faultstring><![CDATA[Operation failed]]></faultstring>",
+        );
+        assert_eq!(
+            result,
+            Err("SOAP Fault [soap:Server]: Operation failed".into())
+        );
+    }
+
+    #[test]
+    fn regression_soap_fault_cdata_preserves_literal_entities() {
+        let result = parse_fault("<faultstring><![CDATA[A &amp; B]]></faultstring>");
+        assert_eq!(result, Err("SOAP Fault [Server]: A &amp; B".into()));
     }
 
     #[test]

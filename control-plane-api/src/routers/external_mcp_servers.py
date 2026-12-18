@@ -51,6 +51,7 @@ from ..schemas.external_mcp_server import (
     ToolsObservabilityResponse,
     TransportTypeEnum,
 )
+from ..schemas.mcp_connector import mask_connector_url
 from ..services.mcp_client import get_mcp_client_service
 from ..services.vault_client import get_vault_client
 from ._mcp_server_validation import connector_url_update
@@ -220,8 +221,7 @@ async def create_server(
     if request.credentials and request.auth_type != AuthTypeEnum.NONE:
         try:
             vault = get_vault_client()
-            credentials_dict = request.credentials.model_dump(exclude_none=True)
-            vault_path = await vault.store_credential(str(server.id), credentials_dict)
+            vault_path = await vault.store_credential(str(server.id), request.credentials.for_vault())
         except Exception as e:
             logger.warning("Secret store error — server not created: %s", type(e).__name__)
             raise HTTPException(status_code=503, detail=SECRET_STORE_UNAVAILABLE_DETAIL) from None
@@ -316,8 +316,7 @@ async def update_server(
     if request.credentials:
         try:
             vault = get_vault_client()
-            credentials_dict = request.credentials.model_dump(exclude_none=True)
-            vault_path = await vault.store_credential(str(server.id), credentials_dict)
+            vault_path = await vault.store_credential(str(server.id), request.credentials.for_vault())
         except Exception as e:
             await db.rollback()
             logger.warning("Secret store error — server not updated: %s", type(e).__name__)
@@ -647,7 +646,8 @@ async def list_servers_for_gateway(
             try:
                 credentials = await vault.retrieve_credential(str(server.id))
             except Exception as e:
-                logger.warning(f"Failed to retrieve credentials for server {server.name}: {e}")
+                url = mask_connector_url(str(server.base_url))
+                logger.warning("Failed to retrieve credentials for %s: %s", url, type(e).__name__)
 
         result.append(
             ExternalMCPServerForGateway(

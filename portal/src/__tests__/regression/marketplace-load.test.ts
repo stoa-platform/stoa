@@ -1,0 +1,36 @@
+// Copyright 2026 STOA Platform Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { http, HttpResponse } from 'msw';
+import { setupServer } from 'msw/node';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { marketplaceService } from '../../services/marketplace';
+
+const apisUrl = '*/v1/portal/apis';
+const serversUrl = '*/v1/mcp/servers';
+const server = setupServer(
+  http.get(apisUrl, () => HttpResponse.json({ apis: [], total: 0, page: 1, page_size: 100 })),
+  http.get(serversUrl, () => HttpResponse.json({ servers: [], total_count: 0 }))
+);
+
+describe('regression/marketplace load', () => {
+  beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
+  afterEach(() => server.resetHandlers());
+  afterAll(() => server.close());
+
+  it.each([apisUrl, serversUrl])('rejects when %s returns HTTP 500', async (url) => {
+    server.use(http.get(url, () => new HttpResponse(null, { status: 500 })));
+
+    await expect(marketplaceService.getItems()).rejects.toMatchObject({
+      response: { status: 500 },
+    });
+  });
+
+  it('returns an empty catalog when both lists are empty', async () => {
+    await expect(marketplaceService.getItems()).resolves.toEqual({
+      items: [],
+      total: 0,
+      stats: { totalAPIs: 0, totalMCPServers: 0, totalItems: 0, categories: [] },
+    });
+  });
+});

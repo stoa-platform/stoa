@@ -497,10 +497,9 @@ impl ShadowService {
         latencies.sort();
 
         let avg_latency = latencies.iter().sum::<u64>() / latencies.len() as u64;
-        let p95_latency = latencies
-            .get((latencies.len() as f64 * 0.95) as usize)
-            .copied()
-            .unwrap_or(0);
+        // Nearest-rank p95 uses the zero-based index ceil(0.95 * n) - 1.
+        let index = latencies.len() - 1 - latencies.len() / 20;
+        let p95_latency = latencies[index];
 
         // Calculate error rate
         let errors = transactions
@@ -1864,6 +1863,22 @@ mod tests {
         assert!(pattern.avg_latency_ms > 90 && pattern.avg_latency_ms < 120);
         // P95 should be near 190 (95th percentile of 10..200)
         assert!(pattern.p95_latency_ms >= 180);
+    }
+
+    #[test]
+    fn regression_shadow_p95_nearest_rank() {
+        let svc = make_service(100);
+        let txs: Vec<_> = (1..=100)
+            .map(|i| make_tx(&format!("tx-{i}"), "GET", "/api/fast", 200, i * 10))
+            .collect();
+        let tx_refs: Vec<_> = txs.iter().collect();
+
+        for (n, expected) in [(1, 10), (20, 190), (21, 200), (40, 380), (100, 950)] {
+            let pattern = svc
+                .build_endpoint_pattern("GET /api/fast", &tx_refs[..n])
+                .expect("pattern should be Some");
+            assert_eq!(pattern.p95_latency_ms, expected, "n = {n}");
+        }
     }
 
     #[test]

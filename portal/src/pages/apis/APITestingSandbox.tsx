@@ -177,12 +177,15 @@ export function APITestingSandbox() {
       });
 
       // Parse response body
-      let body: unknown;
+      const rawBody = await fetchResponse.text();
+      let body: unknown = rawBody;
       const contentType = fetchResponse.headers.get('content-type');
       if (contentType?.includes('application/json')) {
-        body = await fetchResponse.json();
-      } else {
-        body = await fetchResponse.text();
+        try {
+          body = rawBody.trim() ? JSON.parse(rawBody) : null;
+        } catch {
+          body = rawBody;
+        }
       }
 
       const responseData: ResponseData = {

@@ -1048,13 +1048,33 @@ mod tests {
         })
     }
 
+    fn validated_budget_test_state(
+        upstream: &MockServer,
+        control_plane: &MockServer,
+        limit: u64,
+    ) -> AppState {
+        let mut state = budget_test_state(upstream, true, limit);
+        state.config.llm_proxy_skip_validation = false;
+        state.api_key_validator =
+            std::sync::Arc::new(ApiKeyValidator::new(&crate::config::Config {
+                control_plane_url: Some(control_plane.uri()),
+                standalone: false,
+                ..Default::default()
+            }));
+        state
+    }
+
     const REQUEST: &str = r#"{"model":"test-model","max_tokens":20,"messages":[]}"#;
     const RESERVE: u64 = REQUEST.len() as u64 + 20;
     const KEY: &str = "llm:13:local-dogfood:local-dogfood";
 
     async fn call_llm_proxy(state: &AppState, path: &str) -> Response {
+        call_llm_proxy_with_key(state, path, "test-consumer-key").await
+    }
+
+    async fn call_llm_proxy_with_key(state: &AppState, path: &str, key: &str) -> Response {
         let request = Request::post(path)
-            .header("x-api-key", "test-consumer-key")
+            .header("x-api-key", key)
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(REQUEST))
             .unwrap();
@@ -1293,6 +1313,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_llm_proxy_token_budget_isolated_per_subscription() {
+        let control_plane = MockServer::start().await;
+        let upstream = MockServer::start().await;
+        let tenant = "shared-tenant";
+        for (api_key, subscription) in [("key-a", "sub-a"), ("key-b", "sub-b")] {
+            Mock::given(path("/v1/subscriptions/validate-key"))
+                .and(wiremock::matchers::body_json(json!({"api_key": api_key})))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "valid": true,
+                    "tenant_id": tenant,
+                    "subscription_id": subscription
+                })))
+                .mount(&control_plane)
+                .await;
+        }
+
+        let completions = "/v1/chat/completions";
+        let body = json!({"usage": {"prompt_tokens": REQUEST.len(), "completion_tokens": 20}});
+        Mock::given(path(completions))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&body))
+            .expect(2)
+            .mount(&upstream)
+            .await;
+        let state = validated_budget_test_state(&upstream, &control_plane, RESERVE);
+        let tracker = state.token_budget.as_ref().unwrap();
+        let key_a = llm_budget_key(tenant, "sub-a").unwrap();
+        let key_b = llm_budget_key(tenant, "sub-b").unwrap();
+
+        let first = call_llm_proxy_with_key(&state, completions, "key-a").await;
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(tracker.check_budget(&key_a), BudgetStatus::Exceeded);
+        assert_eq!(tracker.check_budget(&key_b), BudgetStatus::OK);
+
+        let rejected = call_llm_proxy_with_key(&state, completions, "key-a").await;
+        assert_eq!(rejected.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(rejected.headers()["x-stoa-budget-exceeded"], "true");
+        let retry_after: u64 = rejected.headers()[header::RETRY_AFTER]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((1..=3600).contains(&retry_after));
+        assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
+
+        let accepted = call_llm_proxy_with_key(&state, completions, "key-b").await;
+        assert_eq!(accepted.status(), StatusCode::OK);
+        assert!(!accepted.headers().contains_key("x-stoa-budget-exceeded"));
+        assert_eq!(response_json(accepted).await, body);
+        assert_eq!(tracker.check_budget(&key_b), BudgetStatus::Exceeded);
+    }
+
+    #[tokio::test]
     async fn regression_budget_rejects_both_api_formats_before_calling_upstream() {
         let _guard = DOGFOOD_BUDGET_TEST_LOCK.lock().await;
         let upstream = MockServer::start().await;
@@ -1352,14 +1424,7 @@ mod tests {
             .mount(&upstream)
             .await;
 
-        let mut state = budget_test_state(&upstream, true, 500);
-        state.config.llm_proxy_skip_validation = false;
-        state.api_key_validator =
-            std::sync::Arc::new(ApiKeyValidator::new(&crate::config::Config {
-                control_plane_url: Some(upstream.uri()),
-                standalone: false,
-                ..Default::default()
-            }));
+        let state = validated_budget_test_state(&upstream, &upstream, 500);
         let tracker = state.token_budget.as_ref().unwrap();
         let key = llm_budget_key("local-dogfood", "test-subscription").unwrap();
         tracker.record_usage(&key, 400);

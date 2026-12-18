@@ -353,23 +353,24 @@ async fn handle_sse_post_inner(
 
 /// Does the client accept `text/event-stream` for this request?
 ///
-/// Parses the `Accept` header as a comma-separated media-range list and
-/// checks for an explicit `text/event-stream` token (case-insensitive,
-/// tolerant of quality values like `;q=0.9`). Wildcards (`*/*`) do NOT
-/// count as acceptance — legacy HTTP clients like curl that send no
-/// Accept (or only `*/*`) keep the pre-existing JSON response so this fix
-/// stays strictly additive.
+/// Requires an explicit `text/event-stream` range in `Accept` and skips
+/// ranges with zero quality. Clients that omit `Accept` or send only
+/// `*/*` keep the JSON response.
 pub fn accepts_event_stream(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .map(|accept| {
-            accept.split(',').any(|media_range| {
-                let mime = media_range.split(';').next().unwrap_or("").trim();
-                mime.eq_ignore_ascii_case("text/event-stream")
+    let Some(accept) = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+
+    accept.split(',').any(|media_range| {
+        let mut parts = media_range.split(';');
+        let mime = parts.next().unwrap_or_default().trim();
+        mime.eq_ignore_ascii_case("text/event-stream")
+            && !parts.any(|param| {
+                param.split_once('=').is_some_and(|(name, value)| {
+                    name.trim().eq_ignore_ascii_case("q") && value.trim().parse::<f64>() == Ok(0.0)
+                })
             })
-        })
-        .unwrap_or(false)
+    })
 }
 
 /// Build the SSE response that carries a single JSON-RPC reply.
@@ -1569,6 +1570,34 @@ mod tests {
     fn test_accepts_event_stream_with_q_values() {
         assert!(accepts_event_stream(&accept(
             "application/json;q=0.8, text/event-stream;q=0.9"
+        )));
+    }
+
+    #[test]
+    fn regression_sse_rejects_zero_quality() {
+        assert!(!accepts_event_stream(&accept(
+            "application/json, text/event-stream;q=0"
+        )));
+        assert!(!accepts_event_stream(&accept("text/event-stream;q=0, */*")));
+    }
+
+    #[test]
+    fn regression_sse_rejects_decimal_zero_quality() {
+        assert!(!accepts_event_stream(&accept("text/event-stream;q=0.0")));
+        assert!(!accepts_event_stream(&accept("text/event-stream;q=0.000")));
+    }
+
+    #[test]
+    fn regression_sse_accepts_positive_quality() {
+        assert!(accepts_event_stream(&accept(
+            "application/json;q=0, text/event-stream;q=0.001"
+        )));
+    }
+
+    #[test]
+    fn regression_sse_handles_quality_after_parameters() {
+        assert!(!accepts_event_stream(&accept(
+            "Text/Event-Stream; charset=utf-8; Q = 0"
         )));
     }
 

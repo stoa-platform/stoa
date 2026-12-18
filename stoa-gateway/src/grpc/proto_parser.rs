@@ -326,22 +326,21 @@ fn parse_rpc_method(line: &str, documentation: Option<String>) -> Option<ProtoMe
         line
     };
 
-    let parts: Vec<&str> = line.split_whitespace().collect();
-    if parts.len() < 4 || parts[0] != "rpc" {
+    let signature = line
+        .strip_prefix("rpc")?
+        .strip_prefix(char::is_whitespace)?;
+    let (method_name, types) = signature.split_at(signature.find('(')?);
+    let method_name = method_name.trim();
+    if method_name.is_empty() || method_name.contains(char::is_whitespace) {
         return None;
     }
 
-    let method_name = parts[1].to_string();
-
-    // Find input type between first ( and )
-    let full = parts[2..].join(" ");
-    let (input_section, rest) = split_at_keyword(&full, "returns")?;
-
+    let (input_section, rest) = split_at_keyword(types, "returns")?;
     let (client_streaming, input_type) = parse_type_section(&input_section);
     let (server_streaming, output_type) = parse_type_section(&rest);
 
     Some(ProtoMethod {
-        name: method_name,
+        name: method_name.to_string(),
         input_type,
         output_type,
         client_streaming,
@@ -636,6 +635,46 @@ message HealthCheckResponse {
         assert_eq!(check.output_type, "HealthCheckResponse");
         assert!(!check.client_streaming);
         assert!(!check.server_streaming);
+    }
+
+    #[test]
+    fn regression_parse_compact_unary_rpc() {
+        let proto_content = r#"
+syntax = "proto3";
+package example;
+service Greeter {
+    rpc SayHello(HelloRequest) returns (HelloReply);
+}
+"#;
+        let proto = parse_proto(proto_content).expect("should parse");
+        let service = &proto.services[0];
+        let method = &service.methods[0];
+        assert_eq!(method.name, "SayHello");
+        assert_eq!(method.input_type, "HelloRequest");
+        assert_eq!(method.output_type, "HelloReply");
+        assert!(!method.client_streaming);
+        assert!(!method.server_streaming);
+        assert_eq!(
+            method.grpc_path(&proto.package, &service.name),
+            "/example.Greeter/SayHello"
+        );
+    }
+
+    #[test]
+    fn regression_parse_compact_streaming_rpc() {
+        let proto_content = r#"
+syntax = "proto3";
+service Messenger {
+    rpc Chat(stream Request) returns (stream Reply);
+}
+"#;
+        let proto = parse_proto(proto_content).expect("should parse");
+        let method = &proto.services[0].methods[0];
+        assert_eq!(method.name, "Chat");
+        assert_eq!(method.input_type, "Request");
+        assert_eq!(method.output_type, "Reply");
+        assert!(method.client_streaming);
+        assert!(method.server_streaming);
     }
 
     #[test]

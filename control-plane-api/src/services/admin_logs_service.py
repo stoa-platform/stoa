@@ -130,9 +130,13 @@ class AdminLogsService:
         if raw_line and raw_line != "<no value>":
             with contextlib.suppress(json.JSONDecodeError, TypeError):
                 log_data = json.loads(raw_line)
+                if not isinstance(log_data, dict):
+                    log_data = {}
 
         # Rust tracing-subscriber nests fields under "fields"
-        fields = log_data.get("fields", {})
+        fields = log_data.get("fields")
+        if not isinstance(fields, dict):
+            fields = {}
 
         # Build a flat dict: prefer parsed fields, fallback to stream labels
         def _get(*keys: str) -> str | None:

@@ -206,11 +206,13 @@ export function ApiTrafficDashboard() {
   const activeCount = rows.filter((r) => r.backend.status === 'active').length;
   const healthyCount = rows.filter((r) => r.health?.healthy).length;
   const cbEnabledCount = rows.filter((r) => r.backend.circuit_breaker_enabled).length;
+  const latencies = rows.flatMap((r) =>
+    r.health?.latency_ms != null ? [r.health.latency_ms] : []
+  );
   const avgLatency =
-    rows.length > 0
-      ? rows.reduce((sum, r) => sum + (r.health?.latency_ms ?? 0), 0) /
-          rows.filter((r) => r.health?.latency_ms != null).length || 0
-      : 0;
+    latencies.length > 0
+      ? latencies.reduce((sum, latency) => sum + latency, 0) / latencies.length
+      : null;
 
   const grafanaUrl = `${config.services.grafana.url}/d/stoa-dogfooding`;
   const tenantFilter = user?.tenant_id ? `&var-tenant=${user.tenant_id}` : '';
@@ -277,7 +279,7 @@ export function ApiTrafficDashboard() {
           />
           <KPICard
             label="Avg Latency"
-            value={formatLatency(avgLatency || null)}
+            value={formatLatency(avgLatency)}
             subtitle="Health check round-trip"
             icon={Clock}
             iconBg="bg-purple-100 dark:bg-purple-900/30"

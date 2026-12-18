@@ -1,5 +1,6 @@
 """Tests for LLM budget router (CAB-1558)."""
 
+import logging
 import uuid
 from datetime import datetime
 from decimal import Decimal
@@ -12,6 +13,16 @@ from fastapi.testclient import TestClient
 from src.auth import User, get_current_user
 from src.database import get_db
 from src.routers.llm_budget import router
+
+ROUTER_LOGGER = "src.routers.llm_budget"
+
+
+def _assert_mutation_log(caplog: pytest.LogCaptureFixture, expected: str) -> None:
+    for record in caplog.records:
+        if record.name == ROUTER_LOGGER:
+            assert "test@example.com" not in record.getMessage()
+            assert "test@example.com" not in repr(record.args)
+    assert (ROUTER_LOGGER, logging.INFO, expected) in caplog.record_tuples
 
 
 def _make_user(roles: list[str] | None = None, tenant_id: str = "acme") -> User:
@@ -161,9 +172,11 @@ class TestTenantAccess:
 
 class TestProviderEndpoints:
     @patch("src.routers.llm_budget.LlmBudgetService")
-    def test_create_provider_201(self, MockSvc, admin_client):
+    def test_create_provider_201(self, MockSvc, admin_client, caplog):
+        caplog.set_level(logging.INFO, logger=ROUTER_LOGGER)
+        provider = _provider_response()
         mock_svc = AsyncMock()
-        mock_svc.create_provider.return_value = _provider_response()
+        mock_svc.create_provider.return_value = provider
         MockSvc.return_value = mock_svc
 
         resp = admin_client.post(
@@ -179,6 +192,7 @@ class TestProviderEndpoints:
         )
 
         assert resp.status_code == 201
+        _assert_mutation_log(caplog, f"Created LLM provider {provider.id} for tenant acme by user-1")
 
     @patch("src.routers.llm_budget.LlmBudgetService")
     def test_list_providers(self, MockSvc, admin_client):
@@ -191,14 +205,17 @@ class TestProviderEndpoints:
         assert resp.status_code == 200
 
     @patch("src.routers.llm_budget.LlmBudgetService")
-    def test_delete_provider_204(self, MockSvc, admin_client):
+    def test_delete_provider_204(self, MockSvc, admin_client, caplog):
+        caplog.set_level(logging.INFO, logger=ROUTER_LOGGER)
+        provider_id = uuid.uuid4()
         mock_svc = AsyncMock()
         mock_svc.delete_provider.return_value = None
         MockSvc.return_value = mock_svc
 
-        resp = admin_client.delete(f"/v1/tenants/acme/llm/providers/{uuid.uuid4()}")
+        resp = admin_client.delete(f"/v1/tenants/acme/llm/providers/{provider_id}")
 
         assert resp.status_code == 204
+        _assert_mutation_log(caplog, f"Deleted LLM provider {provider_id} by user-1")
 
     @patch("src.routers.llm_budget.LlmBudgetService")
     def test_delete_provider_not_found_404(self, MockSvc, admin_client):
@@ -216,7 +233,8 @@ class TestProviderEndpoints:
 
 class TestBudgetEndpoints:
     @patch("src.routers.llm_budget.LlmBudgetService")
-    def test_create_budget_201(self, MockSvc, admin_client):
+    def test_create_budget_201(self, MockSvc, admin_client, caplog):
+        caplog.set_level(logging.INFO, logger=ROUTER_LOGGER)
         mock_svc = AsyncMock()
         mock_svc.create_budget.return_value = _budget_response()
         MockSvc.return_value = mock_svc
@@ -227,6 +245,7 @@ class TestBudgetEndpoints:
         )
 
         assert resp.status_code == 201
+        _assert_mutation_log(caplog, "Created LLM budget for tenant acme by user-1")
 
     @patch("src.routers.llm_budget.LlmBudgetService")
     def test_create_budget_conflict_409(self, MockSvc, admin_client):
@@ -262,7 +281,8 @@ class TestBudgetEndpoints:
         assert resp.status_code == 404
 
     @patch("src.routers.llm_budget.LlmBudgetService")
-    def test_update_budget(self, MockSvc, admin_client):
+    def test_update_budget(self, MockSvc, admin_client, caplog):
+        caplog.set_level(logging.INFO, logger=ROUTER_LOGGER)
         mock_svc = AsyncMock()
         mock_svc.update_budget.return_value = _budget_response()
         MockSvc.return_value = mock_svc
@@ -273,6 +293,7 @@ class TestBudgetEndpoints:
         )
 
         assert resp.status_code == 200
+        _assert_mutation_log(caplog, "Updated LLM budget for tenant acme by user-1")
 
 
 # ── Spend ──

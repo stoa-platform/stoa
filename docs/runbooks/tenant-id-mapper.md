@@ -61,7 +61,7 @@ python3 -B -m unittest discover -s scripts/security -p 'test_regression_cab_*_te
 ```
 
 For token issuance, use a local Docker context with `DOCKER_HOST` unset and
-`quay.io/keycloak/keycloak:26.5.3` already cached.
+`quay.io/keycloak/keycloak:26.5.3@sha256:5a236ae4dd8ece77490115bace15a11a4d15e9cbcf58a490b95a7da2cd71d32a` already cached.
 
 ```sh
 python3 -B scripts/security/tenant_claim_behaviour.py

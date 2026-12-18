@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 from tenant_claim_preapply import GroupAssignment, check_profile, inspect_realm
 
 ROOT = Path(__file__).resolve().parents[2]
-IMAGE = "quay.io/keycloak/keycloak:26.5.3"
+IMAGE = "quay.io/keycloak/keycloak:26.5.3@sha256:5a236ae4dd8ece77490115bace15a11a4d15e9cbcf58a490b95a7da2cd71d32a"
 REALM = "tenant-claim-check"
 PROFILE_PROVIDER = "org.keycloak.userprofile.UserProfileProvider"
 

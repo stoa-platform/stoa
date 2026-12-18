@@ -1,35 +1,41 @@
 #!/bin/bash
 # Initialize GitOps repository with templates (GitLab or GitHub)
-# Supports GIT_PROVIDER=gitlab (default) or GIT_PROVIDER=github
+# Supports GIT_PROVIDER=github (default) or GIT_PROVIDER=gitlab
 set -e
 
-GIT_PROVIDER="${GIT_PROVIDER:-gitlab}"
+GIT_PROVIDER="${GIT_PROVIDER:-github}"
 
 if [ "$GIT_PROVIDER" = "github" ]; then
-  GITHUB_ORG="${GITHUB_ORG:-stoa-platform}"
-  GITHUB_GITOPS_REPO="${GITHUB_GITOPS_REPO:-stoa-gitops}"
-  REPO_URL="${REPO_URL:-git@github.com:${GITHUB_ORG}/${GITHUB_GITOPS_REPO}.git}"
+  : "${GITHUB_GITOPS_OWNER:?Set GITHUB_GITOPS_OWNER}"
+  GITHUB_GITOPS_REPO="${GITHUB_GITOPS_REPO:-stoa-infra}"
+  REPO_URL="${REPO_URL:-git@github.com:${GITHUB_GITOPS_OWNER}/${GITHUB_GITOPS_REPO}.git}"
 else
-  REPO_URL="${GITLAB_REPO_URL:-git@gitlab.com:cab6961310/stoa-gitops.git}"
+  REPO_URL="${GITLAB_REPO_URL:?Set GITLAB_REPO_URL for GitLab}"
 fi
 
-TEMPLATES_DIR="$(dirname "$0")/../gitops-templates"
-TEMP_DIR=$(mktemp -d)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TEMPLATES_DIR="${TEMPLATES_DIR:-$SCRIPT_DIR/../gitops-templates}"
+if [[ ! -f "$TEMPLATES_DIR/_defaults.yaml" || ! -d "$TEMPLATES_DIR/environments" ]]; then
+    echo "Set TEMPLATES_DIR to a directory containing _defaults.yaml and environments/." >&2
+    exit 1
+fi
+TEMPLATES_DIR="$(cd "$TEMPLATES_DIR" && pwd)"
 
 echo "=== Initializing GitOps Repository (provider: ${GIT_PROVIDER}) ==="
 echo "Repository: ${REPO_URL}"
 echo ""
 
-# Clone or create the repo
+# Prepare a local checkout for review.
 if git ls-remote "${REPO_URL}" &>/dev/null; then
     echo "Cloning existing repository..."
-    git clone "${REPO_URL}" "${TEMP_DIR}/stoa-gitops"
+    TEMP_DIR=$(mktemp -d)
+    git clone "${REPO_URL}" "${TEMP_DIR}/stoa-infra"
 else
     echo "Repository doesn't exist. Please create it first on ${GIT_PROVIDER}."
     exit 1
 fi
 
-cd "${TEMP_DIR}/stoa-gitops"
+cd "${TEMP_DIR}/stoa-infra"
 
 # Copy base files
 echo "Copying base configuration..."
@@ -121,32 +127,9 @@ cat > .gitignore << 'EOF'
 *.secret.yaml
 EOF
 
-# Commit and push
 echo ""
-echo "Committing changes..."
-git add .
-git commit -m "Initialize GitOps repository structure
-
-- Add global defaults
-- Add environment configurations (dev, staging, prod)
-- Add tenants directory structure
-
-🤖 Generated with Claude Code"
-
-echo ""
-read -p "Push to ${GIT_PROVIDER}? (y/n) " -n 1 -r
-echo
-if [[ $REPLY =~ ^[Yy]$ ]]; then
-    git push origin main
-    echo ""
-    echo "=== GitOps Repository Initialized ==="
-    echo "URL: ${REPO_URL}"
-else
-    echo ""
-    echo "Changes committed locally. Push manually with:"
-    echo "  cd ${TEMP_DIR}/stoa-gitops && git push origin main"
-fi
-
+echo "Changes prepared locally in $PWD"
+echo "Review the changes and submit a pull request before configuring synchronization."
 echo ""
 echo "Next steps:"
 if [ "$GIT_PROVIDER" = "github" ]; then

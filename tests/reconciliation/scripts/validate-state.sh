@@ -11,7 +11,7 @@ set -euo pipefail
 WM_GATEWAY_URL="${WM_GATEWAY_URL:-http://localhost:9072}"
 WM_ADMIN_USER="${WM_ADMIN_USER:-Administrator}"
 WM_ADMIN_PASSWORD="${WM_ADMIN_PASSWORD:?WM_ADMIN_PASSWORD is required}"
-GITOPS_DIR="${GITOPS_DIR:-/opt/stoa-gitops}"
+GITOPS_DIR="${GITOPS_DIR:-/opt/stoa-infra}"
 
 # Colors
 RED='\033[0;31m'

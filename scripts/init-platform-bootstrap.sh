@@ -3,7 +3,7 @@
 #
 # This script:
 # 1. Validates platform configs
-# 2. Syncs configs to GitLab (stoa-gitops)
+# 2. Lists the configuration files for manual review
 # 3. Triggers Gateway reconciliation via AWX
 # 4. Verifies deployment
 #
@@ -98,63 +98,11 @@ find "$TEMP_DIR" -name "*.bak" -delete
 echo -e "${GREEN}✓ Variables substituted${NC}\n"
 
 # ============================================
-# Step 3: Sync to Git repository
+# Step 3: Review changes before publication
 # ============================================
-GIT_PROVIDER="${GIT_PROVIDER:-gitlab}"
-echo -e "${BLUE}[3/5] Syncing to ${GIT_PROVIDER} (stoa-gitops)...${NC}"
-
-if [ "$DRY_RUN" = true ]; then
-  echo -e "${YELLOW}DRY RUN: Would sync the following files:${NC}"
-  find "$TEMP_DIR" -name "*.yaml" -exec echo "  - {}" \;
-else
-  REPO_DIR=$(mktemp -d)
-  CLONE_SUCCESS=false
-
-  if [ "$GIT_PROVIDER" = "github" ]; then
-    GITHUB_ORG="${GITHUB_ORG:-stoa-platform}"
-    GITHUB_GITOPS_REPO="${GITHUB_GITOPS_REPO:-stoa-gitops}"
-    if [ -z "$GITHUB_TOKEN" ]; then
-      echo -e "${YELLOW}GITHUB_TOKEN not set, skipping GitHub sync${NC}"
-      echo "Set GITHUB_TOKEN to enable automatic sync"
-    else
-      git clone "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_ORG}/${GITHUB_GITOPS_REPO}.git" "$REPO_DIR" 2>/dev/null && CLONE_SUCCESS=true
-    fi
-  else
-    if [ -z "$GITLAB_TOKEN" ]; then
-      echo -e "${YELLOW}GITLAB_TOKEN not set, skipping GitLab sync${NC}"
-      echo "Set GITLAB_TOKEN to enable automatic sync"
-    else
-      GITLAB_PROJECT="${GITLAB_PROJECT:-cab6961310/stoa-gitops}"
-      git clone "https://oauth2:${GITLAB_TOKEN}@gitlab.com/${GITLAB_PROJECT}.git" "$REPO_DIR" 2>/dev/null && CLONE_SUCCESS=true
-    fi
-  fi
-
-  if [ "$CLONE_SUCCESS" = true ]; then
-    # Copy configs
-    mkdir -p "$REPO_DIR/webmethods/apis"
-    mkdir -p "$REPO_DIR/webmethods/policies"
-    mkdir -p "$REPO_DIR/platform/applications"
-    mkdir -p "$REPO_DIR/platform/scopes"
-
-    cp "$TEMP_DIR/apis/"*.yaml "$REPO_DIR/webmethods/apis/" 2>/dev/null || true
-    cp "$TEMP_DIR/policies/"*.yaml "$REPO_DIR/webmethods/policies/" 2>/dev/null || true
-    cp "$TEMP_DIR/applications/"*.yaml "$REPO_DIR/platform/applications/" 2>/dev/null || true
-    cp "$TEMP_DIR/scopes/"*.yaml "$REPO_DIR/platform/scopes/" 2>/dev/null || true
-
-    cd "$REPO_DIR"
-    git add -A
-    if ! git diff --staged --quiet; then
-      git commit -m "bootstrap: platform configs from init script (env: $ENV)"
-      git push origin main
-      echo -e "${GREEN}✓ Synced to ${GIT_PROVIDER}${NC}"
-    else
-      echo -e "${YELLOW}No changes to sync${NC}"
-    fi
-
-    rm -rf "$REPO_DIR"
-    cd "$PROJECT_ROOT"
-  fi
-fi
+echo -e "${BLUE}[3/5] Preparing configuration review...${NC}"
+echo "No changes are published. Reconciliation uses the committed configuration."
+(cd "$TEMP_DIR" && find . -name "*.yaml" -print)
 echo ""
 
 # ============================================
@@ -251,10 +199,10 @@ echo -e "${GREEN}        Platform Bootstrap Complete!                       ${NC
 echo -e "${BLUE}═══════════════════════════════════════════════════════════${NC}"
 echo ""
 echo "Next steps:"
-if [ "$GIT_PROVIDER" = "github" ]; then
-  echo "  1. Verify configs in GitHub: https://github.com/${GITHUB_ORG:-stoa-platform}/${GITHUB_GITOPS_REPO:-stoa-gitops}"
+if [ "${GIT_PROVIDER:-github}" = "github" ]; then
+  echo "  1. Submit configuration changes for review at https://github.com/${GITHUB_GITOPS_OWNER:-caboulicam}/${GITHUB_GITOPS_REPO:-stoa-infra}"
 else
-  echo "  1. Verify configs in GitLab: https://gitlab.com/cab6961310/stoa-gitops"
+  echo "  1. Submit configuration changes for review in your GitLab project."
 fi
 echo "  2. Check ArgoCD sync status: https://argocd.${BASE_DOMAIN}"
 echo "  3. Verify Gateway APIs: https://gateway.${BASE_DOMAIN}"

@@ -1,35 +1,76 @@
-# Tenant claim mapper (CAB-2262, lot 1)
+# Tenant claim mapper
 
-`deploy/keycloak/tenant-id-mapper.json` is the reviewed OIDC mapper payload for
-`control-plane-ui`, `stoa-portal` and `control-plane-api`: `tenant_id` as a scalar string
-in access tokens, ID tokens and userinfo. No value means no claim, not a rejected login.
+`deploy/keycloak/tenant-id-mapper.json` maps `tenant_id` to a scalar string in
+access tokens, ID tokens and userinfo for `control-plane-ui`, `stoa-portal` and
+`control-plane-api`. The API client remains bearer-only in Helm.
 
-Known limitation: Keycloak's standard `UserAttributeMapper` can inherit `tenant_id`
-from a group when the user has no direct value. That is not an authorized assignment;
-the static tests and the check below reject it, the mapper does not. A custom mapper is a follow-up.
+Keycloak 26.5.3 can inherit a group attribute when a user lacks a direct value.
+**Only direct assignments by an administrator are valid.** Keep `tenant_id` off
+every group and subgroup. Without either source, login succeeds and Keycloak
+omits the claim. Never supply a default tenant.
 
 ## Read-only pre-apply check for an existing realm
 
-Use an already configured admin client with visibility over every realm group.
-Send GET requests only; never log raw responses, tokens or attribute values.
+Use an authorized account with full group and User Profile visibility. Obtain
+the current total number of groups, including all descendants, from an
+independent realm inventory. A restricted account could see a filtered list
+and a matching filtered count. Stop if the inventory or visibility is uncertain.
 
-1. Enumerate `groups?first=0&max=100`, then `groups/{id}/children?first=0&max=100`
-   recursively for every discovered group, paging by increasing `first` until an
-   empty array is returned; do not rely on embedded `subGroups`. Fetch `groups/{id}`
-   for every ID: no `attributes` object may hold the key `tenant_id`, even empty.
-2. Read `users/profile`: exactly one `tenant_id` declaration, `multivalued: false`,
-   `permissions.view` and `permissions.edit` both equal to `["admin"]`.
-3. In the same profile, `unmanagedAttributePolicy` must be unset, `ADMIN_VIEW` or
-   `ADMIN_EDIT`; `ENABLED` allows user editing and blocks apply.
+Set `KC_BASE_URL` to the trusted HTTPS base URL before `/admin`, `REALM` to the
+realm name and `GROUP_COUNT` to that total. Pipe a pre-issued bearer token from
+a protected input stream on stdin. The example uses an open file descriptor 3.
+Keep tokens out of arguments, logs and shell history.
 
-Stop if any check fails or group visibility is incomplete. Have an authorized
-operator reconcile the realm, then repeat the check before applying.
+```sh
+python3 -B scripts/security/tenant_claim_preapply.py \
+  "$KC_BASE_URL" "$REALM" --expected-groups "$GROUP_COUNT" <&3
+```
+
+The script sends only GET requests and refuses redirects. It checks that
+
+1. `users/profile` declares exactly one `tenant_id` with `multivalued: false`
+   and both `permissions.view` and `permissions.edit` equal to `["admin"]`.
+   `unmanagedAttributePolicy` must be unset, `ADMIN_VIEW` or `ADMIN_EDIT`.
+2. `groups/count?top=false` and the number of unique groups match the inventory.
+   The script pages through `groups` and every `groups/{id}/children` until an
+   empty page, advancing `first` by the number returned. It ignores embedded
+   `subGroups` and checks each child count against `subGroupCount`.
+3. Every `groups/{id}` response includes an `attributes` object without the
+   `tenant_id` key. Even an empty value blocks application.
+
+Exit 0 means the checks passed. **Stop on any other exit**, including a missing
+field, repeated ID, incomplete page sequence or request failure. Have an
+authorized operator reconcile the realm or restore visibility and rerun the
+check. Repeat if the realm changes before application.
 
 ## Reconciliation limits for existing realms and clients
 
-Fresh Compose realms and Helm bootstraps carry the mapper and profile; the bootstrap skips
-existing clients, and a chart update or restart alone changes no existing realm. After the
-check passes, update the existing tenant mapper on each client (or its default scope) from
-the JSON payload instead of adding a second `tenant_id` writer. Preserve other mappers, client
-settings and user attributes, never overwrite the realm, and keep groups free of `tenant_id`.
-Offline check: `python3 -B -m unittest discover -s scripts/security -p test_regression_cab_2262_tenant_claim.py`
+Fresh Compose realms and Helm bootstraps carry the mapper and profile. The
+bootstrap skips existing clients. A chart update or restart alone leaves an
+existing realm unchanged. After the check passes, an authorized operator can
+update the existing tenant mapper on each client or its default scope from
+the JSON payload. Keep one effective `tenant_id` writer per client. Preserve
+other mappers, client settings and user attributes. Never overwrite the realm.
+
+## Local verification
+
+Run the offline checks with Python 3.11, PyYAML and Helm.
+
+```sh
+python3 -B -m unittest discover -s scripts/security -p 'test_regression_cab_*_tenant_claim.py' -v
+```
+
+For token issuance, use a local Docker context with `DOCKER_HOST` unset and
+`quay.io/keycloak/keycloak:26.5.3` already cached.
+
+```sh
+python3 -B scripts/security/tenant_claim_behaviour.py
+```
+
+The harness starts a disposable container on loopback, imports the repository
+profile and mapper into a synthetic realm, and removes the container on exit.
+It checks all three outputs for a direct assignment, an absent claim and a
+deliberate subgroup assignment. The last case passes when Keycloak inherits
+the value and the pre-apply check rejects the group. The harness also verifies
+that an account can change its first name while its stored `tenant_id` stays
+unchanged on an administrative reread.

@@ -172,8 +172,9 @@ export function groupByLabel(
   if (!results) return {};
   const groups = Object.create(null) as Record<string, number>;
   for (const r of results) {
-    const val = parseFloat(r.value?.[1] || '0');
-    if (!Number.isFinite(val)) continue;
+    const value = r.value?.[1] || '0';
+    const val = parseFloat(value);
+    if (!Number.isFinite(val) || val !== Number(value)) continue;
     const raw = r.metric[label];
     const key = raw && raw.trim() ? raw : UNLABELLED_LABEL;
     groups[key] = (groups[key] ?? 0) + val;

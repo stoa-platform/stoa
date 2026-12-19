@@ -8,7 +8,7 @@
  */
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { usePortalEnvironment } from '../contexts/EnvironmentContext';
+import { usePortalEnvironment, type PortalEnvironment } from '../contexts/EnvironmentContext';
 import {
   subscriptionsService,
   ListSubscriptionsParams,
@@ -83,11 +83,14 @@ export function useCreateSubscription() {
  */
 export function useRevokeSubscription() {
   const queryClient = useQueryClient();
+  const { activeEnvironment } = usePortalEnvironment();
 
-  return useMutation<void, Error, string>({
+  return useMutation<void, Error, string, PortalEnvironment>({
     mutationFn: (id) => subscriptionsService.revokeSubscription(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
+    onMutate: () => activeEnvironment,
+    onSuccess: (_, id, environment) => {
+      queryClient.invalidateQueries({ queryKey: [environment, 'subscriptions'] });
+      queryClient.invalidateQueries({ queryKey: [environment, 'subscription', id] });
     },
   });
 }

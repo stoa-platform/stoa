@@ -637,7 +637,7 @@ def _safe_url(value: Any) -> str | None:
         return _redact_string(value)
 
     hostname = parts.hostname or ""
-    netloc = hostname
+    netloc = f"[{hostname}]" if ":" in hostname else hostname
     if parts.port:
         netloc = f"{netloc}:{parts.port}"
     query = urlencode(

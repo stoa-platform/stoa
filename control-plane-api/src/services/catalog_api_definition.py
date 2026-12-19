@@ -155,6 +155,8 @@ def _parse_deployments_block(value: object) -> list[CatalogDeploymentTarget]:
     targets: list[CatalogDeploymentTarget] = []
     for env_name, env_config in value.items():
         env = normalize_environment(env_name)
+        if env is None:
+            continue
         if env_config is False or env_config is None:
             continue
         if env_config is True:

@@ -1,5 +1,5 @@
 import { RowAction } from '@stoa/shared/components/RowAction';
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { apiService } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -448,14 +448,17 @@ export function HegemonDashboard() {
   const [sessions, setSessions] = useState<TraceSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [days, setDays] = useState(7);
+  const latestRequest = useRef(0);
 
   const fetchData = useCallback(async () => {
+    const requestId = ++latestRequest.current;
     setLoading(true);
     // P1-1: allSettled, update per-slice; on rejection keep prior state.
     const [statsResult, tracesResult] = await Promise.allSettled([
       apiService.getAiSessionStats(days),
       apiService.getTraces(50, 'hegemon'),
     ]);
+    if (requestId !== latestRequest.current) return;
     if (statsResult.status === 'fulfilled') {
       setStats(statsResult.value);
     } else {

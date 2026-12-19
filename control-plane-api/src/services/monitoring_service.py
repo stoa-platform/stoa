@@ -1102,7 +1102,7 @@ class MonitoringService:
                     "by_api": {
                         "terms": {"field": "request.path", "size": 20},
                         "aggs": {
-                            "avg_latency": {"avg": {"field": "response.latency_ms"}},
+                            "latency_stats": {"stats": {"field": "response.latency_ms"}},
                             "errors": {"filter": {"range": {"response.status_code": {"gte": 400}}}},
                         },
                     },
@@ -1120,12 +1120,17 @@ class MonitoringService:
             by_api: dict = {}
             for bucket in aggs["by_api"]["buckets"]:
                 name = _extract_api_name(bucket["key"])
-                entry = by_api.get(name, {"total": 0, "success": 0, "errors": 0, "avg_latency_ms": 0})
+                entry = by_api.setdefault(name, {"total": 0, "errors": 0, "latency_sum": 0, "latency_count": 0})
                 entry["total"] += bucket["doc_count"]
                 entry["errors"] += bucket["errors"]["doc_count"]
+                entry["latency_sum"] += bucket["latency_stats"]["sum"]
+                entry["latency_count"] += bucket["latency_stats"]["count"]
+
+            for entry in by_api.values():
+                latency_sum = entry.pop("latency_sum")
+                count = entry.pop("latency_count")
                 entry["success"] = entry["total"] - entry["errors"]
-                entry["avg_latency_ms"] = round(bucket["avg_latency"]["value"] or 0, 1)
-                by_api[name] = entry
+                entry["avg_latency_ms"] = round(latency_sum / count, 1) if count else 0
 
             # Build by_status_code dict
             by_status_code: dict = {}

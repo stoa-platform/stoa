@@ -182,6 +182,7 @@ export async function checkCertificateServiceHealth(): Promise<{
  */
 export function formatCertificateDate(dateString: string): string {
   const date = new Date(dateString);
+  if (!Number.isFinite(date.getTime())) return '—';
   return date.toLocaleDateString('en-US', {
     year: 'numeric',
     month: 'short',

@@ -472,6 +472,7 @@ impl Config {
             super::path_safety::warn_if_unsafe("policy_path", p);
         }
         for (field, path) in [
+            ("decisions_trust_jwks_file", &self.decisions_trust_jwks_file),
             ("policy_trust_jwks_file", &self.policy_trust_jwks_file),
             ("source_rights_jwks_file", &self.source_rights_jwks_file),
         ] {
@@ -596,6 +597,7 @@ mod tests {
         use crate::control_plane::tool_proxy::tests::LogBuffer;
         let path = "/srv/synthetic-mount/trust-keys.json";
         let config = Config {
+            decisions_trust_jwks_file: Some(path.to_string()),
             policy_trust_jwks_file: Some(path.to_string()),
             source_rights_jwks_file: Some(path.to_string()),
             ..Config::default()
@@ -607,6 +609,7 @@ mod tests {
             .finish();
         tracing::subscriber::with_default(subscriber, || config.validate().unwrap());
         let captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+        assert!(captured.contains("decisions_trust_jwks_file"), "{captured}");
         assert!(captured.contains("policy_trust_jwks_file"), "{captured}");
         assert!(captured.contains("source_rights_jwks_file"), "{captured}");
         assert!(!captured.contains(path), "{captured}");

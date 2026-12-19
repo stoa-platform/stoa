@@ -74,6 +74,14 @@ impl PolicyTrustSet {
     pub fn key(&self, kid: &str) -> Option<&DecodingKey> {
         self.keys.get(kid)
     }
+
+    /// Keep trust domains disjoint, including backup keys and renamed keys.
+    pub(crate) fn overlaps(&self, other: &Self) -> bool {
+        self.keys.iter().any(|(kid, key)| {
+            other.keys.contains_key(kid)
+                || other.keys.values().any(|k| k.as_bytes() == key.as_bytes())
+        })
+    }
 }
 
 /// Reloadable holder for the pinned trust set. `None` means "trust set not

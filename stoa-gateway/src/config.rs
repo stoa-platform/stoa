@@ -182,6 +182,19 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decisions_dir: Option<PathBuf>,
 
+    /// Ed25519 PKCS#8 DER file for journal signing (STOA_DECISIONS_SIGNING_KEY_FILE).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions_signing_key_file: Option<PathBuf>,
+
+    /// Dedicated journal verification keys (STOA_DECISIONS_TRUST_JWKS_FILE).
+    /// Configure all three signing options together or omit them for unsigned writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions_trust_jwks_file: Option<String>,
+
+    /// Journal key ID in STOA_DECISIONS_TRUST_JWKS_FILE (STOA_DECISIONS_SIGNING_KID).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions_signing_kid: Option<String>,
+
     // === Audit spool ===
     /// Directory for durable gateway audit WAL segments.
     /// Env: STOA_AUDIT_SPOOL_DIR
@@ -1232,6 +1245,10 @@ impl fmt::Debug for Config {
             .field("policy_path", &self.policy_path)
             .field("policy_enabled", &self.policy_enabled)
             .field("policy_boot_tenants", &self.policy_boot_tenants)
+            .field(
+                "decisions_trust_jwks_file",
+                &r(&self.decisions_trust_jwks_file),
+            )
             .field("policy_trust_jwks_file", &r(&self.policy_trust_jwks_file))
             .field("source_rights_jwks_file", &r(&self.source_rights_jwks_file))
             .field("policy_expected_issuer", &self.policy_expected_issuer)

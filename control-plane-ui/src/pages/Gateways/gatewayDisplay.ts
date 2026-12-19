@@ -83,6 +83,8 @@ function isInternalUrl(value: string): boolean {
       host === 'localhost' ||
       host === '127.0.0.1' ||
       host === '0.0.0.0' ||
+      host === '[::1]' ||
+      host === '[::]' ||
       host.endsWith('.svc') ||
       host.includes('.svc.cluster.local') ||
       host.endsWith('.cluster.local')

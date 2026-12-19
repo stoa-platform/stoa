@@ -60,7 +60,8 @@ def _parse_prometheus_text(text: str) -> dict:
     for line in text.splitlines():
         if line.startswith("#") or not line.strip():
             continue
-        parts = line.split()
+        head, sep, tail = line.strip().rpartition("}")
+        parts = [head + sep, *tail.split()] if sep else tail.split()
         if len(parts) >= 2:
             try:
                 metrics[parts[0]] = float(parts[1])

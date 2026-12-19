@@ -88,12 +88,13 @@ export function useDeleteApplication() {
  */
 export function useRegenerateSecret(id: string) {
   const queryClient = useQueryClient();
+  const { activeEnvironment } = usePortalEnvironment();
 
-  return useMutation<{ client_secret: string }, Error>({
+  return useMutation<{ client_secret: string }, Error, void, PortalEnvironment>({
     mutationFn: () => applicationsService.regenerateSecret(id),
-    onSuccess: () => {
-      // Invalidate the specific application to refresh data
-      queryClient.invalidateQueries({ queryKey: ['application', id] });
+    onMutate: () => activeEnvironment,
+    onSuccess: (_data, _variables, environment) => {
+      queryClient.invalidateQueries({ queryKey: [environment, 'application', id] });
     },
   });
 }

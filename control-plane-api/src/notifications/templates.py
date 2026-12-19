@@ -64,7 +64,7 @@ def rollback_started(payload: dict[str, Any]) -> str:
 
 
 def deploy_completed(payload: dict[str, Any]) -> str:
-    api = payload.get("api_name", payload.get("api_id", "unknown"))
+    api = payload.get("api_name") or payload.get("api_id") or "unknown"
     version = payload.get("version", "?")
     return f":white_check_mark: *{_esc(api)}* v{_esc(version)} deployed successfully\n  {_tenant_env(payload)}"
 

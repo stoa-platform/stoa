@@ -121,7 +121,7 @@ class ExecutionLogRepository:
                 {
                     "category": row.error_category.value if row.error_category else "unknown",
                     "count": row.count,
-                    "avg_duration_ms": round(row.avg_duration_ms, 1) if row.avg_duration_ms else None,
+                    "avg_duration_ms": round(row.avg_duration_ms, 1) if row.avg_duration_ms is not None else None,
                     "percentage": pct,
                 }
             )

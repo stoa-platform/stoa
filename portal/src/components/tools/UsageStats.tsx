@@ -106,7 +106,7 @@ export function UsageStats({ stats, className = '' }: UsageStatsProps) {
     errorCount: 0,
   };
 
-  const hasStats = displayStats.callsThisMonth && displayStats.callsThisMonth > 0;
+  const hasStats = (displayStats.callsThisMonth ?? 0) > 0;
 
   return (
     <div
@@ -146,7 +146,9 @@ export function UsageStats({ stats, className = '' }: UsageStatsProps) {
             icon={Clock}
             iconColor="bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400"
             label="Avg. latency"
-            value={displayStats.avgLatencyMs ? formatLatency(displayStats.avgLatencyMs) : '-'}
+            value={
+              displayStats.avgLatencyMs != null ? formatLatency(displayStats.avgLatencyMs) : '-'
+            }
             subtext="p50 response time"
           />
 
@@ -163,7 +165,9 @@ export function UsageStats({ stats, className = '' }: UsageStatsProps) {
                   : 'bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400'
             }
             label="Success rate"
-            value={displayStats.successRate ? `${displayStats.successRate.toFixed(1)}%` : '-'}
+            value={
+              displayStats.successRate != null ? `${displayStats.successRate.toFixed(1)}%` : '-'
+            }
             subtext={displayStats.errorCount ? `${displayStats.errorCount} errors` : undefined}
           />
 

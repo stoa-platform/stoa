@@ -8729,7 +8729,7 @@ export interface paths {
         post?: never;
         /**
          * Delete a tool permission
-         * @description Delete a tool permission (reverts to default-allow). Requires stoa:write.
+         * @description Delete a tool permission (reverts to default-deny). Requires stoa:write.
          */
         delete: operations["delete_permission"];
         options?: never;
@@ -21971,10 +21971,7 @@ export interface components {
          * @description Request body for creating/updating a tool permission.
          */
         TenantToolPermissionCreate: {
-            /**
-             * Allowed
-             * @default true
-             */
+            /** Allowed */
             allowed: boolean;
             /**
              * Mcp Server Id

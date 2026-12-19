@@ -155,14 +155,23 @@ impl EventBuffer {
         events.push_back(event);
     }
 
-    /// Get events since a given ISO timestamp, up to `limit`.
+    /// Get up to `limit` events at or after the given RFC 3339 timestamp.
     pub fn since(&self, since: Option<&str>, limit: usize) -> Vec<LifecycleEvent> {
         let events = self.events.read();
         let iter = events.iter();
 
         let filtered: Box<dyn Iterator<Item = &LifecycleEvent> + '_> = if let Some(since_ts) = since
         {
-            Box::new(iter.filter(move |e| e.timestamp.as_str() >= since_ts))
+            let cutoff = chrono::DateTime::parse_from_rfc3339(since_ts).ok();
+            Box::new(iter.filter(move |e| {
+                if let Some(cutoff) = cutoff {
+                    if let Ok(timestamp) = chrono::DateTime::parse_from_rfc3339(&e.timestamp) {
+                        return timestamp >= cutoff;
+                    }
+                }
+                // Preserve string comparison if either timestamp is not RFC 3339.
+                e.timestamp.as_str() >= since_ts
+            }))
         } else {
             Box::new(iter)
         };
@@ -280,6 +289,12 @@ mod tests {
         LifecycleEvent::new(event_type, agent)
     }
 
+    fn event_at(timestamp: &str) -> LifecycleEvent {
+        let mut event = make_event(EventType::AgentAuthenticated, "worker-1");
+        event.timestamp = timestamp.to_string();
+        event
+    }
+
     #[test]
     fn test_event_buffer_push_and_retrieve() {
         let buffer = EventBuffer::new();
@@ -329,6 +344,51 @@ mod tests {
         let events = buffer.since(Some("2026-03-06T11:00:00+00:00"), 100);
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].agent_name, "worker-2");
+    }
+
+    #[test]
+    fn regression_since_equivalent_utc_formats() {
+        let buffer = EventBuffer::new();
+        buffer.push(event_at("2026-03-06T12:00:00+00:00"));
+
+        assert_eq!(buffer.since(Some("2026-03-06T12:00:00Z"), 10).len(), 1);
+    }
+
+    #[test]
+    fn regression_since_timezone_offsets() {
+        let buffer = EventBuffer::new();
+        buffer.push(event_at("2026-03-06T13:00:00+02:00")); // 11:00 UTC
+        buffer.push(event_at("2026-03-06T11:00:00-02:00")); // 13:00 UTC
+
+        let events = buffer.since(Some("2026-03-06T12:00:00Z"), 10);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].timestamp, "2026-03-06T11:00:00-02:00");
+    }
+
+    #[test]
+    fn regression_since_fractional_seconds() {
+        let buffer = EventBuffer::new();
+        buffer.push(event_at("2026-03-06T12:00:00Z"));
+        buffer.push(event_at("2026-03-06T12:00:00.500001Z"));
+        buffer.push(event_at("2026-03-06T12:00:00.500Z"));
+
+        let events = buffer.since(Some("2026-03-06T12:00:00.5Z"), 10);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].timestamp, "2026-03-06T12:00:00.500001Z");
+        assert_eq!(events[1].timestamp, "2026-03-06T12:00:00.500Z");
+    }
+
+    #[test]
+    fn test_since_non_rfc3339_fallback() {
+        let buffer = EventBuffer::new();
+        buffer.push(event_at("2026-03-05"));
+        buffer.push(event_at("2026-03-07"));
+
+        for since in ["2026-03-06", "2026-03-06T12:00:00Z"] {
+            let events = buffer.since(Some(since), 10);
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].timestamp, "2026-03-07");
+        }
     }
 
     #[test]

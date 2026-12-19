@@ -519,7 +519,7 @@ async fn tool_denials_preserve_request_correlation() {
             let circuit = fixture
                 .state
                 .circuit_breakers
-                .get_or_create("tool:echo_tool");
+                .get_or_create("tool:echo_tool:tenant-a");
             for _ in 0..fixture.state.config.cb_failure_threshold {
                 circuit.record_failure();
             }
@@ -1625,10 +1625,20 @@ async fn sse_tenant_headers_preserve_token_expiry() {
 #[tokio::test]
 async fn tenant_headers_cannot_authorize_sse_sessions() {
     let fixture = Fixture::new(|_| {}).await;
-    assert!(fixture
+    let token = fixture.token(json!({}));
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("Authorization", format!("Bearer {token}").parse().unwrap());
+    let auth = super::handlers::extract_auth_context(&fixture.state, &headers)
+        .await
+        .unwrap();
+    fixture
         .state
         .session_manager
-        .ensure_tenant_session("owned", "tenant-a"));
+        .create(super::session::Session::owned(
+            "owned".into(),
+            super::session::SessionOwner::from_auth(&auth),
+        ))
+        .await;
     let tenantless = fixture.token(json!({"tenant_id": null}));
     let foreign = fixture.token(json!({"tenant_id": "tenant-b"}));
     for (token, expected) in [
@@ -1661,7 +1671,6 @@ async fn tenant_headers_cannot_authorize_sse_sessions() {
             );
         }
     }
-    let token = fixture.token(json!({}));
     let response = crate::build_router(fixture.state.clone())
         .oneshot(
             Request::builder()
@@ -2049,6 +2058,117 @@ impl Tool for CountingTool {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(ToolResult::text("executed".to_string()))
     }
+}
+
+#[tokio::test]
+async fn decision_journal_correlates_allow_and_deny_before_execution() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("decisions");
+    let fixture = Fixture::new(|cfg| cfg.decisions_dir = Some(journal.clone())).await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    fixture
+        .state
+        .tool_registry
+        .register(Arc::new(CountingTool(calls.clone())));
+    let token = fixture.token(json!({}));
+    let arguments = json!({"z":1,"a":{"y":2,"x":"private-example"}});
+    let mut ids = Vec::new();
+    for (name, outcome) in [("echo_tool", "allow"), ("counting_tool", "deny")] {
+        let request = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call",
+            "params":{"name":name, "arguments":arguments}});
+        let response = crate::build_router(fixture.state.clone())
+            .oneshot(
+                Request::post("/mcp")
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(Body::from(request.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let id = response.headers()["x-stoa-decision-id"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(uuid::Uuid::parse_str(&id).unwrap().get_version_num(), 4);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+        if outcome == "allow" {
+            assert_eq!(content(&body)["args"], arguments);
+            assert_eq!(body["result"]["_meta"]["decision_id"], id);
+        } else {
+            assert_denied(&body, "missing permission");
+            assert_eq!(body["error"]["data"]["decision_id"], id);
+        }
+        let path = std::fs::read_dir(&journal)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(path.extension().unwrap(), "seg");
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.ends_with('\n') && !text.contains("private-example"));
+        assert_eq!(text.lines().count(), ids.len() + 1);
+        let record: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(record["decision_id"], id);
+        assert_eq!(record["schema_version"], 1);
+        assert_eq!(record["outcome"], outcome);
+        assert_eq!(record["tool"], name);
+        assert_eq!(record["tenant_id"], "tenant-a");
+        assert_eq!(record["user"], "test-user");
+        assert_eq!(record["client"], "test-client");
+        assert_eq!(record["delegation_chain"], json!([]));
+        assert_eq!(record["policy_version"], 1);
+        assert_eq!(
+            record["args_sha256"],
+            "23b5c073fab6a62ae1e00817a508ed314e963d0598b5f18c7768f374abdcdb64"
+        );
+        assert_eq!(
+            record.get("reason"),
+            Some(&if outcome == "deny" {
+                json!("permission_absent")
+            } else {
+                Value::Null
+            })
+        );
+        let _: chrono::DateTime<chrono::Utc> =
+            serde_json::from_value(record["occurred_at"].clone()).unwrap();
+        ids.push(id);
+    }
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn decision_journal_write_failure_prevents_execution() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let fixture = Fixture::new(|cfg| cfg.decisions_dir = Some(file.path().into())).await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    fixture
+        .state
+        .tool_registry
+        .register(Arc::new(CountingTool(calls.clone())));
+    override_permissions(&fixture, vec![permission("counting_tool", true)]).await;
+    let token = fixture.token(json!({}));
+    for name in ["counting_tool", "echo_tool"] {
+        let (status, body) = fixture
+            .post("/mcp/tools/call", Some(&token), json!({"name":name}))
+            .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["content"][0]["text"], "Decision journal unavailable");
+        assert!(body.get("_meta").is_none());
+    }
+    let (status, body) = fixture.post("/mcp", Some(&token), json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "counting_tool"}
+    })).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["message"], "Decision journal unavailable");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -3631,6 +3751,135 @@ async fn regression_alias_explicit_deny_wins_and_canonical_allow_still_works() {
     );
 }
 
+async fn shared_tool_fixture() -> Fixture {
+    let fixture = Fixture::new(|config| {
+        config.cb_failure_threshold = 1;
+        config.fallback_enabled = true;
+        config.fallback_chains = Some(r#"{"primary":["legacy_echo"]}"#.into());
+        config.fallback_timeout_ms = 250;
+    })
+    .await;
+    let permissions = ["primary", "legacy_echo", "echo_tool"].map(|name| permission(name, true));
+    override_permissions(&fixture, permissions.to_vec()).await;
+    Mock::given(path("/v1/tenants/tenant-b/tool-permissions/artifact"))
+        .respond_with(permissions_response(json!(permissions)))
+        .mount(&fixture.server)
+        .await;
+    for name in ["primary", "echo_tool"] {
+        let url = format!("{}/{name}", fixture.server.uri());
+        let tool = DynamicTool::new(name, "probe", url, "GET", empty_schema(), "tenant-b");
+        fixture
+            .state
+            .tool_registry
+            .register(Arc::new(tool.into_public()));
+    }
+    fixture
+        .state
+        .tool_registry
+        .register_alias("legacy_echo", "echo_tool");
+    fixture
+}
+
+fn assert_shared_breaker_isolation(fixture: &Fixture) {
+    let breakers = &fixture.state.circuit_breakers;
+    assert!(breakers.is_open("tool:echo_tool:tenant-a"));
+    let owner = breakers.get("tool:echo_tool:tenant-b").unwrap();
+    assert_eq!(owner.stats().success_count, 1);
+}
+
+#[tokio::test]
+async fn shared_tool_breaker_isolated_by_caller_tenant() {
+    let fixture = shared_tool_fixture().await;
+    Mock::given(path("/echo_tool"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&fixture.server)
+        .await;
+    Mock::given(path("/echo_tool"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&fixture.server)
+        .await;
+    let caller = fixture.token(json!({}));
+    let owner = fixture.token(json!({"tenant_id": "tenant-b"}));
+    assert_eq!(tool_call(&fixture, &caller, "legacy_echo").await, 500);
+    assert_eq!(tool_call(&fixture, &caller, "echo_tool").await, 503);
+    assert_eq!(tool_call(&fixture, &owner, "legacy_echo").await, 200);
+    assert_shared_breaker_isolation(&fixture);
+}
+
+#[tokio::test]
+async fn tool_4xx_and_validation_errors_do_not_trip_breaker() {
+    let fixture = Fixture::new(|config| config.cb_failure_threshold = 1).await;
+    let token = fixture.token(json!({}));
+    let tool = DynamicTool::new(
+        "echo_tool",
+        "probe",
+        fixture.server.uri(),
+        "GET",
+        empty_schema(),
+        "tenant-a",
+    )
+    .with_path_pattern("/orders/{id}");
+    fixture.state.tool_registry.register(Arc::new(tool));
+    Mock::given(path("/orders/42"))
+        .respond_with(ResponseTemplate::new(422))
+        .expect(2)
+        .mount(&fixture.server)
+        .await;
+    for args in [json!({}), json!({"id": 42}), json!({"id": 42})] {
+        let body = json!({"name": "echo_tool", "arguments": args});
+        let (status, _) = fixture.post("/mcp/tools/call", Some(&token), body).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    let breaker = fixture
+        .state
+        .circuit_breakers
+        .get("tool:echo_tool")
+        .unwrap();
+    assert_eq!(breaker.stats().failure_count, 0);
+}
+
+#[tokio::test]
+async fn fallback_respects_caller_tenant_breaker() {
+    let fixture = shared_tool_fixture().await;
+    // The primary always returns 404. Only the fallback timeout should count.
+    for (priority, response) in [
+        (1, ResponseTemplate::new(422)),
+        (
+            2,
+            ResponseTemplate::new(200).set_delay(Duration::from_secs(2)),
+        ),
+        (3, ResponseTemplate::new(200)),
+    ] {
+        Mock::given(path("/echo_tool"))
+            .respond_with(response)
+            .with_priority(priority)
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&fixture.server)
+            .await;
+    }
+    let caller = fixture.token(json!({}));
+    let owner = fixture.token(json!({"tenant_id": "tenant-b"}));
+    for expected in ["HTTP 422", "timed out", "HTTP 404"] {
+        let body = json!({"name": "primary", "arguments": {}});
+        let (status, response) = fixture.post("/mcp/tools/call", Some(&caller), body).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(
+            response["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(expected),
+            "{response}"
+        );
+    }
+    assert_eq!(tool_call(&fixture, &caller, "echo_tool").await, 503);
+    assert_eq!(tool_call(&fixture, &owner, "primary").await, 200);
+    assert_shared_breaker_isolation(&fixture);
+}
+
 #[tokio::test]
 async fn regression_fallback_targets_require_tenant_tool_permission() {
     // An allowed alias must not let an explicitly denied canonical target run.
@@ -4274,5 +4523,234 @@ async fn regression_a2a_bridge_rejects_foreign_dynamic_tools_and_unresolved_alia
             matches!(decision, Err((StatusCode::NOT_FOUND, "Tool not found"))),
             "expected the registered tenant to hide {name}"
         );
+    }
+}
+
+mod human_approval {
+    use super::*;
+    use crate::mcp::tools::dynamic_tool::tests::ctx_for_tenant;
+
+    async fn fixture(required: bool, hits: u64) -> Fixture {
+        let f = shared_tool_fixture().await;
+        let url = format!("{}/echo_tool", f.server.uri());
+        let tool = DynamicTool::new("echo_tool", "probe", url, "GET", empty_schema(), "tenant-a")
+            .with_human_approval(required);
+        f.state.tool_registry.register(Arc::new(tool));
+        let route = Mock::given(path("/echo_tool")).respond_with(ResponseTemplate::new(200));
+        route.expect(hits).mount(&f.server).await;
+        f
+    }
+
+    async fn open_stream(
+        router: &axum::Router,
+        token: &str,
+    ) -> (String, axum::body::BodyDataStream) {
+        let get = Request::get("/mcp/sse").header("Authorization", format!("Bearer {token}"));
+        let get = get.body(Body::empty()).unwrap();
+        let response = router.clone().oneshot(get).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut stream = response.into_body().into_data_stream();
+        let endpoint = stream.next().await.unwrap().unwrap();
+        let endpoint = String::from_utf8_lossy(&endpoint);
+        let session = endpoint.split_once("sessionId=").unwrap().1.trim();
+        (session.to_owned(), stream)
+    }
+
+    async fn elicit(f: &Fixture, result: Option<Value>) -> Value {
+        let token = f.token(json!({}));
+        let router = crate::build_router(f.state.clone());
+        let (id, mut stream) = open_stream(&router, &token).await;
+        let session = id.as_str();
+        let post = |id: &str, bearer: &str, uri: &str, body: &Value| {
+            let req = Request::post(uri)
+                .header("Authorization", format!("Bearer {bearer}"))
+                .header("Mcp-Session-Id", id)
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            router.clone().oneshot(req)
+        };
+        let request = json!({"jsonrpc":"2.0","id":7,"method":"tools/call",
+            "params":{"name":"legacy_echo","arguments":{"item":42}}});
+        let call = post(session, &token, "/mcp", &request);
+        let client = async {
+            let prompt: Value = loop {
+                let next = tokio::time::timeout(Duration::from_secs(5), stream.next());
+                let frame = next.await.unwrap().unwrap().unwrap();
+                let text = std::str::from_utf8(&frame).unwrap();
+                if let Some((_, data)) = text.split_once("data:") {
+                    break serde_json::from_str(data).unwrap();
+                }
+            };
+            assert_eq!(prompt["method"], "elicitation/create");
+            let params = &prompt["params"];
+            assert_eq!(
+                params["message"],
+                r#"Approve echo_tool (UAC Read) with arguments {"item":42}?"#
+            );
+            assert!(f.state.circuit_breakers.get("tool:echo_tool").is_none());
+            let Some(result) = result else {
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(61)).await;
+                return;
+            };
+            let reply = json!({"jsonrpc":"2.0","id":prompt["id"],"result":result});
+            let uri = params["_meta"]["stoa/responseUri"].as_str().unwrap();
+            let other = f.token(json!({"sub":"another-user"}));
+            let other_client = f.token(json!({"azp":"another-client"}));
+            for (id, bearer, expected) in [
+                (session, &other, 403),
+                (session, &other_client, 403),
+                ("wrong", &token, 403),
+                (session, &token, 202),
+                (session, &token, 403),
+            ] {
+                let response = post(id, bearer, uri, &reply).await.unwrap();
+                assert_eq!(response.status(), expected);
+            }
+        };
+        let (response, ()) = tokio::join!(call, client);
+        let body = response.unwrap().into_body();
+        serde_json::from_slice(&to_bytes(body, 65536).await.unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn same_tenant_different_user_cannot_hijack_human_approval_session() {
+        let f = fixture(true, 0).await;
+        let router = crate::build_router(f.state.clone());
+        let (id, mut stream) = open_stream(&router, &f.token(json!({}))).await;
+        let session = id.as_str();
+        let params = json!({"name":"legacy_echo","arguments":{}});
+        let rpc = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":params});
+        for claims in [
+            json!({"sub":"another-user"}),
+            json!({"azp":"another-client"}),
+            json!({"azp":null}),
+        ] {
+            let token = f.token(claims);
+            let stream_uri = format!("/mcp/sse?sessionId={session}");
+            for (method, uri, body) in [
+                ("POST", "/mcp/tools/call", &params),
+                ("POST", "/mcp", &rpc),
+                ("GET", &stream_uri, &Value::Null),
+                ("DELETE", &stream_uri, &Value::Null),
+            ] {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Mcp-Session-Id", session)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap();
+                let response =
+                    tokio::time::timeout(Duration::from_secs(3), router.clone().oneshot(request))
+                        .await
+                        .expect("a foreign call must not wait for approval")
+                        .unwrap();
+                assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {uri}");
+            }
+        }
+        // The original stream is still bound and no prompt precedes this event.
+        assert!(f
+            .state
+            .session_manager
+            .send_to_session(session, "message", "sentinel"));
+        loop {
+            let frame = stream.next().await.unwrap().unwrap();
+            if let Some((_, data)) = std::str::from_utf8(&frame).unwrap().split_once("data:") {
+                assert_eq!(data.trim(), "sentinel");
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn tools_call_denies_missing_or_declined_approval() {
+        let f = fixture(true, 0).await;
+        let tool = f.state.tool_registry.get("echo_tool").unwrap();
+        let ctx = ctx_for_tenant("tenant-a");
+        let direct = tool.execute(json!({"approved":true}), &ctx).await;
+        assert!(matches!(direct, Err(ToolError::PermissionDenied(_))));
+        assert_eq!(tool_call(&f, &f.token(json!({})), "echo_tool").await, 403);
+        let cache = &f.state.semantic_cache;
+        cache
+            .put("legacy_echo", "tenant-a", &json!({"item":42}), Value::Null)
+            .await;
+        for result in [
+            Some(json!({"action":"decline"})),
+            Some(json!({"action":"accept","content":{"approved":false}})),
+            None,
+        ] {
+            assert_denied(&elicit(&f, result).await, "no approval");
+        }
+        assert_eq!(cache.stats().hits, 0);
+    }
+
+    #[tokio::test]
+    async fn tools_call_accepts_verified_human_approval() {
+        let f = fixture(true, 1).await;
+        let accept = json!({"action":"accept","content":{"approved":true}});
+        let response = elicit(&f, Some(accept)).await;
+        assert!(response["result"]["content"].is_array(), "{response}");
+    }
+
+    #[tokio::test]
+    async fn unrestricted_tool_executes_without_approval() {
+        let f = fixture(false, 1).await;
+        assert_eq!(tool_call(&f, &f.token(json!({})), "echo_tool").await, 200);
+    }
+
+    #[tokio::test]
+    async fn fallback_cannot_bypass_human_approval() {
+        let f = fixture(true, 0).await;
+        assert_eq!(tool_call(&f, &f.token(json!({})), "primary").await, 500);
+        assert!(f.state.circuit_breakers.get("tool:echo_tool").is_none());
+    }
+}
+
+#[tokio::test]
+async fn source_rights_reaches_rego_before_mcp_execution() {
+    use crate::policy::source_rights::tests::{claims, sign};
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let policy = r#"
+        package stoa.authz
+        default allow := false
+        allow if {
+            input.source_rights.verified
+            input.source_rights.expired == false
+            input.source_rights.issuer == "observer"
+            input.source_rights.tdm_policy == "opt-out"
+            input.source_rights.source_url == "https://example.org/page"
+            not input.source_rights.signature
+        }
+    "#;
+    std::fs::write(file.path(), policy).unwrap();
+    let fixture = Fixture::new(|config| {
+        config.policy_path = Some(file.path().display().to_string());
+        config.source_rights_jwks_file = config.policy_trust_jwks_file.clone();
+    })
+    .await;
+    let token = fixture.token(json!({}));
+    let jws = sign(&claims());
+    for (url, evidence, status) in [
+        ("https://example.org/page", Some(&jws), StatusCode::OK),
+        ("https://example.org/b", Some(&jws), StatusCode::FORBIDDEN),
+        ("https://example.org/page", None, StatusCode::FORBIDDEN),
+    ] {
+        let mut req = Request::post("/mcp/tools/call")
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {token}"));
+        if let Some(value) = evidence {
+            req = req.header("X-Stoa-Source-Rights-Evidence", value);
+        }
+        let body =
+            json!({"name":"echo_tool", "arguments":{"url":url,"source_rights":{"verified":true}}});
+        let response = crate::build_router(fixture.state.clone())
+            .oneshot(req.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
     }
 }

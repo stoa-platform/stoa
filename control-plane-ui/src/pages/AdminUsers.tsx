@@ -73,6 +73,14 @@ export function AdminUsers() {
     { enabled: hasRole('cpi-admin') }
   );
 
+  const totalPages = usersData ? Math.max(1, Math.ceil(usersData.total / PAGE_SIZE)) : 0;
+
+  useEffect(() => {
+    if (!isLoading && totalPages > 0 && page > totalPages) {
+      setPage(totalPages);
+    }
+  }, [isLoading, page, totalPages]);
+
   const handleStatusChange = useCallback((value: AdminUserStatus | '') => {
     setStatusFilter(value);
   }, []);
@@ -92,8 +100,6 @@ export function AdminUsers() {
       </div>
     );
   }
-
-  const totalPages = usersData ? Math.ceil(usersData.total / PAGE_SIZE) : 0;
 
   return (
     <div className="min-h-screen bg-neutral-50 dark:bg-neutral-900 p-6">

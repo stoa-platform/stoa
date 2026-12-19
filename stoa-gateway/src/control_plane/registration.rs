@@ -255,16 +255,8 @@ impl GatewayRegistrar {
                 Err(RegistrationError::InvalidApiKey)
             }
             status => {
-                let body = response.text().await.unwrap_or_default();
-                error!(
-                    status = %status,
-                    body = %body,
-                    "Gateway registration failed"
-                );
-                Err(RegistrationError::Rejected(format!(
-                    "Status {}: {}",
-                    status, body
-                )))
+                error!(status = %status, "Gateway registration failed");
+                Err(RegistrationError::Rejected(format!("Status {status}")))
             }
         }
     }
@@ -851,23 +843,46 @@ mod tests {
 
     #[tokio::test]
     async fn test_register_server_error() {
+        use crate::control_plane::tool_proxy::tests::LogBuffer;
+        use tracing::instrument::WithSubscriber;
+
+        const PRIVATE_MARKER: &str = "PRIVATE_MARKER";
         let mock_server = MockServer::start().await;
 
         Mock::given(method("POST"))
             .and(path("/v1/internal/gateways/register"))
-            .respond_with(ResponseTemplate::new(500).set_body_string("internal error"))
+            .respond_with(ResponseTemplate::new(500).set_body_string(PRIVATE_MARKER))
             .mount(&mock_server)
             .await;
 
         let registrar = GatewayRegistrar::new(mock_server.uri(), "key".to_string());
         let config = Config::default();
 
-        let result = registrar.register(&config).await;
-        assert!(result.is_err());
+        // Keep a second dispatcher alive in case the parallel 503 test registers this callsite first.
+        let _quiet = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+        let logs = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(logs.clone())
+            .finish();
+        let error = registrar
+            .register(&config)
+            .with_subscriber(subscriber)
+            .await
+            .unwrap_err();
+
         assert!(matches!(
-            result.unwrap_err(),
-            RegistrationError::Rejected(_)
+            &error,
+            RegistrationError::Rejected(message) if message == "Status 500 Internal Server Error"
         ));
+        assert_eq!(registrar.gateway_id().await, None);
+        assert!(!error.to_string().contains(PRIVATE_MARKER));
+        assert!(!format!("{error:?}").contains(PRIVATE_MARKER));
+
+        let trace = String::from_utf8(logs.0.lock().clone()).unwrap();
+        assert!(trace.contains("Gateway registration failed"));
+        assert!(trace.contains("status=500"));
+        assert!(!trace.contains(PRIVATE_MARKER));
     }
 
     #[tokio::test]

@@ -166,7 +166,7 @@ describe('GatewayObservabilityDashboard', () => {
     expect(screen.getByText(label)).toBeVisible();
   });
 
-  // CAB-2796: The dashboard currently throws when it receives an unrecognized status.
+  // The dashboard currently throws when it receives an unrecognized status.
   it.fails('shows UNKNOWN for an unrecognized gateway status', async () => {
     getGatewayMetrics.mockResolvedValueOnce({ ...metrics, overall_status: 'unrecognized' });
 
@@ -192,7 +192,7 @@ describe('GatewayObservabilityDashboard', () => {
     expect(screen.getByText(label)).toBeVisible();
   });
 
-  // CAB-2796: The truthiness check currently discards a valid score of zero.
+  // The truthiness check currently discards a valid score of zero.
   it.fails('shows APDEX 0.00 as Poor', async () => {
     getBusinessMetrics.mockResolvedValueOnce({ ...businessMetrics, apdex_score: 0 });
 
@@ -226,25 +226,55 @@ describe('GatewayObservabilityDashboard', () => {
   });
 
   it.each([
-    [
-      'Gateway metrics unavailable',
-      { response: { data: { detail: 'Gateway metrics unavailable' } } },
-    ],
-    ['Failed to load metrics', new Error('Network error')],
-  ])('shows the empty state and allows dismissing "%s"', async (message, error) => {
+    ['gateway-detail-marker', { response: { data: { detail: 'gateway-detail-marker' } } }],
+    ['gateway-error-marker', new Error('gateway-error-marker')],
+  ])('shows a dismissible generic banner for %s on initial load', async (marker, error) => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     getGatewayMetrics.mockRejectedValueOnce(error);
 
     await renderSettledDashboard();
 
-    expect(consoleError).toHaveBeenCalledWith('Failed to load gateway aggregated metrics:', error);
-    expect(screen.getByText(message)).toBeVisible();
+    expect(consoleError.mock.calls).toEqual([['Failed to load gateway aggregated metrics']]);
+    expect(screen.getByText('Failed to load metrics')).toBeVisible();
+    expect(document.body).not.toHaveTextContent(marker);
     expect(screen.getByText('No metrics data available')).toBeVisible();
 
     fireEvent.click(screen.getByRole('button', { name: '×' }));
 
-    expect(screen.queryByText(message)).toBeNull();
+    expect(screen.queryByText('Failed to load metrics')).toBeNull();
     expect(screen.getByText('No metrics data available')).toBeVisible();
+  });
+
+  it('keeps gateway metrics and updates APDEX on refresh failure, then recovers on retry', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await renderSettledDashboard();
+    const refresh = screen.getByRole('button', { name: 'Refresh' });
+    getGatewayMetrics.mockRejectedValueOnce({
+      response: { data: { detail: 'gateway-refresh-marker' } },
+    });
+    getBusinessMetrics.mockResolvedValueOnce({ ...businessMetrics, apdex_score: 0.81 });
+
+    await act(async () => {
+      fireEvent.click(refresh);
+    });
+
+    expectMetricsRequests(2);
+    expect(consoleError.mock.calls).toEqual([['Failed to load gateway aggregated metrics']]);
+    expect(screen.getByText('Failed to load metrics')).toBeVisible();
+    expect(document.body).not.toHaveTextContent('gateway-refresh-marker');
+    expect(screen.getByText('HEALTHY')).toBeVisible();
+    expect(within(screen.getByLabelText('Online')).getByText('14')).toBeVisible();
+    expect(screen.getByText('0.81')).toBeVisible();
+
+    getGatewayMetrics.mockResolvedValueOnce({ ...metrics, overall_status: 'critical' });
+    await act(async () => {
+      fireEvent.click(refresh);
+    });
+
+    expectMetricsRequests(3);
+    expect(screen.queryByText('Failed to load metrics')).toBeNull();
+    expect(screen.getByText('CRITICAL')).toBeVisible();
+    expect(screen.getByText('0.96')).toBeVisible();
   });
 
   it('refreshes both metrics and displays their updated values', async () => {
@@ -261,7 +291,7 @@ describe('GatewayObservabilityDashboard', () => {
     expect(screen.getByText('0.81')).toBeVisible();
   });
 
-  // CAB-2796: Manual refresh currently bypasses the authentication readiness check.
+  // Manual refresh currently bypasses the authentication readiness check.
   it.fails('does not request metrics on manual refresh before auth is ready', async () => {
     mockUseAuth.mockReturnValue({ ...createAuthMock('cpi-admin'), isReady: false });
     await renderSettledDashboard();

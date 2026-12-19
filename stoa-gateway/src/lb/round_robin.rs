@@ -24,14 +24,22 @@ impl LoadBalancer for RoundRobin {
         if self.count == 0 {
             return None;
         }
-        let start = self.counter.fetch_add(1, Ordering::Relaxed);
-        for offset in 0..self.count {
-            let idx = (start + offset) % self.count;
-            if healthy.get(idx).copied().unwrap_or(false) {
-                return Some(idx);
+        let mut start = self.counter.load(Ordering::Relaxed);
+        loop {
+            let idx = (start..self.count)
+                .chain(0..start)
+                .find(|&idx| healthy.get(idx).copied().unwrap_or(false))?;
+            let next = (idx + 1) % self.count;
+            match self.counter.compare_exchange_weak(
+                start,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(idx),
+                Err(current) => start = current,
             }
         }
-        None
     }
 
     fn report_start(&self, _idx: usize) {}
@@ -64,6 +72,14 @@ mod tests {
         for _ in 0..5 {
             assert_eq!(lb.select(&healthy), Some(1));
         }
+    }
+
+    #[test]
+    fn regression_round_robin_skips_unhealthy_fairly() {
+        let lb = RoundRobin::new(3);
+        let healthy = [true, false, true];
+        let selections = [(); 6].map(|_| lb.select(&healthy));
+        assert_eq!(selections, [0, 2, 0, 2, 0, 2].map(Some));
     }
 
     #[test]

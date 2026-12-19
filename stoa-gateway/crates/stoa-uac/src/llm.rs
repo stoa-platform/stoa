@@ -1,4 +1,4 @@
-//! LLM Contract Types (CAB-709)
+//! LLM Contract Types
 //!
 //! Extends UAC with optional `LlmConfig` so LLM capabilities are
 //! automatically exposed as REST endpoints and MCP tools via existing

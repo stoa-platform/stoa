@@ -3,12 +3,22 @@ import { initReactI18next } from 'react-i18next';
 
 const LANGUAGE_KEY = 'stoa:language';
 
-const savedLanguage = localStorage.getItem(LANGUAGE_KEY) || 'en';
+export const languages = [
+  { code: 'en', label: 'EN' },
+  { code: 'fr', label: 'FR' },
+  { code: 'zh-CN', label: 'ZH' },
+] as const;
+export type LanguageCode = (typeof languages)[number]['code'];
+
+const namespaces = ['common', 'onboarding', 'catalog', 'workspace', 'apps', 'usage'];
+const storedLanguage = localStorage.getItem(LANGUAGE_KEY);
+const savedLanguage = languages.find(({ code }) => code === storedLanguage)?.code ?? 'en';
 
 i18n.use(initReactI18next).init({
   lng: savedLanguage,
   fallbackLng: 'en',
-  ns: ['common', 'onboarding', 'catalog', 'workspace', 'apps'],
+  supportedLngs: languages.map(({ code }) => code),
+  ns: namespaces,
   defaultNS: 'common',
   interpolation: {
     escapeValue: false,
@@ -17,6 +27,7 @@ i18n.use(initReactI18next).init({
 });
 
 async function loadNamespace(lng: string, ns: string): Promise<void> {
+  if (i18n.hasResourceBundle(lng, ns)) return;
   try {
     const response = await fetch(`/locales/${lng}/${ns}.json`);
     if (response.ok) {
@@ -28,15 +39,12 @@ async function loadNamespace(lng: string, ns: string): Promise<void> {
   }
 }
 
-// Load initial namespaces and expose a promise that resolves when ready
-const EAGER_NAMESPACES = ['common', 'onboarding', 'catalog', 'workspace', 'apps'];
-const ready: Promise<void> = (async () => {
-  const loads = EAGER_NAMESPACES.map((ns) => loadNamespace(savedLanguage, ns));
-  if (savedLanguage !== 'en') {
-    EAGER_NAMESPACES.forEach((ns) => loads.push(loadNamespace('en', ns)));
-  }
-  await Promise.all(loads);
-})();
+export async function preloadLanguage(language: string): Promise<void> {
+  await Promise.all(namespaces.map((ns) => loadNamespace(language, ns)));
+}
+
+const initialLanguages = savedLanguage === 'en' ? ['en'] : [savedLanguage, 'en'];
+const ready = Promise.all(initialLanguages.map(preloadLanguage));
 
 export { LANGUAGE_KEY, loadNamespace, ready };
 export default i18n;

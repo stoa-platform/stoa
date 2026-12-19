@@ -36,6 +36,7 @@ _KC_PUBLIC_KEY_TTL_SEC = 300.0
 _KC_HTTP_TIMEOUT_SEC = 3.0
 # Clock-skew tolerance for exp, nbf and iat; matches the gateway's JWT validator.
 _JWT_LEEWAY_SECONDS = 30
+_TENANT_BOOTSTRAP_ROUTES = {("GET", "/v1/me"), ("POST", "/v1/me/tenant")}
 
 
 def _kc_issuer_url() -> str:
@@ -68,7 +69,7 @@ def _normalize_tenant_claim(value: object) -> str:
     """Match the gateway wire contract without coercing ambiguous identities."""
     if isinstance(value, list) and len(value) == 1:
         value = value[0]
-    if not isinstance(value, str) or not is_valid_tenant_id(value):
+    if not isinstance(value, str) or value == "unknown" or not is_valid_tenant_id(value):
         raise TokenValidationError("invalid_tenant_claim")
     return value
 
@@ -302,14 +303,18 @@ async def get_current_user(
         email = payload.get("email", "")
         username = payload.get("preferred_username", "")
         # Lazy import to avoid circular: dependencies -> rbac -> dependencies
-        from .rbac import normalize_roles
+        from .rbac import Role, normalize_roles
 
         roles = normalize_roles(payload.get("realm_access", {}).get("roles", []))
         tenant_id = _normalize_tenant_claim(payload["tenant_id"]) if "tenant_id" in payload else None
         legacy_tenant = _normalize_tenant_claim(payload["tenant"]) if "tenant" in payload else None
         if tenant_id is not None and legacy_tenant is not None and tenant_id != legacy_tenant:
             raise TokenValidationError("conflicting_tenant_claims")
-        # Legacy claims never establish identity; missing tenants remain valid for bootstrap.
+        # Legacy claims never establish identity. Match the route independently of any mount prefix.
+        if legacy_tenant is not None and tenant_id is None and Role.CPI_ADMIN not in roles:
+            route_path = getattr(request.scope.get("route"), "path", None)
+            if (request.method, route_path) not in _TENANT_BOOTSTRAP_ROUTES:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Authenticated tenant is required")
 
         # Get user ID from 'sub' claim (Keycloak UUID)
         # The 'sub' claim is mandatory in OIDC access tokens — if missing, the

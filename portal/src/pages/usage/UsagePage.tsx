@@ -1,9 +1,5 @@
-/**
- * UsagePage - CAB-280
- * Dashboard Usage Consumer pour DevOps/CPI
- *
- * Page principale /usage dans le Portal STOA
- */
+// Copyright 2026 STOA Platform Authors
+// SPDX-License-Identifier: Apache-2.0
 
 import { useState, useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -53,7 +49,12 @@ export function UsagePage() {
     staleTime: 30_000,
   });
 
-  const { data: callsResponse = null, isLoading: callsLoading } = useQuery({
+  const {
+    data: callsResponse,
+    isLoading: callsLoading,
+    isError: callsError,
+    refetch: refetchCalls,
+  } = useQuery({
     queryKey: ['usage', 'calls'],
     queryFn: () => usageService.getCalls({ limit: 20 }),
     enabled: isReady,
@@ -148,7 +149,6 @@ export function UsagePage() {
             subtitle={i18nEnabled ? t('successfulCalls') : 'Successful calls'}
             icon={<CheckCircle className="w-5 h-5" />}
             color={periodStats && periodStats.success_rate >= 95 ? 'emerald' : 'amber'}
-            trend={periodStats ? { value: 2.3, isPositive: true } : undefined}
             isLoading={summaryLoading}
           />
 
@@ -179,7 +179,25 @@ export function UsagePage() {
             <UsageChart data={summary?.daily_calls ?? []} isLoading={summaryLoading} />
 
             {/* Calls Table */}
-            <CallsTable calls={callsResponse?.calls ?? []} isLoading={callsLoading} />
+            {callsError && !callsResponse ? (
+              <div
+                role="alert"
+                data-testid="usage-calls-error"
+                className="flex items-center gap-3 p-4 rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300"
+              >
+                <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
+                <span>Failed to load recent calls.</span>
+                <button
+                  type="button"
+                  onClick={() => refetchCalls()}
+                  className="ml-auto px-3 py-2 text-sm font-medium underline"
+                >
+                  {i18nEnabled ? t('common:common.retry', 'Retry') : 'Retry'}
+                </button>
+              </div>
+            ) : (
+              <CallsTable calls={callsResponse?.calls ?? []} isLoading={callsLoading} />
+            )}
           </div>
 
           {/* Right Column - Top Tools & Subscriptions */}

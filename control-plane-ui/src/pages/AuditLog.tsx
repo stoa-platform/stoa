@@ -210,8 +210,12 @@ export function AuditLog() {
   const tenantId = localStorage.getItem(ACTIVE_TENANT_KEY) || user?.tenant_id || 'default';
 
   const mountedRef = useRef(true);
+  const requestIdRef = useRef(0);
 
   const loadData = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
+    const isCurrent = () => mountedRef.current && requestId === requestIdRef.current;
+
     try {
       const listParams = buildAuditParams(filters, page);
       const statsParams = buildAuditParams(filters);
@@ -222,7 +226,7 @@ export function AuditLog() {
         }),
       ]);
 
-      if (!mountedRef.current) return;
+      if (!isCurrent()) return;
       setEntries(data.entries || []);
       setTotal(data.total || 0);
       setStats(statsResponse.data || null);
@@ -231,7 +235,7 @@ export function AuditLog() {
       setLastSuccessAt(new Date());
       setCurrentInterval(AUTO_REFRESH_INTERVAL);
     } catch (err: unknown) {
-      if (!mountedRef.current) return;
+      if (!isCurrent()) return;
       const axiosErr = err as { response?: { data?: { detail?: string } } };
       setError(axiosErr.response?.data?.detail || 'Failed to load audit log');
       setEntries([]);
@@ -240,7 +244,7 @@ export function AuditLog() {
       setDataBackendNotice(null);
       setCurrentInterval((interval) => Math.min(interval * 2, MAX_REFRESH_INTERVAL));
     } finally {
-      if (mountedRef.current) setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [tenantId, page, filters]);
 

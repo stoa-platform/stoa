@@ -6,17 +6,13 @@ import { apiClient } from './api';
 import type { NotificationsResponse } from '../types';
 
 async function getNotifications(): Promise<NotificationsResponse> {
-  try {
-    const response = await apiClient.get<NotificationsResponse>('/v1/portal/notifications');
-    return response.data;
-  } catch {
-    console.warn('Notifications endpoint not available, using fallback');
-    return {
-      notifications: [],
-      total: 0,
-      unread_count: 0,
-    };
+  const response = await apiClient.get<NotificationsResponse>('/v1/portal/notifications', {
+    validateStatus: (status) => (status >= 200 && status < 300) || status === 404,
+  });
+  if (response.status === 404) {
+    return { notifications: [], total: 0, unread_count: 0 };
   }
+  return response.data;
 }
 
 async function getUnreadCount(): Promise<number> {

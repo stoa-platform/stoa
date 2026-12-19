@@ -289,6 +289,17 @@ class TestGetTenantMCPServer:
 # ============== Tests: Create Server ==============
 
 
+def test_tenant_validation_omits_nested_credentials(client_as_tenant_admin: TestClient) -> None:
+    response = client_as_tenant_admin.put(
+        f"/v1/tenants/acme/mcp-servers/{uuid4()}",
+        json={"credentials": {"oauth2": {"client_secret": "CHANGE_ME"}, "api_key": ["dummy-key"]}},
+    )
+    assert response.status_code == 422
+    assert "dummy-" not in response.text and "CHANGE_ME" not in response.text
+    assert any(error["loc"] == ["body", "credentials", "api_key"] for error in response.json()["detail"])
+    assert all("input" not in error for error in response.json()["detail"])
+
+
 class TestCreateTenantMCPServer:
     """Tests for POST /v1/tenants/{tenant_id}/mcp-servers."""
 
@@ -321,6 +332,7 @@ class TestCreateTenantMCPServer:
 
             assert resp.status_code == 201
             mock_repo.create.assert_awaited_once()
+            assert mock_vault.store_credential.await_args.args[1] == {"bearer_token": "lin_api_xxx"}
 
     def test_viewer_cannot_create(self, app_with_viewer, mock_db_session):
         with TestClient(app_with_viewer) as client:
@@ -478,7 +490,7 @@ class TestUpdateTenantMCPServer:
                 )
 
             assert resp.status_code == 200
-            mock_vault.store_credential.assert_awaited_once()
+            mock_vault.store_credential.assert_awaited_once_with(str(server.id), {"bearer_token": "new_token"})
 
 
 # ============== Tests: Delete Server ==============

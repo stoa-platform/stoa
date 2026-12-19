@@ -19,7 +19,7 @@ tests:
       - series: 'stoa_tool_policy_readiness{job="stoa-gateway",instance="complete",reason="ok"}'
         values: '1x5'
       - series: 'stoa_tool_policy_refresh_failures_total{job="stoa-gateway",instance="complete",reason="cp_unreachable"}'
-        values: '0x5'
+        values: '0+1x5'
       - series: 'up{job="stoa-gateway",instance="missing-both"}'
         values: '1x5'
       - series: 'stoa_tool_permission_service_configured{job="stoa-gateway",instance="missing-both"}'
@@ -37,6 +37,9 @@ tests:
       - series: 'stoa_tool_policy_refresh_failures_total{job="stoa-gateway",instance="missing-readiness",reason="cp_unreachable"}'
         values: '0x5'
     alert_rule_test:
+      - eval_time: 5m
+        alertname: StoaGatewayToolPolicyStale
+        exp_alerts: []
       - eval_time: 4m
         alertname: StoaGatewayToolPolicyMetricsMissing
         exp_alerts: []
@@ -69,3 +72,52 @@ tests:
         exp_samples:
           - labels: '{}'
             value: 1
+
+  - name: Only sustained stale policy on a reachable configured gateway alerts
+    interval: 1m
+    input_series:
+      - series: 'up{job="stoa-gateway",instance="affected"}'
+        values: '1x3'
+      - series: 'stoa_tool_permission_service_configured{job="stoa-gateway",instance="affected"}'
+        values: '1x3'
+      - series: 'stoa_tool_policy_readiness{job="stoa-gateway",instance="affected",reason="policy_stale"}'
+        values: '0 1 1 0'
+      - series: 'up{job="stoa-gateway",instance="transient"}'
+        values: '1x3'
+      - series: 'stoa_tool_permission_service_configured{job="stoa-gateway",instance="transient"}'
+        values: '1x3'
+      - series: 'stoa_tool_policy_readiness{job="stoa-gateway",instance="transient",reason="policy_stale"}'
+        values: '0 1 0 0'
+      - series: 'up{job="stoa-gateway",instance="starting"}'
+        values: '1x3'
+      - series: 'stoa_tool_permission_service_configured{job="stoa-gateway",instance="starting"}'
+        values: '1x3'
+      - series: 'stoa_tool_policy_readiness{job="stoa-gateway",instance="starting",reason="policy_not_loaded"}'
+        values: '1x3'
+      - series: 'up{job="stoa-gateway",instance="disabled"}'
+        values: '1x3'
+      - series: 'stoa_tool_permission_service_configured{job="stoa-gateway",instance="disabled"}'
+        values: '0x3'
+      - series: 'stoa_tool_policy_readiness{job="stoa-gateway",instance="disabled",reason="policy_stale"}'
+        values: '1x3'
+      - series: 'up{job="stoa-gateway",instance="down"}'
+        values: '0x3'
+      - series: 'stoa_tool_permission_service_configured{job="stoa-gateway",instance="down"}'
+        values: '1x3'
+      - series: 'stoa_tool_policy_readiness{job="stoa-gateway",instance="down",reason="policy_stale"}'
+        values: '1x3'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StoaGatewayToolPolicyStale
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: StoaGatewayToolPolicyStale
+        exp_alerts:
+          - exp_labels: {job: stoa-gateway, instance: affected, reason: policy_stale, component: stoa-gateway, severity: critical}
+            exp_annotations:
+              summary: "STOA Gateway tool policy is stale"
+              description: "The last loaded policy on affected has failed readiness checks for 1 minute. Check refresh failures and signer trust."
+              runbook_url: "https://github.com/stoa-platform/stoa/blob/main/docs/runbooks/tool-permissions-deny-by-default.md#denials-before-readiness-drops"
+      - eval_time: 3m
+        alertname: StoaGatewayToolPolicyStale
+        exp_alerts: []

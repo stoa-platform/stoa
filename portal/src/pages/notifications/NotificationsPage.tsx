@@ -78,7 +78,7 @@ function NotificationRow({
 
 export function NotificationsPage() {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
-  const { data, isLoading } = useNotifications();
+  const { data, isLoading, isError, refetch } = useNotifications();
   const markAsRead = useMarkAsRead();
   const markAllAsRead = useMarkAllAsRead();
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
@@ -100,9 +100,11 @@ export function NotificationsPage() {
             <Bell className="w-6 h-6 text-neutral-700 dark:text-neutral-200" />
             <div>
               <h1 className="text-2xl font-bold text-neutral-900 dark:text-white">Notifications</h1>
-              <p className="text-sm text-neutral-500 dark:text-neutral-400">
-                {unreadCount > 0 ? `${unreadCount} unread` : 'All caught up'}
-              </p>
+              {data && !isError && (
+                <p className="text-sm text-neutral-500 dark:text-neutral-400">
+                  {unreadCount > 0 ? `${unreadCount} unread` : 'All caught up'}
+                </p>
+              )}
             </div>
           </div>
           {unreadCount > 0 && (
@@ -138,6 +140,19 @@ export function NotificationsPage() {
         <div className="bg-white dark:bg-neutral-800 rounded-xl border border-neutral-200 dark:border-neutral-700 overflow-hidden">
           {isLoading ? (
             <div className="p-8 text-center text-muted">Loading notifications...</div>
+          ) : isError ? (
+            <div className="p-8 text-center" data-testid="notifications-error">
+              <p role="alert" className="text-neutral-900 dark:text-white">
+                Failed to load notifications
+              </p>
+              <button
+                type="button"
+                onClick={() => void refetch()}
+                className="mt-3 text-sm font-medium text-primary-700 dark:text-primary-300 hover:underline"
+              >
+                Retry
+              </button>
+            </div>
           ) : filtered.length === 0 ? (
             <div className="p-8 text-center text-muted">
               {filter === 'unread' ? 'No unread notifications' : 'No notifications yet'}

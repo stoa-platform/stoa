@@ -121,7 +121,9 @@ export function useBreadcrumbs(): BreadcrumbItem[] {
       const isDynamicParam = Object.values(params).includes(segment);
 
       // Get label from route config or format the segment
-      let label = routeLabels[segment];
+      let label = Object.prototype.hasOwnProperty.call(routeLabels, segment)
+        ? routeLabels[segment]
+        : '';
 
       if (!label) {
         if (isDynamicParam) {

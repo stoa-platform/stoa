@@ -107,7 +107,7 @@ const stepNames: Record<string, { label: string; icon: typeof Activity }> = {
 };
 
 function formatDuration(ms?: number): string {
-  if (!ms) return '-';
+  if (ms == null) return '-';
   if (ms < 1000) return `${ms}ms`;
   return `${(ms / 1000).toFixed(2)}s`;
 }
@@ -181,7 +181,7 @@ function StepTimeline({ steps }: { steps: TraceStep[] }) {
                   <span className="font-medium text-neutral-900 dark:text-white">
                     {stepInfo.label}
                   </span>
-                  {step.duration_ms && (
+                  {step.duration_ms != null && (
                     <span className="text-xs text-neutral-500">
                       ({formatDuration(step.duration_ms)})
                     </span>

@@ -4,6 +4,7 @@ Covers: POST/GET/PUT/DELETE /v1/tenants/{tenant_id}/budgets
 RBAC: cpi-admin can access any tenant; own tenant only for others.
 """
 
+import logging
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -122,7 +123,7 @@ class TestBillingRBAC:
 class TestCreateBudget:
     """POST /v1/tenants/{tenant_id}/budgets"""
 
-    def test_create_success(self, app_with_tenant_admin, mock_db_session):
+    def test_create_success(self, app_with_tenant_admin, mock_user_tenant_admin, caplog):
         budget = _mock_budget()
         budget_resp = _mock_budget_response(budget)
         mock_svc = MagicMock()
@@ -131,6 +132,7 @@ class TestCreateBudget:
         with (
             patch(BILLING_SVC_PATH, return_value=mock_svc),
             TestClient(app_with_tenant_admin) as client,
+            caplog.at_level(logging.INFO, logger="src.routers.billing"),
         ):
             resp = client.post("/v1/tenants/acme/budgets", json=_VALID_BUDGET_PAYLOAD)
 
@@ -138,6 +140,9 @@ class TestCreateBudget:
         data = resp.json()
         assert data["department_id"] == "engineering"
         assert data["tenant_id"] == "acme"
+        assert mock_svc.create_budget.await_args.kwargs["created_by"] == mock_user_tenant_admin.email
+        assert mock_user_tenant_admin.email not in caplog.text
+        assert f"Created budget {budget.id} for tenant acme" in caplog.messages
 
     def test_create_validates_required_fields(self, app_with_tenant_admin, mock_db_session):
         with TestClient(app_with_tenant_admin) as client:
@@ -255,7 +260,7 @@ class TestGetBudget:
 class TestUpdateBudget:
     """PUT /v1/tenants/{tenant_id}/budgets/{budget_id}"""
 
-    def test_update_success(self, app_with_tenant_admin, mock_db_session):
+    def test_update_success(self, app_with_tenant_admin, mock_user_tenant_admin, caplog):
         bid = uuid4()
         budget = _mock_budget(id=bid, budget_limit_microcents=200_000_000)
         budget_resp = _mock_budget_response(budget)
@@ -266,6 +271,7 @@ class TestUpdateBudget:
         with (
             patch(BILLING_SVC_PATH, return_value=mock_svc),
             TestClient(app_with_tenant_admin) as client,
+            caplog.at_level(logging.INFO, logger="src.routers.billing"),
         ):
             resp = client.put(
                 f"/v1/tenants/acme/budgets/{bid}",
@@ -273,14 +279,18 @@ class TestUpdateBudget:
             )
 
         assert resp.status_code == 200
+        assert mock_user_tenant_admin.email not in caplog.text
+        message = f"Updated budget {bid} for tenant acme actor_id={mock_user_tenant_admin.id}"
+        assert ("src.routers.billing", logging.INFO, message) in caplog.record_tuples
 
-    def test_update_404_not_found(self, app_with_tenant_admin, mock_db_session):
+    def test_update_404_not_found(self, app_with_tenant_admin, mock_user_tenant_admin, caplog):
         mock_svc = MagicMock()
         mock_svc.update_budget = AsyncMock(side_effect=ValueError("Budget not found"))
 
         with (
             patch(BILLING_SVC_PATH, return_value=mock_svc),
             TestClient(app_with_tenant_admin) as client,
+            caplog.at_level(logging.INFO, logger="src.routers.billing"),
         ):
             resp = client.put(
                 f"/v1/tenants/acme/budgets/{uuid4()}",
@@ -288,6 +298,8 @@ class TestUpdateBudget:
             )
 
         assert resp.status_code == 404
+        assert mock_user_tenant_admin.email not in caplog.text
+        assert "Updated budget" not in caplog.text
 
 
 # ============== Delete Budget ==============
@@ -296,7 +308,7 @@ class TestUpdateBudget:
 class TestDeleteBudget:
     """DELETE /v1/tenants/{tenant_id}/budgets/{budget_id}"""
 
-    def test_delete_success(self, app_with_tenant_admin, mock_db_session):
+    def test_delete_success(self, app_with_tenant_admin, mock_user_tenant_admin, caplog):
         bid = uuid4()
         budget = _mock_budget(id=bid, tenant_id="acme")
         mock_svc = MagicMock()
@@ -307,12 +319,16 @@ class TestDeleteBudget:
         with (
             patch(BILLING_SVC_PATH, return_value=mock_svc),
             TestClient(app_with_tenant_admin) as client,
+            caplog.at_level(logging.INFO, logger="src.routers.billing"),
         ):
             resp = client.delete(f"/v1/tenants/acme/budgets/{bid}")
 
         assert resp.status_code == 204
+        assert mock_user_tenant_admin.email not in caplog.text
+        message = f"Deleted budget {bid} for tenant acme actor_id={mock_user_tenant_admin.id}"
+        assert ("src.routers.billing", logging.INFO, message) in caplog.record_tuples
 
-    def test_delete_404_not_found(self, app_with_tenant_admin, mock_db_session):
+    def test_delete_404_not_found(self, app_with_tenant_admin, mock_user_tenant_admin, caplog):
         mock_svc = MagicMock()
         mock_svc.repo = MagicMock()
         mock_svc.repo.get_by_id = AsyncMock(return_value=None)
@@ -320,12 +336,15 @@ class TestDeleteBudget:
         with (
             patch(BILLING_SVC_PATH, return_value=mock_svc),
             TestClient(app_with_tenant_admin) as client,
+            caplog.at_level(logging.INFO, logger="src.routers.billing"),
         ):
             resp = client.delete(f"/v1/tenants/acme/budgets/{uuid4()}")
 
         assert resp.status_code == 404
+        assert mock_user_tenant_admin.email not in caplog.text
+        assert "Deleted budget" not in caplog.text
 
-    def test_delete_404_wrong_tenant(self, app_with_tenant_admin, mock_db_session):
+    def test_delete_404_wrong_tenant(self, app_with_tenant_admin, mock_user_tenant_admin, caplog):
         bid = uuid4()
         budget = _mock_budget(id=bid, tenant_id="other-tenant")
         mock_svc = MagicMock()
@@ -335,7 +354,10 @@ class TestDeleteBudget:
         with (
             patch(BILLING_SVC_PATH, return_value=mock_svc),
             TestClient(app_with_tenant_admin) as client,
+            caplog.at_level(logging.INFO, logger="src.routers.billing"),
         ):
             resp = client.delete(f"/v1/tenants/acme/budgets/{bid}")
 
         assert resp.status_code == 404
+        assert mock_user_tenant_admin.email not in caplog.text
+        assert "Deleted budget" not in caplog.text

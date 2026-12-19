@@ -167,10 +167,11 @@ class LokiClient:
         start = end - timedelta(days=30)
 
         # Query for all activity types from multiple sources
+        tenant_label = json.dumps(tenant_id, ensure_ascii=False)
+        user_label = json.dumps(user_id, ensure_ascii=False)
         query = (
-            f'{{job=~"stoa-gateway|control-plane-api",tenant_id="{tenant_id}",user_id="{user_id}"}} '
-            f'| json '
-            f'| event_type=~"subscription.*|api.call|key.rotated"'
+            f'{{job=~"stoa-gateway|control-plane-api",tenant_id={tenant_label},user_id={user_label}}} '
+            '| json | event_type=~"subscription.*|api.call|key.rotated"'
         )
 
         entries = await self.query_range(query, start, end, limit=limit)
@@ -181,18 +182,23 @@ class LokiClient:
     def _extract_log_entries(self, data: dict) -> list[dict[str, Any]]:
         """Extract log entries from Loki response."""
         entries = []
-        try:
-            for stream in data.get("result", []):
-                stream_labels = stream.get("stream", {})
-                for value in stream.get("values", []):
+        for stream in data.get("result", []):
+            if not isinstance(stream, dict):
+                continue
+            values = stream.get("values")
+            if not isinstance(values, list):
+                continue
+            stream_labels = stream.get("stream", {})
+            for value in values:
+                if not isinstance(value, (list, tuple)) or len(value) != 2:
+                    continue
+                try:
                     timestamp_ns, log_line = value
-                    entries.append({
-                        "timestamp": datetime.utcfromtimestamp(int(timestamp_ns) / 1e9),
-                        "raw": log_line,
-                        "labels": stream_labels,
-                    })
-        except Exception as e:
-            logger.warning(f"Error extracting log entries: {e}")
+                    timestamp = datetime.utcfromtimestamp(int(timestamp_ns) / 1e9)
+                except (TypeError, ValueError, OverflowError, OSError):
+                    logger.debug("Skipping malformed Loki entry")
+                    continue
+                entries.append({"timestamp": timestamp, "raw": log_line, "labels": stream_labels})
         return entries
 
     def _format_call_entries(self, entries: list[dict]) -> list[dict[str, Any]]:

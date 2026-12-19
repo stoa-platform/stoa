@@ -144,17 +144,16 @@ export function Applications() {
     if (appsResult.status === 'fulfilled') {
       setApplications(appsResult.value);
     } else {
-      console.error('Failed to load applications:', appsResult.reason);
+      console.error('Failed to load applications');
     }
     if (apisResult.status === 'fulfilled') {
       setApis(apisResult.value);
     } else {
-      console.error('Failed to load APIs:', apisResult.reason);
+      console.error('Failed to load APIs');
     }
 
     if (appsResult.status === 'rejected' && apisResult.status === 'rejected') {
-      const reason: any = appsResult.reason;
-      setError(reason?.message || 'Failed to load data');
+      setError('Failed to load data');
     }
     setLoading(false);
   }
@@ -215,12 +214,16 @@ export function Applications() {
   }, [applications, activeEnv, debouncedSearch, statusFilter, normalizeAppEnv]);
 
   // Paginated results
+  const totalPages = Math.ceil(filteredApplications.length / PAGE_SIZE);
+  const clampedPage = Math.max(1, Math.min(currentPage, totalPages));
+  if (currentPage !== clampedPage) {
+    setCurrentPage(clampedPage);
+  }
+
   const paginatedApplications = useMemo(() => {
     const startIndex = (currentPage - 1) * PAGE_SIZE;
     return filteredApplications.slice(startIndex, startIndex + PAGE_SIZE);
   }, [filteredApplications, currentPage]);
-
-  const totalPages = Math.ceil(filteredApplications.length / PAGE_SIZE);
 
   async function handleCreate(app: ApplicationCreate) {
     try {

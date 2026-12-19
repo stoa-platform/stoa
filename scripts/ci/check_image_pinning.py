@@ -48,6 +48,30 @@ def clean(value):
     return value.split(" #", 1)[0].strip().strip("\"'`").rstrip("\\").strip()
 
 
+def copy_from(lines, index):
+    """Read only leading COPY options, stopping before source paths."""
+    parts = []
+    for offset in range(index, len(lines)):
+        line = lines[offset].rstrip()
+        if not line or line.lstrip().startswith("#"):
+            continue
+        parts.append(line.removesuffix("\\"))
+        if not line.endswith("\\"):
+            break
+    instruction = "".join(parts)
+    try:
+        tokens = shlex.split(instruction)
+    except ValueError:
+        tokens = instruction.split()
+    for token in tokens[1:]:
+        if not token.startswith("--") or token == "--":
+            break
+        flag, _, value = token.partition("=")
+        if flag.lower() == "--from":
+            return clean(value)
+    return None
+
+
 def is_canonical_publisher_run(lines, index, stop):
     """Trust only the exact unquoted single-line publisher run step."""
     if index < 0 or not PUBLISHER_RUN_RE.fullmatch(lines[index]):
@@ -135,7 +159,7 @@ def built_sbom_images(path, lines):
 
 
 def findings(path, source):
-    lines, found, stages, stack = source.splitlines(), [], set(), []
+    lines, found, stages, stack = source.splitlines(), [], {"scratch"}, []
     trusted_images = built_sbom_images(path, lines)
     markdown, fence = path.endswith((".md", ".mdx")), None
 
@@ -168,7 +192,7 @@ def findings(path, source):
                 fence = (token[0], len(token), language.lower())
             elif token[0] == fence[0] and len(token) >= fence[1]:
                 fence = None
-            stages.clear()
+            stages = {"scratch"}
         docker_context = dockerfile_path(path) or bool(fence and fence[2] in {"dockerfile", "docker"})
         if docker_context:
             # BuildKit uses the first token as the frontend, even with trailing arguments.
@@ -201,12 +225,19 @@ def findings(path, source):
                 image(index, value)
             elif key in {"imagePullPolicy", "pullPolicy"} and clean(value) == "Always":
                 add(index, "pull-policy-always")
-        match = re.match(r"\s*FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\w+))?", line, re.I) if docker_context else None
+        match = re.match(r"\s*FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+([\w.-]+))?", line, re.I) if docker_context else None
         if match:
-            if match[1] != "scratch" and match[1].lower() not in stages:
+            if match[1].lower() not in stages:
                 image(index, match[1])
             if match[2]:
                 stages.add(match[2].lower())
+        elif docker_context and re.match(r"\s*COPY\s+", line, re.I):
+            source_image = copy_from(lines, index)
+            if source_image and not source_image.isdecimal() and source_image.lower() not in stages:
+                if "$" in source_image or "{{" in source_image:
+                    add(index, "image-interpolation")
+                else:
+                    image(index, source_image)
         for value in re.findall(r"--image(?:=|\s+)([^\s]+)", line):
             image(index, value)
         match = re.search(r"\b(?:docker|podman)\s+(?:container\s+)?(?:run|create)\s+(.+)", line)

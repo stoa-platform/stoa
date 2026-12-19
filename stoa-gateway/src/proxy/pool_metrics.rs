@@ -104,7 +104,7 @@ impl PoolMetrics {
         let ratio = if total == 0 {
             0.0
         } else {
-            1.0 - (new as f64 / total as f64)
+            (1.0 - (new as f64 / total as f64)).clamp(0.0, 1.0)
         };
         crate::metrics::POOL_REUSE_RATIO
             .with_label_values(&[upstream])
@@ -188,6 +188,26 @@ mod tests {
         let pm = PoolMetrics::new();
         pm.publish_reuse_ratio("empty-upstream");
         // Should not panic — ratio is 0.0 when no requests
+    }
+
+    #[test]
+    fn regression_pool_reuse_ratio_never_negative() {
+        let pm = PoolMetrics::new();
+        for (upstream, requests, connections, expected) in [
+            ("ratio-extra-connections", 1, 2, 0.0),
+            ("ratio-normal-reuse", 4, 1, 0.75),
+        ] {
+            for _ in 0..requests {
+                let _guard = pm.request_start(upstream);
+            }
+            for _ in 0..connections {
+                pm.record_new_connection(upstream);
+            }
+
+            pm.publish_reuse_ratio(upstream);
+            let gauge = crate::metrics::POOL_REUSE_RATIO.with_label_values(&[upstream]);
+            assert_eq!(gauge.get(), expected, "{upstream}");
+        }
     }
 
     #[test]

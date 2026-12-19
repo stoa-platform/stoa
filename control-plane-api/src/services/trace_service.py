@@ -94,7 +94,7 @@ class TraceService:
             if step["name"] == step_name:
                 step["status"] = status
                 step["completed_at"] = datetime.now(UTC).isoformat()
-                if duration_ms:
+                if duration_ms is not None:
                     step["duration_ms"] = duration_ms
                 if details:
                     step["details"] = details
@@ -468,7 +468,7 @@ class TraceService:
                     trace.api_name or "",
                     trace.status.value,
                     trace.created_at.isoformat() if trace.created_at else "",
-                    trace.total_duration_ms or "",
+                    trace.total_duration_ms if trace.total_duration_ms is not None else "",
                     meta.get("cost_usd", "") if meta else "",
                     meta.get("total_tokens", "") if meta else "",
                     meta.get("model", "") if meta else "",

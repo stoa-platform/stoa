@@ -170,11 +170,13 @@ export function groupByLabel(
   label: string
 ): Record<string, number> {
   if (!results) return {};
-  const groups: Record<string, number> = {};
+  const groups = Object.create(null) as Record<string, number>;
   for (const r of results) {
+    const val = parseFloat(r.value?.[1] || '0');
+    if (!Number.isFinite(val)) continue;
     const raw = r.metric[label];
     const key = raw && raw.trim() ? raw : UNLABELLED_LABEL;
-    groups[key] = (groups[key] || 0) + parseFloat(r.value?.[1] || '0');
+    groups[key] = (groups[key] ?? 0) + val;
   }
   return groups;
 }

@@ -8,13 +8,23 @@ use super::{
 };
 use crate::state::AppState;
 
-/// Match identity headers after HTTP header names have been normalized to lowercase.
-/// The legacy `X-Tenant` alias is ignored regardless of its spelling on the wire.
+/// Match caller-supplied identity headers regardless of header name casing.
 pub(crate) fn is_identity_header(name: &str) -> bool {
-    name.starts_with("x-stoa-")
-        || name.starts_with("x-ext-authz-")
-        || name.starts_with("x-user-")
-        || matches!(name, "x-tenant-id" | "x-tenant")
+    ["x-stoa-", "x-ext-authz-", "x-user-", "x-auth-request-"]
+        .iter()
+        .any(|prefix| {
+            name.get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        })
+        || [
+            "x-tenant-id",
+            "x-tenant",
+            "x-forwarded-user",
+            "x-forwarded-email",
+            "x-remote-user",
+        ]
+        .iter()
+        .any(|exact| name.eq_ignore_ascii_case(exact))
 }
 
 /// Use the control plane's format and reserved names. The gateway also
@@ -200,6 +210,19 @@ pub async fn request_mcp_identity(
 }
 
 #[cfg(test)]
+pub(crate) const IDENTITY_HEADER_CASES: &[&str] = &[
+    "X-User-Roles",
+    "X-Tenant-ID",
+    "X-Tenant",
+    "X-Ext-Authz-User",
+    "X-Stoa-Source",
+    "X-Forwarded-User",
+    "X-Forwarded-Email",
+    "X-Remote-User",
+    "X-Auth-Request-Groups",
+];
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Config;
@@ -208,6 +231,23 @@ mod tests {
         http::{HeaderValue, StatusCode},
         response::IntoResponse,
     };
+
+    #[test]
+    fn regression_identity_header_matching_is_case_insensitive_and_bounded() {
+        for &name in IDENTITY_HEADER_CASES {
+            assert!(is_identity_header(name), "{name}");
+            assert!(is_identity_header(&name.to_ascii_lowercase()), "{name}");
+        }
+        for name in [
+            "X-Tenant-Hint",
+            "X-Forwarded-For",
+            "X-Forwarded-User-Agent",
+            "X-Remote-Username",
+            "X-Auth-Requested",
+        ] {
+            assert!(!is_identity_header(name), "{name}");
+        }
+    }
 
     #[test]
     fn regression_tenant_reserves_only_exact_names() {

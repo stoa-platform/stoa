@@ -65,7 +65,7 @@ export function ToolCatalog() {
         setTools(toolsResult.value.tools);
         setTotalCount(toolsResult.value.totalCount);
       } else {
-        console.error('Failed to load tools:', toolsResult.reason);
+        console.error('Failed to load tools');
         setServiceUnavailable(true);
         setTools([]);
         setTotalCount(0);
@@ -78,9 +78,9 @@ export function ToolCatalog() {
         console.warn('Failed to load tags, using empty list');
         setTags([]);
       }
-    } catch (err) {
-      console.error('Failed to load tools:', err);
-      setError(err instanceof Error ? err.message : 'Failed to load tools');
+    } catch {
+      console.error('Failed to load tools');
+      setError('Failed to load tools');
     } finally {
       setLoading(false);
     }

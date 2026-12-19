@@ -11,7 +11,7 @@ class TenantToolPermissionCreate(BaseModel):
 
     mcp_server_id: UUID
     tool_name: str = Field(..., min_length=1, max_length=255)
-    allowed: bool = True
+    allowed: bool
 
 
 class TenantToolPermissionResponse(BaseModel):

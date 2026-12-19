@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createAuthMock, renderWithProviders, mockAPI, type PersonaRole } from '../../test/helpers';
@@ -65,8 +65,10 @@ vi.mock('../../services/api', () => ({
   },
 }));
 
+const mockToastError = vi.fn();
+
 vi.mock('@stoa/shared/components/Toast', () => ({
-  useToastActions: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }),
+  useToastActions: () => ({ success: vi.fn(), error: mockToastError, info: vi.fn() }),
 }));
 
 vi.mock('@stoa/shared/components/ConfirmDialog', () => ({
@@ -372,6 +374,56 @@ describe('APIDetail', () => {
         )
       ).toBeVisible();
       expect(screen.queryByText('Authoritative')).not.toBeInTheDocument();
+    });
+
+    describe('Spec clipboard', () => {
+      async function openSpec() {
+        setupMocks();
+        renderAPIDetail();
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole('button', { name: 'Spec' }));
+        const copy = await screen.findByRole('button', { name: 'Copy' });
+        return { user, copy };
+      }
+
+      afterEach(() => {
+        vi.restoreAllMocks();
+      });
+
+      it('copies indented JSON and shows Copied', async () => {
+        const { user, copy } = await openSpec();
+        const writeText = vi.spyOn(navigator.clipboard, 'writeText');
+
+        await user.click(copy);
+
+        expect(writeText).toHaveBeenCalledWith(JSON.stringify(baseOpenApiSpec.spec, null, 2));
+        expect(copy).toHaveAccessibleName('Copied');
+        expect(mockToastError).not.toHaveBeenCalled();
+      });
+
+      it('shows an error and clears Copied when a repeat write is denied', async () => {
+        const { user, copy } = await openSpec();
+        await user.click(copy);
+        expect(copy).toHaveAccessibleName('Copied');
+        vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(
+          new DOMException('Permission denied', 'NotAllowedError')
+        );
+
+        await user.click(copy);
+
+        expect(mockToastError).toHaveBeenCalledWith('Failed to copy OpenAPI specification');
+        expect(copy).toHaveAccessibleName('Copy');
+      });
+
+      it('shows an error and keeps Copy when the clipboard is unavailable', async () => {
+        const { user, copy } = await openSpec();
+        vi.spyOn(navigator as Partial<Navigator>, 'clipboard', 'get').mockReturnValue(undefined);
+
+        await user.click(copy);
+
+        expect(mockToastError).toHaveBeenCalledWith('Failed to copy OpenAPI specification');
+        expect(copy).toHaveAccessibleName('Copy');
+      });
     });
 
     it('switches to Versions tab on click', async () => {

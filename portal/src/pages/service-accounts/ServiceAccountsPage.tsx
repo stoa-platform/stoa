@@ -7,7 +7,7 @@ import { Modal, ModalTitle } from '@stoa/shared/components/Modal';
  * Each service account inherits the user's RBAC roles.
  */
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Key,
   Plus,
@@ -220,20 +220,33 @@ function ServiceAccountCard({
   regeneratedSecret: string | null;
   onClearSecret: () => void;
 }) {
-  const [copied, setCopied] = useState(false);
+  type CopyField = 'client_id' | 'secret';
+  const [copiedField, setCopiedField] = useState<CopyField | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const copyTimer = useRef<number | undefined>(undefined);
+  const copyAttempt = useRef(0);
   const [showSecret, setShowSecret] = useState(false);
 
-  const handleCopyClientId = async () => {
-    await navigator.clipboard.writeText(account.client_id);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
+  useEffect(() => {
+    return () => {
+      copyAttempt.current = 0;
+      window.clearTimeout(copyTimer.current);
+    };
+  }, []);
 
-  const handleCopySecret = async () => {
-    if (regeneratedSecret) {
-      await navigator.clipboard.writeText(regeneratedSecret);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+  const handleCopy = async (field: CopyField, value: string) => {
+    const attempt = ++copyAttempt.current;
+    window.clearTimeout(copyTimer.current);
+    setCopiedField(null);
+    setCopyFailed(false);
+
+    try {
+      await navigator.clipboard.writeText(value);
+      if (attempt !== copyAttempt.current) return;
+      setCopiedField(field);
+      copyTimer.current = window.setTimeout(() => setCopiedField(null), 2000);
+    } catch {
+      if (attempt === copyAttempt.current) setCopyFailed(true);
     }
   };
 
@@ -254,11 +267,11 @@ function ServiceAccountCard({
                 {account.client_id}
               </code>
               <button
-                onClick={handleCopyClientId}
+                onClick={() => handleCopy('client_id', account.client_id)}
                 className="text-muted hover:text-neutral-600 dark:hover:text-neutral-300"
                 title="Copy client_id"
               >
-                {copied ? (
+                {copiedField === 'client_id' ? (
                   <Check className="h-4 w-4 text-green-500" />
                 ) : (
                   <Copy className="h-4 w-4" />
@@ -317,11 +330,15 @@ function ServiceAccountCard({
                   )}
                 </button>
                 <button
-                  onClick={handleCopySecret}
+                  onClick={() => handleCopy('secret', regeneratedSecret)}
                   className="text-amber-600 dark:text-amber-400 hover:text-amber-700 dark:hover:text-amber-300"
                   aria-label="Copy secret"
                 >
-                  <Copy className="h-4 w-4" aria-hidden="true" />
+                  {copiedField === 'secret' ? (
+                    <Check className="h-4 w-4 text-green-500" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-4 w-4" aria-hidden="true" />
+                  )}
                 </button>
               </div>
               <button
@@ -333,6 +350,11 @@ function ServiceAccountCard({
             </div>
           </div>
         </div>
+      )}
+      {copyFailed && (
+        <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-400">
+          Could not copy to the clipboard. Please try again.
+        </p>
       )}
     </div>
   );
@@ -453,13 +475,20 @@ function NewAccountCreatedModal({
   onClose: () => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [showSecret, setShowSecret] = useState(false);
 
   const handleCopyAll = async () => {
+    setCopied(false);
+    setCopyFailed(false);
     const text = `Client ID: ${account.client_id}\nClient Secret: ${account.client_secret}`;
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopyFailed(true);
+    }
   };
 
   const handleDownloadConfig = () => {
@@ -579,6 +608,11 @@ function NewAccountCreatedModal({
             Download MCP Config
           </button>
         </div>
+        {copyFailed && (
+          <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-400">
+            Could not copy to the clipboard. Please try again.
+          </p>
+        )}
 
         <div className="mt-6 pt-4 border-t border-neutral-200 dark:border-neutral-700">
           <button

@@ -122,13 +122,11 @@ export function UsageChart({
             tick={CHART_AXIS_STYLE}
             axisLine={false}
             tickLine={false}
-            tickFormatter={(v: number) =>
-              metric === 'successRate'
-                ? `${(v * 100).toFixed(0)}%`
-                : v >= 1000
-                  ? `${(v / 1000).toFixed(1)}K`
-                  : String(Math.round(v))
-            }
+            tickFormatter={(v: number) => {
+              if (metric === 'costUnits') return formatValue(v, metric);
+              if (metric === 'successRate') return `${(v * 100).toFixed(0)}%`;
+              return v >= 1000 ? `${(v / 1000).toFixed(1)}K` : String(Math.round(v));
+            }}
           />
           <Tooltip
             contentStyle={CHART_TOOLTIP_STYLE}

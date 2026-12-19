@@ -8,6 +8,8 @@ use axum::{
 };
 use std::time::Duration;
 
+use crate::auth::tenant::is_identity_header;
+
 /// Proxy for forwarding requests to the webMethods gateway.
 ///
 /// Handles HTTP request forwarding with proper header manipulation
@@ -39,7 +41,7 @@ impl WebMethodsProxy {
     ///
     /// This method:
     /// 1. Constructs the target URL from the incoming request path
-    /// 2. Copies relevant headers (excluding hop-by-hop headers)
+    /// 2. Copies request headers except hop-by-hop and identity headers
     /// 3. Forwards the request body
     /// 4. Returns the response from webMethods
     pub async fn forward(&self, request: Request<Body>) -> Response {
@@ -72,7 +74,6 @@ impl WebMethodsProxy {
             }
         };
 
-        // Copy headers, excluding hop-by-hop headers
         req_builder = Self::copy_headers(req_builder, &headers);
 
         // Forward body for methods that support it
@@ -112,7 +113,7 @@ impl WebMethodsProxy {
 
     /// Copy headers from the incoming request to the outgoing request.
     ///
-    /// Excludes hop-by-hop headers that should not be forwarded.
+    /// Excludes hop-by-hop and caller-supplied identity headers.
     /// reqwest 0.12 and axum 0.7 share `http` 1.0 types — direct clone, no conversion.
     fn copy_headers(
         mut builder: reqwest::RequestBuilder,
@@ -133,7 +134,7 @@ impl WebMethodsProxy {
 
         for (name, value) in headers.iter() {
             // HeaderName::as_str() already returns lowercase (http crate guarantee)
-            if !HOP_BY_HOP.contains(&name.as_str()) {
+            if !HOP_BY_HOP.contains(&name.as_str()) && !is_identity_header(name.as_str()) {
                 builder = builder.header(name.clone(), value.clone());
             }
         }
@@ -178,6 +179,21 @@ impl WebMethodsProxy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regression_copy_headers_strips_caller_identity() {
+        let mut headers = HeaderMap::new();
+        for &name in crate::auth::tenant::IDENTITY_HEADER_CASES {
+            headers.insert(name, HeaderValue::from_static("client"));
+        }
+        headers.insert("X-Request-ID", HeaderValue::from_static("keep"));
+        let builder = reqwest::Client::new().get("http://example.com");
+        let request = WebMethodsProxy::copy_headers(builder, &headers)
+            .build()
+            .unwrap();
+        assert_eq!(request.headers()["x-request-id"], "keep");
+        assert_eq!(request.headers().len(), 1);
+    }
 
     #[test]
     fn test_proxy_creation() {

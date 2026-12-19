@@ -159,6 +159,32 @@ Given('the active tenant is {string}', async ({ page }, tenantName: string) => {
   }
 });
 
+When('I describe an order lookup in the visual OpenAPI editor', async ({ page }) => {
+  await page.getByRole('button', { name: 'Create API', exact: true }).click();
+  await page.getByTestId('api-form-display-name').fill('Orders');
+  await page.getByTestId('api-form-description').fill('Manage orders');
+  const editor = page.getByTestId('api-draft-editor');
+  await editor.getByText('Visual OpenAPI editor').click();
+  await editor.getByLabel('Path 1').fill('/orders/{id}');
+  await editor.getByLabel('Summary 1').fill('Find order');
+  await editor.getByRole('button', { name: 'Add parameter' }).click();
+  await editor.getByLabel('Name', { exact: true }).fill('id');
+  await editor.getByLabel('Location').selectOption('path');
+  await editor.getByText('Request and responses').click();
+  await editor.getByLabel('Response example (JSON)').fill('{"id":"42"}');
+  await editor.getByText('Live preview').click();
+});
+
+Then('the operation preview matches the generated specification', async ({ page }) => {
+  const spec = page.getByTestId('api-form-openapi-spec');
+  await expect(spec).toHaveValue('');
+  await expect(page.getByTestId('api-draft-preview')).toContainText('GET /orders/{id} — Find order');
+  const paths = JSON.parse(await page.getByTestId('api-draft-paths').innerText());
+  expect(paths['/orders/{id}'].get.responses['200'].content['application/json'].example).toEqual({ id: '42' });
+  await page.getByRole('button', { name: 'Generate specification' }).click();
+  expect(JSON.parse(await spec.inputValue()).paths).toEqual(paths);
+});
+
 When('I create an API named {string}', async ({ page }, apiName: string) => {
   // The "Create API" button requires tenant data to load (disabled={!selectedTenant}).
   // If the control-plane-api is unreachable, the button stays disabled → timeout.

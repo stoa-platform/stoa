@@ -27,12 +27,13 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use crate::auth::{
+    claims::Claims,
     middleware::AuthError,
     tenant::{authorization_deadline, is_identity_header, request_identity, require_tenant},
 };
 use crate::mcp::handlers::extract_auth_context;
 use crate::mcp::pending_requests::{PendingRequestTracker, ServerRequestResult};
-use crate::mcp::session::Session;
+use crate::mcp::session::{Session, SessionOwner};
 use crate::mcp::sse::{
     extract_bearer_token, process_single_request, JsonRpcRequest, JsonRpcResponse, SseQueryParams,
 };
@@ -52,14 +53,17 @@ pub async fn handle_ws_upgrade(
         return (StatusCode::NOT_FOUND, "WebSocket transport is not enabled").into_response();
     }
 
-    let (synthetic_headers, tenant_id, expires_at) =
-        match websocket_identity(&state, &headers).await {
-            Ok(identity) => identity,
-            Err(error) => return error.into_response(),
-        };
+    let (synthetic_headers, tenant_id, claims) = match websocket_identity(&state, &headers).await {
+        Ok(identity) => identity,
+        Err(error) => return error.into_response(),
+    };
 
     // Keep the push connection bounded by the verified token's lifetime.
-    let deadline = authorization_deadline(expires_at);
+    let deadline = authorization_deadline(claims.exp);
+    let session = Session::owned(
+        uuid::Uuid::new_v4().to_string(),
+        SessionOwner::from_claims(&tenant_id, &claims),
+    );
 
     // Check if browser is using subprotocol auth — we need to echo back the subprotocol
     let selected_protocol = extract_subprotocol(&headers);
@@ -71,7 +75,7 @@ pub async fn handle_ws_upgrade(
     };
 
     upgrade.on_upgrade(move |socket| {
-        handle_ws_connection(socket, state, synthetic_headers, tenant_id, deadline)
+        handle_ws_connection(socket, state, synthetic_headers, session, deadline)
     })
 }
 
@@ -79,7 +83,7 @@ pub async fn handle_ws_upgrade(
 pub(crate) async fn websocket_identity(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<(HeaderMap, String, i64), AuthError> {
+) -> Result<(HeaderMap, String, Claims), AuthError> {
     let token =
         extract_ws_token(headers).ok_or_else(|| AuthError::unauthorized("Missing Bearer token"))?;
     let authorization = HeaderValue::from_str(&format!("Bearer {token}"))
@@ -90,15 +94,23 @@ pub(crate) async fn websocket_identity(
         &metrics::MCP_WS_IGNORED_IDENTITY_HEADERS_TOTAL,
     );
     let (claims, _) = request_identity(state, &synthetic_headers).await?;
-    let tenant_id = require_tenant(&claims)?;
+    let tenant_id = insert_identity_headers(&mut synthetic_headers, &claims)?;
+    Ok((synthetic_headers, tenant_id, claims))
+}
+
+fn insert_identity_headers(headers: &mut HeaderMap, claims: &Claims) -> Result<String, AuthError> {
+    let tenant_id = require_tenant(claims)?;
     let tenant = HeaderValue::from_str(tenant_id)
         .map_err(|_| AuthError::forbidden("Invalid tenant claim"))?;
-    synthetic_headers.insert("x-tenant-id", tenant.clone());
-    synthetic_headers.insert("x-stoa-tenant-id", tenant);
-    if let Ok(subject) = HeaderValue::from_str(&claims.sub) {
-        synthetic_headers.insert("x-user-id", subject);
+    headers.insert("x-tenant-id", tenant.clone());
+    headers.insert("x-stoa-tenant-id", tenant);
+    // HeaderValue accepts non-ASCII bytes, but the identity header must be ASCII.
+    if claims.sub.is_ascii() {
+        if let Ok(subject) = HeaderValue::from_str(&claims.sub) {
+            headers.insert("x-user-id", subject);
+        }
     }
-    Ok((synthetic_headers, tenant_id.to_owned(), claims.exp))
+    Ok(tenant_id.to_owned())
 }
 
 /// Main WebSocket connection loop.
@@ -111,13 +123,11 @@ async fn handle_ws_connection(
     mut socket: WebSocket,
     state: AppState,
     headers: HeaderMap,
-    tenant_id: String,
+    session: Session,
     authorization_deadline: tokio::time::Instant,
 ) {
-    let session_id = uuid::Uuid::new_v4().to_string();
-
-    // Create MCP session
-    let session = Session::new(session_id.clone(), tenant_id.clone());
+    let session_id = session.id.clone();
+    let tenant_id = session.tenant_id.clone();
     state.session_manager.create(session).await;
 
     // Register WS notification channel
@@ -315,7 +325,14 @@ async fn handle_ws_text_message(
     session_id: &str,
 ) -> Result<Option<String>, String> {
     let parsed: Result<Value, _> = serde_json::from_str(text);
-    if let Err((_, message)) = extract_auth_context(state, headers).await {
+    let authorized = extract_auth_context(state, headers).await.and_then(|auth| {
+        state
+            .session_manager
+            .touch_owned(session_id, SessionOwner::from_auth(&auth))
+            .then_some(())
+            .ok_or((StatusCode::FORBIDDEN, "Session owner mismatch"))
+    });
+    if let Err((_, message)) = authorized {
         let response = match &parsed {
             Ok(Value::Array(items)) => serde_json::to_string(
                 &items
@@ -701,6 +718,36 @@ mod tests {
     }
 
     #[test]
+    fn regression_identity_headers_omit_invalid_subject_and_reject_invalid_tenant() {
+        let valid: Claims = serde_json::from_value(serde_json::json!({
+            "sub": "user", "tenant_id": "demo", "iat": 0, "exp": 100, "iss": "issuer"
+        }))
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        insert_identity_headers(&mut headers, &valid).unwrap();
+        assert_eq!(headers["x-user-id"], "user");
+
+        for value in ["a\rb", "a\nb", "a\r\nb", "café"] {
+            let mut headers = HeaderMap::new();
+            let mut claims = valid.clone();
+            claims.sub = value.into();
+            insert_identity_headers(&mut headers, &claims).unwrap();
+            assert!(!headers.contains_key("x-user-id"), "{value:?}");
+            assert_eq!(headers["x-tenant-id"], "demo");
+            assert_eq!(headers["x-stoa-tenant-id"], "demo");
+
+            let mut headers = HeaderMap::new();
+            let mut claims = valid.clone();
+            claims.tenant = Some(value.into());
+            assert!(
+                insert_identity_headers(&mut headers, &claims).is_err(),
+                "{value:?}"
+            );
+            assert!(headers.is_empty());
+        }
+    }
+
+    #[test]
     fn x_tenant_alias_is_ignored_with_any_header_name_casing() {
         let counter =
             IntCounter::new("ignored_identity_headers", "Ignored identity headers").unwrap();
@@ -898,6 +945,29 @@ mod message_context_tests {
     use tokio_tungstenite::tungstenite::Message as ClientMessage;
 
     #[tokio::test]
+    async fn human_approval_reply_cannot_resolve_another_owners_request() {
+        let state = AppState::new(crate::config::Config {
+            environment: crate::config::Environment::Dev,
+            environment_explicit: true,
+            ..Default::default()
+        });
+        let headers = HeaderMap::new();
+        let auth = extract_auth_context(&state, &headers).await.unwrap();
+        let mut session = Session::owned("ws".into(), SessionOwner::from_auth(&auth));
+        session.user_id = "another-user".into();
+        state.session_manager.create(session).await;
+        let rx = state.pending_requests.register("ws", "prompt");
+        let reply = r#"{"jsonrpc":"2.0","id":"prompt","result":{"action":"accept","content":{"approved":true}}}"#;
+        assert!(handle_ws_text_message(reply, &state, &headers, "ws")
+            .await
+            .is_err());
+        assert!(rx.is_empty());
+        assert!(state
+            .pending_requests
+            .resolve("ws", "prompt", ServerRequestResult::Timeout));
+    }
+
+    #[tokio::test]
     async fn denied_messages_preserve_request_ids() {
         let state = AppState::new(crate::config::Config::default());
         let headers = HeaderMap::new();
@@ -939,7 +1009,7 @@ mod message_context_tests {
                                 socket,
                                 state,
                                 HeaderMap::new(),
-                                "tenant-a".into(),
+                                Session::new("test-ws".into(), "tenant-a".into()),
                                 deadline,
                             )
                         })

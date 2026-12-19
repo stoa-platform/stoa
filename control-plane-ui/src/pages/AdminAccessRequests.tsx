@@ -49,7 +49,9 @@ export function AdminAccessRequests() {
   const {
     data: requestsData,
     isLoading,
+    isSuccess,
     error,
+    refetch,
   } = useAccessRequests(
     { status: statusFilter || undefined, page, limit: PAGE_SIZE },
     { enabled: hasRole('cpi-admin') }
@@ -58,6 +60,11 @@ export function AdminAccessRequests() {
   useEffect(() => {
     setPage(1);
   }, [statusFilter]);
+
+  const totalPages = Math.max(1, Math.ceil((requestsData?.total ?? 0) / PAGE_SIZE));
+  useEffect(() => {
+    if (isSuccess && page > totalPages) setPage(totalPages);
+  }, [isSuccess, page, totalPages]);
 
   const handleStatusChange = useCallback((value: AccessRequestStatus | '') => {
     setStatusFilter(value);
@@ -78,8 +85,6 @@ export function AdminAccessRequests() {
       </div>
     );
   }
-
-  const totalPages = requestsData ? Math.ceil(requestsData.total / PAGE_SIZE) : 0;
 
   return (
     <div className="min-h-screen bg-neutral-50 dark:bg-neutral-900 p-6">
@@ -118,27 +123,38 @@ export function AdminAccessRequests() {
           </Field>
         </div>
 
-        {/* Error state */}
-        {error && (
-          <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4">
-            <p className="text-sm text-red-700 dark:text-red-400">
-              Failed to load access requests. Please try again.
-            </p>
-          </div>
-        )}
-
         {/* Table */}
         <div className="bg-white dark:bg-neutral-800 rounded-lg border border-neutral-200 dark:border-neutral-700 overflow-hidden">
-          {isLoading ? (
+          {error && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-4 bg-red-50 dark:bg-red-900/20 p-4 text-sm text-red-700 dark:text-red-400"
+            >
+              <p>Failed to load access requests. Please try again.</p>
+              <button
+                type="button"
+                onClick={() => refetch()}
+                className="font-medium underline hover:no-underline"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {isLoading && (
             <div className="flex items-center justify-center p-12">
               <div className="animate-spin rounded-full h-8 w-8 border-2 border-blue-600 border-t-transparent" />
             </div>
-          ) : !requestsData?.data.length ? (
+          )}
+
+          {!error && requestsData?.data.length === 0 && (
             <div className="flex flex-col items-center justify-center p-12 text-neutral-500 dark:text-neutral-400">
               <Mail className="h-10 w-10 mb-3 opacity-50" />
               <p className="text-sm">No access requests found</p>
             </div>
-          ) : (
+          )}
+
+          {requestsData && requestsData.data.length > 0 && (
             <div className="overflow-x-auto">
               <table className="min-w-full divide-y divide-neutral-200 dark:divide-neutral-700">
                 <thead className="bg-neutral-50 dark:bg-neutral-800/50">

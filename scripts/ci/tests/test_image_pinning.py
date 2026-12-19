@@ -34,6 +34,35 @@ class PinningTests(unittest.TestCase):
         for path in ("example.py", "config.yaml", "guide.md"):
             self.assertFalse(guard.findings(path, directive))
 
+    def test_copy_from_external_image(self):
+        for prefix in ("COPY --from=", "  cOpY --link --chown=1000:1000 --platform=linux/amd64 --FROM=",
+                       'COPY --exclude="some file" \\\n  --from='):
+            for value, kind in (
+                ("tools", "image-unpinned"),
+                ("registry.example/tools:1", "image-unpinned"),
+                ("tools@sha256:abc", "image-unpinned"),
+                ("${IMAGE}", "image-interpolation"),
+                ("{{ image }}", "image-interpolation"),
+                ("$IMAGE@" + D, "image-interpolation"),
+            ):
+                with self.subTest(prefix=prefix, value=value):
+                    self.assertEqual(guard.findings("Dockerfile", prefix + value + " /bin/tool /bin/"),
+                                     [(1, kind)])
+            self.assertFalse(guard.findings("Dockerfile", prefix + "registry.example/tools:1@" + D + " /tool /"))
+
+    def test_copy_from_stage(self):
+        base = "from --platform=$BUILDPLATFORM scratch as Runtime-Libs\nFROM scratch\n"
+        for stage in ("runtime-libs", "0", "scratch"):
+            with self.subTest(stage=stage):
+                self.assertFalse(guard.findings("Dockerfile", base + "COPY --from=" + stage + " /lib /"))
+        self.assertEqual(guard.findings("Dockerfile", base + "COPY --from=runtime /lib /\nFROM scratch AS runtime"),
+                         [(3, "image-unpinned")])
+
+    def test_copy_from_only_in_instruction_flags(self):
+        for line in ("  # COPY --from=tools:1 /bin/tool /", "COPY file --from=tools:1 /",
+                     "RUN echo COPY --from=tools:1", "ADD https://example.org/file /"):
+            self.assertFalse(guard.findings("Dockerfile", line))
+
     def test_consumers(self):
         for prefix in ("image: ", "FROM ", "docker" + " run --rm -p example:80 ", "kubectl run app --" + "image="):
             for value in ("nginx", "nginx:latest", "nginx:alpine", "nginx:8.13.4", "ghcr.io/team/app:" + "dev-latest", "${IMAGE}", "${IMAGE:-nginx:latest}", "nginx@sha256:${DIGEST}"):

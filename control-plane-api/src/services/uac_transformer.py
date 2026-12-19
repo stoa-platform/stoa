@@ -7,6 +7,7 @@ and generates a UacContractSpec. Pins OpenAPI requests to a validated address.
 
 import hashlib
 import logging
+import unicodedata
 from urllib.parse import urlparse
 
 import httpx
@@ -159,16 +160,22 @@ def _title_to_name(title: str) -> str:
 
     E.g., "Payment Service API" -> "payment-service-api"
     """
-    name = title.lower().strip()
-    # Replace non-alphanumeric chars with hyphens
+    title = title.strip()
+    name = unicodedata.normalize("NFD", title.lower())
     result = []
     for ch in name:
-        if ch.isalnum():
+        if unicodedata.category(ch) == "Mn":
+            continue
+        if ch.isascii() and ch.isalnum():
             result.append(ch)
         elif result and result[-1] != "-":
             result.append("-")
 
     cleaned = "".join(result).strip("-")
+    if not cleaned and len(title) > 1 and any(ch.isalnum() for ch in title):
+        digest = hashlib.sha256(name.encode("utf-8")).hexdigest()
+        return f"unnamed-api-{digest[:12]}"
+
     # Ensure at least 2 chars for regex pattern
     if len(cleaned) < 2:
         cleaned = cleaned + "-api" if cleaned else "unnamed-api"

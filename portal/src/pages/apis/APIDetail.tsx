@@ -7,7 +7,7 @@ import { Modal, ModalTitle } from '@stoa/shared/components/Modal';
  */
 
 import { useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useNavigate, useParams, Link } from 'react-router-dom';
 import {
   ArrowLeft,
   BookOpen,
@@ -36,6 +36,7 @@ import {
 } from '../../components/consumers/SubscribeWithPlanModal';
 import { config } from '../../config';
 import { ChatCompletionsEnrichment } from '../../components/apis/ChatCompletionsEnrichment';
+import { OpenAPISummary } from '../../components/apis/OpenAPISummary';
 import {
   CHAT_COMPLETIONS_API_NAME,
   PLANS as CHAT_COMPLETIONS_PLANS,
@@ -67,9 +68,12 @@ const methodColors: Record<string, string> = {
 
 export function APIDetail() {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const [showRaw, setShowRaw] = useState(false);
   const [activeTab, setActiveTab] = useState<TabType>('overview');
   const [expandedEndpoints, setExpandedEndpoints] = useState<Set<string>>(new Set());
   const [copiedSpec, setCopiedSpec] = useState(false);
+  const [copySpecFailed, setCopySpecFailed] = useState(false);
   const [isSubscribeModalOpen, setIsSubscribeModalOpen] = useState(false);
   const [subscribeError, setSubscribeError] = useState<string | null>(null);
   const [subscriptionResult, setSubscriptionResult] = useState<SubscribeToAPIResponse | null>(null);
@@ -153,10 +157,20 @@ export function APIDetail() {
   };
 
   const copyOpenAPISpec = async () => {
-    if (openApiSpec) {
+    if (!openApiSpec) return;
+
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard unavailable');
+      }
       await navigator.clipboard.writeText(JSON.stringify(openApiSpec, null, 2));
+      setCopySpecFailed(false);
       setCopiedSpec(true);
       setTimeout(() => setCopiedSpec(false), 2000);
+    } catch {
+      setCopiedSpec(false);
+      setCopySpecFailed(true);
+      setShowRaw(true);
     }
   };
 
@@ -564,10 +578,17 @@ export function APIDetail() {
               </div>
             ) : openApiSpec ? (
               <div>
-                <div className="flex items-center justify-between mb-4">
+                <div className="flex flex-wrap items-center gap-2 mb-4">
                   <h3 className="text-lg font-semibold text-neutral-900 dark:text-white">
                     OpenAPI Specification
                   </h3>
+                  <button
+                    type="button"
+                    className="ml-auto rounded-md border border-neutral-300 px-3 py-1.5 text-sm font-medium dark:border-neutral-600 dark:text-white"
+                    onClick={() => setShowRaw(!showRaw)}
+                  >
+                    {showRaw ? 'Examples' : 'Raw OpenAPI'}
+                  </button>
                   <button
                     onClick={copyOpenAPISpec}
                     className="inline-flex items-center gap-2 px-3 py-1.5 text-sm text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg transition-colors"
@@ -585,9 +606,27 @@ export function APIDetail() {
                     )}
                   </button>
                 </div>
-                <pre className="bg-neutral-900 text-neutral-100 p-4 rounded-lg overflow-auto max-h-[600px] text-sm">
-                  <code>{JSON.stringify(openApiSpec, null, 2)}</code>
-                </pre>
+                {showRaw && copySpecFailed && (
+                  <p role="alert" className="mb-4 text-sm text-red-600 dark:text-red-400">
+                    Could not copy the OpenAPI specification. Try again or copy the text below
+                    manually.
+                  </p>
+                )}
+                {showRaw ? (
+                  <pre className="bg-neutral-900 text-neutral-100 p-4 rounded-lg overflow-auto max-h-[600px] text-sm">
+                    <code>{JSON.stringify(openApiSpec, null, 2)}</code>
+                  </pre>
+                ) : (
+                  <OpenAPISummary
+                    spec={openApiSpec}
+                    methodColors={methodColors}
+                    onTryIt={
+                      config.features.enableAPITesting
+                        ? (request) => navigate(`/apis/${api.id}/test`, { state: { request } })
+                        : undefined
+                    }
+                  />
+                )}
               </div>
             ) : (
               <div className="text-center py-12">

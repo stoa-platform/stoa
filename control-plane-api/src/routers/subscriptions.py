@@ -167,7 +167,7 @@ async def create_subscription(
     elif not portal_app.keycloak_client_id:
         raise HTTPException(
             status_code=400,
-            detail="Application has no OAuth2 client configured. " "Please regenerate credentials in My Applications.",
+            detail="Application has no OAuth2 client configured. Please regenerate credentials in My Applications.",
         )
     else:
         oauth_client_id = portal_app.keycloak_client_id
@@ -396,7 +396,7 @@ async def cancel_subscription(
         actor_id=user.id,
     )
 
-    logger.info(f"Subscription {subscription_id} cancelled by subscriber {user.email}")
+    logger.info("Subscription %s cancelled", subscription_id)
 
 
 # ============== Key Rotation Endpoint (CAB-314) ==============
@@ -807,7 +807,7 @@ async def revoke_subscription(
         actor_id=user.id,
     )
 
-    logger.info(f"Subscription {subscription_id} revoked by {user.email} " f"reason={request.reason}")
+    logger.info("Subscription %s revoked", subscription_id)
 
     # Emit webhook event (CAB-315)
     try:
@@ -858,7 +858,7 @@ async def suspend_subscription(
         actor_id=user.id,
     )
 
-    logger.info(f"Subscription {subscription_id} suspended by {user.email}")
+    logger.info("Subscription %s suspended", subscription_id)
 
     await emit_subscription_suspended(db, subscription)
 
@@ -898,7 +898,7 @@ async def reactivate_subscription(
         actor_id=user.id,
     )
 
-    logger.info(f"Subscription {subscription_id} reactivated by {user.email}")
+    logger.info("Subscription %s reactivated", subscription_id)
 
     await emit_subscription_reactivated(db, subscription)
 
@@ -940,7 +940,7 @@ async def reject_subscription(
         actor_id=user.id,
     )
 
-    logger.info(f"Subscription {subscription_id} rejected by {user.email} " f"reason={request.reason}")
+    logger.info("Subscription %s rejected", subscription_id)
 
     # Emit webhook event
     try:

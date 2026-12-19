@@ -16,6 +16,7 @@ HTTP Transport (Streamable HTTP, MCP 2025-03-26+):
 import json
 import logging
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from urllib.parse import urljoin
 from uuid import uuid4
@@ -23,7 +24,14 @@ from uuid import uuid4
 import httpx
 import httpx_sse
 
+from ..schemas.mcp_connector import mask_connector_url
+
 logger = logging.getLogger(__name__)
+
+# Transport logs can include full request URLs and response headers.
+_mcp_request = ContextVar("mcp_request", default=False)
+for _name in ("httpx", "httpcore.connection", "httpcore.http11", "httpcore.http2", "httpcore.proxy", "httpcore.socks"):
+    logging.getLogger(_name).addFilter(lambda _record: not _mcp_request.get())
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 CLIENT_INFO = {"name": "STOA Control Plane", "version": "1.0.0"}
@@ -111,6 +119,7 @@ class MCPClientService:
     ) -> TestConnectionResult:
         """Test connection to an external MCP server."""
         start_time = time.monotonic()
+        token = _mcp_request.set(True)
 
         try:
             if transport == "sse":
@@ -120,7 +129,7 @@ class MCPClientService:
             elif transport == "websocket":
                 result = await self._test_websocket_connection(base_url, auth_type, credentials)
             else:
-                return TestConnectionResult(success=False, error=f"Unsupported transport: {transport}")
+                return TestConnectionResult(success=False, error="Unsupported transport")
 
             result.latency_ms = int((time.monotonic() - start_time) * 1000)
             return result
@@ -133,8 +142,10 @@ class MCPClientService:
             )
         except Exception as e:
             latency_ms = int((time.monotonic() - start_time) * 1000)
-            logger.exception(f"Connection test failed: {e}")
-            return TestConnectionResult(success=False, latency_ms=latency_ms, error=str(e))
+            logger.error("Connection test failed for %s: %s", mask_connector_url(base_url), type(e).__name__)
+            return TestConnectionResult(success=False, latency_ms=latency_ms, error=type(e).__name__)
+        finally:
+            _mcp_request.reset(token)
 
     async def _test_sse_connection(
         self,
@@ -151,7 +162,7 @@ class MCPClientService:
                 tools_count = await self._sse_tools_count(base_url, endpoint_url, headers)
                 return TestConnectionResult(
                     success=True,
-                    server_info=server_info or {"transport": "sse", "url": base_url},
+                    server_info=server_info or {"transport": "sse", "url": mask_connector_url(base_url)},
                     tools_discovered=tools_count,
                 )
             else:
@@ -160,7 +171,7 @@ class MCPClientService:
                     error="SSE: no endpoint event received",
                 )
         except httpx.ConnectError as e:
-            return TestConnectionResult(success=False, error=f"Connection failed: {e}")
+            return TestConnectionResult(success=False, error=f"Connection failed: {type(e).__name__}")
 
     async def _test_http_connection(
         self,
@@ -195,12 +206,12 @@ class MCPClientService:
                             tools_discovered=tools_count,
                         )
                     elif "error" in result:
-                        return TestConnectionResult(success=False, error=f"MCP error: {result['error']}")
+                        return TestConnectionResult(success=False, error="MCP error")
 
-                return TestConnectionResult(success=False, error=f"HTTP {response.status_code}: {response.text[:200]}")
+                return TestConnectionResult(success=False, error=f"HTTP {response.status_code}")
 
             except httpx.ConnectError as e:
-                return TestConnectionResult(success=False, error=f"Connection failed: {e}")
+                return TestConnectionResult(success=False, error=f"Connection failed: {type(e).__name__}")
 
     async def _test_websocket_connection(
         self,
@@ -221,18 +232,21 @@ class MCPClientService:
         credentials: dict | None = None,
     ) -> list[MCPTool]:
         """Discover tools from an external MCP server."""
+        token = _mcp_request.set(True)
         try:
             if transport in ("http", "streamable_http"):
                 return await self._list_tools_http(base_url, auth_type, credentials)
             elif transport == "sse":
                 return await self._list_tools_sse(base_url, auth_type, credentials)
             else:
-                logger.warning(f"Tool discovery not supported for transport: {transport}")
+                logger.warning("Unsupported tool discovery transport for %s", mask_connector_url(base_url))
                 return []
 
         except Exception as e:
-            logger.exception(f"Failed to list tools: {e}")
+            logger.error("Failed to list tools for %s: %s", mask_connector_url(base_url), type(e).__name__)
             raise
+        finally:
+            _mcp_request.reset(token)
 
     async def _list_tools_http(
         self,
@@ -267,7 +281,7 @@ class MCPClientService:
 
             result = tools_response.json()
             if "error" in result:
-                raise Exception(f"MCP error: {result['error']}")
+                raise Exception("MCP error")
 
             tools_data = result.get("result", {}).get("tools", [])
             return [
@@ -316,7 +330,7 @@ class MCPClientService:
                         break
 
                 if not endpoint_url:
-                    logger.warning("SSE: no endpoint event received from %s", sse_url)
+                    logger.warning("SSE: no endpoint event received from %s", mask_connector_url(sse_url))
                     return []
 
                 # Step 2: Initialize via POST
@@ -338,7 +352,7 @@ class MCPClientService:
                         break
 
                 if not init_response or "result" not in init_response:
-                    logger.warning("SSE: initialize failed — %s", init_response)
+                    logger.warning("SSE: initialize failed for %s", mask_connector_url(sse_url))
                     return []
 
                 # Send initialized notification
@@ -367,7 +381,7 @@ class MCPClientService:
                                 for t in tools_data
                             ]
                         elif "error" in result:
-                            raise Exception(f"MCP error: {result['error']}")
+                            raise Exception("MCP error")
 
         return []
 
@@ -420,9 +434,9 @@ class MCPClientService:
                             return endpoint_url, server_info
 
             except TimeoutError:
-                logger.warning("SSE initialize timed out for %s", sse_url)
+                logger.warning("SSE initialize timed out for %s", mask_connector_url(sse_url))
             except Exception as e:
-                logger.warning("SSE initialize failed for %s: %s", sse_url, e)
+                logger.warning("SSE initialize failed for %s: %s", mask_connector_url(sse_url), type(e).__name__)
 
         return None, None
 
@@ -483,7 +497,7 @@ class MCPClientService:
                         tools = data.get("result", {}).get("tools", [])
                         return len(tools)
         except Exception as e:
-            logger.warning("SSE tools count failed: %s", e)
+            logger.warning("SSE tools count failed for %s: %s", mask_connector_url(sse_url), type(e).__name__)
 
         return None
 
@@ -504,7 +518,7 @@ class MCPClientService:
                 return len(tools)
 
         except Exception as e:
-            logger.warning(f"Failed to discover tools count: {e}")
+            logger.warning("Failed to discover tools count for %s: %s", mask_connector_url(base_url), type(e).__name__)
 
         return None
 

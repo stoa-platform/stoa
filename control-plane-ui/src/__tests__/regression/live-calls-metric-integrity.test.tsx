@@ -4,12 +4,14 @@
  * PR-2 evidence showed current stoa_http_* series expose http_route, not path.
  * The dashboard must not collapse route panels into fabricated "unknown" rows.
  */
+import { Profiler } from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { screen } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import { renderWithProviders } from '../../test/helpers';
 import { usePrometheusQuery, usePrometheusRange } from '../../hooks/usePrometheus';
 import { apiService } from '../../services/api';
 import { CallFlowDashboard } from '../../pages/CallFlow/CallFlowDashboard';
+import { LiveTraces, type TraceEntry } from '../../pages/CallFlow/components/LiveTraces';
 import {
   buildLiveCallsQueries,
   HEATMAP_EMPTY_MESSAGE,
@@ -173,5 +175,85 @@ describe('regression/live-calls-metric-integrity', () => {
 
     expect(await screen.findByText(HEATMAP_EMPTY_MESSAGE)).toBeInTheDocument();
     expect(screen.queryByText(/traffic heatmap unavailable/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('regression/live-traces-pagination', () => {
+  const traces: TraceEntry[] = Array.from({ length: 21 }, (_, i) => ({
+    id: `trace-${i + 1}`,
+    route: `/calls/${i + 1}`,
+    method: 'GET',
+    mode: 'edge-mcp',
+    statusCode: 200,
+    durationMs: 10,
+    timestamp: '2026-03-17T12:00:00Z',
+    spans: [],
+  }));
+
+  function selectPage(page: number) {
+    fireEvent.click(screen.getByRole('button', { name: String(page) }));
+  }
+
+  it('shows all four remaining traces on the first commit after page three disappears', () => {
+    // rerender flushes effects, so capture the rows before an effect can correct an empty table.
+    const rowCounts: number[] = [];
+    const recordRows = () => {
+      rowCounts.push(screen.queryAllByRole('button', { name: /^View trace / }).length);
+    };
+    const table = (entries: TraceEntry[]) => (
+      <Profiler id="traces" onRender={recordRows}>
+        <LiveTraces traces={entries} />
+      </Profiler>
+    );
+    const { rerender } = renderWithProviders(table(traces));
+    selectPage(3);
+    expect(screen.getByText('21–21 of 21')).toBeInTheDocument();
+
+    rowCounts.length = 0;
+    rerender(table(traces.slice(0, 4)));
+
+    expect(rowCounts[0]).toBe(4);
+    for (const trace of traces.slice(0, 4)) {
+      expect(screen.getByText(`GET ${trace.route}`)).toBeInTheDocument();
+    }
+    expect(screen.queryByRole('button', { name: '1' })).not.toBeInTheDocument();
+  });
+
+  it('moves from page three to page two when only twelve traces remain', () => {
+    const { rerender } = renderWithProviders(<LiveTraces traces={traces} />);
+    selectPage(3);
+
+    rerender(<LiveTraces traces={traces.slice(0, 12)} />);
+
+    expect(screen.getByText('11–12 of 12')).toBeInTheDocument();
+    expect(screen.getByText('GET /calls/11')).toBeInTheDocument();
+    expect(screen.getByText('GET /calls/12')).toBeInTheDocument();
+
+    rerender(<LiveTraces traces={traces} />);
+    expect(screen.getByText('11–20 of 21')).toBeInTheDocument();
+  });
+
+  it('shows the empty state and starts on page one when traces return', () => {
+    const { rerender } = renderWithProviders(<LiveTraces traces={traces} />);
+    selectPage(3);
+
+    rerender(<LiveTraces traces={[]} />);
+    expect(screen.getByText('No recent traces')).toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+
+    rerender(<LiveTraces traces={traces} />);
+    expect(screen.getByText('1–10 of 21')).toBeInTheDocument();
+    expect(screen.getByText('GET /calls/1')).toBeInTheDocument();
+  });
+
+  it('keeps a valid page across a refresh', () => {
+    const { rerender } = renderWithProviders(<LiveTraces traces={traces} />);
+    selectPage(2);
+
+    rerender(<LiveTraces traces={traces.slice(1)} />);
+
+    expect(screen.getByText('11–20 of 20')).toBeInTheDocument();
+    expect(screen.getByText('GET /calls/12')).toBeInTheDocument();
+    expect(screen.getByText('GET /calls/21')).toBeInTheDocument();
   });
 });

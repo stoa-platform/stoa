@@ -13,6 +13,12 @@ Feature: Console - API CRUD operations
     And I create an API named "E2E Test API"
     Then the API "E2E Test API" appears in the list
 
+  Scenario: Tenant admin previews an operation before generating a lifecycle draft
+    Given I am logged in to Console as "parzival" from team "high-five"
+    When I access the API list
+    And I describe an order lookup in the visual OpenAPI editor
+    Then the operation preview matches the generated specification
+
   Scenario: Tenant admin edits an API display name
     Given I am logged in to Console as "parzival" from team "high-five"
     And the STOA Console is accessible

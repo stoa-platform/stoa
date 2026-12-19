@@ -20,6 +20,7 @@ use std::cell::RefCell;
 
 use crate::auth::jwt::{JwtError, JwtValidator, ValidatedToken};
 use crate::auth::middleware::AuthenticatedUser;
+use crate::auth::tenant::is_identity_header;
 use crate::proxy::credentials::{AuthType, BackendCredential};
 use crate::proxy::hop_detection;
 use crate::quota::{add_rate_limit_headers, quota_error_response, ContractQuotaKey};
@@ -509,14 +510,6 @@ async fn proxy_route(
         (route.backend_url.clone(), None)
     };
 
-    // Track active connections for least_conn (CAB-1833)
-    if let Some((idx, ref lb)) = lb_info {
-        lb.report_start(idx);
-        crate::metrics::LB_UPSTREAM_ACTIVE
-            .with_label_values(&[&selected_backend])
-            .inc();
-    }
-
     // Per-upstream circuit breaker for single-backend routes
     let cb = if lb_info.is_none() {
         Some(state.circuit_breakers.get_or_create(&route.id))
@@ -636,6 +629,14 @@ async fn proxy_route(
     } else {
         None
     };
+
+    // Count active upstream requests only once preparation has succeeded.
+    if let Some((idx, ref lb)) = lb_info {
+        lb.report_start(idx);
+        crate::metrics::LB_UPSTREAM_ACTIVE
+            .with_label_values(&[&selected_backend])
+            .inc();
+    }
 
     let upstream_start = std::time::Instant::now();
 
@@ -824,9 +825,8 @@ async fn forward_request_pingora(
 ) -> Response {
     let mut headers = HeaderMap::new();
 
-    // Copy request headers, excluding hop-by-hop
     for (name, value) in request.headers().iter() {
-        if !is_hop_by_hop(name.as_str()) {
+        if is_forwarded_request_header(name.as_str()) {
             headers.insert(name.clone(), value.clone());
         }
     }
@@ -1002,7 +1002,11 @@ async fn forward_request(
     }
 }
 
-/// Copy request headers except hop-by-hop headers and the injected traceparent.
+fn is_forwarded_request_header(name: &str) -> bool {
+    !is_hop_by_hop(name) && !is_identity_header(name)
+}
+
+/// Copy allowed request headers except the injected traceparent.
 ///
 /// reqwest 0.12 and axum 0.7 share the same `http` 1.0 types,
 /// so HeaderName/HeaderValue can be cloned directly (no conversion needed).
@@ -1011,7 +1015,7 @@ fn copy_headers(
     headers: &HeaderMap<HeaderValue>,
 ) -> reqwest::RequestBuilder {
     for (name, value) in headers.iter() {
-        if name.as_str() != "traceparent" && !is_hop_by_hop(name.as_str()) {
+        if name.as_str() != "traceparent" && is_forwarded_request_header(name.as_str()) {
             builder = builder.header(name.clone(), value.clone());
         }
     }
@@ -1645,6 +1649,51 @@ mod tests {
         backend
     }
 
+    #[tokio::test]
+    async fn regression_upstream_requests_strip_caller_identity() {
+        let backend = ping_backend().await;
+        let url = backend.uri();
+        let mut headers = HeaderMap::new();
+        for &name in crate::auth::tenant::IDENTITY_HEADER_CASES {
+            headers.insert(name, HeaderValue::from_static("client"));
+        }
+        headers.append("X-User-Roles", HeaderValue::from_static("second"));
+        headers.insert("X-Request-ID", HeaderValue::from_static("keep"));
+        let request = || {
+            let mut req = Request::new(Body::empty());
+            *req.headers_mut() = headers.clone();
+            req
+        };
+        let first = forward_request(
+            request(),
+            &Method::GET,
+            &url,
+            None,
+            None,
+            UpstreamHttpVersion::H1,
+            None,
+        )
+        .await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let retry = retry_forward(&Method::GET, &url, &headers, None, None, None).await;
+        assert_eq!(retry.status(), StatusCode::OK);
+        #[cfg(feature = "pingora")]
+        {
+            let pool = Arc::new(crate::proxy::pingora_pool::PingoraPool::new());
+            let response =
+                forward_request_pingora(&pool, request(), &Method::GET, &url, None, None).await;
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        let requests = backend.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2 + usize::from(cfg!(feature = "pingora")));
+        for req in requests {
+            assert_eq!(req.headers["x-request-id"], "keep");
+            for &name in crate::auth::tenant::IDENTITY_HEADER_CASES {
+                assert!(!req.headers.contains_key(name), "{name}");
+            }
+        }
+    }
+
     enum RestToken<'a> {
         Tenant(&'a str),
         WithoutTenant { role: &'a str },
@@ -2224,6 +2273,36 @@ mod tests {
             before,
             "a refused call must not leave an active upstream connection behind"
         );
+    }
+
+    #[tokio::test]
+    async fn regression_lb_body_read_error() {
+        let upstream_url = "http://lb-body-read-error.invalid:9";
+        let state = AppState::new(crate::config::Config::default());
+        let mut route = admin_ping_route(upstream_url.into());
+        route.public = true;
+        route.methods = vec!["POST".into()];
+        route.upstreams = vec![crate::lb::Upstream {
+            url: upstream_url.into(),
+            weight: 1,
+            health_check_path: None,
+        }];
+        state.route_registry.upsert(route);
+
+        let stream = tokio_stream::iter([Err::<axum::body::Bytes, _>(std::io::Error::other(
+            "body read failed",
+        ))]);
+        let request = Request::post("/apis/demo/live-api/ping")
+            .header("content-type", "application/json")
+            .header("content-length", "2")
+            .body(Body::from_stream(stream))
+            .unwrap();
+
+        let gauge = crate::metrics::LB_UPSTREAM_ACTIVE.with_label_values(&[upstream_url]);
+        let before = gauge.get();
+        let response = dynamic_proxy(State(state), request).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(gauge.get(), before);
     }
 
     #[tokio::test]

@@ -28896,7 +28896,6 @@
         "description": "Request body for creating/updating a tool permission.",
         "properties": {
           "allowed": {
-            "default": true,
             "title": "Allowed",
             "type": "boolean"
           },
@@ -28914,7 +28913,8 @@
         },
         "required": [
           "mcp_server_id",
-          "tool_name"
+          "tool_name",
+          "allowed"
         ],
         "title": "TenantToolPermissionCreate",
         "type": "object"
@@ -60907,7 +60907,7 @@
     },
     "/v1/tenants/{tenant_id}/tool-permissions/{permission_id}": {
       "delete": {
-        "description": "Delete a tool permission (reverts to default-allow). Requires stoa:write.",
+        "description": "Delete a tool permission (reverts to default-deny). Requires stoa:write.",
         "operationId": "delete_permission",
         "parameters": [
           {

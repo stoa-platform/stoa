@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useId, useMemo } from 'react';
 import type { TimeSeriesPoint } from '../../hooks/usePrometheus';
 
 interface SparklineChartProps {
@@ -22,6 +22,7 @@ export function SparklineChart({
   showArea = true,
   className = '',
 }: SparklineChartProps) {
+  const gradientId = `sparkline-${useId()}`;
   const { points, areaPoints } = useMemo(() => {
     if (data.length < 2) return { points: '', areaPoints: '' };
 
@@ -55,8 +56,6 @@ export function SparklineChart({
       </div>
     );
   }
-
-  const gradientId = `sparkline-${color.replace('#', '')}`;
 
   return (
     <svg width={width} height={height} className={className} aria-hidden="true">

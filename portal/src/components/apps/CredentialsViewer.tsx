@@ -4,7 +4,7 @@
  * Displays and manages application credentials (Client ID / Client Secret).
  */
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Eye, EyeOff, Copy, Check, RefreshCw, AlertTriangle, Key } from 'lucide-react';
 
 interface CredentialsViewerProps {
@@ -25,14 +25,32 @@ export function CredentialsViewer({
   labels,
 }: CredentialsViewerProps) {
   const [showSecret, setShowSecret] = useState(showSecretOnce);
-  const [copiedField, setCopiedField] = useState<'id' | 'secret' | null>(null);
+  const [copyStatus, setCopyStatus] = useState<'id' | 'secret' | 'error' | null>(null);
+  const copyAttempt = useRef(0);
   const [showRegenerateConfirm, setShowRegenerateConfirm] = useState(false);
   const [newSecret, setNewSecret] = useState<string | null>(null);
 
   const copyToClipboard = async (value: string, field: 'id' | 'secret') => {
-    await navigator.clipboard.writeText(value);
-    setCopiedField(field);
-    setTimeout(() => setCopiedField(null), 2000);
+    const attempt = ++copyAttempt.current;
+    setCopyStatus(null);
+
+    try {
+      const clipboard = navigator.clipboard;
+      if (typeof clipboard?.writeText !== 'function') {
+        setCopyStatus('error');
+        return;
+      }
+
+      await clipboard.writeText(value);
+      if (attempt !== copyAttempt.current) return;
+
+      setCopyStatus(field);
+      setTimeout(() => {
+        if (attempt === copyAttempt.current) setCopyStatus(null);
+      }, 2000);
+    } catch {
+      if (attempt === copyAttempt.current) setCopyStatus('error');
+    }
   };
 
   const handleRegenerateSecret = async () => {
@@ -72,7 +90,7 @@ export function CredentialsViewer({
             className="p-2 text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg transition-colors"
             title="Copy Client ID"
           >
-            {copiedField === 'id' ? (
+            {copyStatus === 'id' ? (
               <Check className="h-5 w-5 text-green-500" />
             ) : (
               <Copy className="h-5 w-5" />
@@ -108,7 +126,7 @@ export function CredentialsViewer({
                 className="p-2 text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg transition-colors"
                 title="Copy Client Secret"
               >
-                {copiedField === 'secret' ? (
+                {copyStatus === 'secret' ? (
                   <Check className="h-5 w-5 text-green-500" />
                 ) : (
                   <Copy className="h-5 w-5" />
@@ -132,6 +150,12 @@ export function CredentialsViewer({
             <Key className="h-4 w-4 text-muted" />
             <span>Secret is hidden. Regenerate to get a new one.</span>
           </div>
+        )}
+
+        {copyStatus === 'error' && (
+          <p role="alert" className="mt-2 text-sm text-red-600 dark:text-red-400">
+            Could not copy to clipboard.
+          </p>
         )}
 
         {/* Regenerate button */}

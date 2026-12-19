@@ -251,6 +251,8 @@ class GatewayMetricsService:
             return None, None, False
         if not values:
             return None, None, True
+        if not isinstance(values[0], dict):
+            return None, None, False
 
         raw_value = values[0].get("value")
         if not isinstance(raw_value, list) or len(raw_value) < 2:

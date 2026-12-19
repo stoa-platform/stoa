@@ -27,6 +27,11 @@ SERVICE_JOB_MAP = {
 _LOKI_LABEL = os.environ.get("LOKI_SERVICE_LABEL", "job")
 
 
+def validate_service_filter(service: str) -> None:
+    if service != "all" and service not in SERVICE_JOB_MAP:
+        raise ValueError("Invalid service filter")
+
+
 class AdminLogsService:
     """Service for admin-level structured log access via Loki."""
 
@@ -49,7 +54,9 @@ class AdminLogsService:
 
         now = datetime.now(UTC)
         end = end_time or now
-        start = start_time or (now - timedelta(hours=DEFAULT_LOOKBACK_HOURS))
+        start = start_time or (end - timedelta(hours=DEFAULT_LOOKBACK_HOURS))
+        if start > end:
+            raise ValueError("start_time must be at or before end_time")
 
         # Enforce max time range
         if (end - start) > timedelta(hours=MAX_TIME_RANGE_HOURS):
@@ -95,18 +102,21 @@ class AdminLogsService:
         search: str | None,
         tenant_id: str | None,
     ) -> str:
+        validate_service_filter(service)
         # Stream selector (label name varies: "job" in K8s, "service" in docker-compose)
         label = _LOKI_LABEL
         if service == "all":
             values = "|".join(SERVICE_JOB_MAP.values())
             selector = f'{{{label}=~"{values}"}}'
         else:
-            value = SERVICE_JOB_MAP.get(service, service)
+            value = SERVICE_JOB_MAP[service]
             selector = f'{{{label}="{value}"}}'
 
         parts = [selector, "| json"]
 
-        if tenant_id:
+        if tenant_id is not None:
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", tenant_id):
+                raise ValueError("Invalid tenant_id filter")
             parts.append(f'| tenant_id="{tenant_id}"')
 
         if level:
@@ -130,9 +140,13 @@ class AdminLogsService:
         if raw_line and raw_line != "<no value>":
             with contextlib.suppress(json.JSONDecodeError, TypeError):
                 log_data = json.loads(raw_line)
+                if not isinstance(log_data, dict):
+                    log_data = {}
 
         # Rust tracing-subscriber nests fields under "fields"
-        fields = log_data.get("fields", {})
+        fields = log_data.get("fields")
+        if not isinstance(fields, dict):
+            fields = {}
 
         # Build a flat dict: prefer parsed fields, fallback to stream labels
         def _get(*keys: str) -> str | None:

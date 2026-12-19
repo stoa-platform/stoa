@@ -378,6 +378,7 @@ impl Default for Config {
             standalone: false,
             contract_state_path: None,
             control_plane_api_key: None,
+            decisions_dir: None,
             audit_spool_dir: default_audit_spool_dir(),
             audit_spool_capacity_bytes: default_audit_spool_capacity_bytes(),
             audit_spool_segment_bytes: default_audit_spool_segment_bytes(),

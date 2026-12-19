@@ -52,6 +52,7 @@ use crate::uac::{Action, ContractRegistry};
 #[derive(Clone)]
 pub struct AppState {
     pub config: Config,
+    pub(crate) decision_journal: Option<Arc<crate::audit::decision_journal::DecisionJournal>>,
     /// Timestamp when the gateway process started (for uptime tracking)
     pub start_time: Instant,
     pub tool_registry: Arc<ToolRegistry>,
@@ -738,6 +739,10 @@ impl AppState {
         let start_time = Instant::now();
 
         Self {
+            decision_journal: config
+                .decisions_dir
+                .clone()
+                .map(crate::audit::decision_journal::DecisionJournal::new),
             config,
             start_time,
             tool_registry,

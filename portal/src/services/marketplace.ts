@@ -55,7 +55,8 @@ function applyFilters(items: MarketplaceItem[], filters: MarketplaceFilters): Ma
         item.name.toLowerCase().includes(q) ||
         item.displayName.toLowerCase().includes(q) ||
         item.description.toLowerCase().includes(q) ||
-        item.tags.some((t) => t.toLowerCase().includes(q))
+        item.tags.some((t) => t.toLowerCase().includes(q)) ||
+        item.mcpServer?.tools?.some((tool) => tool.name.toLowerCase().includes(q))
     );
   }
 

@@ -38,7 +38,28 @@ export function useEvents({ tenantId, eventTypes, onEvent, enabled = true }: Use
   const handleEvent = useCallback(
     (event: SseEvent) => {
       try {
-        const parsed: unknown = JSON.parse(event.data);
+        let parsed: unknown = JSON.parse(event.data);
+        if (
+          event.event === 'deploy-progress' &&
+          parsed !== null &&
+          typeof parsed === 'object' &&
+          !('type' in parsed) &&
+          'tenant_id' in parsed &&
+          parsed.tenant_id === tenantId &&
+          'deployment_id' in parsed &&
+          typeof parsed.deployment_id === 'string' &&
+          'seq' in parsed &&
+          typeof parsed.seq === 'number'
+        ) {
+          parsed = {
+            type: event.event,
+            id: event.id || `${parsed.deployment_id}-${parsed.seq}`,
+            tenant_id: tenantId,
+            timestamp: new Date().toISOString(),
+            payload: parsed,
+          };
+        }
+
         // P2-8: minimal type guard. We only vouch for `type: string`; the
         // caller's `onEvent` is invoked only for whitelisted event types,
         // so an unknown payload shape can't propagate past this boundary.

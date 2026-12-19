@@ -21,6 +21,7 @@ from ..services.loki_client import LokiClient, loki_client as default_loki_clien
 
 MAX_TIME_RANGE_HOURS = 24
 DEFAULT_LOOKBACK_HOURS = 1
+MAX_PAGINATION_WINDOW = 10_000
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -62,6 +63,9 @@ class ConsumerLogsService:
 
         start_time, end_time = _normalize_time_range(params.start_time, params.end_time or datetime.now(UTC))
 
+        if params.offset + params.limit > MAX_PAGINATION_WINDOW:
+            raise HTTPException(status_code=422, detail=f"offset + limit must not exceed {MAX_PAGINATION_WINDOW}")
+
         status_filter = None
         if params.status and params.status != LogStatus.ALL:
             status_filter = params.status
@@ -73,11 +77,13 @@ class ConsumerLogsService:
             status=status_filter,
             from_date=start_time,
             to_date=end_time,
-            limit=params.limit + 1,
+            limit=min(params.offset + params.limit + 1, MAX_PAGINATION_WINDOW + 1),
             search=params.search,
             level=params.level,
         )
 
+        total = len(raw_logs)
+        raw_logs = raw_logs[params.offset :]
         has_more = len(raw_logs) > params.limit
         if has_more:
             raw_logs = raw_logs[: params.limit]
@@ -88,7 +94,7 @@ class ConsumerLogsService:
 
         return LogQueryResponse(
             logs=masked_logs,
-            total=len(masked_logs) + params.offset + (1 if has_more else 0),
+            total=total,
             limit=params.limit,
             offset=params.offset,
             has_more=has_more,
@@ -115,7 +121,7 @@ class ConsumerLogsService:
             status=status,
             from_date=start_time,
             to_date=end_time,
-            limit=10000,
+            limit=MAX_PAGINATION_WINDOW,
         )
 
         output = io.StringIO()

@@ -49,6 +49,7 @@ export function AdminAccessRequests() {
   const {
     data: requestsData,
     isLoading,
+    isSuccess,
     error,
     refetch,
   } = useAccessRequests(
@@ -59,6 +60,11 @@ export function AdminAccessRequests() {
   useEffect(() => {
     setPage(1);
   }, [statusFilter]);
+
+  const totalPages = Math.max(1, Math.ceil((requestsData?.total ?? 0) / PAGE_SIZE));
+  useEffect(() => {
+    if (isSuccess && page > totalPages) setPage(totalPages);
+  }, [isSuccess, page, totalPages]);
 
   const handleStatusChange = useCallback((value: AccessRequestStatus | '') => {
     setStatusFilter(value);
@@ -79,8 +85,6 @@ export function AdminAccessRequests() {
       </div>
     );
   }
-
-  const totalPages = requestsData ? Math.ceil(requestsData.total / PAGE_SIZE) : 0;
 
   return (
     <div className="min-h-screen bg-neutral-50 dark:bg-neutral-900 p-6">

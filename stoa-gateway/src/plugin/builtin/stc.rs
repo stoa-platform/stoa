@@ -86,7 +86,7 @@ fn encode_object(obj: &serde_json::Map<String, Value>) -> String {
                 format!("\"{}\"", escape_str(k))
             };
             // Technique 2: compact arrays of homogeneous primitives
-            if let Value::Array(arr) = v {
+            if let Some(arr) = v.as_array().filter(|_| is_identifier(k)) {
                 if let Some(compact) = try_compact_array(arr) {
                     return format!("{key}[{}]: {compact}", arr.len());
                 }
@@ -757,6 +757,17 @@ mod tests {
         let json = r#"{"tags":["api","gateway","mcp"],"scores":[95,87,91]}"#;
         let original: Value = serde_json::from_str(json).unwrap();
         let (encoded, _) = encode_stc(json).unwrap();
+        let decoded = decode_stc(&encoded).unwrap();
+        let restored: Value = serde_json::from_str(&decoded).unwrap();
+        assert_eq!(original, restored);
+    }
+
+    #[test]
+    fn regression_quoted_array_key() {
+        let json = r#"{"user-tags": [1, 2], "tags": [3, 4]}"#;
+        let original: Value = serde_json::from_str(json).unwrap();
+        let (encoded, _) = encode_stc(json).unwrap();
+        assert!(encoded.contains("tags[2]:"));
         let decoded = decode_stc(&encoded).unwrap();
         let restored: Value = serde_json::from_str(&decoded).unwrap();
         assert_eq!(original, restored);

@@ -188,7 +188,7 @@ pub struct UacContractSpec {
     /// SHA-256 hash of the source spec for drift detection
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spec_hash: Option<String>,
-    /// Optional LLM backend configuration (CAB-709).
+    /// Optional LLM backend configuration.
     /// When present, `expand_endpoints()` generates synthetic REST/MCP endpoints.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub llm_config: Option<LlmConfig>,
@@ -222,11 +222,13 @@ pub struct UacContractSpec {
 }
 
 impl UacContractSpec {
-    pub(crate) fn canonical_key(&self) -> String {
+    /// Tenant-qualified contract name, independent of any explicit key override.
+    pub fn canonical_key(&self) -> String {
         format!("{}:{}", self.tenant_id, self.name)
     }
 
-    pub(crate) fn consumer_quotas(&self) -> Result<Option<HashMap<String, u32>>, &'static str> {
+    /// Validate the consumer quota policy and return per-minute limits by consumer ID.
+    pub fn consumer_quotas(&self) -> Result<Option<HashMap<String, u32>>, &'static str> {
         let mut policies = self
             .policies
             .iter()
@@ -1008,11 +1010,11 @@ mod tests {
             .any(|e| e.contains("examples[0].input must be an object")));
     }
 
-    // === LLM Config integration tests (CAB-709) ===
+    // === LLM Config integration tests ===
 
     #[test]
     fn test_published_contract_with_llm_config_valid() {
-        use crate::uac::llm::{LlmCapability, LlmCapabilityType, LlmConfig, LlmProvider};
+        use crate::llm::{LlmCapability, LlmCapabilityType, LlmConfig, LlmProvider};
 
         let mut spec = UacContractSpec::new("ai-service", "acme");
         spec.status = ContractStatus::Published;
@@ -1036,7 +1038,7 @@ mod tests {
 
     #[test]
     fn test_llm_validation_errors_propagate() {
-        use crate::uac::llm::{LlmCapability, LlmCapabilityType, LlmConfig, LlmProvider};
+        use crate::llm::{LlmCapability, LlmCapabilityType, LlmConfig, LlmProvider};
 
         let mut spec = UacContractSpec::new("ai-service", "acme");
         spec.llm_config = Some(LlmConfig {
@@ -1061,7 +1063,7 @@ mod tests {
 
     #[test]
     fn test_serde_roundtrip_with_llm_config() {
-        use crate::uac::llm::{LlmCapability, LlmCapabilityType, LlmConfig, LlmProvider};
+        use crate::llm::{LlmCapability, LlmCapabilityType, LlmConfig, LlmProvider};
 
         let mut spec = sample_contract();
         spec.llm_config = Some(LlmConfig {

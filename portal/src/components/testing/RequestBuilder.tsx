@@ -8,6 +8,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Trash2, Send, Loader2 } from 'lucide-react';
 import { config } from '../../config';
+import { supportsBody, verbs } from './http';
 import '../../i18n';
 
 export interface Header {
@@ -17,7 +18,7 @@ export interface Header {
 }
 
 export interface RequestConfig {
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
+  method: (typeof verbs)[number];
   path: string;
   headers: Header[];
   body: string;
@@ -26,6 +27,7 @@ export interface RequestConfig {
 
 interface RequestBuilderProps {
   baseUrl: string;
+  initialRequest?: RequestConfig;
   initialPath?: string;
   initialMethod?: RequestConfig['method'];
   onSubmit: (request: RequestConfig) => void;
@@ -33,9 +35,7 @@ interface RequestBuilderProps {
   disabled?: boolean;
 }
 
-const HTTP_METHODS: RequestConfig['method'][] = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'];
-
-const METHOD_COLORS: Record<RequestConfig['method'], string> = {
+const METHOD_COLORS: Partial<Record<RequestConfig['method'], string>> = {
   GET: 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 border-green-300 dark:border-green-700',
   POST: 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 border-blue-300 dark:border-blue-700',
   PUT: 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-700',
@@ -47,6 +47,7 @@ const METHOD_COLORS: Record<RequestConfig['method'], string> = {
 
 export function RequestBuilder({
   baseUrl,
+  initialRequest: initial,
   initialPath = '/',
   initialMethod = 'GET',
   onSubmit,
@@ -64,14 +65,15 @@ export function RequestBuilder({
       translated
     );
   };
-  const [method, setMethod] = useState<RequestConfig['method']>(initialMethod);
-  const [path, setPath] = useState(initialPath);
-  const [headers, setHeaders] = useState<Header[]>([
+  const [method, setMethod] = useState(initial?.method ?? initialMethod);
+  const [path, setPath] = useState(initial?.path ?? initialPath);
+  const defaults: Header[] = [
     { key: 'Content-Type', value: 'application/json', enabled: true },
     { key: 'Accept', value: 'application/json', enabled: true },
-  ]);
-  const [queryParams, setQueryParams] = useState<Header[]>([]);
-  const [body, setBody] = useState('');
+  ];
+  const [headers, setHeaders] = useState(initial?.headers ?? defaults);
+  const [queryParams, setQueryParams] = useState<Header[]>(initial?.queryParams ?? []);
+  const [body, setBody] = useState(initial?.body ?? '');
   const [activeTab, setActiveTab] = useState<'params' | 'headers' | 'body'>('params');
 
   const addHeader = () => {
@@ -124,7 +126,7 @@ export function RequestBuilder({
     return url;
   };
 
-  const showBodyTab = ['POST', 'PUT', 'PATCH'].includes(method);
+  const showBodyTab = supportsBody(method);
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
@@ -139,10 +141,10 @@ export function RequestBuilder({
             px-3 py-2.5 border rounded-lg font-medium text-sm
             focus:ring-2 focus:ring-primary-500 focus:border-primary-500
             disabled:opacity-50 disabled:cursor-not-allowed
-            ${METHOD_COLORS[method]}
+            ${METHOD_COLORS[method] ?? 'bg-neutral-100 text-neutral-800'}
           `}
         >
-          {HTTP_METHODS.map((m) => (
+          {verbs.map((m) => (
             <option key={m} value={m}>
               {m}
             </option>
@@ -163,13 +165,15 @@ export function RequestBuilder({
 
         <button
           type="submit"
-          disabled={disabled || isLoading}
+          disabled={disabled || isLoading || method === 'TRACE'}
           className="inline-flex items-center gap-2 px-4 py-2.5 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed font-medium"
         >
           {isLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
           Send
         </button>
       </div>
+
+      {method === 'TRACE' && <p role="status">Browsers cannot send TRACE requests.</p>}
 
       {/* Full URL Preview */}
       <div className="text-xs text-neutral-500 dark:text-neutral-400">

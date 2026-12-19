@@ -165,7 +165,7 @@ pub async fn discover_api_tools(
 
         registry.register(Arc::new(tool));
         count += 1;
-        info!(api = %tool_name, backend = %backend_url, "Registered API as MCP tool");
+        info!(api = %tool_name, "Registered API as MCP tool");
     }
 
     Ok(count)
@@ -259,7 +259,7 @@ pub async fn discover_expanded_api_tools_with_credentials(
 
         registry.register(Arc::new(dyn_tool));
         count += 1;
-        info!(tool = %tool.name, backend = %tool.backend_url, method = %tool.http_method, "Registered expanded tool");
+        info!(tool = %tool.name, method = %tool.http_method, "Registered expanded tool");
     }
 
     Ok(count)
@@ -279,7 +279,7 @@ async fn fetch_expanded_catalog(
         url.push_str(&format!("?gateway_id={gw_id}"));
     }
 
-    debug!(url = %url, "Discovering expanded tools from CP");
+    debug!("Discovering expanded tools from CP");
 
     let mut request = client.get(&url).timeout(Duration::from_secs(10));
     if let Some(key) = gateway_key {
@@ -288,17 +288,16 @@ async fn fetch_expanded_catalog(
     let resp = request
         .send()
         .await
-        .map_err(|e| format!("CP expanded catalog request failed: {e}"))?;
+        .map_err(|_| "CP expanded catalog request failed".to_string())?;
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!("CP expanded catalog returned {status}: {body}"));
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("CP expanded catalog returned {}", status.as_u16()));
     }
 
     resp.json()
         .await
-        .map_err(|e| format!("Failed to parse CP expanded catalog response: {e}"))
+        .map_err(|_| "Failed to parse CP expanded catalog response".to_string())
 }
 
 /// Fetch the API catalog from the Control Plane.
@@ -319,7 +318,7 @@ async fn fetch_catalog(
         url.push_str(&format!("?gateway_id={gw_id}"));
     }
 
-    debug!(url = %url, "Discovering API tools from CP internal catalog");
+    debug!("Discovering API tools from CP internal catalog");
 
     let mut request = client.get(&url).timeout(Duration::from_secs(10));
     if let Some(key) = gateway_key {
@@ -328,17 +327,16 @@ async fn fetch_catalog(
     let resp = request
         .send()
         .await
-        .map_err(|e| format!("CP catalog request failed: {e}"))?;
+        .map_err(|_| "CP catalog request failed".to_string())?;
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!("CP catalog returned {status}: {body}"));
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("CP catalog returned {}", status.as_u16()));
     }
 
     resp.json()
         .await
-        .map_err(|e| format!("Failed to parse CP catalog response: {e}"))
+        .map_err(|_| "Failed to parse CP catalog response".to_string())
 }
 
 /// Start a background task that periodically refreshes API tools from the CP catalog.
@@ -398,9 +396,9 @@ pub fn start_api_tool_refresh_task(
                 }
             };
 
-            let mode_label = expansion_mode_label(mode);
             match result {
                 Ok(count) => {
+                    let mode_label = expansion_mode_label(mode);
                     crate::metrics::TOOL_EXPANSION_REFRESH_TOTAL
                         .with_label_values(&[mode_label, "ok"])
                         .inc();
@@ -411,18 +409,20 @@ pub fn start_api_tool_refresh_task(
                         info!(count, mode = ?mode, "New API tools discovered from catalog");
                     }
                 }
-                Err(e) => {
-                    crate::metrics::TOOL_EXPANSION_REFRESH_TOTAL
-                        .with_label_values(&[mode_label, "err"])
-                        .inc();
-                    crate::metrics::TOOL_EXPANSION_ERRORS_TOTAL
-                        .with_label_values(&[classify_refresh_error(&e)])
-                        .inc();
-                    debug!(error = %e, mode = ?mode, "API tool refresh failed (keeping existing tools)");
-                }
+                Err(e) => record_refresh_error(mode, &e),
             }
         }
     });
+}
+
+fn record_refresh_error(mode: ExpansionMode, error: &str) {
+    crate::metrics::TOOL_EXPANSION_REFRESH_TOTAL
+        .with_label_values(&[expansion_mode_label(mode), "err"])
+        .inc();
+    crate::metrics::TOOL_EXPANSION_ERRORS_TOTAL
+        .with_label_values(&[classify_refresh_error(error)])
+        .inc();
+    debug!(%error, ?mode, "API tool refresh failed (keeping existing tools)");
 }
 
 /// Stable Prometheus label for an `ExpansionMode`. Kept as a free fn so tests
@@ -451,11 +451,43 @@ fn classify_refresh_error(err: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control_plane::tool_proxy::tests::LogBuffer;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    // The body must not change the refresh metric from upstream_status to parse.
+    const BODY_MARKER: &str = "catalog-body-marker Failed to parse";
+
+    fn capture_catalog_logs() -> (LogBuffer, tracing::subscriber::DefaultGuard) {
+        let logs = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter("stoa_gateway::mcp::tools::api_bridge=debug")
+            .with_ansi(false)
+            .with_writer(logs.clone())
+            .finish();
+        (logs, tracing::subscriber::set_default(subscriber))
+    }
+
+    fn assert_status_error(mode: ExpansionMode, err: &str, logs: LogBuffer, url: &str) {
+        record_refresh_error(mode, err);
+        let captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+        assert!(captured.contains("API tool refresh failed"));
+        let operation = match mode {
+            ExpansionMode::Coarse => "CP catalog",
+            ExpansionMode::PerOp => "CP expanded catalog",
+        };
+        assert_eq!(err, format!("{operation} returned 500"));
+        assert!(captured.contains(err));
+        for output in [err, &captured] {
+            assert!(!output.contains(BODY_MARKER));
+            assert!(!output.contains(url));
+        }
+        assert_eq!(classify_refresh_error(err), "upstream_status");
+    }
+
     #[tokio::test]
     async fn discovers_apis_with_backend_url() {
+        let (logs, _guard) = capture_catalog_logs();
         let mock = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/v1/internal/catalog/apis"))
@@ -481,6 +513,10 @@ mod tests {
         let tool = registry.get("payments").unwrap();
         assert!(tool.description().contains("Handle payments"));
         assert!(tool.description().contains("(v1.2)"));
+        let captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+        assert!(captured.contains("Registered API as MCP tool"));
+        assert!(!captured.contains("http://backend:8080"));
+        assert!(!captured.contains(&mock.uri()));
     }
 
     #[tokio::test]
@@ -579,34 +615,65 @@ mod tests {
 
     #[tokio::test]
     async fn http_error_returns_err() {
+        let (logs, _guard) = capture_catalog_logs();
         let mock = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/v1/internal/catalog/apis"))
-            .respond_with(ResponseTemplate::new(500).set_body_string("internal error"))
+            .respond_with(ResponseTemplate::new(500).set_body_string(BODY_MARKER))
             .mount(&mock)
             .await;
 
         let registry = ToolRegistry::new();
         let client = Client::new();
-        let result = discover_api_tools(&registry, &mock.uri(), &client, None, None).await;
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("500"));
+        let err = discover_api_tools(&registry, &mock.uri(), &client, None, None)
+            .await
+            .unwrap_err();
+        assert_status_error(ExpansionMode::Coarse, &err, logs, &mock.uri());
     }
 
     #[tokio::test]
     async fn invalid_json_returns_err() {
         let mock = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v1/internal/catalog/apis"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
-            .mount(&mock)
-            .await;
+        for endpoint in [
+            "/v1/internal/catalog/apis",
+            "/v1/internal/catalog/apis/expanded",
+        ] {
+            Mock::given(method("GET"))
+                .and(path(endpoint))
+                .respond_with(ResponseTemplate::new(200).set_body_string(BODY_MARKER))
+                .mount(&mock)
+                .await;
+        }
 
         let registry = ToolRegistry::new();
         let client = Client::new();
-        let result = discover_api_tools(&registry, &mock.uri(), &client, None, None).await;
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("parse"));
+        let err = discover_api_tools(&registry, &mock.uri(), &client, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err, "Failed to parse CP catalog response");
+        assert_eq!(classify_refresh_error(&err), "parse");
+        let err = discover_expanded_api_tools(&registry, &mock.uri(), &client, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err, "Failed to parse CP expanded catalog response");
+        assert_eq!(classify_refresh_error(&err), "parse");
+    }
+
+    #[tokio::test]
+    async fn regression_catalog_request_errors_are_fixed() {
+        let registry = ToolRegistry::new();
+        let client = Client::new();
+        let url = "invalid://catalog-marker";
+        let err = discover_api_tools(&registry, url, &client, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err, "CP catalog request failed");
+        assert_eq!(classify_refresh_error(&err), "transport");
+        let err = discover_expanded_api_tools(&registry, url, &client, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err, "CP expanded catalog request failed");
+        assert_eq!(classify_refresh_error(&err), "transport");
     }
 
     /// Regression test for CAB-1940: sidecar mode should NOT discover API tools.
@@ -716,6 +783,7 @@ mod tests {
 
     #[tokio::test]
     async fn cab_2113_discovers_expanded_tools() {
+        let (logs, _guard) = capture_catalog_logs();
         let mock = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/v1/internal/catalog/apis/expanded"))
@@ -737,6 +805,10 @@ mod tests {
         assert_eq!(count, 2);
         assert!(registry.get("demo:bank:get-customer").is_some());
         assert!(registry.get("demo:bank:list-accounts").is_some());
+        let captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+        assert!(captured.contains("Registered expanded tool"));
+        assert!(!captured.contains("http://bank:8080"));
+        assert!(!captured.contains(&mock.uri()));
     }
 
     #[tokio::test]
@@ -844,10 +916,11 @@ mod tests {
 
     #[tokio::test]
     async fn cab_2113_expanded_http_error_returns_err() {
+        let (logs, _guard) = capture_catalog_logs();
         let mock = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/v1/internal/catalog/apis/expanded"))
-            .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+            .respond_with(ResponseTemplate::new(500).set_body_string(BODY_MARKER))
             .mount(&mock)
             .await;
 
@@ -856,7 +929,7 @@ mod tests {
         let err = discover_expanded_api_tools(&registry, &mock.uri(), &client, None, None)
             .await
             .unwrap_err();
-        assert!(err.contains("500"), "got: {err}");
+        assert_status_error(ExpansionMode::PerOp, &err, logs, &mock.uri());
     }
 
     #[test]

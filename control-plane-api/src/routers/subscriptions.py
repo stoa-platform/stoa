@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import User, get_current_user
+from ..auth.gateway_key import require_gateway_key
 from ..auth.rbac import decide_tenant_access
 from ..database import get_db
 from ..models.portal_application import SecurityProfile
@@ -166,7 +167,7 @@ async def create_subscription(
     elif not portal_app.keycloak_client_id:
         raise HTTPException(
             status_code=400,
-            detail="Application has no OAuth2 client configured. " "Please regenerate credentials in My Applications.",
+            detail="Application has no OAuth2 client configured. Please regenerate credentials in My Applications.",
         )
     else:
         oauth_client_id = portal_app.keycloak_client_id
@@ -395,7 +396,7 @@ async def cancel_subscription(
         actor_id=user.id,
     )
 
-    logger.info(f"Subscription {subscription_id} cancelled by subscriber {user.email}")
+    logger.info("Subscription %s cancelled", subscription_id)
 
 
 # ============== Key Rotation Endpoint (CAB-314) ==============
@@ -806,7 +807,7 @@ async def revoke_subscription(
         actor_id=user.id,
     )
 
-    logger.info(f"Subscription {subscription_id} revoked by {user.email} " f"reason={request.reason}")
+    logger.info("Subscription %s revoked", subscription_id)
 
     # Emit webhook event (CAB-315)
     try:
@@ -857,7 +858,7 @@ async def suspend_subscription(
         actor_id=user.id,
     )
 
-    logger.info(f"Subscription {subscription_id} suspended by {user.email}")
+    logger.info("Subscription %s suspended", subscription_id)
 
     await emit_subscription_suspended(db, subscription)
 
@@ -897,7 +898,7 @@ async def reactivate_subscription(
         actor_id=user.id,
     )
 
-    logger.info(f"Subscription {subscription_id} reactivated by {user.email}")
+    logger.info("Subscription %s reactivated", subscription_id)
 
     await emit_subscription_reactivated(db, subscription)
 
@@ -939,7 +940,7 @@ async def reject_subscription(
         actor_id=user.id,
     )
 
-    logger.info(f"Subscription {subscription_id} rejected by {user.email} " f"reason={request.reason}")
+    logger.info("Subscription %s rejected", subscription_id)
 
     # Emit webhook event
     try:
@@ -1061,7 +1062,7 @@ class _ValidateKeyBody(BaseModel):
     api_key: str
 
 
-@router.post("/validate-key", deprecated=True)
+@router.post("/validate-key", deprecated=True, dependencies=[Depends(require_gateway_key)])
 async def validate_api_key(
     response: Response,
     body: _ValidateKeyBody | None = None,
@@ -1171,7 +1172,11 @@ async def validate_api_key(
 # ============== OAuth2 Subscription Validation Endpoint (Gateway) ==============
 
 
-@router.post("/validate-subscription", response_model=SubscriptionValidateOAuthResponse)
+@router.post(
+    "/validate-subscription",
+    response_model=SubscriptionValidateOAuthResponse,
+    dependencies=[Depends(require_gateway_key)],
+)
 async def validate_subscription_oauth(
     body: SubscriptionValidateOAuthRequest,
     db: AsyncSession = Depends(get_db),

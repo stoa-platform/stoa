@@ -89,10 +89,11 @@ export const apiCatalogService = {
    * Uses /v1/portal/apis endpoint for portal-specific API browsing.
    */
   listAPIs: async (params?: ListAPIsParams): Promise<PaginatedResponse<API>> => {
+    const requestedPageSize = params?.pageSize || 20;
     const response = await apiClient.get<PortalAPIsResponse>('/v1/portal/apis', {
       params: {
         page: params?.page || 1,
-        page_size: params?.pageSize || 20,
+        page_size: requestedPageSize,
         search: params?.search,
         category: params?.category,
         universe: params?.universe,
@@ -105,13 +106,14 @@ export const apiCatalogService = {
     });
 
     const apis = (response.data.apis || []).map(transformPortalAPI);
+    const pageSize = response.data.page_size || requestedPageSize;
 
     return {
       items: apis,
       total: response.data.total || apis.length,
       page: response.data.page || params?.page || 1,
-      pageSize: response.data.page_size || params?.pageSize || 20,
-      totalPages: Math.ceil((response.data.total || apis.length) / (params?.pageSize || 20)),
+      pageSize,
+      totalPages: Math.ceil((response.data.total || apis.length) / pageSize),
     };
   },
 
@@ -122,8 +124,8 @@ export const apiCatalogService = {
     try {
       const response = await apiClient.get<PortalAPI>(`/v1/portal/apis/${encodeURIComponent(id)}`);
       return transformPortalAPI(response.data);
-    } catch (error) {
-      console.error('Failed to fetch API:', error);
+    } catch {
+      console.error('Failed to fetch API');
       return null;
     }
   },
@@ -137,8 +139,8 @@ export const apiCatalogService = {
         `/v1/portal/apis/${encodeURIComponent(id)}/openapi`
       );
       return response.data;
-    } catch (error) {
-      console.warn('OpenAPI spec not available for API:', error);
+    } catch {
+      console.warn('OpenAPI spec not available for API');
       return null;
     }
   },
@@ -150,8 +152,8 @@ export const apiCatalogService = {
     try {
       const response = await apiClient.get<string[]>('/v1/portal/api-categories');
       return response.data;
-    } catch (error) {
-      console.warn('Failed to fetch categories:', error);
+    } catch {
+      console.warn('Failed to fetch categories');
       return [];
     }
   },
@@ -163,8 +165,8 @@ export const apiCatalogService = {
     try {
       const response = await apiClient.get<Universe[]>('/v1/portal/api-universes');
       return response.data;
-    } catch (error) {
-      console.warn('Failed to fetch universes:', error);
+    } catch {
+      console.warn('Failed to fetch universes');
       return [];
     }
   },
@@ -176,8 +178,8 @@ export const apiCatalogService = {
     try {
       const response = await apiClient.get<string[]>('/v1/portal/api-tags');
       return response.data;
-    } catch (error) {
-      console.warn('Failed to fetch tags:', error);
+    } catch {
+      console.warn('Failed to fetch tags');
       return [];
     }
   },

@@ -175,9 +175,9 @@ async def get_aggregated_metrics(
 
 @router.get("/metrics/guardrails/events", response_model=GuardrailsEventsResponse)
 async def get_guardrails_events(
-    limit: int = 50,
+    limit: int = Query(50, ge=1, le=100),
     time_range: TimeRange = Query("1h", alias="range"),
-    time_range_minutes: int | None = None,
+    time_range_minutes: int | None = Query(None, ge=1, le=10080),
     user: User = Depends(require_role(["cpi-admin", "tenant-admin"])),
 ) -> GuardrailsEventsResponse:
     """Recent guardrails events (blocked, redacted, flagged) from OpenSearch spans.
@@ -186,16 +186,19 @@ async def get_guardrails_events(
     """
     from src.opensearch.opensearch_integration import get_opensearch_client
 
+    tenant_id = _tenant_filter(user)
+    if not tenant_id and "cpi-admin" not in user.roles:
+        raise HTTPException(status_code=403, detail="A tenant is required to view guardrails events")
+
     client = await get_opensearch_client()
     if not client:
         return GuardrailsEventsResponse(events=[], total=0)
 
-    tenant_id = _tenant_filter(user)
-    range_minutes = {"1h": 60, "6h": 360, "24h": 1440, "7d": 10080}[time_range]
+    range_minutes = time_range_minutes or {"1h": 60, "6h": 360, "24h": 1440, "7d": 10080}[time_range]
 
     try:
         filters: list[dict] = [
-            {"range": {"startTime": {"gte": f"now-{time_range_minutes if time_range_minutes is not None else range_minutes}m"}}},
+            {"range": {"startTime": {"gte": f"now-{range_minutes}m"}}},
             {"term": {"name": "policy.guardrails"}},
             {"exists": {"field": "span.attributes.guardrails@action"}},
         ]

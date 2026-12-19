@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 use tracing::info;
 
+use super::path_safety::is_path_outside_safe_prefixes;
 use super::Config;
 
 /// Errors returned by [`Config::load`] / [`Config::validate`].
@@ -93,6 +94,12 @@ pub enum ConfigError {
     /// NaN / -inf / +inf would silently disable or fully-open the limiter.
     #[error("tcp_rate_limit_per_ip must be a finite positive f64 when set (got {0})")]
     TcpRateLimitNotFinite(f64),
+
+    /// The quota reset timer requires a nonzero interval.
+    #[error(
+        "STOA_QUOTA_SYNC_INTERVAL_SECS must be greater than 0 when quota enforcement is enabled"
+    )]
+    InvalidQuotaSyncInterval,
 
     /// Backpressure watermarks must satisfy `0 < low <= high <= 1` (finite).
     /// An inverted pair would release before activating and flap on every sample.
@@ -361,6 +368,10 @@ impl Config {
             }
         }
 
+        if self.quota_enforcement_enabled && self.quota_sync_interval_secs == 0 {
+            return Err(ConfigError::InvalidQuotaSyncInterval);
+        }
+
         let (high, low) = (
             self.memory_backpressure_high_ratio,
             self.memory_backpressure_low_ratio,
@@ -460,10 +471,14 @@ impl Config {
         if let Some(ref p) = self.policy_path {
             super::path_safety::warn_if_unsafe("policy_path", p);
         }
-        if let Some(ref p) = self.policy_trust_jwks_file {
+        for (field, path) in [
+            ("decisions_trust_jwks_file", &self.decisions_trust_jwks_file),
+            ("policy_trust_jwks_file", &self.policy_trust_jwks_file),
+            ("source_rights_jwks_file", &self.source_rights_jwks_file),
+        ] {
             // Field only: the trust key set location never reaches the logs.
-            if super::path_safety::is_path_outside_safe_prefixes(p) {
-                tracing::warn!(field = "policy_trust_jwks_file", "outside safe prefixes");
+            if path.as_deref().is_some_and(is_path_outside_safe_prefixes) {
+                tracing::warn!(field, "outside safe prefixes");
             }
         }
         if let Some(ref p) = self.ip_blocklist_file {
@@ -582,7 +597,9 @@ mod tests {
         use crate::control_plane::tool_proxy::tests::LogBuffer;
         let path = "/srv/synthetic-mount/trust-keys.json";
         let config = Config {
+            decisions_trust_jwks_file: Some(path.to_string()),
             policy_trust_jwks_file: Some(path.to_string()),
+            source_rights_jwks_file: Some(path.to_string()),
             ..Config::default()
         };
         let logs = LogBuffer::default();
@@ -592,7 +609,9 @@ mod tests {
             .finish();
         tracing::subscriber::with_default(subscriber, || config.validate().unwrap());
         let captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+        assert!(captured.contains("decisions_trust_jwks_file"), "{captured}");
         assert!(captured.contains("policy_trust_jwks_file"), "{captured}");
+        assert!(captured.contains("source_rights_jwks_file"), "{captured}");
         assert!(!captured.contains(path), "{captured}");
         assert!(!format!("{config:?}").contains(path));
     }
@@ -1055,6 +1074,45 @@ mod tests {
             ..Config::default()
         };
         config.validate().expect("positive finite must validate");
+    }
+
+    #[test]
+    fn regression_quota_sync_interval_rejects_zero_when_enabled() {
+        let config = Config {
+            quota_enforcement_enabled: true,
+            quota_sync_interval_secs: 0,
+            ..Config::default()
+        };
+        let error = config
+            .validate()
+            .expect_err("zero interval must be rejected");
+        assert!(matches!(error, ConfigError::InvalidQuotaSyncInterval));
+        assert!(error.to_string().contains("STOA_QUOTA_SYNC_INTERVAL_SECS"));
+    }
+
+    #[test]
+    fn regression_quota_sync_interval_accepts_one_when_enabled() {
+        let config = Config {
+            quota_enforcement_enabled: true,
+            quota_sync_interval_secs: 1,
+            ..Config::default()
+        };
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn regression_quota_sync_interval_accepts_zero_when_disabled() {
+        let config = Config {
+            quota_enforcement_enabled: false,
+            quota_sync_interval_secs: 0,
+            ..Config::default()
+        };
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn regression_quota_sync_interval_accepts_default_config() {
+        assert!(Config::default().validate().is_ok());
     }
 
     #[test]

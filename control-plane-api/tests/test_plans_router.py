@@ -3,10 +3,12 @@
 Covers: /v1/plans (CRUD — create, list, get by id, get by slug, update, delete).
 """
 
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
-REPO_PATH = "src.routers.plans.PlanRepository"
+LOGGER = "src.routers.plans"
+REPO_PATH = f"{LOGGER}.PlanRepository"
 TENANT_ID = "acme"
 
 
@@ -41,13 +43,13 @@ def _make_plan(**overrides):
 class TestCreatePlan:
     """Tests for POST /v1/plans/{tenant_id}."""
 
-    def test_create_success(self, client_as_tenant_admin):
+    def test_create_success(self, client_as_tenant_admin, mock_user_tenant_admin, caplog) -> None:
         plan = _make_plan()
         mock_repo = MagicMock()
         mock_repo.get_by_slug = AsyncMock(return_value=None)
         mock_repo.create = AsyncMock(return_value=plan)
 
-        with patch(REPO_PATH) as MockRepo:
+        with patch(REPO_PATH) as MockRepo, caplog.at_level(logging.INFO, logger=LOGGER):
             MockRepo.return_value = mock_repo
             resp = client_as_tenant_admin.post(
                 f"/v1/plans/{TENANT_ID}",
@@ -62,6 +64,21 @@ class TestCreatePlan:
             )
 
         assert resp.status_code == 201
+        assert mock_repo.create.await_args.args[0].created_by == mock_user_tenant_admin.id
+        message = f"Created plan {plan.id} slug={plan.slug} tenant={TENANT_ID} by={mock_user_tenant_admin.id}"
+        assert (LOGGER, logging.INFO, message) in caplog.record_tuples
+        assert mock_user_tenant_admin.email not in caplog.text
+
+    def test_create_failure_logs_exception_type(self, client_as_tenant_admin, caplog) -> None:
+        with patch(REPO_PATH) as MockRepo, caplog.at_level(logging.ERROR, logger=LOGGER):
+            MockRepo.return_value.get_by_slug = AsyncMock(return_value=None)
+            MockRepo.return_value.create = AsyncMock(side_effect=RuntimeError("PRIVATE_MARKER"))
+            resp = client_as_tenant_admin.post(f"/v1/plans/{TENANT_ID}", json={"slug": "gold", "name": "Gold Plan"})
+
+        assert resp.status_code == 500
+        assert resp.json()["detail"] == "Failed to create plan"
+        assert (LOGGER, logging.ERROR, "Failed to create plan: RuntimeError") in caplog.record_tuples
+        assert "PRIVATE_MARKER" not in caplog.text
 
     def test_create_duplicate_409(self, client_as_tenant_admin):
         existing = _make_plan()
@@ -195,13 +212,13 @@ class TestGetPlanById:
 class TestUpdatePlan:
     """Tests for PUT /v1/plans/{tenant_id}/{plan_id}."""
 
-    def test_update_success(self, client_as_tenant_admin):
+    def test_update_success(self, client_as_tenant_admin, mock_user_tenant_admin, caplog) -> None:
         plan = _make_plan()
         mock_repo = MagicMock()
         mock_repo.get_by_id = AsyncMock(return_value=plan)
         mock_repo.update = AsyncMock(return_value=plan)
 
-        with patch(REPO_PATH) as MockRepo:
+        with patch(REPO_PATH) as MockRepo, caplog.at_level(logging.INFO, logger=LOGGER):
             MockRepo.return_value = mock_repo
             resp = client_as_tenant_admin.put(
                 f"/v1/plans/{TENANT_ID}/{plan.id}",
@@ -209,6 +226,9 @@ class TestUpdatePlan:
             )
 
         assert resp.status_code == 200
+        message = f"Updated plan {plan.id} by {mock_user_tenant_admin.id}"
+        assert (LOGGER, logging.INFO, message) in caplog.record_tuples
+        assert mock_user_tenant_admin.email not in caplog.text
 
     def test_update_404(self, client_as_tenant_admin):
         mock_repo = MagicMock()
@@ -227,17 +247,20 @@ class TestUpdatePlan:
 class TestDeletePlan:
     """Tests for DELETE /v1/plans/{tenant_id}/{plan_id}."""
 
-    def test_delete_success(self, client_as_tenant_admin):
+    def test_delete_success(self, client_as_tenant_admin, mock_user_tenant_admin, caplog) -> None:
         plan = _make_plan()
         mock_repo = MagicMock()
         mock_repo.get_by_id = AsyncMock(return_value=plan)
         mock_repo.delete = AsyncMock(return_value=None)
 
-        with patch(REPO_PATH) as MockRepo:
+        with patch(REPO_PATH) as MockRepo, caplog.at_level(logging.INFO, logger=LOGGER):
             MockRepo.return_value = mock_repo
             resp = client_as_tenant_admin.delete(f"/v1/plans/{TENANT_ID}/{plan.id}")
 
         assert resp.status_code == 204
+        message = f"Deleted plan {plan.id} by {mock_user_tenant_admin.id}"
+        assert (LOGGER, logging.INFO, message) in caplog.record_tuples
+        assert mock_user_tenant_admin.email not in caplog.text
 
     def test_delete_404(self, client_as_tenant_admin):
         mock_repo = MagicMock()

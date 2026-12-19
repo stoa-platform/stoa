@@ -21,7 +21,7 @@ set -euo pipefail
 ENV="${ENV:-dev}"
 SCENARIO="${SCENARIO:-all}"
 NAMESPACE="${NAMESPACE:-stoa-system}"
-GITOPS_REPO="${GITOPS_REPO:-/tmp/stoa-gitops}"
+GITOPS_REPO="${GITOPS_REPO:-/tmp/stoa-infra}"
 
 # webMethods Gateway
 WM_GATEWAY_URL="${WM_GATEWAY_URL:-http://apim-gateway.${NAMESPACE}.svc:9072}"

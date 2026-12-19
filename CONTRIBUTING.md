@@ -6,6 +6,29 @@ First off, thank you for considering contributing to STOA! 🏛️
 
 This project and everyone participating in it is governed by our [Code of Conduct](CODE_OF_CONDUCT.md). By participating, you are expected to uphold this code. Please report unacceptable behavior to conduct@gostoa.dev.
 
+## Your first contribution
+
+New to STOA? This is the short path. The rest of this guide is reference
+material you can read later.
+
+1. **Pick an issue.** Browse issues labeled
+   [`good first issue`](https://github.com/stoa-platform/stoa/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+   and comment on the one you want, so nobody else picks it at the same time.
+   Not sure where to start? Ask in
+   [Discussions](https://github.com/stoa-platform/stoa/discussions).
+2. **Set up only what you touch.** You do not need the full platform. Install
+   the toolchain of the component named in the issue (for example Python for
+   `control-plane-api/`, Node.js for `portal/`, Rust for `stoa-gateway/`) and
+   run its tests as described in
+   [DEVELOPMENT.md](DEVELOPMENT.md#component-setup).
+3. **Open a pull request.** Fork the repository, create a branch
+   (`docs/…`, `fix/…`, `test/…`), and open a pull request that links the issue.
+   Commits must be signed and signed off (`git commit -S -s`); see
+   [Developer Certificate of Origin](#developer-certificate-of-origin-dco).
+4. **Expect a first response.** We aim to reply to external contributors within
+   3 business days (see [SUPPORT.md](SUPPORT.md#first-response)). Small, focused
+   pull requests are reviewed fastest.
+
 ## How Can I Contribute?
 
 ### Reporting Bugs
@@ -99,6 +122,13 @@ Issues that don't meet the Marchemalo Standard will be labeled `needs-triage` an
 6. Add a line under **Unreleased** in [CHANGELOG.md](CHANGELOG.md) if the change is visible to users
 7. Submit your pull request!
 
+### Picking Up a Good First Issue
+
+Issues labeled `good first issue` are open to anyone.
+To claim one, comment "I'd like to take this" on the issue. No need to ask for assignment.
+After about two weeks without a comment or pull request, the issue is open to anyone again, no blame attached.
+The same rule applies to larger issues labeled `help wanted`.
+
 ## AI Usage Policy
 
 Contributors may use AI tools to explore ideas, explain code, draft code or
@@ -143,7 +173,7 @@ between, so that `git interpret-trailers` sees both.
 - If human review is pending, omit `Human-Verified-By` and state that review is
   pending in the pull request. Record the completed verification with this
   trailer in the final merge commit message before merge, without rewriting
-  earlier commits. Preserve applicable AI trailers in squash merge messages.
+  earlier commits. Preserve applicable AI trailers in merge commit messages.
 - These trailers complement the required DCO `Signed-off-by` trailer and commit
   signature; they do not replace either or establish human review by themselves.
 
@@ -344,22 +374,22 @@ git commit -s -m "feat(api): add new endpoint"
 
 This adds a `Signed-off-by: Your Name <email>` line to your commit. See [CLA.md](CLA.md) for detailed instructions on signing commits, configuring automatic sign-off, and fixing unsigned commits.
 
-#### The DCO check and squash merges
+<a id="the-dco-check-and-squash-merges"></a>
 
-No pull request check verifies the `Signed-off-by:` trailer today. A `DCO Check` GitHub Actions workflow enforced it from January to March 2026; it was removed on 2026-03-05 (#1467) as incompatible with the squash-merge strategy described below. The required `Verify Signed Commits` check verifies GPG signatures only. Sign-off remains mandatory and is verified during review.
+#### The DCO check and merge commits
 
-Pull requests are squash-merged into `main`. GitHub rewrites the author of the squash commit to the pull request author's GitHub account identity (for example `12345+login@users.noreply.github.com` when the address is private), while the `Signed-off-by:` trailer copied from the branch still carries the local git identity. Common DCO checkers (such as the DCO GitHub App) require the trailer to match the commit author or committer, so a squash-merged commit is not DCO-valid on its own. This is why a sign-off check that inspects every commit cannot coexist with squash merges unless the commits are re-signed.
+No pull request check verifies the `Signed-off-by:` trailer today. A `DCO Check` GitHub Actions workflow enforced it from January to March 2026. It was removed on 2026-03-05 (#1467). The required `Verify Signed Commits` check verifies commit signatures (GPG or SSH) only. Sign-off remains mandatory and maintainers verify it during review.
 
-The mismatch matters when such a commit re-enters a pull request, for example a backport that cherry-picks it or a pull request that merges `main` into a release branch. Nothing is wrong with your own commits: re-sign the commits on your branch so the trailer matches the identity that commits them, then push.
+We merge pull requests into `main` with a merge commit. Your original commits and their `Signed-off-by:` trailers remain unchanged in the project history.
+
+If you missed a sign-off, fix it on your branch and push the updated commits to the same pull request. Choose the command that fits your situation.
 
 ```bash
 git commit --amend -s --no-edit      # last commit only
 git rebase --signoff origin/main     # every commit on the branch
-git cherry-pick -s <sha>             # when backporting a squash-merged commit
+git cherry-pick -s <sha>             # when backporting a commit from a merged pull request
 git push --force-with-lease
 ```
-
-Re-signing on the branch is the expected fix; do not open a new pull request for it. Committing with the name and email GitHub puts on your web commits (your profile name and your primary or `noreply` address) keeps the trailer and the rewritten author identical and avoids the mismatch altogether.
 
 ### Code Style
 
@@ -431,7 +461,7 @@ make help
 
 ## Community
 
-- [Discord](https://discord.gg/j8tHSSes) — Chat with the community
+- [Discord](https://discord.gostoa.dev) — Chat with the community
 - [Twitter/X](https://x.com/gostoa) — Follow for updates
 - [Email](mailto:hello@gostoa.dev) — Reach out directly
 

@@ -534,6 +534,7 @@ export function TraceDetail() {
 
   const sc = statusConfig(detail.status_code);
   const StatusIcon = sc.icon;
+  const authDuration = detail.spans.find((s) => s.name === 'auth_validation')?.duration_ms;
   const logsPath = `/logs?service=gateway&trace_id=${encodeURIComponent(detail.trace_id)}`;
 
   return (
@@ -614,11 +615,7 @@ export function TraceDetail() {
         />
         <StatCard
           label="Auth"
-          value={
-            detail.spans.find((s) => s.name === 'auth_validation')?.duration_ms
-              ? fmtDuration(detail.spans.find((s) => s.name === 'auth_validation')!.duration_ms)
-              : '--'
-          }
+          value={authDuration != null ? fmtDuration(authDuration) : '--'}
           icon={Shield}
           colorClass="text-purple-600"
           subtitle="Keycloak OIDC"

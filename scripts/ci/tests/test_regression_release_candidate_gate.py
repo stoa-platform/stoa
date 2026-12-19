@@ -80,10 +80,15 @@ def test_regression_release_candidate_gate_requires_real_replay():
 
 
 def test_ac1_maintenance_and_creation_are_separate():
-    assert FLOW[True] == {"push": {"branches": ["main"]}}
+    assert FLOW[True] == {
+        "push": {"branches": ["main"], "paths": [".release-please-manifest.json"]},
+        "schedule": [{"cron": "0 */2 * * *"}],
+        "workflow_dispatch": None,
+    }
     assert FLOW["concurrency"]["cancel-in-progress"] is False
     assert FLOW["concurrency"]["group"].startswith("release-")
     assert JOBS["resolve-candidate"]["needs"] == "maintain-release-pr"
+    assert JOBS["resolve-candidate"]["if"] == "github.event_name == 'push'"
     actions = [(name, i, s) for name, job in JOBS.items()
                for i, s in enumerate(job.get("steps", []))
                if s.get("uses", "").startswith("googleapis/release-please-action@")]
@@ -115,7 +120,7 @@ def test_ac1_later_push_cannot_replace_the_pending_merge_run():
     for job in ("resolve-candidate", "candidate-manifest", "release-gate", "release-please"):
         assert JOBS[job]["steps"][0]["with"]["ref"] == "${{ github.sha }}"
     assert JOBS["maintain-release-pr"]["concurrency"] == {
-        "group": "release-pr-${{ github.ref }}", "cancel-in-progress": False,
+        "group": "release-please-${{ github.ref }}", "cancel-in-progress": True,
     }
     assert JOBS["release-please"]["concurrency"] == {
         "group": "release-creation-${{ github.ref }}", "cancel-in-progress": False,
@@ -347,10 +352,29 @@ def test_ac3_real_smoke_is_mandatory():
     real = next(s for s in smoke["steps"] if s["name"] == "Run real demo smoke")
     assert not real.keys() & {"continue-on-error", "if"}
     for required in ("bash -n scripts/demo-smoke-test.sh", "./scripts/demo-smoke-test.sh --no-observability-ui",
-                     "Verdict: REAL_PASS — DEMO READY", "UAC AT-0 AT-1 AT-2 AT-3 AT-4 AT-5 AT-LLM",
+                     "Verdict: REAL_PASS — DEMO READY", "UAC AT-0 AT-1 AT-2 AT-3 AT-4 AT-4b AT-5 AT-LLM",
                      "run_smoke MCP AT-MCP"):
         assert required in real["run"]
     assert "if not images" in step("candidate-manifest", "manifest")["run"]
+
+
+@pytest.mark.parametrize("include_negative", [True, False])
+def test_smoke_requires_explicit_negative_pass(tmp_path, include_negative):
+    steps = SMOKE["jobs"]["demo-smoke"]["steps"]
+    script = next(s["run"] for s in steps if s["name"] == "Run real demo smoke")
+    verifier = script[script.index("verify_smoke()"):].split("\n}", 1)[0] + "\n}"
+    log = tmp_path / "smoke.log"
+    log.write_text("MOCK_MODE=none\nDRY_RUN_CONTRACT=0\n[PASS] AT-4\n"
+                   + ("[PASS] AT-4b\n" if include_negative else "")
+                   + "Verdict: REAL_PASS — DEMO READY\n")
+    result = subprocess.run(
+        ["bash", "-o", "pipefail", "-c", verifier + "\nverify_smoke 0 AT-4 AT-4b"],
+        env={"SMOKE_LOG": str(log), "REPORT": os.devnull, "GITHUB_STEP_SUMMARY": os.devnull},
+        capture_output=True, text=True,
+    )
+    assert result.returncode == (0 if include_negative else 1), result.stderr
+    if not include_negative:
+        assert "Missing mandatory PASS for AT-4b" in result.stdout
 
 
 def verify(case="valid", phase="gate"):

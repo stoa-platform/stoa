@@ -5,19 +5,21 @@ import { LANGUAGE_KEY, loadNamespace } from '../i18n';
 const languages = [
   { code: 'en', label: 'EN' },
   { code: 'fr', label: 'FR' },
+  { code: 'zh-CN', label: 'ZH' },
 ] as const;
 
 export function LanguageToggle() {
   const { i18n } = useTranslation();
 
-  const handleToggle = () => {
-    const next = i18n.language === 'en' ? 'fr' : 'en';
-    i18n.changeLanguage(next);
-    localStorage.setItem(LANGUAGE_KEY, next);
-    loadNamespace(next, 'common');
-  };
+  const currentIndex = languages.findIndex(({ code }) => code === i18n.language);
+  const currentLabel = languages[currentIndex]?.label ?? 'EN';
 
-  const currentLabel = languages.find((l) => l.code === i18n.language)?.label || 'EN';
+  const handleToggle = async () => {
+    const next = languages[(currentIndex + 1) % languages.length].code;
+    await loadNamespace(next, 'common');
+    await i18n.changeLanguage(next);
+    localStorage.setItem(LANGUAGE_KEY, next);
+  };
 
   return (
     <button

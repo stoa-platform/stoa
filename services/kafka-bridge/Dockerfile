@@ -5,48 +5,57 @@
 # Supports webMethods, Kong, Traefik, and any HTTP-capable gateway
 # =============================================================================
 
-FROM python:3.11-slim@sha256:db20d8506e2f15b6db39b40b6015ca46bae855dec6dd326d462cfe79ae972893 as builder
+FROM python:3.11-slim@sha256:db20d8506e2f15b6db39b40b6015ca46bae855dec6dd326d462cfe79ae972893 AS builder
 
-WORKDIR /app
-
-# Create virtual environment
-RUN python -m venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
-
-# Install Python dependencies
+WORKDIR /build
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --no-compile -r requirements.txt && \
+    pip uninstall -y pip setuptools wheel && \
+    rm -rf /usr/local/lib/python3.11/ensurepip
+
+# Drop unused extensions whose libraries are absent from distroless.
+# The uuid module falls back to its pure Python implementation.
+RUN cd /usr/local/lib/python3.11/lib-dynload && \
+    rm -f _sqlite3.*.so _dbm.*.so _gdbm.*.so _curses.*.so _curses_panel.*.so \
+          readline.*.so _tkinter.*.so _uuid.*.so
+
+# Preserve library symlinks, licenses and scanner metadata from Debian 13.
+RUN set -eu; \
+    status=/rootfs/var/lib/dpkg/status.d; \
+    mkdir -p "$status" /rootfs/usr/local/bin; \
+    cd /usr/local/bin; \
+    cp -a python python3 python3.11 uvicorn /rootfs/usr/local/bin/; \
+    for pkg in libbz2-1.0 libffi8 liblzma5 libcrypt1; do \
+        dpkg-query -L "$pkg" | grep -E '/usr/lib/.*\.so\.|/copyright$' | xargs cp -a --parents -t /rootfs; \
+        dpkg-query -s "$pkg" > "$status/$pkg"; \
+        dpkg-query --control-show "$pkg" md5sums | grep -E 'usr/lib/|/copyright$' > "$status/$pkg.md5sums"; \
+    done; \
+    cd /rootfs; \
+    md5sum --check "$status"/*.md5sums
 
 # =============================================================================
 # Production image
 # =============================================================================
-FROM python:3.11-slim@sha256:db20d8506e2f15b6db39b40b6015ca46bae855dec6dd326d462cfe79ae972893
+FROM gcr.io/distroless/cc-debian13@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a AS runtime
+COPY --from=builder /rootfs/ /
+COPY --from=builder /usr/local/lib/ /usr/local/lib/
 
 WORKDIR /app
-
-# Upgrade system packages to fix CVEs in base image + create non-root user
-RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* \
-    && useradd -r -u 1000 -g root stoa
-
-# Copy virtual environment
-COPY --from=builder /opt/venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
-
-# Copy application
 COPY main.py .
 
-# Set user
-USER 1000
+ENV PATH=/usr/local/bin:/usr/bin:/bin \
+    LD_LIBRARY_PATH=/usr/local/lib \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
 
-# Expose port
+USER 1000:1000
 EXPOSE 8080
 
-# Default command
+ENTRYPOINT []
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080"]
 
-# Health check
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')" || exit 1
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=3).close()"]
 
 # Labels
 LABEL org.opencontainers.image.title="STOA Kafka Bridge" \

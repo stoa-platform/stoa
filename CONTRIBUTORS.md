@@ -6,6 +6,12 @@ Thank you to everyone who has contributed to STOA Platform!
 
 - **Christophe Aboulicam** ([@cab6961310](https://github.com/cab6961310)) — Creator & Lead Maintainer
 
+## Community Contributors
+
+We list external contributors here once their pull requests are merged.
+
+- **[@techkayacodes](https://github.com/techkayacodes)** — first external contribution in a year: unit tests for the control-plane-api health router edge cases ([#3671](https://github.com/stoa-platform/stoa/pull/3671))
+
 ## How to Get Listed
 
 Contributors are automatically recognized through:

@@ -279,19 +279,37 @@ describe('SubscribeModal', () => {
       });
     });
 
-    it('should display an error message when app creation fails', async () => {
-      mockMutateAsync.mockRejectedValueOnce(new Error('Name already taken'));
+    const marker = 'synthetic-creation-detail';
+    it.each([
+      { type: 'Error', rejection: new Error(marker) },
+      { type: 'non-Error', rejection: { message: marker } },
+    ])('shows a fixed message and allows retry on $type rejection', async ({ rejection }) => {
+      mockMutateAsync.mockRejectedValueOnce(rejection);
 
       render(<SubscribeModal {...defaultProps} />);
       fireEvent.click(screen.getByText('Create new application'));
-      fireEvent.change(screen.getByLabelText(/application name/i), {
-        target: { value: 'Duplicate App' },
-      });
+      const name = screen.getByLabelText(/application name/i);
+      const profile = screen.getByLabelText(/security profile/i);
+      fireEvent.change(name, { target: { value: 'Other App' } });
+      fireEvent.change(profile, { target: { value: 'api_key' } });
       fireEvent.click(screen.getByRole('button', { name: 'Create' }));
 
-      await waitFor(() => {
-        expect(screen.getByText('Name already taken')).toBeInTheDocument();
-      });
+      const message = 'Failed to create application';
+      expect(await screen.findByText(message)).toBeVisible();
+      expect(document.body).not.toHaveTextContent(marker);
+      expect(name).toHaveValue('Other App');
+      expect(profile).toHaveValue('api_key');
+      const retry = screen.getByRole('button', { name: 'Create' });
+      expect(retry).toBeEnabled();
+
+      mockMutateAsync.mockResolvedValueOnce({ id: 'app-2', name: 'Other App' });
+      fireEvent.click(retry);
+      const dropdown = await screen.findByRole('combobox', { name: /select application/i });
+      expect(dropdown).toHaveValue('app-2');
+      expect(screen.queryByText(message)).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByText('Create new application'));
+      expect(screen.queryByText(message)).not.toBeInTheDocument();
     });
 
     it('should reset inline form state when modal is reopened', async () => {

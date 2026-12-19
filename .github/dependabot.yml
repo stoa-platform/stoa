@@ -123,3 +123,18 @@ updates:
           - "3.13"
           - "3.14"
           - "3.15"
+
+  # Dockerfile.agent uses Python 3.12, which the application block ignores.
+  - package-ecosystem: "docker"
+    directories:
+      - "/examples/agent-roles"
+      - "/deploy/poc-roles-agents"
+    schedule:
+      interval: "weekly"
+    patterns: ["*"]
+    multi-ecosystem-group: "weekly-dependencies"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "python"
+        versions: [">=3.13"]

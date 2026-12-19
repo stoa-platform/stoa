@@ -82,11 +82,12 @@ impl HopDetector {
 
         // Parse X-Forwarded-For: client, proxy1, proxy2
         if let Some(xff) = &headers.x_forwarded_for {
-            let addresses: Vec<&str> = xff.split(',').map(|s| s.trim()).collect();
-            for (i, addr) in addresses.iter().enumerate() {
-                if addr.is_empty() {
-                    continue;
-                }
+            for (i, addr) in xff
+                .split(',')
+                .map(str::trim)
+                .filter(|addr| !addr.is_empty())
+                .enumerate()
+            {
                 let hop_type = if i == 0 {
                     HopType::Client
                 } else {
@@ -154,14 +155,11 @@ impl HopDetector {
         }
 
         let total_detected = hops.len();
-        let total_latency_ms = {
-            let sum: f64 = hops.iter().filter_map(|h| h.latency_ms).sum();
-            if sum > 0.0 {
-                Some(sum)
-            } else {
-                None
-            }
-        };
+        let total_latency_ms = hops
+            .iter()
+            .filter_map(|h| h.latency_ms)
+            .reduce(|a, b| a + b)
+            .filter(|sum| sum.is_finite() && *sum >= 0.0);
 
         HopChain {
             hops,
@@ -200,14 +198,14 @@ impl HopDetector {
             // Format: name;dur=123.4;desc="description"
             let parts: Vec<&str> = entry.split(';').collect();
             let metric_name = parts[0].trim();
-            let mut duration_ms = None;
-
-            for part in &parts[1..] {
-                let part = part.trim();
-                if let Some(dur_str) = part.strip_prefix("dur=") {
-                    duration_ms = dur_str.parse::<f64>().ok();
-                }
-            }
+            let Some(duration_ms) = parts[1..]
+                .iter()
+                .filter_map(|part| part.trim().strip_prefix("dur="))
+                .filter_map(|value| value.parse::<f64>().ok())
+                .rfind(|dur| dur.is_finite() && *dur >= 0.0)
+            else {
+                continue;
+            };
 
             // Try to match to an existing hop by name
             let mut matched = false;
@@ -216,7 +214,7 @@ impl HopDetector {
                 if hop_lower.contains(&metric_name.to_lowercase())
                     || metric_name.to_lowercase().contains(&hop_lower)
                 {
-                    hop.latency_ms = duration_ms;
+                    hop.latency_ms = Some(duration_ms);
                     matched = true;
                     break;
                 }
@@ -224,14 +222,12 @@ impl HopDetector {
 
             // If no match, add as a new hop with the timing data
             if !matched {
-                if let Some(dur) = duration_ms {
-                    hops.push(Hop {
-                        name: metric_name.to_string(),
-                        address: None,
-                        latency_ms: Some(dur),
-                        hop_type: HopType::Unknown,
-                    });
-                }
+                hops.push(Hop {
+                    name: metric_name.to_string(),
+                    address: None,
+                    latency_ms: Some(duration_ms),
+                    hop_type: HopType::Unknown,
+                });
             }
         }
     }
@@ -348,6 +344,58 @@ mod tests {
         assert_eq!(chain.hops[0].name, "backend");
         assert_eq!(chain.hops[0].latency_ms, Some(120.5));
         assert!(chain.total_latency_ms.is_some());
+    }
+
+    #[test]
+    fn regression_server_timing_invalid_durations() {
+        for invalid in ["-3", "NaN", "inf", "-inf", "invalid"] {
+            let chain = HopDetector::detect(&HopHeaders {
+                server_timing: Some(format!("gateway;dur=10, backend;dur={invalid}")),
+                ..Default::default()
+            });
+            assert_eq!(chain.total_latency_ms, Some(10.0), "dur={invalid}");
+            assert_eq!(chain.total_detected, 1);
+        }
+
+        let chain = HopDetector::detect(&HopHeaders {
+            via: Some("1.1 stoa-gateway".to_string()),
+            server_timing: Some("gateway;dur=10, gateway;dur=NaN, cache;dur=0;dur=-3".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(chain.total_detected, 2);
+        assert_eq!(chain.hops[0].latency_ms, Some(10.0));
+        assert_eq!(chain.hops[1].latency_ms, Some(0.0));
+    }
+
+    #[test]
+    fn regression_hop_latency_zero_duration() {
+        let headers = HopHeaders {
+            server_timing: Some("backend;dur=0".to_string()),
+            ..Default::default()
+        };
+        let chain = HopDetector::detect(&headers);
+        assert_eq!(chain.total_latency_ms, Some(0.0));
+    }
+
+    #[test]
+    fn regression_hop_latency_without_measurement() {
+        let headers = HopHeaders {
+            via: Some("1.1 proxy-a".to_string()),
+            ..Default::default()
+        };
+        let chain = HopDetector::detect(&headers);
+        assert_eq!(chain.total_detected, 1);
+        assert_eq!(chain.total_latency_ms, None);
+    }
+
+    #[test]
+    fn regression_hop_latency_mixed_durations() {
+        let headers = HopHeaders {
+            server_timing: Some("gateway;dur=0, backend;dur=12.5".to_string()),
+            ..Default::default()
+        };
+        let chain = HopDetector::detect(&headers);
+        assert_eq!(chain.total_latency_ms, Some(12.5));
     }
 
     #[test]
@@ -489,6 +537,20 @@ mod tests {
         };
         let chain = HopDetector::detect(&headers);
         assert_eq!(chain.hops.len(), 2);
+    }
+
+    #[test]
+    fn regression_xff_skips_empty_entries_before_numbering() {
+        let headers = HopHeaders {
+            x_forwarded_for: Some(", 10.0.0.1, , 10.0.0.2".into()),
+            ..Default::default()
+        };
+        let chain = HopDetector::detect(&headers);
+        assert_eq!(chain.total_detected, 2);
+        assert_eq!(chain.hops[0].name, "hop-0");
+        assert_eq!(chain.hops[0].hop_type, HopType::Client);
+        assert_eq!(chain.hops[1].name, "hop-1");
+        assert_eq!(chain.hops[1].hop_type, HopType::Proxy);
     }
 
     #[test]

@@ -1,7 +1,6 @@
 /**
  * ChatSettings — per-tenant chat feature configuration for the Portal.
  * Accessible by tenant-admin (mirrors API authorization).
- * CAB-1853
  */
 import { useState, useEffect } from 'react';
 import { MessageSquare, Save, AlertTriangle } from 'lucide-react';
@@ -28,10 +27,7 @@ export function ChatSettings() {
     setLoading(true);
     getChatSettings(tenantId)
       .then((data) => setSettings(data))
-      .catch((err: unknown) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        setError(`Failed to load settings: ${msg}`);
-      })
+      .catch(() => setError('Failed to load settings'))
       .finally(() => setLoading(false));
   }, [tenantId]);
 
@@ -45,9 +41,8 @@ export function ChatSettings() {
       setSettings(updated);
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setError(`Failed to save settings: ${msg}`);
+    } catch {
+      setError('Failed to save settings');
     } finally {
       setSaving(false);
     }

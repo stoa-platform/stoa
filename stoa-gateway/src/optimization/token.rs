@@ -185,7 +185,7 @@ impl TokenOptimizer {
             input_bytes: input_size,
             output_bytes: output_size,
             reduction_pct: if input_size > 0 {
-                ((input_size - output_size) as f64 / input_size as f64 * 100.0) as u8
+                (input_size.saturating_sub(output_size) as f64 / input_size as f64 * 100.0) as u8
             } else {
                 0
             },
@@ -309,6 +309,7 @@ impl TokenOptimizer {
                         let new_key = KEY_MAPPINGS
                             .iter()
                             .find(|(long, _)| *long == k.as_str())
+                            .filter(|(_, short)| !map.contains_key(*short))
                             .map(|(_, short)| short.to_string())
                             .unwrap_or_else(|| k.clone());
                         (new_key, self.shorten_keys(v))
@@ -333,7 +334,11 @@ impl TokenOptimizer {
             }
             Value::Array(arr) if arr.len() > max_items => {
                 let remaining = arr.len() - max_items;
-                let mut truncated: Vec<Value> = arr.iter().take(max_items).cloned().collect();
+                let mut truncated: Vec<Value> = arr
+                    .iter()
+                    .take(max_items)
+                    .map(|v| self.inject_pagination(v, max_items))
+                    .collect();
                 truncated.push(Value::String(format!(
                     "...and {} more. Use pagination to see all.",
                     remaining
@@ -463,6 +468,19 @@ mod tests {
     }
 
     #[test]
+    fn regression_shorten_keys_preserves_existing_short_key() {
+        let optimizer = TokenOptimizer::new(OptimizationSettings {
+            level: OptimizationLevel::Aggressive,
+            ..Default::default()
+        });
+        let input = json!({"properties": {"id": 1}, "props": {"id": 2}});
+
+        let (result, _) = optimizer.optimize(&input);
+
+        assert_eq!(result, input);
+    }
+
+    #[test]
     fn test_inject_pagination() {
         let optimizer = TokenOptimizer::new(OptimizationSettings {
             level: OptimizationLevel::Moderate,
@@ -482,6 +500,52 @@ mod tests {
             items[5].as_str().unwrap(),
             "...and 7 more. Use pagination to see all."
         );
+    }
+
+    fn moderate_optimizer_with_one_item_limit() -> TokenOptimizer {
+        TokenOptimizer::new(OptimizationSettings {
+            level: OptimizationLevel::Moderate,
+            max_response_tokens: Some(100),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn regression_nested_array_pagination() {
+        let (result, _) =
+            moderate_optimizer_with_one_item_limit().optimize(&json!([[1, 2, 3], [4, 5]]));
+
+        assert_eq!(
+            result,
+            json!([
+                [1, "...and 2 more. Use pagination to see all."],
+                "...and 1 more. Use pagination to see all."
+            ])
+        );
+    }
+
+    #[test]
+    fn regression_pagination_expansion_zero_reduction() {
+        let (_, stats) = moderate_optimizer_with_one_item_limit().optimize(&json!([1, 2]));
+
+        assert!(stats.output_bytes > stats.input_bytes);
+        assert_eq!(stats.reduction_pct, 0);
+    }
+
+    #[test]
+    fn regression_equal_size_zero_reduction() {
+        let (_, stats) = moderate_optimizer_with_one_item_limit().optimize(&json!([1]));
+
+        assert_eq!(stats.output_bytes, stats.input_bytes);
+        assert_eq!(stats.reduction_pct, 0);
+    }
+
+    #[test]
+    fn regression_smaller_output_positive_reduction() {
+        let (_, stats) = moderate_optimizer_with_one_item_limit().optimize(&json!([1, null]));
+
+        assert!(stats.output_bytes < stats.input_bytes);
+        assert!((1..=100).contains(&stats.reduction_pct));
     }
 
     #[test]

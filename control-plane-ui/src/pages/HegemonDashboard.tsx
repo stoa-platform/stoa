@@ -1,5 +1,5 @@
 import { RowAction } from '@stoa/shared/components/RowAction';
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { apiService } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -79,8 +79,9 @@ function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return '—';
   if (ms < 60_000) return `${Math.round(ms / 1000)}s`;
   if (ms < 3_600_000) return `${Math.round(ms / 60_000)}m`;
-  const h = Math.floor(ms / 3_600_000);
-  const m = Math.round((ms % 3_600_000) / 60_000);
+  const totalMinutes = Math.round(ms / 60_000);
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
   return `${h}h ${m}m`;
 }
 
@@ -448,14 +449,17 @@ export function HegemonDashboard() {
   const [sessions, setSessions] = useState<TraceSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [days, setDays] = useState(7);
+  const latestRequest = useRef(0);
 
   const fetchData = useCallback(async () => {
+    const requestId = ++latestRequest.current;
     setLoading(true);
     // P1-1: allSettled, update per-slice; on rejection keep prior state.
     const [statsResult, tracesResult] = await Promise.allSettled([
       apiService.getAiSessionStats(days),
       apiService.getTraces(50, 'hegemon'),
     ]);
+    if (requestId !== latestRequest.current) return;
     if (statsResult.status === 'fulfilled') {
       setStats(statsResult.value);
     } else {

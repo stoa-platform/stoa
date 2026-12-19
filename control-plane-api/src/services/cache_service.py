@@ -52,15 +52,14 @@ class TTLCache:
         expires_at = datetime.utcnow() + timedelta(seconds=ttl)
 
         async with self._lock:
-            # Evict oldest entries if cache is full
-            if len(self._cache) >= self._max_size:
+            if self._max_size <= 0:
+                return
+
+            if len(self._cache) >= self._max_size and key not in self._cache:
                 await self._evict_expired()
-                # If still full, remove oldest entries
                 if len(self._cache) >= self._max_size:
-                    oldest_keys = sorted(
-                        self._cache.keys(),
-                        key=lambda k: self._cache[k].expires_at
-                    )[:len(self._cache) // 10]  # Remove 10%
+                    count = max(1, len(self._cache) // 10)
+                    oldest_keys = sorted(self._cache, key=lambda k: self._cache[k].expires_at)[:count]
                     for k in oldest_keys:
                         del self._cache[k]
 

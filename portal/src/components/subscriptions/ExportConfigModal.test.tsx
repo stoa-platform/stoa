@@ -30,9 +30,21 @@ function renderModal(props: Partial<typeof defaultProps> = {}) {
   );
 }
 
+function renderReadyModal() {
+  renderModal();
+  fireEvent.change(screen.getByLabelText('Client ID'), { target: { value: 'my-client' } });
+  fireEvent.change(screen.getByLabelText('Client Secret'), { target: { value: 'example' } });
+  return screen.getByRole('button', { name: 'Copy' });
+}
+
 describe('ExportConfigModal', () => {
+  const writeText = vi.fn<Clipboard['writeText']>();
+
   beforeEach(() => {
     vi.clearAllMocks();
+    writeText.mockReset().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    return () => vi.unstubAllGlobals();
   });
 
   it('should return null when not open', () => {
@@ -62,30 +74,43 @@ describe('ExportConfigModal', () => {
   });
 
   it('should generate config preview when both OAuth2 fields filled', () => {
-    renderModal();
-    fireEvent.change(screen.getByPlaceholderText('stoa-mcp-client'), {
-      target: { value: 'my-client' },
-    });
-    fireEvent.change(screen.getByPlaceholderText('your-client-secret'), {
-      target: { value: 'secret-123' },
-    });
+    renderReadyModal();
     expect(screen.getByText('Config ready to download!')).toBeInTheDocument();
     expect(screen.getByText('Configuration Preview')).toBeInTheDocument();
   });
 
   it('should copy config to clipboard', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.assign(navigator, { clipboard: { writeText } });
+    fireEvent.click(renderReadyModal());
+    expect(await screen.findByText('Copied!')).toBeInTheDocument();
+    expect(writeText).toHaveBeenCalledOnce();
+  });
 
-    renderModal();
-    fireEvent.change(screen.getByPlaceholderText('stoa-mcp-client'), {
-      target: { value: 'my-client' },
+  describe('regression/export-config-clipboard', () => {
+    it('handles clipboard rejection when exporting config', async () => {
+      writeText.mockRejectedValueOnce(new Error('example'));
+      const copy = renderReadyModal();
+      fireEvent.click(copy);
+
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(/Download/);
+      expect(alert).not.toHaveTextContent(/my-client|example/);
+      expect(screen.getByRole('button', { name: 'Download' })).toBeEnabled();
+
+      fireEvent.click(copy);
+      expect(await screen.findByText('Copied!')).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
-    fireEvent.change(screen.getByPlaceholderText('your-client-secret'), {
-      target: { value: 'secret-123' },
+
+    it('handles clipboard failure after a successful copy', async () => {
+      const copy = renderReadyModal();
+      fireEvent.click(copy);
+      expect(await screen.findByText('Copied!')).toBeInTheDocument();
+
+      writeText.mockRejectedValueOnce(new Error('Copy failed'));
+      fireEvent.click(copy);
+      expect(screen.queryByText('Copied!')).not.toBeInTheDocument();
+      expect(await screen.findByRole('alert')).toHaveTextContent(/Download/);
     });
-    fireEvent.click(screen.getByText('Copy'));
-    expect(writeText).toHaveBeenCalled();
   });
 
   it('should disable Copy/Download when no valid config', () => {

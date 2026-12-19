@@ -12,24 +12,76 @@ use tokio::sync::mpsc;
 use tokio::time::{interval, Duration as TokioDuration};
 use tracing::{debug, info, warn};
 
+/// Identity from verified claims, never from client-supplied identity headers.
+#[derive(Clone, Copy)]
+pub(super) struct SessionOwner<'a> {
+    tenant_id: &'a str,
+    user_id: &'a str,
+    consumer_id: &'a str,
+}
+
+impl<'a> SessionOwner<'a> {
+    pub(super) fn from_claims(tenant_id: &'a str, claims: &'a crate::auth::claims::Claims) -> Self {
+        Self {
+            tenant_id,
+            user_id: &claims.sub,
+            consumer_id: claims.azp.as_deref().unwrap_or("unknown"),
+        }
+    }
+
+    pub(super) fn from_auth(auth: &'a super::handlers::AuthContext) -> Self {
+        Self {
+            tenant_id: &auth.tenant_id,
+            user_id: auth.user_id.as_deref().unwrap_or_default(),
+            consumer_id: &auth.consumer_id,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn test(tenant_id: &'a str) -> Self {
+        Self {
+            tenant_id,
+            // Match the default subject and absent authorized party in mint_tenant_payload.
+            user_id: "user",
+            consumer_id: "unknown",
+        }
+    }
+}
+
 /// MCP Session
 #[derive(Debug, Clone)]
 pub struct Session {
     pub id: String,
     pub tenant_id: String,
+    pub user_id: String,
+    pub consumer_id: String,
     pub last_activity: DateTime<Utc>,
     pub metadata: HashMap<String, String>,
 }
 
 impl Session {
-    pub fn new(id: String, tenant_id: String) -> Self {
+    #[cfg(test)]
+    pub(crate) fn new(id: String, tenant_id: String) -> Self {
+        Self::owned(id, SessionOwner::test(&tenant_id))
+    }
+
+    pub(super) fn owned(id: String, owner: SessionOwner<'_>) -> Self {
         let now = Utc::now();
         Self {
             id,
-            tenant_id,
+            tenant_id: owner.tenant_id.to_owned(),
+            user_id: owner.user_id.to_owned(),
+            consumer_id: owner.consumer_id.to_owned(),
             last_activity: now,
             metadata: HashMap::new(),
         }
+    }
+
+    fn belongs_to(&self, owner: SessionOwner<'_>) -> bool {
+        !owner.user_id.trim().is_empty()
+            && self.tenant_id == owner.tenant_id
+            && self.user_id == owner.user_id
+            && self.consumer_id == owner.consumer_id
     }
 
     pub fn touch(&mut self) {
@@ -68,23 +120,14 @@ impl SessionManager {
         debug!(session_id = %id, "Session created");
     }
 
-    /// Atomically claim a session ID without replacing another tenant's session.
-    pub fn ensure_tenant_session(&self, id: &str, tenant_id: &str) -> bool {
+    /// Only the owner may refresh a session.
+    pub(super) fn touch_owned(&self, id: &str, owner: SessionOwner<'_>) -> bool {
         let mut sessions = self.sessions.write();
-        match sessions.get_mut(id) {
-            Some(session) if session.tenant_id != tenant_id => false,
-            Some(session) => {
-                session.touch();
-                true
-            }
-            None => {
-                sessions.insert(
-                    id.to_string(),
-                    Session::new(id.to_string(), tenant_id.to_string()),
-                );
-                true
-            }
-        }
+        let Some(session) = sessions.get_mut(id).filter(|s| s.belongs_to(owner)) else {
+            return false;
+        };
+        session.touch();
+        true
     }
 
     /// Get session by ID (and touch it)
@@ -104,16 +147,16 @@ impl SessionManager {
     }
 
     /// Check the owner and remove its channels in the same critical section.
-    pub fn remove_for_tenant(&self, id: &str, tenant_id: &str) -> bool {
-        self.remove_owned(id, Some(tenant_id))
+    pub(super) fn remove_for_owner(&self, id: &str, owner: SessionOwner<'_>) -> bool {
+        self.remove_owned(id, Some(owner))
     }
 
-    fn remove_owned(&self, id: &str, tenant_id: Option<&str>) -> bool {
+    fn remove_owned(&self, id: &str, owner: Option<SessionOwner<'_>>) -> bool {
         let mut sessions = self.sessions.write();
         let Some(session) = sessions.get(id) else {
             return false;
         };
-        if tenant_id.is_some_and(|tenant| tenant != session.tenant_id) {
+        if owner.is_some_and(|owner| !session.belongs_to(owner)) {
             return false;
         }
         self.channels.write().remove(id);
@@ -142,24 +185,21 @@ impl SessionManager {
     // === NotificationBus (CAB-1178) ===
 
     /// Claim/check the owner and publish the channel under the session lock.
-    /// A concurrent DELETE/reconnect cannot bind another tenant to this sender.
-    pub fn register_tenant_channel(
+    /// A concurrent DELETE/reconnect cannot bind another owner to this sender.
+    pub(super) fn register_owned_channel(
         &self,
         id: &str,
-        tenant_id: &str,
+        owner: SessionOwner<'_>,
         tx: mpsc::Sender<Event>,
         create: bool,
     ) -> bool {
         let mut sessions = self.sessions.write();
         match sessions.get_mut(id) {
-            Some(session) if session.tenant_id != tenant_id => return false,
+            Some(session) if !session.belongs_to(owner) => return false,
             Some(session) => session.touch(),
             None if !create => return false,
             None => {
-                sessions.insert(
-                    id.to_string(),
-                    Session::new(id.to_string(), tenant_id.to_string()),
-                );
+                sessions.insert(id.to_string(), Session::owned(id.to_string(), owner));
             }
         }
         self.channels.write().insert(id.to_string(), tx);
@@ -177,9 +217,9 @@ impl SessionManager {
         }
     }
 
-    /// Register an SSE event channel for a session.
-    /// Called from handle_sse_get when a new SSE connection is established.
-    pub fn register_channel(&self, session_id: &str, tx: mpsc::Sender<Event>) {
+    /// Attach an in-memory receiver for notification tests.
+    #[cfg(test)]
+    pub(crate) fn register_channel(&self, session_id: &str, tx: mpsc::Sender<Event>) {
         self.channels.write().insert(session_id.to_string(), tx);
         debug!(session_id = %session_id, "NotificationBus: channel registered");
     }
@@ -637,12 +677,14 @@ mod tests {
         // First call sent 1, second call: channel full → 0
         assert_eq!(sent, 0);
     }
-    #[test]
-    fn regression_session_id_cannot_be_reassigned_to_another_tenant() {
+    #[tokio::test]
+    async fn regression_session_id_cannot_be_reassigned_to_another_tenant() {
         let manager = SessionManager::new(30);
-        assert!(manager.ensure_tenant_session("session", "tenant-a"));
-        assert!(!manager.ensure_tenant_session("session", "tenant-b"));
-        assert!(manager.ensure_tenant_session("session", "tenant-a"));
+        manager
+            .create(Session::new("session".into(), "tenant-a".into()))
+            .await;
+        assert!(!manager.touch_owned("session", SessionOwner::test("tenant-b")));
+        assert!(manager.touch_owned("session", SessionOwner::test("tenant-a")));
         assert_eq!(manager.count(), 1);
     }
 
@@ -651,12 +693,14 @@ mod tests {
         let manager = SessionManager::new(30);
         let (old_tx, _old_rx) = mpsc::channel(2);
         let (new_tx, mut new_rx) = mpsc::channel(2);
-        assert!(manager.register_tenant_channel("same-id", "tenant-a", old_tx.clone(), true));
-        assert!(!manager.remove_for_tenant("same-id", "tenant-b"));
-        assert!(manager.remove_for_tenant("same-id", "tenant-a"));
-        assert!(!manager.register_tenant_channel("same-id", "tenant-b", old_tx.clone(), false));
-        assert!(manager.register_tenant_channel("same-id", "tenant-b", new_tx, true));
-        assert!(!manager.register_tenant_channel("same-id", "tenant-a", old_tx.clone(), true));
+        let a = SessionOwner::test("tenant-a");
+        let b = SessionOwner::test("tenant-b");
+        assert!(manager.register_owned_channel("same-id", a, old_tx.clone(), true));
+        assert!(!manager.remove_for_owner("same-id", b));
+        assert!(manager.remove_for_owner("same-id", a));
+        assert!(!manager.register_owned_channel("same-id", b, old_tx.clone(), false));
+        assert!(manager.register_owned_channel("same-id", b, new_tx, true));
+        assert!(!manager.register_owned_channel("same-id", a, old_tx.clone(), true));
         manager.unregister_channel_if_same("same-id", &old_tx);
         assert_eq!(
             manager.broadcast_to_tenant("tenant-a", "test", "synthetic"),
@@ -674,8 +718,9 @@ mod tests {
         let manager = SessionManager::new(30);
         let (old_tx, _old_rx) = mpsc::channel(2);
         let (new_tx, mut new_rx) = mpsc::channel(2);
-        assert!(manager.register_tenant_channel("id", "tenant-a", old_tx.clone(), true));
-        assert!(manager.register_tenant_channel("id", "tenant-a", new_tx, true));
+        let owner = SessionOwner::test("tenant-a");
+        assert!(manager.register_owned_channel("id", owner, old_tx.clone(), true));
+        assert!(manager.register_owned_channel("id", owner, new_tx, true));
         manager.unregister_channel_if_same("id", &old_tx);
         assert!(manager.send_to_session("id", "test", "synthetic"));
         assert!(new_rx.try_recv().is_ok());

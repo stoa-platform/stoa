@@ -1,5 +1,5 @@
-import { AxiosError, type InternalAxiosRequestConfig } from 'axios';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AxiosError, AxiosHeaders } from 'axios';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { apiClient } from './api';
 import { apiCatalogService } from './apiCatalog';
@@ -11,17 +11,21 @@ vi.mock('./api', () => ({
 }));
 
 function httpError(status: number): AxiosError {
+  const config = {
+    headers: new AxiosHeaders({ Authorization: 'Bearer synthetic-catalog-token' }),
+    url: '/v1/portal/apis?search=synthetic-catalog-query',
+  };
   return new AxiosError(
     `Request failed with status code ${status}`,
     'ERR_BAD_RESPONSE',
-    undefined,
+    config,
     {},
     {
       status,
       statusText: 'error',
       headers: {},
-      config: {} as InternalAxiosRequestConfig,
-      data: {},
+      config,
+      data: { detail: 'synthetic-catalog-detail' },
     }
   );
 }
@@ -34,6 +38,12 @@ function networkError(): AxiosError {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('apiCatalogService.listAPIs', () => {
@@ -89,6 +99,8 @@ describe('apiCatalogService.listAPIs', () => {
     vi.mocked(apiClient.get).mockRejectedValueOnce(error);
 
     await expect(apiCatalogService.listAPIs()).rejects.toBe(error);
+    expect(console.error).not.toHaveBeenCalled();
+    expect(console.warn).not.toHaveBeenCalled();
   });
 
   it('rejects a network failure instead of resolving an empty catalog', async () => {
@@ -111,11 +123,33 @@ describe('apiCatalogService.listAPIs', () => {
   });
 });
 
-describe('apiCatalogService.getCategories', () => {
-  it('returns no category options when the category request fails', async () => {
+describe('apiCatalogService request failures', () => {
+  it('returns null and logs only a fixed error for an API', async () => {
     vi.mocked(apiClient.get).mockRejectedValueOnce(httpError(500));
 
-    await expect(apiCatalogService.getCategories()).resolves.toEqual([]);
-    expect(apiClient.get).toHaveBeenCalledWith('/v1/portal/api-categories');
+    await expect(apiCatalogService.getAPI('api-weather')).resolves.toBeNull();
+    expect(console.error).toHaveBeenCalledExactlyOnceWith('Failed to fetch API');
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it('returns null and logs only a fixed warning for an OpenAPI spec', async () => {
+    vi.mocked(apiClient.get).mockRejectedValueOnce(httpError(500));
+
+    await expect(apiCatalogService.getOpenAPISpec('api-weather')).resolves.toBeNull();
+    expect(console.warn).toHaveBeenCalledExactlyOnceWith('OpenAPI spec not available for API');
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['getCategories', 'categories'],
+    ['getUniverses', 'universes'],
+    ['getTags', 'tags'],
+  ] as const)('%s returns no options and logs only a fixed warning', async (method, resource) => {
+    vi.mocked(apiClient.get).mockRejectedValueOnce(httpError(500));
+
+    await expect(apiCatalogService[method]()).resolves.toEqual([]);
+    expect(apiClient.get).toHaveBeenCalledWith(`/v1/portal/api-${resource}`);
+    expect(console.warn).toHaveBeenCalledExactlyOnceWith(`Failed to fetch ${resource}`);
+    expect(console.error).not.toHaveBeenCalled();
   });
 });

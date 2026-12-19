@@ -45,7 +45,7 @@ async def client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[AsyncCl
 
 
 @pytest.mark.parametrize("profile", ["api_key", "oauth2_public"])
-@pytest.mark.parametrize(("requested", "expected"), [(None, "acme"), ("partner", "partner")])
+@pytest.mark.parametrize(("requested", "expected"), [(None, "acme"), ("acme", "acme")])
 async def test_regression_application_default_tenant(
     client: tuple[AsyncClient, AsyncMock], profile: str, requested: str | None, expected: str
 ) -> None:
@@ -59,6 +59,25 @@ async def test_regression_application_default_tenant(
     assert response.status_code == 200
     assert response.json()["tenant_id"] == expected
     listed = await http.get("/v1/applications")
+    assert listed.status_code == 200
     assert [item["tenant_id"] for item in listed.json()["items"]] == [expected]
     if profile == "oauth2_public":
         assert create_client.await_args.kwargs["tenant_id"] == expected
+
+
+@pytest.mark.parametrize("profile", ["api_key", "oauth2_public"])
+async def test_regression_cab_3050_rejects_unauthorized_tenant(
+    client: tuple[AsyncClient, AsyncMock], profile: str
+) -> None:
+    http, create_client = client
+    response = await http.post(
+        "/v1/applications",
+        json={"name": "consumer", "display_name": "Consumer", "security_profile": profile, "tenant_id": "partner"},
+    )
+
+    assert response.status_code == 403
+    listed = await http.get("/v1/applications")
+    assert listed.status_code == 200
+    assert listed.json()["items"] == []
+    assert listed.json()["total"] == 0
+    create_client.assert_not_awaited()

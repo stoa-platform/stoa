@@ -108,8 +108,7 @@ export function GatewayObservabilityDashboard() {
   const [error, setError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
-    // P1-1: allSettled — gatewayMetrics is primary, APDEX is auxiliary.
-    // Partial failure leaves the other slice's data intact.
+    // Gateway metrics and APDEX can update independently when one request fails.
     const [metricsResult, businessResult] = await Promise.allSettled([
       apiService.getGatewayAggregatedMetrics(),
       apiService.getBusinessMetrics(),
@@ -117,18 +116,13 @@ export function GatewayObservabilityDashboard() {
 
     if (metricsResult.status === 'fulfilled') {
       setMetrics(metricsResult.value);
+      setError(null);
     } else {
-      console.error('Failed to load gateway aggregated metrics:', metricsResult.reason);
+      console.error('Failed to load gateway aggregated metrics');
+      setError('Failed to load metrics');
     }
     if (businessResult.status === 'fulfilled' && businessResult.value?.apdex_score) {
       setApdexScore(businessResult.value.apdex_score);
-    }
-
-    if (metricsResult.status === 'rejected') {
-      const reason = metricsResult.reason as { response?: { data?: { detail?: string } } };
-      setError(reason?.response?.data?.detail || 'Failed to load metrics');
-    } else {
-      setError(null);
     }
     setLoading(false);
   }, []);

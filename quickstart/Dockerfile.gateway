@@ -1,4 +1,4 @@
-# STOA Gateway 0.9.25 for the quickstart. Default features only.
+# STOA Gateway for the quickstart. Default features only.
 #
 # The image published to GHCR is built with FEATURES=kafka,pingora.
 # That Pingora proxy closes the connection when it forwards the
@@ -8,15 +8,15 @@
 # Opt-level 1 keeps the first compile shorter than a full release build.
 # The binary is still stripped.
 
-FROM rust:1.93-bookworm@sha256:7c4ae649a84014c467d79319bbf17ce2632ae8b8be123ac2fb2ea5be46823f31 AS builder
+# Match the gateway's musl toolchain so the runtime needs no shared libraries.
+FROM rust:1.100-alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS builder
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends pkg-config libssl-dev \
-    && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache musl-dev g++ make cmake perl pkgconf linux-headers git
 
 WORKDIR /app
 # rust-toolchain.toml stays out of the image: channel "stable" would change the compiler.
 COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
 COPY src ./src
 COPY policies ./policies
 COPY benches ./benches
@@ -29,21 +29,18 @@ ENV CARGO_PROFILE_RELEASE_OPT_LEVEL=1 \
     CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
 
 RUN cargo build --release --locked \
-    && strip target/release/stoa-gateway
+    && strip target/release/stoa-gateway \
+    && ! readelf -l target/release/stoa-gateway | grep -q 'Requesting program interpreter' \
+    && ! readelf -d target/release/stoa-gateway | grep -q NEEDED
 
-FROM debian:bookworm-slim@sha256:7ff6ba31527b9e336162fa061746c366c4b2032f4d2cff2078bea43f78efe3f8
+FROM gcr.io/distroless/static-debian13@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates libssl3 curl \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd -r -g 1000 stoa \
-    && useradd -r -u 1000 -g stoa -d /app stoa
+COPY LICENSE NOTICE /usr/share/licenses/stoa/
 
 WORKDIR /app
 COPY --from=builder /app/target/release/stoa-gateway /app/stoa-gateway
-RUN chown -R stoa:stoa /app
 
-USER 1000
+USER 1000:1000
 EXPOSE 8080
 ENV STOA_HOST=0.0.0.0 \
     STOA_PORT=8080

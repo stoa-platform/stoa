@@ -1,5 +1,5 @@
 import { Modal, ModalTitle } from '@stoa/shared/components/Modal';
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { AlertTriangle, Copy, Check } from 'lucide-react';
 
 interface ApiKeyRevealDialogProps {
@@ -9,12 +9,26 @@ interface ApiKeyRevealDialogProps {
 }
 
 export function ApiKeyRevealDialog({ apiKey, name, onClose }: ApiKeyRevealDialogProps) {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'error'>('idle');
+
+  useEffect(() => {
+    if (copyState !== 'copied') return;
+    const timer = setTimeout(() => setCopyState('idle'), 2000);
+    return () => clearTimeout(timer);
+  }, [copyState]);
 
   const handleCopy = useCallback(async () => {
-    await navigator.clipboard.writeText(apiKey);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    setCopyState('copying');
+    try {
+      if (!navigator.clipboard?.writeText) {
+        setCopyState('error');
+        return;
+      }
+      await navigator.clipboard.writeText(apiKey);
+      setCopyState('copied');
+    } catch {
+      setCopyState('error');
+    }
   }, [apiKey]);
 
   return (
@@ -39,12 +53,23 @@ export function ApiKeyRevealDialog({ apiKey, name, onClose }: ApiKeyRevealDialog
           <button
             type="button"
             onClick={handleCopy}
+            disabled={copyState === 'copying'}
             className="shrink-0 p-1.5 text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300 rounded"
             title="Copy to clipboard"
           >
-            {copied ? <Check className="h-4 w-4 text-green-600" /> : <Copy className="h-4 w-4" />}
+            {copyState === 'copied' ? (
+              <Check className="h-4 w-4 text-green-600" />
+            ) : (
+              <Copy className="h-4 w-4" />
+            )}
           </button>
         </div>
+
+        {copyState === 'error' && (
+          <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-400">
+            Could not copy to the clipboard. Please copy the API key manually.
+          </p>
+        )}
 
         <div className="flex justify-end mt-4">
           <button

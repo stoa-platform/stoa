@@ -11,9 +11,11 @@ use std::collections::VecDeque;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::Json;
+use axum::{Extension, Json};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
+
+use crate::hegemon::identity::AgentIdentity;
 
 // =============================================================================
 // Configuration
@@ -126,10 +128,10 @@ impl AgentInbox {
             .collect()
     }
 
-    /// Mark a message as read by ID. Returns true if found.
+    /// Mark a non-expired message as read by ID. Returns true if found.
     fn mark_read(&mut self, message_id: &str) -> bool {
         for msg in &mut self.messages {
-            if msg.id == message_id {
+            if msg.id == message_id && !msg.is_expired() {
                 msg.read = true;
                 return true;
             }
@@ -137,11 +139,11 @@ impl AgentInbox {
         false
     }
 
-    /// Mark all messages as read. Returns count of newly marked.
+    /// Mark all non-expired messages as read. Returns count of newly marked.
     fn mark_all_read(&mut self) -> usize {
         let mut count = 0;
         for msg in &mut self.messages {
-            if !msg.read {
+            if !msg.read && !msg.is_expired() {
                 msg.read = true;
                 count += 1;
             }
@@ -405,12 +407,34 @@ pub async fn get_inbox(
     .into_response()
 }
 
+fn require_inbox_owner(
+    identity: Option<Extension<AgentIdentity>>,
+    agent_name: &str,
+) -> Result<(), (StatusCode, Json<ErrorResponse>)> {
+    if identity.is_some_and(|Extension(agent)| agent.worker_name == agent_name) {
+        return Ok(());
+    }
+
+    Err((
+        StatusCode::FORBIDDEN,
+        Json(ErrorResponse {
+            error: "forbidden".to_string(),
+            message: "Agents can only mark messages in their own inbox as read".to_string(),
+        }),
+    ))
+}
+
 /// `POST /hegemon/messages/:agent_name/read` — mark a message as read.
 pub async fn mark_message_read(
     State(state): State<crate::state::AppState>,
     Path(agent_name): Path<String>,
+    identity: Option<Extension<AgentIdentity>>,
     Json(body): Json<MarkReadRequest>,
 ) -> impl IntoResponse {
+    if let Err(error) = require_inbox_owner(identity, &agent_name) {
+        return error.into_response();
+    }
+
     let Some(ref heg) = state.hegemon else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -449,7 +473,12 @@ pub async fn mark_message_read(
 pub async fn mark_all_messages_read(
     State(state): State<crate::state::AppState>,
     Path(agent_name): Path<String>,
+    identity: Option<Extension<AgentIdentity>>,
 ) -> impl IntoResponse {
+    if let Err(error) = require_inbox_owner(identity, &agent_name) {
+        return error.into_response();
+    }
+
     let Some(ref heg) = state.hegemon else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -559,6 +588,61 @@ mod tests {
         assert!(inbox.is_empty());
     }
 
+    #[tokio::test]
+    async fn regression_mark_read_rejects_mismatched_agent_identity() {
+        use axum::{body::Body, http::Request, routing::post, Router};
+        use tower::ServiceExt;
+
+        let state = crate::state::AppState::new(crate::config::Config {
+            hegemon_enabled: true,
+            ..Default::default()
+        });
+        let hub = &state.hegemon.as_ref().unwrap().message_hub;
+        let first = hub.send("worker-1", "worker-2", None, "first");
+        hub.send("worker-1", "worker-2", None, "second");
+        let app = Router::new()
+            .route("/:agent_name/read", post(mark_message_read))
+            .route("/:agent_name/read-all", post(mark_all_messages_read))
+            .with_state(state.clone());
+
+        let request = |action: &str, worker: Option<&str>| {
+            let mut req = Request::post(format!("/worker-2/{action}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"message_id": first.id}).to_string(),
+                ))
+                .unwrap();
+            if let Some(name) = worker {
+                req.extensions_mut().insert(AgentIdentity {
+                    worker_name: name.into(),
+                    worker_roles: vec![],
+                    subject: "test-subject".into(),
+                    supervision_tier: crate::supervision::SupervisionTier::Autopilot,
+                });
+            }
+            app.clone().oneshot(req)
+        };
+
+        for action in ["read", "read-all"] {
+            for worker in [Some("worker-1"), None] {
+                let response = request(action, worker).await.unwrap();
+                assert_eq!(response.status(), StatusCode::FORBIDDEN);
+                let body = axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .unwrap();
+                let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(error["error"], "forbidden");
+                assert_eq!(hub.inbox("worker-2", true).len(), 2);
+            }
+        }
+
+        for (action, unread) in [("read", 1), ("read-all", 0)] {
+            let response = request(action, Some("worker-2")).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(hub.inbox("worker-2", true).len(), unread);
+        }
+    }
+
     #[test]
     fn test_mark_read() {
         let hub = MessageHub::new();
@@ -594,6 +678,41 @@ mod tests {
         let hub = MessageHub::new();
         let count = hub.mark_all_read("nonexistent");
         assert_eq!(count, 0);
+    }
+
+    fn inbox_with_expired_message() -> AgentInbox {
+        let mut inbox = AgentInbox::new();
+        for id in ["expired", "first", "second"] {
+            let mut msg = AgentMessage::new("worker-1", "worker-2", None, id);
+            msg.id = id.to_string();
+            inbox.push(msg);
+        }
+        // Backdate after the last push so the expired message stays in the inbox.
+        inbox.messages[0].timestamp = "2020-01-01T00:00:00+00:00".to_string();
+        inbox
+    }
+
+    #[test]
+    fn regression_mark_read_rejects_expired() {
+        let mut inbox = inbox_with_expired_message();
+
+        assert!(!inbox.mark_read("expired"));
+        assert!(!inbox.messages[0].read);
+        assert_eq!(inbox.unread_count(), 2);
+
+        assert!(inbox.mark_read("first"));
+        assert!(inbox.mark_read("first"));
+        assert_eq!(inbox.unread_count(), 1);
+    }
+
+    #[test]
+    fn regression_mark_all_read_skips_expired() {
+        let mut inbox = inbox_with_expired_message();
+
+        assert_eq!(inbox.mark_all_read(), 2);
+        assert_eq!(inbox.unread_count(), 0);
+        assert_eq!(inbox.mark_all_read(), 0);
+        assert!(!inbox.messages[0].read);
     }
 
     #[test]

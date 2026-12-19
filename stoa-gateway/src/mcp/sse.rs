@@ -21,10 +21,11 @@ use tracing::{debug, error, info};
 use uuid::Uuid;
 
 use crate::mcp::handlers::{
-    extract_auth_context, list_permitted_tools, AuthContext, AuthError, ToolsCallRequest,
+    extract_auth_context, list_permitted_tools, AuthContext, AuthError, JournalUnavailable,
+    ToolsCallRequest, DECISION_HEADER,
 };
 use crate::mcp::resources::read_permitted_tool_resource;
-use crate::mcp::session::Session;
+use crate::mcp::session::{Session, SessionOwner};
 use crate::mcp::tools::ToolContext;
 use crate::metrics;
 use crate::optimization::{OptimizationSettings, TokenOptimizer};
@@ -61,7 +62,18 @@ pub struct JsonRpcError {
     pub data: Option<Value>,
 }
 
+const JOURNAL_UNAVAILABLE: i32 = -32053;
+
 impl JsonRpcResponse {
+    fn decision_header(&self) -> Option<axum::http::HeaderValue> {
+        let meta = self
+            .result
+            .as_ref()
+            .and_then(|r| r.get("_meta"))
+            .or_else(|| self.error.as_ref()?.data.as_ref())?;
+        meta.get("decision_id")?.as_str()?.parse().ok()
+    }
+
     pub fn success(id: Option<Value>, result: Value) -> Self {
         Self {
             jsonrpc: "2.0".to_string(),
@@ -279,21 +291,20 @@ async fn handle_sse_post_inner(
         Ok(auth) => auth,
         Err(error) => return rpc_auth_failure(error, request.id),
     };
-    let tenant_id = auth.tenant_id.clone();
+    let owner = SessionOwner::from_auth(&auth);
 
     // Resolve or create session
     let session_id = match params.session_id {
         Some(ref id) => {
-            match state.session_manager.get(id).await {
-                Some(session) if session.tenant_id == tenant_id => {}
-                _ => return StatusCode::FORBIDDEN.into_response(),
+            if !state.session_manager.touch_owned(id, owner) {
+                return StatusCode::FORBIDDEN.into_response();
             }
             id.clone()
         }
         None => {
             // First request (initialize) — create a session
             let id = Uuid::new_v4().to_string();
-            let session = Session::new(id.clone(), tenant_id.clone());
+            let session = Session::owned(id.clone(), owner);
             state.session_manager.create(session).await;
             metrics::update_session_count(state.session_manager.count());
             id
@@ -340,12 +351,21 @@ async fn handle_sse_post_inner(
     // client accepts `text/event-stream`, wrap the JSON-RPC response in an
     // SSE frame; otherwise keep the legacy `application/json` body for
     // back-compat with curl / claude-code CLI callers that omit Accept.
-    if accepts_event_stream(&headers) {
-        return build_sse_single_response(&session_id, &response);
+    let mut resp = if accepts_event_stream(&headers) {
+        build_sse_single_response(&response)
+    } else {
+        Json(&response).into_response()
+    };
+    if let Some(id) = response.decision_header() {
+        resp.headers_mut().insert(DECISION_HEADER, id);
     }
-
-    // Always return Mcp-Session-Id header (required by Streamable HTTP transport)
-    let mut resp = Json(response).into_response();
+    if response
+        .error
+        .as_ref()
+        .is_some_and(|e| e.code == JOURNAL_UNAVAILABLE)
+    {
+        *resp.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+    }
     if let Ok(header_value) = session_id.parse() {
         resp.headers_mut().insert("Mcp-Session-Id", header_value);
     }
@@ -354,23 +374,24 @@ async fn handle_sse_post_inner(
 
 /// Does the client accept `text/event-stream` for this request?
 ///
-/// Parses the `Accept` header as a comma-separated media-range list and
-/// checks for an explicit `text/event-stream` token (case-insensitive,
-/// tolerant of quality values like `;q=0.9`). Wildcards (`*/*`) do NOT
-/// count as acceptance — legacy HTTP clients like curl that send no
-/// Accept (or only `*/*`) keep the pre-existing JSON response so this fix
-/// stays strictly additive.
+/// Requires an explicit `text/event-stream` range in `Accept` and skips
+/// ranges with zero quality. Clients that omit `Accept` or send only
+/// `*/*` keep the JSON response.
 pub fn accepts_event_stream(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .map(|accept| {
-            accept.split(',').any(|media_range| {
-                let mime = media_range.split(';').next().unwrap_or("").trim();
-                mime.eq_ignore_ascii_case("text/event-stream")
+    let Some(accept) = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+
+    accept.split(',').any(|media_range| {
+        let mut parts = media_range.split(';');
+        let mime = parts.next().unwrap_or_default().trim();
+        mime.eq_ignore_ascii_case("text/event-stream")
+            && !parts.any(|param| {
+                param.split_once('=').is_some_and(|(name, value)| {
+                    name.trim().eq_ignore_ascii_case("q") && value.trim().parse::<f64>() == Ok(0.0)
+                })
             })
-        })
-        .unwrap_or(false)
+    })
 }
 
 /// Build the SSE response that carries a single JSON-RPC reply.
@@ -379,7 +400,7 @@ pub fn accepts_event_stream(headers: &HeaderMap) -> bool {
 /// closes the stream. The spec allows — and in fact recommends — closing
 /// after all correlated responses have been sent; clients that need
 /// server-initiated notifications open a long-lived `GET /mcp/sse`.
-fn build_sse_single_response(session_id: &str, response: &JsonRpcResponse) -> Response {
+fn build_sse_single_response(response: &JsonRpcResponse) -> Response {
     let data = serde_json::to_string(response).unwrap_or_else(|e| {
         error!(error = %e, "SSE: failed to serialize JSON-RPC response");
         json!({
@@ -394,18 +415,13 @@ fn build_sse_single_response(session_id: &str, response: &JsonRpcResponse) -> Re
     let one_event: Box<dyn Stream<Item = Result<Event, Infallible>> + Send + Unpin> =
         Box::new(stream::iter(std::iter::once(Ok(event))));
 
-    let mut resp = Sse::new(one_event)
+    Sse::new(one_event)
         .keep_alive(
             axum::response::sse::KeepAlive::new()
                 .interval(Duration::from_secs(15))
                 .text("ping"),
         )
-        .into_response();
-
-    if let Ok(header_value) = session_id.parse() {
-        resp.headers_mut().insert("Mcp-Session-Id", header_value);
-    }
-    resp
+        .into_response()
 }
 
 /// POST /mcp — MCP Streamable HTTP Transport (spec 2025-11-25)
@@ -450,9 +466,9 @@ pub async fn handle_sse_get(
         Err(error) => return error.into_response(),
     };
     let (tx, rx) = mpsc::channel::<Event>(32);
-    if !state.session_manager.register_tenant_channel(
+    if !state.session_manager.register_owned_channel(
         &session_id,
-        &tenant_id,
+        SessionOwner::from_claims(&tenant_id, &claims),
         tx.clone(),
         create_session,
     ) {
@@ -545,7 +561,10 @@ pub async fn handle_sse_delete(
         let tenant = claims
             .tenant_id()
             .expect("request_mcp_identity requires tenant");
-        if state.session_manager.remove_for_tenant(&session_id, tenant) {
+        if state
+            .session_manager
+            .remove_for_owner(&session_id, SessionOwner::from_claims(tenant, &claims))
+        {
             info!(session_id = %session_id, "Session closed");
             metrics::update_session_count(state.session_manager.count());
             StatusCode::NO_CONTENT.into_response()
@@ -629,7 +648,13 @@ async fn handle_batch_request(
     let responses: Vec<JsonRpcResponse> = futures::future::join_all(futures).await;
 
     // Return session ID if we have one
-    let mut resp = Json(responses).into_response();
+    let mut resp = Json(&responses).into_response();
+    for id in responses
+        .iter()
+        .filter_map(JsonRpcResponse::decision_header)
+    {
+        resp.headers_mut().append(DECISION_HEADER, id);
+    }
     if let Some(ref session_id) = params.session_id {
         if let Ok(value) = session_id.parse() {
             resp.headers_mut().insert("Mcp-Session-Id", value);
@@ -679,9 +704,11 @@ async fn process_authenticated_request(
         .clone()
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     if let Some(id) = &params.session_id {
-        match state.session_manager.get(id).await {
-            Some(session) if session.tenant_id == auth.tenant_id => {}
-            _ => return JsonRpcResponse::error(request.id, -32003, "Session tenant mismatch"),
+        if !state
+            .session_manager
+            .touch_owned(id, SessionOwner::from_auth(&auth))
+        {
+            return JsonRpcResponse::error(request.id, -32003, "Session owner mismatch");
         }
     }
     let ctx = identity_context(auth.clone());
@@ -897,6 +924,35 @@ async fn handle_tools_call(
         Some(auth),
     )
     .await;
+    if response.extensions().get::<JournalUnavailable>().is_some() {
+        return JsonRpcResponse::error(
+            request.id.clone(),
+            JOURNAL_UNAVAILABLE,
+            "Decision journal unavailable",
+        );
+    }
+    let id = response
+        .headers()
+        .get(DECISION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let mut reply = tool_call_reply(state, request, session_id, response).await;
+    if let Some(id) = id {
+        if let Some(error) = &mut reply.error {
+            error.data.get_or_insert_with(|| json!({}))["decision_id"] = json!(id);
+        } else if let Some(result) = &mut reply.result {
+            result["_meta"]["decision_id"] = json!(id);
+        }
+    }
+    reply
+}
+
+async fn tool_call_reply(
+    state: &AppState,
+    request: &JsonRpcRequest,
+    session_id: &str,
+    response: Response,
+) -> JsonRpcResponse {
     let status = response.status();
     let request_id = response
         .headers()
@@ -1332,7 +1388,12 @@ mod tests {
     async fn full_sse_queue_does_not_block_authorization_expiry() {
         let sessions = super::super::session::SessionManager::default();
         let (tx, mut rx) = mpsc::channel(1);
-        assert!(sessions.register_tenant_channel("test-session", "test-tenant", tx.clone(), true));
+        assert!(sessions.register_owned_channel(
+            "test-session",
+            SessionOwner::test("test-tenant"),
+            tx.clone(),
+            true
+        ));
         tx.try_send(Event::default().comment("buffered")).unwrap();
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
@@ -1560,6 +1621,34 @@ mod tests {
     fn test_accepts_event_stream_with_q_values() {
         assert!(accepts_event_stream(&accept(
             "application/json;q=0.8, text/event-stream;q=0.9"
+        )));
+    }
+
+    #[test]
+    fn regression_sse_rejects_zero_quality() {
+        assert!(!accepts_event_stream(&accept(
+            "application/json, text/event-stream;q=0"
+        )));
+        assert!(!accepts_event_stream(&accept("text/event-stream;q=0, */*")));
+    }
+
+    #[test]
+    fn regression_sse_rejects_decimal_zero_quality() {
+        assert!(!accepts_event_stream(&accept("text/event-stream;q=0.0")));
+        assert!(!accepts_event_stream(&accept("text/event-stream;q=0.000")));
+    }
+
+    #[test]
+    fn regression_sse_accepts_positive_quality() {
+        assert!(accepts_event_stream(&accept(
+            "application/json;q=0, text/event-stream;q=0.001"
+        )));
+    }
+
+    #[test]
+    fn regression_sse_handles_quality_after_parameters() {
+        assert!(!accepts_event_stream(&accept(
+            "Text/Event-Stream; charset=utf-8; Q = 0"
         )));
     }
 

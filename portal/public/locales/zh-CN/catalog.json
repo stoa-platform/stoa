@@ -1,0 +1,25 @@
+{
+  "title": "API 目录",
+  "subtitle": "浏览和查找可用的 API",
+  "gridView": "网格视图",
+  "listView": "列表视图",
+  "refresh": "刷新",
+  "loadingApis": "正在加载 API…",
+  "failedToLoad": "API 加载失败",
+  "tryAgain": "重试",
+  "noApisFound": "未找到 API",
+  "noApisFiltered": "没有符合当前筛选条件的 API。请尝试调整搜索条件。",
+  "noApisYet": "暂无已发布的 API，请稍后再来查看。",
+  "clearFilters": "清除筛选条件",
+  "matchingFilters": "符合筛选条件",
+  "apiCount": {
+    "zero": "未找到 API",
+    "one": "有 1 个可用的 API",
+    "other": "有 {{count}} 个可用的 API"
+  },
+  "pagination": {
+    "page": "第 {{current}} 页，共 {{total}} 页",
+    "previous": "上一页",
+    "next": "下一页"
+  }
+}

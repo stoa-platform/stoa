@@ -165,7 +165,7 @@ class QuotaUsageRepository:
         total = total_result.scalar_one()
 
         # Paginate
-        query = base_query.order_by(QuotaUsage.request_count_daily.desc())
+        query = base_query.order_by(QuotaUsage.request_count_daily.desc(), QuotaUsage.consumer_id.asc())
         query = query.offset((page - 1) * page_size).limit(page_size)
 
         result = await self.session.execute(query)

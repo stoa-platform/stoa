@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -95,12 +96,12 @@ def _validate_spec_version(spec: dict[str, Any]) -> tuple[str, str]:
     swagger_version = spec.get("swagger")
     if openapi_version:
         version = str(openapi_version)
-        if not version.startswith("3"):
+        if not re.fullmatch(r"3\.[0-9]+\.[0-9]+", version):
             _invalid("openapi_version_unsupported", f"Unsupported OpenAPI version: {version}. Supported: 3.x")
         return "openapi", version
     if swagger_version:
         version = str(swagger_version)
-        if not version.startswith("2"):
+        if version != "2.0":
             _invalid("swagger_version_unsupported", f"Unsupported Swagger version: {version}. Supported: 2.0")
         return "swagger", version
     _invalid("openapi_version_missing", "OpenAPI spec must declare 'openapi' or 'swagger'")

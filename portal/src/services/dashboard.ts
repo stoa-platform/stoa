@@ -27,10 +27,8 @@ async function getStats(): Promise<DashboardStats> {
  * Fallback: aggregate stats from existing endpoints
  */
 async function getFallbackStats(): Promise<DashboardStats> {
-  // Limit requests to avoid loading too much data in fallback mode
-  // We only need counts, not full data
   const [toolsResponse, subscriptionsResponse, usageResponse] = await Promise.allSettled([
-    mcpClient.get('/tools', { params: { limit: 1 } }), // Just need total_count
+    mcpClient.get('/mcp/v1/tools'),
     mcpClient.get('/subscriptions', { params: { page_size: 100 } }), // Reasonable limit for counting
     apiClient.get('/v1/usage/me'),
   ]);
@@ -39,7 +37,9 @@ async function getFallbackStats(): Promise<DashboardStats> {
   let toolsAvailable = 0;
   if (toolsResponse.status === 'fulfilled') {
     const data = toolsResponse.value.data;
-    toolsAvailable = data?.tools?.length || data?.total_count || 0;
+    toolsAvailable = Array.isArray(data)
+      ? data.length
+      : (data?.total_count ?? data?.tools?.length ?? 0);
   }
 
   // Extract subscriptions count

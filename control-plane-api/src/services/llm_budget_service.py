@@ -58,10 +58,10 @@ class LlmBudgetService:
         providers = await self.repo.list_providers_by_tenant(tenant_id)
         return [LlmProviderResponse.model_validate(p) for p in providers]
 
-    async def delete_provider(self, provider_id: uuid.UUID) -> None:
-        """Delete an LLM provider configuration."""
+    async def delete_provider(self, provider_id: uuid.UUID, *, tenant_id: str | None = None) -> None:
+        """Delete a provider, checking ownership when a tenant is supplied."""
         provider = await self.repo.get_provider_by_id(provider_id)
-        if not provider:
+        if not provider or (tenant_id is not None and provider.tenant_id != tenant_id):
             raise ValueError(f"Provider not found: {provider_id}")
         await self.repo.delete_provider(provider)
         logger.info("Deleted LLM provider: id=%s", provider_id)

@@ -154,7 +154,8 @@ export function SubscriptionsList({ subscriptions, isLoading = false }: Subscrip
 
               <Link
                 to={`/servers/${sub.tool_id}`}
-                className="opacity-0 group-hover:opacity-100 transition-opacity p-1 hover:bg-neutral-200 dark:hover:bg-neutral-600 rounded"
+                aria-label={`View ${sub.tool_name} details`}
+                className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity p-1 hover:bg-neutral-200 dark:hover:bg-neutral-600 rounded"
               >
                 <ExternalLink className="w-4 h-4 text-muted" />
               </Link>

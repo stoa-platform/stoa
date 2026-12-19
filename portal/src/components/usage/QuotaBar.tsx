@@ -42,7 +42,7 @@ function getQuotaColor(percent: number): {
 }
 
 export function QuotaBar({ used, limit, label, showPercent = true }: QuotaBarProps) {
-  const percent = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+  const percent = limit > 0 ? Math.min(100, Math.floor((used * 100) / limit)) : 0;
   const colors = getQuotaColor(percent);
 
   return (

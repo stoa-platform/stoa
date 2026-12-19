@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// Copyright 2026 STOA Platform Authors
+// SPDX-License-Identifier: Apache-2.0
 /**
  * i18n key checker for Portal — scans t() calls in source files and validates
  * against locale JSON files across all namespaces.
@@ -14,7 +16,7 @@
  *   --fail-on-missing  Exit with code 1 if any missing keys found (default: warning only)
  */
 
-import { readFileSync, readdirSync, existsSync } from 'fs';
+import { readFileSync, readdirSync, existsSync, realpathSync } from 'fs';
 import { join, resolve } from 'path';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -56,32 +58,21 @@ function collectSourceFiles(dir) {
   return files;
 }
 
-/** Extract static t('key') and t("key") calls from source code */
-function extractKeysFromSource(filePath) {
-  const content = readFileSync(filePath, 'utf-8');
+/** Extract fully qualified keys from static t() calls in one source file. */
+export function extractKeysFromSource(content) {
+  // For a namespace array, useTranslation binds unprefixed keys to the first entry.
+  const hook = content.match(/\buseTranslation\s*\(\s*(?:\[\s*)?(['"`])(?<ns>[\w.-]+)\1\s*[,\])]/);
+  const defaultNs = hook?.groups.ns ?? 'common';
   const keys = new Set();
   // Match t('key.path') and t("key.path") — only static string literals
   // Also match t('ns:key.path') for namespace-prefixed keys
   const regex = /\bt\(\s*['"]([a-zA-Z][a-zA-Z0-9]*(?:[:.][ a-zA-Z][a-zA-Z0-9]*)*)['"]/g;
   let match;
   while ((match = regex.exec(content)) !== null) {
-    keys.add(match[1]);
+    const key = match[1];
+    keys.add(key.includes(':') ? key : `${defaultNs}:${key}`);
   }
   return keys;
-}
-
-/**
- * Resolve a t() key to namespace + dotPath.
- * Examples:
- *   'catalog:title' => { ns: 'catalog', key: 'title' }
- *   'nav.home'      => { ns: 'common', key: 'nav.home' }  (defaultNS)
- */
-function resolveKey(rawKey) {
-  const colonIdx = rawKey.indexOf(':');
-  if (colonIdx > 0) {
-    return { ns: rawKey.slice(0, colonIdx), key: rawKey.slice(colonIdx + 1) };
-  }
-  return { ns: 'common', key: rawKey };
 }
 
 // -- Main ---------------------------------------------------------------------
@@ -106,9 +97,9 @@ function main() {
 
   // 2. Collect all t() keys from source
   const sourceFiles = collectSourceFiles(SRC_DIR);
-  const usedKeys = new Map(); // rawKey => [file, ...]
+  const usedKeys = new Map(); // namespace:key => [file, ...]
   for (const file of sourceFiles) {
-    const keys = extractKeysFromSource(file);
+    const keys = extractKeysFromSource(readFileSync(file, 'utf-8'));
     const relPath = file.replace(ROOT + '/', '');
     for (const key of keys) {
       if (!usedKeys.has(key)) usedKeys.set(key, []);
@@ -118,11 +109,13 @@ function main() {
 
   // 3. Check: every used key exists in base locale (correct namespace)
   const missingInBase = [];
-  for (const [rawKey, files] of usedKeys) {
-    const { ns, key } = resolveKey(rawKey);
+  for (const [qualifiedKey, files] of usedKeys) {
+    const colon = qualifiedKey.indexOf(':');
+    const ns = qualifiedKey.slice(0, colon);
+    const key = qualifiedKey.slice(colon + 1);
     const nsKeys = baseKeysByNs.get(ns);
     if (!nsKeys || !nsKeys.has(key)) {
-      missingInBase.push({ rawKey, ns, key, files });
+      missingInBase.push({ qualifiedKey, ns, files });
     }
   }
 
@@ -131,8 +124,8 @@ function main() {
     console.error(
       `\n${missingInBase.length} key(s) used in source but missing from ${BASE_LOCALE} locale:\n`
     );
-    for (const { rawKey, ns, files } of missingInBase) {
-      console.error(`  ${rawKey} (namespace: ${ns})`);
+    for (const { qualifiedKey, ns, files } of missingInBase) {
+      console.error(`  ${qualifiedKey} (namespace: ${ns})`);
       for (const f of files) console.error(`    -> ${f}`);
     }
   }
@@ -198,4 +191,13 @@ function main() {
   }
 }
 
-main();
+function isEntryPoint() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(import.meta.filename);
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint()) main();

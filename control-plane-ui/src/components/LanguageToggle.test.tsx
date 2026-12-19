@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { LANGUAGE_KEY, loadNamespace } from '../i18n';
 import { LanguageToggle } from './LanguageToggle';
 
@@ -38,21 +38,18 @@ describe('LanguageToggle', () => {
     expect(screen.getByLabelText('Switch language (current: EN)')).toBeInTheDocument();
   });
 
-  it('calls changeLanguage on click', () => {
-    render(<LanguageToggle />);
-    fireEvent.click(screen.getByRole('button'));
-    expect(mockChangeLanguage).toHaveBeenCalledWith('fr');
-  });
-
   it.each([
-    ['en', 'fr'],
-    ['fr', 'en'],
-  ])('loads the common namespace when switching from %s to %s', (current, next) => {
+    ['en', 'EN', 'fr'],
+    ['fr', 'FR', 'zh-CN'],
+    ['zh-CN', 'ZH', 'en'],
+    ['unknown', 'EN', 'en'],
+  ])('loads the common namespace and switches from %s (%s) to %s', async (current, label, next) => {
     mockLanguage = current;
     render(<LanguageToggle />);
 
-    fireEvent.click(screen.getByRole('button'));
+    fireEvent.click(screen.getByRole('button', { name: `Switch language (current: ${label})` }));
 
     expect(loadNamespace).toHaveBeenCalledExactlyOnceWith(next, 'common');
+    await waitFor(() => expect(mockChangeLanguage).toHaveBeenCalledExactlyOnceWith(next));
   });
 });

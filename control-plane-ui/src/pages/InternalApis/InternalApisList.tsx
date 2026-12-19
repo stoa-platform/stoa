@@ -6,7 +6,7 @@
  * Visible to cpi-admin only (RBAC-gated in sidebar).
  */
 
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Search, RefreshCw, CheckCircle2, XCircle, AlertTriangle, Clock } from 'lucide-react';
 import { useToastActions } from '@stoa/shared/components/Toast';
@@ -68,12 +68,17 @@ export function InternalApisList() {
     return items;
   }, [data?.items, searchTerm, statusFilter]);
 
-  const paginatedBackends = useMemo(() => {
-    const start = (page - 1) * PAGE_SIZE;
-    return filteredBackends.slice(start, start + PAGE_SIZE);
-  }, [filteredBackends, page]);
-
   const totalPages = Math.max(1, Math.ceil(filteredBackends.length / PAGE_SIZE));
+  const effectivePage = Math.min(page, totalPages);
+
+  useEffect(() => {
+    if (page !== effectivePage) setPage(effectivePage);
+  }, [page, effectivePage]);
+
+  const paginatedBackends = useMemo(() => {
+    const start = (effectivePage - 1) * PAGE_SIZE;
+    return filteredBackends.slice(start, start + PAGE_SIZE);
+  }, [filteredBackends, effectivePage]);
 
   const handleHealthCheck = useCallback(
     async (backend: ProxyBackendResponse) => {
@@ -298,18 +303,18 @@ export function InternalApisList() {
               </span>
               <div className="flex gap-2">
                 <button
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  disabled={page <= 1}
+                  onClick={() => setPage(effectivePage - 1)}
+                  disabled={effectivePage <= 1}
                   className="px-3 py-1 text-sm border rounded disabled:opacity-50 dark:border-neutral-600 dark:text-neutral-300"
                 >
                   Previous
                 </button>
                 <span className="px-3 py-1 text-sm text-neutral-500 dark:text-neutral-400">
-                  {page} / {totalPages}
+                  {effectivePage} / {totalPages}
                 </span>
                 <button
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  disabled={page >= totalPages}
+                  onClick={() => setPage(effectivePage + 1)}
+                  disabled={effectivePage >= totalPages}
                   className="px-3 py-1 text-sm border rounded disabled:opacity-50 dark:border-neutral-600 dark:text-neutral-300"
                 >
                   Next

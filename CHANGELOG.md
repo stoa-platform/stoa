@@ -16,6 +16,8 @@ changes are covered by the version sections below and by the per-component
 
 ### Changed
 
+- Rework the README first screen: the existing logo, a one-line pitch aligned with the repository description (access control, credential brokering, audit logging), and plainer wording. The local starting point remains the local demo runbook.
+- Add a short "Your first contribution" path to `CONTRIBUTING.md`, a first-response target to `SUPPORT.md`, and replace expired or wrong Discord invite links with `discord.gostoa.dev`.
 - Clarify the public README with the API and agent gateway positioning, a focused access-control quickstart, deployment limits, and current CAB/Labs links.
 - Remove the deprecated configuration value for per-operation tool expansion. Use `STOA_TOOL_EXPANSION_MODE=per-op` to enable it (CAB-2729).
 
@@ -34,6 +36,10 @@ changes are covered by the version sections below and by the per-component
 - Accessibility improvements across the Console and the Developer Portal, including form labels bound to their controls (#2870, #2895).
 
 ### Fixed
+- The gateway now distributes round-robin requests evenly across healthy backends when it skips an unhealthy backend.
+- The Developer Portal now shows an alert when copying credentials fails after service account creation.
+- Aggressive token optimization now preserves both fields when a JSON object contains a long key and its short form, such as `properties` and `props`.
+- The gateway keeps enforcing the last valid OPA policy after a failed reload. Staging and production report ready only when policy enforcement is enabled and a policy is loaded.
 - The MCP catalog, A2A bridge and local agents now check both the requested alias and the canonical tool name against each applicable tool allowlist (CAB-2531).
 - With access logging enabled, the gateway returns `X-Stoa-Request-Id` on `/apis/` requests and records the same ID in the access log.
 - The gateway defaults to `info` logging and honors `STOA_LOG_LEVEL` when `RUST_LOG` does not supply a valid filter (CAB-2917).

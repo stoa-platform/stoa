@@ -14,6 +14,9 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+import pytest
+from fastapi.testclient import TestClient
+
 from src.models.plan import PlanStatus
 
 
@@ -46,11 +49,26 @@ def _make_plan(**overrides):
 
 
 class TestPortalProviderPlans:
-    def test_portal_plans_allows_visible_cross_tenant_provider(self, client_as_other_tenant):
+    @pytest.mark.parametrize(
+        "internal_fields",
+        [
+            {
+                "auto_approve_roles": ["viewer"],
+                "created_by": "provider-admin",
+                "pricing_metadata": {"source": "internal"},
+            },
+            {"auto_approve_roles": None, "created_by": None, "pricing_metadata": None},
+        ],
+        ids=["populated", "null"],
+    )
+    def test_portal_plans_allows_visible_cross_tenant_provider(
+        self, client_as_other_tenant: TestClient, internal_fields: dict[str, object]
+    ) -> None:
         catalog_repo = MagicMock()
         catalog_repo.get_portal_apis = AsyncMock(return_value=([MagicMock()], 1))
+        plan = _make_plan(**internal_fields)
         plan_repo = MagicMock()
-        plan_repo.list_by_tenant = AsyncMock(return_value=([_make_plan()], 1))
+        plan_repo.list_by_tenant = AsyncMock(return_value=([plan], 1))
 
         with (
             patch("src.routers.portal.CatalogRepository", return_value=catalog_repo),
@@ -61,7 +79,12 @@ class TestPortalProviderPlans:
         assert response.status_code == 200
         data = response.json()
         assert data["total"] == 1
-        assert data["items"][0]["slug"] == "portal-standard"
+        assert len(data["items"]) == 1
+        for item in data["items"]:
+            assert item["id"] == str(plan.id)
+            assert item["tenant_id"] == "acme"
+            assert item["slug"] == "portal-standard"
+            assert {"auto_approve_roles", "created_by", "pricing_metadata"}.isdisjoint(item)
         plan_repo.list_by_tenant.assert_awaited_once_with(
             tenant_id="acme",
             status=PlanStatus.ACTIVE,

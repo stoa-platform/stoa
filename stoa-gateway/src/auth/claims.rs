@@ -880,11 +880,30 @@ mod tests {
 
     #[test]
     fn regression_tenant_legacy_requires_explicit_opt_in() {
-        let mut claims = tenant_claims(serde_json::json!({"tenant":"tenant-a"}));
-        assert!(claims.validate_tenant(false).is_err());
+        for legacy in [
+            serde_json::json!("tenant-a"),
+            serde_json::json!(["tenant-a"]),
+        ] {
+            let mut claims = tenant_claims(serde_json::json!({"tenant": legacy}));
+            assert!(matches!(
+                claims.validate_tenant(false),
+                Err(super::super::jwt::JwtError::TenantRequired)
+            ));
+            assert_eq!(claims.tenant_id(), None);
+            claims.validate_tenant(true).unwrap();
+            assert_eq!(claims.tenant_id(), Some("tenant-a"));
+        }
+    }
+
+    #[test]
+    fn regression_legacy_only_admin_remains_unscoped_by_default() {
+        let mut claims = tenant_claims(serde_json::json!({
+            "tenant": "tenant-a",
+            "realm_access": {"roles": ["cpi-admin"]}
+        }));
+        claims.validate_tenant(false).unwrap();
         assert_eq!(claims.tenant_id(), None);
-        claims.validate_tenant(true).unwrap();
-        assert_eq!(claims.tenant_id(), Some("tenant-a"));
+        assert!(crate::auth::tenant::require_tenant(&claims).is_err());
     }
 
     #[test]

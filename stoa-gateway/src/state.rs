@@ -28,6 +28,7 @@ use crate::mcp::tools::ToolRegistry;
 use crate::memory::MemoryMonitor;
 use crate::metering::{KafkaConfig, MeteringProducer, MeteringProducerConfig};
 use crate::observability::SnapshotStore;
+use crate::policy::source_rights::SourceRightsContext;
 use crate::policy::{PolicyDecision, PolicyEngine, PolicyEngineConfig, PolicyInput};
 #[cfg(feature = "pingora")]
 use crate::proxy::pingora_pool::PingoraPool;
@@ -52,6 +53,7 @@ use crate::uac::{Action, ContractRegistry};
 #[derive(Clone)]
 pub struct AppState {
     pub config: Config,
+    pub(crate) decision_journal: Option<Arc<crate::audit::decision_journal::DecisionJournal>>,
     /// Timestamp when the gateway process started (for uptime tracking)
     pub start_time: Instant,
     pub tool_registry: Arc<ToolRegistry>,
@@ -63,6 +65,7 @@ pub struct AppState {
     /// OAuth2 subscription validator — validates JWT azp claim against active subscriptions
     pub subscription_validator: Arc<SubscriptionValidator>,
     pub uac_enforcer: Arc<UacEnforcer>,
+    pub(crate) source_rights_trust: Option<Arc<PolicyTrustStore>>,
     pub control_plane: Option<Arc<ToolProxyClient>>,
     pub route_registry: Arc<RouteRegistry>,
     pub policy_registry: Arc<PolicyRegistry>,
@@ -183,6 +186,22 @@ impl AppState {
     }
 
     pub fn with_memory_monitor(config: Config, memory_monitor: MemoryMonitor) -> Self {
+        Self::try_with_memory_monitor(config, memory_monitor)
+            .expect("Invalid decision signing configuration")
+    }
+
+    pub fn try_with_memory_monitor(
+        config: Config,
+        memory_monitor: MemoryMonitor,
+    ) -> Result<Self, &'static str> {
+        let policy_trust = config
+            .policy_trust_jwks_file
+            .as_deref()
+            .map(PolicyTrustStore::open);
+        let decision_journal = crate::audit::decision_journal::DecisionJournal::from_config(
+            &config,
+            policy_trust.as_deref(),
+        )?;
         let tool_registry = Arc::new(ToolRegistry::new());
         let session_manager = Arc::new(SessionManager::new(config.mcp_session_ttl_minutes));
         let rate_limiter = Arc::new(RateLimiter::new(&config));
@@ -527,10 +546,13 @@ impl AppState {
             .unwrap_or_default();
 
         // OAuth2 subscription validator — reuses shared HTTP client (Council adj #6)
-        let subscription_validator = Arc::new(SubscriptionValidator::new(
+        let mut subscription_validator = SubscriptionValidator::new(
             config.control_plane_url.clone().unwrap_or_default(),
             http_client.clone(),
-        ));
+        );
+        if let Some(key) = &config.control_plane_api_key {
+            subscription_validator = subscription_validator.with_api_key(key.clone());
+        }
 
         // Keycloak admin token cache: 4-min TTL, max 64 entries (CAB-1542)
         let admin_token_cache = moka::sync::Cache::builder()
@@ -619,7 +641,10 @@ impl AppState {
         // Tenant tool permissions require a valid signed policy and a pinned trust set.
         // Supports either a Control Plane HTTP endpoint or a local directory of signed
         // `<tenant_id>.jws` artifacts for autonomous mode.
-        let policy_trust = config.policy_trust_jwks_file.as_deref();
+        let source_rights_trust = config
+            .source_rights_jwks_file
+            .as_deref()
+            .map(PolicyTrustStore::open);
         let tool_permissions = if let Some(dir) = config
             .policy_local_artifacts_dir
             .as_deref()
@@ -633,7 +658,7 @@ impl AppState {
                 ToolPermissionService::new(http_client.clone(), "", Duration::from_secs(60))
                     .with_local_artifacts_dir(dir)
                     .with_policy_identity(&config.policy_expected_issuer, &config.policy_audience)
-                    .with_trust_store(policy_trust.map(PolicyTrustStore::open)),
+                    .with_trust_store(policy_trust.clone()),
             ))
         } else {
             control_plane_url
@@ -651,7 +676,7 @@ impl AppState {
                             &config.policy_expected_issuer,
                             &config.policy_audience,
                         )
-                        .with_trust_store(policy_trust.map(PolicyTrustStore::open)),
+                        .with_trust_store(policy_trust.clone()),
                     )
                 })
         };
@@ -696,7 +721,7 @@ impl AppState {
                         floor_dir,
                         &config.policy_expected_issuer,
                         &config.policy_audience,
-                        policy_trust.map(PolicyTrustStore::open),
+                        policy_trust,
                     )
                     .with_allowed_tenants(config.policy_boot_tenants.iter().cloned()),
                 )
@@ -734,7 +759,8 @@ impl AppState {
 
         let start_time = Instant::now();
 
-        Self {
+        Ok(Self {
+            decision_journal,
             config,
             start_time,
             tool_registry,
@@ -742,8 +768,9 @@ impl AppState {
             pending_requests: Arc::new(PendingRequestTracker::new()),
             rate_limiter,
             api_key_validator,
-            subscription_validator,
+            subscription_validator: Arc::new(subscription_validator),
             uac_enforcer,
+            source_rights_trust,
             control_plane,
             route_registry,
             policy_registry,
@@ -796,12 +823,13 @@ impl AppState {
                 tracing::info!("Pingora connection pool initialized (shared cross-worker)");
                 Some(Arc::new(pool))
             },
-        }
+        })
     }
 
     pub fn policy_ready(&self) -> bool {
+        let policy = self.uac_enforcer.policy_engine();
         !is_regulated_profile(self.config.environment)
-            || self.uac_enforcer.policy_engine().is_enabled()
+            || (policy.is_enabled() && policy.is_loaded())
     }
 
     /// True when running in dev mode without a Control Plane or startup policy tenants.
@@ -1064,6 +1092,17 @@ impl UacEnforcer {
         tool_name: &str,
         action: Action,
     ) -> Result<(), String> {
+        self.check_with_source_rights(caller, tenant_id, tool_name, action, None)
+    }
+
+    pub(crate) fn check_with_source_rights(
+        &self,
+        caller: PolicyCallerCtx,
+        tenant_id: &str,
+        tool_name: &str,
+        action: Action,
+        source_rights: Option<SourceRightsContext>,
+    ) -> Result<(), String> {
         let mut input = PolicyInput::new(
             caller.user_id,
             caller.user_email,
@@ -1075,6 +1114,7 @@ impl UacEnforcer {
         );
 
         input.resource_tenant_id = caller.resource_tenant_id;
+        input.source_rights = source_rights;
 
         match self.policy_engine.evaluate(&input) {
             PolicyDecision::Allow => Ok(()),
@@ -1087,7 +1127,50 @@ impl UacEnforcer {
 mod tests {
     use super::*;
     use crate::config::Environment;
+    use serde_json::Value;
     use std::io::Write;
+
+    async fn mock_validation(server: &wiremock::MockServer, route: &str, body: Value) -> AppState {
+        use wiremock::matchers::{body_json, header, method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/subscriptions/{route}")))
+            .and(header("X-Gateway-Key", "gateway-service"))
+            .and(body_json(body))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "valid": true, "tenant_id": "demo", "subscription_id": "sub",
+                "oauth_client_id": "consumer", "api_id": "orders", "expires_at": null
+            })))
+            .expect(1)
+            .mount(server)
+            .await;
+        AppState::new(Config {
+            standalone: false,
+            control_plane_url: Some(server.uri()),
+            control_plane_api_key: Some("gateway-service".into()),
+            ..Config::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn regression_validate_key_sends_gateway_key() {
+        let server = wiremock::MockServer::start().await;
+        let consumer_key = "consumer-key";
+        let body = serde_json::json!({"api_key": consumer_key});
+        let state = mock_validation(&server, "validate-key", body).await;
+        let validator = state.api_key_validator;
+        validator.validate("consumer-key").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn regression_validate_subscription_sends_gateway_key() {
+        let server = wiremock::MockServer::start().await;
+        let body = serde_json::json!({"oauth_client_id": "consumer", "api_id": "orders"});
+        let state = mock_validation(&server, "validate-subscription", body).await;
+        let validator = state.subscription_validator;
+        validator.validate("consumer", "orders").await.unwrap();
+    }
 
     fn make_disabled_enforcer() -> UacEnforcer {
         let engine = PolicyEngine::new(PolicyEngineConfig {
@@ -1139,6 +1222,7 @@ mod tests {
     fn regression_gateway_allows_policy_disabled_only_in_dev_profile() {
         let dev_engine = AppState::new(config_with_policy(Environment::Dev, false));
         assert!(!dev_engine.uac_enforcer.policy_engine().is_enabled());
+        assert!(dev_engine.policy_ready());
 
         let prod_result = std::panic::catch_unwind(|| {
             AppState::new(config_with_policy(Environment::Prod, false));

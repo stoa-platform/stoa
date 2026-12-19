@@ -5,7 +5,7 @@
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
 from unittest.mock import Mock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
@@ -198,3 +198,29 @@ async def test_regression_cab_2830_list_by_tenant_paginates_todays_usage_in_dail
     assert [usage.consumer_id for usage in first_page] == [highest, middle]
     assert [usage.consumer_id for usage in second_page] == [lowest]
     assert first_total == second_total == 3
+
+
+async def test_regression_quota_pagination_stable_on_equal_daily_counts(
+    quota_session: AsyncSession, frozen_today: date
+) -> None:
+    consumer_ids = [UUID(f"aaaaaaaa-aaaa-4aaa-8aaa-{i:012d}") for i in (1, 2, 3)]
+    quota_session.add_all(
+        QuotaUsage(
+            consumer_id=consumer_id,
+            tenant_id="acme",
+            period_start_daily=frozen_today,
+            period_start_monthly=frozen_today.replace(day=1),
+            request_count_daily=10,
+        )
+        for consumer_id in reversed(consumer_ids)
+    )
+    await quota_session.commit()
+    repository = QuotaUsageRepository(quota_session)
+
+    first_page, first_total = await repository.list_by_tenant("acme", page=1, page_size=2)
+    second_page, second_total = await repository.list_by_tenant("acme", page=2, page_size=2)
+
+    assert first_total == second_total == 3
+    assert [usage.consumer_id for usage in first_page] == consumer_ids[:2]
+    assert [usage.consumer_id for usage in second_page] == consumer_ids[2:]
+    assert len({usage.consumer_id for usage in first_page + second_page}) == 3

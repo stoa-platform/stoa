@@ -30,13 +30,15 @@ use crate::control_plane::{
 use crate::federation::context::allows_tool_call as federation_allows_tool_call;
 use crate::federation::FederationCache;
 use crate::guardrails::{GuardrailMetricDecision, GuardrailMetricEvent, GuardrailPolicyStore};
-use crate::mcp::tools::{Tool, ToolContext, ToolDefinition, ToolRegistry};
+use crate::mcp::tools::{record_tool_result, Tool, ToolContext, ToolDefinition, ToolRegistry};
+use crate::mcp::{elicitation, pending_requests::ServerRequestResult};
 use crate::metering::{
     cost::compute_cost, ErrorSnapshot, EventStatus, GatewaySnapshot, MeteringProducerTrait,
     ToolCallEvent,
 };
 use crate::metrics;
 use crate::optimization::{OptimizationLevel, OptimizationSettings, TokenOptimizer};
+use crate::policy::source_rights::{self, SourceRightsContext};
 use crate::resilience::{CircuitBreaker, FallbackAuthorizer, FallbackCaller};
 use crate::state::{AppState, PolicyCallerCtx, UacEnforcer};
 use crate::uac::Action;
@@ -187,15 +189,16 @@ pub(crate) fn check_tool_policy(
     tool: &dyn Tool,
     ctx: &ToolContext,
 ) -> Result<(), String> {
-    check_tool_policy_with(&state.uac_enforcer, tool, ctx)
+    check_tool_policy_with(&state.uac_enforcer, tool, ctx, None)
 }
 
 fn check_tool_policy_with(
     enforcer: &UacEnforcer,
     tool: &dyn Tool,
     ctx: &ToolContext,
+    source_rights: Option<SourceRightsContext>,
 ) -> Result<(), String> {
-    enforcer.check_with_context(
+    enforcer.check_with_source_rights(
         PolicyCallerCtx {
             resource_tenant_id: tool.tenant_id().map(str::to_string),
             user_id: ctx.user_id.clone(),
@@ -206,6 +209,7 @@ fn check_tool_policy_with(
         &ctx.tenant_id,
         tool.name(),
         tool.required_action(),
+        source_rights,
     )
 }
 
@@ -455,7 +459,7 @@ impl ToolCatalogAuthorization {
                 canonical,
             )
             && require_admin_action(ctx.admin_authorization, tool.required_action()).is_ok()
-            && check_tool_policy_with(&self.uac_enforcer, tool, ctx).is_ok()
+            && check_tool_policy_with(&self.uac_enforcer, tool, ctx, None).is_ok()
     }
 }
 
@@ -473,6 +477,10 @@ impl FallbackAuthorizer for FallbackRequestAuthorizer<'_> {
         tool: &dyn Tool,
         ctx: &ToolContext,
     ) -> Result<(), String> {
+        // Approval of the primary operation never covers an alternate target.
+        if tool.requires_human_approval() {
+            return Err("Human approval required".into());
+        }
         self.auth
             .check_tool_allowlists(self.state, requested, tool.name())
             .await?;
@@ -614,6 +622,17 @@ pub struct RestToolInvokeRequest {
     pub arguments: Value,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum InvokeMessage {
+    Call(RestToolInvokeRequest),
+    Reply {
+        jsonrpc: String,
+        id: String,
+        result: Value,
+    },
+}
+
 // === Handlers ===
 
 /// GET /mcp/v1/tools — REST-style tool listing (no body required)
@@ -682,8 +701,29 @@ pub async fn mcp_rest_tools_list(
 pub async fn mcp_rest_tools_invoke(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(request): Json<RestToolInvokeRequest>,
+    Json(request): Json<InvokeMessage>,
 ) -> impl IntoResponse {
+    let request = match request {
+        InvokeMessage::Call(request) => request,
+        InvokeMessage::Reply {
+            jsonrpc,
+            id,
+            result,
+        } => {
+            let auth = match extract_auth_context(&state, &headers).await {
+                Ok(auth) => auth,
+                Err(error) => return auth_failure(error),
+            };
+            let key = elicitation::correlation(&state, &headers, &auth, &id);
+            let result = ServerRequestResult::Success(result);
+            let accepted = jsonrpc == "2.0"
+                && key.is_some_and(|(id, key)| state.pending_requests.resolve(&id, &key, result));
+            if accepted {
+                return StatusCode::ACCEPTED.into_response();
+            }
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    };
     // Delegate to the existing mcp_tools_call pipeline via internal conversion
     let call_request = ToolsCallRequest {
         name: request.tool,
@@ -759,14 +799,110 @@ fn record_span_status(code: u16) {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct JournalUnavailable;
+
+pub(super) const DECISION_HEADER: &str = "x-stoa-decision-id";
+
+/// Consumed once at the final admission or denial, including cache hits.
+struct ToolDecision<'a> {
+    state: &'a AppState,
+    auth: &'a AuthContext,
+    request: &'a ToolsCallRequest,
+    policy_version: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct DecisionMeta {
+    decision_id: uuid::Uuid,
+}
+
+#[derive(Serialize)]
+struct DecisionResponse<T> {
+    #[serde(flatten)]
+    body: T,
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    meta: Option<DecisionMeta>,
+}
+
+impl<T: Serialize> IntoResponse for DecisionResponse<T> {
+    fn into_response(self) -> Response {
+        let id = self.meta.as_ref().map(|m| m.decision_id);
+        let mut response = Json(self).into_response();
+        if let Some(id) = id {
+            response.headers_mut().insert(
+                DECISION_HEADER,
+                id.to_string().parse().expect("UUID header"),
+            );
+        }
+        response
+    }
+}
+
+impl ToolDecision<'_> {
+    async fn record(self, reason: Option<&'static str>) -> std::io::Result<Option<DecisionMeta>> {
+        use crate::audit::decision_journal::{args_sha256, DecisionRecord};
+        use crate::audit::AuditDecision;
+
+        let Some(journal) = &self.state.decision_journal else {
+            return Ok(None);
+        };
+        let decision_id = uuid::Uuid::new_v4();
+        let auth = self.auth;
+        journal
+            .append(DecisionRecord {
+                schema_version: 1,
+                decision_id,
+                occurred_at: chrono::Utc::now(),
+                outcome: if reason.is_some() {
+                    AuditDecision::Deny
+                } else {
+                    AuditDecision::Allow
+                },
+                reason: reason.map(str::to_owned),
+                tenant_id: auth.tenant_id.clone(),
+                user: auth.user_id.clone().unwrap_or_default(),
+                client: auth.consumer_id.clone(),
+                delegation_chain: auth
+                    .master_account_id
+                    .iter()
+                    .chain(&auth.sub_account_id)
+                    .cloned()
+                    .collect(),
+                tool: self.request.name.clone(),
+                args_sha256: args_sha256(self.request.arguments.clone())?,
+                policy_version: self.policy_version,
+            })
+            .await?;
+        Ok(Some(DecisionMeta { decision_id }))
+    }
+
+    async fn deny(
+        self,
+        reason: &'static str,
+        status: StatusCode,
+        text: impl Into<String>,
+    ) -> std::io::Result<Response> {
+        let body = ToolsCallResponse {
+            content: vec![ToolContent::Text { text: text.into() }],
+            is_error: Some(true),
+        };
+        Ok((
+            status,
+            DecisionResponse {
+                body,
+                meta: self.record(Some(reason)).await?,
+            },
+        )
+            .into_response())
+    }
+}
+
 /// Helper to add rate limit headers to a response.
 fn with_rate_limit_headers(
-    status: StatusCode,
-    body: Json<ToolsCallResponse>,
+    mut response: Response,
     rate_result: &crate::rate_limit::RateLimitResult,
 ) -> Response {
-    let mut response = (status, body).into_response();
-
     // Add rate limit headers
     for (key, value) in rate_result.headers() {
         if let Ok(header_value) = HeaderValue::from_str(&value) {
@@ -828,8 +964,17 @@ pub(super) async fn mcp_tools_call_with_auth(
     auth: Option<AuthContext>,
 ) -> Response {
     let request_id = request_id(&headers);
-    let mut response =
-        mcp_tools_call_inner(state, headers, request, auth, request_id.clone()).await;
+    let mut response = mcp_tools_call_inner(state, headers, request, auth, request_id.clone())
+        .await
+        .unwrap_or_else(|err| {
+            error!(error = %err, "Failed to persist MCP decision");
+            let mut response = auth_failure((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Decision journal unavailable",
+            ));
+            response.extensions_mut().insert(JournalUnavailable);
+            response
+        });
     if let Ok(value) = HeaderValue::from_str(&request_id) {
         response.headers_mut().insert("x-request-id", value);
     }
@@ -843,7 +988,7 @@ async fn mcp_tools_call_inner(
     request: ToolsCallRequest,
     auth: Option<AuthContext>,
     request_id: String,
-) -> Response {
+) -> std::io::Result<Response> {
     let start = Instant::now();
     let request_size = serde_json::to_string(&request.arguments)
         .map(|s| s.len() as u64)
@@ -854,8 +999,14 @@ async fn mcp_tools_call_inner(
         Some(auth) => auth,
         None => match extract_auth_context(&state, &headers).await {
             Ok(auth) => auth,
-            Err(error) => return auth_failure(error),
+            Err(error) => return Ok(auth_failure(error)),
         },
+    };
+    let mut decision = ToolDecision {
+        state: &state,
+        auth: &auth,
+        request: &request,
+        policy_version: None,
     };
     let t_auth = start.elapsed();
     let deployment_mode = state.config.gateway_mode.to_string();
@@ -893,13 +1044,18 @@ async fn mcp_tools_call_inner(
             "trust_set_not_loaded",
         );
         let message = format!("Tool '{}' is not allowed for this tenant", request.name);
-        return auth_failure((StatusCode::FORBIDDEN, message));
+        return decision
+            .deny("trust_set_not_loaded", StatusCode::FORBIDDEN, message)
+            .await;
     }
 
     // Get tool from registry (CAB-1558: skip sync refresh if cache was ever loaded)
     let visible_to_caller = |tool: &Arc<dyn Tool>| {
-        if let Some(owner) = tool.tenant_id().filter(|id| *id != auth.tenant_id) {
-            warn!(tool = tool.name(), caller = %auth.tenant_id, owner, "Tenant mismatch");
+        if tool
+            .tenant_id()
+            .is_some_and(|id| id != auth.tenant_id.as_str())
+        {
+            warn!(tool = tool.name(), caller = %auth.tenant_id, "Tenant mismatch");
             return false;
         }
         true
@@ -964,16 +1120,13 @@ async fn mcp_tools_call_inner(
                             response: 0,
                         },
                     );
-                    return (
-                        StatusCode::NOT_FOUND,
-                        Json(ToolsCallResponse {
-                            content: vec![ToolContent::Text {
-                                text: format!("Tool '{}' not found", request.name),
-                            }],
-                            is_error: Some(true),
-                        }),
-                    )
-                        .into_response();
+                    return decision
+                        .deny(
+                            "tool_not_found",
+                            StatusCode::NOT_FOUND,
+                            format!("Tool '{}' not found", request.name),
+                        )
+                        .await;
                 }
             } else {
                 warn!(tool = %request.name, "Tool not found (cache loaded, no sync refresh)");
@@ -999,16 +1152,13 @@ async fn mcp_tools_call_inner(
                         response: 0,
                     },
                 );
-                return (
-                    StatusCode::NOT_FOUND,
-                    Json(ToolsCallResponse {
-                        content: vec![ToolContent::Text {
-                            text: format!("Tool '{}' not found", request.name),
-                        }],
-                        is_error: Some(true),
-                    }),
-                )
-                    .into_response();
+                return decision
+                    .deny(
+                        "tool_not_found",
+                        StatusCode::NOT_FOUND,
+                        format!("Tool '{}' not found", request.name),
+                    )
+                    .await;
             }
         }
     };
@@ -1048,16 +1198,13 @@ async fn mcp_tools_call_inner(
                     response: 0,
                 },
             );
-            return (
-                StatusCode::FORBIDDEN,
-                Json(ToolsCallResponse {
-                    content: vec![ToolContent::Text {
-                        text: format!("Tool '{}' not allowed for this sub-account", request.name),
-                    }],
-                    is_error: Some(true),
-                }),
-            )
-                .into_response();
+            return decision
+                .deny(
+                    "federation_denied",
+                    StatusCode::FORBIDDEN,
+                    format!("Tool '{}' not allowed for this sub-account", request.name),
+                )
+                .await;
         }
     }
 
@@ -1100,16 +1247,13 @@ async fn mcp_tools_call_inner(
                 response: 0,
             },
         );
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(ToolsCallResponse {
-                content: vec![ToolContent::Text {
-                    text: "Rate limit exceeded".to_string(),
-                }],
-                is_error: Some(true),
-            }),
-        )
-            .into_response();
+        return decision
+            .deny(
+                "rate_limited",
+                StatusCode::TOO_MANY_REQUESTS,
+                "Rate limit exceeded",
+            )
+            .await;
     }
     record_mcp_guardrail_metric_event(
         &deployment_mode,
@@ -1130,25 +1274,46 @@ async fn mcp_tools_call_inner(
             tool = %request.name,
             "Tool execution blocked by GuardrailPolicy allowlist"
         );
-        return (
-            StatusCode::FORBIDDEN,
-            Json(ToolsCallResponse {
-                content: vec![ToolContent::Text {
-                    text: format!("Tool '{}' is not permitted for this tenant", request.name),
-                }],
-                is_error: Some(true),
-            }),
-        )
-            .into_response();
+        return decision
+            .deny(
+                "tool_not_permitted",
+                StatusCode::FORBIDDEN,
+                format!("Tool '{}' is not permitted for this tenant", request.name),
+            )
+            .await;
     }
 
     // Tenant tool permission check (replaces circular CP-API proxy)
     // Fetches permissions from CP-API and caches locally (60s TTL).
     // Fail-closed: only fresh explicit allow entries can execute, on both
     // the requested name and the canonical tool it resolved to.
-    let permission =
-        check_tool_permission(&state, &auth.tenant_id, &request.name, tool.name()).await;
-    if permission == Err(StatusCode::FORBIDDEN) {
+    let Some(permissions) = &state.tool_permissions else {
+        record_tool_denial(
+            &auth,
+            &request.name,
+            &request_id,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "Tenant tool permissions unavailable",
+        );
+        return decision
+            .deny(
+                "permissions_unavailable",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Tenant tool permissions unavailable",
+            )
+            .await;
+    };
+    let (denial, version) = permissions
+        .tool_call_decision(
+            &auth.tenant_id,
+            state.config.mcp_tool_server_id(tool.name()),
+            &request.name,
+            tool.name(),
+        )
+        .await;
+    decision.policy_version = version;
+    if let Some(denial) = denial {
         warn!(
             tenant = %auth.tenant_id,
             tool = %request.name,
@@ -1161,37 +1326,13 @@ async fn mcp_tools_call_inner(
             start.elapsed().as_secs_f64(),
             &auth.consumer_id,
         );
-        return (
-            StatusCode::FORBIDDEN,
-            Json(ToolsCallResponse {
-                content: vec![ToolContent::Text {
-                    text: format!("Tool '{}' is not allowed for this tenant", request.name),
-                }],
-                is_error: Some(true),
-            }),
-        )
-            .into_response();
-    }
-
-    if permission == Err(StatusCode::SERVICE_UNAVAILABLE) {
-        record_tool_denial(
-            &auth,
-            &request.name,
-            &request_id,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "unavailable",
-            "Tenant tool permissions unavailable",
-        );
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(ToolsCallResponse {
-                content: vec![ToolContent::Text {
-                    text: "Tenant tool permissions unavailable".to_string(),
-                }],
-                is_error: Some(true),
-            }),
-        )
-            .into_response();
+        return decision
+            .deny(
+                denial.as_str(),
+                StatusCode::FORBIDDEN,
+                format!("Tool '{}' is not allowed for this tenant", request.name),
+            )
+            .await;
     }
 
     // CAB-707: Guardrails check (PII + prompt injection)
@@ -1268,21 +1409,19 @@ async fn mcp_tools_call_inner(
                 "guardrail",
                 &reason,
             );
-            let mut resp = (
-                StatusCode::BAD_REQUEST,
-                Json(ToolsCallResponse {
-                    content: vec![ToolContent::Text {
-                        text: format!("Request blocked: {reason}"),
-                    }],
-                    is_error: Some(true),
-                }),
-            )
-                .into_response();
+            drop(_guardrails_span);
+            let mut resp = decision
+                .deny(
+                    "guardrail",
+                    StatusCode::BAD_REQUEST,
+                    format!("Request blocked: {reason}"),
+                )
+                .await?;
             resp.headers_mut().insert(
                 "x-stoa-guardrail",
                 axum::http::HeaderValue::from_static("blocked"),
             );
-            return resp;
+            return Ok(resp);
         }
     };
     drop(_guardrails_span);
@@ -1299,16 +1438,13 @@ async fn mcp_tools_call_inner(
                     remaining_secs = remaining_secs,
                     "Token budget exceeded — request rejected"
                 );
-                return (
-                    StatusCode::TOO_MANY_REQUESTS,
-                    Json(ToolsCallResponse {
-                        content: vec![ToolContent::Text {
-                            text: format!("Token budget exceeded. Resets in {remaining_secs}s."),
-                        }],
-                        is_error: Some(true),
-                    }),
-                )
-                    .into_response();
+                return decision
+                    .deny(
+                        "token_budget_exceeded",
+                        StatusCode::TOO_MANY_REQUESTS,
+                        format!("Token budget exceeded. Resets in {remaining_secs}s."),
+                    )
+                    .await;
             }
             crate::guardrails::BudgetStatus::Warning { pct } => {
                 warn!(
@@ -1343,16 +1479,13 @@ async fn mcp_tools_call_inner(
                 start.elapsed().as_secs_f64(),
                 &auth.consumer_id,
             );
-            return (
-                StatusCode::TOO_MANY_REQUESTS,
-                Json(ToolsCallResponse {
-                    content: vec![ToolContent::Text {
-                        text: "Department budget exceeded. Contact your administrator.".to_string(),
-                    }],
-                    is_error: Some(true),
-                }),
-            )
-                .into_response();
+            return decision
+                .deny(
+                    "department_budget_exceeded",
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Department budget exceeded. Contact your administrator.",
+                )
+                .await;
         }
     }
 
@@ -1402,20 +1535,26 @@ async fn mcp_tools_call_inner(
     // Phase 2: OPA policy evaluation with real scopes/roles
     let required_action = tool.required_action();
     if let Err(reason) = require_admin_action(auth.admin_authorization, required_action) {
-        return (
+        return Ok((
             StatusCode::UNAUTHORIZED,
             [(
                 "WWW-Authenticate",
                 "Bearer error=\"insufficient_user_authentication\"",
             )],
-            Json(serde_json::json!({"error": reason})),
+            DecisionResponse {
+                body: serde_json::json!({"error": reason}),
+                meta: decision
+                    .record(Some("admin_authorization_required"))
+                    .await?,
+            },
         )
-            .into_response();
+            .into_response());
     }
 
     let _opa_span = tracing::info_span!("policy.opa", otel.kind = "internal").entered();
     let t_policy_start = Instant::now();
-    if let Err(e) = check_tool_policy(&state, tool.as_ref(), &ctx) {
+    let rights = source_rights::context(state.source_rights_trust.as_deref(), &headers, &arguments);
+    if let Err(e) = check_tool_policy_with(&state.uac_enforcer, tool.as_ref(), &ctx, rights) {
         let t_gateway = start.elapsed().as_millis() as u64;
         warn!(
             tool = %request.name,
@@ -1439,19 +1578,39 @@ async fn mcp_tools_call_inner(
                 response: 0,
             },
         );
-        return (
-            StatusCode::FORBIDDEN,
-            Json(ToolsCallResponse {
-                content: vec![ToolContent::Text {
-                    text: format!("Permission denied: {}", e),
-                }],
-                is_error: Some(true),
-            }),
-        )
-            .into_response();
+        drop(_opa_span);
+        return decision
+            .deny(
+                "policy_denied",
+                StatusCode::FORBIDDEN,
+                format!("Permission denied: {}", e),
+            )
+            .await;
     }
     let t_policy = t_policy_start.elapsed();
     drop(_opa_span);
+
+    let mut approval = None;
+    if tool.requires_human_approval() {
+        approval = elicitation::request_approval(
+            &state,
+            &headers,
+            &auth,
+            tool.name(),
+            required_action,
+            &arguments,
+        )
+        .await;
+        if approval.is_none() {
+            return decision
+                .deny(
+                    "approval_required",
+                    StatusCode::FORBIDDEN,
+                    "Human approval required",
+                )
+                .await;
+        }
+    }
 
     // Phase 6: Check semantic cache for read-only tools
     let annotations = tool.definition().annotations;
@@ -1474,6 +1633,7 @@ async fn mcp_tools_call_inner(
         ))
         .await;
         if let Some(cached) = cache_result {
+            let meta = decision.record(None).await?;
             let t_gateway_ms = (t_auth + t_policy).as_millis() as u64;
             metrics::record_tool_call(
                 &request.name,
@@ -1499,19 +1659,18 @@ async fn mcp_tools_call_inner(
             );
             let text = serde_json::to_string_pretty(&cached.result)
                 .unwrap_or_else(|_| cached.result.to_string());
-            return (
-                StatusCode::OK,
-                Json(ToolsCallResponse {
+            return Ok(DecisionResponse {
+                meta,
+                body: ToolsCallResponse {
                     content: vec![ToolContent::Text { text }],
                     is_error: None,
-                }),
-            )
-                .into_response();
+                },
+            }
+            .into_response());
         }
     }
 
-    // CAB-1317: Per-tool circuit breaker — fast-fail if tool backend is unhealthy
-    let tool_cb_key = format!("tool:{}", request.name);
+    let tool_cb_key = tool.circuit_breaker_key(&ctx);
     let tool_cb = state.circuit_breakers.get_or_create(&tool_cb_key);
     let cb_allowed = {
         let _cb_span =
@@ -1537,19 +1696,17 @@ async fn mcp_tools_call_inner(
             0.0,
             &auth.consumer_id,
         );
-        return with_rate_limit_headers(
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(ToolsCallResponse {
-                content: vec![ToolContent::Text {
-                    text: format!(
-                        "Tool '{}' is temporarily unavailable (circuit breaker open)",
-                        request.name
-                    ),
-                }],
-                is_error: Some(true),
-            }),
-            &rate_result,
-        );
+        let response = decision
+            .deny(
+                "circuit_open",
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!(
+                    "Tool '{}' is temporarily unavailable (circuit breaker open)",
+                    request.name
+                ),
+            )
+            .await?;
+        return Ok(with_rate_limit_headers(response, &rate_result));
     }
 
     // Record circuit breaker state as span attribute (CAB-1997)
@@ -1558,15 +1715,16 @@ async fn mcp_tools_call_inner(
         if cb_allowed { "closed" } else { "open" },
     );
 
+    // Admission must be durable before any upstream side effect.
+    let meta = decision.record(None).await?;
+
     // Execute tool (measure backend time separately)
     let t_backend_start = Instant::now();
-    let primary_result = tool.execute(arguments.clone(), &ctx).await;
+    let primary_result = tool
+        .execute_with_approval(arguments.clone(), &ctx, approval)
+        .await;
 
-    // Record success/failure on per-tool circuit breaker
-    match &primary_result {
-        Ok(_) => tool_cb.record_success(),
-        Err(_) => tool_cb.record_failure(),
-    }
+    record_tool_result(&tool_cb, &primary_result);
 
     // CAB-708: Fallback chain — try alternate providers if primary failed.
     // Each target is authorized like the primary call before it runs.
@@ -1697,21 +1855,21 @@ async fn mcp_tools_call_inner(
                 );
             }
 
-            let mut resp = (
-                StatusCode::OK,
-                Json(ToolsCallResponse {
+            let mut resp = DecisionResponse {
+                meta,
+                body: ToolsCallResponse {
                     content,
                     is_error: result.is_error,
-                }),
-            )
-                .into_response();
+                },
+            }
+            .into_response();
             // CAB-1752: Add guardrail audit header when PII was detected/flagged
             if let Some(action) = guardrail_action {
                 if let Ok(val) = axum::http::HeaderValue::from_str(action) {
                     resp.headers_mut().insert("x-stoa-guardrail", val);
                 }
             }
-            resp
+            Ok(resp)
         }
         Err(e) => {
             let t_backend = t_backend_start.elapsed();
@@ -1763,16 +1921,20 @@ async fn mcp_tools_call_inner(
                 },
             );
 
-            with_rate_limit_headers(
+            let response = (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ToolsCallResponse {
-                    content: vec![ToolContent::Text {
-                        text: e.to_string(),
-                    }],
-                    is_error: Some(true),
-                }),
-                &rate_result,
+                DecisionResponse {
+                    meta,
+                    body: ToolsCallResponse {
+                        content: vec![ToolContent::Text {
+                            text: e.to_string(),
+                        }],
+                        is_error: Some(true),
+                    },
+                },
             )
+                .into_response();
+            Ok(with_rate_limit_headers(response, &rate_result))
         }
     }
 }

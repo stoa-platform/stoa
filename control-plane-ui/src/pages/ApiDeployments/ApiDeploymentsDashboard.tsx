@@ -177,9 +177,14 @@ export function ApiDeploymentsDashboard() {
 
     if (requestId !== latestLoadRef.current) return;
 
+    let reloadingPage = false;
     if (deploymentsResult.status === 'fulfilled') {
-      setDeployments(deploymentsResult.value.items);
-      setTotal(deploymentsResult.value.total);
+      const { items, total } = deploymentsResult.value;
+      const lastPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
+      setDeployments(items);
+      setTotal(total);
+      reloadingPage = currentPage > lastPage;
+      if (reloadingPage) setCurrentPage(lastPage);
     } else {
       console.error('Failed to load API deployments:', deploymentsResult.reason);
     }
@@ -196,7 +201,7 @@ export function ApiDeploymentsDashboard() {
     } else {
       setError(null);
     }
-    setLoading(false);
+    setLoading(reloadingPage);
   }, [currentPage, statusFilter, envFilter]);
 
   useEffect(() => {

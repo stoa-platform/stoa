@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.9.63](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.62...stoa-gateway-v0.9.63) (2026-12-18)
+
+
+### Bug Fixes
+
+* **auth:** require gateway identity for subscription validation ([1e0902a](https://github.com/stoa-platform/stoa/commit/1e0902a56640d6075d89c23e8282bf32b26fd3d7))
+* **control-plane:** guard outbound contract fetches (CAB-2777) ([e4559d8](https://github.com/stoa-platform/stoa/commit/e4559d82437b4df9875f4650849147d20e248a00))
+* **control-plane:** guard outbound contract fetches (CAB-2777) ([4380140](https://github.com/stoa-platform/stoa/commit/4380140f5dcaee5d13b02a09a09cf808601930ec))
+* **observability:** handle missing permission series in alerts (CAB-2754) ([7389bf6](https://github.com/stoa-platform/stoa/commit/7389bf695aaf73520c7bec816c2b46e11bd294bf))
+* **observability:** handle missing permission series in alerts (CAB-2754) ([51c89c1](https://github.com/stoa-platform/stoa/commit/51c89c13eeca027645cfba09edb5833825c0ec3f))
+* **security:** address minor review follow-ups (CAB-3047) ([385ae93](https://github.com/stoa-platform/stoa/commit/385ae93b92bc816b197cbb9931d4d3ec1e506088))
+* **security:** address minor review follow-ups (CAB-3047) ([9b11109](https://github.com/stoa-platform/stoa/commit/9b1110944556e75505e329786baf78d49c2e2a62))
+
+## [0.9.62](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.61...stoa-gateway-v0.9.62) (2026-12-17)
+
+
+### Bug Fixes
+
+* **gateway:** align tenant warnings and cover cache misses (CAB-2634) ([a1c1f6d](https://github.com/stoa-platform/stoa/commit/a1c1f6d7030f4adc0e521109e62cd11765ff9d24))
+* **gateway:** bound lookups for unknown API keys (CAB-3040) ([ed85a07](https://github.com/stoa-platform/stoa/commit/ed85a07ec39e8658daa22dec3705adeb365105cd))
+* **gateway:** bound lookups for unknown API keys (CAB-3040) ([e276667](https://github.com/stoa-platform/stoa/commit/e27666758d9ed4d785a5c3ce5e52214f4dfb940d))
+* **gateway:** gateway mcp (CAB-2634) ([5127915](https://github.com/stoa-platform/stoa/commit/5127915cde998557933f27b4cdea1f8e294d7307))
+* **gateway:** gateway mcp (CAB-2634) ([a655460](https://github.com/stoa-platform/stoa/commit/a655460538d6cfbb78f8e451d46dcb88191c5f7b))
+* **gateway:** hide cross-tenant proxy tools and limit refusal logs ([6bb7e4f](https://github.com/stoa-platform/stoa/commit/6bb7e4fc54cea6767201f1568a28084db6a2b173))
+* **gateway:** logs tenant (CAB-3057) ([0b81d46](https://github.com/stoa-platform/stoa/commit/0b81d46c147015b6992392c3cd6455b838049ba4))
+* **gateway:** logs tenant (CAB-3057) ([c33cccc](https://github.com/stoa-platform/stoa/commit/c33cccc3654a93f1985bb1146395dd7346710834))
+* **gateway:** match exempt health paths exactly ([7063922](https://github.com/stoa-platform/stoa/commit/706392256e21e2966965bf5d4811dd7914d9b6b9))
+* **gateway:** match exempt health paths exactly ([e0f508f](https://github.com/stoa-platform/stoa/commit/e0f508f0c9a1de95900e7f0397a2578ab7951191))
+* **gateway:** omit tenant owner from federated tool denial logs ([241ef3f](https://github.com/stoa-platform/stoa/commit/241ef3fcfbeee31d777f7c0b7d38f26cbc7ed779))
+* **gateway:** reserve unknown in tenant validation (CAB-2675) ([b52cf56](https://github.com/stoa-platform/stoa/commit/b52cf5631a52105d74a552aafcf147627d1c0403))
+* **gateway:** reserve unknown in tenant validation (CAB-2675) ([7447110](https://github.com/stoa-platform/stoa/commit/7447110db942d0cc57cf434877ca29afbb10d53b))
+* **gateway:** restrict tenant sharing to mcp tool keys (CAB-2676) ([e2b3cf6](https://github.com/stoa-platform/stoa/commit/e2b3cf6a0a81d10962276978d8ea1682a1a5cfda))
+* **gateway:** restrict tenant sharing to mcp tool keys (CAB-2676) ([7a14dcd](https://github.com/stoa-platform/stoa/commit/7a14dcd87f844182a6335f7abd1e724dbe1ed7c8))
+* **gateway:** share exact infrastructure path matching across middleware ([32527a6](https://github.com/stoa-platform/stoa/commit/32527a626a39631f8dd8ed4047eb02b9a2dc8ff0))
+* **gateway:** tenants routes (CAB-2662) ([8f70235](https://github.com/stoa-platform/stoa/commit/8f702356f4b186a7920953898720f2c83ee34370))
+
 ## [0.9.61](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.60...stoa-gateway-v0.9.61) (2026-12-15)
 
 

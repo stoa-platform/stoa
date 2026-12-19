@@ -63,7 +63,8 @@ tests/reconciliation/
 | `WM_GATEWAY_URL` | No | `http://apim-gateway:9072` | Gateway API URL |
 | `AWX_HOST` | No | `https://awx.gostoa.dev` | AWX host |
 | `AWX_JOB_TEMPLATE_ID` | No | `42` | AWX Job Template ID |
-| `GITOPS_REPO` | No | `/tmp/stoa-gitops` | GitOps repository path |
+| `GITOPS_REPO` | No | `/tmp/stoa-infra` | Infrastructure checkout for reconciliation tests |
+| `GITOPS_DIR` | No | `/opt/stoa-infra` | Infrastructure checkout for `validate-state.sh` |
 
 ---
 

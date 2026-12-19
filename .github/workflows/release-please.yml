@@ -4,6 +4,12 @@ on:
   push:
     branches:
       - main
+    paths:
+      - .release-please-manifest.json
+  schedule:
+    # Cadence release PR maintenance every 2 hours instead of running on every push to main.
+    - cron: '0 */2 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,10 +22,12 @@ concurrency:
 
 jobs:
   maintain-release-pr:
-    # Serialize edits to the same release PRs across independent push runs.
+    # Coalesce overlapping release-PR maintenance runs without cancelling
+    # downstream candidate/release publication jobs (which run under the
+    # per-SHA workflow group and release-creation-${{ github.ref }}).
     concurrency:
-      group: release-pr-${{ github.ref }}
-      cancel-in-progress: false
+      group: release-please-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -35,7 +43,7 @@ jobs:
             exit 1
           fi
       - name: Maintain release pull requests
-        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v4
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           skip-github-release: true
@@ -44,6 +52,7 @@ jobs:
 
   resolve-candidate:
     needs: maintain-release-pr
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions: &read_candidate
       contents: read

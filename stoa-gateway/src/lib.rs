@@ -923,7 +923,7 @@ async fn ready(
                     .as_str(),
             )
         }
-        Some(perm_svc) => perm_svc.policy_readiness_failure(),
+        Some(perm_svc) => perm_svc.policy_readiness_failure_for(&state.config.policy_boot_tenants),
     };
     if let Some(reason) = policy_failure {
         warn!(reason = %reason, "Tool policy unavailable; not ready");
@@ -985,13 +985,22 @@ async fn memory_backpressure_middleware(
 }
 
 async fn prometheus_metrics(axum::extract::State(state): axum::extract::State<AppState>) -> String {
-    use prometheus::Encoder;
+    use prometheus::{core::Collector, Encoder, IntGauge};
     // Sync OTel spans counter before scrape (CAB-1831)
     metrics::sync_otel_spans_gauge();
     let encoder = prometheus::TextEncoder::new();
     let mut metric_families = prometheus::gather();
+    // Export independently of the optional policy families, including in standalone mode.
+    let configured = IntGauge::new(
+        "stoa_tool_permission_service_configured",
+        "Whether the gateway has a tool permission service (1 if configured, 0 otherwise)",
+    )
+    .expect("Failed to create tool permission service gauge");
+    configured.set(i64::from(state.tool_permissions.is_some()));
+    metric_families.extend(configured.collect());
     if let Some(permissions) = &state.tool_permissions {
-        metric_families.extend(permissions.collect_policy_metrics());
+        metric_families
+            .extend(permissions.collect_policy_metrics(&state.config.policy_boot_tenants));
     }
     let mut buffer = Vec::new();
     metrics::canonicalize_tenant_labels(&mut metric_families);
@@ -1437,6 +1446,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_tool_policy_metrics_without_permission_service() {
+        let state = AppState::new(config::Config {
+            control_plane_url: None,
+            quota_enforcement_enabled: false,
+            ..config::Config::default()
+        });
+        assert!(state.tool_permissions.is_none());
+        let body = prometheus_metrics(axum::extract::State(state)).await;
+        assert!(body
+            .lines()
+            .any(|line| line == "stoa_tool_permission_service_configured 0"));
+        assert!(!body.contains("stoa_tool_policy_readiness"));
+        assert!(!body.contains("stoa_tool_policy_refresh_failures_total"));
+    }
+
+    #[tokio::test]
     async fn tool_policy_metrics_are_exposed_on_metrics_endpoint() {
         let mut state = AppState::new(config::Config {
             control_plane_url: None,
@@ -1459,6 +1484,9 @@ mod tests {
             .await
             .unwrap();
         let body = std::str::from_utf8(&body).unwrap();
+        assert!(body
+            .lines()
+            .any(|line| line == "stoa_tool_permission_service_configured 1"));
         assert!(body.lines().any(|line| {
             line == r#"stoa_tool_policy_readiness{reason="trust_set_not_loaded"} 1"#
         }));
@@ -1480,9 +1508,10 @@ mod tests {
             .await;
         serve_policy_once(&server, ResponseTemplate::new(503)).await;
         serve_policy_once(&server, ok_tool_policy()).await;
+        serve_policy_once(&server, ok_tool_policy()).await;
         let config = config::Config {
             control_plane_url: Some(server.uri()),
-            policy_boot_tenants: vec!["tenant1".into()],
+            policy_boot_tenants: vec!["tenant1".into(), "tenant2".into()],
             mcp_server_id: Some("srv1".into()),
             quota_enforcement_enabled: false,
             ..config::Config::default()
@@ -1498,8 +1527,12 @@ mod tests {
         let response = ready(axum::extract::State(state.clone())).await;
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 
-        // The retried load succeeds: ready, and explicit allows apply.
+        // A successful retry covers only the first configured tenant.
         assert_eq!(permissions.load_policy("tenant1").await, Ok(()));
+        let response = ready(axum::extract::State(state.clone())).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        assert_eq!(permissions.load_policy("tenant2").await, Ok(()));
         let response = ready(axum::extract::State(state.clone())).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert!(

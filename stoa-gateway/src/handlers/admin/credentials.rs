@@ -36,11 +36,8 @@ pub async fn upsert_backend_credential(
     super::validation::require_non_empty("header_name", &cred.header_name, &mut errors);
     super::validation::require_non_empty("header_value", &cred.header_value, &mut errors);
 
-    // A dynamic tool credential (`mcp-tool:{tenant}:{tool_name}`) is bound to
-    // one upstream origin, stored in its normalized form. The field stays
-    // optional, and is not interpreted, for every other key. Likewise for
-    // `shared_with_tenants`, which needs no validation: it is read by dynamic
-    // tools only, and is stored as sent.
+    // Only dynamic tool credentials support sharing across tenants.
+    // They require a normalized origin. Other keys leave the origin untouched.
     if cred.route_id.starts_with(MCP_TOOL_KEY_PREFIX) {
         match cred.allowed_origin.as_deref().and_then(normalize_origin) {
             Some(origin) => cred.allowed_origin = Some(origin),
@@ -49,6 +46,8 @@ pub async fn upsert_backend_credential(
                     .to_string(),
             ),
         }
+    } else if cred.shared_with_tenants {
+        errors.push("shared_with_tenants is only supported for mcp-tool credentials".to_string());
     }
 
     if cred.auth_type == AuthType::OAuth2ClientCredentials {
@@ -489,69 +488,146 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn tool_credential_round_trips_shared_with_tenants() {
-        let state = create_test_state(Some("secret"));
-        let app = build_full_admin_router(state.clone());
+    const SHARING_ERROR: &str = "shared_with_tenants is only supported for mcp-tool credentials";
 
-        // Value sent for each key; `None` leaves the field out of the payload.
-        // The field is accepted, and not interpreted, for other keys.
-        let sent = [
-            ("mcp-tool:acme:payments", Some(true)),
-            ("mcp-tool:acme:invoices", Some(false)),
-            ("mcp-tool:acme:orders", None),
-            ("api-proxy:billing", Some(true)),
-        ];
-        for (route_id, shared) in sent {
-            let mut cred = tool_credential(Some("https://api.example.com"));
-            cred["route_id"] = route_id.into();
-            if let Some(shared) = shared {
-                cred["shared_with_tenants"] = shared.into();
-            }
-            let response = app
-                .clone()
-                .oneshot(auth_json_req("POST", "/backend-credentials", cred))
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::CREATED, "{route_id}");
-            let stored = state.credential_store.get(route_id).unwrap();
-            assert_eq!(
-                stored.shared_with_tenants,
-                shared.unwrap_or(false),
-                "{route_id}"
-            );
-        }
-
-        // Listed back as registered; the field is left out when false.
-        let response = app
-            .clone()
-            .oneshot(auth_req("GET", "/backend-credentials"))
-            .await
-            .unwrap();
-        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
-            .await
-            .unwrap();
-        let listed: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
-        assert_eq!(listed.len(), sent.len());
-        for (route_id, shared) in sent {
-            let entry = listed.iter().find(|e| e["route_id"] == route_id).unwrap();
-            let expected = (shared == Some(true)).then_some(serde_json::Value::Bool(true));
-            assert_eq!(
-                entry.get("shared_with_tenants"),
-                expected.as_ref(),
-                "{route_id}"
-            );
-        }
-
-        // Registering the key again without the field turns sharing off.
-        let cred = tool_credential(Some("https://api.example.com"));
+    async fn assert_sharing_rejected(
+        app: axum::Router,
+        mut cred: serde_json::Value,
+        expected_errors: &[&str],
+    ) {
+        cred["shared_with_tenants"] = true.into();
         let response = app
             .oneshot(auth_json_req("POST", "/backend-credentials", cred))
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let stored = state.credential_store.get("mcp-tool:acme:payments");
-        assert!(!stored.unwrap().shared_with_tenants);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(body["status"] == "error");
+        let errors = body["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), expected_errors.len());
+        for expected in expected_errors {
+            assert!(errors.iter().any(|error| error.as_str() == Some(*expected)));
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_rejected_sharing_does_not_create_a_credential() {
+        for route_id in ["api-proxy:billing", "r1"] {
+            let state = create_test_state(Some("secret"));
+            let app = build_full_admin_router(state.clone());
+            let mut cred = tool_credential(None);
+            cred["route_id"] = route_id.into();
+            assert_eq!(state.credential_store.count(), 0);
+            assert_sharing_rejected(app, cred, &[SHARING_ERROR]).await;
+            assert!(state.credential_store.get(route_id).is_none());
+            assert_eq!(state.credential_store.count(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_rejected_sharing_preserves_the_entire_existing_credential() {
+        for route_id in ["api-proxy:billing", "r1"] {
+            let state = create_test_state(Some("secret"));
+            let app = build_full_admin_router(state.clone());
+            let mut cred = tool_credential(Some("https://api.example.com"));
+            cred["route_id"] = route_id.into();
+            cred["shared_with_tenants"] = false.into();
+            let response = app
+                .clone()
+                .oneshot(auth_json_req("POST", "/backend-credentials", cred.clone()))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::CREATED);
+            let before = state.credential_store.get(route_id).unwrap();
+            let count = state.credential_store.count();
+
+            cred["header_name"] = "X-Replacement".into();
+            cred["header_value"] = "replacement-fixture".into();
+            cred["allowed_origin"] = "https://other.example.com".into();
+            assert_sharing_rejected(app, cred, &[SHARING_ERROR]).await;
+
+            let after = state.credential_store.get(route_id).unwrap();
+            assert_eq!(state.credential_store.count(), count);
+            // Compare all fields without printing credentials on failure.
+            assert!(serde_json::to_value(before).unwrap() == serde_json::to_value(after).unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_sharing_error_is_returned_alongside_an_empty_route_id_error() {
+        let state = create_test_state(Some("secret"));
+        let app = build_full_admin_router(state.clone());
+        let mut cred = tool_credential(None);
+        cred["route_id"] = "".into();
+        assert_sharing_rejected(app, cred, &["route_id must not be empty", SHARING_ERROR]).await;
+        assert_eq!(state.credential_store.count(), 0);
+    }
+
+    #[tokio::test]
+    async fn tool_credential_round_trips_shared_with_tenants() {
+        // Each sequence starts with a creation. None omits the field entirely.
+        let payments = "mcp-tool:acme:payments";
+        let scenarios: &[(&str, &[Option<bool>])] = &[
+            ("api-proxy:billing", &[Some(false), Some(false)]),
+            ("api-proxy:billing", &[None, None]),
+            ("r1", &[Some(false), Some(false)]),
+            ("r1", &[None, None]),
+            (payments, &[Some(true), Some(false), Some(true), None]),
+            (payments, &[Some(false), Some(false)]),
+            (payments, &[None, None]),
+            ("mcp-tool:acme:invoices", &[Some(false), Some(false)]),
+            ("mcp-tool:acme:orders", &[None, None]),
+        ];
+        for &(route_id, writes) in scenarios {
+            let state = create_test_state(Some("secret"));
+            let app = build_full_admin_router(state.clone());
+            for (index, &shared) in writes.iter().enumerate() {
+                let mut cred = tool_credential(Some("https://api.example.com"));
+                cred["route_id"] = route_id.into();
+                if let Some(shared) = shared {
+                    cred["shared_with_tenants"] = shared.into();
+                }
+                let response = app
+                    .clone()
+                    .oneshot(auth_json_req("POST", "/backend-credentials", cred))
+                    .await
+                    .unwrap();
+                let status = if index == 0 {
+                    StatusCode::CREATED
+                } else {
+                    StatusCode::OK
+                };
+                assert_eq!(response.status(), status, "{route_id}");
+                let stored = state.credential_store.get(route_id).unwrap();
+                assert_eq!(
+                    stored.shared_with_tenants,
+                    shared.unwrap_or(false),
+                    "{route_id}"
+                );
+
+                let response = app
+                    .clone()
+                    .oneshot(auth_req("GET", "/backend-credentials"))
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                    .await
+                    .unwrap();
+                let listed: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+                assert_eq!(listed.len(), 1);
+                assert_eq!(listed[0]["route_id"], route_id);
+                let expected = (shared == Some(true)).then_some(serde_json::Value::Bool(true));
+                assert_eq!(
+                    listed[0].get("shared_with_tenants"),
+                    expected.as_ref(),
+                    "{route_id}"
+                );
+            }
+        }
     }
 
     #[tokio::test]

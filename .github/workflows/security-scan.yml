@@ -37,7 +37,7 @@ jobs:
       stoa-gateway: ${{ steps.diff.outputs.stoa-gateway }}
       control-plane-ui: ${{ steps.diff.outputs.control-plane-ui }}
       container-scan: ${{ steps.diff.outputs.container-scan }}
-      container-matrix: ${{ steps.diff.outputs.container-matrix }}
+      container-matrix: ${{ steps.matrix.outputs.container-matrix }}
       sast-rust: ${{ steps.diff.outputs.sast-rust }}
       sast-python: ${{ steps.diff.outputs.sast-python }}
       sast-javascript: ${{ steps.diff.outputs.sast-javascript }}
@@ -56,6 +56,21 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 -B .github/scripts/security-scan-changes.py
+
+      - name: Include the report-only deadline in the scan matrix
+        id: matrix
+        env:
+          MATRIX: ${{ steps.diff.outputs.container-matrix }}
+        shell: python
+        run: |
+          import json, os, runpy
+
+          selector = runpy.run_path(".github/scripts/security-scan-changes.py")
+          matrix = json.loads(os.environ["MATRIX"])
+          for target in matrix["component"]:
+              target["report_only_until"] = selector["REPORT_ONLY_UNTIL"].isoformat()
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"container-matrix={json.dumps(matrix)}", file=out)
 
       - name: Filter JavaScript scan components
         if: github.event_name == 'pull_request'
@@ -613,6 +628,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=security-scan-${{ matrix.component.name }}
 
       - name: Run Trivy (SARIF)
+        id: trivy-report
         if: steps.check.outputs.exists == 'true'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
         env:
@@ -624,6 +640,7 @@ jobs:
           # Never skip the Java DB on the first step: a restored daily cache
           # may only contain the vulnerability DB (CAB-2895).
         with:
+          version: 'v0.69.3'
           image-ref: 'stoa/${{ matrix.component.name }}:scan'
           format: 'sarif'
           output: 'trivy-${{ matrix.component.name }}.sarif'
@@ -642,58 +659,65 @@ jobs:
           sarif_file: 'trivy-${{ matrix.component.name }}.sarif'
           category: 'trivy-${{ matrix.component.name }}'
 
-      # Block fixable HIGH/CRITICAL findings and every CRITICAL finding
-      # (CAB-2588 / #3103). The HIGH gate tolerates only the vulnerability IDs
-      # listed per target in REPORT_ONLY (security-scan-changes.py, expires
-      # REPORT_ONLY_UNTIL = 2026-12-31; CAB-2711 / CAB-2735). The exception
-      # file is generated from the matrix under runner.temp: repository ignore
-      # files are never read. CRITICAL is always blocking.
-      # A target with blocking == false is report-only through the exit code,
-      # not continue-on-error: the findings are still printed, but the step
-      # stays green, so neither the job nor "Scan results" turns red (CAB-2735).
-      - name: Announce report-only scan
-        if: ${{ !cancelled() && steps.check.outputs.exists == 'true' && (!matrix.component.blocking || matrix.component.high_exceptions != '') }}
-        env:
-          COMPONENT: ${{ matrix.component.name }}
-          BLOCKING: ${{ matrix.component.blocking }}
-          EXCEPTIONS: ${{ matrix.component.high_exceptions }}
-        run: |
-          if [ "$BLOCKING" != "true" ]; then
-            message="${COMPONENT}: the fixable HIGH+ Trivy gate is report-only; CRITICAL remains blocking."
-          else
-            message="${COMPONENT}: the fixable HIGH+ Trivy gate tolerates ${EXCEPTIONS} until 2026-12-31 (CAB-2735); every other HIGH and every CRITICAL blocks."
-          fi
-          echo "::warning::${message}"
-          echo "${message}" >> "$GITHUB_STEP_SUMMARY"
-
+      # Only explicitly scoped HIGH exceptions may be enabled by the matrix.
+      # SARIF and the separate CRITICAL gate never use this policy.
       - name: Write HIGH gate exceptions
+        id: exceptions
         if: ${{ !cancelled() && steps.check.outputs.exists == 'true' }}
         env:
+          COMPONENT: ${{ matrix.component.name }}
           EXCEPTIONS: ${{ matrix.component.high_exceptions }}
-          IGNOREFILE: ${{ runner.temp }}/trivy-high-exceptions
+          REPORT_ONLY_UNTIL: ${{ matrix.component.report_only_until }}
+        shell: python
         run: |
-          : > "$IGNOREFILE"
-          for id in $EXCEPTIONS; do
-            printf '%s\n' "$id" >> "$IGNOREFILE"
-          done
+          import os, sys
+          from datetime import date
+          from pathlib import Path
+
+          advisory = os.environ["EXCEPTIONS"]
+          if not advisory:
+              sys.exit(0)
+          if (os.environ["COMPONENT"], advisory) != ("keycloak", "CVE-2026-102554"):
+              sys.exit("No package policy for this HIGH exception")
+
+          deadline = date.fromisoformat(os.environ["REPORT_ONLY_UNTIL"])
+          if date.today() > deadline:
+              sys.exit(0)
+          policy = Path(os.environ["RUNNER_TEMP"]) / "trivy-high.rego"
+          policy.write_text(f"""package trivy
+          import rego.v1
+          ignore if {{
+              input.Severity == "HIGH"
+              input.VulnerabilityID == "{advisory}"
+              input.PkgName == "com.google.guava:guava"
+          }}
+          """)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"policy={policy}", file=out)
+          message = f"Keycloak allows {advisory} on com.google.guava:guava at HIGH through {deadline}."
+          print(f"::warning::{message}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(message, file=summary)
 
       - name: Run Trivy (fail on fixable HIGH+)
         if: ${{ !cancelled() && steps.check.outputs.exists == 'true' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
         env:
-          # Only the per-run REPORT_ONLY IDs written above, never .trivyignore.
-          TRIVY_IGNOREFILE: ${{ runner.temp }}/trivy-high-exceptions
+          TRIVY_IGNOREFILE: /dev/null
           TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
           TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
           TRIVY_SKIP_DB_UPDATE: 'true'
           TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
         with:
+          version: 'v0.69.3'
+          skip-setup-trivy: ${{ steps.trivy-report.outcome == 'success' }}
           image-ref: 'stoa/${{ matrix.component.name }}:scan'
           format: 'table'
           severity: 'CRITICAL,HIGH'
           vuln-type: 'os,library'
           ignore-unfixed: true
-          exit-code: ${{ matrix.component.blocking && '1' || '0' }}
+          ignore-policy: ${{ steps.exceptions.outputs.policy }}
+          exit-code: '1'
           cache: 'false'
           cache-dir: ${{ github.workspace }}/.cache/trivy
 
@@ -707,6 +731,8 @@ jobs:
           TRIVY_SKIP_DB_UPDATE: 'true'
           TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
         with:
+          version: 'v0.69.3'
+          skip-setup-trivy: ${{ steps.trivy-report.outcome == 'success' }}
           image-ref: 'stoa/${{ matrix.component.name }}:scan'
           format: 'table'
           severity: 'CRITICAL'

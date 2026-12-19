@@ -6,7 +6,7 @@
  */
 
 import { useState, useEffect } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useLocation, useParams, useNavigate, Link } from 'react-router-dom';
 import {
   ArrowLeft,
   FlaskConical,
@@ -26,6 +26,7 @@ import {
   SandboxConfirmationModal,
 } from '../../components/testing';
 import type { Environment } from '../../components/testing';
+import { isValidPath, supportsBody, validatePrefill } from '../../components/testing/http';
 import type { RequestConfig } from '../../components/testing';
 import type { ResponseData } from '../../components/testing';
 
@@ -83,6 +84,7 @@ interface TestHistoryItem {
 export function APITestingSandbox() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const request = validatePrefill(useLocation().state?.request);
 
   const { data: api, isLoading: apiLoading, isError, error } = useAPI(id);
 
@@ -124,7 +126,7 @@ export function APITestingSandbox() {
   }, [selectedEnvironment]);
 
   const executeRequest = async (requestConfig: RequestConfig) => {
-    if (!selectedEnvironment) return;
+    if (!selectedEnvironment || !isValidPath(requestConfig.path)) return;
 
     // Check if we need confirmation for production
     if (requireConfirmation && selectedEnvironment.isProduction && !sessionConfirmed) {
@@ -161,9 +163,7 @@ export function APITestingSandbox() {
         method: requestConfig.method,
         headers,
         body:
-          ['POST', 'PUT', 'PATCH'].includes(requestConfig.method) && requestConfig.body
-            ? requestConfig.body
-            : undefined,
+          supportsBody(requestConfig.method) && requestConfig.body ? requestConfig.body : undefined,
         credentials: 'include', // Include cookies for auth
       });
 
@@ -177,12 +177,15 @@ export function APITestingSandbox() {
       });
 
       // Parse response body
-      let body: unknown;
+      const rawBody = await fetchResponse.text();
+      let body: unknown = rawBody;
       const contentType = fetchResponse.headers.get('content-type');
       if (contentType?.includes('application/json')) {
-        body = await fetchResponse.json();
-      } else {
-        body = await fetchResponse.text();
+        try {
+          body = rawBody.trim() ? JSON.parse(rawBody) : null;
+        } catch {
+          body = rawBody;
+        }
       }
 
       const responseData: ResponseData = {
@@ -190,6 +193,7 @@ export function APITestingSandbox() {
         statusText: fetchResponse.statusText,
         headers: responseHeaders,
         body,
+        rawBody,
         timing: {
           total: totalTime,
         },
@@ -354,6 +358,7 @@ export function APITestingSandbox() {
             <RequestBuilder
               baseUrl={requestBaseUrl}
               initialPath={defaultPath}
+              initialRequest={request}
               onSubmit={executeRequest}
               isLoading={isRequestLoading}
               disabled={!selectedEnvironment}

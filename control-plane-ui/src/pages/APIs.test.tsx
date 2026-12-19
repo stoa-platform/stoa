@@ -353,7 +353,7 @@ describe('APIs', () => {
     expect(lifecycleLinks[0]).toHaveAttribute('href', '/apis/oasis-gunters/payment-api');
   });
 
-  it('creates lifecycle drafts through the canonical endpoint', async () => {
+  it.each(['pasted', 'generated', 'reference'])('creates a %s lifecycle draft', async (source) => {
     vi.mocked(useAuth).mockReturnValue(createAuthMock('tenant-admin'));
     vi.mocked(apiService.createLifecycleDraft).mockResolvedValue({
       catalog_id: 'api-new',
@@ -392,15 +392,28 @@ describe('APIs', () => {
     await user.type(screen.getByTestId('api-form-display-name'), 'Payments API');
     await user.type(screen.getByTestId('api-form-description'), 'Payments');
     await user.type(screen.getByTestId('api-form-backend-url'), 'https://payments.internal');
-    fireEvent.change(screen.getByTestId('api-form-openapi-spec'), {
-      target: {
-        value: JSON.stringify({
-          openapi: '3.0.3',
-          info: { title: 'Payments API', version: '1.0.0' },
-          paths: { '/payments': { get: { responses: { '200': { description: 'ok' } } } } },
-        }),
+    const spec = screen.getByTestId('api-form-openapi-spec');
+    const contract = {
+      openapi: '3.0.3',
+      info: { title: 'Payments API', version: '1.0.0', description: 'Payments' },
+      paths: {
+        '/payments': {
+          get: { summary: 'List payments', responses: { '200': { description: 'OK' } } },
+        },
       },
-    });
+    };
+    if (source === 'generated') {
+      await user.click(screen.getByText('Visual OpenAPI editor'));
+      await user.type(screen.getByLabelText('Path 1'), '/payments');
+      await user.type(screen.getByLabelText('Summary 1'), 'List payments');
+      await user.click(screen.getByRole('button', { name: 'Generate specification' }));
+      expect(spec).toHaveValue(JSON.stringify(contract, null, 2));
+      expect(apiService.createLifecycleDraft).not.toHaveBeenCalled();
+    } else if (source === 'reference') {
+      await user.type(screen.getByTestId('lifecycle-spec-reference'), 'catalog/payments');
+    } else {
+      fireEvent.change(spec, { target: { value: JSON.stringify(contract) } });
+    }
     await user.click(screen.getByRole('button', { name: 'Create lifecycle draft' }));
 
     await waitFor(() => {
@@ -411,10 +424,25 @@ describe('APIs', () => {
           display_name: 'Payments API',
           backend_url: 'https://payments.internal',
           tags: [],
-          spec_reference: null,
+          openapi_spec: source === 'reference' ? undefined : contract,
+          spec_reference: source === 'reference' ? 'catalog/payments' : null,
         })
       );
     });
+  });
+
+  it('keeps the editor out of manual entry, import and edit forms', async () => {
+    const user = userEvent.setup();
+    renderAPIs();
+    await user.click(await screen.findByRole('button', { name: 'Create API' }));
+    for (const name of ['Manual Entry', 'Import OpenAPI/Swagger']) {
+      await user.click(screen.getByRole('button', { name }));
+      expect(screen.queryByTestId('api-draft-editor')).not.toBeInTheDocument();
+    }
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await user.click(screen.getAllByRole('button', { name: 'Edit' })[0]);
+    expect(screen.getByText('Edit API')).toBeVisible();
+    expect(screen.queryByTestId('api-draft-editor')).not.toBeInTheDocument();
   });
 
   it('blocks lifecycle draft creation for a non-object inline spec', async () => {

@@ -94,3 +94,34 @@ class PlanListResponse(BaseModel):
     page: int
     page_size: int
     total_pages: int
+
+
+class PortalPlanResponse(BaseModel):
+    """Public plan details for subscription selection in the Portal."""
+
+    id: UUID
+    slug: str
+    name: str
+    description: str | None
+    tenant_id: str
+    rate_limit_per_second: int | None
+    rate_limit_per_minute: int | None
+    daily_request_limit: int | None
+    monthly_request_limit: int | None
+    burst_limit: int | None
+    requires_approval: bool
+    status: PlanStatusEnum
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class PortalPlanListResponse(BaseModel):
+    """Paginated public plans for a provider in the Portal."""
+
+    items: list[PortalPlanResponse]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int

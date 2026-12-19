@@ -28,7 +28,7 @@ from ..models.mcp_subscription import MCPServer, MCPServerCategory, MCPServerSta
 from ..models.plan import PlanStatus
 from ..repositories.catalog import CatalogRepository, escape_like, get_allowed_audiences, portal_status
 from ..repositories.plan import PlanRepository
-from ..schemas.plan import PlanListResponse, PlanResponse
+from ..schemas.plan import PortalPlanListResponse, PortalPlanResponse
 from ..schemas.portal import APIListItem, MCPServerListItem
 from ..services.mcp_tool_expander import expand_api
 
@@ -64,7 +64,7 @@ def _count_endpoints(openapi_spec: dict | None) -> int:
     for methods in paths.values():
         if isinstance(methods, dict):
             count += sum(
-                1 for m in methods if m.lower() in ("get", "post", "put", "delete", "patch", "head", "options")
+                1 for m in methods if m.lower() in ("get", "post", "put", "delete", "patch", "head", "options", "trace")
             )
     return count
 
@@ -293,7 +293,7 @@ class PortalMCPServersResponse(BaseModel):
 # ============================================================================
 
 
-@router.get("/plans/{tenant_id}", response_model=PlanListResponse)
+@router.get("/plans/{tenant_id}", response_model=PortalPlanListResponse)
 async def list_portal_plans(
     tenant_id: str,
     user: User = Depends(get_current_user),
@@ -326,8 +326,8 @@ async def list_portal_plans(
             page_size=page_size,
         )
 
-        return PlanListResponse(
-            items=[PlanResponse.model_validate(p) for p in plans],
+        return PortalPlanListResponse(
+            items=[PortalPlanResponse.model_validate(p) for p in plans],
             total=total,
             page=page,
             page_size=page_size,

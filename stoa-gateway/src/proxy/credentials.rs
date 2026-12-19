@@ -62,8 +62,9 @@ pub struct BackendCredential {
     /// Whether a dynamic tool credential also serves callers of other
     /// tenants. A dynamic tool uses its credential for callers of the tenant
     /// that owns the tool; with this set, it uses it for callers of every
-    /// tenant allowed to call the tool. Default: false. Ignored for keys
-    /// that do not start with [`MCP_TOOL_KEY_PREFIX`].
+    /// tenant allowed to call the tool. Defaults to false. For keys without
+    /// the [`MCP_TOOL_KEY_PREFIX`] prefix, the admin API rejects `true`
+    /// on write and the gateway ignores the flag at runtime.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared_with_tenants: bool,
 }
@@ -228,7 +229,7 @@ impl CredentialStore {
             .as_ref()
             .ok_or_else(|| format!("Route {route_id} has no OAuth2 config"))?;
 
-        debug!(route_id = %route_id, token_url = %oauth2.token_url, "Fetching OAuth2 token");
+        debug!(route_id = %route_id, "Fetching OAuth2 token");
 
         let resp = client
             .post(&oauth2.token_url)
@@ -239,21 +240,19 @@ impl CredentialStore {
             ])
             .send()
             .await
-            .map_err(|e| format!("OAuth2 token request failed: {e}"))?;
+            .map_err(|_| "OAuth2 token request failed".to_string())?;
 
         if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp
-                .text()
-                .await
-                .unwrap_or_else(|_| "<no body>".to_string());
-            return Err(format!("OAuth2 token endpoint returned {status}: {body}"));
+            return Err(format!(
+                "OAuth2 token endpoint returned HTTP {}",
+                resp.status().as_u16()
+            ));
         }
 
         let token_resp: TokenResponse = resp
             .json()
             .await
-            .map_err(|e| format!("Failed to parse OAuth2 token response: {e}"))?;
+            .map_err(|_| "Failed to parse OAuth2 token response".to_string())?;
 
         let expires_at = Instant::now() + Duration::from_secs(token_resp.expires_in);
         let access_token = token_resp.access_token.clone();
@@ -537,6 +536,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_oauth2_token_error_omits_upstream_body() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        const SENTINEL: &str = "upstream-error-sentinel";
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(401).set_body_string(SENTINEL))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let store = CredentialStore::new();
+        let mut cred = make_oauth2_cred("r1");
+        cred.oauth2.as_mut().unwrap().token_url = format!("{}/token", server.uri());
+        store.upsert(cred);
+
+        let client = reqwest::Client::new();
+        let err = store.get_oauth2_token("r1", &client).await.unwrap_err();
+        assert!(!err.contains(SENTINEL));
+        assert_eq!(err, "OAuth2 token endpoint returned HTTP 401");
+        assert_eq!(store.oauth2_cache_count(), 0);
+    }
+
+    #[tokio::test]
     async fn test_oauth2_cache_hit() {
         let store = CredentialStore::new();
         store.upsert(make_oauth2_cred("r1"));
@@ -589,6 +614,17 @@ mod tests {
         assert!(json.get("shared_with_tenants").is_none());
         let cred: BackendCredential = serde_json::from_value(json).unwrap();
         assert!(!cred.shared_with_tenants);
+
+        let omitted = serde_json::to_value(make_cred("api-proxy:billing")).unwrap();
+        assert!(omitted.get("shared_with_tenants").is_none());
+        let mut explicit_false = omitted.clone();
+        explicit_false["shared_with_tenants"] = false.into();
+        for payload in [omitted, explicit_false] {
+            let cred: BackendCredential = serde_json::from_value(payload).unwrap();
+            assert!(!cred.shared_with_tenants);
+            let serialized = serde_json::to_value(cred).unwrap();
+            assert!(serialized.get("shared_with_tenants").is_none());
+        }
 
         let shared = BackendCredential {
             shared_with_tenants: true,

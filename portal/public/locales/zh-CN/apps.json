@@ -1,0 +1,29 @@
+{
+  "title": "我的应用",
+  "subtitle": "管理调用 API 的应用",
+  "refresh": "刷新",
+  "createApp": "创建应用",
+  "createFirst": "创建第一个应用",
+  "created": {
+    "title": "应用创建成功！",
+    "message": "已创建应用“{{name}}”。",
+    "noCredentials": "暂时无法获取凭据，身份验证服务可能暂时不可用。请稍后在应用详情页尝试重新生成凭据。",
+    "dismiss": "关闭"
+  },
+  "loading": "正在加载应用…",
+  "error": {
+    "loadFailed": "应用加载失败",
+    "createFailed": "应用创建失败，请重试。",
+    "unexpected": "发生意外错误。",
+    "tryAgain": "重试"
+  },
+  "empty": {
+    "title": "暂无应用",
+    "description": "创建第一个应用，即可开始使用 API。每个应用都有独立的身份验证凭据。",
+    "createFirst": "创建第一个应用"
+  },
+  "count": {
+    "one": "1 个应用",
+    "other": "{{count}} 个应用"
+  }
+}

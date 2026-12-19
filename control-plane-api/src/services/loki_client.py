@@ -129,20 +129,21 @@ class LokiClient:
         start = from_date or (end - timedelta(days=7))
 
         # Build LogQL query with stream selector and filters
-        stream_selector = f'{{job="stoa-gateway",user_id="{user_id}",tenant_id="{tenant_id}"}}'
-        line_filters = '| json'
+        user_label = json.dumps(user_id, ensure_ascii=False)
+        tenant_label = json.dumps(tenant_id, ensure_ascii=False)
+        stream_selector = f'{{job="stoa-gateway",user_id={user_label},tenant_id={tenant_label}}}'
+        line_filters = "| json"
 
         if tool_id:
-            line_filters += f' | tool_id="{tool_id}"'
+            line_filters += f" | tool_id={json.dumps(tool_id, ensure_ascii=False)}"
         if status:
-            line_filters += f' | status="{status}"'
+            line_filters += f" | status={json.dumps(status, ensure_ascii=False)}"
         if level:
-            line_filters += f' | level="{level}"'
+            line_filters += f" | level={json.dumps(level, ensure_ascii=False)}"
         if search:
-            escaped = search.replace('"', '\\"')
-            line_filters += f' |~ "{escaped}"'
+            line_filters += f" |~ {json.dumps(search, ensure_ascii=False)}"
 
-        query = f'{stream_selector} {line_filters}'
+        query = f"{stream_selector} {line_filters}"
 
         entries = await self.query_range(query, start, end, limit=limit)
         return self._format_call_entries(entries or [])
@@ -167,10 +168,11 @@ class LokiClient:
         start = end - timedelta(days=30)
 
         # Query for all activity types from multiple sources
+        tenant_label = json.dumps(tenant_id, ensure_ascii=False)
+        user_label = json.dumps(user_id, ensure_ascii=False)
         query = (
-            f'{{job=~"stoa-gateway|control-plane-api",tenant_id="{tenant_id}",user_id="{user_id}"}} '
-            f'| json '
-            f'| event_type=~"subscription.*|api.call|key.rotated"'
+            f'{{job=~"stoa-gateway|control-plane-api",tenant_id={tenant_label},user_id={user_label}}} '
+            '| json | event_type=~"subscription.*|api.call|key.rotated"'
         )
 
         entries = await self.query_range(query, start, end, limit=limit)
@@ -181,18 +183,23 @@ class LokiClient:
     def _extract_log_entries(self, data: dict) -> list[dict[str, Any]]:
         """Extract log entries from Loki response."""
         entries = []
-        try:
-            for stream in data.get("result", []):
-                stream_labels = stream.get("stream", {})
-                for value in stream.get("values", []):
+        for stream in data.get("result", []):
+            if not isinstance(stream, dict):
+                continue
+            values = stream.get("values")
+            if not isinstance(values, list):
+                continue
+            stream_labels = stream.get("stream", {})
+            for value in values:
+                if not isinstance(value, (list, tuple)) or len(value) != 2:
+                    continue
+                try:
                     timestamp_ns, log_line = value
-                    entries.append({
-                        "timestamp": datetime.utcfromtimestamp(int(timestamp_ns) / 1e9),
-                        "raw": log_line,
-                        "labels": stream_labels,
-                    })
-        except Exception as e:
-            logger.warning(f"Error extracting log entries: {e}")
+                    timestamp = datetime.utcfromtimestamp(int(timestamp_ns) / 1e9)
+                except (TypeError, ValueError, OverflowError, OSError):
+                    logger.debug("Skipping malformed Loki entry")
+                    continue
+                entries.append({"timestamp": timestamp, "raw": log_line, "labels": stream_labels})
         return entries
 
     def _format_call_entries(self, entries: list[dict]) -> list[dict[str, Any]]:

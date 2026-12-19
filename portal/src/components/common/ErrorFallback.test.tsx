@@ -41,6 +41,35 @@ describe('ErrorFallback', () => {
     expect(screen.queryByText('Try Again')).not.toBeInTheDocument();
   });
 
+  it('should show the generic message and retry for an unmapped HTTP status', () => {
+    const detail = 'synthetic-backend-detail';
+    const error = Object.assign(new Error('Request failed with status code 418'), {
+      request: {},
+      response: { status: 418, data: { detail } },
+    });
+
+    render(<ErrorFallback error={error} />);
+
+    expect(screen.getByText('Something went wrong. Please try again later.')).toBeVisible();
+    expect(document.body).not.toHaveTextContent(detail);
+    expect(screen.getByRole('button', { name: 'Try Again' })).toBeVisible();
+  });
+
+  it('should use the response status when the message has no status code', () => {
+    const error = Object.assign(new Error('Request failed'), { response: { status: 401 } });
+    render(<ErrorFallback error={error} />);
+    expect(screen.getByText('Your session has expired. Please log in again.')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Log In Again' })).toBeVisible();
+  });
+
+  it('should show the network message for a request without a response', () => {
+    const error = Object.assign(new Error('Request failed'), { request: {} });
+    render(<ErrorFallback error={error} />);
+    expect(
+      screen.getByText('Unable to connect to the server. Please check your connection.')
+    ).toBeVisible();
+  });
+
   it('should show default description when no error', () => {
     render(<ErrorFallback />);
     expect(screen.getByText(/We encountered an unexpected error/)).toBeInTheDocument();

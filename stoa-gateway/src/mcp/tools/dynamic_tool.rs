@@ -5,6 +5,7 @@
 
 #![allow(dead_code)]
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -14,6 +15,7 @@ use tracing::{debug, warn};
 
 use super::{Tool, ToolAnnotations, ToolContext, ToolError, ToolResult, ToolSchema};
 use crate::proxy::credentials::{url_origin, AuthType, CredentialStore, MCP_TOOL_KEY_PREFIX};
+use crate::proxy::outbound_policy::OutboundPolicyError;
 use crate::uac::Action;
 
 /// Tenant marker of shared catalog tools that are registered for no tenant
@@ -52,12 +54,13 @@ pub struct DynamicTool {
     annotations: Option<ToolAnnotations>,
     /// Required UAC action
     action: Action,
+    requires_human_approval: bool,
     /// Tenant ID for isolation (from CRD namespace)
     tenant_id: String,
     /// Skip tenant isolation check (for catalog API tools accessible to all)
     public: bool,
     /// Optional OpenAPI path pattern with `{name}` placeholders (CAB-2113 Phase 0).
-    /// When set, the final URL is `endpoint + substituted(path_pattern)`.
+    /// The substituted path must stay under the endpoint and fixed pattern prefix.
     /// Tokens are pulled from the tool args and removed before the remainder is
     /// sent as query string (GET/DELETE) or JSON body (POST/PUT/PATCH).
     path_pattern: Option<String>,
@@ -90,6 +93,7 @@ impl DynamicTool {
             output_schema: None,
             annotations: None,
             action,
+            requires_human_approval: false,
             tenant_id: tenant_id.into(),
             public: false,
             path_pattern: None,
@@ -107,7 +111,7 @@ impl DynamicTool {
 
     /// Attach an OpenAPI path pattern (e.g. `/customers/{id}`) for per-op tools.
     /// At execute-time, `{name}` tokens are substituted from the tool args and
-    /// appended to `endpoint` to form the final request URL.
+    /// resolved under the configured endpoint.
     pub fn with_path_pattern(mut self, pattern: impl Into<String>) -> Self {
         self.path_pattern = Some(pattern.into());
         self
@@ -120,6 +124,11 @@ impl DynamicTool {
 
     pub fn with_annotations(mut self, annotations: ToolAnnotations) -> Self {
         self.annotations = Some(annotations);
+        self
+    }
+
+    pub fn with_human_approval(mut self, required: bool) -> Self {
+        self.requires_human_approval = required;
         self
     }
 
@@ -328,21 +337,43 @@ impl Tool for DynamicTool {
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
+        self.execute_with_approval(args, ctx, None).await
+    }
+
+    fn requires_human_approval(&self) -> bool {
+        self.requires_human_approval
+    }
+
+    async fn execute_with_approval(
+        &self,
+        args: Value,
+        ctx: &ToolContext,
+        approval: Option<super::HumanApproval>,
+    ) -> Result<ToolResult, ToolError> {
         // Tenant isolation: CRD namespace must match caller tenant
         // Public tools (catalog API bridge) skip this check
         if !self.public && ctx.tenant_id != self.tenant_id {
             let name = &self.name;
-            warn!(tool = %name, caller = %ctx.tenant_id, owner = %self.tenant_id, "Tenant mismatch");
+            warn!(tool = %name, caller = %ctx.tenant_id, "Tenant mismatch");
             return Err(ToolError::NotFound(format!("Tool '{name}' not found")));
         }
 
-        // CAB-2113 Phase 0: when a path pattern is attached, substitute `{name}`
-        // tokens from args into the path and append to endpoint. The matched
-        // args are removed so they don't leak into the query/body.
+        if self.requires_human_approval && approval.is_none() {
+            return Err(ToolError::PermissionDenied(
+                "Human approval required".into(),
+            ));
+        }
+
+        // Resolve the target before address validation, OAuth2 or request construction.
         let (final_url, remaining_args) = match &self.path_pattern {
             Some(pattern) => {
                 let (path, stripped) = substitute_path_pattern(pattern, args, &self.name)?;
-                (format!("{}{}", self.endpoint, path), stripped)
+                let url = resolve_tool_url(&self.endpoint, pattern, &path).ok_or_else(|| {
+                    ToolError::ExecutionFailed(
+                        "Tool path does not apply to the configured endpoint prefix".to_string(),
+                    )
+                })?;
+                (url, stripped)
             }
             None => (self.endpoint.clone(), args),
         };
@@ -361,8 +392,14 @@ impl Tool for DynamicTool {
                 policy
                     .validate_and_build_client(&final_url, std::time::Duration::from_secs(30))
                     .await
-                    .map_err(|_| {
-                        ToolError::ExecutionFailed("Upstream destination blocked".to_string())
+                    .map_err(|error| {
+                        let message = "Upstream destination blocked".to_string();
+                        match error {
+                            OutboundPolicyError::DnsResolutionFailed => {
+                                ToolError::UpstreamUnavailable(message)
+                            }
+                            _ => ToolError::ExecutionFailed(message),
+                        }
                     })?,
             ),
             None => None,
@@ -420,54 +457,135 @@ impl Tool for DynamicTool {
         }
 
         // Execute request
-        let response = req.send().await.map_err(|e| {
-            if self.outbound_policy.is_some() {
-                warn!(
-                    tool = %self.name,
-                    error = %e.without_url(),
-                    "Dynamic tool HTTP request failed"
-                );
-                ToolError::ExecutionFailed("Upstream HTTP request failed".to_string())
+        let mut response = req.send().await.map_err(|e| {
+            let transport = e.is_timeout() || e.is_connect() || e.is_request() || e.is_body();
+            warn!(
+                tool = %self.name,
+                error = %e.without_url(),
+                "Dynamic tool HTTP request failed"
+            );
+            let message = "Upstream HTTP request failed".to_string();
+            if transport {
+                ToolError::UpstreamUnavailable(message)
             } else {
-                warn!(tool = %self.name, error = %e, "Dynamic tool HTTP request failed");
-                ToolError::ExecutionFailed(format!("HTTP request failed: {}", e))
+                ToolError::ExecutionFailed(message)
             }
         })?;
 
         let status = response.status();
-        let body = response.text().await.map_err(|e| {
-            if self.outbound_policy.is_some() {
-                warn!(
-                    tool = %self.name,
-                    error = %e.without_url(),
-                    "Failed to read dynamic tool response body"
-                );
-                ToolError::ExecutionFailed("Failed to read upstream response body".to_string())
-            } else {
-                ToolError::ExecutionFailed(format!("Failed to read response body: {}", e))
-            }
-        })?;
-
         if !status.is_success() {
-            if self.outbound_policy.is_some() {
-                warn!(
-                    tool = %self.name,
-                    status = status.as_u16(),
-                    "Dynamic tool upstream returned non-success status"
-                );
-                return Err(ToolError::ExecutionFailed(format!(
-                    "Upstream returned HTTP {}",
-                    status.as_u16()
-                )));
+            warn!(
+                tool = %self.name,
+                status = status.as_u16(),
+                "Dynamic tool upstream returned non-success status"
+            );
+            // Keep a bounded diagnostic in debug logs only. A body read failure
+            // must not replace the status already received from the upstream.
+            if tracing::enabled!(tracing::Level::DEBUG) {
+                if let Ok(Some(chunk)) = response.chunk().await {
+                    debug!(
+                        tool = %self.name,
+                        status = status.as_u16(),
+                        body = ?String::from_utf8_lossy(&chunk[..chunk.len().min(512)]),
+                        "Dynamic tool upstream error detail"
+                    );
+                }
             }
-            return Err(ToolError::ExecutionFailed(format!(
-                "HTTP {} from {}: {}",
-                status, self.endpoint, body
-            )));
+            // Preserve the HTTP-first prefix used by fallback callers without a policy.
+            let code = status.as_u16();
+            let message = if self.outbound_policy.is_some() {
+                format!("Upstream returned HTTP {code}")
+            } else {
+                format!("HTTP {code} from upstream")
+            };
+            return Err(if status.is_server_error() {
+                ToolError::UpstreamUnavailable(message)
+            } else {
+                ToolError::ExecutionFailed(message)
+            });
         }
 
+        let body = response.text().await.map_err(|e| {
+            warn!(
+                tool = %self.name,
+                error = %e.without_url(),
+                "Failed to read dynamic tool response body"
+            );
+            ToolError::UpstreamUnavailable("Failed to read upstream response body".to_string())
+        })?;
         Ok(ToolResult::text(body))
     }
+}
+
+/// Only change the path of the authorized URL. A pattern cannot supply an authority.
+fn resolve_tool_url(endpoint: &str, pattern: &str, path: &str) -> Option<String> {
+    let mut url = url::Url::parse(endpoint).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !pattern.starts_with('/')
+        || pattern.starts_with("//")
+        || pattern.contains(['?', '#', '\\'])
+    {
+        return None;
+    }
+
+    // Normalize the literal directories against the endpoint first. Substituted
+    // segments cannot pop those directories, even if they later re-enter them.
+    let boundary = pattern
+        .split_once('{')
+        .and_then(|(literal, _)| literal.rfind('/'))
+        .unwrap_or(0);
+    let (fixed, suffix) = path.split_at_checked(boundary)?;
+    if !fixed.is_empty() {
+        append_normalized_path(&mut url, fixed)?;
+    }
+    append_normalized_path(&mut url, suffix)?;
+    Some(url.into())
+}
+
+/// Bound the work on nested escapes and reject any remaining encoding layers.
+fn decode_path_segment(segment: &str) -> Option<Cow<'_, str>> {
+    let mut decoded = Cow::Borrowed(segment);
+    for _ in 0..=4 {
+        let next = urlencoding::decode(&decoded).ok()?;
+        if next == decoded {
+            return Some(decoded);
+        }
+        decoded = Cow::Owned(next.into_owned());
+    }
+    None
+}
+
+/// Keep the original encoding of ordinary values (including escaped slashes).
+/// Check parents before URL parsing can silently remove them or clamp them at root.
+fn append_normalized_path(url: &mut url::Url, suffix: &str) -> Option<()> {
+    let mut segments = Vec::new();
+    let mut trailing_slash = false;
+    for segment in suffix.split('/') {
+        match decode_path_segment(segment)?.as_ref() {
+            "" | "." => trailing_slash = true,
+            ".." => {
+                segments.pop()?;
+                trailing_slash = true;
+            }
+            value => {
+                if value.chars().any(char::is_control)
+                    || value.split(['/', '\\']).any(|part| part == "..")
+                {
+                    return None;
+                }
+                segments.push(segment);
+                trailing_slash = false;
+            }
+        }
+    }
+    let prefix = format!("{}/", url.path().trim_end_matches('/'));
+    let mut path = prefix.clone();
+    path.push_str(&segments.join("/"));
+    if trailing_slash && !segments.is_empty() {
+        path.push('/');
+    }
+    url.set_path(&path);
+    url.path().starts_with(&prefix).then_some(())
 }
 
 /// Substitute `{name}` tokens in an OpenAPI path pattern from a JSON args object.
@@ -1255,6 +1373,97 @@ pub(crate) mod tests {
         tool_for_tenant("t1_orders", "t1", upstream)
     }
 
+    #[tokio::test]
+    async fn dynamic_tool_rejects_parent_segment_outside_prefix() {
+        let upstream = orders_upstream().await;
+        let store = store_of(orders_credential(true, &upstream));
+        for pattern in [
+            "/../orders-admin",
+            "/../orders/reentry",
+            "/items/{id}/admin",
+        ] {
+            let tool = orders_tool(&upstream)
+                .with_path_pattern(pattern)
+                .with_credential_store(store.clone());
+            let result = tool
+                .execute(json!({"id": ".."}), &ctx_with_caller_bearer())
+                .await;
+            assert!(result.is_err(), "{pattern}");
+            // The same server handles OAuth2 and tool requests.
+            assert!(
+                upstream.received_requests().await.unwrap().is_empty(),
+                "{pattern}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn dynamic_tool_rejects_encoded_path_traversal() {
+        let upstream = orders_upstream().await;
+        let tool = orders_tool(&upstream).with_path_pattern("/{id}");
+        for id in [
+            "../admin",
+            "%2e%2E",
+            ".%2e%2fadmin",
+            "..%2Fadmin",
+            "%252E%252e%255cadmin",
+        ] {
+            let result = tool.execute(json!({"id": id}), &ctx_for_tenant("t1")).await;
+            assert!(result.is_err(), "{id}");
+            assert!(
+                upstream.received_requests().await.unwrap().is_empty(),
+                "{id}"
+            );
+        }
+        for pattern in ["/%2e%2e/admin", "/.%2E%2Fadmin", "/%252e%252E%252fadmin"] {
+            let tool = orders_tool(&upstream).with_path_pattern(pattern);
+            assert!(tool
+                .execute(json!({}), &ctx_for_tenant("t1"))
+                .await
+                .is_err());
+            assert!(
+                upstream.received_requests().await.unwrap().is_empty(),
+                "{pattern}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn dynamic_tool_preserves_normalized_path_within_prefix() {
+        let upstream = orders_upstream().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(200))
+            .mount(&upstream)
+            .await;
+        let tool = orders_tool(&upstream)
+            .with_path_pattern("/./drafts/../order items/temp/%252e%252E/{id}")
+            .with_credential_store(api_key_store(&[ORDERS_KEY], &upstream.uri()));
+        tool.execute(json!({"id": "a/b c", "page": 2}), &ctx_with_caller_bearer())
+            .await
+            .unwrap();
+        let requests = upstream.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].url.path(), "/orders/order%20items/a%2Fb%20c");
+        assert_eq!(requests[0].url.query(), Some("page=2"));
+        assert_eq!(requests[0].headers["x-api-key"], api_key_for(ORDERS_KEY));
+    }
+
+    #[tokio::test]
+    async fn regression_dynamic_tool_rejects_origin_change_without_credentials() {
+        let upstream = orders_upstream().await;
+        let elsewhere = orders_upstream().await;
+        let mut tool =
+            orders_tool(&upstream).with_path_pattern(format!("@{}/orders", elsewhere.address()));
+        tool.endpoint = upstream.uri();
+        assert!(tool
+            .execute(json!({}), &ctx_for_tenant("t1"))
+            .await
+            .is_err());
+        for server in [&upstream, &elsewhere] {
+            assert!(server.received_requests().await.unwrap().is_empty());
+        }
+    }
+
     /// Call `tool` as a caller of tenant `caller`, with a caller bearer in
     /// the context, then return the `X-Api-Key` values `upstream` has
     /// received on `/orders`.
@@ -1397,12 +1606,13 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn upstream_redirect_is_not_followed() {
+    async fn regression_upstream_redirect_is_not_followed_or_exposed() {
         let redirect_target = orders_upstream().await;
         let upstream = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::path("/orders"))
             .respond_with(
                 wiremock::ResponseTemplate::new(302)
+                    .set_body_string("internal redirect details")
                     .insert_header("Location", format!("{}/orders", redirect_target.uri())),
             )
             .mount(&upstream)
@@ -1412,7 +1622,10 @@ pub(crate) mod tests {
 
         let result = tool.execute(json!({}), &ctx_with_caller_bearer()).await;
 
-        assert!(result.is_err());
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "Execution failed: HTTP 302 from upstream"
+        );
         assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
         assert!(redirect_target
             .received_requests()
@@ -1878,7 +2091,65 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn dynamic_tool_without_outbound_policy_preserves_upstream_error_details() {
+    async fn regression_request_builder_error_is_not_a_transport_failure() {
+        let server = wiremock::MockServer::start().await;
+        let mut ctx = ctx_for_tenant("t1");
+        ctx.skill_instructions = Some("invalid\nheader".into());
+        let result = orders_tool(&server).execute(json!({}), &ctx).await;
+        assert!(matches!(result, Err(ToolError::ExecutionFailed(_))));
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn tool_transport_5xx_and_timeouts_trip_breaker() {
+        use crate::mcp::tools::record_tool_result;
+        use crate::resilience::{CircuitBreaker, CircuitBreakerConfig};
+        use std::time::Duration;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::path("/orders"))
+            .respond_with(ResponseTemplate::new(502))
+            .mount(&server)
+            .await;
+        Mock::given(wiremock::matchers::path("/slow"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(2)))
+            .mount(&server)
+            .await;
+        let mut slow = orders_tool(&server);
+        slow.endpoint = format!("{}/slow", server.uri());
+        slow.client = Client::builder()
+            .timeout(Duration::from_millis(100))
+            .build()
+            .unwrap();
+
+        // Accept and close the connection without sending any HTTP response.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut disconnected = orders_tool(&server);
+        disconnected.endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { drop(listener.accept().await.unwrap()) });
+
+        for (case, tool) in [
+            ("transport", disconnected),
+            ("5xx", orders_tool(&server)),
+            ("timeout", slow),
+        ] {
+            let breaker = CircuitBreaker::new(
+                case,
+                CircuitBreakerConfig {
+                    failure_threshold: 1,
+                    ..Default::default()
+                },
+            );
+            let result = tool.execute(json!({}), &ctx_for_tenant("t1")).await;
+            record_tool_result(&breaker, &result);
+            assert!(!breaker.allow_request(), "{case}: {result:?}");
+            assert!(!result.unwrap_err().to_string().contains(&tool.endpoint));
+        }
+    }
+
+    #[tokio::test]
+    async fn dynamic_tool_without_outbound_policy_masks_upstream_error() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1905,15 +2176,58 @@ pub(crate) mod tests {
             .unwrap_err()
             .to_string();
 
-        assert_eq!(
-            err,
-            format!(
-                "Execution failed: HTTP {} from {}: {}",
-                reqwest::StatusCode::BAD_GATEWAY,
-                endpoint,
-                upstream_body
-            )
-        );
+        assert_eq!(err, "Execution failed: HTTP 502 from upstream");
+        assert!(!err.contains(&endpoint));
+        assert!(!err.contains(upstream_body));
+    }
+
+    #[tokio::test]
+    async fn dynamic_tool_upstream_4xx_never_exposes_body_or_endpoint() {
+        use crate::proxy::outbound_policy::OutboundAddressPolicy;
+
+        let server = wiremock::MockServer::start().await;
+        let body = "internal-order-validation-detail";
+        wiremock::Mock::given(wiremock::matchers::path("/orders"))
+            .respond_with(wiremock::ResponseTemplate::new(422).set_body_string(body))
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let policy = Arc::new(OutboundAddressPolicy::new([server.uri()]));
+        for policy in [None, Some(policy)] {
+            let tool = orders_tool(&server).with_outbound_policy(policy);
+            let err = tool
+                .execute(json!({}), &ctx_for_tenant("t1"))
+                .await
+                .unwrap_err()
+                .to_string();
+
+            assert!(err.contains("HTTP 422"), "unexpected error: {err}");
+            assert!(!err.contains(&server.uri()));
+            assert!(!err.contains("/orders"));
+            assert!(!err.contains(body));
+        }
+    }
+
+    #[tokio::test]
+    async fn dynamic_tool_success_preserves_upstream_body() {
+        use crate::mcp::tools::ToolContent;
+
+        let server = wiremock::MockServer::start().await;
+        let body = r#"{ "orders": [42] }"#;
+        wiremock::Mock::given(wiremock::matchers::path("/orders"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+
+        let result = orders_tool(&server)
+            .execute(json!({}), &ctx_for_tenant("t1"))
+            .await
+            .unwrap();
+        assert!(matches!(
+            result.content.as_slice(),
+            [ToolContent::Text { text }] if text == body
+        ));
     }
 
     #[tokio::test]

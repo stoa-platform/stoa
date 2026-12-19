@@ -1,4 +1,13 @@
-# STOA — keep your coding agents, take their API keys away
+<p align="center">
+  <img src="docs/assets/logo.svg" alt="STOA logo" width="96">
+</p>
+
+<h1 align="center">STOA</h1>
+
+<p align="center">
+  <strong>Open-source API and MCP gateway for AI agents</strong><br>
+  Access control, credential brokering, and audit logging between your agents and the APIs they call.
+</p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
@@ -16,28 +25,20 @@
   <a href="SUPPORT.md">Support</a>
 </p>
 
-## The problem
+## Keep your coding agents, take their API keys away
 
-Coding agents such as **Claude Code, Codex, Vibe, and Gemini CLI** commonly store
-plaintext API keys in local config files and environment variables. Provider
-credentials alone do not enforce tool-specific argument limits.
+Coding agents such as **Claude Code, Codex, Vibe, and Gemini CLI** often keep
+plaintext API keys in local config files, with no per-tool limit on what those
+keys can do. STOA sits between the agents and your APIs:
 
-## How STOA solves it
+- **Access control** — each agent gets a signed role that limits which tools it
+  can call and with which arguments (for example, refunds capped at 50 EUR).
+- **Credential brokering** — agents never hold the upstream API key; the gateway
+  adds it to allowed calls only.
+- **Audit logging** — allowed and refused calls stay visible, including why a
+  request was allowed or denied.
 
-- **Key-free agents (`preview`)** — keep provider and upstream API keys out of
-  agent configs. The local scenario runs key-free agent containers while
-  `stoa-gateway` injects the simulated backend credential
-  (`caller_auth_headers_seen=0`). The gateway also includes Rust unit tests for
-  the AES-256-GCM operator vault format (local `stoactl` vault commands are not
-  yet shipped in `stoa-go/`).
-- **Signed roles with argument caps (`preview`)** — Ed25519-signed roles restrict
-  which tools agents can call and what arguments they can pass. The gateway
-  refuses refunds above the example `50 EUR` cap before calling the upstream
-  service.
-- **Local without an IdP, enterprise IdP ready** — evaluate agent roles locally
-  without an IdP or cloud account. For enterprise deployments, the same Rust
-  gateway binary runs behind Keycloak / OIDC
-  ([`quickstart/`](quickstart/README.md), [`docs/platform.md`](docs/platform.md)).
+Signed roles and credential brokering for agent tools are in `preview`.
 
 ## Local demo
 
@@ -55,4 +56,4 @@ Follow the [local demo runbook](docs/runbooks/demo-local.md).
 
 ## License
 
-Released under the [Apache License 2.0](LICENSE).
+The published STOA code is open source, under the [Apache License 2.0](LICENSE).

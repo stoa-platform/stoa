@@ -21,6 +21,8 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from src.schemas.external_mcp_server import CredentialsInput
+
 REPO_PATH = "src.routers.external_mcp_servers.ExternalMCPServerRepository"
 TOOL_REPO_PATH = "src.routers.external_mcp_servers.ExternalMCPServerToolRepository"
 VAULT_PATH = "src.routers.external_mcp_servers.get_vault_client"
@@ -563,7 +565,7 @@ class TestInternalGatewayEndpoint:
 
         assert response.status_code == 503
 
-    def test_internal_endpoint_vault_failure_still_returns(self, app_with_cpi_admin, mock_db_session):
+    def test_internal_endpoint_vault_failure_still_returns(self, app_with_cpi_admin, mock_db_session, caplog):
         """Vault failure for credentials doesn't block gateway list."""
         auth_mock = MagicMock()
         auth_mock.value = "bearer_token"
@@ -591,9 +593,33 @@ class TestInternalGatewayEndpoint:
         data = response.json()
         assert len(data["servers"]) == 1
         assert data["servers"][0]["credentials"] is None
+        assert "vault down" not in caplog.text
+        assert "Exception" in caplog.text
 
 
 # ============ Vault Credential Paths ============
+
+
+def test_admin_validation_omits_request_body(client_as_cpi_admin: TestClient) -> None:
+    response = client_as_cpi_admin.post(
+        BASE, json={"base_url": "https://mcp.test?key=dummy-key", "credentials": {"api_key": "REPLACE_ME"}}
+    )
+    assert response.status_code == 422
+    assert "dummy-key" not in response.text and "REPLACE_ME" not in response.text
+    assert any(error["loc"] == ["body", "name"] for error in response.json()["detail"])
+    assert all("input" not in error for error in response.json()["detail"])
+
+
+def test_credentials_mask_display_and_serialization() -> None:
+    payload = {
+        "api_key": "REPLACE_ME",
+        "bearer_token": "dummy-token",
+        "oauth2": {"client_id": "dummy-id", "client_secret": "CHANGE_ME", "token_url": "https://mcp.test?dummy-key"},
+    }
+    credentials = CredentialsInput.model_validate(payload)
+    for display in (repr(credentials), credentials.model_dump_json()):
+        assert not any(value in display for value in ("dummy-", "REPLACE_ME", "CHANGE_ME"))
+    assert credentials.for_vault() == payload
 
 
 class TestVaultCredentials:
@@ -624,6 +650,7 @@ class TestVaultCredentials:
                 )
 
         assert response.status_code == 201
+        assert MockVault.return_value.store_credential.await_args.args[1] == {"bearer_token": "secret-token"}
 
     def test_create_server_vault_failure_refused(self, app_with_cpi_admin, mock_db_session):
         """Vault failure during create refuses the request; nothing is saved."""
@@ -672,6 +699,7 @@ class TestVaultCredentials:
                 )
 
         assert response.status_code == 200
+        MockVault.return_value.store_credential.assert_awaited_once_with(str(server_id), {"bearer_token": "new-secret"})
 
     def test_update_server_vault_failure_refused(self, app_with_cpi_admin, mock_db_session):
         """Vault failure during update refuses the request; nothing is saved."""

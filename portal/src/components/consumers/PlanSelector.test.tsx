@@ -83,7 +83,7 @@ describe('PlanSelector', () => {
 
   it('should show monthly request limit with M format', () => {
     render(<PlanSelector plans={plans} selectedPlanId={null} onSelect={vi.fn()} />);
-    expect(screen.getByText('2M req/month')).toBeInTheDocument();
+    expect(screen.getByText('1.5M req/month')).toBeInTheDocument();
   });
 
   it('should show "Unlimited requests" for plan without limits', () => {

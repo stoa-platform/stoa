@@ -8729,7 +8729,7 @@ export interface paths {
         post?: never;
         /**
          * Delete a tool permission
-         * @description Delete a tool permission (reverts to default-allow). Requires stoa:write.
+         * @description Delete a tool permission (reverts to default-deny). Requires stoa:write.
          */
         delete: operations["delete_permission"];
         options?: never;
@@ -18899,6 +18899,64 @@ export interface components {
             total: number;
         };
         /**
+         * PortalPlanListResponse
+         * @description Paginated public plans for a provider in the Portal.
+         */
+        PortalPlanListResponse: {
+            /** Items */
+            items: components["schemas"]["PortalPlanResponse"][];
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+            /** Total */
+            total: number;
+            /** Total Pages */
+            total_pages: number;
+        };
+        /**
+         * PortalPlanResponse
+         * @description Public plan details for subscription selection in the Portal.
+         */
+        PortalPlanResponse: {
+            /** Burst Limit */
+            burst_limit: number | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Daily Request Limit */
+            daily_request_limit: number | null;
+            /** Description */
+            description: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Monthly Request Limit */
+            monthly_request_limit: number | null;
+            /** Name */
+            name: string;
+            /** Rate Limit Per Minute */
+            rate_limit_per_minute: number | null;
+            /** Rate Limit Per Second */
+            rate_limit_per_second: number | null;
+            /** Requires Approval */
+            requires_approval: boolean;
+            /** Slug */
+            slug: string;
+            status: components["schemas"]["PlanStatusEnum"];
+            /** Tenant Id */
+            tenant_id: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
          * PromoteRequest
          * @description Request to promote a connector to a target environment.
          */
@@ -21913,10 +21971,7 @@ export interface components {
          * @description Request body for creating/updating a tool permission.
          */
         TenantToolPermissionCreate: {
-            /**
-             * Allowed
-             * @default true
-             */
+            /** Allowed */
             allowed: boolean;
             /**
              * Mcp Server Id
@@ -31969,7 +32024,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PlanListResponse"];
+                    "application/json": components["schemas"]["PortalPlanListResponse"];
                 };
             };
             /** @description Validation Error */

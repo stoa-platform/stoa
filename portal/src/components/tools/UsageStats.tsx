@@ -146,7 +146,9 @@ export function UsageStats({ stats, className = '' }: UsageStatsProps) {
             icon={Clock}
             iconColor="bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400"
             label="Avg. latency"
-            value={displayStats.avgLatencyMs ? formatLatency(displayStats.avgLatencyMs) : '-'}
+            value={
+              displayStats.avgLatencyMs != null ? formatLatency(displayStats.avgLatencyMs) : '-'
+            }
             subtext="p50 response time"
           />
 

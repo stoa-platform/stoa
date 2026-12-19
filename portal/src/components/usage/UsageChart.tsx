@@ -46,7 +46,7 @@ function ChartSkeleton() {
 
 function formatDate(dateStr: string): string {
   const date = new Date(dateStr);
-  return date.toLocaleDateString('en-US', { weekday: 'short' });
+  return date.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
 }
 
 export const UsageChart = memo(function UsageChart({ data, isLoading = false }: UsageChartProps) {

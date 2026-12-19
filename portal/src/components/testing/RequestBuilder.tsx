@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Trash2, Send, Loader2 } from 'lucide-react';
 import { config } from '../../config';
-import { supportsBody, verbs } from './http';
+import { buildRequestUrl, supportsBody, verbs } from './http';
 import '../../i18n';
 
 export interface Header {
@@ -115,17 +115,6 @@ export function RequestBuilder({
     });
   };
 
-  const buildFullUrl = () => {
-    let url = `${baseUrl}${path}`;
-    const enabledParams = queryParams.filter((p) => p.enabled && p.key);
-    if (enabledParams.length > 0) {
-      const params = new URLSearchParams();
-      enabledParams.forEach((p) => params.append(p.key, p.value));
-      url += `?${params.toString()}`;
-    }
-    return url;
-  };
-
   const showBodyTab = supportsBody(method);
 
   return (
@@ -179,7 +168,7 @@ export function RequestBuilder({
       <div className="text-xs text-neutral-500 dark:text-neutral-400">
         <span className="font-medium">Full URL:</span>{' '}
         <code className="bg-neutral-100 dark:bg-neutral-700 px-2 py-0.5 rounded break-all">
-          {buildFullUrl()}
+          {buildRequestUrl(baseUrl + path, queryParams)}
         </code>
       </div>
 

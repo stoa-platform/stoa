@@ -216,9 +216,11 @@ def _parse_targets_block(
         if _looks_like_name_map(data):
             targets: list[CatalogDeploymentTarget] = []
             for name, config in data.items():
+                if config is False or config is None:
+                    continue
                 if isinstance(config, Mapping):
                     entry = {"instance": name, **dict(config)}
-                elif config is False or config is None:
+                elif isinstance(config, str) and not config.strip():
                     continue
                 else:
                     entry = {"instance": name, "activated": bool(config)}

@@ -118,7 +118,7 @@ def get_trial_status(settings: dict) -> dict | None:
     if days_elapsed >= 25:
         result["warning"] = "trial_expiring_soon"
 
-    if days_elapsed >= TRIAL_DURATION_DAYS + TRIAL_GRACE_DAYS:
+    if days_elapsed > TRIAL_DURATION_DAYS + TRIAL_GRACE_DAYS:
         result["expired"] = True
 
     return result

@@ -60,3 +60,11 @@ def test_regression_loki_entries_skip_null_stream() -> None:
 
 def test_regression_loki_entries_skip_null_values() -> None:
     _assert_skips_stream({"values": None})
+
+
+def test_regression_loki_entries_skip_non_sequence_pairs() -> None:
+    values = [["2000000000", "first"], "12", {3: 4, 5: 6}, ("1000000000", "last")]
+
+    entries = LokiClient()._extract_log_entries({"result": [{"values": values}]})
+
+    assert [entry["raw"] for entry in entries] == ["first", "last"]

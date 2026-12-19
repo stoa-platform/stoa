@@ -30,7 +30,8 @@ function getStatusGroup(status: string): string {
   return status.charAt(0);
 }
 
-function getErrorRateClass(rate: number): string {
+function getErrorRateClass(rate: number | null): string | undefined {
+  if (rate === null) return undefined;
   if (rate < 0.01) return 'text-green-600';
   if (rate < 0.05) return 'text-yellow-600';
   return 'text-red-600';
@@ -40,7 +41,7 @@ interface EndpointRow {
   path: string;
   method: string;
   requests: number;
-  errorRate: number;
+  errorRate: number | null;
 }
 
 export function RequestExplorerDashboard() {
@@ -121,12 +122,12 @@ export function RequestExplorerDashboard() {
       const reqs = parseFloat(r.value?.[1] || '0');
       if (!Number.isFinite(reqs) || reqs < 1) continue;
       const key = `${r.metric.method}:${r.metric.path}`;
-      const errors = errorMap[key] || 0;
+      const errors = errorMap[key] ?? 0;
       endpointRows.push({
         path: r.metric.path || '/',
         method: r.metric.method || 'GET',
         requests: Math.round(reqs),
-        errorRate: reqs > 0 ? errors / reqs : 0,
+        errorRate: Number.isFinite(errors) ? errors / reqs : null,
       });
     }
     endpointRows.sort((a, b) => b.requests - a.requests);
@@ -341,7 +342,7 @@ export function RequestExplorerDashboard() {
                         </td>
                         <td className="px-4 py-3 text-right">
                           <span className={getErrorRateClass(row.errorRate)}>
-                            {(row.errorRate * 100).toFixed(2)}%
+                            {row.errorRate === null ? '--' : `${(row.errorRate * 100).toFixed(2)}%`}
                           </span>
                         </td>
                       </tr>

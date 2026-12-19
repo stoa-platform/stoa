@@ -623,7 +623,7 @@ class PrometheusClient:
             for item in result.get("result", []):
                 metric = item.get("metric", {})
                 raw = float(item.get("value", [0, 0])[1])
-                if raw != raw:
+                if not math.isfinite(raw):
                     raw = 0.0
                 entries.append(
                     {

@@ -40,41 +40,41 @@ export function usePrometheusQuery(query: string, refreshInterval = 15_000) {
   const [data, setData] = useState<PrometheusResult[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const mountedRef = useRef(true);
+  const latest = useRef(0);
 
   const fetchQuery = useCallback(async () => {
+    const id = ++latest.current;
     if (!query) return;
     try {
       const { data: json } = await httpClient.get<PrometheusResponse>(`${PROMETHEUS_BASE}/query`, {
         params: { query },
         timeout: PROMETHEUS_TIMEOUT_MS,
       });
-      if (mountedRef.current) {
+      if (id === latest.current) {
         setData(json.data.result);
         setError(null);
       }
     } catch (err: unknown) {
-      if (mountedRef.current) {
+      if (id === latest.current) {
         setError(err instanceof Error ? err.message : 'Prometheus unavailable');
         setData(null);
       }
     } finally {
-      if (mountedRef.current) setLoading(false);
+      if (id === latest.current) setLoading(false);
     }
   }, [query]);
 
   useEffect(() => {
-    mountedRef.current = true;
     if (query) fetchQuery();
     if (refreshInterval > 0) {
       const interval = setInterval(fetchQuery, refreshInterval);
       return () => {
-        mountedRef.current = false;
+        latest.current += 1;
         clearInterval(interval);
       };
     }
     return () => {
-      mountedRef.current = false;
+      latest.current += 1;
     };
   }, [fetchQuery, refreshInterval, query]);
 
@@ -94,9 +94,10 @@ export function usePrometheusRange(
   const [series, setSeries] = useState<PrometheusRangeSeries[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const mountedRef = useRef(true);
+  const latest = useRef(0);
 
   const fetchRange = useCallback(async () => {
+    const id = ++latest.current;
     if (!query) return;
     try {
       const end = Math.floor(Date.now() / 1000);
@@ -108,7 +109,7 @@ export function usePrometheusRange(
           timeout: PROMETHEUS_TIMEOUT_MS,
         }
       );
-      if (mountedRef.current) {
+      if (id === latest.current) {
         const matrix: PrometheusRangeSeries[] = json.data.result.map((result) => ({
           metric: result.metric,
           values:
@@ -127,28 +128,27 @@ export function usePrometheusRange(
         setError(null);
       }
     } catch (err: unknown) {
-      if (mountedRef.current) {
+      if (id === latest.current) {
         setError(err instanceof Error ? err.message : 'Prometheus unavailable');
         setSeries(null);
         setData(null);
       }
     } finally {
-      if (mountedRef.current) setLoading(false);
+      if (id === latest.current) setLoading(false);
     }
   }, [query, durationSeconds, step]);
 
   useEffect(() => {
-    mountedRef.current = true;
     if (query) fetchRange();
     if (refreshInterval > 0) {
       const interval = setInterval(fetchRange, refreshInterval);
       return () => {
-        mountedRef.current = false;
+        latest.current += 1;
         clearInterval(interval);
       };
     }
     return () => {
-      mountedRef.current = false;
+      latest.current += 1;
     };
   }, [fetchRange, refreshInterval, query]);
 

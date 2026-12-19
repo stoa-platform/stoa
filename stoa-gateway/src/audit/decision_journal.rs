@@ -4,13 +4,14 @@
 //! Append-only MCP admission records, independent of audit delivery and acknowledgements.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Utc};
-use jsonwebtoken::{crypto, Algorithm, EncodingKey};
+use jsonwebtoken::{crypto, Algorithm};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,27 +34,44 @@ struct DecisionHeader {
 
 struct DecisionSigner {
     protected: String,
-    key: EncodingKey,
+    key: Ed25519KeyPair,
     trust: PolicyTrustSet,
 }
 
 impl DecisionSigner {
-    fn load(config: &Config) -> Result<Option<Self>, &'static str> {
-        let (path, kid) = match (
+    fn load(
+        config: &Config,
+        policy: Option<&PolicyTrustStore>,
+    ) -> Result<Option<Self>, &'static str> {
+        let (path, kid, pins) = match (
             &config.decisions_signing_key_file,
             &config.decisions_signing_kid,
+            &config.decisions_trust_jwks_file,
         ) {
-            (None, None) => return Ok(None),
-            (Some(path), Some(kid)) => (path, kid),
+            (None, None, None) => return Ok(None),
+            (Some(path), Some(kid), Some(pins)) => (path, kid, pins),
             _ => return Err("Incomplete decision signing configuration"),
         };
-        let trust = config
-            .policy_trust_jwks_file
-            .as_deref()
-            .and_then(|path| PolicyTrustStore::open(path).current())
-            .filter(|set| set.key(kid).is_some())
-            .ok_or("Decision signing key is not pinned")?;
-        let der = fs::read(path).map_err(|_| "Cannot read decision signing key")?;
+        let invalid_trust = "Invalid decision signing trust configuration";
+        let pins = fs::canonicalize(pins).map_err(|_| invalid_trust)?;
+        let trust = PolicyTrustSet::parse(&fs::read(&pins).map_err(|_| invalid_trust)?)
+            .map_err(|_| invalid_trust)?;
+        if let Some(policy_path) = &config.policy_trust_jwks_file {
+            // Compare against the exact policy snapshot used by both policy verifiers.
+            let policies = policy
+                .and_then(PolicyTrustStore::current)
+                .ok_or(invalid_trust)?;
+            if pins == fs::canonicalize(policy_path).map_err(|_| invalid_trust)?
+                || trust.overlaps(&policies)
+            {
+                return Err("Decision and policy trust sets must be separate");
+            }
+        }
+        let public = trust.key(kid).ok_or("Decision signing key is not pinned")?;
+        let key = Self::load_private_key(path)?;
+        if key.public_key().as_ref() != public.as_bytes() {
+            return Err("Invalid decision signing key");
+        }
         let header = DecisionHeader {
             alg: Algorithm::EdDSA,
             typ: DECISION_TYP.into(),
@@ -62,15 +80,45 @@ impl DecisionSigner {
         Ok(Some(Self {
             protected: URL_SAFE_NO_PAD
                 .encode(serde_json::to_vec(&header).map_err(|_| "Invalid decision header")?),
-            key: EncodingKey::from_ed_der(&der),
+            key,
             trust,
         }))
     }
 
+    fn load_private_key(path: &std::path::Path) -> Result<Ed25519KeyPair, &'static str> {
+        let invalid_key = "Invalid decision signing key";
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // Do not block on a FIFO before we can check the opened file.
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let mut file = options.open(path).map_err(|_| invalid_key)?;
+        let meta = file.metadata().map_err(|_| invalid_key)?;
+        if !meta.is_file() {
+            return Err(invalid_key);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o077 != 0 {
+                return Err(invalid_key);
+            }
+        }
+        let mut der = Vec::new();
+        file.read_to_end(&mut der).map_err(|_| invalid_key)?;
+        Ed25519KeyPair::from_pkcs8(&der).map_err(|_| invalid_key)
+    }
+
     fn signed_line(&self, mut value: Value) -> io::Result<Vec<u8>> {
         let input = signing_input(&self.protected, &value)?;
-        let signature = crypto::sign(input.as_bytes(), &self.key, Algorithm::EdDSA)
+        let signature = self
+            .key
+            .try_sign(input.as_bytes())
             .map_err(|_| io::Error::other("Decision signing failed"))?;
+        let signature = URL_SAFE_NO_PAD.encode(signature.as_ref());
         value["signature"] = Value::String(format!("{}..{signature}", self.protected));
         value.sort_all_objects();
         let line = serde_json::to_vec(&value)?;
@@ -151,17 +199,32 @@ pub(crate) fn args_sha256(mut args: serde_json::Value) -> io::Result<String> {
 
 pub(crate) struct DecisionJournal {
     dir: PathBuf,
-    signer: Result<Option<DecisionSigner>, &'static str>,
+    signer: Option<DecisionSigner>,
     active: Mutex<Option<(PathBuf, u64)>>,
 }
 
 impl DecisionJournal {
-    pub(crate) fn from_config(config: &Config) -> Option<Arc<Self>> {
-        Some(Arc::new(Self {
-            dir: config.decisions_dir.clone()?,
-            signer: DecisionSigner::load(config),
+    pub(crate) fn from_config(
+        config: &Config,
+        policy: Option<&PolicyTrustStore>,
+    ) -> Result<Option<Arc<Self>>, &'static str> {
+        let signer = DecisionSigner::load(config, policy)?;
+        if signer.is_some()
+            && config
+                .decisions_dir
+                .as_deref()
+                .is_none_or(|dir| dir.as_os_str().is_empty())
+        {
+            return Err("Decision signing requires a journal directory");
+        }
+        let Some(dir) = &config.decisions_dir else {
+            return Ok(None);
+        };
+        Ok(Some(Arc::new(Self {
+            dir: dir.clone(),
+            signer,
             active: Mutex::default(),
-        }))
+        })))
     }
 
     pub(crate) async fn append(self: &Arc<Self>, record: DecisionRecord) -> io::Result<()> {
@@ -169,11 +232,7 @@ impl DecisionJournal {
         tokio::task::spawn_blocking(move || {
             let mut value = serde_json::to_value(record)?;
             value.sort_all_objects();
-            let signer = journal
-                .signer
-                .as_ref()
-                .map_err(|msg| io::Error::other(*msg))?;
-            let mut line = match signer {
+            let mut line = match &journal.signer {
                 Some(signer) => signer.signed_line(value)?,
                 None => serde_json::to_vec(&value)?,
             };
@@ -217,8 +276,10 @@ mod tests {
     use super::*;
     use crate::control_plane::policy_artifact::POLICY_ARTIFACT_TYP;
     use crate::control_plane::role_policy::ROLE_POLICY_ARTIFACT_TYP;
-    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
+    use jsonwebtoken::EncodingKey;
     use serde_json::json;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     fn signed_config(root: &std::path::Path) -> (Config, PolicyTrustSet) {
         let der = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new()).unwrap();
@@ -226,6 +287,8 @@ mod tests {
         let key = root.join("decision.der");
         let pins = root.join("trust.json");
         fs::write(&key, der.as_ref()).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
         let jwks = json!({"keys": [{
             "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "kid": "decision-1",
             "x": URL_SAFE_NO_PAD.encode(pair.public_key().as_ref())
@@ -236,7 +299,7 @@ mod tests {
             decisions_dir: Some(root.join("records")),
             decisions_signing_key_file: Some(key),
             decisions_signing_kid: Some("decision-1".into()),
-            policy_trust_jwks_file: Some(pins.to_str().unwrap().into()),
+            decisions_trust_jwks_file: Some(pins.to_str().unwrap().into()),
             ..Config::default()
         };
         (config, PolicyTrustSet::parse(&bytes).unwrap())
@@ -298,18 +361,77 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn incomplete_or_mismatched_signing_configuration_never_writes_unsigned_records() {
+    fn assert_startup_rejected(config: &Config, expected: &str) {
+        let monitor = crate::memory::MemoryMonitor::for_runtime(config);
+        let err = crate::state::AppState::try_with_memory_monitor(config.clone(), monitor)
+            .err()
+            .expect("invalid signing configuration must stop startup");
+        assert_eq!(err, expected);
+        assert!(!config.decisions_dir.as_ref().is_some_and(|p| p.exists()));
+    }
+
+    #[test]
+    fn regression_invalid_signer_fails_before_first_append() {
         let dir = tempfile::tempdir().unwrap();
         let (mut config, _) = signed_config(dir.path());
         let other = tempfile::tempdir().unwrap();
         let (other_config, _) = signed_config(other.path());
-        for key in [other_config.decisions_signing_key_file, None] {
-            config.decisions_signing_key_file = key;
-            let journal = DecisionJournal::from_config(&config).unwrap();
-            assert!(journal.append(record(AuditDecision::Allow)).await.is_err());
-            assert!(!config.decisions_dir.as_ref().unwrap().exists());
+        let records = config.decisions_dir.take();
+        assert_startup_rejected(&config, "Decision signing requires a journal directory");
+        config.decisions_dir = records;
+        let key = config.decisions_signing_key_file.take().unwrap();
+        assert_startup_rejected(&config, "Incomplete decision signing configuration");
+        config.decisions_signing_key_file = other_config.decisions_signing_key_file;
+        assert_startup_rejected(&config, "Invalid decision signing key");
+        fs::write(&key, b"invalid DER").unwrap();
+        config.decisions_signing_key_file = Some(key);
+        assert_startup_rejected(&config, "Invalid decision signing key");
+    }
+
+    #[test]
+    fn regression_policy_jwks_cannot_replace_or_overlap_decision_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut config, _) = signed_config(dir.path());
+        let overlap = "Decision and policy trust sets must be separate";
+        config.policy_trust_jwks_file = config.decisions_trust_jwks_file.take();
+        assert_startup_rejected(&config, "Incomplete decision signing configuration");
+        config.decisions_trust_jwks_file = config.policy_trust_jwks_file.clone();
+        assert_startup_rejected(&config, overlap);
+
+        let other = tempfile::tempdir().unwrap();
+        let (other_config, _) = signed_config(other.path());
+        config.policy_trust_jwks_file = other_config.decisions_trust_jwks_file;
+        assert_startup_rejected(&config, overlap); // Same kid, different keys and files.
+        let policy = config.policy_trust_jwks_file.as_ref().unwrap();
+        let distinct = fs::read_to_string(policy)
+            .unwrap()
+            .replace("decision-1", "policy-1");
+        fs::write(policy, distinct).unwrap();
+        assert!(crate::state::AppState::new(config.clone())
+            .decision_journal
+            .is_some());
+
+        fs::write(policy, b"invalid").unwrap();
+        assert_startup_rejected(&config, "Invalid decision signing trust configuration");
+        let reused = fs::read_to_string(config.decisions_trust_jwks_file.as_ref().unwrap())
+            .unwrap()
+            .replace("decision-1", "policy-1");
+        fs::write(policy, reused).unwrap();
+        assert_startup_rejected(&config, overlap);
+    }
+
+    #[test]
+    fn regression_signing_key_must_be_a_private_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut config, _) = signed_config(dir.path());
+        #[cfg(unix)]
+        for mode in [0o644, 0o610, 0o602] {
+            let key = config.decisions_signing_key_file.as_ref().unwrap();
+            fs::set_permissions(key, fs::Permissions::from_mode(mode)).unwrap();
+            assert_startup_rejected(&config, "Invalid decision signing key");
         }
+        config.decisions_signing_key_file = Some(dir.path().to_owned());
+        assert_startup_rejected(&config, "Invalid decision signing key");
     }
 
     #[test]
@@ -343,10 +465,14 @@ mod tests {
             decisions_dir: Some(path.clone()),
             ..Config::default()
         };
-        let first = DecisionJournal::from_config(&config).unwrap();
+        let first = DecisionJournal::from_config(&config, None)
+            .unwrap()
+            .unwrap();
         first.write_line(b"{\"n\":1}\n").unwrap();
         drop(first);
-        let second = DecisionJournal::from_config(&config).unwrap();
+        let second = DecisionJournal::from_config(&config, None)
+            .unwrap()
+            .unwrap();
         second.write_line(b"{\"n\":2}\n").unwrap();
         let spool = crate::audit::AuditSpool::open(crate::audit::SpoolConfig {
             dir: path.clone(),
@@ -379,7 +505,13 @@ mod tests {
             jail.set_env("STOA_DECISIONS_DIR", "/var/lib/decisions");
             jail.set_env("STOA_DECISIONS_SIGNING_KEY_FILE", "/keys/decision.der");
             jail.set_env("STOA_DECISIONS_SIGNING_KID", "decision-1");
+            jail.set_env("STOA_DECISIONS_TRUST_JWKS_FILE", "/keys/decisions.json");
             let config = Config::load().unwrap();
+            assert_eq!(
+                config.decisions_trust_jwks_file.as_deref(),
+                Some("/keys/decisions.json")
+            );
+            assert!(config.policy_trust_jwks_file.is_none());
             assert_eq!(config.decisions_signing_kid.as_deref(), Some("decision-1"));
             assert_eq!(
                 config.decisions_signing_key_file,

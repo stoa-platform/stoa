@@ -186,6 +186,22 @@ impl AppState {
     }
 
     pub fn with_memory_monitor(config: Config, memory_monitor: MemoryMonitor) -> Self {
+        Self::try_with_memory_monitor(config, memory_monitor)
+            .expect("Invalid decision signing configuration")
+    }
+
+    pub fn try_with_memory_monitor(
+        config: Config,
+        memory_monitor: MemoryMonitor,
+    ) -> Result<Self, &'static str> {
+        let policy_trust = config
+            .policy_trust_jwks_file
+            .as_deref()
+            .map(PolicyTrustStore::open);
+        let decision_journal = crate::audit::decision_journal::DecisionJournal::from_config(
+            &config,
+            policy_trust.as_deref(),
+        )?;
         let tool_registry = Arc::new(ToolRegistry::new());
         let session_manager = Arc::new(SessionManager::new(config.mcp_session_ttl_minutes));
         let rate_limiter = Arc::new(RateLimiter::new(&config));
@@ -625,7 +641,6 @@ impl AppState {
         // Tenant tool permissions require a valid signed policy and a pinned trust set.
         // Supports either a Control Plane HTTP endpoint or a local directory of signed
         // `<tenant_id>.jws` artifacts for autonomous mode.
-        let policy_trust = config.policy_trust_jwks_file.as_deref();
         let source_rights_trust = config
             .source_rights_jwks_file
             .as_deref()
@@ -643,7 +658,7 @@ impl AppState {
                 ToolPermissionService::new(http_client.clone(), "", Duration::from_secs(60))
                     .with_local_artifacts_dir(dir)
                     .with_policy_identity(&config.policy_expected_issuer, &config.policy_audience)
-                    .with_trust_store(policy_trust.map(PolicyTrustStore::open)),
+                    .with_trust_store(policy_trust.clone()),
             ))
         } else {
             control_plane_url
@@ -661,7 +676,7 @@ impl AppState {
                             &config.policy_expected_issuer,
                             &config.policy_audience,
                         )
-                        .with_trust_store(policy_trust.map(PolicyTrustStore::open)),
+                        .with_trust_store(policy_trust.clone()),
                     )
                 })
         };
@@ -706,7 +721,7 @@ impl AppState {
                         floor_dir,
                         &config.policy_expected_issuer,
                         &config.policy_audience,
-                        policy_trust.map(PolicyTrustStore::open),
+                        policy_trust,
                     )
                     .with_allowed_tenants(config.policy_boot_tenants.iter().cloned()),
                 )
@@ -744,8 +759,8 @@ impl AppState {
 
         let start_time = Instant::now();
 
-        Self {
-            decision_journal: crate::audit::decision_journal::DecisionJournal::from_config(&config),
+        Ok(Self {
+            decision_journal,
             config,
             start_time,
             tool_registry,
@@ -808,7 +823,7 @@ impl AppState {
                 tracing::info!("Pingora connection pool initialized (shared cross-worker)");
                 Some(Arc::new(pool))
             },
-        }
+        })
     }
 
     pub fn policy_ready(&self) -> bool {

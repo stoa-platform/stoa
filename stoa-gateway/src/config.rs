@@ -186,8 +186,12 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decisions_signing_key_file: Option<PathBuf>,
 
-    /// Journal key ID in STOA_POLICY_TRUST_JWKS_FILE (STOA_DECISIONS_SIGNING_KID).
-    /// Set both signing options together. Omitting both preserves unsigned writes.
+    /// Dedicated journal verification keys (STOA_DECISIONS_TRUST_JWKS_FILE).
+    /// Configure all three signing options together or omit them for unsigned writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions_trust_jwks_file: Option<String>,
+
+    /// Journal key ID in STOA_DECISIONS_TRUST_JWKS_FILE (STOA_DECISIONS_SIGNING_KID).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decisions_signing_kid: Option<String>,
 
@@ -1241,6 +1245,10 @@ impl fmt::Debug for Config {
             .field("policy_path", &self.policy_path)
             .field("policy_enabled", &self.policy_enabled)
             .field("policy_boot_tenants", &self.policy_boot_tenants)
+            .field(
+                "decisions_trust_jwks_file",
+                &r(&self.decisions_trust_jwks_file),
+            )
             .field("policy_trust_jwks_file", &r(&self.policy_trust_jwks_file))
             .field("source_rights_jwks_file", &r(&self.source_rights_jwks_file))
             .field("policy_expected_issuer", &self.policy_expected_issuer)

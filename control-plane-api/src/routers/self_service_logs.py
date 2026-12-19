@@ -4,6 +4,7 @@ Self-Service Logs Router (CAB-793)
 Allows API consumers to view their own call logs in production
 without opening support tickets.
 """
+
 from datetime import datetime
 from typing import Annotated
 
@@ -18,7 +19,7 @@ from ..schemas.logs import (
     LogQueryResponse,
     LogStatus,
 )
-from ..services.consumer_logs_service import ConsumerLogsService
+from ..services.consumer_logs_service import MAX_PAGINATION_WINDOW, ConsumerLogsService
 from ..services.loki_client import loki_client
 
 router = APIRouter(
@@ -44,7 +45,8 @@ def _get_logs_service(current_user: User = Depends(get_current_user)) -> Consume
         "Retrieve your own API call logs. "
         "You can only see logs for YOUR authenticated identity. "
         "All PII is automatically masked for RGPD compliance. "
-        "Max time range: 24 hours. Max results per page: 100."
+        "Max time range: 24 hours. Max results per page: 100. "
+        f"Offset + limit must not exceed {MAX_PAGINATION_WINDOW}."
     ),
 )
 async def get_my_logs(
@@ -57,7 +59,7 @@ async def get_my_logs(
     level: Annotated[LogLevel | None, Query(description="Filter by log level")] = None,
     search: Annotated[str | None, Query(max_length=200, description="Search in messages")] = None,
     limit: Annotated[int, Query(ge=1, le=100, description="Results per page")] = 50,
-    offset: Annotated[int, Query(ge=0, description="Pagination offset")] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_PAGINATION_WINDOW, description="Pagination offset")] = 0,
 ) -> LogQueryResponse:
     params = LogQueryParams(
         start_time=start_time,

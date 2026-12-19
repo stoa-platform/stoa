@@ -127,7 +127,11 @@ async def list_backend_apis(
         raise HTTPException(status_code=403, detail="Access denied to this tenant")
 
     repo = BackendApiRepository(db)
-    status_filter = BackendApiStatus(status) if status else None
+    try:
+        status_filter = BackendApiStatus(status) if status else None
+    except ValueError as exc:
+        allowed = ", ".join(BackendApiStatus)
+        raise HTTPException(status_code=422, detail=f"Invalid status. Expected one of {allowed}.") from exc
     items, total = await repo.list_by_tenant(tenant_id, status=status_filter, page=page, page_size=page_size)
 
     return BackendApiListResponse(

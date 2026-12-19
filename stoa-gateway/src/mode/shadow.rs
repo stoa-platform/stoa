@@ -588,7 +588,7 @@ impl ShadowService {
             }
             serde_json::Value::String(_) => serde_json::json!({"type": "string"}),
             serde_json::Value::Number(n) => {
-                if n.is_i64() {
+                if n.is_i64() || n.is_u64() {
                     serde_json::json!({"type": "integer"})
                 } else {
                     serde_json::json!({"type": "number"})
@@ -1141,6 +1141,16 @@ mod tests {
         let service = make_service(100);
         let schema = service.infer_schema(&serde_json::json!(9.99));
         assert_eq!(schema["type"], "number");
+    }
+
+    #[test]
+    fn regression_shadow_u64_schema() {
+        let service = make_service(100);
+        let integer = service.infer_schema(&serde_json::json!(u64::MAX));
+        let fraction = service.infer_schema(&serde_json::json!(1.5));
+
+        assert_eq!(integer["type"], "integer");
+        assert_eq!(fraction["type"], "number");
     }
 
     #[test]

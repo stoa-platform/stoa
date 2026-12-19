@@ -34,11 +34,23 @@ export function validatePrefill(input: unknown): RequestConfig | undefined {
       if (typeof field.enabled !== 'boolean') return;
     }
   }
-  const omit = /^(?:cookie|x-api-key)$|auth|token|session|tenant|api-?key|secret|csrf|xsrf/i;
+  const omit =
+    /^cookie$|auth|token|session|tenant|api[-_]?key|secret|csrf|xsrf|passw(?:or)?d|credential/i;
   const keepField = ({ key }: { key: string }) => !omit.test(key.trim());
+  const safePath = path.replace(/^([^?#]*)(\?[^#]*)/, (match, base: string, search: string) => {
+    const params = new URLSearchParams(search);
+    const toDelete = new Set<string>();
+    for (const key of params.keys()) {
+      if (omit.test(key.trim())) toDelete.add(key);
+    }
+    if (!toDelete.size) return match;
+    for (const key of toDelete) params.delete(key);
+    const query = params.toString();
+    return query ? base + '?' + query : base;
+  });
   return {
     method,
-    path,
+    path: safePath,
     headers: headers.filter(keepField),
     queryParams: queryParams.filter(keepField),
     body,

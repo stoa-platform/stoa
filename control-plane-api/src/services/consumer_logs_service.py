@@ -73,11 +73,13 @@ class ConsumerLogsService:
             status=status_filter,
             from_date=start_time,
             to_date=end_time,
-            limit=params.limit + 1,
+            limit=params.offset + params.limit + 1,
             search=params.search,
             level=params.level,
         )
 
+        total = len(raw_logs)
+        raw_logs = raw_logs[params.offset :]
         has_more = len(raw_logs) > params.limit
         if has_more:
             raw_logs = raw_logs[: params.limit]
@@ -88,7 +90,7 @@ class ConsumerLogsService:
 
         return LogQueryResponse(
             logs=masked_logs,
-            total=len(masked_logs) + params.offset + (1 if has_more else 0),
+            total=total,
             limit=params.limit,
             offset=params.offset,
             has_more=has_more,

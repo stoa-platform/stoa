@@ -575,7 +575,7 @@ class PrometheusClient:
             for item in result.get("result", []):
                 metric = item.get("metric", {})
                 value = float(item.get("value", [0, 0])[1])
-                if value != value:  # NaN check
+                if not math.isfinite(value):
                     value = 0
                 tool_name = metric.get("tool_name") or metric.get("tool") or "Unknown Tool"
                 tools.append(

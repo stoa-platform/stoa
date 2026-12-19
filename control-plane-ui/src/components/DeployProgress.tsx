@@ -39,6 +39,14 @@ interface DeployProgressProps {
 }
 
 export function DeployProgress({ currentStep, status }: DeployProgressProps) {
+  if (status === 'failed' && !DEPLOY_STEPS.some((step) => step.key === currentStep)) {
+    return (
+      <span role="alert" className="text-sm text-red-600 dark:text-red-400">
+        Deployment failed
+      </span>
+    );
+  }
+
   return (
     <div className="flex items-center gap-1">
       {DEPLOY_STEPS.map((step, index) => {

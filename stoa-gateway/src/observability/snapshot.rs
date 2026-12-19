@@ -122,6 +122,12 @@ impl StoreInner {
         let max_age = std::time::Duration::from_secs(max_age_secs);
         let before = self.snapshots.len();
 
+        // Retain in chronological order, starting at the oldest entry.
+        if before == self.capacity && self.next_index != 0 {
+            self.snapshots.rotate_left(self.next_index);
+            self.next_index = 0;
+        }
+
         self.snapshots.retain(|s| {
             s.captured_at
                 .map(|t| now.duration_since(t) < max_age)
@@ -281,6 +287,28 @@ mod tests {
         assert_eq!(store.len(), 1);
         store.evict_expired();
         assert_eq!(store.len(), 0);
+    }
+
+    #[test]
+    fn regression_snapshot_ttl_preserves_ring_order() {
+        let store = SnapshotStore::new(3, 60);
+        let mut expired = make_snapshot("B", 500);
+        expired.captured_at = Some(Instant::now() - std::time::Duration::from_secs(120));
+        store.push(make_snapshot("A", 500));
+        store.push(expired);
+        store.push(make_snapshot("C", 500));
+        store.push(make_snapshot("D", 500));
+
+        let ids = || {
+            let (items, _) = store.list(3, 0);
+            items.into_iter().map(|s| s.request_id).collect::<Vec<_>>()
+        };
+        store.evict_expired();
+        assert_eq!(ids(), ["D", "C"]);
+
+        store.push(make_snapshot("E", 500));
+        store.push(make_snapshot("F", 500));
+        assert_eq!(ids(), ["F", "E", "D"]);
     }
 
     #[test]

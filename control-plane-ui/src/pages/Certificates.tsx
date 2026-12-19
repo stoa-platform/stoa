@@ -42,7 +42,9 @@ interface CertConsumer extends Consumer {
 
 function getDaysUntilExpiry(notAfter?: string): number {
   if (!notAfter) return Infinity;
-  return Math.floor((new Date(notAfter).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+  const remainingMs = new Date(notAfter).getTime() - Date.now();
+  const days = Math.floor(remainingMs / (1000 * 60 * 60 * 24));
+  return remainingMs > 0 ? Math.max(1, days) : days;
 }
 
 export function Certificates() {

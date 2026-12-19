@@ -210,7 +210,7 @@ def _map_spans(trace_data: dict, tenant_id: str | None = None) -> tuple[list[Tra
         if not span.get("parentSpanId"):
             root_info = {
                 "method": metadata.get("method", "GET"),
-                "path": metadata.get("target", metadata.get("url", span_name)),
+                "path": metadata.get("target", metadata.get("url", metadata.get("route", span_name))),
                 "status_code": int(metadata.get("status_code", 200)),
                 "service": service,
             }

@@ -95,7 +95,8 @@ def _extract_service_name(span: dict) -> str:
 def _map_trace_to_summary(trace: dict) -> APITransactionSummary:
     """Map a Tempo search result trace to APITransactionSummary."""
     root = trace.get("rootServiceName", "unknown")
-    root_trace_name = trace.get("rootTraceName", "")
+    name = trace.get("rootTraceName")
+    root_trace_name = name if isinstance(name, str) else ""
     trace_id = trace.get("traceID", "")
     duration_ms = max(0, int(trace.get("durationMs") or 0))
     start_time = trace.get("startTimeUnixNano", 0)

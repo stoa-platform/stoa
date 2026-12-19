@@ -510,14 +510,6 @@ async fn proxy_route(
         (route.backend_url.clone(), None)
     };
 
-    // Track active connections for least_conn (CAB-1833)
-    if let Some((idx, ref lb)) = lb_info {
-        lb.report_start(idx);
-        crate::metrics::LB_UPSTREAM_ACTIVE
-            .with_label_values(&[&selected_backend])
-            .inc();
-    }
-
     // Per-upstream circuit breaker for single-backend routes
     let cb = if lb_info.is_none() {
         Some(state.circuit_breakers.get_or_create(&route.id))
@@ -637,6 +629,14 @@ async fn proxy_route(
     } else {
         None
     };
+
+    // Count active upstream requests only once preparation has succeeded.
+    if let Some((idx, ref lb)) = lb_info {
+        lb.report_start(idx);
+        crate::metrics::LB_UPSTREAM_ACTIVE
+            .with_label_values(&[&selected_backend])
+            .inc();
+    }
 
     let upstream_start = std::time::Instant::now();
 
@@ -2273,6 +2273,36 @@ mod tests {
             before,
             "a refused call must not leave an active upstream connection behind"
         );
+    }
+
+    #[tokio::test]
+    async fn regression_lb_body_read_error() {
+        let upstream_url = "http://lb-body-read-error.invalid:9";
+        let state = AppState::new(crate::config::Config::default());
+        let mut route = admin_ping_route(upstream_url.into());
+        route.public = true;
+        route.methods = vec!["POST".into()];
+        route.upstreams = vec![crate::lb::Upstream {
+            url: upstream_url.into(),
+            weight: 1,
+            health_check_path: None,
+        }];
+        state.route_registry.upsert(route);
+
+        let stream = tokio_stream::iter([Err::<axum::body::Bytes, _>(std::io::Error::other(
+            "body read failed",
+        ))]);
+        let request = Request::post("/apis/demo/live-api/ping")
+            .header("content-type", "application/json")
+            .header("content-length", "2")
+            .body(Body::from_stream(stream))
+            .unwrap();
+
+        let gauge = crate::metrics::LB_UPSTREAM_ACTIVE.with_label_values(&[upstream_url]);
+        let before = gauge.get();
+        let response = dynamic_proxy(State(state), request).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(gauge.get(), before);
     }
 
     #[tokio::test]

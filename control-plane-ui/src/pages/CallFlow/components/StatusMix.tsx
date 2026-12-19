@@ -27,7 +27,7 @@ function formatShare(count: number, total: number): string {
 export function StatusMix({ entries }: { entries: StatusMixEntry[] }) {
   const total = entries.reduce((sum, entry) => sum + entry.count, 0);
 
-  if (total <= 0) {
+  if (!Number.isFinite(total) || total <= 0) {
     return <ChartEmptyState message="No status mix data in this period" />;
   }
 

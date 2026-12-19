@@ -115,10 +115,12 @@ function WaterfallBar({ spans, totalMs }: { spans: TraceSpan[]; totalMs: number 
 export function LiveTraces({
   traces,
   onSelectTrace,
-  pageSize = 10,
+  pageSize: requestedPageSize = 10,
   emptyMessage,
 }: LiveTracesProps) {
   const [page, setPage] = useState(0);
+  const pageSize =
+    Number.isInteger(requestedPageSize) && requestedPageSize > 0 ? requestedPageSize : 10;
   const totalPages = Math.ceil(traces.length / pageSize);
   const lastPage = Math.max(0, totalPages - 1);
   const effectivePage = Math.min(page, lastPage);

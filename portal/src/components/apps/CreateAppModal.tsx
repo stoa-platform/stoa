@@ -55,8 +55,11 @@ interface CreateAppModalProps {
   error?: string | null;
 }
 
-export function CreateAppModal({
-  isOpen,
+export function CreateAppModal(props: CreateAppModalProps) {
+  return props.isOpen ? <CreateAppForm {...props} /> : null;
+}
+
+function CreateAppForm({
   onClose,
   onSubmit,
   isLoading = false,
@@ -99,22 +102,11 @@ export function CreateAppModal({
     setCallbackUrls(updated);
   };
 
-  const resetForm = () => {
-    setName('');
-    setDescription('');
-    setSecurityProfile('oauth2_public');
-    setJwksUri('');
-    setCallbackUrls(['']);
-  };
-
   const handleClose = () => {
     if (!isLoading) {
-      resetForm();
       onClose();
     }
   };
-
-  if (!isOpen) return null;
 
   return (
     <Modal

@@ -7,6 +7,7 @@
  */
 export function formatRelativeTime(dateString: string): string {
   const date = new Date(dateString);
+  if (!Number.isFinite(date.getTime())) return '—';
   const now = new Date();
   const diffMs = now.getTime() - date.getTime();
   const diffSec = Math.floor(diffMs / 1000);

@@ -61,10 +61,11 @@ export function validateField(
   if (isEmpty) return undefined;
 
   if (property.type === 'string' && typeof value === 'string') {
-    if (property.minLength !== undefined && value.length < property.minLength) {
+    const length = Array.from(value).length;
+    if (property.minLength !== undefined && length < property.minLength) {
       return `Minimum length is ${property.minLength}`;
     }
-    if (property.maxLength !== undefined && value.length > property.maxLength) {
+    if (property.maxLength !== undefined && length > property.maxLength) {
       return `Maximum length is ${property.maxLength}`;
     }
     if (property.pattern) {

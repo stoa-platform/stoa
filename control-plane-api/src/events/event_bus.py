@@ -47,6 +47,8 @@ class EventBus:
         event_types: list[str] | None = None,
         gateway_id: str | None = None,
     ) -> Subscriber:
+        if event_types:
+            event_types = [name.strip() for name in event_types]
         sub = Subscriber(tenant_id=tenant_id, gateway_id=gateway_id, event_types=event_types)
         self._subscribers[sub.id] = sub
         logger.debug("SSE subscriber %s added (tenant=%s, gateway=%s)", sub.id, tenant_id, gateway_id)

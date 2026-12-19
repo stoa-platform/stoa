@@ -114,6 +114,7 @@ jobs:
           # Never skip the Java DB on the first step: a restored daily cache
           # may only contain the vulnerability DB (CAB-2895).
         with:
+          version: 'v0.69.3'
           image-ref: '${{ matrix.image_ref }}'
           format: 'table'
           severity: 'CRITICAL,HIGH'
@@ -130,6 +131,7 @@ jobs:
           TRIVY_SKIP_DB_UPDATE: 'true'
           TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
         with:
+          version: 'v0.69.3'
           image-ref: '${{ matrix.image_ref }}'
           format: 'sarif'
           output: 'trivy-results.sarif'

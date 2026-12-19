@@ -78,7 +78,7 @@ export function CertificateHealthBadge({ status, notAfter, className = '' }: Pro
   const style = healthStyles[level];
 
   const tooltip =
-    expiry && days !== null
+    expiry && days !== null && (level !== 'expired' || days <= 0)
       ? days > 0
         ? `Expires in ${days} day${days === 1 ? '' : 's'} (${expiry.toLocaleDateString()})`
         : `Expired ${Math.abs(days)} day${Math.abs(days) === 1 ? '' : 's'} ago`

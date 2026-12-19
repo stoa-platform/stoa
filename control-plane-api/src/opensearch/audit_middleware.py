@@ -24,6 +24,7 @@ import contextlib
 import hashlib
 import ipaddress
 import logging
+import math
 import time
 import uuid
 from contextvars import ContextVar
@@ -309,7 +310,9 @@ def parse_server_timing(header: str) -> dict[str, float]:
             param = param.strip()
             if param.startswith("dur="):
                 with contextlib.suppress(ValueError):
-                    timings[name] = float(param[4:])
+                    duration = float(param[4:])
+                    if math.isfinite(duration):
+                        timings[name] = duration
     return timings
 
 

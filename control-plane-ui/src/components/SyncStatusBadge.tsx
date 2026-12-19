@@ -34,10 +34,12 @@ interface SyncStatusBadgeProps {
 }
 
 export function SyncStatusBadge({ status, className }: SyncStatusBadgeProps) {
-  const config = statusConfig[status] || {
-    label: status,
-    classes: 'bg-neutral-100 text-neutral-800 dark:bg-neutral-800 dark:text-neutral-400',
-  };
+  const config = Object.prototype.hasOwnProperty.call(statusConfig, status)
+    ? statusConfig[status]
+    : {
+        label: status,
+        classes: 'bg-neutral-100 text-neutral-800 dark:bg-neutral-800 dark:text-neutral-400',
+      };
 
   return (
     <span

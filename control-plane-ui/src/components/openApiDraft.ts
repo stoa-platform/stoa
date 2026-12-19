@@ -78,6 +78,9 @@ function buildOperation(row: typeof emptyRow) {
     const { type, location, required } = param;
     const name = param.name.trim();
     if (!name) throw new Error(`Parameter ${index + 1} needs a name.`);
+    if (location === 'header' && !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)) {
+      throw new Error('Invalid header name.');
+    }
     const key = location + ':' + (location === 'header' ? name.toLowerCase() : name);
     if (seen.has(key)) throw new Error(`Duplicate parameter ${name} in ${location}.`);
     seen.add(key);

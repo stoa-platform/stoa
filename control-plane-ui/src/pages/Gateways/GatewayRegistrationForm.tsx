@@ -68,8 +68,14 @@ export function GatewayRegistrationForm({ onCreated, onCancel }: GatewayRegistra
       await apiService.createGatewayInstance(payload);
       onCreated();
     } catch (err: unknown) {
-      const axiosErr = err as { response?: { data?: { detail?: string } }; message?: string };
-      setError(axiosErr.response?.data?.detail || axiosErr.message || 'Failed to register gateway');
+      const axiosErr = err as { response?: { data?: { detail?: unknown } }; message?: unknown };
+      const detail = axiosErr?.response?.data?.detail;
+      const message: unknown = Array.isArray(detail) ? detail[0]?.msg : detail;
+      const fallback =
+        typeof axiosErr?.message === 'string' && axiosErr.message
+          ? axiosErr.message
+          : 'Failed to register gateway';
+      setError(typeof message === 'string' && message ? message : fallback);
     } finally {
       setSubmitting(false);
     }

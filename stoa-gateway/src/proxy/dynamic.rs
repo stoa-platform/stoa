@@ -21,6 +21,7 @@ use std::cell::RefCell;
 use crate::auth::jwt::{JwtError, JwtValidator, ValidatedToken};
 use crate::auth::middleware::AuthenticatedUser;
 use crate::auth::tenant::is_identity_header;
+use crate::lb::LoadBalancer;
 use crate::proxy::credentials::{AuthType, BackendCredential};
 use crate::proxy::hop_detection;
 use crate::quota::{add_rate_limit_headers, quota_error_response, ContractQuotaKey};
@@ -407,6 +408,29 @@ impl SubscribedKey {
     }
 }
 
+/// Tracks one upstream request across retries, including cancellation.
+struct ActiveUpstreamGuard {
+    lb: Box<dyn LoadBalancer>,
+    idx: usize,
+    gauge: prometheus::Gauge,
+}
+
+impl ActiveUpstreamGuard {
+    fn start(lb: Box<dyn LoadBalancer>, idx: usize, backend: &str) -> Self {
+        let gauge = crate::metrics::LB_UPSTREAM_ACTIVE.with_label_values(&[backend]);
+        lb.report_start(idx);
+        gauge.inc();
+        Self { lb, idx, gauge }
+    }
+}
+
+impl Drop for ActiveUpstreamGuard {
+    fn drop(&mut self) {
+        self.lb.report_done(self.idx);
+        self.gauge.dec();
+    }
+}
+
 async fn proxy_route(
     state: AppState,
     request: Request<Body>,
@@ -631,12 +655,7 @@ async fn proxy_route(
     };
 
     // Count active upstream requests only once preparation has succeeded.
-    if let Some((idx, ref lb)) = lb_info {
-        lb.report_start(idx);
-        crate::metrics::LB_UPSTREAM_ACTIVE
-            .with_label_values(&[&selected_backend])
-            .inc();
-    }
+    let guard = lb_info.map(|(idx, lb)| ActiveUpstreamGuard::start(lb, idx, &selected_backend));
 
     let upstream_start = std::time::Instant::now();
 
@@ -742,13 +761,7 @@ async fn proxy_route(
         }
     }
 
-    // Release active connection tracking for LB (CAB-1833)
-    if let Some((idx, ref lb)) = lb_info {
-        lb.report_done(idx);
-        crate::metrics::LB_UPSTREAM_ACTIVE
-            .with_label_values(&[&selected_backend])
-            .dec();
-    }
+    drop(guard);
 
     // Inject X-Stoa-Timing debug header with gateway/upstream timing
     // and hop count from Via headers (CAB-1316 Phase 2).
@@ -2302,6 +2315,30 @@ mod tests {
         let before = gauge.get();
         let response = dynamic_proxy(State(state), request).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(gauge.get(), before);
+    }
+
+    #[tokio::test]
+    async fn regression_lb_cancel_releases_active() {
+        // An unsupported scheme puts the GET into retry backoff without network I/O.
+        let upstream_url = "unsupported://lb-cancel.invalid";
+        let state = AppState::new(crate::config::Config::default());
+        let mut route = admin_ping_route(upstream_url.into());
+        route.public = true;
+        route.load_balancer = crate::lb::LbStrategy::LeastConn;
+        route.upstreams = vec![crate::lb::Upstream {
+            url: upstream_url.into(),
+            weight: 1,
+            health_check_path: None,
+        }];
+        state.route_registry.upsert(route);
+
+        let gauge = crate::metrics::LB_UPSTREAM_ACTIVE.with_label_values(&[upstream_url]);
+        let before = gauge.get();
+        let mut proxy = Box::pin(call(state, None));
+        assert!(futures::poll!(&mut proxy).is_pending());
+        assert_eq!(gauge.get(), before + 1.0);
+        drop(proxy);
         assert_eq!(gauge.get(), before);
     }
 

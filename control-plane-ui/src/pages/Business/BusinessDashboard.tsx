@@ -299,7 +299,7 @@ export function BusinessDashboard() {
                     ? 'Proxy'
                     : 'Shadow',
             count: m.total,
-            percentage: Math.round((m.total / total) * 100),
+            percentage: total > 0 ? Math.round((m.total / total) * 100) : 0,
           }))
         );
       } else {

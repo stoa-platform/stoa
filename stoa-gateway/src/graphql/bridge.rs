@@ -148,9 +148,17 @@ impl GraphQLBridgeTool {
     fn build_query(&self, args: &Value) -> String {
         let keyword = self.operation_kind.keyword();
         let field_name = &self.field.name;
+        let mut leaf = &self.field.return_type;
+        while let Some(inner) = leaf.of_type.as_deref() {
+            leaf = inner;
+        }
+        let selection = match leaf.kind.as_str() {
+            "OBJECT" | "INTERFACE" | "UNION" => " { __typename }",
+            _ => "",
+        };
 
         if self.field.args.is_empty() {
-            return format!("{keyword} {{ {field_name} }}");
+            return format!("{keyword} {{ {field_name}{selection} }}");
         }
 
         // Build variable declarations and field arguments
@@ -167,11 +175,11 @@ impl GraphQLBridgeTool {
         }
 
         if var_decls.is_empty() {
-            format!("{keyword} {{ {field_name} }}")
+            format!("{keyword} {{ {field_name}{selection} }}")
         } else {
             let vars = var_decls.join(", ");
             let args_str = field_args.join(", ");
-            format!("{keyword}({vars}) {{ {field_name}({args_str}) }}")
+            format!("{keyword}({vars}) {{ {field_name}({args_str}){selection} }}")
         }
     }
 }
@@ -565,7 +573,38 @@ mod tests {
             None,
         );
         let query = tool.build_query(&serde_json::json!({}));
-        assert_eq!(query, "query { users }");
+        assert_eq!(query, "query { users { __typename } }");
+    }
+
+    #[test]
+    fn regression_composite_selection() {
+        let args = serde_json::json!({"id": "123"});
+        for (kind, selection) in [
+            ("OBJECT", " { __typename }"),
+            ("INTERFACE", " { __typename }"),
+            ("UNION", " { __typename }"),
+            ("SCALAR", ""),
+            ("ENUM", ""),
+        ] {
+            let mut tool = make_query_tool();
+            tool.field.args[0].default_value = Some("1".into());
+            tool.field.return_type.kind = kind.into();
+            for wrapper in ["LIST", "NON_NULL"] {
+                tool.field.return_type = GraphQLTypeRef {
+                    name: None,
+                    kind: wrapper.into(),
+                    of_type: Some(Box::new(tool.field.return_type)),
+                };
+            }
+            assert_eq!(
+                tool.build_query(&args),
+                format!("query($id: ID!) {{ user(id: $id){selection} }}")
+            );
+            assert_eq!(
+                tool.build_query(&serde_json::json!({})),
+                format!("query {{ user{selection} }}")
+            );
+        }
     }
 
     #[test]

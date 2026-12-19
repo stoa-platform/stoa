@@ -42,7 +42,8 @@ function getQuotaColor(percent: number): {
 }
 
 export function QuotaBar({ used, limit, label, showPercent = true }: QuotaBarProps) {
-  const percent = limit > 0 ? Math.min(100, Math.floor((used * 100) / limit)) : 0;
+  const safeUsed = Math.max(0, used);
+  const percent = limit > 0 ? Math.min(100, Math.floor((safeUsed * 100) / limit)) : 0;
   const colors = getQuotaColor(percent);
 
   return (
@@ -51,7 +52,7 @@ export function QuotaBar({ used, limit, label, showPercent = true }: QuotaBarPro
         {label && <span className="text-neutral-500 dark:text-neutral-400">{label}</span>}
         <span className={`font-medium ${colors.text}`}>
           {showPercent && `${percent}% — `}
-          {used.toLocaleString()} / {limit.toLocaleString()}
+          {safeUsed.toLocaleString()} / {limit.toLocaleString()}
         </span>
       </div>
       <div className="w-full h-2 rounded-full bg-neutral-200 dark:bg-neutral-700 overflow-hidden">

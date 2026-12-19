@@ -65,6 +65,7 @@ function transformPortalAPI(portalApi: PortalAPI): API {
   return {
     id: portalApi.id,
     name: portalApi.name,
+    displayName: portalApi.display_name || portalApi.name,
     version: portalApi.version,
     description: portalApi.description || '',
     tenantId: portalApi.tenant_id,

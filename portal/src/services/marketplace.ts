@@ -65,6 +65,10 @@ function applyFilters(items: MarketplaceItem[], filters: MarketplaceFilters): Ma
     filtered = filtered.filter((item) => item.category === filters.category);
   }
 
+  if (filters.audience) {
+    filtered = filtered.filter((item) => item.api?.audience === filters.audience);
+  }
+
   if (filters.status) {
     filtered = filtered.filter((item) => item.status === filters.status);
   }

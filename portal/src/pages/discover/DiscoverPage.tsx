@@ -100,7 +100,7 @@ export function DiscoverPage() {
   // Category grouping state
   const [collapsedCategories, setCollapsedCategories] = useState<Set<string>>(new Set());
 
-  const debouncedSearch = useDebounce(search, 300);
+  const query = useDebounce(search, 300);
 
   // Audience options based on user roles
   const visibleAudienceOptions = getVisibleAudienceOptions(user?.roles || []);
@@ -108,16 +108,17 @@ export function DiscoverPage() {
   // Marketplace data (unified: APIs + MCP servers)
   const filters = useMemo(
     () => ({
-      search: debouncedSearch || undefined,
+      search: query || undefined,
       type: typeFilter,
       category: categoryFilter || undefined,
+      audience: audienceFilter || undefined,
       tags: selectedTags.length > 0 ? selectedTags : undefined,
       authType: authTypeFilter || undefined,
       sortBy,
       page,
       pageSize,
     }),
-    [debouncedSearch, typeFilter, categoryFilter, selectedTags, authTypeFilter, sortBy, page]
+    [query, typeFilter, categoryFilter, audienceFilter, selectedTags, authTypeFilter, sortBy, page]
   );
 
   const { data, isLoading, isError, refetch } = useMarketplace(filters);
@@ -127,7 +128,8 @@ export function DiscoverPage() {
   const { data: availableTags = [] } = useAPITags();
 
   const totalPages = data ? Math.ceil(data.total / pageSize) : 0;
-  const showFeatured = !debouncedSearch && typeFilter === 'all' && !categoryFilter && page === 1;
+  const showFeatured =
+    !query && typeFilter === 'all' && !categoryFilter && !audienceFilter && page === 1;
   const showFavorites = config.features.enableFavorites && isAuthenticated && showFeatured;
   const favorites = favoritesData?.favorites ?? [];
   const previewFavorites = favorites.slice(0, 6);

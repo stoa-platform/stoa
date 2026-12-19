@@ -177,6 +177,15 @@ describe('DiscoverPage', () => {
     );
   });
 
+  it('passes the selected audience to the marketplace', async () => {
+    mockAuth.mockReturnValue(createAuthMock('devops'));
+    const user = userEvent.setup();
+    renderWithProviders(<DiscoverPage />);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Audience' }), 'Internal');
+    expect(mockMarketplace.mock.lastCall?.[0]).toMatchObject({ audience: 'internal' });
+    expect(screen.queryByText('My Favorites')).not.toBeInTheDocument();
+  });
+
   it('requests the next and previous pages within the available range', async () => {
     const user = userEvent.setup();
     mockMarketplace.mockReturnValue(paginatedResult);

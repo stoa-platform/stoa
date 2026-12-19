@@ -74,3 +74,31 @@ def test_regression_slack_promotion_fields(event: str) -> None:
         assert "Tenant: a&amp;b" in message
         assert 'Message: _Check "a" &amp; &lt;b&gt;_' in message
         assert "<https://example.org/a&amp;b/promotions|Review in Console>" in message
+
+
+@pytest.mark.parametrize(
+    "base",
+    ["http://host", "https://", "https://host|other", "https://[", "https://host:bad", "https://host\n"],
+)
+def test_regression_invalid_console_base(base: str) -> None:
+    event = "promotion.pending_approval"
+    assert format_message(event, {"console_url": base}) == format_message(event, {})
+
+
+def test_regression_slack_text_and_link() -> None:
+    message = format_message(
+        "promotion.pending_approval",
+        {"message": "*check_qa~", "console_url": "https://example.org/team_a/~ops/"},
+    )
+
+    assert message is not None
+    assert "Message: _\uff0acheck\uff3fqa\uff5e_" in message
+    assert message.endswith("\n  → <https://example.org/team_a/~ops/promotions|Review in Console>")
+
+
+def test_regression_slack_cli_name() -> None:
+    message = format_message("deployment.failed", {"api_name": "orders_api*~"})
+
+    assert message is not None
+    assert "*orders\uff3fapi\uff0a\uff5e*" in message
+    assert message.endswith("Run: `stoa logs orders_api*~`")

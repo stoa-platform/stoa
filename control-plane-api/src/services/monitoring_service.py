@@ -91,7 +91,7 @@ def _error_source(path: str, code: int) -> str | None:
     # 400/404/405/409/422 = the endpoint rejected the request
     # 500 = the endpoint crashed
     for prefix, source in _ERROR_SOURCE_PATTERNS:
-        if path.startswith(prefix):
+        if path == prefix or path.startswith((prefix + "/", prefix + "?")):
             return source
 
     # Fallback for unrecognized paths

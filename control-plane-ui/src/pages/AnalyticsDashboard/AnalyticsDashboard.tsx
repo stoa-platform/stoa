@@ -238,7 +238,7 @@ export function AnalyticsDashboard() {
       return b.calls - a.calls;
     })
     .slice(0, 10);
-  const maxToolCalls = enrichedTools[0]?.calls || 1;
+  const maxToolCalls = Math.max(0, ...enrichedTools.map((tool) => tool.calls)) || 1;
 
   const prometheusAvailable = !totalCalls.error;
   const isInitialLoading = loading && !prometheusAvailable;

@@ -475,13 +475,20 @@ function NewAccountCreatedModal({
   onClose: () => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [showSecret, setShowSecret] = useState(false);
 
   const handleCopyAll = async () => {
+    setCopied(false);
+    setCopyFailed(false);
     const text = `Client ID: ${account.client_id}\nClient Secret: ${account.client_secret}`;
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopyFailed(true);
+    }
   };
 
   const handleDownloadConfig = () => {
@@ -601,6 +608,11 @@ function NewAccountCreatedModal({
             Download MCP Config
           </button>
         </div>
+        {copyFailed && (
+          <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-400">
+            Could not copy to the clipboard. Please try again.
+          </p>
+        )}
 
         <div className="mt-6 pt-4 border-t border-neutral-200 dark:border-neutral-700">
           <button

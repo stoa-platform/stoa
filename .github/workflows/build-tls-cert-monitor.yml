@@ -91,6 +91,7 @@ jobs:
           # Never skip the Java DB on the first step: a restored daily cache
           # may only contain the vulnerability DB.
         with:
+          version: 'v0.69.3'
           image-ref: ${{ env.SCAN_TAG }}
           format: 'sarif'
           output: ${{ env.SARIF_FILE }}
@@ -118,6 +119,7 @@ jobs:
           TRIVY_SKIP_DB_UPDATE: 'true'
           TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
         with:
+          version: 'v0.69.3'
           image-ref: ${{ env.SCAN_TAG }}
           format: 'table'
           severity: 'CRITICAL,HIGH'
@@ -137,6 +139,7 @@ jobs:
           TRIVY_SKIP_DB_UPDATE: 'true'
           TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
         with:
+          version: 'v0.69.3'
           image-ref: ${{ env.SCAN_TAG }}
           format: 'table'
           severity: 'CRITICAL'
@@ -240,6 +243,7 @@ jobs:
           # Never skip the Java DB on the first step: a restored daily cache
           # may only contain the vulnerability DB.
         with:
+          version: 'v0.69.3'
           image-ref: ${{ steps.meta.outputs.tags }}
           format: 'sarif'
           output: ${{ env.SARIF_FILE }}
@@ -267,6 +271,7 @@ jobs:
           TRIVY_SKIP_DB_UPDATE: 'true'
           TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
         with:
+          version: 'v0.69.3'
           image-ref: ${{ steps.meta.outputs.tags }}
           format: 'table'
           severity: 'CRITICAL,HIGH'
@@ -286,6 +291,7 @@ jobs:
           TRIVY_SKIP_DB_UPDATE: 'true'
           TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
         with:
+          version: 'v0.69.3'
           image-ref: ${{ steps.meta.outputs.tags }}
           format: 'table'
           severity: 'CRITICAL'

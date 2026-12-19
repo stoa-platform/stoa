@@ -6,10 +6,11 @@
  */
 import { Profiler } from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { fireEvent, screen } from '@testing-library/react';
+import { act, fireEvent, screen } from '@testing-library/react';
 import { renderWithProviders } from '../../test/helpers';
 import { usePrometheusQuery, usePrometheusRange } from '../../hooks/usePrometheus';
 import { apiService } from '../../services/api';
+import { httpClient } from '../../services/http';
 import { CallFlowDashboard } from '../../pages/CallFlow/CallFlowDashboard';
 import { LiveTraces, type TraceEntry } from '../../pages/CallFlow/components/LiveTraces';
 import {
@@ -140,6 +141,42 @@ describe('regression/live-calls-metric-integrity', () => {
     expect(queries.statusMix).toContain('status=~"2..|3..|4..|5.."');
     expect(queryText).toContain(MODE_FILTER);
     expect(queryText).not.toMatch(/sum by \(path\)|count by \(path\)|metric\.path/);
+  });
+
+  it('stops polling when Off, allows manual refresh, and resumes at each selected interval', async () => {
+    const hooks = await vi.importActual<typeof import('../../hooks/usePrometheus')>(
+      '../../hooks/usePrometheus'
+    );
+    vi.mocked(usePrometheusQuery).mockImplementation(hooks.usePrometheusQuery);
+    vi.mocked(usePrometheusRange).mockImplementation(hooks.usePrometheusRange);
+    const get = vi.spyOn(httpClient, 'get').mockResolvedValue({ data: { data: { result: [] } } });
+    const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+    vi.useFakeTimers();
+    try {
+      renderWithProviders(<CallFlowDashboard />, { route: '/observability/live-calls' });
+      click('Off');
+      get.mockClear();
+      await advance(60_000);
+      expect(get).not.toHaveBeenCalled();
+
+      click('Refresh');
+      expect(get).toHaveBeenCalledTimes(20);
+
+      for (const seconds of [15, 30, 60]) {
+        click(`${seconds}s`);
+        // Changing the interval also triggers an immediate fetch.
+        get.mockClear();
+        await advance(seconds * 1000 - 1);
+        expect(get).not.toHaveBeenCalled();
+        await advance(1);
+        expect(get).toHaveBeenCalledTimes(20);
+      }
+    } finally {
+      vi.useRealTimers();
+      get.mockRestore();
+    }
   });
 
   it('separates status semantics into success mix, client errors, and 5xx failures', async () => {

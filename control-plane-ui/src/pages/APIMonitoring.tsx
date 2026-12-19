@@ -176,7 +176,7 @@ const spanBarColors: Record<TransactionStatus, { bar: string; text: string }> = 
   },
 };
 
-function SpanWaterfall({
+export function SpanWaterfall({
   spans,
   totalDurationMs,
 }: {
@@ -198,8 +198,8 @@ function SpanWaterfall({
   );
   const scale = maxEnd > 0 ? maxEnd : 1;
 
-  // Time axis ticks (4 markers)
-  const ticks = [0, 0.25, 0.5, 0.75, 1].map((pct) => Math.round(pct * scale));
+  // Keep tick positions precise and round only the labels.
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((pct) => pct * scale);
 
   return (
     <div className="space-y-0.5">
@@ -211,7 +211,7 @@ function SpanWaterfall({
             className="absolute text-[10px] text-muted -translate-x-1/2"
             style={{ left: `${(ms / scale) * 100}%` }}
           >
-            {ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`}
+            {ms < 1000 ? `${Number(ms.toFixed(2))}ms` : `${(ms / 1000).toFixed(1)}s`}
           </span>
         ))}
       </div>

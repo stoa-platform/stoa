@@ -177,11 +177,11 @@ export function CallFlowDashboard() {
 
   // ─── KPI Queries ───
 
-  const totalRequests = usePrometheusQuery(queries.totalRequests, refreshMs || 15_000);
-  const totalErrors = usePrometheusQuery(queries.totalErrors, refreshMs || 15_000);
-  const p50Latency = usePrometheusQuery(queries.p50Latency, refreshMs || 15_000);
-  const p99Latency = usePrometheusQuery(queries.p99Latency, refreshMs || 15_000);
-  const activeModes = usePrometheusQuery(queries.activeModes, refreshMs || 15_000);
+  const totalRequests = usePrometheusQuery(queries.totalRequests, refreshMs);
+  const totalErrors = usePrometheusQuery(queries.totalErrors, refreshMs);
+  const p50Latency = usePrometheusQuery(queries.p50Latency, refreshMs);
+  const p99Latency = usePrometheusQuery(queries.p99Latency, refreshMs);
+  const activeModes = usePrometheusQuery(queries.activeModes, refreshMs);
 
   // ─── Throughput (per-mode range queries for stacked area) ───
 
@@ -189,64 +189,61 @@ export function CallFlowDashboard() {
     queries.edgeMcpTrend,
     rangeCfg.seconds,
     rangeCfg.step,
-    refreshMs || 15_000
+    refreshMs
   );
   const sidecarTrend = usePrometheusRange(
     queries.sidecarTrend,
     rangeCfg.seconds,
     rangeCfg.step,
-    refreshMs || 15_000
+    refreshMs
   );
   const connectTrend = usePrometheusRange(
     queries.connectTrend,
     rangeCfg.seconds,
     rangeCfg.step,
-    refreshMs || 15_000
+    refreshMs
   );
 
   // ─── Latency histogram buckets ───
 
-  const latencyBuckets = usePrometheusQuery(queries.latencyBuckets, refreshMs || 15_000);
+  const latencyBuckets = usePrometheusQuery(queries.latencyBuckets, refreshMs);
 
   // ─── Error breakdown by status code ───
 
-  const statusMix = usePrometheusQuery(queries.statusMix, refreshMs || 15_000);
-  const errorsByStatus = usePrometheusQuery(queries.errorsByStatus, refreshMs || 15_000);
-  const clientErrorsByStatus = usePrometheusQuery(
-    queries.clientErrorsByStatus,
-    refreshMs || 15_000
-  );
+  const statusMix = usePrometheusQuery(queries.statusMix, refreshMs);
+  const errorsByStatus = usePrometheusQuery(queries.errorsByStatus, refreshMs);
+  const clientErrorsByStatus = usePrometheusQuery(queries.clientErrorsByStatus, refreshMs);
 
   // ─── Top routes by P95 latency ───
 
-  const topRoutesP95 = usePrometheusQuery(queries.topRoutesP95, refreshMs || 15_000);
-  const topRoutesCalls = usePrometheusQuery(queries.topRoutesCalls, refreshMs || 15_000);
+  const topRoutesP95 = usePrometheusQuery(queries.topRoutesP95, refreshMs);
+  const topRoutesCalls = usePrometheusQuery(queries.topRoutesCalls, refreshMs);
   const trafficHeatmap = usePrometheusRange(
     queries.trafficHeatmap,
     HEATMAP_DURATION_SECONDS,
     HEATMAP_STEP,
-    refreshMs || 15_000
+    refreshMs
   );
 
   // ─── Fallback queries (when service graph is not available) ───
 
   const fallbackRequests = usePrometheusQuery(
     `sum(increase(stoa_mcp_tools_calls_total[${timeRange}]))`,
-    refreshMs || 15_000
+    refreshMs
   );
   const fallbackLatency = usePrometheusQuery(
     `sum(rate(stoa_mcp_tool_duration_seconds_sum[5m])) / sum(rate(stoa_mcp_tool_duration_seconds_count[5m]))`,
-    refreshMs || 15_000
+    refreshMs
   );
   const fallbackErrors = usePrometheusQuery(
     `sum(increase(stoa_mcp_tools_calls_total{status="error"}[${timeRange}]))`,
-    refreshMs || 15_000
+    refreshMs
   );
   const fallbackTrend = usePrometheusRange(
     `sum(rate(stoa_mcp_tools_calls_total[5m]))`,
     rangeCfg.seconds,
     rangeCfg.step,
-    refreshMs || 15_000
+    refreshMs
   );
 
   // ─── Fetch live traces ───
@@ -453,7 +450,7 @@ export function CallFlowDashboard() {
     useServiceGraph ? queries.requestsTrend : `sum(rate(stoa_mcp_tools_calls_total[5m]))`,
     rangeCfg.seconds,
     rangeCfg.step,
-    refreshMs || 15_000
+    refreshMs
   );
 
   // ─── Handlers ───

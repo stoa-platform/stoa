@@ -21,26 +21,39 @@ export function TenantChatSettings() {
     chat_portal_enabled: true,
     chat_daily_budget: 100_000,
   });
-  const [loading, setLoading] = useState(true);
+  const [loadedTenantId, setLoadedTenantId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const canEdit = loadedTenantId === tenantId;
 
   useEffect(() => {
+    setLoadedTenantId(null);
+    setError(null);
+    setSaved(false);
     if (!tenantId) return;
-    setLoading(true);
+
+    let active = true;
     apiService
       .getChatSettings(tenantId)
-      .then((data) => setSettings(data))
+      .then((data) => {
+        if (!active) return;
+        setSettings(data);
+        setLoadedTenantId(tenantId);
+      })
       .catch((err: unknown) => {
+        if (!active) return;
         const msg = err instanceof Error ? err.message : String(err);
         setError(`Failed to load settings: ${msg}`);
-      })
-      .finally(() => setLoading(false));
+      });
+
+    return () => {
+      active = false;
+    };
   }, [tenantId]);
 
   const handleSave = async () => {
-    if (!tenantId) return;
+    if (!canEdit) return;
     setSaving(true);
     setError(null);
     setSaved(false);
@@ -106,7 +119,7 @@ export function TenantChatSettings() {
           <button
             role="switch"
             aria-checked={settings.chat_console_enabled}
-            disabled={loading}
+            disabled={!canEdit}
             onClick={() =>
               setSettings((s) => ({ ...s, chat_console_enabled: !s.chat_console_enabled }))
             }
@@ -135,7 +148,7 @@ export function TenantChatSettings() {
           <button
             role="switch"
             aria-checked={settings.chat_portal_enabled}
-            disabled={loading}
+            disabled={!canEdit}
             onClick={() =>
               setSettings((s) => ({ ...s, chat_portal_enabled: !s.chat_portal_enabled }))
             }
@@ -168,7 +181,7 @@ export function TenantChatSettings() {
               type="number"
               min={0}
               step={10_000}
-              disabled={loading}
+              disabled={!canEdit}
               value={settings.chat_daily_budget}
               onChange={(e) =>
                 setSettings((s) => ({
@@ -198,7 +211,7 @@ export function TenantChatSettings() {
       <div className="flex justify-end">
         <button
           onClick={handleSave}
-          disabled={loading || saving}
+          disabled={!canEdit || saving}
           className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-sm font-medium rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
         >
           <Save className="h-4 w-4" />

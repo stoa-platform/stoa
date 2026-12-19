@@ -293,6 +293,28 @@ class AuditLogger:
         await self.log(event)
 
 
+def _split_timing(value: str, separator: str) -> list[str]:
+    """Split outside quoted strings, preserving escapes for the next pass."""
+    if '"' not in value:
+        return value.split(separator)
+
+    parts = []
+    start = 0
+    quoted = escaped = False
+    for index, char in enumerate(value):
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif char == separator and not quoted:
+            parts.append(value[start:index])
+            start = index + 1
+    parts.append(value[start:])
+    return parts
+
+
 def parse_server_timing(header: str) -> dict[str, float]:
     """Parse a Server-Timing header into a dict of stage → duration_ms.
 
@@ -300,11 +322,11 @@ def parse_server_timing(header: str) -> dict[str, float]:
     Returns: {"stage": 12.34, "stage2": 5.67}
     """
     timings: dict[str, float] = {}
-    for entry in header.split(","):
+    for entry in _split_timing(header, ","):
         entry = entry.strip()
         if not entry:
             continue
-        parts = entry.split(";")
+        parts = _split_timing(entry, ";")
         name = parts[0].strip()
         if not name:
             continue

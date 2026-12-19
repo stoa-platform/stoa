@@ -17,6 +17,7 @@ function formatLastUsed(timestamp: string | null | undefined): string {
   if (!timestamp) return 'Never';
 
   const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) return '—';
   const now = new Date();
   const diffMs = now.getTime() - date.getTime();
   const diffMins = Math.floor(diffMs / 60000);

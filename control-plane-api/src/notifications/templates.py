@@ -9,14 +9,29 @@ promotion.completed, promotion.rolled_back.
 
 import html
 from typing import Any
+from urllib.parse import urlsplit
+
+_MARKUP = str.maketrans("*_~", "\uff0a\uff3f\uff5e")
 
 
 def _esc(value: object) -> str:
-    return html.escape(str(value), quote=False)
+    return html.escape(str(value), quote=False).translate(_MARKUP)
 
 
 def _esc_code(value: object) -> str:
-    return _esc(value).replace("`", "'")
+    return html.escape(str(value), quote=False).replace("`", "'")
+
+
+def _console_link(base: object) -> str:
+    if not isinstance(base, str) or not base.isprintable() or any(c.isspace() or c in "|<>\\?#" for c in base):
+        return ""
+    try:
+        url = urlsplit(base)
+        if url.scheme != "https" or not url.hostname or url.username is not None or url.port == 0:
+            return ""
+    except ValueError:
+        return ""
+    return f"\n  → <{html.escape(base.rstrip('/'), quote=False)}/promotions|Review in Console>"
 
 
 def _tenant_env(payload: dict[str, Any]) -> str:
@@ -62,7 +77,7 @@ def deploy_failed(payload: dict[str, Any]) -> str:
     deployment_id = payload.get("deployment_id", "")
     hint = f"`stoa logs {label}`" if api and api != "unknown" else "`stoa deploy list`"
     return (
-        f":x: *{label}* v{version} FAILED — {error}\n"
+        f":x: *{label.translate(_MARKUP)}* v{version} FAILED — {error}\n"
         f"  {_tenant_env(payload)}\n"
         + (f"  Deployment: `{_esc_code(str(deployment_id)[:8])}`\n" if deployment_id else "")
         + f"  → Run: {hint}"
@@ -90,7 +105,7 @@ def promotion_pending_approval(payload: dict[str, Any]) -> str:
     eyes = "4-eyes required — a different user must approve" if is_prod else "self-approval allowed"
     console_url = payload.get("console_url", "")
     note = f"\n  Message: _{_esc(message)}_" if message else ""
-    link = f"\n  → <{_esc(console_url)}/promotions|Review in Console>" if console_url else ""
+    link = _console_link(console_url)
     return (
         ":eyes: *Promotion awaiting approval*\n"
         f"  {_promotion_summary(payload)} | Tenant: {_esc(tenant)}\n"

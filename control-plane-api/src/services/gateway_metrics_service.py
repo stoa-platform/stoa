@@ -261,7 +261,7 @@ class GatewayMetricsService:
         try:
             sample_at = datetime.fromtimestamp(float(raw_value[0]), UTC)
             numeric = float(raw_value[1])
-        except (TypeError, ValueError, OSError):
+        except (TypeError, ValueError, OverflowError, OSError):
             return None, None, False
 
         if numeric != numeric or numeric in {float("inf"), float("-inf")}:
@@ -292,7 +292,7 @@ class GatewayMetricsService:
             try:
                 sample_at = datetime.fromtimestamp(float(raw_value[0]), UTC)
                 numeric = float(raw_value[1])
-            except (TypeError, ValueError, OSError):
+            except (TypeError, ValueError, OverflowError, OSError):
                 return [], False
             if numeric != numeric or numeric in {float("inf"), float("-inf")}:
                 return [], False
@@ -309,7 +309,7 @@ class GatewayMetricsService:
             return None, interpretable
         try:
             return datetime.fromtimestamp(float(value), UTC), True
-        except (TypeError, ValueError, OSError):
+        except (TypeError, ValueError, OverflowError, OSError):
             return None, False
 
     async def _query_guardrails_scalar(self, promql: str, metric_name: str) -> tuple[int | None, datetime | None, bool]:

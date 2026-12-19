@@ -130,6 +130,11 @@ export function AdminProspects() {
     setPage(1);
   }, [filters, debouncedCompany]);
 
+  const totalPages = Math.max(1, Math.ceil((prospectsData?.meta.total ?? 0) / PAGE_SIZE));
+  useEffect(() => {
+    if (prospectsData && page > totalPages) setPage(totalPages);
+  }, [prospectsData, page, totalPages]);
+
   // Handlers
   const handleStatusFilter = useCallback((status: ProspectStatus | '') => {
     setFilters((prev) => ({ ...prev, status: status || undefined }));
@@ -155,8 +160,6 @@ export function AdminProspects() {
       </div>
     );
   }
-
-  const totalPages = prospectsData ? Math.ceil(prospectsData.meta.total / PAGE_SIZE) : 0;
 
   return (
     <div className="min-h-screen bg-neutral-50 dark:bg-neutral-900 p-6">

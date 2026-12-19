@@ -198,6 +198,9 @@ impl HopDetector {
             // Format: name;dur=123.4;desc="description"
             let parts: Vec<&str> = entry.split(';').collect();
             let metric_name = parts[0].trim();
+            if metric_name.is_empty() {
+                continue;
+            }
             let Some(duration_ms) = parts[1..]
                 .iter()
                 .filter_map(|part| part.trim().strip_prefix("dur="))
@@ -344,6 +347,18 @@ mod tests {
         assert_eq!(chain.hops[0].name, "backend");
         assert_eq!(chain.hops[0].latency_ms, Some(120.5));
         assert!(chain.total_latency_ms.is_some());
+    }
+
+    #[test]
+    fn regression_server_timing_empty_metric_name() {
+        let chain = HopDetector::detect(&HopHeaders {
+            server_timing: Some("gateway;dur=10, ;dur=99, backend;dur=5".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(chain.total_detected, 2);
+        assert_eq!(chain.hops[0].latency_ms, Some(10.0));
+        assert_eq!(chain.hops[1].latency_ms, Some(5.0));
+        assert_eq!(chain.total_latency_ms, Some(15.0));
     }
 
     #[test]

@@ -67,7 +67,7 @@ export function FeaturedAPIs() {
             {apis.map((api) => (
               <Link
                 key={api.id || api.name}
-                to={`/apis/${api.name}`}
+                to={`/apis/${encodeURIComponent(api.id || api.name)}`}
                 className="group flex items-start gap-3 p-3 rounded-lg border border-neutral-100 dark:border-neutral-800 hover:border-primary-200 dark:hover:border-primary-800 hover:bg-primary-50/50 dark:hover:bg-primary-950/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-neutral-900 transition-all"
               >
                 <div className="p-2 bg-indigo-100 dark:bg-indigo-900/50 rounded-lg">

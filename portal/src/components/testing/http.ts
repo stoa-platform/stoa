@@ -34,7 +34,13 @@ export function validatePrefill(input: unknown): RequestConfig | undefined {
       if (typeof field.enabled !== 'boolean') return;
     }
   }
-  const omit = /^(?:cookie|x-api-key)$|auth|token|session|tenant/i;
-  const filtered = headers.filter(({ key }) => !omit.test(key.trim()));
-  return { method, path, headers: filtered, queryParams, body };
+  const omit = /^(?:cookie|x-api-key)$|auth|token|session|tenant|api-?key|secret|csrf|xsrf/i;
+  const keepField = ({ key }: { key: string }) => !omit.test(key.trim());
+  return {
+    method,
+    path,
+    headers: headers.filter(keepField),
+    queryParams: queryParams.filter(keepField),
+    body,
+  };
 }

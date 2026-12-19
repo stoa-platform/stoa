@@ -54,7 +54,9 @@ class AdminLogsService:
 
         now = datetime.now(UTC)
         end = end_time or now
-        start = start_time or (now - timedelta(hours=DEFAULT_LOOKBACK_HOURS))
+        start = start_time or (end - timedelta(hours=DEFAULT_LOOKBACK_HOURS))
+        if start > end:
+            raise ValueError("start_time must be at or before end_time")
 
         # Enforce max time range
         if (end - start) > timedelta(hours=MAX_TIME_RANGE_HOURS):

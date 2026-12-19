@@ -8,6 +8,7 @@ Routes:
 - GET /v1/operations/metrics - Platform operations metrics
 """
 import logging
+import math
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -40,8 +41,7 @@ def _extract_scalar(result: dict | None, default: float = 0.0) -> float:
             values = result.get("result", [])
             if values:
                 raw_value = float(values[0].get("value", [0, 0])[1])
-                # Handle NaN and Inf
-                if raw_value != raw_value or raw_value == float("inf"):
+                if not math.isfinite(raw_value):
                     return default
                 return raw_value
         return default

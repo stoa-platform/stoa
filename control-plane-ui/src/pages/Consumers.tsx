@@ -19,6 +19,7 @@ import { CertificateHealthBadge } from '../components/CertificateHealthBadge';
 import { Button } from '@stoa/shared/components/Button';
 import { SubNav } from '../components/SubNav';
 import { consumersTabs } from '../components/subNavGroups';
+import { isCertificateExpiringSoon } from './consumerExpiry';
 
 const PAGE_SIZE = 20;
 
@@ -114,13 +115,8 @@ export function Consumers() {
     }
 
     if (certFilter === 'expiring') {
-      result = result.filter((c) => {
-        if (!c.certificate_not_after || c.certificate_status !== 'active') return false;
-        const days = Math.floor(
-          (new Date(c.certificate_not_after).getTime() - Date.now()) / (1000 * 60 * 60 * 24)
-        );
-        return days > 0 && days <= 90;
-      });
+      const nowMs = Date.now();
+      result = result.filter((c) => isCertificateExpiringSoon(c, nowMs));
     } else if (certFilter === 'no-cert') {
       result = result.filter((c) => !c.certificate_fingerprint);
     }

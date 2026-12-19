@@ -79,7 +79,7 @@ const methodColors: Record<string, string> = {
 // =============================================================================
 
 function formatDuration(ms?: number): string {
-  if (!ms) return '-';
+  if (ms == null) return '-';
   if (ms < 1000) return `${ms}ms`;
   return `${(ms / 1000).toFixed(2)}s`;
 }

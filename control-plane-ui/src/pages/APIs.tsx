@@ -217,12 +217,16 @@ export function APIs() {
   }, [apis, debouncedSearch, statusFilter]);
 
   // Paginated results
+  const totalPages = Math.ceil(filteredApis.length / PAGE_SIZE);
+  const clampedPage = Math.max(1, Math.min(currentPage, totalPages));
+  if (currentPage !== clampedPage) {
+    setCurrentPage(clampedPage);
+  }
+
   const paginatedApis = useMemo(() => {
     const startIndex = (currentPage - 1) * PAGE_SIZE;
     return filteredApis.slice(startIndex, startIndex + PAGE_SIZE);
   }, [filteredApis, currentPage]);
-
-  const totalPages = Math.ceil(filteredApis.length / PAGE_SIZE);
 
   const invalidateApis = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['apis', selectedTenant, activeEnvironment] });

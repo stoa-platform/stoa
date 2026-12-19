@@ -493,6 +493,7 @@ fn parse_field(line: &str) -> Option<ProtoField> {
         return None;
     }
 
+    let line = line.replacen('=', " = ", 1);
     let parts: Vec<&str> = line.split_whitespace().collect();
     if parts.len() < 4 {
         return None;
@@ -832,6 +833,20 @@ service Messenger {
             optional: false,
         };
         assert!(!message.is_scalar());
+    }
+
+    #[test]
+    fn regression_proto_field_spacing() {
+        for line in [
+            "string id=1;",
+            "string id =1;",
+            "string id= 1;",
+            "string id = 1;",
+        ] {
+            let field = parse_field(line).expect(line);
+            assert_eq!(field.name, "id", "{line}");
+            assert_eq!(field.number, 1, "{line}");
+        }
     }
 
     #[test]

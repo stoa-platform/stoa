@@ -40,7 +40,10 @@ def _extract_scalar(result: dict | None, default: float = 0.0) -> float:
         if result.get("resultType") == "vector":
             values = result.get("result", [])
             if values:
-                raw_value = float(values[0].get("value", [0, 0])[1])
+                sample = values[0].get("value")
+                if sample is None:
+                    return default
+                raw_value = float(sample[1])
                 if not math.isfinite(raw_value):
                     return default
                 return raw_value

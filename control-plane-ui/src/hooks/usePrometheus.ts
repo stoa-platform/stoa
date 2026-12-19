@@ -161,7 +161,7 @@ export function scalarValue(results: PrometheusResult[] | null): number | null {
   const val = results[0].value?.[1];
   if (val === undefined) return null;
   const n = parseFloat(val);
-  return isNaN(n) ? null : n;
+  return n === Number(val) ? n : null;
 }
 
 /** Extract results grouped by a label */

@@ -228,6 +228,7 @@ class DocsSearchService:
                         boosted=True,
                     )
                 )
+                algolia_urls.add(entry_url)
 
         # Re-sort by score descending
         algolia_results.sort(key=lambda r: r.score, reverse=True)

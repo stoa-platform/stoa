@@ -37,13 +37,13 @@ export function SkillFormModal({ skill, onClose, onSave }: SkillFormModalProps) 
     e.preventDefault();
     setSaving(true);
     try {
-      const parsedPriority = parseInt(priority, 10);
+      const parsedPriority = priority === '' ? 50 : Number(priority);
       const payload: SkillUpsert = {
         key,
         name,
         tenant_id: tenantId,
         scope,
-        priority: Number.isNaN(parsedPriority) ? 50 : parsedPriority,
+        priority: Number.isFinite(parsedPriority) ? parsedPriority : 50,
         enabled,
       };
       if (description) payload.description = description;

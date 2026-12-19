@@ -129,20 +129,21 @@ class LokiClient:
         start = from_date or (end - timedelta(days=7))
 
         # Build LogQL query with stream selector and filters
-        stream_selector = f'{{job="stoa-gateway",user_id="{user_id}",tenant_id="{tenant_id}"}}'
-        line_filters = '| json'
+        user_label = json.dumps(user_id, ensure_ascii=False)
+        tenant_label = json.dumps(tenant_id, ensure_ascii=False)
+        stream_selector = f'{{job="stoa-gateway",user_id={user_label},tenant_id={tenant_label}}}'
+        line_filters = "| json"
 
         if tool_id:
-            line_filters += f' | tool_id="{tool_id}"'
+            line_filters += f" | tool_id={json.dumps(tool_id, ensure_ascii=False)}"
         if status:
-            line_filters += f' | status="{status}"'
+            line_filters += f" | status={json.dumps(status, ensure_ascii=False)}"
         if level:
-            line_filters += f' | level="{level}"'
+            line_filters += f" | level={json.dumps(level, ensure_ascii=False)}"
         if search:
-            escaped = search.replace('"', '\\"')
-            line_filters += f' |~ "{escaped}"'
+            line_filters += f" |~ {json.dumps(search, ensure_ascii=False)}"
 
-        query = f'{stream_selector} {line_filters}'
+        query = f"{stream_selector} {line_filters}"
 
         entries = await self.query_range(query, start, end, limit=limit)
         return self._format_call_entries(entries or [])

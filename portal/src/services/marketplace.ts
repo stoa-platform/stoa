@@ -9,6 +9,8 @@ import type {
   MarketplaceStats,
 } from '../types';
 
+const MAX_CATALOG_PAGES = 50;
+
 function apiToMarketplaceItem(api: API): MarketplaceItem {
   return {
     id: `api-${api.id}`,
@@ -113,8 +115,11 @@ export const marketplaceService = {
       ]);
 
       const apiItems = apisResult.items.map(apiToMarketplaceItem);
-      for (let page = 2; page <= apisResult.totalPages; page++) {
+      const lastPage =
+        apiItems.length === 0 ? 1 : Math.min(apisResult.totalPages, MAX_CATALOG_PAGES);
+      for (let page = 2; page <= lastPage; page++) {
         const result = await apiCatalogService.listAPIs({ page, pageSize: catalogPageSize });
+        if (result.items.length === 0) break;
         apiItems.push(...result.items.map(apiToMarketplaceItem));
       }
 

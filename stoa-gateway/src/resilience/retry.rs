@@ -14,6 +14,7 @@ use tracing::{debug, warn};
 #[derive(Debug, Clone)]
 pub struct RetryConfig {
     /// Maximum number of attempts (including initial)
+    /// with `0` treated as one initial attempt and no retries.
     pub max_attempts: u32,
     /// Initial backoff delay
     pub initial_delay: Duration,
@@ -84,16 +85,17 @@ where
     Fut: Future<Output = Result<T, E>>,
     E: std::fmt::Display,
 {
+    let max_attempts = config.max_attempts.max(1);
     let mut last_error: Option<E> = None;
 
-    for attempt in 0..config.max_attempts {
+    for attempt in 0..max_attempts {
         // Wait before retry (no wait for first attempt)
         if attempt > 0 {
             let delay = config.delay_for_attempt(attempt);
             debug!(
                 operation = %operation_name,
                 attempt = attempt + 1,
-                max_attempts = config.max_attempts,
+                max_attempts,
                 delay_ms = delay.as_millis(),
                 "Retrying after backoff"
             );
@@ -112,11 +114,11 @@ where
                 return Ok(result);
             }
             Err(e) => {
-                if attempt + 1 < config.max_attempts {
+                if attempt + 1 < max_attempts {
                     warn!(
                         operation = %operation_name,
                         attempt = attempt + 1,
-                        max_attempts = config.max_attempts,
+                        max_attempts,
                         error = %e,
                         "Operation failed, will retry"
                     );
@@ -150,9 +152,10 @@ where
     E: std::fmt::Display,
     P: Fn(&E) -> bool,
 {
+    let max_attempts = config.max_attempts.max(1);
     let mut last_error: Option<E> = None;
 
-    for attempt in 0..config.max_attempts {
+    for attempt in 0..max_attempts {
         if attempt > 0 {
             let delay = config.delay_for_attempt(attempt);
             debug!(
@@ -168,7 +171,7 @@ where
             Ok(result) => return Ok(result),
             Err(e) => {
                 let can_retry = should_retry(&e);
-                if can_retry && attempt + 1 < config.max_attempts {
+                if can_retry && attempt + 1 < max_attempts {
                     warn!(
                         operation = %operation_name,
                         attempt = attempt + 1,
@@ -281,6 +284,41 @@ mod tests {
         };
 
         assert_eq!(config.delay_with_sample(1, 0.5), Duration::ZERO);
+    }
+
+    fn zero_attempts_config() -> RetryConfig {
+        RetryConfig {
+            max_attempts: 0,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_zero_attempts_runs_once() {
+        for expected in [Ok(42), Err("transient")] {
+            let mut calls = 0;
+            let op = || {
+                calls += 1;
+                std::future::ready(expected)
+            };
+            let result = retry_with_backoff(&zero_attempts_config(), "test", op).await;
+            assert_eq!(calls, 1);
+            assert_eq!(result, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_zero_attempts_with_predicate_runs_once() {
+        for expected in [Ok(42), Err("transient")] {
+            let mut calls = 0;
+            let op = || {
+                calls += 1;
+                std::future::ready(expected)
+            };
+            let result = retry_with_backoff_if(&zero_attempts_config(), "test", op, |_| true).await;
+            assert_eq!(calls, 1);
+            assert_eq!(result, expected);
+        }
     }
 
     #[tokio::test]

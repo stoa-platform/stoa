@@ -588,18 +588,15 @@ impl NativeTool {
 
         match action {
             "openapi" => {
-                let result = self
-                    .get(&format!("/v1/portal/apis/{}/openapi", api_id), ctx)
-                    .await?;
+                let path = format!("{}/openapi", Self::catalog_api_path(api_id)?);
+                let result = self.get(&path, ctx).await?;
                 Ok(ToolResult::text(
                     serde_json::to_string_pretty(&result).unwrap(),
                 ))
             }
             "docs" | "endpoints" => {
                 // Get API metadata and format as docs
-                let api = self
-                    .get(&format!("/v1/portal/apis/{}", api_id), ctx)
-                    .await?;
+                let api = self.get(&Self::catalog_api_path(api_id)?, ctx).await?;
 
                 let name = api
                     .get("name")
@@ -1802,6 +1799,43 @@ mod tests {
                     assert_eq!(response["api_id"], api_id);
                     assert_eq!(response["current_version"], "1.2");
                 }
+            }
+        }
+
+        #[tokio::test]
+        async fn regression_api_spec_catalog_path() {
+            let mock = MockServer::start().await;
+            let tool = make_mock_tool(&mock, "stoa_api_spec").await;
+            let ctx = make_ctx();
+            let actions = [("openapi", "/openapi"), ("docs", ""), ("endpoints", "")];
+            for (action, _) in actions {
+                let args = json!({"action": action, "api_id": "a/b"});
+                assert!(matches!(
+                    tool.execute(args, &ctx).await,
+                    Err(ToolError::InvalidArguments(_))
+                ));
+            }
+
+            let args = json!({"action": "other", "api_id": "a/b"});
+            let result = tool.execute(args, &ctx).await.unwrap();
+            assert!(matches!(
+                &result.content[0],
+                ToolContent::Text { text } if text == "Unknown action 'other'. Valid: openapi, docs, endpoints"
+            ));
+            assert!(mock.received_requests().await.unwrap().is_empty());
+
+            for (action, suffix) in actions {
+                let expected = format!("/v1/portal/apis/R%26D%3Fv%3D1%23beta{suffix}");
+                let _guard = Mock::given(method("GET"))
+                    .and(path(expected))
+                    .and(|req: &wiremock::Request| req.url.query().is_none())
+                    .respond_with(ResponseTemplate::new(200).set_body_json(json!({"name": "R&D"})))
+                    .expect(1)
+                    .mount_as_scoped(&mock)
+                    .await;
+
+                let args = json!({"action": action, "api_id": "R&D?v=1#beta"});
+                tool.execute(args, &ctx).await.unwrap();
             }
         }
 

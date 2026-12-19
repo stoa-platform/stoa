@@ -127,7 +127,7 @@ describe('DeployAPIDialog', () => {
       expect(screen.queryByText('Failed to load data')).not.toBeInTheDocument();
     }
     if (failed === 'gateways') {
-      expect(mockGetApis).toHaveBeenCalledWith('oasis-gunters');
+      await waitFor(() => expect(mockGetApis).toHaveBeenCalledWith('oasis-gunters'));
     }
   });
 

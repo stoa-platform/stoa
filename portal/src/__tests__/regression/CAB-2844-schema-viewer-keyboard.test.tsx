@@ -60,3 +60,30 @@ describe('regression/schema-viewer-nested-required', () => {
     expect(screen.getByText('region').parentElement).toHaveTextContent('optional');
   });
 });
+
+describe('regression/schema-viewer-invalid-required', () => {
+  const properties = { city: { type: 'string' } };
+
+  it('ignores a boolean on a nested object', () => {
+    const address = { type: 'object', properties, required: true as unknown as string[] };
+    render(<SchemaViewer schema={{ type: 'object', properties: { address } }} />);
+    expect(screen.getByText('city').parentElement).toHaveTextContent('optional');
+  });
+
+  it('does not match substrings on array items', () => {
+    const items = { type: 'object', properties, required: 'cityCode' as unknown as string[] };
+    const addresses = { type: 'array', items };
+    render(<SchemaViewer schema={{ type: 'object', properties: { addresses } }} />);
+    expect(screen.getByText('city').parentElement).toHaveTextContent('optional');
+  });
+
+  it.each([{ value: true }, { value: 'cityCode' }, { value: [false, null] }])(
+    'ignores malformed root required metadata ($value)',
+    ({ value }) => {
+      const required = value as unknown as string[];
+      render(<SchemaViewer schema={{ type: 'object', properties, required }} />);
+      expect(screen.getByText('city').parentElement).toHaveTextContent('optional');
+      expect(screen.getByText('1 property')).toBeVisible();
+    }
+  );
+});

@@ -45,3 +45,18 @@ def test_regression_uac_decomposed_title() -> None:
 def test_regression_uac_ascii_title_unchanged() -> None:
     contract = transform_openapi_to_uac({"info": {"title": "Payment Service (v2)"}}, tenant_id="acme")
     assert contract.name == "payment-service-v2"
+
+
+def test_regression_uac_non_latin_titles_have_distinct_names() -> None:
+    tokyo = transform_openapi_to_uac({"info": {"title": "東京"}}, tenant_id="acme")
+    beijing = transform_openapi_to_uac({"info": {"title": "北京"}}, tenant_id="acme")
+
+    assert tokyo.name != beijing.name
+    assert tokyo.name == "unnamed-api-130016b2599b"
+    assert tokyo.name == transform_openapi_to_uac({"info": {"title": "東京"}}, tenant_id="acme").name
+    assert tokyo.display_name == "東京"
+    assert beijing.display_name == "北京"
+
+
+def test_regression_uac_single_non_latin_character_keeps_fallback() -> None:
+    assert transform_openapi_to_uac({"info": {"title": "한"}}, tenant_id="acme").name == "unnamed-api"

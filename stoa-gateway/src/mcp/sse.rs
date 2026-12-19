@@ -21,7 +21,8 @@ use tracing::{debug, error, info};
 use uuid::Uuid;
 
 use crate::mcp::handlers::{
-    extract_auth_context, list_permitted_tools, AuthContext, AuthError, ToolsCallRequest,
+    extract_auth_context, list_permitted_tools, AuthContext, AuthError, JournalUnavailable,
+    ToolsCallRequest, DECISION_HEADER,
 };
 use crate::mcp::resources::read_permitted_tool_resource;
 use crate::mcp::session::{Session, SessionOwner};
@@ -61,7 +62,18 @@ pub struct JsonRpcError {
     pub data: Option<Value>,
 }
 
+const JOURNAL_UNAVAILABLE: i32 = -32053;
+
 impl JsonRpcResponse {
+    fn decision_header(&self) -> Option<axum::http::HeaderValue> {
+        let meta = self
+            .result
+            .as_ref()
+            .and_then(|r| r.get("_meta"))
+            .or_else(|| self.error.as_ref()?.data.as_ref())?;
+        meta.get("decision_id")?.as_str()?.parse().ok()
+    }
+
     pub fn success(id: Option<Value>, result: Value) -> Self {
         Self {
             jsonrpc: "2.0".to_string(),
@@ -339,12 +351,21 @@ async fn handle_sse_post_inner(
     // client accepts `text/event-stream`, wrap the JSON-RPC response in an
     // SSE frame; otherwise keep the legacy `application/json` body for
     // back-compat with curl / claude-code CLI callers that omit Accept.
-    if accepts_event_stream(&headers) {
-        return build_sse_single_response(&session_id, &response);
+    let mut resp = if accepts_event_stream(&headers) {
+        build_sse_single_response(&response)
+    } else {
+        Json(&response).into_response()
+    };
+    if let Some(id) = response.decision_header() {
+        resp.headers_mut().insert(DECISION_HEADER, id);
     }
-
-    // Always return Mcp-Session-Id header (required by Streamable HTTP transport)
-    let mut resp = Json(response).into_response();
+    if response
+        .error
+        .as_ref()
+        .is_some_and(|e| e.code == JOURNAL_UNAVAILABLE)
+    {
+        *resp.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+    }
     if let Ok(header_value) = session_id.parse() {
         resp.headers_mut().insert("Mcp-Session-Id", header_value);
     }
@@ -379,7 +400,7 @@ pub fn accepts_event_stream(headers: &HeaderMap) -> bool {
 /// closes the stream. The spec allows — and in fact recommends — closing
 /// after all correlated responses have been sent; clients that need
 /// server-initiated notifications open a long-lived `GET /mcp/sse`.
-fn build_sse_single_response(session_id: &str, response: &JsonRpcResponse) -> Response {
+fn build_sse_single_response(response: &JsonRpcResponse) -> Response {
     let data = serde_json::to_string(response).unwrap_or_else(|e| {
         error!(error = %e, "SSE: failed to serialize JSON-RPC response");
         json!({
@@ -394,18 +415,13 @@ fn build_sse_single_response(session_id: &str, response: &JsonRpcResponse) -> Re
     let one_event: Box<dyn Stream<Item = Result<Event, Infallible>> + Send + Unpin> =
         Box::new(stream::iter(std::iter::once(Ok(event))));
 
-    let mut resp = Sse::new(one_event)
+    Sse::new(one_event)
         .keep_alive(
             axum::response::sse::KeepAlive::new()
                 .interval(Duration::from_secs(15))
                 .text("ping"),
         )
-        .into_response();
-
-    if let Ok(header_value) = session_id.parse() {
-        resp.headers_mut().insert("Mcp-Session-Id", header_value);
-    }
-    resp
+        .into_response()
 }
 
 /// POST /mcp — MCP Streamable HTTP Transport (spec 2025-11-25)
@@ -632,7 +648,13 @@ async fn handle_batch_request(
     let responses: Vec<JsonRpcResponse> = futures::future::join_all(futures).await;
 
     // Return session ID if we have one
-    let mut resp = Json(responses).into_response();
+    let mut resp = Json(&responses).into_response();
+    for id in responses
+        .iter()
+        .filter_map(JsonRpcResponse::decision_header)
+    {
+        resp.headers_mut().append(DECISION_HEADER, id);
+    }
     if let Some(ref session_id) = params.session_id {
         if let Ok(value) = session_id.parse() {
             resp.headers_mut().insert("Mcp-Session-Id", value);
@@ -902,6 +924,35 @@ async fn handle_tools_call(
         Some(auth),
     )
     .await;
+    if response.extensions().get::<JournalUnavailable>().is_some() {
+        return JsonRpcResponse::error(
+            request.id.clone(),
+            JOURNAL_UNAVAILABLE,
+            "Decision journal unavailable",
+        );
+    }
+    let id = response
+        .headers()
+        .get(DECISION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let mut reply = tool_call_reply(state, request, session_id, response).await;
+    if let Some(id) = id {
+        if let Some(error) = &mut reply.error {
+            error.data.get_or_insert_with(|| json!({}))["decision_id"] = json!(id);
+        } else if let Some(result) = &mut reply.result {
+            result["_meta"]["decision_id"] = json!(id);
+        }
+    }
+    reply
+}
+
+async fn tool_call_reply(
+    state: &AppState,
+    request: &JsonRpcRequest,
+    session_id: &str,
+    response: Response,
+) -> JsonRpcResponse {
     let status = response.status();
     let request_id = response
         .headers()

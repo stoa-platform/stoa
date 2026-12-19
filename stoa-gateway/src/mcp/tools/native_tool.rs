@@ -457,6 +457,17 @@ impl NativeTool {
         ))
     }
 
+    fn catalog_api_path(api_id: &str) -> Result<String, ToolError> {
+        // The portal matches one segment after decoding the path, including any %2F.
+        if matches!(api_id.trim(), "" | "." | "..")
+            || api_id.contains(['/', '\\'])
+            || api_id.chars().any(char::is_control)
+        {
+            return Err(ToolError::InvalidArguments("Invalid 'api_id'".into()));
+        }
+        Ok(format!("/v1/portal/apis/{}", urlencoding::encode(api_id)))
+    }
+
     async fn handle_catalog(
         &self,
         args: &Value,
@@ -499,9 +510,7 @@ impl NativeTool {
                     ToolError::InvalidArguments("Missing 'api_id' for get action".into())
                 })?;
 
-                let result = self
-                    .get(&format!("/v1/portal/apis/{}", api_id), ctx)
-                    .await?;
+                let result = self.get(&Self::catalog_api_path(api_id)?, ctx).await?;
                 Ok(ToolResult::text(
                     serde_json::to_string_pretty(&result).unwrap(),
                 ))
@@ -520,9 +529,7 @@ impl NativeTool {
                 })?;
 
                 // Get API and extract version info
-                let result = self
-                    .get(&format!("/v1/portal/apis/{}", api_id), ctx)
-                    .await?;
+                let result = self.get(&Self::catalog_api_path(api_id)?, ctx).await?;
                 let version = result.get("version").cloned().unwrap_or(json!("unknown"));
                 let versions_info = json!({
                     "api_id": api_id,
@@ -1762,6 +1769,40 @@ mod tests {
             };
             let v: Value = serde_json::from_str(text).unwrap();
             assert_eq!(v["id"], "api1");
+        }
+
+        #[tokio::test]
+        async fn regression_catalog_api_id_path_encoding() {
+            let mock = MockServer::start().await;
+            let tool = make_mock_tool(&mock, "stoa_catalog").await;
+            let ctx = make_ctx();
+            let invalid = ["", " ", ".", "..", "../b", "a\\..", "a\nb", "a/openapi"];
+            for action in ["get", "versions"] {
+                for id in invalid {
+                    let args = json!({"action": action, "api_id": id});
+                    let result = tool.execute(args, &ctx).await;
+                    assert!(matches!(result, Err(ToolError::InvalidArguments(_))));
+                }
+            }
+            assert!(mock.received_requests().await.unwrap().is_empty());
+
+            Mock::given(method("GET"))
+                .and(path("/v1/portal/apis/R%26D%20%2B%2050%25%3Fpage%3D2%23v1"))
+                .and(|req: &wiremock::Request| req.url.query().is_none())
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"version": "1.2"})))
+                .expect(2)
+                .mount(&mock)
+                .await;
+
+            let api_id = "R&D + 50%?page=2#v1";
+            for action in ["get", "versions"] {
+                let args = json!({"action": action, "api_id": api_id});
+                let response = catalog_response(&tool, &ctx, args).await;
+                if action == "versions" {
+                    assert_eq!(response["api_id"], api_id);
+                    assert_eq!(response["current_version"], "1.2");
+                }
+            }
         }
 
         #[tokio::test]

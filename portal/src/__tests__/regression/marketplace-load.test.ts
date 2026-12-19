@@ -40,6 +40,34 @@ describe('regression/marketplace load', () => {
     expect(items.map((item) => item.name)).toEqual(['API 101']);
   });
 
+  it('includes MCP servers beyond the first page', async () => {
+    const servers = Array.from({ length: 101 }, (_, i) => ({
+      id: String(i + 1),
+      name: `Server ${i + 1}`,
+    }));
+    const requests: number[][] = [];
+    server.use(
+      http.get(serversUrl, ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        const page = Number(params.get('page') ?? 1);
+        const size = Number(params.get('page_size') ?? 20);
+        requests.push([page, size]);
+        return HttpResponse.json({
+          servers: servers.slice((page - 1) * size, page * size),
+          total_count: servers.length,
+        });
+      })
+    );
+
+    const { items, stats } = await marketplaceService.getItems({ search: 'Server 101' });
+    expect(stats.totalMCPServers).toBe(101);
+    expect(items.map((item) => item.name)).toEqual(['Server 101']);
+    expect(requests).toEqual([
+      [1, 100],
+      [2, 100],
+    ]);
+  });
+
   it.each([apisUrl, serversUrl])('rejects when %s returns HTTP 500', async (url) => {
     server.use(http.get(url, () => new HttpResponse(null, { status: 500 })));
 

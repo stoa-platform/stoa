@@ -23,20 +23,34 @@ const PREMIUM_MULTIPLIER: i64 = 2;
 ///
 /// Returns micro-cents (1 cent = 10_000 micro-cents).
 pub fn compute_cost(token_count: u64, latency_ms: u64, tool_tier: &str) -> i64 {
-    let token_cost = token_count as i64 * TOKEN_COST_MICROCENTS;
-    let latency_cost = (latency_ms as i64) * LATENCY_COST_PER_10MS / 10;
-    let base = BASE_COST_MICROCENTS + token_cost + latency_cost;
+    let token_cost = i128::from(token_count) * i128::from(TOKEN_COST_MICROCENTS);
+    let latency_cost = i128::from(latency_ms) * i128::from(LATENCY_COST_PER_10MS) / 10;
+    let base = i128::from(BASE_COST_MICROCENTS) + token_cost + latency_cost;
 
-    if tool_tier == "premium" {
-        base * PREMIUM_MULTIPLIER
+    let total = if tool_tier == "premium" {
+        base * i128::from(PREMIUM_MULTIPLIER)
     } else {
         base
-    }
+    };
+    total.min(i128::from(i64::MAX)) as i64
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regression_cost_saturates_large_token_counts() {
+        assert_eq!(compute_cost(u64::MAX, 0, "standard"), i64::MAX);
+        assert_eq!(compute_cost(1_u64 << 62, 0, "premium"), i64::MAX);
+    }
+
+    #[test]
+    fn regression_cost_preserves_large_latency() {
+        let expected = 100 + (u64::MAX / 10) as i64;
+        assert_eq!(compute_cost(0, u64::MAX, "standard"), expected);
+        assert_eq!(compute_cost(0, u64::MAX, "premium"), expected * 2);
+    }
 
     #[test]
     fn test_standard_tier_base_cost() {

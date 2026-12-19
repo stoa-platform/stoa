@@ -63,6 +63,9 @@ pub struct PolicyInput {
     pub scopes: Vec<String>,
     /// User roles from JWT
     pub roles: Vec<String>,
+    /// Set only by the gateway after inspecting the signed request header.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub(crate) source_rights: Option<super::source_rights::SourceRightsContext>,
 }
 
 impl PolicyInput {
@@ -85,6 +88,7 @@ impl PolicyInput {
             action: format!("{:?}", action),
             scopes,
             roles,
+            source_rights: None,
         }
     }
 }
@@ -327,6 +331,7 @@ mod tests {
             action: format!("{:?}", action),
             scopes: scopes.iter().map(|s| s.to_string()).collect(),
             roles: roles.iter().map(|s| s.to_string()).collect(),
+            source_rights: None,
         }
     }
 
@@ -407,6 +412,17 @@ mod tests {
                 assert!(!engine.evaluate(&input).is_allowed());
             }
         }
+    }
+
+    #[test]
+    fn source_rights_is_absent_by_default_and_cannot_be_injected() {
+        let input = make_input(Action::Read, vec!["stoa:read"], vec![]);
+        assert!(make_engine().evaluate(&input).is_allowed());
+        let mut json = serde_json::to_value(input).unwrap();
+        assert!(json.get("source_rights").is_none());
+        json["source_rights"] = serde_json::json!({"verified":true});
+        let parsed: PolicyInput = serde_json::from_value(json).unwrap();
+        assert!(parsed.source_rights.is_none());
     }
 
     #[test]

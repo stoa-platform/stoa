@@ -460,7 +460,7 @@ impl ShadowService {
         let normalized: String = path
             .split('/')
             .map(|segment| {
-                if segment.parse::<i64>().is_ok() {
+                if segment.parse::<i64>().is_ok() || segment.parse::<u64>().is_ok() {
                     "{id}".to_string()
                 } else if uuid::Uuid::parse_str(segment).is_ok() {
                     "{uuid}".to_string()
@@ -1344,6 +1344,20 @@ mod tests {
         assert_eq!(patterns.len(), 1);
         assert!(patterns.contains_key("GET /api/v1/users/{id}"));
         assert_eq!(patterns["GET /api/v1/users/{id}"].sample_count, 3);
+    }
+
+    #[tokio::test]
+    async fn regression_shadow_groups_unsigned_ids() {
+        let service = make_service(100);
+        let txs = [
+            make_tx("tx-1", "GET", "/users/-1", 200, 10),
+            make_tx("tx-2", "GET", "/users/9223372036854775808", 200, 20),
+            make_tx("tx-3", "GET", "/users/18446744073709551615", 200, 30),
+        ];
+
+        let patterns = service.analyze_patterns(&txs).await;
+        assert_eq!(patterns.len(), 1);
+        assert_eq!(patterns["GET /users/{id}"].sample_count, 3);
     }
 
     // === Generate UAC tests ===

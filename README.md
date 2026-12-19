@@ -54,6 +54,27 @@ Follow the [local demo runbook](docs/runbooks/demo-local.md).
 | Local development, tests, and linting | [`DEVELOPMENT.md`](DEVELOPMENT.md) |
 | Contributing and security reporting | [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) |
 
+## AI Usage & Commit Provenance
+
+AI-assisted contributions are welcome when AI involvement is transparent and a
+human verifies the final change. Contributors remain responsible for every
+submitted change, including keeping credentials and private data out of prompts.
+
+Commits declare provenance in a single contiguous trailer block (with no blank
+lines between trailers) at the end of the commit message:
+
+- `AI-Generated-By: <tool>` — when an AI tool produced any submitted content
+  (code, tests, or documentation).
+- `Signed-off-by: <name> <email>` — required Developer Certificate of Origin
+  (DCO) sign-off.
+- `Human-Verified-By: <name>` — added only after the named human has verified
+  the final change (omit while review is pending).
+
+See the [AI and Human Verification Trailers](CONTRIBUTING.md#ai-and-human-verification-trailers)
+section of `CONTRIBUTING.md` for the full policy and rules, and
+[`scripts/commit-provenance.md`](scripts/commit-provenance.md) for optional
+local commit-hook tooling.
+
 ## License
 
 The published STOA code is open source, under the [Apache License 2.0](LICENSE).

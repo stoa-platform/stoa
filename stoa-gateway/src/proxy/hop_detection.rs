@@ -86,7 +86,7 @@ fn parse_single_via(entry: &str) -> Option<HopInfo> {
     // Split into protocol and pseudonym
     let mut parts = main_part.splitn(2, char::is_whitespace);
     let protocol_raw = parts.next()?.trim();
-    let pseudonym = parts.next().unwrap_or("unknown").trim().to_string();
+    let pseudonym = parts.next()?.trim().to_string();
 
     // Protocol may include name: "HTTP/1.1" or just version: "1.1"
     let protocol = if let Some((_name, version)) = protocol_raw.split_once('/') {
@@ -153,6 +153,9 @@ pub fn build_via_value() -> &'static str {
     static VIA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     VIA.get_or_init(|| format!("1.1 stoa-gateway ({})", env!("CARGO_PKG_VERSION")))
 }
+
+#[cfg(test)]
+mod via_regressions;
 
 #[cfg(test)]
 mod tests {

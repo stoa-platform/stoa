@@ -176,7 +176,7 @@ function isRecentlyActive(iso: string | null): boolean {
 }
 
 function WorkerCard({ worker }: { worker: WorkerStats }) {
-  const [isActive] = useState(() => isRecentlyActive(worker.last_activity));
+  const isActive = isRecentlyActive(worker.last_activity);
 
   return (
     <div className="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">

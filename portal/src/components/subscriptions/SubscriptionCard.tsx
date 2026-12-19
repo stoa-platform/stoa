@@ -199,13 +199,13 @@ export const SubscriptionCard = memo(function SubscriptionCard({
             <span className="text-2xl font-bold text-neutral-900 dark:text-white">
               {subscription.usage.callsToday?.toLocaleString() || 0}
             </span>
-            {subscription.usage.dailyLimit && (
+            {subscription.usage.dailyLimit > 0 && (
               <span className="text-sm text-neutral-500 dark:text-neutral-400">
                 / {subscription.usage.dailyLimit.toLocaleString()} limit
               </span>
             )}
           </div>
-          {subscription.usage.dailyLimit && (
+          {subscription.usage.dailyLimit > 0 && (
             <div className="mt-2">
               <div className="h-2 bg-neutral-200 dark:bg-neutral-600 rounded-full overflow-hidden">
                 <div

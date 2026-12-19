@@ -11,7 +11,7 @@ function getDaysUntilExpiry(expiry: Date): number | null {
   if (!Number.isFinite(expiryMs)) return null;
 
   const remainingMs = expiryMs - Date.now();
-  const days = Math.floor(remainingMs / (1000 * 60 * 60 * 24));
+  const days = Math.trunc(remainingMs / (1000 * 60 * 60 * 24));
   return remainingMs > 0 ? Math.max(1, days) : days;
 }
 

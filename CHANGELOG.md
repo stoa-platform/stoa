@@ -37,7 +37,7 @@ changes are covered by the version sections below and by the per-component
 
 ### Fixed
 - The gateway now distributes round-robin requests evenly across healthy backends when it skips an unhealthy backend.
-- The backend API list endpoint now returns HTTP 422 for an invalid `status` filter.
+- The Developer Portal now shows an alert when copying credentials fails after service account creation.
 - Aggressive token optimization now preserves both fields when a JSON object contains a long key and its short form, such as `properties` and `props`.
 - The gateway keeps enforcing the last valid OPA policy after a failed reload. Staging and production report ready only when policy enforcement is enabled and a policy is loaded.
 - The MCP catalog, A2A bridge and local agents now check both the requested alias and the canonical tool name against each applicable tool allowlist (CAB-2531).

@@ -38,8 +38,20 @@ pub fn parse_via_headers(headers: &HeaderMap) -> HopChain {
 
     for value in headers.get_all("via") {
         let Ok(s) = value.to_str() else { continue };
-        // Each Via header can contain multiple comma-separated entries
-        for entry in s.split(',') {
+        // Commas separate hops only outside comments, which can nest.
+        let mut depth = 0usize;
+        let mut escaped = false;
+        for entry in s.split(|ch| {
+            match ch {
+                _ if escaped => escaped = false,
+                '\\' if depth > 0 => escaped = true,
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                ',' => return depth == 0,
+                _ => {}
+            }
+            false
+        }) {
             if let Some(hop) = parse_single_via(entry.trim()) {
                 hops.push(hop);
             }
@@ -169,6 +181,34 @@ mod tests {
         assert_eq!(chain.hops[1].protocol, "2.0");
         assert_eq!(chain.hops[1].pseudonym, "cdn-edge");
         assert_eq!(chain.detected_intermediaries, vec!["proxy-a", "cdn-edge"]);
+    }
+
+    #[test]
+    fn regression_via_comma_in_comment() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "via",
+            HeaderValue::from_static("1.1 edge (Paris, France), 2.0 origin"),
+        );
+
+        let chain = parse_via_headers(&headers);
+        assert_eq!(chain.total_hops, 2);
+        assert_eq!(chain.hops[0].pseudonym, "edge");
+        assert_eq!(chain.hops[0].comment.as_deref(), Some("Paris, France"));
+        assert_eq!(chain.hops[1].pseudonym, "origin");
+    }
+
+    #[test]
+    fn test_via_nested_comment_with_escaped_parenthesis() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "via",
+            HeaderValue::from_static(r"1.1 edge (a (b) \), c), 2.0 origin"),
+        );
+
+        let chain = parse_via_headers(&headers);
+        assert_eq!(chain.detected_intermediaries, ["edge", "origin"]);
+        assert_eq!(chain.hops[0].comment.as_deref(), Some(r"a (b) \), c"));
     }
 
     #[test]

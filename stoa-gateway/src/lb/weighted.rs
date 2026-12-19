@@ -36,18 +36,24 @@ impl Weighted {
 
 impl LoadBalancer for Weighted {
     fn select(&self, healthy: &[bool]) -> Option<usize> {
-        if self.schedule.is_empty() {
-            return None;
-        }
         let len = self.schedule.len();
-        let start = self.counter.fetch_add(1, Ordering::Relaxed);
-        for offset in 0..len {
-            let idx = self.schedule[(start + offset) % len];
-            if healthy.get(idx).copied().unwrap_or(false) {
-                return Some(idx);
+        let mut start = self.counter.load(Ordering::Relaxed);
+        loop {
+            let slot = (start..len)
+                .chain(0..start)
+                .find(|&slot| healthy.get(self.schedule[slot]).copied().unwrap_or(false))?;
+
+            // Advance past the selected slot so skipped slots add no weight.
+            match self.counter.compare_exchange_weak(
+                start,
+                (slot + 1) % len,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(self.schedule[slot]),
+                Err(current) => start = current,
             }
         }
-        None
     }
 
     fn report_start(&self, _idx: usize) {}
@@ -92,6 +98,14 @@ mod tests {
         for _ in 0..10 {
             assert_eq!(lb.select(&healthy), Some(1));
         }
+    }
+
+    #[test]
+    fn regression_weighted_skips_unhealthy_slots() {
+        let lb = Weighted::new(&make_upstreams(&[3, 2, 1]));
+        let healthy = [false, true, true];
+        let selections: [_; 6] = std::array::from_fn(|_| lb.select(&healthy).unwrap());
+        assert_eq!(selections, [1, 1, 2, 1, 1, 2]);
     }
 
     #[test]

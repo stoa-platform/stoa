@@ -6,7 +6,7 @@ import { RowAction } from '@stoa/shared/components/RowAction';
  * and drill-down detail modal.
  */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { apiService } from '../../services/api';
 import { ErrorTaxonomyChart } from './ErrorTaxonomyChart';
@@ -77,9 +77,11 @@ export function ExecutionViewDashboard() {
   const [selectedExecution, setSelectedExecution] = useState<ExecutionDetail | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
 
+  const latestRequest = useRef(0);
   const pageSize = 20;
 
   const fetchExecutions = useCallback(async () => {
+    const requestId = ++latestRequest.current;
     if (!tenantId) return;
     setLoading(true);
     try {
@@ -94,15 +96,17 @@ export function ExecutionViewDashboard() {
         `/v1/tenants/${tenantId}/executions`,
         { params }
       );
+      if (requestId !== latestRequest.current) return;
       setExecutions(data.items);
       setTotal(data.total);
       setError(null);
     } catch (_err) {
+      if (requestId !== latestRequest.current) return;
       setExecutions([]);
       setTotal(0);
       setError('Failed to load executions');
     } finally {
-      setLoading(false);
+      if (requestId === latestRequest.current) setLoading(false);
     }
   }, [tenantId, page, statusFilter, categoryFilter]);
 

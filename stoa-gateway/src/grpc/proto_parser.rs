@@ -371,7 +371,10 @@ fn parse_type_section(s: &str) -> (bool, String) {
         .trim_end_matches(')')
         .trim();
 
-    if let Some(rest) = s.strip_prefix("stream") {
+    if let Some(rest) = s
+        .strip_prefix("stream")
+        .and_then(|rest| rest.strip_prefix(char::is_whitespace))
+    {
         (true, rest.trim().to_string())
     } else {
         (false, s.to_string())
@@ -671,6 +674,16 @@ service Greeter {
             method.grpc_path(&proto.package, &service.name),
             "/example.Greeter/SayHello"
         );
+    }
+
+    #[test]
+    fn regression_stream_prefix_type_names() {
+        let method = parse_rpc_method("rpc Read(streamRequest) returns (streamReply);", None)
+            .expect("should parse");
+        assert_eq!(method.input_type, "streamRequest");
+        assert_eq!(method.output_type, "streamReply");
+        assert!(!method.client_streaming);
+        assert!(!method.server_streaming);
     }
 
     #[test]

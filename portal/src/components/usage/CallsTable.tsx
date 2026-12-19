@@ -118,6 +118,10 @@ export const CallsTable = memo(function CallsTable({
   // Calculate pagination
   const totalPages = Math.max(1, Math.ceil(filteredCalls.length / PAGE_SIZE));
 
+  useEffect(() => {
+    setCurrentPage((page) => Math.min(page, totalPages));
+  }, [totalPages]);
+
   // Memoize paginated calls
   const paginatedCalls = useMemo(
     () => filteredCalls.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),

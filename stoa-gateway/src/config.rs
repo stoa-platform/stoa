@@ -182,6 +182,15 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decisions_dir: Option<PathBuf>,
 
+    /// Ed25519 PKCS#8 DER file for journal signing (STOA_DECISIONS_SIGNING_KEY_FILE).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions_signing_key_file: Option<PathBuf>,
+
+    /// Journal key ID in STOA_POLICY_TRUST_JWKS_FILE (STOA_DECISIONS_SIGNING_KID).
+    /// Set both signing options together. Omitting both preserves unsigned writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions_signing_kid: Option<String>,
+
     // === Audit spool ===
     /// Directory for durable gateway audit WAL segments.
     /// Env: STOA_AUDIT_SPOOL_DIR

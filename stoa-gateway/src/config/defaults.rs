@@ -379,6 +379,8 @@ impl Default for Config {
             contract_state_path: None,
             control_plane_api_key: None,
             decisions_dir: None,
+            decisions_signing_key_file: None,
+            decisions_signing_kid: None,
             audit_spool_dir: default_audit_spool_dir(),
             audit_spool_capacity_bytes: default_audit_spool_capacity_bytes(),
             audit_spool_segment_bytes: default_audit_spool_segment_bytes(),

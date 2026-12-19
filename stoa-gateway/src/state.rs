@@ -745,10 +745,7 @@ impl AppState {
         let start_time = Instant::now();
 
         Self {
-            decision_journal: config
-                .decisions_dir
-                .clone()
-                .map(crate::audit::decision_journal::DecisionJournal::new),
+            decision_journal: crate::audit::decision_journal::DecisionJournal::from_config(&config),
             config,
             start_time,
             tool_registry,

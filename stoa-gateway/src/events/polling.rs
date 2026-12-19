@@ -71,10 +71,11 @@ impl EventBuffer {
         let Some(buffer) = buffers.get(tenant_id) else {
             return Vec::new();
         };
+        let cutoff = Utc::now() - Duration::seconds(EVENT_TTL_SECS);
 
         buffer
             .iter()
-            .filter(|(ts, _)| since.is_none_or(|s| *ts > s))
+            .filter(|(ts, _)| *ts > cutoff && since.is_none_or(|s| *ts > s))
             .filter(|(_, evt)| {
                 types.is_none_or(|t| t.iter().any(|prefix| evt.type_.starts_with(prefix)))
             })
@@ -356,6 +357,19 @@ mod tests {
 
         buffer.cleanup_expired();
         assert_eq!(buffer.count(), 1);
+    }
+
+    #[test]
+    fn regression_query_excludes_expired_before_limit() {
+        let buffer = EventBuffer::new();
+        buffer.push(make_event("expired", "api-created", "acme"));
+        let expired_at = Utc::now() - Duration::seconds(EVENT_TTL_SECS + 1);
+        buffer.buffers.write().get_mut("acme").unwrap()[0].0 = expired_at;
+        buffer.push(make_event("fresh", "api-created", "acme"));
+
+        let events = buffer.query("acme", None, None, 1);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].id, "fresh");
     }
 
     #[test]

@@ -83,24 +83,17 @@ class VariableResolver:
         Returns:
             New dictionary with all variables resolved
         """
-        result: dict[str, Any] = {}
-        for key, value in template.items():
+
+        def resolve(value: Any) -> Any:
             if isinstance(value, str):
-                result[key] = self.resolve_string(value, variables)
-            elif isinstance(value, dict):
-                result[key] = self.resolve_dict(value, variables)
-            elif isinstance(value, list):
-                result[key] = [
-                    (
-                        self.resolve_string(item, variables)
-                        if isinstance(item, str)
-                        else self.resolve_dict(item, variables) if isinstance(item, dict) else item
-                    )
-                    for item in value
-                ]
-            else:
-                result[key] = value
-        return result
+                return self.resolve_string(value, variables)
+            if isinstance(value, dict):
+                return self.resolve_dict(value, variables)
+            if isinstance(value, list):
+                return [resolve(item) for item in value]
+            return value
+
+        return {key: resolve(value) for key, value in template.items()}
 
     def merge_configs(self, *configs: dict[str, Any]) -> dict[str, Any]:
         """

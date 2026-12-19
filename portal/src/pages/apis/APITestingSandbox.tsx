@@ -26,7 +26,12 @@ import {
   SandboxConfirmationModal,
 } from '../../components/testing';
 import type { Environment } from '../../components/testing';
-import { isValidPath, supportsBody, validatePrefill } from '../../components/testing/http';
+import {
+  buildRequestUrl,
+  isValidPath,
+  supportsBody,
+  validatePrefill,
+} from '../../components/testing/http';
 import type { RequestConfig } from '../../components/testing';
 import type { ResponseData } from '../../components/testing';
 
@@ -141,14 +146,7 @@ export function APITestingSandbox() {
     const startTime = performance.now();
 
     try {
-      // Build the full URL with query params
-      let url = `${requestBaseUrl}${requestConfig.path}`;
-      const enabledParams = requestConfig.queryParams.filter((p) => p.enabled && p.key);
-      if (enabledParams.length > 0) {
-        const params = new URLSearchParams();
-        enabledParams.forEach((p) => params.append(p.key, p.value));
-        url += `?${params.toString()}`;
-      }
+      const url = buildRequestUrl(requestBaseUrl + requestConfig.path, requestConfig.queryParams);
 
       // Build headers
       const headers: Record<string, string> = {};

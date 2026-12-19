@@ -10,6 +10,18 @@ export function supportsBody(method: (typeof verbs)[number]) {
   return !['GET', 'HEAD', 'TRACE'].includes(method);
 }
 
+export function buildRequestUrl(url: string, queryParams: RequestConfig['queryParams']) {
+  const params = new URLSearchParams();
+  for (const { key, value, enabled } of queryParams) {
+    if (enabled && key) params.append(key, value);
+  }
+  if (!params.size) return url;
+
+  const [base] = url.split('#', 1);
+  const separator = !base.includes('?') ? '?' : /[?&]$/.test(base) ? '' : '&';
+  return base + separator + params.toString() + url.slice(base.length);
+}
+
 export function isValidPath(path: unknown) {
   if (typeof path !== 'string' || !path.startsWith('/')) return false;
   try {

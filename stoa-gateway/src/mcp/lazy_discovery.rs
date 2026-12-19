@@ -239,6 +239,7 @@ fn parse_capabilities(body: &serde_json::Value) -> UpstreamCapabilities {
     let protocol_version = server_info
         .and_then(|s| s.get("protocolVersion"))
         .or_else(|| body.get("protocolVersion"))
+        .or_else(|| body.get("result").and_then(|r| r.get("protocolVersion")))
         .and_then(|v| v.as_str())
         .map(String::from);
 
@@ -251,6 +252,9 @@ fn parse_capabilities(body: &serde_json::Value) -> UpstreamCapabilities {
         raw: body.clone(),
     }
 }
+
+#[cfg(test)]
+mod protocol_version_tests;
 
 #[cfg(test)]
 mod tests {

@@ -109,6 +109,34 @@ mod tests {
     }
 
     #[test]
+    fn regression_weighted_concurrent_healthy_weights() {
+        const THREADS: usize = 6;
+        let lb = Weighted::new(&make_upstreams(&[3, 2, 1]));
+        let barrier = std::sync::Barrier::new(THREADS);
+        let mut per_thread = [[0; 3]; THREADS];
+
+        std::thread::scope(|scope| {
+            for counts in &mut per_thread {
+                scope.spawn(|| {
+                    barrier.wait();
+                    for _ in 0..1000 {
+                        let idx = lb.select(&[false, true, true]).unwrap();
+                        counts[idx] += 1;
+                    }
+                });
+            }
+        });
+
+        let mut totals = [0; 3];
+        for counts in per_thread {
+            for (total, count) in totals.iter_mut().zip(counts) {
+                *total += count;
+            }
+        }
+        assert_eq!(totals, [0, 4000, 2000]);
+    }
+
+    #[test]
     fn test_all_unhealthy() {
         let upstreams = make_upstreams(&[3, 1]);
         let lb = Weighted::new(&upstreams);

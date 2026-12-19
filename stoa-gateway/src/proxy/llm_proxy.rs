@@ -861,10 +861,10 @@ fn extract_sse_usage(body: &str) -> Option<LlmUsage> {
     let mut cache_creation_input_tokens: u64 = 0;
 
     for line in body.lines() {
-        if !line.starts_with("data: ") {
+        let Some(data) = line.strip_prefix("data:") else {
             continue;
-        }
-        let json_str = &line[6..];
+        };
+        let json_str = data.strip_prefix(' ').unwrap_or(data);
         if json_str == "[DONE]" {
             continue;
         }
@@ -1178,6 +1178,25 @@ mod tests {
         assert_eq!(usage.cache_read_input_tokens, 0);
         assert_eq!(usage.cache_creation_input_tokens, 0);
         assert_eq!(usage.budget_total(), 20);
+    }
+
+    #[test]
+    fn regression_sse_usage_without_space() {
+        let payload = r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":25}}"#;
+        for prefix in ["data:", "data: "] {
+            let stream = format!("{prefix}{payload}\n\n{prefix}[DONE]\n\n");
+            let usage = extract_sse_usage(&stream).expect("OpenAI SSE usage");
+            assert_eq!(usage.input_tokens, 10);
+            assert_eq!(usage.output_tokens, 25);
+        }
+        assert!(extract_sse_usage(&format!("metadata:{payload}\n\n")).is_none());
+
+        let stream = ANTHROPIC_USAGE_STREAM.replace("data: ", "data:");
+        let usage = extract_sse_usage(&stream).expect("Anthropic SSE usage");
+        assert_eq!(usage.input_tokens, 2);
+        assert_eq!(usage.output_tokens, 3);
+        assert_eq!(usage.cache_read_input_tokens, 5);
+        assert_eq!(usage.cache_creation_input_tokens, 7);
     }
 
     #[test]

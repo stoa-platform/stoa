@@ -47,8 +47,7 @@ impl LoadBalancer for LeastConn {
 
     fn report_done(&self, idx: usize) {
         if let Some(counter) = self.active.get(idx) {
-            let _ =
-                counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+            let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
         }
     }
 }

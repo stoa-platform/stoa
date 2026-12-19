@@ -55,10 +55,12 @@ pub fn build_chat_completions_url(config: &ProviderConfig) -> Result<String, Azu
     let deployment = config
         .deployment
         .as_deref()
+        .filter(|value| !value.trim().is_empty())
         .ok_or(AzureTransformError::MissingDeployment)?;
     let api_version = config
         .api_version
         .as_deref()
+        .filter(|value| !value.trim().is_empty())
         .ok_or(AzureTransformError::MissingApiVersion)?;
 
     let base = config.base_url.trim_end_matches('/');
@@ -99,6 +101,8 @@ pub fn transform_request(config: &ProviderConfig) -> Result<AzureRequest, AzureT
 mod tests {
     use super::*;
     use crate::llm::providers::{LlmProvider, ProviderConfig};
+
+    mod regression_azure_url;
 
     fn make_azure_config(
         endpoint: &str,

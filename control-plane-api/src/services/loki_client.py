@@ -167,10 +167,11 @@ class LokiClient:
         start = end - timedelta(days=30)
 
         # Query for all activity types from multiple sources
+        tenant_label = json.dumps(tenant_id, ensure_ascii=False)
+        user_label = json.dumps(user_id, ensure_ascii=False)
         query = (
-            f'{{job=~"stoa-gateway|control-plane-api",tenant_id="{tenant_id}",user_id="{user_id}"}} '
-            f'| json '
-            f'| event_type=~"subscription.*|api.call|key.rotated"'
+            f'{{job=~"stoa-gateway|control-plane-api",tenant_id={tenant_label},user_id={user_label}}} '
+            '| json | event_type=~"subscription.*|api.call|key.rotated"'
         )
 
         entries = await self.query_range(query, start, end, limit=limit)

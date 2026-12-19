@@ -17,6 +17,7 @@ vi.mock('../../contexts/AuthContext', () => ({
 
 const usageUrl = `${config.api.baseUrl}/v1/usage/me`;
 const callsUrl = `${usageUrl}/calls`;
+const subscriptionsUrl = `${usageUrl}/subscriptions`;
 const call = {
   id: 'call-1',
   timestamp: '2026-01-01T10:00:00Z',
@@ -26,7 +27,7 @@ const call = {
   latency_ms: 100,
 };
 
-const callsError = () => new HttpResponse(null, { status: 500 });
+const serverError = () => new HttpResponse(null, { status: 500 });
 
 beforeAll(() => {
   i18n.addResourceBundle('en', 'usage', { refresh: 'Refresh' });
@@ -44,7 +45,7 @@ beforeEach(() => {
         top_tools: [],
       })
     ),
-    http.get(`${usageUrl}/subscriptions`, () =>
+    http.get(subscriptionsUrl, () =>
       HttpResponse.json([
         {
           id: 'sub-1',
@@ -62,7 +63,7 @@ beforeEach(() => {
 
 describe('regression/usage calls', () => {
   it('shows a local alert and keeps stats and subscriptions visible when calls fail', async () => {
-    server.use(http.get(callsUrl, callsError));
+    server.use(http.get(callsUrl, serverError));
     renderWithProviders(<UsagePage />);
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load recent calls');
@@ -83,7 +84,7 @@ describe('regression/usage calls', () => {
 
   it('replaces the alert with recent calls after a successful retry', async () => {
     const user = userEvent.setup();
-    server.use(http.get(callsUrl, callsError, { once: true }));
+    server.use(http.get(callsUrl, serverError, { once: true }));
     renderWithProviders(<UsagePage />);
 
     const alert = await screen.findByRole('alert');
@@ -98,12 +99,53 @@ describe('regression/usage calls', () => {
     const { queryClient } = renderWithProviders(<UsagePage />);
     await screen.findByRole('row', { name: /Weather lookup/ });
 
-    server.use(http.get(callsUrl, callsError));
+    server.use(http.get(callsUrl, serverError));
     await user.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() =>
       expect(queryClient.getQueryState(['usage', 'calls'])?.status).toBe('error')
     );
 
     expect(screen.getByRole('row', { name: /Weather lookup/ })).toBeInTheDocument();
+  });
+});
+
+describe('regression/usage subscriptions', () => {
+  it('shows a local alert on initial failure and loads subscriptions on retry', async () => {
+    const user = userEvent.setup();
+    server.use(http.get(subscriptionsUrl, serverError, { once: true }));
+    renderWithProviders(<UsagePage />);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Failed to load subscriptions');
+    expect(screen.queryByText('No active subscriptions')).not.toBeInTheDocument();
+    expect(await screen.findByText('42')).toBeInTheDocument();
+    expect(await screen.findByRole('row', { name: /Weather lookup/ })).toBeInTheDocument();
+
+    await user.click(within(alert).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Maps')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('shows the empty state when the subscriptions request succeeds with no results', async () => {
+    server.use(http.get(subscriptionsUrl, () => HttpResponse.json([])));
+    renderWithProviders(<UsagePage />);
+
+    expect(await screen.findByText('No active subscriptions')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps previously loaded subscriptions visible when a refresh fails', async () => {
+    const user = userEvent.setup();
+    const { queryClient } = renderWithProviders(<UsagePage />);
+    await screen.findByText('Maps');
+
+    server.use(http.get(subscriptionsUrl, serverError));
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() =>
+      expect(queryClient.getQueryState(['usage', 'subscriptions'])?.status).toBe('error')
+    );
+
+    expect(screen.getByText('Maps')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

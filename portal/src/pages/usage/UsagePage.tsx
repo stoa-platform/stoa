@@ -61,7 +61,12 @@ export function UsagePage() {
     staleTime: 30_000,
   });
 
-  const { data: subscriptions = [], isLoading: subsLoading } = useQuery({
+  const {
+    data: subscriptions,
+    isLoading: subsLoading,
+    isError: subsError,
+    refetch: refetchSubscriptions,
+  } = useQuery({
     queryKey: ['usage', 'subscriptions'],
     queryFn: () => usageService.getActiveSubscriptions(),
     enabled: isReady,
@@ -73,6 +78,24 @@ export function UsagePage() {
   const refetchAll = () => {
     queryClient.invalidateQueries({ queryKey: ['usage'] });
   };
+
+  const renderLoadError = (testId: string, message: string, retry: () => void) => (
+    <div
+      role="alert"
+      data-testid={testId}
+      className="flex items-center gap-3 p-4 rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300"
+    >
+      <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
+      <span>{message}</span>
+      <button
+        type="button"
+        onClick={() => retry()}
+        className="ml-auto px-3 py-2 text-sm font-medium underline"
+      >
+        {i18nEnabled ? t('common:common.retry', 'Retry') : 'Retry'}
+      </button>
+    </div>
+  );
 
   // Get stats for selected period
   const getPeriodStats = () => {
@@ -180,21 +203,7 @@ export function UsagePage() {
 
             {/* Calls Table */}
             {callsError && !callsResponse ? (
-              <div
-                role="alert"
-                data-testid="usage-calls-error"
-                className="flex items-center gap-3 p-4 rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300"
-              >
-                <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
-                <span>Failed to load recent calls.</span>
-                <button
-                  type="button"
-                  onClick={() => refetchCalls()}
-                  className="ml-auto px-3 py-2 text-sm font-medium underline"
-                >
-                  {i18nEnabled ? t('common:common.retry', 'Retry') : 'Retry'}
-                </button>
-              </div>
+              renderLoadError('usage-calls-error', 'Failed to load recent calls.', refetchCalls)
             ) : (
               <CallsTable calls={callsResponse?.calls ?? []} isLoading={callsLoading} />
             )}
@@ -206,7 +215,15 @@ export function UsagePage() {
             <TopTools tools={summary?.top_tools ?? []} isLoading={summaryLoading} />
 
             {/* Active Subscriptions */}
-            <SubscriptionsList subscriptions={subscriptions} isLoading={subsLoading} />
+            {subsError && subscriptions === undefined ? (
+              renderLoadError(
+                'usage-subscriptions-error',
+                'Failed to load subscriptions.',
+                refetchSubscriptions
+              )
+            ) : (
+              <SubscriptionsList subscriptions={subscriptions ?? []} isLoading={subsLoading} />
+            )}
           </div>
         </div>
 

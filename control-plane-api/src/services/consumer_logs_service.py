@@ -21,6 +21,21 @@ MAX_TIME_RANGE_HOURS = 24
 DEFAULT_LOOKBACK_HOURS = 1
 
 
+def _as_utc(value: datetime) -> datetime:
+    if value.utcoffset() is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _normalize_time_range(start_time: datetime | None, end_time: datetime) -> tuple[datetime, datetime]:
+    end = _as_utc(end_time)
+    start = _as_utc(start_time) if start_time is not None else end - timedelta(hours=DEFAULT_LOOKBACK_HOURS)
+    max_range = timedelta(hours=MAX_TIME_RANGE_HOURS)
+    if end - start > max_range:
+        start = end - max_range
+    return start, end
+
+
 class ConsumerLogsService:
     """Service for consumer self-service log access."""
 
@@ -40,12 +55,7 @@ class ConsumerLogsService:
     ) -> LogQueryResponse:
         t0 = time.monotonic()
 
-        end_time = params.end_time or datetime.now(UTC)
-        start_time = params.start_time or (end_time - timedelta(hours=DEFAULT_LOOKBACK_HOURS))
-
-        # Enforce max time range
-        if (end_time - start_time) > timedelta(hours=MAX_TIME_RANGE_HOURS):
-            start_time = end_time - timedelta(hours=MAX_TIME_RANGE_HOURS)
+        start_time, end_time = _normalize_time_range(params.start_time, params.end_time or datetime.now(UTC))
 
         status_filter = None
         if params.status and params.status != LogStatus.ALL:
@@ -91,8 +101,7 @@ class ConsumerLogsService:
         tool_id: str | None = None,
         status: str | None = None,
     ) -> str:
-        if (end_time - start_time) > timedelta(hours=MAX_TIME_RANGE_HOURS):
-            start_time = end_time - timedelta(hours=MAX_TIME_RANGE_HOURS)
+        start_time, end_time = _normalize_time_range(start_time, end_time)
 
         raw_logs = await self._loki.get_recent_calls(
             user_id=user_id,

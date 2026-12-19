@@ -22,11 +22,45 @@ async def _query_logs(params: LogQueryParams) -> LogQueryResponse:
     return result
 
 
-async def test_regression_consumer_logs_historical_end_time() -> None:
+@pytest.mark.parametrize("end_time", ["2025-01-01T12:00Z", "2025-01-01T12:00"])
+async def test_regression_consumer_logs_historical_end_time(end_time: str) -> None:
     end = datetime(2025, 1, 1, 12, tzinfo=UTC)
-    result = await _query_logs(LogQueryParams(end_time=end))
+    result = await _query_logs(LogQueryParams(end_time=datetime.fromisoformat(end_time)))
     assert result.time_range_start == end - timedelta(hours=1)
     assert result.time_range_end == end
+
+
+@pytest.mark.parametrize("operation", ["query", "export"])
+@pytest.mark.parametrize(
+    ("start", "end", "expected_hours"),
+    [
+        ("2025-01-02T09:00", "2025-01-02T12:00Z", 3),
+        ("2025-01-02T10:00+02:00", "2025-01-02T12:00", 4),
+        ("2025-01-01T11:00", "2025-01-02T14:00+02:00", 24),
+    ],
+)
+async def test_regression_consumer_logs_utc_range(operation: str, start: str, end: str, expected_hours: int) -> None:
+    start_time = datetime.fromisoformat(start)
+    end_time = datetime.fromisoformat(end)
+    expected_end = datetime(2025, 1, 2, 12, tzinfo=UTC)
+    expected_start = expected_end - timedelta(hours=expected_hours)
+    service = get_consumer_logs_service("acme")
+    with patch.object(loki_client, "get_recent_calls", return_value=[]) as calls:
+        if operation == "query":
+            params = LogQueryParams(start_time=start_time, end_time=end_time)
+            result = await service.query_logs("user-1", "acme", params)
+            assert result.time_range_start == expected_start
+            assert result.time_range_end == expected_end
+            assert result.time_range_start.tzinfo is UTC
+            assert result.time_range_end.tzinfo is UTC
+        else:
+            await service.export_csv("user-1", "acme", start_time, end_time)
+
+    bounds = calls.await_args.kwargs
+    assert bounds["from_date"] == expected_start
+    assert bounds["to_date"] == expected_end
+    assert bounds["from_date"].tzinfo is UTC
+    assert bounds["to_date"].tzinfo is UTC
 
 
 async def test_regression_consumer_logs_preserves_explicit_start() -> None:

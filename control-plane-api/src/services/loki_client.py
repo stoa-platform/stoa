@@ -5,7 +5,7 @@ Uses httpx.AsyncClient with context managers following existing patterns.
 """
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import httpx
@@ -125,7 +125,7 @@ class LokiClient:
         Returns:
             List of call entries
         """
-        end = to_date or datetime.utcnow()
+        end = to_date or datetime.now(UTC)
         start = from_date or (end - timedelta(days=7))
 
         # Build LogQL query with stream selector and filters
@@ -164,7 +164,7 @@ class LokiClient:
         Returns:
             List of activity entries
         """
-        end = datetime.utcnow()
+        end = datetime.now(UTC)
         start = end - timedelta(days=30)
 
         # Query for all activity types from multiple sources

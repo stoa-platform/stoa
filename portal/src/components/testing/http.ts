@@ -4,6 +4,7 @@
 import type { RequestConfig } from './RequestBuilder';
 
 export const verbs = ['GET', 'PUT', 'POST', 'DELETE', 'OPTIONS', 'HEAD', 'PATCH', 'TRACE'] as const;
+const maxDecodePasses = 5;
 
 export function supportsBody(method: (typeof verbs)[number]) {
   return !['GET', 'HEAD', 'TRACE'].includes(method);
@@ -12,7 +13,11 @@ export function supportsBody(method: (typeof verbs)[number]) {
 export function isValidPath(path: unknown) {
   if (typeof path !== 'string' || !path.startsWith('/')) return false;
   try {
-    const decoded = decodeURIComponent(path.replace(/%(?:25)+(?=2e|2f|5c)/gi, '%'));
+    let decoded = path;
+    for (let pass = 0; decoded.includes('%'); pass++) {
+      if (pass >= maxDecodePasses) return false;
+      decoded = decodeURIComponent(decoded);
+    }
     return !/^\/\/|[\\\p{Cc}]|\/\.\.(?:[/?#]| *$)/u.test(decoded);
   } catch {
     return false;
@@ -29,7 +34,7 @@ export function validatePrefill(input: unknown): RequestConfig | undefined {
       if (typeof field.enabled !== 'boolean') return;
     }
   }
-  const omit = /^(authorization|cookie|proxy-authorization|x-api-key)$/i;
+  const omit = /^(?:cookie|x-api-key)$|auth|token|session|tenant/i;
   const filtered = headers.filter(({ key }) => !omit.test(key.trim()));
   return { method, path, headers: filtered, queryParams, body };
 }

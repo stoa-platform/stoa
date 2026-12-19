@@ -334,7 +334,11 @@ impl TokenOptimizer {
             }
             Value::Array(arr) if arr.len() > max_items => {
                 let remaining = arr.len() - max_items;
-                let mut truncated: Vec<Value> = arr.iter().take(max_items).cloned().collect();
+                let mut truncated: Vec<Value> = arr
+                    .iter()
+                    .take(max_items)
+                    .map(|v| self.inject_pagination(v, max_items))
+                    .collect();
                 truncated.push(Value::String(format!(
                     "...and {} more. Use pagination to see all.",
                     remaining
@@ -504,6 +508,20 @@ mod tests {
             max_response_tokens: Some(100),
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn regression_nested_array_pagination() {
+        let (result, _) =
+            moderate_optimizer_with_one_item_limit().optimize(&json!([[1, 2, 3], [4, 5]]));
+
+        assert_eq!(
+            result,
+            json!([
+                [1, "...and 2 more. Use pagination to see all."],
+                "...and 1 more. Use pagination to see all."
+            ])
+        );
     }
 
     #[test]

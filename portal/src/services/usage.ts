@@ -19,6 +19,7 @@ import type {
  * Format latency in human-readable form
  */
 export function formatLatency(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '—';
   if (ms < 1000) {
     return `${ms}ms`;
   }

@@ -44,12 +44,13 @@ def deploy_completed(payload: dict[str, Any]) -> str:
 
 def deploy_failed(payload: dict[str, Any]) -> str:
     api = payload.get("api_name", payload.get("api_id", "unknown"))
+    label = api or payload.get("api_id") or "unknown"
     version = payload.get("version", "?")
     error = payload.get("error_message") or "unknown error"
     deployment_id = payload.get("deployment_id", "")
     hint = f"`stoa logs {api}`" if api and api != "unknown" else "`stoa deploy list`"
     return (
-        f":x: *{api}* v{version} FAILED — {error}\n"
+        f":x: *{label}* v{version} FAILED — {error}\n"
         f"  {_tenant_env(payload)}\n"
         + (f"  Deployment: `{deployment_id[:8]}`\n" if deployment_id else "")
         + f"  → Run: {hint}"

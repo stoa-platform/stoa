@@ -197,14 +197,14 @@ impl HopDetector {
             // Format: name;dur=123.4;desc="description"
             let parts: Vec<&str> = entry.split(';').collect();
             let metric_name = parts[0].trim();
-            let mut duration_ms = None;
-
-            for part in &parts[1..] {
-                let part = part.trim();
-                if let Some(dur_str) = part.strip_prefix("dur=") {
-                    duration_ms = dur_str.parse::<f64>().ok();
-                }
-            }
+            let Some(duration_ms) = parts[1..]
+                .iter()
+                .filter_map(|part| part.trim().strip_prefix("dur="))
+                .filter_map(|value| value.parse::<f64>().ok())
+                .rfind(|dur| dur.is_finite() && *dur >= 0.0)
+            else {
+                continue;
+            };
 
             // Try to match to an existing hop by name
             let mut matched = false;
@@ -213,7 +213,7 @@ impl HopDetector {
                 if hop_lower.contains(&metric_name.to_lowercase())
                     || metric_name.to_lowercase().contains(&hop_lower)
                 {
-                    hop.latency_ms = duration_ms;
+                    hop.latency_ms = Some(duration_ms);
                     matched = true;
                     break;
                 }
@@ -221,14 +221,12 @@ impl HopDetector {
 
             // If no match, add as a new hop with the timing data
             if !matched {
-                if let Some(dur) = duration_ms {
-                    hops.push(Hop {
-                        name: metric_name.to_string(),
-                        address: None,
-                        latency_ms: Some(dur),
-                        hop_type: HopType::Unknown,
-                    });
-                }
+                hops.push(Hop {
+                    name: metric_name.to_string(),
+                    address: None,
+                    latency_ms: Some(duration_ms),
+                    hop_type: HopType::Unknown,
+                });
             }
         }
     }
@@ -345,6 +343,27 @@ mod tests {
         assert_eq!(chain.hops[0].name, "backend");
         assert_eq!(chain.hops[0].latency_ms, Some(120.5));
         assert!(chain.total_latency_ms.is_some());
+    }
+
+    #[test]
+    fn regression_server_timing_invalid_durations() {
+        for invalid in ["-3", "NaN", "inf", "-inf", "invalid"] {
+            let chain = HopDetector::detect(&HopHeaders {
+                server_timing: Some(format!("gateway;dur=10, backend;dur={invalid}")),
+                ..Default::default()
+            });
+            assert_eq!(chain.total_latency_ms, Some(10.0), "dur={invalid}");
+            assert_eq!(chain.total_detected, 1);
+        }
+
+        let chain = HopDetector::detect(&HopHeaders {
+            via: Some("1.1 stoa-gateway".to_string()),
+            server_timing: Some("gateway;dur=10, gateway;dur=NaN, cache;dur=0;dur=-3".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(chain.total_detected, 2);
+        assert_eq!(chain.hops[0].latency_ms, Some(10.0));
+        assert_eq!(chain.hops[1].latency_ms, Some(0.0));
     }
 
     #[test]

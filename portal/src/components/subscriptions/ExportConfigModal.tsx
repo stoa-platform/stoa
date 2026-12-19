@@ -48,13 +48,15 @@ export function ExportConfigModal({ subscription, isOpen, onClose }: ExportConfi
   // Build MCP config using OAuth2 client credentials
   const buildConfig = () => {
     if (clientId.trim() && clientSecret.trim()) {
+      const bytes = new TextEncoder().encode(`${clientId}:${clientSecret}`);
+      const encoded = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(''));
       return {
         mcpServers: {
           [serverName]: {
             url: `${MCP_GATEWAY_URL}/mcp/sse`,
             transport: 'sse',
             headers: {
-              Authorization: `Basic ${btoa(`${clientId}:${clientSecret}`)}`,
+              Authorization: `Basic ${encoded}`,
             },
             metadata: {
               icon: STOA_LOGO_URL,

@@ -17,6 +17,7 @@ pub enum LlmProvider {
     Google,
     Mistral,
     Local,
+    #[serde(alias = "azure_openai", alias = "azure-openai")]
     AzureOpenAi,
 }
 
@@ -206,6 +207,9 @@ impl ProviderRegistry {
         Arc::new(self)
     }
 }
+
+#[cfg(test)]
+mod regression;
 
 #[cfg(test)]
 mod tests {

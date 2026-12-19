@@ -602,7 +602,7 @@ class PrometheusClient:
             for item in result.get("result", []):
                 for timestamp, value in item.get("values", []):
                     raw = float(value)
-                    if raw != raw:  # NaN
+                    if not math.isfinite(raw):
                         raw = 0.0
                     points.append(
                         {

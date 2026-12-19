@@ -113,12 +113,16 @@ class WebMethodsTelemetryAdapter(TelemetryAdapterInterface):
 
 def _normalize_wm_event(event: dict) -> dict:
     """Normalize a webMethods transactionalEvent to the common telemetry schema."""
+    status = event.get("responseCode")
+    if status is None:
+        status = event.get("statusCode")
+
     return {
         "timestamp": event.get("creationDate", event.get("eventTimestamp", "")),
         "gateway_type": "webmethods",
         "method": event.get("httpMethod", event.get("operationName", "UNKNOWN")),
         "path": event.get("apiName", event.get("nativeEndpoint", "")),
-        "status": event.get("responseCode", event.get("statusCode", 0)),
+        "status": status if status is not None else 0,
         "latency_ms": event.get("totalTime", event.get("providerTime", 0)),
         "tenant_id": event.get("tenantId", "platform"),
         "request_id": event.get("correlationID", event.get("sessionId", "")),

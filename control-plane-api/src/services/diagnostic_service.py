@@ -328,6 +328,7 @@ class DiagnosticService:
                     hops.append(HopInfo(protocol=protocol, pseudonym=pseudonym))
 
         # Parse X-Stoa-Timing for gateway timing info
+        timing_hops = 0
         timing_header = resp.headers.get("x-stoa-timing", "")
         if timing_header:
             for part in timing_header.split(";"):
@@ -335,6 +336,7 @@ class DiagnosticService:
                     try:
                         hop_count = int(part.split("=")[1])
                         if hop_count > 0 and not hops:
+                            timing_hops = hop_count
                             intermediaries.append(f"detected:{hop_count} hops (from X-Stoa-Timing)")
                     except (ValueError, IndexError):
                         pass
@@ -344,7 +346,7 @@ class DiagnosticService:
 
         return NetworkPath(
             hops=hops,
-            total_hops=len(hops),
+            total_hops=len(hops) or timing_hops,
             detected_intermediaries=[h.pseudonym for h in hops] + intermediaries,
             total_latency_ms=round(total_latency_ms, 2),
         )

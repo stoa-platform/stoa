@@ -45,6 +45,11 @@ interface PropertyRowProps {
   depth?: number;
 }
 
+function isRequiredChild(parent: ToolPropertySchema | undefined, name: string): boolean {
+  if (!parent || !('required' in parent)) return false;
+  return Array.isArray(parent.required) && parent.required.includes(name);
+}
+
 function PropertyRow({ name, property, isRequired, depth = 0 }: PropertyRowProps) {
   const [isExpanded, setIsExpanded] = useState(false);
   const hasNestedProperties = property.type === 'object' && property.properties;
@@ -123,7 +128,7 @@ function PropertyRow({ name, property, isRequired, depth = 0 }: PropertyRowProps
               key={nestedName}
               name={nestedName}
               property={nestedProp}
-              isRequired={false}
+              isRequired={isRequiredChild(property, nestedName)}
               depth={depth + 1}
             />
           ))}
@@ -139,7 +144,7 @@ function PropertyRow({ name, property, isRequired, depth = 0 }: PropertyRowProps
               key={itemName}
               name={itemName}
               property={itemProp}
-              isRequired={false}
+              isRequired={isRequiredChild(property.items, itemName)}
               depth={depth + 1}
             />
           ))}

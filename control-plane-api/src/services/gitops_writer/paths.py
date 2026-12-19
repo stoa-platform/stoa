@@ -34,7 +34,7 @@ def is_uuid_shaped(value: str) -> bool:
 def _validate_slug_segment(segment: str, *, name: str) -> None:
     if not segment:
         raise ValueError(f"{name} must be non-empty")
-    if "/" in segment or " " in segment:
+    if "/" in segment or any(c.isspace() for c in segment):
         raise ValueError(f"unsafe path segment for {name}: {segment!r}")
     if ".." in segment or segment.startswith("."):
         raise ValueError(f"unsafe path segment for {name}: {segment!r}")
@@ -75,6 +75,8 @@ def parse_canonical_path(git_path: str) -> tuple[str, str]:
         raise ValueError(f"non-canonical catalog path: {git_path!r}")
 
     tenant_id, api_name = match.group(1), match.group(2)
+    _validate_slug_segment(tenant_id, name="tenant_id")
+    _validate_slug_segment(api_name, name="api_name")
 
     if is_uuid_shaped(tenant_id) or is_uuid_shaped(api_name):
         raise ValueError(

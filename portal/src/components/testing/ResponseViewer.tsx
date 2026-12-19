@@ -151,12 +151,13 @@ export function ResponseViewer({ response, isLoading }: ResponseViewerProps) {
   const bodySize = new Blob([bodyString]).size;
 
   const copyToClipboard = async () => {
+    const text = showRawBody ? (response.rawBody ?? bodyString) : bodyString;
     setCopyStatus('copying');
     try {
-      await navigator.clipboard.writeText(bodyString);
+      await navigator.clipboard.writeText(text);
       setCopyStatus('copied');
     } catch {
-      setCopyStatus(copyWithFallback(bodyString) ? 'copied' : 'error');
+      setCopyStatus(copyWithFallback(text) ? 'copied' : 'error');
     }
   };
 

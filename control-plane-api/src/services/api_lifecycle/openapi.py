@@ -37,9 +37,12 @@ def parse_openapi_contract(spec: str | dict[str, Any] | None) -> dict[str, Any] 
         if not spec.strip():
             return None
         try:
-            parsed = json.loads(spec) if spec.lstrip().startswith("{") else yaml.safe_load(spec)
-        except (json.JSONDecodeError, yaml.YAMLError) as exc:
-            raise ApiLifecycleValidationError(f"Invalid OpenAPI spec: unable to parse: {exc}") from exc
+            parsed = json.loads(spec)
+        except json.JSONDecodeError:
+            try:
+                parsed = yaml.safe_load(spec)
+            except yaml.YAMLError as exc:
+                raise ApiLifecycleValidationError(f"Invalid OpenAPI spec: unable to parse: {exc}") from exc
     else:
         raise ApiLifecycleValidationError("Invalid OpenAPI spec: expected a JSON/YAML string or object")
 

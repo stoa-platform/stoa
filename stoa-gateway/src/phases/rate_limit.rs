@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use parking_lot::RwLock;
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::{PhaseContext, PhaseResult, ProxyPhase};
 
@@ -32,6 +32,10 @@ impl Default for RateLimitPhaseConfig {
 struct Bucket {
     count: u64,
     window_start: Instant,
+}
+
+fn retry_after_secs(d: Duration) -> u64 {
+    d.as_secs() + u64::from(d.subsec_nanos() > 0)
 }
 
 /// Rate limiting phase using a per-tenant token bucket.
@@ -61,7 +65,7 @@ impl ProxyPhase for RateLimitPhase {
             None => return PhaseResult::Continue,
         };
 
-        let window = std::time::Duration::from_secs(self.config.window_secs);
+        let window = Duration::from_secs(self.config.window_secs);
         let mut buckets = self.buckets.write();
         let bucket = buckets.entry(tenant).or_insert_with(|| Bucket {
             count: 0,
@@ -78,7 +82,7 @@ impl ProxyPhase for RateLimitPhase {
         if bucket.count > self.config.max_requests {
             let remaining_secs = window
                 .checked_sub(bucket.window_start.elapsed())
-                .map(|d| d.as_secs())
+                .map(retry_after_secs)
                 .unwrap_or(0);
             ctx.store_set("rate_limit_retry_after", remaining_secs.to_string());
             PhaseResult::Reject {
@@ -99,6 +103,14 @@ impl ProxyPhase for RateLimitPhase {
 mod tests {
     use super::*;
     use axum::http::{HeaderMap, Method};
+
+    #[test]
+    fn regression_retry_after_rounds_up() {
+        for (ms, expected) in [(0, 0), (1, 1), (900, 1), (1000, 1), (1001, 2)] {
+            let delay = Duration::from_millis(ms);
+            assert_eq!(retry_after_secs(delay), expected, "{ms} ms");
+        }
+    }
 
     fn make_ctx(tenant: Option<&str>) -> PhaseContext {
         let mut ctx = PhaseContext::new(Method::GET, "/test".to_string(), HeaderMap::new());

@@ -274,6 +274,19 @@ impl TokenOptimizer {
         }
     }
 
+    /// Keys directly under `properties` are field names. Only their schemas are transformed.
+    fn map_schema_value(key: &str, value: &Value, transform: impl Fn(&Value) -> Value) -> Value {
+        match (key, value) {
+            ("properties", Value::Object(properties)) => Value::Object(
+                properties
+                    .iter()
+                    .map(|(name, schema)| (name.clone(), transform(schema)))
+                    .collect(),
+            ),
+            _ => transform(value),
+        }
+    }
+
     /// Stage 2: Prune OpenAPI schema verbosity
     fn prune_schemas(&self, value: &Value) -> Value {
         match value {
@@ -289,7 +302,8 @@ impl TokenOptimizer {
                         if k.starts_with("x-") {
                             return None;
                         }
-                        Some((k.clone(), self.prune_schemas(v)))
+                        let pruned = Self::map_schema_value(k, v, |v| self.prune_schemas(v));
+                        Some((k.clone(), pruned))
                     })
                     .collect();
                 Value::Object(pruned)
@@ -312,7 +326,8 @@ impl TokenOptimizer {
                             .filter(|(_, short)| !map.contains_key(*short))
                             .map(|(_, short)| short.to_string())
                             .unwrap_or_else(|| k.clone());
-                        (new_key, self.shorten_keys(v))
+                        let shortened = Self::map_schema_value(k, v, |v| self.shorten_keys(v));
+                        (new_key, shortened)
                     })
                     .collect();
                 Value::Object(shortened)
@@ -465,6 +480,38 @@ mod tests {
         assert!(result.get("req").is_some());
         assert!(result.get("params").is_some());
         assert!(result.get("resp").is_some());
+    }
+
+    #[test]
+    fn regression_aggressive_preserves_property_names() {
+        let optimizer = TokenOptimizer::new(OptimizationSettings {
+            level: OptimizationLevel::Aggressive,
+            ..Default::default()
+        });
+        let input = json!({
+            "properties": {
+                "description": {"type": "string", "description": "Label"},
+                "parameters": {
+                    "properties": {"x-id": {"type": "integer"}},
+                    "required": ["x-id"]
+                }
+            },
+            "required": ["description", "parameters"]
+        });
+
+        let (result, _) = optimizer.optimize(&input);
+
+        let expected = json!({
+            "props": {
+                "description": {"type": "string"},
+                "parameters": {
+                    "props": {"x-id": {"type": "integer"}},
+                    "req": ["x-id"]
+                }
+            },
+            "req": ["description", "parameters"]
+        });
+        assert_eq!(result, expected);
     }
 
     #[test]

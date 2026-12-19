@@ -589,7 +589,7 @@ mod tests {
             let mut tool = make_query_tool();
             tool.field.args[0].default_value = Some("1".into());
             tool.field.return_type.kind = kind.into();
-            for wrapper in ["LIST", "NON_NULL"] {
+            for wrapper in ["NON_NULL", "LIST", "NON_NULL"] {
                 tool.field.return_type = GraphQLTypeRef {
                     name: None,
                     kind: wrapper.into(),
@@ -605,6 +605,13 @@ mod tests {
                 format!("query {{ user{selection} }}")
             );
         }
+        assert!(
+            crate::graphql::introspection::INTROSPECTION_QUERY
+                .matches("ofType {")
+                .count()
+                >= 6,
+            "INTROSPECTION_QUERY must unwrap 3 ofType levels for [Type!]! on args and return types"
+        );
     }
 
     #[test]

@@ -33,6 +33,10 @@ pub const INTROSPECTION_QUERY: &str = r#"
               ofType {
                 name
                 kind
+                ofType {
+                  name
+                  kind
+                }
               }
             }
           }
@@ -47,6 +51,10 @@ pub const INTROSPECTION_QUERY: &str = r#"
             ofType {
               name
               kind
+              ofType {
+                name
+                kind
+              }
             }
           }
         }

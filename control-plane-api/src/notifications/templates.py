@@ -7,6 +7,7 @@ Promotion events (CAB-1706): promotion.pending_approval, promotion.approved,
 promotion.completed, promotion.rolled_back.
 """
 
+import html
 from typing import Any
 
 
@@ -44,11 +45,11 @@ def deploy_completed(payload: dict[str, Any]) -> str:
 
 def deploy_failed(payload: dict[str, Any]) -> str:
     api = payload.get("api_name", payload.get("api_id", "unknown"))
-    label = api or payload.get("api_id") or "unknown"
-    version = payload.get("version", "?")
-    error = payload.get("error_message") or "unknown error"
+    label = html.escape(str(api or payload.get("api_id") or "unknown"), quote=False)
+    version = html.escape(str(payload.get("version", "?")), quote=False)
+    error = html.escape(str(payload.get("error_message") or "unknown error"), quote=False)
     deployment_id = payload.get("deployment_id", "")
-    hint = f"`stoa logs {api}`" if api and api != "unknown" else "`stoa deploy list`"
+    hint = f"`stoa logs {label}`" if api and api != "unknown" else "`stoa deploy list`"
     return (
         f":x: *{label}* v{version} FAILED — {error}\n"
         f"  {_tenant_env(payload)}\n"

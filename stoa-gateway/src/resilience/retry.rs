@@ -59,7 +59,7 @@ impl RetryConfig {
         }
 
         let base_delay =
-            self.initial_delay.as_secs_f64() * self.multiplier.powi(attempt as i32 - 1);
+            self.initial_delay.as_secs_f64() * self.multiplier.powf(f64::from(attempt - 1));
         let max_delay = self.max_delay.as_secs_f64();
         let capped_delay = base_delay.min(max_delay);
         let delay = capped_delay + capped_delay * self.jitter.max(0.0) * sample;
@@ -230,6 +230,17 @@ mod tests {
 
         // 1 * 10^5 = 100000 seconds, but capped at 5
         assert_eq!(config.delay_for_attempt(6), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn regression_large_retry_index() {
+        let cfg = RetryConfig {
+            jitter: 0.0,
+            ..Default::default()
+        };
+
+        assert_eq!(cfg.delay_for_attempt(1_u32 << 31), cfg.max_delay);
+        assert_eq!(cfg.delay_for_attempt(u32::MAX), cfg.max_delay);
     }
 
     #[test]

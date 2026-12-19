@@ -94,7 +94,7 @@ class TraceService:
             if step["name"] == step_name:
                 step["status"] = status
                 step["completed_at"] = datetime.now(UTC).isoformat()
-                if duration_ms:
+                if duration_ms is not None:
                     step["duration_ms"] = duration_ms
                 if details:
                     step["details"] = details

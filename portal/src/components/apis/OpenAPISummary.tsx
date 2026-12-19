@@ -35,7 +35,9 @@ function payload(source: unknown) {
     const value = example(media);
     if (value === undefined) continue;
     const text =
-      typeof value === 'string' && !type.includes('json') ? value : JSON.stringify(value, null, 2);
+      typeof value === 'string' && !type.toLowerCase().includes('json')
+        ? value
+        : JSON.stringify(value, null, 2);
     return { type, text };
   }
 }

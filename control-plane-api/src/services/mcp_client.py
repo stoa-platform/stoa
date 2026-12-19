@@ -18,7 +18,7 @@ import logging
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit, urlunsplit
 from uuid import uuid4
 
 import httpx
@@ -55,6 +55,14 @@ class TestConnectionResult:
     error: str | None = None
     server_info: dict | None = None
     tools_discovered: int | None = None
+
+
+def _sse_url(base_url: str) -> str:
+    parts = urlsplit(base_url)
+    path = parts.path.rstrip("/")
+    if not path.endswith("/sse"):
+        path += "/sse"
+    return urlunsplit(parts._replace(path=path))
 
 
 def _jsonrpc_request(method: str, params: dict | None = None) -> dict:
@@ -310,7 +318,7 @@ class MCPClientService:
         """
         headers = self._build_auth_headers(auth_type, credentials)
 
-        sse_url = base_url.rstrip("/") + "/sse" if not base_url.endswith("/sse") else base_url
+        sse_url = _sse_url(base_url)
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             # Step 1: Connect SSE and get endpoint
@@ -330,7 +338,7 @@ class MCPClientService:
                         break
 
                 if not endpoint_url:
-                    logger.warning("SSE: no endpoint event received from %s", mask_connector_url(sse_url))
+                    logger.warning("SSE: no endpoint event received from %s", mask_connector_url(base_url))
                     return []
 
                 # Step 2: Initialize via POST
@@ -393,7 +401,7 @@ class MCPClientService:
         headers: dict,
     ) -> tuple[str | None, dict | None]:
         """Connect to SSE, get endpoint, send initialize. Returns (endpoint_url, server_info)."""
-        sse_url = base_url.rstrip("/") + "/sse" if not base_url.endswith("/sse") else base_url
+        sse_url = _sse_url(base_url)
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             try:
@@ -447,7 +455,7 @@ class MCPClientService:
         headers: dict,
     ) -> int | None:
         """Send tools/list via already-initialized SSE session. Returns count or None."""
-        sse_url = base_url.rstrip("/") + "/sse" if not base_url.endswith("/sse") else base_url
+        sse_url = _sse_url(base_url)
 
         try:
             async with (

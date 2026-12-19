@@ -107,7 +107,6 @@ interface FormFieldProps {
 
 function FormField({ name, property, value, onChange, isRequired, error }: FormFieldProps) {
   const [showDescription, setShowDescription] = useState(false);
-  const [jsonError, setJsonError] = useState<string | null>(null);
 
   const handleChange = useCallback(
     (newValue: unknown) => {
@@ -333,6 +332,12 @@ function FormField({ name, property, value, onChange, isRequired, error }: FormF
   // Object - render as JSON textarea
   if (property.type === 'object') {
     const jsonValue = typeof value === 'string' ? value : '';
+    let jsonError: string | undefined;
+    try {
+      if (jsonValue) JSON.parse(jsonValue);
+    } catch {
+      jsonError = 'Invalid JSON';
+    }
 
     return (
       <Field error={jsonError || error} className="space-y-1">
@@ -343,15 +348,7 @@ function FormField({ name, property, value, onChange, isRequired, error }: FormF
         </FieldLabel>
         <FieldTextarea
           value={jsonValue}
-          onChange={(e) => {
-            handleChange(e.target.value);
-            try {
-              if (e.target.value) JSON.parse(e.target.value);
-              setJsonError(null);
-            } catch {
-              setJsonError('Invalid JSON');
-            }
-          }}
+          onChange={(e) => handleChange(e.target.value)}
           placeholder={`{\n  "key": "value"\n}`}
           rows={4}
           className={`w-full px-3 py-2 border rounded-lg text-sm font-mono dark:bg-neutral-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500 ${

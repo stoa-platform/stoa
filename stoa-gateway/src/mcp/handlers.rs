@@ -38,6 +38,7 @@ use crate::metering::{
 };
 use crate::metrics;
 use crate::optimization::{OptimizationLevel, OptimizationSettings, TokenOptimizer};
+use crate::policy::source_rights::{self, SourceRightsContext};
 use crate::resilience::{CircuitBreaker, FallbackAuthorizer, FallbackCaller};
 use crate::state::{AppState, PolicyCallerCtx, UacEnforcer};
 use crate::uac::Action;
@@ -188,15 +189,16 @@ pub(crate) fn check_tool_policy(
     tool: &dyn Tool,
     ctx: &ToolContext,
 ) -> Result<(), String> {
-    check_tool_policy_with(&state.uac_enforcer, tool, ctx)
+    check_tool_policy_with(&state.uac_enforcer, tool, ctx, None)
 }
 
 fn check_tool_policy_with(
     enforcer: &UacEnforcer,
     tool: &dyn Tool,
     ctx: &ToolContext,
+    source_rights: Option<SourceRightsContext>,
 ) -> Result<(), String> {
-    enforcer.check_with_context(
+    enforcer.check_with_source_rights(
         PolicyCallerCtx {
             resource_tenant_id: tool.tenant_id().map(str::to_string),
             user_id: ctx.user_id.clone(),
@@ -207,6 +209,7 @@ fn check_tool_policy_with(
         &ctx.tenant_id,
         tool.name(),
         tool.required_action(),
+        source_rights,
     )
 }
 
@@ -456,7 +459,7 @@ impl ToolCatalogAuthorization {
                 canonical,
             )
             && require_admin_action(ctx.admin_authorization, tool.required_action()).is_ok()
-            && check_tool_policy_with(&self.uac_enforcer, tool, ctx).is_ok()
+            && check_tool_policy_with(&self.uac_enforcer, tool, ctx, None).is_ok()
     }
 }
 
@@ -1550,7 +1553,8 @@ async fn mcp_tools_call_inner(
 
     let _opa_span = tracing::info_span!("policy.opa", otel.kind = "internal").entered();
     let t_policy_start = Instant::now();
-    if let Err(e) = check_tool_policy(&state, tool.as_ref(), &ctx) {
+    let rights = source_rights::context(state.source_rights_trust.as_deref(), &headers, &arguments);
+    if let Err(e) = check_tool_policy_with(&state.uac_enforcer, tool.as_ref(), &ctx, rights) {
         let t_gateway = start.elapsed().as_millis() as u64;
         warn!(
             tool = %request.name,

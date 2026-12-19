@@ -4708,3 +4708,49 @@ mod human_approval {
         assert!(f.state.circuit_breakers.get("tool:echo_tool").is_none());
     }
 }
+
+#[tokio::test]
+async fn source_rights_reaches_rego_before_mcp_execution() {
+    use crate::policy::source_rights::tests::{claims, sign};
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let policy = r#"
+        package stoa.authz
+        default allow := false
+        allow if {
+            input.source_rights.verified
+            input.source_rights.expired == false
+            input.source_rights.issuer == "observer"
+            input.source_rights.tdm_policy == "opt-out"
+            input.source_rights.source_url == "https://example.org/page"
+            not input.source_rights.signature
+        }
+    "#;
+    std::fs::write(file.path(), policy).unwrap();
+    let fixture = Fixture::new(|config| {
+        config.policy_path = Some(file.path().display().to_string());
+        config.source_rights_jwks_file = config.policy_trust_jwks_file.clone();
+    })
+    .await;
+    let token = fixture.token(json!({}));
+    let jws = sign(&claims());
+    for (url, evidence, status) in [
+        ("https://example.org/page", Some(&jws), StatusCode::OK),
+        ("https://example.org/b", Some(&jws), StatusCode::FORBIDDEN),
+        ("https://example.org/page", None, StatusCode::FORBIDDEN),
+    ] {
+        let mut req = Request::post("/mcp/tools/call")
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {token}"));
+        if let Some(value) = evidence {
+            req = req.header("X-Stoa-Source-Rights-Evidence", value);
+        }
+        let body =
+            json!({"name":"echo_tool", "arguments":{"url":url,"source_rights":{"verified":true}}});
+        let response = crate::build_router(fixture.state.clone())
+            .oneshot(req.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
+}

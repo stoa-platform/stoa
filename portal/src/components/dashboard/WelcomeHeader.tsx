@@ -23,7 +23,7 @@ function getGreeting(): string {
 export function WelcomeHeader({ user }: WelcomeHeaderProps) {
   const { t } = useTranslation();
   const i18nEnabled = config.features.enableI18n;
-  const firstName = user?.name?.split(' ')[0] || 'Developer';
+  const firstName = user?.name?.trim().split(/\s+/)[0] || 'Developer';
   const greeting = getGreeting();
 
   const greetingText = i18nEnabled

@@ -345,6 +345,10 @@ function MetricsHeader({
     );
   }
 
+  const nps = metrics?.nps;
+  const npsScore =
+    nps && nps.promoters + nps.passives + nps.detractors > 0 ? nps.nps_score.toFixed(1) : '—';
+
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
       <MetricCard
@@ -370,8 +374,8 @@ function MetricsHeader({
       />
       <MetricCard
         title="NPS Score"
-        value={metrics?.avg_nps?.toFixed(1) ?? '—'}
-        subtitle={`${metrics?.nps?.promoters ?? 0} promoters`}
+        value={npsScore}
+        subtitle={`${nps?.promoters ?? 0} promoters`}
         icon={Star}
         color="bg-amber-500"
       />

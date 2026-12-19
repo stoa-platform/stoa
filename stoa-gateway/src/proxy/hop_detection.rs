@@ -117,7 +117,8 @@ pub fn detect_intermediaries(headers: &HeaderMap) -> Vec<String> {
     if let Some(xff) = headers.get("x-forwarded-for") {
         if let Ok(s) = xff.to_str() {
             // Multiple IPs = multiple intermediaries
-            let ips: Vec<&str> = s.split(',').map(|ip| ip.trim()).collect();
+            let mut ips: Vec<&str> = s.split(',').map(str::trim).collect();
+            ips.retain(|ip| !ip.is_empty());
             if ips.len() > 1 {
                 // All but the last are intermediaries (last is the original client)
                 for ip in &ips[..ips.len() - 1] {
@@ -209,6 +210,19 @@ mod tests {
         let chain = parse_via_headers(&headers);
         assert_eq!(chain.detected_intermediaries, ["edge", "origin"]);
         assert_eq!(chain.hops[0].comment.as_deref(), Some(r"a (b) \), c"));
+    }
+
+    #[test]
+    fn regression_xff_empty_fields() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("192.0.2.1, ,"));
+        assert!(detect_intermediaries(&headers).is_empty());
+
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("192.0.2.1,192.0.2.2"),
+        );
+        assert_eq!(detect_intermediaries(&headers).len(), 1);
     }
 
     #[test]

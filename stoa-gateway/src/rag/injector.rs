@@ -150,16 +150,17 @@ impl RagInjector {
                 break;
             }
             let chunk = format!("[Source: {}] {}\n", ctx.source_id, ctx.text);
-            if total_len + chunk.len() > self.config.max_context_length {
+            let chunk_len = chunk.chars().count();
+            if total_len + chunk_len > self.config.max_context_length {
                 // Truncate to fit within limit
                 let remaining = self.config.max_context_length.saturating_sub(total_len);
                 if remaining > 20 {
-                    context_text.push_str(&chunk[..remaining]);
+                    context_text.extend(chunk.chars().take(remaining));
                 }
                 break;
             }
             context_text.push_str(&chunk);
-            total_len += chunk.len();
+            total_len += chunk_len;
         }
 
         // Inject as _rag_context field
@@ -484,6 +485,23 @@ mod tests {
         let result = injector.inject_context(&args, &contexts);
         let ctx = result["_rag_context"].as_str().unwrap();
         assert!(ctx.len() <= 50);
+    }
+
+    #[test]
+    fn regression_rag_truncation_respects_utf8_characters() {
+        let injector = RagInjector::new(RagInjectorConfig {
+            max_context_length: 21,
+            ..Default::default()
+        });
+        let contexts = [RagContext {
+            source_id: "s".to_string(),
+            text: "12345678éZ".to_string(),
+            score: None,
+            metadata: None,
+        }];
+
+        let result = injector.inject_context(&json!({}), &contexts);
+        assert_eq!(result["_rag_context"], "[Source: s] 12345678é");
     }
 
     // --- Parse results tests ---

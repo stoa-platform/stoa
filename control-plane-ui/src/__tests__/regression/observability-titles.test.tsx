@@ -159,6 +159,14 @@ describe('regression/observability-titles', () => {
   });
 
   it.each([
+    ['/observability/constructor', 'Constructor'],
+    ['/observability/toString', 'ToString'],
+  ])('formats inherited object keys as unknown breadcrumb segments', (route, label) => {
+    renderWithProviders(<BreadcrumbLastLabel />, { route });
+    expect(screen.getByTestId('breadcrumb-last').textContent).toBe(label);
+  });
+
+  it.each([
     {
       route: '/observability/live-calls',
       heading: 'Live Calls',

@@ -254,8 +254,12 @@ class PrometheusClient:
 
     async def get_daily_calls(self, user_id: str, tenant_id: str, days: int = 7) -> list[dict[str, Any]]:
         """Get daily call counts for the last N days."""
+        if days <= 0:
+            return []
+
         end = datetime.utcnow()
-        start = end - timedelta(days=days)
+        # Prometheus includes both endpoints in a range query.
+        start = end - timedelta(days=days - 1)
         label_sets = self._mcp_call_label_sets(tenant_id=tenant_id)
         query = self._sum_increase_query(MCP_TOOL_CALLS_METRIC, label_sets, "1d")
 

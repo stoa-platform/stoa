@@ -151,12 +151,10 @@ class AdminLogsService:
         # Build a flat dict: prefer parsed fields, fallback to stream labels
         def _get(*keys: str) -> str | None:
             for k in keys:
-                if v := fields.get(k):
-                    return str(v)
-                if v := log_data.get(k):
-                    return str(v)
-                if v := labels.get(k):
-                    return str(v)
+                for source in (fields, log_data, labels):
+                    v = source.get(k)
+                    if v is not None and v != "":
+                        return str(v)
             return None
 
         merged = {

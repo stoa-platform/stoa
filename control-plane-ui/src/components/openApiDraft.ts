@@ -59,6 +59,13 @@ function parameterExample({ type, example, name }: typeof emptyParameter) {
   if (example === '') return undefined;
   if (type === 'string') return example;
   const value = parseExample(example, `Example for ${name} (${type})`);
+  if (
+    (type === 'number' || type === 'integer') &&
+    value === 0 &&
+    /[1-9]/.test(example.split(/[eE]/)[0])
+  ) {
+    throw new Error(`Example for ${name} underflows to zero.`);
+  }
   if (type === 'integer' && typeof value === 'number') {
     if (Number.isSafeInteger(value)) return value;
     if (Math.abs(value) > Number.MAX_SAFE_INTEGER) {

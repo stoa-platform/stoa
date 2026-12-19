@@ -170,8 +170,8 @@ def _map_spans(trace_data: dict, tenant_id: str | None = None) -> tuple[list[Tra
     for span in raw_spans:
         span_start = int(span.get("startTimeUnixNano", 0))
         span_end = int(span.get("endTimeUnixNano", span_start))
-        duration_ms = max(int((span_end - span_start) / 1_000_000), 0)
-        offset_ms = max(int((span_start - first_start) / 1_000_000), 0)
+        duration_ms = max((span_end - span_start) / 1_000_000, 0.0)
+        offset_ms = max((span_start - first_start) / 1_000_000, 0.0)
 
         # Extract service name from resource
         service = "unknown"

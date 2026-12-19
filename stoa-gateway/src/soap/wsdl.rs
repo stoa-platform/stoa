@@ -112,7 +112,7 @@ pub fn parse_wsdl(xml: &str) -> Result<SoapService, WsdlError> {
                     b"binding" => {
                         in_binding = true;
                     }
-                    b"operation" => {
+                    b"operation" if !in_binding || !in_operation => {
                         in_operation = true;
                         for attr in e.attributes().flatten() {
                             if attr.key.as_ref() == b"name" {
@@ -255,6 +255,9 @@ fn local_name(name: &[u8]) -> &[u8] {
         name
     }
 }
+
+#[cfg(test)]
+mod regression_soap_action;
 
 #[cfg(test)]
 mod tests {

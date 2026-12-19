@@ -148,12 +148,12 @@ impl StoreInner {
 }
 
 impl SnapshotStore {
-    /// Create a new enabled store with the given capacity and TTL.
+    /// Create a store with the given capacity and TTL. Zero capacity disables storage.
     pub fn new(capacity: usize, max_age_secs: u64) -> Self {
         Self {
             inner: RwLock::new(StoreInner::new(capacity)),
             max_age_secs,
-            is_enabled: true,
+            is_enabled: capacity > 0,
         }
     }
 
@@ -351,6 +351,14 @@ mod tests {
         store.push(make_snapshot("req-2", 502));
         let cleared = store.clear();
         assert_eq!(cleared, 2);
+        assert!(store.is_empty());
+    }
+
+    #[test]
+    fn regression_zero_capacity_disables_snapshots() {
+        let store = SnapshotStore::new(0, 60);
+        store.push(make_snapshot("zero", 500));
+        assert!(!store.is_enabled());
         assert!(store.is_empty());
     }
 

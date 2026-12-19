@@ -63,15 +63,18 @@ export function SignupPage() {
       } catch (err: unknown) {
         setFormState('error');
         if (err && typeof err === 'object' && 'response' in err) {
-          const axiosErr = err as { response?: { status: number; data?: { detail?: string } } };
+          const axiosErr = err as { response?: { status: number; data?: { detail?: unknown } } };
+          const detail = axiosErr.response?.data?.detail;
           if (axiosErr.response?.status === 409) {
             setErrorMessage(
               'An organization with this name already exists. Please choose a different name.'
             );
           } else if (axiosErr.response?.status === 429) {
             setErrorMessage('Too many signup attempts. Please try again in a few minutes.');
-          } else if (axiosErr.response?.data?.detail) {
-            setErrorMessage(axiosErr.response.data.detail);
+          } else if (typeof detail === 'string' && detail) {
+            setErrorMessage(detail);
+          } else if (Array.isArray(detail) && typeof detail[0]?.msg === 'string') {
+            setErrorMessage(detail[0].msg);
           } else {
             setErrorMessage('Something went wrong. Please try again.');
           }

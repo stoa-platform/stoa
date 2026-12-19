@@ -577,7 +577,10 @@ impl ShadowService {
                 })
             }
             serde_json::Value::Array(arr) => {
-                let items = arr.first().map(|v| self.infer_schema(v));
+                let items = arr
+                    .first()
+                    .map(|v| self.infer_schema(v))
+                    .unwrap_or_else(|| serde_json::json!({}));
                 serde_json::json!({
                     "type": "array",
                     "items": items
@@ -1145,7 +1148,7 @@ mod tests {
         let service = make_service(100);
         let schema = service.infer_schema(&serde_json::json!([]));
         assert_eq!(schema["type"], "array");
-        assert!(schema["items"].is_null());
+        assert_eq!(schema["items"], serde_json::json!({}));
     }
 
     #[test]
@@ -1399,6 +1402,27 @@ mod tests {
         // Check it's stored
         let status = service.status().await;
         assert_eq!(status.uacs_generated, 1);
+    }
+
+    #[tokio::test]
+    async fn regression_shadow_empty_array_items() {
+        let service = make_service(1);
+        let mut tx = make_tx("tx-1", "POST", "/items", 200, 10);
+        tx.request.body = Some(serde_json::json!([]));
+        tx.response.body = Some(serde_json::json!({"rows": [], "ids": [42]}));
+        service.capture(tx).await;
+
+        let uac = service
+            .generate_uac("Items", "https://items.example.com")
+            .await
+            .unwrap();
+        let endpoint = &uac.endpoints[0];
+        let request = endpoint.request_schema.as_ref().unwrap();
+        let response = endpoint.response_schema.as_ref().unwrap();
+        let empty_array = serde_json::json!({"type": "array", "items": {}});
+        assert_eq!(request, &empty_array);
+        assert_eq!(response["properties"]["rows"], empty_array);
+        assert_eq!(response["properties"]["ids"]["items"]["type"], "integer");
     }
 
     #[tokio::test]

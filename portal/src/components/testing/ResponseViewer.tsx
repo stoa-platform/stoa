@@ -148,7 +148,7 @@ export function ResponseViewer({ response, isLoading }: ResponseViewerProps) {
   const bodyString =
     typeof response.body === 'string' ? response.body : JSON.stringify(response.body, null, 2);
 
-  const bodySize = new Blob([bodyString]).size;
+  const bodySize = new Blob([response.rawBody ?? bodyString]).size;
 
   const copyToClipboard = async () => {
     const text = showRawBody ? (response.rawBody ?? bodyString) : bodyString;

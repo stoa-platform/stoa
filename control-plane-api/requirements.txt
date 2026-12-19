@@ -1,5 +1,5 @@
 fastapi==0.136.3
-uvicorn[standard]==0.55.0
+uvicorn[standard]==0.57.0
 python-keycloak==7.1.1
 pydantic[email]==2.14.4
 # GHSA (MEDIUM) — NestedSecretsSettingsSource suit les liens symboliques HORS
@@ -19,8 +19,8 @@ python-snappy==0.7.3
 python-gitlab==8.6.0
 # GitHub integration (CAB-1890 — dual-provider migration)
 PyGithub>=2.11.0
-pyyaml==6.0.4
-sse-starlette==3.7.1
+pyyaml==6.0.5
+sse-starlette==3.8.0
 aiocache==0.12.3
 cachetools>=8.0.4
 prometheus-client==0.26.0

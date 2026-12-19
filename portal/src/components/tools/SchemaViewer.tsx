@@ -58,10 +58,17 @@ const typeColors: Record<string, string> = {
   object: 'bg-neutral-100 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-300',
 };
 
+function requiredFieldsOf(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : [];
+}
+
 function PropertyRow({ name, property, isRequired, depth = 0 }: PropertyRowProps) {
   const [isExpanded, setIsExpanded] = useState(depth < 2);
   const hasChildren = property.type === 'object' && property.properties;
   const hasArrayItems = property.type === 'array' && property.items;
+  const requiredFields = requiredFieldsOf(
+    hasArrayItems ? property.items?.required : property.required
+  );
 
   const TypeIcon = typeIcons[property.type] || Code;
   const typeColor =
@@ -204,7 +211,7 @@ function PropertyRow({ name, property, isRequired, depth = 0 }: PropertyRowProps
               key={childName}
               name={childName}
               property={childProp as MCPPropertySchema}
-              isRequired={property.required?.includes(childName) ?? false}
+              isRequired={requiredFields.includes(childName)}
               depth={depth + 1}
             />
           ))}
@@ -221,7 +228,7 @@ function PropertyRow({ name, property, isRequired, depth = 0 }: PropertyRowProps
                 key={childName}
                 name={childName}
                 property={childProp as MCPPropertySchema}
-                isRequired={property.items?.required?.includes(childName) ?? false}
+                isRequired={requiredFields.includes(childName)}
                 depth={depth + 1}
               />
             ))
@@ -273,7 +280,7 @@ export function SchemaViewer({
     );
   }
 
-  const requiredFields = schema.required || [];
+  const requiredFields = requiredFieldsOf(schema.required);
   const properties = schema.properties || {};
   const propertyCount = Object.keys(properties).length;
   const requiredCount = requiredFields.length;

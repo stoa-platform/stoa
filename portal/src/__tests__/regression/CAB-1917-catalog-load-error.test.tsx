@@ -11,7 +11,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 
 import { APICatalog } from '../../pages/apis/APICatalog';
-import { useAPIs } from '../../hooks/useAPIs';
+import { useAPI, useAPIs } from '../../hooks/useAPIs';
 import i18n from '../../i18n';
 import { mockApis } from '../../test/mocks/data';
 import { server } from '../../test/mocks/server';
@@ -202,8 +202,7 @@ describe('regression/CAB-1917 catalog load error', () => {
     expect(screen.queryByRole('list', { name: 'API catalog' })).not.toBeInTheDocument();
   });
 
-  it('exposes the 500 to useAPIs instead of a successful empty page', async () => {
-    server.use(http.get(CATALOG_URL, () => new HttpResponse(null, { status: 500 })));
+  function createQueryWrapper() {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
@@ -212,11 +211,30 @@ describe('regression/CAB-1917 catalog load error', () => {
       return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
     }
 
-    const { result } = renderHook(() => useAPIs(), { wrapper: Wrapper });
+    return { queryClient, wrapper: Wrapper };
+  }
+
+  it('exposes the 500 to useAPIs instead of a successful empty page', async () => {
+    server.use(http.get(CATALOG_URL, () => new HttpResponse(null, { status: 500 })));
+    const { wrapper } = createQueryWrapper();
+    const { result } = renderHook(() => useAPIs(), { wrapper });
 
     await waitFor(() => expect(result.current.isError).toBe(true));
     expect(result.current.isSuccess).toBe(false);
     expect(result.current.data).toBeUndefined();
+  });
+
+  it('reports an API detail HTTP 500 as an error without caching null', async () => {
+    server.use(
+      http.get(`${CATALOG_URL}/api-weather`, () => new HttpResponse(null, { status: 500 }))
+    );
+    const { queryClient, wrapper } = createQueryWrapper();
+    const { result } = renderHook(() => useAPI('api-weather'), { wrapper });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.error?.message).toBe('Failed to fetch API');
+    expect(result.current.data).toBeUndefined();
+    expect(queryClient.getQueryData(['prod', 'api', 'api-weather'])).toBeUndefined();
   });
 });
 

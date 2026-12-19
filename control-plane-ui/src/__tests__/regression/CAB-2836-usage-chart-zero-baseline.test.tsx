@@ -14,7 +14,12 @@ vi.mock('recharts', () => ({
   ),
   Bar: () => <rect data-testid="bar" />,
   XAxis: () => <g data-testid="x-axis" />,
-  YAxis: () => <g data-testid="y-axis" />,
+  YAxis: ({ tickFormatter }: { tickFormatter: (value: number) => string }) => (
+    <g data-testid="y-axis">
+      <text>{tickFormatter(0.005)}</text>
+      <text>{tickFormatter(0.011)}</text>
+    </g>
+  ),
   CartesianGrid: () => <g data-testid="grid" />,
   Tooltip: () => <g data-testid="tooltip" />,
 }));
@@ -31,5 +36,20 @@ describe('regression/CAB-2836 UsageChart zero-baseline trend', () => {
     render(<UsageChart data={data} metric="calls" title="API Calls" />);
     expect(screen.getByText('0.0%')).toBeInTheDocument();
     expect(screen.queryByText(/Infinity|NaN/)).not.toBeInTheDocument();
+  });
+});
+
+describe('regression/usage-chart-fractional-cost', () => {
+  it('displays fractional cost ticks with four decimal places', () => {
+    const data = [0.005, 0.011].map((costUnits, i) => ({
+      timestamp: `2026-02-1${i}`,
+      calls: 1,
+      successRate: 1,
+      avgLatencyMs: 10,
+      costUnits,
+    }));
+    render(<UsageChart data={data} metric="costUnits" title="Cost" />);
+    expect(screen.getByText('$0.0050')).toBeInTheDocument();
+    expect(screen.getByText('$0.0110')).toBeInTheDocument();
   });
 });

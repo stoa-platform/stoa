@@ -524,8 +524,11 @@ impl TrafficCapture {
         }
 
         // Parse body if JSON
-        let body = if body_start < raw.len() && content_type.as_deref() == Some("application/json")
-        {
+        let is_json = content_type
+            .as_deref()
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("application/json"));
+        let body = if body_start < raw.len() && is_json {
             serde_json::from_slice(&raw[body_start..]).ok()
         } else {
             None
@@ -818,6 +821,21 @@ mod tests {
         assert!(req.body.is_some());
         let body = req.body.unwrap();
         assert_eq!(body["key"], "value");
+    }
+
+    #[test]
+    fn regression_parse_request_json_charset() {
+        for content_type in [
+            "application/json; charset=utf-8",
+            "Application/JSON ; charset=utf-8",
+        ] {
+            let raw = format!(
+                "POST /api HTTP/1.1\r\nContent-Type: {content_type}\r\n\r\n{{\"ok\":true}}"
+            );
+            let req = TrafficCapture::parse_request(raw.as_bytes()).unwrap();
+            assert_eq!(req.body, Some(serde_json::json!({"ok": true})));
+            assert_eq!(req.content_type.as_deref(), Some(content_type));
+        }
     }
 
     #[test]

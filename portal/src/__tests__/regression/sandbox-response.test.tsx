@@ -52,6 +52,8 @@ describe('sandbox responses', () => {
     expect(screen.getByText('No Content')).toBeInTheDocument();
     expect(screen.getByText('null')).toBeInTheDocument();
     expect(screen.getByTitle('/items')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Raw' }));
+    expect(screen.getByText('', { selector: 'pre' })).toBeEmptyDOMElement();
     await user.click(screen.getByRole('button', { name: /^Headers\s*1$/ }));
     expect(screen.getByText(headers['Content-Type'])).toBeInTheDocument();
   });
@@ -75,6 +77,16 @@ describe('sandbox responses', () => {
 
     expect(screen.getAllByText('200')).toHaveLength(2);
     expect(screen.getByText('ready')).toBeInTheDocument();
+  });
+
+  it('shows the original JSON text in Raw and formatted JSON in Pretty', async () => {
+    const raw = '{"amount":  1.00}\n';
+    const user = await sendRequest(new Response(raw, { headers }));
+
+    await user.click(screen.getByRole('button', { name: 'Raw' }));
+    expect(screen.getByText(/"amount"/).textContent).toBe(raw);
+    await user.click(screen.getByRole('button', { name: 'Pretty' }));
+    expect(screen.getByText(/"amount"/).textContent).toBe('{\n  "amount": 1\n}');
   });
 
   it('keeps network error on fetch rejection', async () => {

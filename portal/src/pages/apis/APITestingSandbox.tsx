@@ -193,6 +193,7 @@ export function APITestingSandbox() {
         statusText: fetchResponse.statusText,
         headers: responseHeaders,
         body,
+        rawBody,
         timing: {
           total: totalTime,
         },

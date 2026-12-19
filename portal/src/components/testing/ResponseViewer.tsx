@@ -22,6 +22,7 @@ export interface ResponseData {
   statusText: string;
   headers: Record<string, string>;
   body: unknown;
+  rawBody?: string;
   timing: {
     total: number;
     dns?: number;
@@ -275,7 +276,7 @@ export function ResponseViewer({ response, isLoading }: ResponseViewerProps) {
 
             {showRawBody ? (
               <pre className="p-4 text-sm font-mono text-neutral-800 dark:text-neutral-200 whitespace-pre-wrap break-all">
-                {bodyString}
+                {response.rawBody ?? bodyString}
               </pre>
             ) : (
               <pre className="p-4 text-sm font-mono overflow-x-auto">

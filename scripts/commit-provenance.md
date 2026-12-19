@@ -85,3 +85,17 @@ Errors, including missing Python or an unwritable message, never veto a commit.
 shellcheck scripts/prepare-commit-msg
 python3 -m unittest discover -s scripts/tests -p test_commit_provenance.py -v
 ```
+
+## Validating Commit and Squash Messages
+
+Use `scripts/check_commit_trailers.py` to validate a commit or squash message before merging:
+
+```bash
+python3 scripts/check_commit_trailers.py path/to/message.txt
+git log -1 --format=%B | python3 scripts/check_commit_trailers.py
+```
+
+The checker runs `git interpret-trailers --parse` and verifies that:
+- all `AI-Generated-By`, `Signed-off-by`, and `Human-Verified-By` lines sit inside the final contiguous trailer block (not split by blank lines or trailing text),
+- every `AI-Generated-By` and `Signed-off-by` line is recognized by `git interpret-trailers`,
+- `Human-Verified-By` does not coexist with a `human verification pending` or `review pending` body notice.

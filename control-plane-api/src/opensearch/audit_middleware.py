@@ -306,6 +306,8 @@ def parse_server_timing(header: str) -> dict[str, float]:
             continue
         parts = entry.split(";")
         name = parts[0].strip()
+        if not name:
+            continue
         for param in parts[1:]:
             param = param.strip()
             if param.startswith("dur="):

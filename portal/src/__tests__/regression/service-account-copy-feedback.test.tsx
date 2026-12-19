@@ -13,15 +13,23 @@ const account = { id: 'sa-1', client_id: 'demo-id', name: 'Demo account', enable
 const regeneratedValue = ['sa', 'demo', 'value'].join('-');
 const server = setupServer(
   http.get('*/v1/service-accounts', () => HttpResponse.json([account])),
+  http.post('*/v1/service-accounts', () =>
+    HttpResponse.json({ ...account, client_secret: regeneratedValue })
+  ),
   http.post('*/v1/service-accounts/sa-1/regenerate-secret', () =>
     HttpResponse.json({ id: account.id, client_secret: regeneratedValue })
   )
 );
 
-async function renderCard() {
+function renderPage() {
   const user = userEvent.setup();
   const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
   renderWithProviders(<ServiceAccountsPage />);
+  return { user, writeText };
+}
+
+async function renderCard() {
+  const { user, writeText } = renderPage();
   await user.click(await screen.findByRole('button', { name: 'Regenerate' }));
   const copySecret = await screen.findByRole('button', { name: 'Copy secret' });
   const copyId = screen.getByRole('button', { name: 'Copy client_id' });
@@ -67,6 +75,27 @@ describe('regression/service-account-copy-feedback', () => {
     expect(alert).not.toHaveTextContent(regeneratedValue);
     expect(copyId.querySelector('.lucide-check')).toBeNull();
     expect(copySecret.querySelector('.lucide-check')).toBeNull();
+  });
+
+  it('reports clipboard rejection after service account creation', async () => {
+    const { user, writeText } = renderPage();
+    writeText.mockRejectedValueOnce(new Error(regeneratedValue));
+    await user.click(screen.getByRole('button', { name: 'Create Service Account' }));
+    await user.type(await screen.findByRole('textbox', { name: /name/i }), account.name);
+    await user.click(screen.getByRole('button', { name: 'Create' }));
+    const copy = await screen.findByRole('button', { name: 'Copy Credentials' });
+    await user.click(copy);
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toBeVisible();
+    expect(alert).toHaveTextContent(/could not copy/i);
+    expect(alert).not.toHaveTextContent(regeneratedValue);
+    expect(screen.queryByText('Copied!')).toBeNull();
+
+    await user.click(copy);
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Copied!')).toBeVisible();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('clears copy feedback after two seconds', async () => {

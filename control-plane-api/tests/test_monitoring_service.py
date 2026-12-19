@@ -290,13 +290,13 @@ class TestGetTransactionStats:
                         {
                             "key": "/v1/apis",
                             "doc_count": 500,
-                            "avg_latency": {"value": 60.0},
+                            "latency_stats": {"sum": 30042, "count": 500},
                             "errors": {"doc_count": 20},
                         },
                         {
                             "key": "/v1/tenants/t1",
                             "doc_count": 300,
-                            "avg_latency": {"value": 120.0},
+                            "latency_stats": {"sum": 36000, "count": 300},
                             "errors": {"doc_count": 50},
                         },
                     ]
@@ -325,6 +325,7 @@ class TestGetTransactionStats:
         assert "apis" in result.by_api
         assert result.by_api["apis"]["total"] == 500
         assert result.by_api["apis"]["errors"] == 20
+        assert result.by_api["apis"]["avg_latency_ms"] == 60.1
         assert result.by_status_code[200] == 800
 
     @pytest.mark.asyncio

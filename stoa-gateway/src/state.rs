@@ -28,6 +28,7 @@ use crate::mcp::tools::ToolRegistry;
 use crate::memory::MemoryMonitor;
 use crate::metering::{KafkaConfig, MeteringProducer, MeteringProducerConfig};
 use crate::observability::SnapshotStore;
+use crate::policy::source_rights::SourceRightsContext;
 use crate::policy::{PolicyDecision, PolicyEngine, PolicyEngineConfig, PolicyInput};
 #[cfg(feature = "pingora")]
 use crate::proxy::pingora_pool::PingoraPool;
@@ -52,6 +53,7 @@ use crate::uac::{Action, ContractRegistry};
 #[derive(Clone)]
 pub struct AppState {
     pub config: Config,
+    pub(crate) decision_journal: Option<Arc<crate::audit::decision_journal::DecisionJournal>>,
     /// Timestamp when the gateway process started (for uptime tracking)
     pub start_time: Instant,
     pub tool_registry: Arc<ToolRegistry>,
@@ -63,6 +65,7 @@ pub struct AppState {
     /// OAuth2 subscription validator — validates JWT azp claim against active subscriptions
     pub subscription_validator: Arc<SubscriptionValidator>,
     pub uac_enforcer: Arc<UacEnforcer>,
+    pub(crate) source_rights_trust: Option<Arc<PolicyTrustStore>>,
     pub control_plane: Option<Arc<ToolProxyClient>>,
     pub route_registry: Arc<RouteRegistry>,
     pub policy_registry: Arc<PolicyRegistry>,
@@ -623,6 +626,10 @@ impl AppState {
         // Supports either a Control Plane HTTP endpoint or a local directory of signed
         // `<tenant_id>.jws` artifacts for autonomous mode.
         let policy_trust = config.policy_trust_jwks_file.as_deref();
+        let source_rights_trust = config
+            .source_rights_jwks_file
+            .as_deref()
+            .map(PolicyTrustStore::open);
         let tool_permissions = if let Some(dir) = config
             .policy_local_artifacts_dir
             .as_deref()
@@ -738,6 +745,10 @@ impl AppState {
         let start_time = Instant::now();
 
         Self {
+            decision_journal: config
+                .decisions_dir
+                .clone()
+                .map(crate::audit::decision_journal::DecisionJournal::new),
             config,
             start_time,
             tool_registry,
@@ -747,6 +758,7 @@ impl AppState {
             api_key_validator,
             subscription_validator: Arc::new(subscription_validator),
             uac_enforcer,
+            source_rights_trust,
             control_plane,
             route_registry,
             policy_registry,
@@ -1068,6 +1080,17 @@ impl UacEnforcer {
         tool_name: &str,
         action: Action,
     ) -> Result<(), String> {
+        self.check_with_source_rights(caller, tenant_id, tool_name, action, None)
+    }
+
+    pub(crate) fn check_with_source_rights(
+        &self,
+        caller: PolicyCallerCtx,
+        tenant_id: &str,
+        tool_name: &str,
+        action: Action,
+        source_rights: Option<SourceRightsContext>,
+    ) -> Result<(), String> {
         let mut input = PolicyInput::new(
             caller.user_id,
             caller.user_email,
@@ -1079,6 +1102,7 @@ impl UacEnforcer {
         );
 
         input.resource_tenant_id = caller.resource_tenant_id;
+        input.source_rights = source_rights;
 
         match self.policy_engine.evaluate(&input) {
             PolicyDecision::Allow => Ok(()),

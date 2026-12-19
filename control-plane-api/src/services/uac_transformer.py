@@ -160,7 +160,8 @@ def _title_to_name(title: str) -> str:
 
     E.g., "Payment Service API" -> "payment-service-api"
     """
-    name = unicodedata.normalize("NFD", title.lower().strip())
+    title = title.strip()
+    name = unicodedata.normalize("NFD", title.lower())
     result = []
     for ch in name:
         if unicodedata.category(ch) == "Mn":
@@ -171,6 +172,10 @@ def _title_to_name(title: str) -> str:
             result.append("-")
 
     cleaned = "".join(result).strip("-")
+    if not cleaned and len(title) > 1 and any(ch.isalnum() for ch in title):
+        digest = hashlib.sha256(name.encode("utf-8")).hexdigest()
+        return f"unnamed-api-{digest[:12]}"
+
     # Ensure at least 2 chars for regex pattern
     if len(cleaned) < 2:
         cleaned = cleaned + "-api" if cleaned else "unnamed-api"

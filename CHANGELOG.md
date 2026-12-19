@@ -36,6 +36,7 @@ changes are covered by the version sections below and by the per-component
 - Accessibility improvements across the Console and the Developer Portal, including form labels bound to their controls (#2870, #2895).
 
 ### Fixed
+- The gateway now distributes round-robin requests evenly across healthy backends when it skips an unhealthy backend.
 - Discover now filters APIs and result counts by audience and hides Featured and My Favorites while an audience is selected.
 - Aggressive token optimization now preserves both fields when a JSON object contains a long key and its short form, such as `properties` and `props`.
 - The gateway keeps enforcing the last valid OPA policy after a failed reload. Staging and production report ready only when policy enforcement is enabled and a policy is loaded.

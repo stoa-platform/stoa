@@ -693,7 +693,11 @@ export function APIMonitoring() {
           />
           <StatsCard
             title="Success Rate"
-            value={`${((stats.success_count / stats.total_requests) * 100).toFixed(1)}%`}
+            value={
+              stats.total_requests > 0
+                ? `${((stats.success_count / stats.total_requests) * 100).toFixed(1)}%`
+                : '—'
+            }
             subtitle={`${stats.success_count.toLocaleString()} successful`}
             icon={CheckCircle2}
             color="bg-green-500"

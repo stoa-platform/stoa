@@ -64,7 +64,7 @@ def _count_endpoints(openapi_spec: dict | None) -> int:
     for methods in paths.values():
         if isinstance(methods, dict):
             count += sum(
-                1 for m in methods if m.lower() in ("get", "post", "put", "delete", "patch", "head", "options")
+                1 for m in methods if m.lower() in ("get", "post", "put", "delete", "patch", "head", "options", "trace")
             )
     return count
 

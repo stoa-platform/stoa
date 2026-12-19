@@ -2061,6 +2061,117 @@ impl Tool for CountingTool {
 }
 
 #[tokio::test]
+async fn decision_journal_correlates_allow_and_deny_before_execution() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("decisions");
+    let fixture = Fixture::new(|cfg| cfg.decisions_dir = Some(journal.clone())).await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    fixture
+        .state
+        .tool_registry
+        .register(Arc::new(CountingTool(calls.clone())));
+    let token = fixture.token(json!({}));
+    let arguments = json!({"z":1,"a":{"y":2,"x":"private-example"}});
+    let mut ids = Vec::new();
+    for (name, outcome) in [("echo_tool", "allow"), ("counting_tool", "deny")] {
+        let request = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call",
+            "params":{"name":name, "arguments":arguments}});
+        let response = crate::build_router(fixture.state.clone())
+            .oneshot(
+                Request::post("/mcp")
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(Body::from(request.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let id = response.headers()["x-stoa-decision-id"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(uuid::Uuid::parse_str(&id).unwrap().get_version_num(), 4);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+        if outcome == "allow" {
+            assert_eq!(content(&body)["args"], arguments);
+            assert_eq!(body["result"]["_meta"]["decision_id"], id);
+        } else {
+            assert_denied(&body, "missing permission");
+            assert_eq!(body["error"]["data"]["decision_id"], id);
+        }
+        let path = std::fs::read_dir(&journal)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(path.extension().unwrap(), "seg");
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.ends_with('\n') && !text.contains("private-example"));
+        assert_eq!(text.lines().count(), ids.len() + 1);
+        let record: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(record["decision_id"], id);
+        assert_eq!(record["schema_version"], 1);
+        assert_eq!(record["outcome"], outcome);
+        assert_eq!(record["tool"], name);
+        assert_eq!(record["tenant_id"], "tenant-a");
+        assert_eq!(record["user"], "test-user");
+        assert_eq!(record["client"], "test-client");
+        assert_eq!(record["delegation_chain"], json!([]));
+        assert_eq!(record["policy_version"], 1);
+        assert_eq!(
+            record["args_sha256"],
+            "23b5c073fab6a62ae1e00817a508ed314e963d0598b5f18c7768f374abdcdb64"
+        );
+        assert_eq!(
+            record.get("reason"),
+            Some(&if outcome == "deny" {
+                json!("permission_absent")
+            } else {
+                Value::Null
+            })
+        );
+        let _: chrono::DateTime<chrono::Utc> =
+            serde_json::from_value(record["occurred_at"].clone()).unwrap();
+        ids.push(id);
+    }
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn decision_journal_write_failure_prevents_execution() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let fixture = Fixture::new(|cfg| cfg.decisions_dir = Some(file.path().into())).await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    fixture
+        .state
+        .tool_registry
+        .register(Arc::new(CountingTool(calls.clone())));
+    override_permissions(&fixture, vec![permission("counting_tool", true)]).await;
+    let token = fixture.token(json!({}));
+    for name in ["counting_tool", "echo_tool"] {
+        let (status, body) = fixture
+            .post("/mcp/tools/call", Some(&token), json!({"name":name}))
+            .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["content"][0]["text"], "Decision journal unavailable");
+        assert!(body.get("_meta").is_none());
+    }
+    let (status, body) = fixture.post("/mcp", Some(&token), json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "counting_tool"}
+    })).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["message"], "Decision journal unavailable");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn rest_tool_denials_precede_execution() {
     let fixture = Fixture::new(|_| {}).await;
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -4595,5 +4706,51 @@ mod human_approval {
         let f = fixture(true, 0).await;
         assert_eq!(tool_call(&f, &f.token(json!({})), "primary").await, 500);
         assert!(f.state.circuit_breakers.get("tool:echo_tool").is_none());
+    }
+}
+
+#[tokio::test]
+async fn source_rights_reaches_rego_before_mcp_execution() {
+    use crate::policy::source_rights::tests::{claims, sign};
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let policy = r#"
+        package stoa.authz
+        default allow := false
+        allow if {
+            input.source_rights.verified
+            input.source_rights.expired == false
+            input.source_rights.issuer == "observer"
+            input.source_rights.tdm_policy == "opt-out"
+            input.source_rights.source_url == "https://example.org/page"
+            not input.source_rights.signature
+        }
+    "#;
+    std::fs::write(file.path(), policy).unwrap();
+    let fixture = Fixture::new(|config| {
+        config.policy_path = Some(file.path().display().to_string());
+        config.source_rights_jwks_file = config.policy_trust_jwks_file.clone();
+    })
+    .await;
+    let token = fixture.token(json!({}));
+    let jws = sign(&claims());
+    for (url, evidence, status) in [
+        ("https://example.org/page", Some(&jws), StatusCode::OK),
+        ("https://example.org/b", Some(&jws), StatusCode::FORBIDDEN),
+        ("https://example.org/page", None, StatusCode::FORBIDDEN),
+    ] {
+        let mut req = Request::post("/mcp/tools/call")
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {token}"));
+        if let Some(value) = evidence {
+            req = req.header("X-Stoa-Source-Rights-Evidence", value);
+        }
+        let body =
+            json!({"name":"echo_tool", "arguments":{"url":url,"source_rights":{"verified":true}}});
+        let response = crate::build_router(fixture.state.clone())
+            .oneshot(req.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
     }
 }

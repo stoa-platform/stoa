@@ -189,6 +189,8 @@ class LokiClient:
                 continue
             stream_labels = stream.get("stream", {})
             for value in values:
+                if not isinstance(value, (list, tuple)) or len(value) != 2:
+                    continue
                 try:
                     timestamp_ns, log_line = value
                     timestamp = datetime.utcfromtimestamp(int(timestamp_ns) / 1e9)

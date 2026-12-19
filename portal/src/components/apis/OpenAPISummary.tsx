@@ -1,7 +1,7 @@
 // Copyright 2026 STOA Platform Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { verbs } from '../testing/http';
+import { validatePrefill, verbs } from '../testing/http';
 import type { RequestConfig, Header } from '../testing';
 
 interface OpenAPISummaryProps {
@@ -80,7 +80,7 @@ function getExamples(method: Method, path: string, shared: unknown, operation: F
     return [label, payload(response)?.text].filter(Boolean).join('\n');
   });
   const examples = { Request: lines.join('\n'), Response: results.join('\n\n') };
-  return { request, examples };
+  return { request: validatePrefill(request), examples };
 }
 
 function readText(value: unknown) {
@@ -149,7 +149,7 @@ export function OpenAPISummary({ spec, methodColors, onTryIt }: OpenAPISummaryPr
               </span>
               <code className="break-all text-neutral-900 dark:text-white">{path}</code>
               {label && <span className="text-neutral-600 dark:text-neutral-300">{label}</span>}
-              {onTryIt && (
+              {onTryIt && request && (
                 <button
                   type="button"
                   aria-label={`Try It: ${method} ${path}`}

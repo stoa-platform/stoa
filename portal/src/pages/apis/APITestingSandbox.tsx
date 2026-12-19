@@ -26,7 +26,7 @@ import {
   SandboxConfirmationModal,
 } from '../../components/testing';
 import type { Environment } from '../../components/testing';
-import { supportsBody } from '../../components/testing/http';
+import { isValidPath, supportsBody, validatePrefill } from '../../components/testing/http';
 import type { RequestConfig } from '../../components/testing';
 import type { ResponseData } from '../../components/testing';
 
@@ -84,7 +84,7 @@ interface TestHistoryItem {
 export function APITestingSandbox() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const request: RequestConfig | undefined = useLocation().state?.request;
+  const request = validatePrefill(useLocation().state?.request);
 
   const { data: api, isLoading: apiLoading, isError, error } = useAPI(id);
 
@@ -126,7 +126,7 @@ export function APITestingSandbox() {
   }, [selectedEnvironment]);
 
   const executeRequest = async (requestConfig: RequestConfig) => {
-    if (!selectedEnvironment) return;
+    if (!selectedEnvironment || !isValidPath(requestConfig.path)) return;
 
     // Check if we need confirmation for production
     if (requireConfirmation && selectedEnvironment.isProduction && !sessionConfirmed) {

@@ -178,6 +178,10 @@ pub struct Config {
     #[serde(default)]
     pub control_plane_api_key: Option<String>,
 
+    /// Append-only MCP decision journal directory (STOA_DECISIONS_DIR).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions_dir: Option<PathBuf>,
+
     // === Audit spool ===
     /// Directory for durable gateway audit WAL segments.
     /// Env: STOA_AUDIT_SPOOL_DIR
@@ -316,6 +320,10 @@ pub struct Config {
     /// signer. Missing or refused: calls are denied. Env: STOA_POLICY_TRUST_JWKS_FILE
     #[serde(default)]
     pub policy_trust_jwks_file: Option<String>,
+
+    /// STOA_SOURCE_RIGHTS_JWKS_FILE enables MCP evidence with a dedicated Ed25519 JWKS.
+    #[serde(default)]
+    pub source_rights_jwks_file: Option<String>,
 
     /// Exact `iss` claim required on signed tool-policy artifacts.
     /// Env: STOA_POLICY_EXPECTED_ISSUER (default: stoa-control-plane)
@@ -1225,6 +1233,7 @@ impl fmt::Debug for Config {
             .field("policy_enabled", &self.policy_enabled)
             .field("policy_boot_tenants", &self.policy_boot_tenants)
             .field("policy_trust_jwks_file", &r(&self.policy_trust_jwks_file))
+            .field("source_rights_jwks_file", &r(&self.source_rights_jwks_file))
             .field("policy_expected_issuer", &self.policy_expected_issuer)
             .field("policy_audience", &self.policy_audience)
             .field("log_level", &self.log_level)

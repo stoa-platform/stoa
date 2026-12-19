@@ -88,8 +88,19 @@ export function filterServersByRole(servers: MCPServer[], user: User | null): MC
  * GET /v1/mcp/servers
  */
 async function getServers(): Promise<MCPServer[]> {
-  const response = await apiClient.get<MCPServerListResponse>('/v1/mcp/servers');
-  return response.data.servers;
+  const servers: MCPServer[] = [];
+  let page = 1;
+  let totalCount: number;
+  do {
+    const { data } = await apiClient.get<MCPServerListResponse>('/v1/mcp/servers', {
+      params: { page, page_size: 100 },
+    });
+    if (data.servers.length === 0) break;
+    servers.push(...data.servers);
+    totalCount = data.total_count;
+    page++;
+  } while (servers.length < totalCount);
+  return servers;
 }
 
 /**

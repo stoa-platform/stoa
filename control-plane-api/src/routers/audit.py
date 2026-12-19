@@ -277,8 +277,12 @@ def _filter_demo_audit_entries(
     if resource_type:
         entries = [e for e in entries if e["resource_type"] == resource_type]
     if start_date:
+        if start_date.tzinfo is None:
+            start_date = start_date.replace(tzinfo=UTC)
         entries = [e for e in entries if datetime.fromisoformat(e["timestamp"]) >= start_date]
     if end_date:
+        if end_date.tzinfo is None:
+            end_date = end_date.replace(tzinfo=UTC)
         entries = [e for e in entries if datetime.fromisoformat(e["timestamp"]) <= end_date]
     if search:
         needle = search.lower()

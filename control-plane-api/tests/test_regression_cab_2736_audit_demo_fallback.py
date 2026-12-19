@@ -92,3 +92,18 @@ def test_regression_audit_demo_export_invalid_limit(export_client: TestClient, e
 
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["query", "limit"]
+
+
+@pytest.mark.parametrize("export_format", ["csv", "json"])
+def test_regression_audit_demo_export_naive_dates(export_client: TestClient, export_format: str) -> None:
+    response = export_client.get(
+        f"/v1/audit/oasis/export/{export_format}",
+        params={"start_date": "2026-01-02T00:00:00", "end_date": "2026-01-03T00:00:00"},
+    )
+
+    assert response.status_code == 200
+    if export_format == "csv":
+        ids = [row["ID"] for row in csv.DictReader(StringIO(response.text))]
+    else:
+        ids = [entry["id"] for entry in response.json()["entries"]]
+    assert ids == ["first", "second"]

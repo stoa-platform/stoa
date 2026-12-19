@@ -163,6 +163,10 @@ impl RagInjector {
             total_len += chunk_len;
         }
 
+        if context_text.is_empty() {
+            return args.clone();
+        }
+
         // Inject as _rag_context field
         let mut result = args.clone();
         if let Value::Object(ref mut map) = result {
@@ -420,6 +424,30 @@ mod tests {
         let args = json!({"query": "hello"});
         let result = injector.inject_context(&args, &[]);
         assert_eq!(result, args);
+    }
+
+    #[test]
+    fn regression_rag_empty_budget() {
+        let args = json!({"query": "hello"});
+        let contexts = [RagContext {
+            source_id: "kb".to_string(),
+            text: "Sample context".to_string(),
+            score: None,
+            metadata: None,
+        }];
+
+        let no_chunks = RagInjector::new(RagInjectorConfig {
+            max_chunks: 0,
+            ..Default::default()
+        });
+        assert_eq!(no_chunks.inject_context(&args, &contexts), args);
+
+        let too_short = RagInjector::new(RagInjectorConfig {
+            max_chunks: 1,
+            max_context_length: 1,
+            ..Default::default()
+        });
+        assert_eq!(too_short.inject_context(&args, &contexts), args);
     }
 
     #[test]

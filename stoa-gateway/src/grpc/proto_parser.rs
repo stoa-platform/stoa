@@ -354,13 +354,12 @@ fn split_at_keyword(s: &str, keyword: &str) -> Option<(String, String)> {
     if keyword.is_empty() || !keyword.is_ascii() {
         return None;
     }
-    let pos = s
-        .as_bytes()
-        .windows(keyword.len())
-        .position(|w| w.eq_ignore_ascii_case(keyword.as_bytes()))?;
-    let before = s[..pos].trim().to_string();
-    let after = s[pos + keyword.len()..].trim().to_string();
-    Some((before, after))
+    let (input, rest) = s.split_at(s.find(')')? + 1);
+    let (prefix, output) = rest.trim_start().split_at_checked(keyword.len())?;
+    if !prefix.eq_ignore_ascii_case(keyword) {
+        return None;
+    }
+    Some((input.trim().to_string(), output.trim().to_string()))
 }
 
 /// Parse a type section like "(stream MyMessage)" into (is_streaming, type_name).
@@ -651,6 +650,23 @@ message HealthCheckResponse {
             split_at_keyword("(İReq) returns (Resp)", "returns"),
             Some(("(İReq)".to_string(), "(Resp)".to_string()))
         );
+    }
+
+    #[test]
+    fn regression_returns_in_request_type() {
+        for (line, streaming) in [
+            ("rpc List(ReturnsRequest) returns (Reply);", false),
+            (
+                "rpc Watch(stream ReturnsRequest) returns (stream Reply);",
+                true,
+            ),
+        ] {
+            let method = parse_rpc_method(line, None).expect("should parse");
+            assert_eq!(method.input_type, "ReturnsRequest");
+            assert_eq!(method.output_type, "Reply");
+            assert_eq!(method.client_streaming, streaming);
+            assert_eq!(method.server_streaming, streaming);
+        }
     }
 
     #[test]

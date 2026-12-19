@@ -331,7 +331,7 @@ function FormField({ name, property, value, onChange, isRequired, error }: FormF
 
   // Object - render as JSON textarea
   if (property.type === 'object') {
-    const jsonValue = value ? JSON.stringify(value, null, 2) : '';
+    const jsonValue = typeof value === 'string' ? value : '';
 
     return (
       <Field error={jsonError || error} className="space-y-1">
@@ -343,10 +343,10 @@ function FormField({ name, property, value, onChange, isRequired, error }: FormF
         <FieldTextarea
           value={jsonValue}
           onChange={(e) => {
+            handleChange(e.target.value);
             try {
-              const parsed = e.target.value ? JSON.parse(e.target.value) : undefined;
+              if (e.target.value) JSON.parse(e.target.value);
               setJsonError(null);
-              handleChange(parsed);
             } catch {
               setJsonError('Invalid JSON');
             }
@@ -442,6 +442,16 @@ export function TryItForm({
     const cleanedData = Object.fromEntries(
       Object.entries(formData).filter(([, v]) => v !== undefined && v !== '')
     );
+
+    for (const [name, value] of Object.entries(cleanedData)) {
+      if (properties[name]?.type !== 'object' || typeof value !== 'string') continue;
+      try {
+        cleanedData[name] = JSON.parse(value);
+      } catch {
+        setFieldErrors({ [name]: 'Invalid JSON' });
+        return;
+      }
+    }
 
     // Validate against JSON Schema using ajv
     if (schema) {

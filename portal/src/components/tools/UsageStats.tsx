@@ -82,6 +82,7 @@ function formatNumber(num: number): string {
 
 function formatRelativeTime(dateString: string): string {
   const date = new Date(dateString);
+  if (!Number.isFinite(date.getTime())) return '—';
   const now = new Date();
   const diffMs = now.getTime() - date.getTime();
   const diffMins = Math.floor(diffMs / 60000);

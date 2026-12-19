@@ -16,10 +16,14 @@ describe('sandbox request prefill', () => {
       'Session-Id',
       'X-Tenant',
       'apiKey',
+      'api_key',
       'client-api-key',
       'Client-Secret',
       'X-CsRf',
       'xsrf_id',
+      'X-Password',
+      'passwd',
+      'Credentials',
     ].map((key) => ({ key, value: 'sample', enabled: true }));
     const first = { key: 'edition', value: '2', enabled: true };
     const last = { key: 'language', value: 'en', enabled: false };
@@ -28,5 +32,13 @@ describe('sandbox request prefill', () => {
       ...base,
       [field]: [first, last],
     });
+  });
+
+  it.each([
+    ['/a%2Fb?x=1&api%5Fkey=a&x=2&PassWd=b#ref', '/a%2Fb?x=1&x=2#ref'],
+    ['/a?token=a&token=b&password=c&credential=d', '/a'],
+    ['/a?q=a%20b#ref', '/a?q=a%20b#ref'],
+  ])('filters query parameters in %s', (path, expected) => {
+    expect(validatePrefill({ ...base, path })?.path).toBe(expected);
   });
 });

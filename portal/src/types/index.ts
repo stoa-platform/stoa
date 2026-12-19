@@ -188,6 +188,7 @@ export type APIAudience = 'public' | 'internal' | 'partner';
 export interface API {
   id: string;
   name: string;
+  displayName?: string;
   version: string;
   description: string;
   category?: string;

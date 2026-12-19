@@ -16,7 +16,7 @@ function apiToMarketplaceItem(api: API): MarketplaceItem {
     id: `api-${api.id}`,
     type: 'api',
     name: api.name,
-    displayName: api.name,
+    displayName: api.displayName || api.name,
     description: api.description || '',
     category: api.category || 'uncategorized',
     tags: api.tags || [],

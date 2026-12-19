@@ -82,11 +82,12 @@ impl HopDetector {
 
         // Parse X-Forwarded-For: client, proxy1, proxy2
         if let Some(xff) = &headers.x_forwarded_for {
-            let addresses: Vec<&str> = xff.split(',').map(|s| s.trim()).collect();
-            for (i, addr) in addresses.iter().enumerate() {
-                if addr.is_empty() {
-                    continue;
-                }
+            for (i, addr) in xff
+                .split(',')
+                .map(str::trim)
+                .filter(|addr| !addr.is_empty())
+                .enumerate()
+            {
                 let hop_type = if i == 0 {
                     HopType::Client
                 } else {
@@ -536,6 +537,20 @@ mod tests {
         };
         let chain = HopDetector::detect(&headers);
         assert_eq!(chain.hops.len(), 2);
+    }
+
+    #[test]
+    fn regression_xff_skips_empty_entries_before_numbering() {
+        let headers = HopHeaders {
+            x_forwarded_for: Some(", 10.0.0.1, , 10.0.0.2".into()),
+            ..Default::default()
+        };
+        let chain = HopDetector::detect(&headers);
+        assert_eq!(chain.total_detected, 2);
+        assert_eq!(chain.hops[0].name, "hop-0");
+        assert_eq!(chain.hops[0].hop_type, HopType::Client);
+        assert_eq!(chain.hops[1].name, "hop-1");
+        assert_eq!(chain.hops[1].hop_type, HopType::Proxy);
     }
 
     #[test]

@@ -8,6 +8,8 @@ import io
 import time
 from datetime import UTC, datetime, timedelta
 
+from fastapi import HTTPException
+
 from ..core.pii import PIIMasker
 from ..schemas.logs import (
     LogEntryResponse,
@@ -30,6 +32,9 @@ def _as_utc(value: datetime) -> datetime:
 def _normalize_time_range(start_time: datetime | None, end_time: datetime) -> tuple[datetime, datetime]:
     end = _as_utc(end_time)
     start = _as_utc(start_time) if start_time is not None else end - timedelta(hours=DEFAULT_LOOKBACK_HOURS)
+    if start > end:
+        raise HTTPException(status_code=422, detail="start_time must be before or equal to end_time")
+
     max_range = timedelta(hours=MAX_TIME_RANGE_HOURS)
     if end - start > max_range:
         start = end - max_range

@@ -112,14 +112,19 @@ export function ExecutionHistoryPage() {
         <div className="bg-white dark:bg-neutral-800 rounded-lg shadow dark:shadow-none p-4">
           <p className="text-sm text-neutral-500 dark:text-neutral-400">Error Breakdown</p>
           <div className="flex flex-wrap gap-2 mt-1">
-            {taxonomy?.items.map((item) => (
-              <span
-                key={item.category}
-                className="text-xs bg-neutral-100 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-300 px-2 py-0.5 rounded"
-              >
-                {CATEGORY_LABELS[item.category] || item.category}: {item.count}
-              </span>
-            )) ?? <span className="text-xs text-muted">No errors</span>}
+            {taxonomy &&
+              (taxonomy.items.length > 0 ? (
+                taxonomy.items.map((item) => (
+                  <span
+                    key={item.category}
+                    className="text-xs bg-neutral-100 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-300 px-2 py-0.5 rounded"
+                  >
+                    {CATEGORY_LABELS[item.category] || item.category}: {item.count}
+                  </span>
+                ))
+              ) : (
+                <span className="text-xs text-muted">No errors</span>
+              ))}
           </div>
         </div>
       </div>

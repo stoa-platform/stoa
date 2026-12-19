@@ -119,6 +119,8 @@ def _validate_paths(paths: dict[str, Any]) -> int:
             _invalid("openapi_path_item_invalid", f"OpenAPI path item must be an object: {path}")
 
         for method, operation in path_item.items():
+            if not isinstance(method, str):
+                _invalid("openapi_operation_invalid", f"Invalid operation key: {path}")
             if method.lower() not in HTTP_METHODS:
                 continue
             operation_count += 1

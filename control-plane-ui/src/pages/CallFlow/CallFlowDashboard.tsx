@@ -311,7 +311,9 @@ export function CallFlowDashboard() {
     // statusFilter is handled server-side via status_code param
     if (latencyFilter && LATENCY_RANGE_MAP[latencyFilter]) {
       const [min, max] = LATENCY_RANGE_MAP[latencyFilter];
-      result = result.filter((t) => t.durationMs >= min && t.durationMs < max);
+      result = result.filter(
+        (t) => (min === 0 ? t.durationMs >= 0 : t.durationMs > min) && t.durationMs <= max
+      );
     }
     return result;
   }, [traces, routeFilter, latencyFilter]);

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""CAB-2343: changed source/config/docs files must have no image-pinning debt.
+"""Check image pinning in Dockerfiles or in a Git commit range.
 
-Only changed allowlisted files are scanned; untouched debt remains for migration.
-docs/platform-catalog.yaml is exempt: inventory only, not a deployment input (CAB-2359).
+With no arguments, scan Dockerfiles in the working tree.
+With --base and --head, scan only changed allowlisted files.
+docs/platform-catalog.yaml is exempt because it is an inventory.
 Consumers need literal digests; split Helm image.digest is trusted lexically.
 SBOM actions may consume a pinned, earlier same-job build action's digest.
 Metadata semver/match require latest=false; raw latest aliases fail.
@@ -13,9 +14,10 @@ import argparse
 import re
 import shlex
 import subprocess
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 DIGEST = re.compile(r"^.+@sha256:[0-9a-f]{64}$")
+SYNTAX = re.compile(r"^\ufeff?\s*#\s*syntax\s*=\s*(\S*)", re.I)
 KEY = re.compile(r"^(\s*)(?:-\s*)?([\w-]+):\s*(.*?)\s*$")
 PUBLISHER_RUN_RE = re.compile(
     r"^(?:      - |        )run:[ \t]+python3 -B scripts/ci/push_loaded_image\.py(?:[ \t]+#.*)?[ \t]*$"
@@ -194,10 +196,9 @@ def findings(path, source):
                 fence = None
             stages = {"scratch"}
         docker_context = dockerfile_path(path) or bool(fence and fence[2] in {"dockerfile", "docker"})
-        if docker_context:
+        if docker_context and (syntax := SYNTAX.match(line)):
             # BuildKit uses the first token as the frontend, even with trailing arguments.
-            syntax = re.match(r"^\ufeff?\s*#\s*syntax\s*=\s*(\S*)", line, re.I)
-            if syntax and not DIGEST.fullmatch(syntax[1]):
+            if syntax[1].count("@") != 1 or not DIGEST.fullmatch(syntax[1]):
                 add(index, "syntax-unpinned")
         match = KEY.match(line)
         if match:
@@ -287,24 +288,37 @@ def git(*args):
     return subprocess.run(["git", *args], check=True, capture_output=True).stdout
 
 
+def scan_paths(base, head):
+    if base is None:
+        paths = git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+        for path in paths.decode().split("\0"):
+            if path and dockerfile_path(path) and not Path(path).is_symlink() and Path(path).is_file():
+                yield path
+        return
+
+    for sha in (base, head):
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise ValueError
+        git("cat-file", "-e", f"{sha}^{{commit}}")
+    paths = git("diff", "--name-only", "-z", "--diff-filter=ACMRT", base, head)
+    yield from filter(None, paths.decode().split("\0"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", required=True)
-    parser.add_argument("--head", required=True)
+    parser.add_argument("--base")
+    parser.add_argument("--head")
     args = parser.parse_args()
+    if (args.base is None) != (args.head is None):
+        parser.error("--base and --head must be supplied together")
     try:
-        if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (args.base, args.head)):
-            raise ValueError
-        for sha in (args.base, args.head):
-            git("cat-file", "-e", f"{sha}^{{commit}}")
-        paths = git("diff", "--name-only", "-z", "--diff-filter=ACMRT", args.base, args.head).decode().split("\0")
         errors = []
-        for path in filter(None, paths):
+        for path in scan_paths(args.base, args.head):
             if path == "docs/platform-catalog.yaml" or not allowed(path):
                 continue
             if re.search(r"[\x00-\x1f:]", path):
                 raise ValueError
-            source = git("show", f"{args.head}:{path}")
+            source = Path(path).read_bytes() if args.head is None else git("show", f"{args.head}:{path}")
             if b"\0" not in source:
                 errors.extend(f"{path}:{line}:{kind}" for line, kind in findings(path, source.decode("utf-8")))
         print("\n".join(sorted(set(errors))), end="\n" if errors else "")

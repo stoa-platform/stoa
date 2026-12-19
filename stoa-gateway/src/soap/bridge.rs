@@ -115,9 +115,9 @@ pub fn soap_response_to_json(xml: &str) -> Result<Value, String> {
             Ok(Event::CData(ref e)) if in_body => {
                 let text = e.decode().map_err(|e| format!("XML parse error: {e}"))?;
                 if in_fault_string {
-                    fault_string = Some(text.into_owned());
+                    fault_string.get_or_insert_with(String::new).push_str(&text);
                 } else if in_fault_code {
-                    fault_code = Some(text.into_owned());
+                    fault_code.get_or_insert_with(String::new).push_str(&text);
                 } else if current_element.is_some() {
                     leaf_text.push_str(&text);
                 }
@@ -125,16 +125,10 @@ pub fn soap_response_to_json(xml: &str) -> Result<Value, String> {
             Ok(Event::Text(ref e)) if in_body => {
                 let decoded = e.decode().unwrap_or_default();
                 let text = unescape(&decoded).unwrap_or_default();
-                if in_fault_string || in_fault_code {
-                    let text = text.trim();
-                    if text.is_empty() {
-                        continue;
-                    }
-                    if in_fault_string {
-                        fault_string = Some(text.to_owned());
-                    } else {
-                        fault_code = Some(text.to_owned());
-                    }
+                if in_fault_string {
+                    fault_string.get_or_insert_with(String::new).push_str(&text);
+                } else if in_fault_code {
+                    fault_code.get_or_insert_with(String::new).push_str(&text);
                 } else if current_element.is_some() {
                     leaf_text.push_str(&text);
                 }
@@ -183,8 +177,12 @@ pub fn soap_response_to_json(xml: &str) -> Result<Value, String> {
 
     // Check for SOAP fault
     if let Some(fault_str) = fault_string {
-        let code = fault_code.unwrap_or_else(|| "Server".to_string());
-        return Err(format!("SOAP Fault [{code}]: {fault_str}"));
+        let code = fault_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Server");
+        return Err(format!("SOAP Fault [{code}]: {}", fault_str.trim()));
     }
 
     Ok(Value::Object(result.into_iter().collect()))
@@ -479,6 +477,18 @@ mod tests {
         assert_eq!(
             result,
             Err("SOAP Fault [soap:Server]: Operation failed".into())
+        );
+    }
+
+    #[test]
+    fn regression_soap_fault_mixed_text_cdata() {
+        let result = parse_fault(
+            "<faultcode> soap:<![CDATA[Cli]]>ent </faultcode>
+             <faultstring> Error <![CDATA[<item>]]> failed </faultstring>",
+        );
+        assert_eq!(
+            result,
+            Err("SOAP Fault [soap:Client]: Error <item> failed".into())
         );
     }
 

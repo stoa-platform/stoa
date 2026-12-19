@@ -860,16 +860,22 @@ fn extract_sse_usage(body: &str) -> Option<LlmUsage> {
     let mut cache_read_input_tokens: u64 = 0;
     let mut cache_creation_input_tokens: u64 = 0;
 
-    for line in body.lines() {
-        let Some(data) = line.strip_prefix("data:") else {
-            continue;
-        };
-        let json_str = data.strip_prefix(' ').unwrap_or(data);
-        if json_str == "[DONE]" {
+    let mut event_data = String::new();
+    for line in body.lines().chain(std::iter::once("")) {
+        if let Some(data) = line.strip_prefix("data:") {
+            event_data.push_str(data.strip_prefix(' ').unwrap_or(data));
+            event_data.push('\n');
+        }
+        if !line.is_empty() {
             continue;
         }
 
-        // Try to parse as a generic JSON value
+        let json_str = event_data.trim_end();
+        if json_str.is_empty() || json_str == "[DONE]" {
+            event_data.clear();
+            continue;
+        }
+
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) {
             let event_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
 
@@ -916,6 +922,7 @@ fn extract_sse_usage(body: &str) -> Option<LlmUsage> {
                 }
             }
         }
+        event_data.clear();
     }
 
     Some(LlmUsage {
@@ -1178,6 +1185,20 @@ mod tests {
         assert_eq!(usage.cache_read_input_tokens, 0);
         assert_eq!(usage.cache_creation_input_tokens, 0);
         assert_eq!(usage.budget_total(), 20);
+    }
+
+    #[test]
+    fn regression_sse_multiline_usage() {
+        let stream = r#"data: {"choices":[]}
+
+data: {"choices":[],"usage":{
+data: "prompt_tokens":10,
+data: "completion_tokens":25}}"#;
+        for suffix in ["\n\ndata: [DONE]\n\n", ""] {
+            let usage = extract_sse_usage(&format!("{stream}{suffix}")).expect("multiline usage");
+            assert_eq!(usage.input_tokens, 10);
+            assert_eq!(usage.output_tokens, 25);
+        }
     }
 
     #[test]

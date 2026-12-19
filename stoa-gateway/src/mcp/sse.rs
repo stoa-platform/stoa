@@ -378,20 +378,22 @@ async fn handle_sse_post_inner(
 /// ranges with zero quality. Clients that omit `Accept` or send only
 /// `*/*` keep the JSON response.
 pub fn accepts_event_stream(headers: &HeaderMap) -> bool {
-    let Some(accept) = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) else {
-        return false;
-    };
-
-    accept.split(',').any(|media_range| {
-        let mut parts = media_range.split(';');
-        let mime = parts.next().unwrap_or_default().trim();
-        mime.eq_ignore_ascii_case("text/event-stream")
-            && !parts.any(|param| {
-                param.split_once('=').is_some_and(|(name, value)| {
-                    name.trim().eq_ignore_ascii_case("q") && value.trim().parse::<f64>() == Ok(0.0)
+    headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|accept| accept.split(','))
+        .any(|media_range| {
+            let mut parts = media_range.split(';');
+            let mime = parts.next().unwrap_or_default().trim();
+            mime.eq_ignore_ascii_case("text/event-stream")
+                && !parts.any(|param| {
+                    param.split_once('=').is_some_and(|(name, value)| {
+                        name.trim().eq_ignore_ascii_case("q")
+                            && value.trim().parse::<f64>() == Ok(0.0)
+                    })
                 })
-            })
-    })
+        })
 }
 
 /// Build the SSE response that carries a single JSON-RPC reply.
@@ -1622,6 +1624,17 @@ mod tests {
         assert!(accepts_event_stream(&accept(
             "application/json;q=0.8, text/event-stream;q=0.9"
         )));
+    }
+
+    #[test]
+    fn regression_sse_repeated_accept() {
+        let mut headers = accept("application/json");
+        headers.append(header::ACCEPT, "text/event-stream".parse().unwrap());
+        assert!(accepts_event_stream(&headers));
+
+        let mut headers = accept("application/json");
+        headers.append(header::ACCEPT, "text/event-stream;q=0".parse().unwrap());
+        assert!(!accepts_event_stream(&headers));
     }
 
     #[test]

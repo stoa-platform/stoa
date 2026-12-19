@@ -47,7 +47,7 @@ impl LoadBalancer for LeastConn {
 
     fn report_done(&self, idx: usize) {
         if let Some(counter) = self.active.get(idx) {
-            counter.fetch_sub(1, Ordering::Relaxed);
+            let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
         }
     }
 }
@@ -105,6 +105,15 @@ mod tests {
         lb.report_done(0);
         // Now backend 0 has 1, backend 1 has 1 — tie goes to 0
         assert_eq!(lb.select(&healthy), Some(0));
+    }
+
+    #[test]
+    fn regression_extra_done_keeps_idle_backend_selectable() {
+        let lb = LeastConn::new(1);
+        lb.report_start(0);
+        lb.report_done(0);
+        lb.report_done(0);
+        assert_eq!(lb.select(&[true]), Some(0));
     }
 
     #[test]

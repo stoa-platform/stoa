@@ -109,6 +109,16 @@ def _status_from_code(code: int) -> str:
     return "success"
 
 
+def _status_error_filter() -> dict:
+    """Match errors while counting 504 separately as a timeout."""
+    return {
+        "bool": {
+            "filter": [{"range": {"response.status_code": {"gte": 400}}}],
+            "must_not": [{"term": {"response.status_code": 504}}],
+        }
+    }
+
+
 def _extract_api_name(path: str) -> str:
     """Extract API name from request path (first segment after /v1/)."""
     parts = path.strip("/").split("/")
@@ -1017,7 +1027,7 @@ class MonitoringService:
                 if status == "timeout":
                     filters.append({"term": {"response.status_code": 504}})
                 elif status == "error":
-                    filters.append({"range": {"response.status_code": {"gte": 400, "lt": 504}}})
+                    filters.append(_status_error_filter())
                 elif status == "success":
                     filters.append({"range": {"response.status_code": {"lt": 400}}})
 
@@ -1081,16 +1091,7 @@ class MonitoringService:
                 "query": {"bool": {"filter": stat_filters}},
                 "aggs": {
                     "success_count": {"filter": {"range": {"response.status_code": {"lt": 400}}}},
-                    "error_count": {
-                        "filter": {
-                            "bool": {
-                                "filter": [
-                                    {"range": {"response.status_code": {"gte": 400}}},
-                                    {"range": {"response.status_code": {"lt": 504}}},
-                                ]
-                            }
-                        }
-                    },
+                    "error_count": {"filter": _status_error_filter()},
                     "timeout_count": {"filter": {"term": {"response.status_code": 504}}},
                     "latency_stats": {"stats": {"field": "response.latency_ms"}},
                     "latency_percentiles": {

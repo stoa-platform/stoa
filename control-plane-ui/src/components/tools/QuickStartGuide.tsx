@@ -64,6 +64,7 @@ export function QuickStartGuide({ tool }: QuickStartGuideProps) {
   };
 
   const exampleArgs = generateExampleArgs();
+  const pythonContent = `Use the ${tool.name} tool with: ${JSON.stringify(exampleArgs)}`;
 
   const codeSnippets: Record<TabType, string> = {
     'claude-desktop': `// claude_desktop_config.json
@@ -114,7 +115,7 @@ response = client.messages.create(
     }],
     messages=[{
         "role": "user",
-        "content": "Use the ${tool.name} tool with: ${JSON.stringify(exampleArgs)}"
+        "content": ${JSON.stringify(pythonContent)}
     }]
 )
 

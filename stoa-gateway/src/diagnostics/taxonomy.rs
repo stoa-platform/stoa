@@ -44,7 +44,9 @@ impl ErrorCategory {
             }
             if lower.contains("policy")
                 || lower.contains("guardrail")
-                || lower.contains("opa")
+                || lower
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|word| word == "opa")
                 || lower.contains("denied by rule")
             {
                 return Self::Policy;
@@ -137,6 +139,9 @@ impl std::fmt::Display for ErrorCategory {
         write!(f, "{}", self.display_name())
     }
 }
+
+#[cfg(test)]
+mod opa_tests;
 
 #[cfg(test)]
 mod tests {

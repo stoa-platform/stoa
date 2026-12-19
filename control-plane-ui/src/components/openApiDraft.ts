@@ -51,7 +51,12 @@ function parameterExample({ type, example, name }: typeof emptyParameter) {
   if (example === '') return undefined;
   if (type === 'string') return example;
   const value = parseExample(example, `Example for ${name} (${type})`);
-  if (type === 'integer' && Number.isInteger(value)) return value;
+  if (type === 'integer' && typeof value === 'number') {
+    if (Number.isSafeInteger(value)) return value;
+    if (Math.abs(value) > Number.MAX_SAFE_INTEGER) {
+      throw new Error(`Example for ${name} is outside the safe integer range.`);
+    }
+  }
   if (type === 'number' && Number.isFinite(value)) return value;
   if (type === 'boolean' && typeof value === 'boolean') return value;
   throw new Error(`Example for ${name} must match type ${type}.`);

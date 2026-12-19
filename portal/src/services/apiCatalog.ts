@@ -89,10 +89,11 @@ export const apiCatalogService = {
    * Uses /v1/portal/apis endpoint for portal-specific API browsing.
    */
   listAPIs: async (params?: ListAPIsParams): Promise<PaginatedResponse<API>> => {
+    const requestedPageSize = params?.pageSize || 20;
     const response = await apiClient.get<PortalAPIsResponse>('/v1/portal/apis', {
       params: {
         page: params?.page || 1,
-        page_size: params?.pageSize || 20,
+        page_size: requestedPageSize,
         search: params?.search,
         category: params?.category,
         universe: params?.universe,
@@ -105,13 +106,14 @@ export const apiCatalogService = {
     });
 
     const apis = (response.data.apis || []).map(transformPortalAPI);
+    const pageSize = response.data.page_size || requestedPageSize;
 
     return {
       items: apis,
       total: response.data.total || apis.length,
       page: response.data.page || params?.page || 1,
-      pageSize: response.data.page_size || params?.pageSize || 20,
-      totalPages: Math.ceil((response.data.total || apis.length) / (params?.pageSize || 20)),
+      pageSize,
+      totalPages: Math.ceil((response.data.total || apis.length) / pageSize),
     };
   },
 

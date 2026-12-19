@@ -34,17 +34,25 @@ function isLiteralPath(path: string) {
   return true;
 }
 
-function parseExample(text: string, label: string): unknown {
+function parseExample(text: string, label: string, { requireFiniteNumbers = false } = {}): unknown {
   try {
-    return JSON.parse(text);
-  } catch {
-    throw new Error(`${label} must be valid JSON.`);
+    if (!requireFiniteNumbers) return JSON.parse(text);
+    return JSON.parse(text, (_key, value: unknown) => {
+      if (typeof value === 'number' && !Number.isFinite(value)) {
+        throw new Error(`${label} contains a non-finite number.`);
+      }
+      return value;
+    });
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new Error(`${label} must be valid JSON.`);
+    throw error;
   }
 }
 
 function jsonBody(text: string, label: string) {
   if (!text.trim()) return undefined;
-  return { content: { 'application/json': { example: parseExample(text, label) } } };
+  const example = parseExample(text, label, { requireFiniteNumbers: true });
+  return { content: { 'application/json': { example } } };
 }
 
 function parameterExample({ type, example, name }: typeof emptyParameter) {

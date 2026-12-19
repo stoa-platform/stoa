@@ -82,7 +82,7 @@ export function OnboardingFunnel() {
               <div className="h-6 bg-neutral-100 dark:bg-neutral-700 rounded-md overflow-hidden">
                 <div
                   className="h-full bg-primary-500 dark:bg-primary-400 rounded-md transition-all duration-500"
-                  style={{ width: `${Math.max(pct, 2)}%` }}
+                  style={{ width: `${pct > 0 ? Math.max(pct, 2) : 0}%` }}
                 />
               </div>
             </div>

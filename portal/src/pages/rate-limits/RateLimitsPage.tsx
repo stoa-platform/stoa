@@ -54,7 +54,7 @@ function RateLimitCard({ rl }: { rl: RateLimitStatus }) {
 
 export function RateLimitsPage() {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
-  const { data, isLoading } = useRateLimits();
+  const { data, isLoading, isError, refetch } = useRateLimits();
 
   if (authLoading || !isAuthenticated) {
     return null;
@@ -79,6 +79,17 @@ export function RateLimitsPage() {
         {/* Grid */}
         {isLoading ? (
           <div className="text-center py-8 text-muted">Loading rate limits...</div>
+        ) : isError && !data ? (
+          <div role="alert" data-testid="rate-limits-error" className="text-center py-8">
+            <p className="text-red-700 dark:text-red-400">Failed to load rate limits.</p>
+            <button
+              type="button"
+              onClick={() => refetch()}
+              className="mt-3 rounded bg-blue-700 px-3 py-2 text-sm text-white hover:bg-blue-800"
+            >
+              Retry
+            </button>
+          </div>
         ) : rateLimits.length === 0 ? (
           <div className="text-center py-16">
             <Gauge className="w-12 h-12 text-neutral-300 dark:text-neutral-600 mx-auto mb-4" />

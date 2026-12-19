@@ -164,7 +164,8 @@ pub fn parse_introspection(json: &serde_json::Value) -> Result<GraphQLSchema, St
     let schema = json
         .get("data")
         .and_then(|d| d.get("__schema"))
-        .ok_or("Missing data.__schema in introspection response")?;
+        .filter(|schema| schema.is_object())
+        .ok_or("Missing or invalid data.__schema in introspection response")?;
 
     let query_type = schema
         .get("queryType")
@@ -635,6 +636,25 @@ mod tests {
     fn test_parse_introspection_missing_schema() {
         let bad = serde_json::json!({"data": {}});
         assert!(parse_introspection(&bad).is_err());
+    }
+
+    #[test]
+    fn regression_rejects_non_object_introspection_schema() {
+        use serde_json::json;
+
+        for schema in [
+            json!(null),
+            json!(false),
+            json!(42),
+            json!("Query"),
+            json!([]),
+        ] {
+            let response = json!({"data": {"__schema": schema}});
+            assert_eq!(
+                parse_introspection(&response).expect_err("expected a non-object schema to fail"),
+                "Missing or invalid data.__schema in introspection response"
+            );
+        }
     }
 
     #[test]

@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/stoa-platform/stoa-go/pkg/client/audit"
@@ -154,8 +157,8 @@ func (c *Client) do(method, path string, body any) (*http.Response, error) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	if c.tenant != "" {
-		req.Header.Set("X-Tenant-ID", c.tenant)
+	if tenant := strings.TrimSpace(c.tenant); tenant != "" {
+		req.Header.Set("X-Tenant-ID", tenant)
 	}
 
 	if c.token != "" {
@@ -619,12 +622,30 @@ func (c *Client) DeleteTenant(id string) error {
 	return nil
 }
 
-// ListSubscriptions fetches subscriptions with optional filters
+// ListSubscriptions fetches subscriptions with optional filters.
+// When a tenant is configured on the client, it routes to the tenant-scoped
+// endpoint (/v1/subscriptions/tenant/{tenant}); otherwise it falls back to the
+// current user's subscriptions (/v1/subscriptions/my).
 func (c *Client) ListSubscriptions(status string, page, pageSize int) (*types.SubscriptionListResponse, error) {
-	path := fmt.Sprintf("/v1/subscriptions?page=%d&page_size=%d", page, pageSize)
-	if status != "" {
-		path += "&status=" + status
+	tenant := strings.TrimSpace(c.tenant)
+	var basePath string
+	if tenant != "" {
+		if tenant == "." || tenant == ".." || strings.ContainsAny(tenant, `/\`) {
+			return nil, fmt.Errorf("invalid tenant %q: must not be '.' or '..' or contain path separators", tenant)
+		}
+		basePath = "/v1/subscriptions/tenant/" + url.PathEscape(tenant)
+	} else {
+		basePath = "/v1/subscriptions/my"
 	}
+
+	params := url.Values{}
+	params.Set("page", strconv.Itoa(page))
+	params.Set("page_size", strconv.Itoa(pageSize))
+	if status != "" {
+		params.Set("status", status)
+	}
+
+	path := fmt.Sprintf("%s?%s", basePath, params.Encode())
 
 	resp, err := c.do("GET", path, nil)
 	if err != nil {

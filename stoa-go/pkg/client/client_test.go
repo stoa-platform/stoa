@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -544,5 +546,186 @@ func TestClientWithoutToken(t *testing.T) {
 	// Auth header should be empty
 	if receivedAuthHeader != "" {
 		t.Errorf("Expected no Authorization header, got %q", receivedAuthHeader)
+	}
+}
+
+// TestRegressionCAB3150ListSubscriptionsRoutesByTenant verifies that
+// ListSubscriptions routes to /v1/subscriptions/tenant/{tenant} when a tenant
+// is configured, falls back to /v1/subscriptions/my when empty or whitespace,
+// preserves and encodes query parameters, escapes tenant path segments, and
+// rejects path traversal attempts without calling the server.
+// regression for CAB-3150
+func TestRegressionCAB3150ListSubscriptionsRoutesByTenant(t *testing.T) {
+	routeCases := []struct {
+		name            string
+		tenant          string
+		status          string
+		page            int
+		pageSize        int
+		wantEscapedPath string
+	}{
+		{
+			name:            "tenant routes to tenant endpoint",
+			tenant:          "acme",
+			status:          "active",
+			page:            2,
+			pageSize:        25,
+			wantEscapedPath: "/v1/subscriptions/tenant/acme",
+		},
+		{
+			name:            "tenant with surrounding whitespace is trimmed",
+			tenant:          "  acme  ",
+			status:          "active",
+			page:            2,
+			pageSize:        25,
+			wantEscapedPath: "/v1/subscriptions/tenant/acme",
+		},
+		{
+			name:            "empty tenant routes to my endpoint",
+			tenant:          "",
+			status:          "active",
+			page:            2,
+			pageSize:        25,
+			wantEscapedPath: "/v1/subscriptions/my",
+		},
+		{
+			name:            "whitespace-only tenant routes to my endpoint",
+			tenant:          "   \t\n  ",
+			status:          "active",
+			page:            2,
+			pageSize:        25,
+			wantEscapedPath: "/v1/subscriptions/my",
+		},
+		{
+			name:            "tenant with space is path escaped",
+			tenant:          "acme corp",
+			status:          "active",
+			page:            2,
+			pageSize:        25,
+			wantEscapedPath: "/v1/subscriptions/tenant/" + url.PathEscape("acme corp"),
+		},
+		{
+			name:            "tenant with hash is path escaped",
+			tenant:          "acme#team",
+			status:          "active",
+			page:            2,
+			pageSize:        25,
+			wantEscapedPath: "/v1/subscriptions/tenant/" + url.PathEscape("acme#team"),
+		},
+		{
+			name:            "empty status omits status query parameter",
+			tenant:          "acme",
+			status:          "",
+			page:            1,
+			pageSize:        50,
+			wantEscapedPath: "/v1/subscriptions/tenant/acme",
+		},
+	}
+
+	for _, tc := range routeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+
+				if r.URL.Path == "/v1/subscriptions" || r.URL.EscapedPath() == "/v1/subscriptions" {
+					t.Errorf("unexpected call to root /v1/subscriptions endpoint")
+				}
+				if r.Method != http.MethodGet {
+					t.Errorf("method = %s, want %s", r.Method, http.MethodGet)
+				}
+				if got := r.URL.EscapedPath(); got != tc.wantEscapedPath {
+					t.Errorf("EscapedPath() = %q, want %q", got, tc.wantEscapedPath)
+				}
+
+				q := r.URL.Query()
+				if got := q.Get("page"); got != strconv.Itoa(tc.page) {
+					t.Errorf("query page = %q, want %q", got, strconv.Itoa(tc.page))
+				}
+				if got := q.Get("page_size"); got != strconv.Itoa(tc.pageSize) {
+					t.Errorf("query page_size = %q, want %q", got, strconv.Itoa(tc.pageSize))
+				}
+				if tc.status != "" {
+					if got := q.Get("status"); got != tc.status {
+						t.Errorf("query status = %q, want %q", got, tc.status)
+					}
+				} else if q.Has("status") {
+					t.Errorf("expected status query param to be omitted, got %q", q.Get("status"))
+				}
+
+				resp := types.SubscriptionListResponse{
+					Items: []types.Subscription{
+						{
+							ID:           "sub-1",
+							APIID:        "api-1",
+							APIName:      "payments-api",
+							PlanID:       "plan-gold",
+							PlanName:     "Gold",
+							TenantID:     strings.TrimSpace(tc.tenant),
+							Status:       "active",
+							SubscriberID: "user-1",
+						},
+					},
+					Total:    1,
+					Page:     tc.page,
+					PageSize: tc.pageSize,
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(resp)
+			}))
+			defer server.Close()
+
+			c := NewWithConfig(server.URL, tc.tenant, "test-token")
+			got, err := c.ListSubscriptions(tc.status, tc.page, tc.pageSize)
+			if err != nil {
+				t.Fatalf("ListSubscriptions() error = %v", err)
+			}
+			if !called {
+				t.Fatal("expected HTTP server to be called")
+			}
+			if got.Total != 1 || got.Page != tc.page || got.PageSize != tc.pageSize {
+				t.Errorf("pagination = (total=%d, page=%d, page_size=%d), want (1, %d, %d)",
+					got.Total, got.Page, got.PageSize, tc.page, tc.pageSize)
+			}
+			if len(got.Items) != 1 {
+				t.Fatalf("len(Items) = %d, want 1", len(got.Items))
+			}
+			if got.Items[0].ID != "sub-1" || got.Items[0].APIName != "payments-api" || got.Items[0].Status != "active" {
+				t.Errorf("Items[0] = %+v, want ID=sub-1 APIName=payments-api Status=active", got.Items[0])
+			}
+		})
+	}
+
+	traversalCases := []struct {
+		name   string
+		tenant string
+	}{
+		{name: "parent traversal with slash", tenant: "../other"},
+		{name: "double dot", tenant: ".."},
+		{name: "single dot", tenant: "."},
+		{name: "embedded forward slash", tenant: "acme/other"},
+		{name: "embedded backslash", tenant: `acme\other`},
+		{name: "whitespace padded double dot", tenant: " .. "},
+	}
+
+	for _, tc := range traversalCases {
+		t.Run("reject "+tc.name, func(t *testing.T) {
+			called := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				t.Errorf("server must not be called for invalid tenant %q (got %s %s)", tc.tenant, r.Method, r.URL.EscapedPath())
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			defer server.Close()
+
+			c := NewWithConfig(server.URL, tc.tenant, "test-token")
+			_, err := c.ListSubscriptions("active", 1, 20)
+			if err == nil {
+				t.Fatalf("ListSubscriptions() with tenant %q returned nil error, want error", tc.tenant)
+			}
+			if called {
+				t.Errorf("server was called for invalid tenant %q", tc.tenant)
+			}
+		})
 	}
 }

@@ -1,6 +1,7 @@
 pub(crate) mod decision_journal;
 pub mod event;
 pub mod spool;
+pub mod transfer;
 
 pub use decision_journal::verify_decision_record;
 pub use event::{AuditDecision, AuditEvent};

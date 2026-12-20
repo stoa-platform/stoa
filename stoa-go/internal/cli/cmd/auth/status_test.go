@@ -11,6 +11,13 @@ import (
 func runParseJWTClaimsCases(t *testing.T) {
 	t.Helper()
 
+	payloadMod4Eq3 := base64.RawURLEncoding.EncodeToString(
+		[]byte(`{"sub":"u1","exp":1700000000}`),
+	)
+	if len(payloadMod4Eq3)%4 != 3 {
+		t.Fatalf("test setup error: expected payload length mod 4 == 3, got %d", len(payloadMod4Eq3)%4)
+	}
+
 	payloadMod4Eq2 := base64.RawURLEncoding.EncodeToString(
 		[]byte(`{"sub":"u2","email":"u2@example.com","name":"Test","exp":1700000100,"iat":1700000000}`),
 	)
@@ -54,7 +61,7 @@ func runParseJWTClaimsCases(t *testing.T) {
 		},
 		{
 			name:  "unpadded base64url len mod 4 eq 3",
-			token: "h.eyJzdWIiOiJ1MSIsImV4cCI6MTcwMDAwMDAwMH0.s",
+			token: "h." + payloadMod4Eq3 + ".s",
 			wantClaims: &JWTClaims{
 				Subject:   "u1",
 				ExpiresAt: 1700000000,

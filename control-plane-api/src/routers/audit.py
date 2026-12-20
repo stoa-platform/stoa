@@ -7,6 +7,7 @@ Provides audit log retrieval and export functionality:
 - View security events
 - Tenant isolation enforcement
 - Global summary (cpi-admin only)
+- Transfer audit chain verification (CAB-3148, stateless)
 
 Data sources (priority order):
 1. PostgreSQL audit_events table (compliance-grade, DORA/NIS2 retention)
@@ -19,10 +20,10 @@ import io
 import json
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import User, get_current_user, require_tenant_access
@@ -31,6 +32,7 @@ from ..config import settings
 from ..database import get_db
 from ..opensearch.opensearch_integration import OpenSearchService
 from ..services.audit_service import AuditService, resolve_actor
+from ..services.transfer_audit import VerificationIssue, verify_transfer_chain
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +139,49 @@ class PiiErasureResponse(BaseModel):
     os_records_deleted: int
     scope_actor_ids: list[str]
     scope_event_ids: list[str]
+
+
+MAX_TRANSFER_VERIFY_EVENTS = 1000
+"""Maximum number of events accepted by ``POST /v1/audit/transfers/verify``."""
+
+MAX_TRANSFER_VERIFY_BODY_BYTES = 1024 * 1024
+"""Maximum request body size, in bytes, accepted by ``POST /v1/audit/transfers/verify``."""
+
+_MAX_VERIFY_ERROR_CHARS = 500
+
+HeadHash = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+
+
+class TransferChainVerifyRequest(BaseModel):
+    """A serialized transfer journal to verify (CAB-3148).
+
+    ``events`` use the format of ``src.services.transfer_audit``: the JSON objects
+    produced by ``TransferEvent.to_dict()`` or one line of ``to_jsonl()`` each.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    events: list[dict[str, Any]] = Field(max_length=MAX_TRANSFER_VERIFY_EVENTS)
+    expected_head_hash: HeadHash | None = Field(
+        default=None,
+        description="event_hash of the last event, recorded independently of the journal",
+    )
+
+
+class TransferChainVerifyResponse(BaseModel):
+    """Verdict of a transfer chain verification.
+
+    ``transfer_id``, ``head_hash`` and ``clock_sources`` are only filled for a valid
+    chain. ``error`` describes the first issue found, followed by the number of
+    further issues.
+    """
+
+    valid: bool
+    event_count: int
+    transfer_id: str | None
+    head_hash: str | None
+    clock_sources: list[str]
+    error: str | None
 
 
 def _is_synthetic_details(details: dict[str, Any] | None) -> bool:
@@ -687,7 +732,7 @@ async def export_audit_csv(
         media_type="text/csv",
         headers={
             "Content-Disposition": (
-                f'attachment; filename="audit_{tenant_id}' f'_{datetime.now(UTC).strftime("%Y%m%d")}.csv"'
+                f'attachment; filename="audit_{tenant_id}_{datetime.now(UTC).strftime("%Y%m%d")}.csv"'
             )
         },
     )
@@ -742,7 +787,7 @@ async def export_audit_json(
         media_type="application/json",
         headers={
             "Content-Disposition": (
-                f'attachment; filename="audit_{tenant_id}' f'_{datetime.now(UTC).strftime("%Y%m%d")}.json"'
+                f'attachment; filename="audit_{tenant_id}_{datetime.now(UTC).strftime("%Y%m%d")}.json"'
             )
         },
     )
@@ -850,7 +895,7 @@ async def test_tenant_isolation(
             status_code=403,
             detail={
                 "error": "tenant_isolation_violation",
-                "message": (f"Access denied: Cannot access tenant '{target_tenant}'" f" from tenant '{tenant_id}'"),
+                "message": (f"Access denied: Cannot access tenant '{target_tenant}' from tenant '{tenant_id}'"),
                 "source_tenant": tenant_id,
                 "target_tenant": target_tenant,
                 "blocked": True,
@@ -1017,6 +1062,105 @@ async def get_global_audit_summary(
         "generated_at": datetime.now(UTC).isoformat(),
         "source": "demo",
     }
+
+
+# =============================================================================
+# Transfer Audit Chain Verification (CAB-3148)
+# =============================================================================
+
+
+async def _read_bounded_body(request: Request, limit: int) -> bytes:
+    """Read the request body, refusing it with 413 once it exceeds ``limit`` bytes."""
+    too_large = HTTPException(status_code=413, detail=f"Request body exceeds {limit} bytes")
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            declared_size = int(declared)
+        except ValueError:
+            declared_size = 0  # Unusable header: the streamed length below still applies.
+        if declared_size > limit:
+            raise too_large
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > limit:
+            raise too_large
+    return bytes(body)
+
+
+def _verification_error(issues: tuple[VerificationIssue, ...]) -> str | None:
+    """Describe the first issue, bounded in length, and count the others."""
+    if not issues:
+        return None
+    message = str(issues[0])
+    if len(message) > _MAX_VERIFY_ERROR_CHARS:
+        message = message[: _MAX_VERIFY_ERROR_CHARS - 3] + "..."
+    if len(issues) > 1:
+        message += f" (+{len(issues) - 1} more issue(s))"
+    return message
+
+
+@router.post(
+    "/transfers/verify",
+    response_model=TransferChainVerifyResponse,
+    dependencies=[Depends(require_role(["cpi-admin", "tenant-admin"]))],
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": TransferChainVerifyRequest.model_json_schema()}},
+        }
+    },
+    responses={
+        413: {"description": f"Request body larger than {MAX_TRANSFER_VERIFY_BODY_BYTES} bytes"},
+        422: {"description": "Malformed request body or more than the allowed number of events"},
+    },
+)
+async def verify_transfer_audit_chain(request: Request) -> TransferChainVerifyResponse:
+    """
+    Verify a hash-chained transfer journal (CAB-3148).
+
+    Checks the chain with ``verify_transfer_chain`` without storing it. An invalid
+    chain is not a request error: the response is 200 with ``valid=false`` and a
+    description of the first issue. Requires cpi-admin or tenant-admin.
+    """
+    # The body is read here, after authorization, so its size is bounded before parsing.
+    body = await _read_bounded_body(request, MAX_TRANSFER_VERIFY_BODY_BYTES)
+    try:
+        payload = TransferChainVerifyRequest.model_validate_json(body)
+    except ValidationError as exc:
+        # Keep only location, message and type: the input may hold event contents.
+        detail = [
+            {"loc": error["loc"], "msg": error["msg"], "type": error["type"]}
+            for error in exc.errors(include_url=False, include_input=False, include_context=False)
+        ]
+        raise HTTPException(status_code=422, detail=detail) from None
+
+    result = verify_transfer_chain(payload.events, expected_head_hash=payload.expected_head_hash)
+    logger.info(
+        "Transfer chain verification completed: valid=%s event_count=%d issue_count=%d first_issue=%s",
+        result.valid,
+        result.event_count,
+        len(result.issues),
+        result.issues[0].code if result.issues else None,
+    )
+
+    if not result.valid:
+        return TransferChainVerifyResponse(
+            valid=False,
+            event_count=result.event_count,
+            transfer_id=None,
+            head_hash=None,
+            clock_sources=[],
+            error=_verification_error(result.issues),
+        )
+    return TransferChainVerifyResponse(
+        valid=True,
+        event_count=result.event_count,
+        transfer_id=payload.events[0]["transfer_id"],
+        head_hash=result.head_hash,
+        clock_sources=list(dict.fromkeys(event["clock_source"] for event in payload.events)),
+        error=None,
+    )
 
 
 # =============================================================================

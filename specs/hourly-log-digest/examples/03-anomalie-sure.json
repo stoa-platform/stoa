@@ -1,0 +1,111 @@
+{
+  "cases": [
+    {
+      "id": "anomaly-two-errors",
+      "input": {
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:10:00Z",
+        "extracts": [
+          {
+            "schema_version": 1,
+            "source_id": "synthetic-service-a",
+            "window_start": "2026-12-20T10:00:00Z",
+            "window_end": "2026-12-20T11:00:00Z",
+            "total_count": 500,
+            "warning_count": 0,
+            "error_count": 2,
+            "critical_count": 0
+          }
+        ]
+      },
+      "expected": {
+        "schema_version": 1,
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:10:00Z",
+        "status": "ok",
+        "classification": "anomalie_sure",
+        "score": 50,
+        "flags": [
+          "HAS_ERRORS"
+        ],
+        "duplicate_count": 0
+      }
+    },
+    {
+      "id": "anomaly-single-critical",
+      "input": {
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:10:00Z",
+        "extracts": [
+          {
+            "schema_version": 1,
+            "source_id": "synthetic-service-a",
+            "window_start": "2026-12-20T10:00:00Z",
+            "window_end": "2026-12-20T11:00:00Z",
+            "total_count": 500,
+            "warning_count": 0,
+            "error_count": 0,
+            "critical_count": 1
+          }
+        ]
+      },
+      "expected": {
+        "schema_version": 1,
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:10:00Z",
+        "status": "ok",
+        "classification": "anomalie_sure",
+        "score": 100,
+        "flags": [
+          "HAS_CRITICAL"
+        ],
+        "duplicate_count": 0
+      }
+    },
+    {
+      "id": "anomaly-combined-severities-capped",
+      "input": {
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:10:00Z",
+        "extracts": [
+          {
+            "schema_version": 1,
+            "source_id": "synthetic-service-a",
+            "window_start": "2026-12-20T10:00:00Z",
+            "window_end": "2026-12-20T11:00:00Z",
+            "total_count": 500,
+            "warning_count": 3,
+            "error_count": 2,
+            "critical_count": 1
+          }
+        ]
+      },
+      "expected": {
+        "schema_version": 1,
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:10:00Z",
+        "status": "ok",
+        "classification": "anomalie_sure",
+        "score": 100,
+        "flags": [
+          "HAS_CRITICAL",
+          "HAS_ERRORS",
+          "HAS_WARNINGS"
+        ],
+        "duplicate_count": 0
+      }
+    }
+  ]
+}

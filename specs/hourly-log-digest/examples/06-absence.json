@@ -1,0 +1,250 @@
+{
+  "cases": [
+    {
+      "id": "absence-pending-at-window-end",
+      "input": {
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:00:00Z",
+        "extracts": []
+      },
+      "expected": {
+        "schema_version": 1,
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:00:00Z",
+        "status": "pending",
+        "classification": null,
+        "score": null,
+        "flags": [
+          "WAITING_FOR_EXTRACT"
+        ],
+        "duplicate_count": 0
+      }
+    },
+    {
+      "id": "absence-pending-before-deadline",
+      "input": {
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:04:59Z",
+        "extracts": []
+      },
+      "expected": {
+        "schema_version": 1,
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:04:59Z",
+        "status": "pending",
+        "classification": null,
+        "score": null,
+        "flags": [
+          "WAITING_FOR_EXTRACT"
+        ],
+        "duplicate_count": 0
+      }
+    },
+    {
+      "id": "absence-missing-at-deadline",
+      "input": {
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:05:00Z",
+        "extracts": []
+      },
+      "expected": {
+        "schema_version": 1,
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:05:00Z",
+        "status": "missing",
+        "classification": null,
+        "score": null,
+        "flags": [
+          "MISSING_EXTRACT"
+        ],
+        "duplicate_count": 0
+      }
+    },
+    {
+      "id": "absence-missing-after-deadline",
+      "input": {
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:05:01Z",
+        "extracts": []
+      },
+      "expected": {
+        "schema_version": 1,
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:05:01Z",
+        "status": "missing",
+        "classification": null,
+        "score": null,
+        "flags": [
+          "MISSING_EXTRACT"
+        ],
+        "duplicate_count": 0
+      }
+    },
+    {
+      "id": "absence-other-source-ignored",
+      "input": {
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:04:59Z",
+        "extracts": [
+          {
+            "schema_version": 1,
+            "source_id": "synthetic-service-b",
+            "window_start": "2026-12-20T10:00:00Z",
+            "window_end": "2026-12-20T11:00:00Z",
+            "total_count": 300,
+            "warning_count": 0,
+            "error_count": 2,
+            "critical_count": 0
+          }
+        ]
+      },
+      "expected": {
+        "schema_version": 1,
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:04:59Z",
+        "status": "pending",
+        "classification": null,
+        "score": null,
+        "flags": [
+          "WAITING_FOR_EXTRACT"
+        ],
+        "duplicate_count": 0
+      }
+    },
+    {
+      "id": "absence-source-case-differs",
+      "input": {
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:05:00Z",
+        "extracts": [
+          {
+            "schema_version": 1,
+            "source_id": "Synthetic-Service-A",
+            "window_start": "2026-12-20T10:00:00Z",
+            "window_end": "2026-12-20T11:00:00Z",
+            "total_count": 300,
+            "warning_count": 0,
+            "error_count": 0,
+            "critical_count": 0
+          }
+        ]
+      },
+      "expected": {
+        "schema_version": 1,
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:05:00Z",
+        "status": "missing",
+        "classification": null,
+        "score": null,
+        "flags": [
+          "MISSING_EXTRACT"
+        ],
+        "duplicate_count": 0
+      }
+    },
+    {
+      "id": "absence-adjacent-windows-ignored",
+      "input": {
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T12:00:00Z",
+        "extracts": [
+          {
+            "schema_version": 1,
+            "source_id": "synthetic-service-a",
+            "window_start": "2026-12-20T09:00:00Z",
+            "window_end": "2026-12-20T10:00:00Z",
+            "total_count": 300,
+            "warning_count": 0,
+            "error_count": 0,
+            "critical_count": 0
+          },
+          {
+            "schema_version": 1,
+            "source_id": "synthetic-service-a",
+            "window_start": "2026-12-20T11:00:00Z",
+            "window_end": "2026-12-20T12:00:00Z",
+            "total_count": 300,
+            "warning_count": 0,
+            "error_count": 0,
+            "critical_count": 0
+          }
+        ]
+      },
+      "expected": {
+        "schema_version": 1,
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T12:00:00Z",
+        "status": "missing",
+        "classification": null,
+        "score": null,
+        "flags": [
+          "MISSING_EXTRACT"
+        ],
+        "duplicate_count": 0
+      }
+    },
+    {
+      "id": "absence-late-arrival-empty-extract",
+      "input": {
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:30:00Z",
+        "extracts": [
+          {
+            "schema_version": 1,
+            "source_id": "synthetic-service-a",
+            "window_start": "2026-12-20T10:00:00Z",
+            "window_end": "2026-12-20T11:00:00Z",
+            "total_count": 0,
+            "warning_count": 0,
+            "error_count": 0,
+            "critical_count": 0
+          }
+        ]
+      },
+      "expected": {
+        "schema_version": 1,
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:30:00Z",
+        "status": "ok",
+        "classification": "calme",
+        "score": 0,
+        "flags": [
+          "EMPTY_EXTRACT"
+        ],
+        "duplicate_count": 0
+      }
+    }
+  ]
+}

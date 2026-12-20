@@ -87,7 +87,6 @@ ACCESS_TOKEN=$(echo "${TOKEN_RESPONSE}" | jq -r '.access_token // empty')
 
 if [[ -z "${ACCESS_TOKEN}" ]]; then
     echo -e "${RED}Failed to authenticate with Keycloak${NC}"
-    echo -e "Response: ${TOKEN_RESPONSE}"
     exit 1
 fi
 
@@ -144,7 +143,7 @@ TOTP_EXISTS=$(echo "${EXISTING_ACTIONS}" | jq -r '.[] | select(.alias == "CONFIG
 
 if [[ -z "${TOTP_EXISTS}" ]]; then
     # Register the required action
-    curl -s -X POST "${KEYCLOAK_URL}/admin/realms/${KEYCLOAK_REALM}/authentication/register-required-action" \
+    curl -s -o /dev/null -X POST "${KEYCLOAK_URL}/admin/realms/${KEYCLOAK_REALM}/authentication/register-required-action" \
         -H "Authorization: Bearer ${ACCESS_TOKEN}" \
         -H "Content-Type: application/json" \
         -d '{"providerId": "CONFIGURE_TOTP", "name": "Configure OTP"}' || true
@@ -182,7 +181,7 @@ if [[ -z "${FLOW_EXISTS}" ]]; then
 EOF
 )
 
-    curl -s -X POST "${KEYCLOAK_URL}/admin/realms/${KEYCLOAK_REALM}/authentication/flows" \
+    curl -s -o /dev/null -X POST "${KEYCLOAK_URL}/admin/realms/${KEYCLOAK_REALM}/authentication/flows" \
         -H "Authorization: Bearer ${ACCESS_TOKEN}" \
         -H "Content-Type: application/json" \
         -d "${FLOW_DEF}" || true
@@ -193,7 +192,7 @@ EOF
 
     if [[ -n "${FLOW_ID}" ]]; then
         # Add OTP form execution
-        curl -s -X POST "${KEYCLOAK_URL}/admin/realms/${KEYCLOAK_REALM}/authentication/flows/step-up-totp/executions/execution" \
+        curl -s -o /dev/null -X POST "${KEYCLOAK_URL}/admin/realms/${KEYCLOAK_REALM}/authentication/flows/step-up-totp/executions/execution" \
             -H "Authorization: Bearer ${ACCESS_TOKEN}" \
             -H "Content-Type: application/json" \
             -d '{"provider": "auth-otp-form"}' || true

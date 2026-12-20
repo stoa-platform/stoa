@@ -148,7 +148,6 @@ get_kc_token() {
   token=$(echo "$response" | jq -r '.access_token // empty')
   if [ -z "$token" ]; then
     echo -e "${RED}Failed to get KC admin token. Check KC_ADMIN_PASSWORD.${NC}" >&2
-    echo "Error: $(echo "$response" | jq -r 'del(.access_token) | .error_description // .error // "unknown"')" >&2
     exit 1
   fi
 
@@ -223,7 +222,7 @@ rotate_keycloak_admin() {
   local new_password
   new_password=$(generate_password 32)
 
-  echo "  New password: ${new_password:0:4}...${new_password: -4} (${#new_password} chars)"
+  echo "  New password: generated"
 
   # Get admin token with current password
   local token
@@ -238,10 +237,10 @@ rotate_keycloak_admin() {
     echo -e "  ${RED}FAIL: Could not find admin user ID${NC}"
     return 1
   fi
-  echo "  Admin user ID: ${admin_id}"
+  echo "  Admin user: found"
 
   if [ "$DRY_RUN" = true ]; then
-    echo -e "  ${YELLOW}[dry-run] Would reset password for user ${admin_id}${NC}"
+    echo -e "  ${YELLOW}[dry-run] Would reset the admin user password${NC}"
     echo -e "  ${YELLOW}[dry-run] Would store in Vault stoa/shared/keycloak (ADMIN_PASSWORD)${NC}"
     return 0
   fi
@@ -302,7 +301,7 @@ rotate_keycloak_admin() {
   echo -e "  ${GREEN}Keycloak admin password rotated successfully${NC}"
   echo ""
   echo "  IMPORTANT: Update your local environment:"
-  echo "    export KC_ADMIN_PASSWORD='${new_password}'"
+  echo '    export KC_ADMIN_PASSWORD="$(vault kv get -field=ADMIN_PASSWORD stoa/shared/keycloak)"'
 }
 
 # =============================================================================
@@ -470,7 +469,7 @@ rotate_opensearch() {
   local new_password
   new_password=$(generate_password 32)
 
-  echo "  New password: ${new_password:0:4}...${new_password: -4} (${#new_password} chars)"
+  echo "  New password: generated"
 
   if [ "$DRY_RUN" = true ]; then
     echo -e "  ${YELLOW}[dry-run] Would update OpenSearch admin password${NC}"
@@ -510,7 +509,7 @@ rotate_arena_token() {
   local new_token
   new_token=$(generate_password 40)
 
-  echo "  New token: ${new_token:0:4}...${new_token: -4} (${#new_token} chars)"
+  echo "  New token: generated"
 
   if [ "$DRY_RUN" = true ]; then
     echo -e "  ${YELLOW}[dry-run] Would update arena admin token${NC}"
@@ -525,9 +524,9 @@ rotate_arena_token() {
   echo "  1. SSH to VPS (\${VPS_KONG_IP}):"
   echo "     ssh -i ~/.ssh/id_ed25519_stoa debian@\${VPS_KONG_IP}"
   echo "  2. Update ~/stoa/docker-compose.yml:"
-  echo "     STOA_ADMIN_API_TOKEN: \"${new_token}\""
+  echo "     STOA_ADMIN_API_TOKEN: value from Vault stoa/vps/arena (ADMIN_API_TOKEN)"
   echo "  3. Restart: cd ~/stoa && docker compose up -d"
-  echo "  4. Verify: curl -H 'Authorization: Bearer ${new_token:0:4}...' http://localhost:8080/admin/health"
+  echo '  4. Verify: curl -H "Authorization: Bearer $STOA_ADMIN_API_TOKEN" http://localhost:8080/admin/health'
   echo ""
   echo "  Token stored in Vault: stoa/vps/arena (ADMIN_API_TOKEN)"
 }
@@ -543,8 +542,8 @@ rotate_webmethods_admin() {
   local new_password
   new_password=$(generate_password 32)
 
-  echo "  New password: ${new_password:0:4}...${new_password: -4} (${#new_password} chars)"
-  echo "  VPS: ${VPS_WEBMETHODS}"
+  echo "  New password: generated"
+  echo "  VPS: \${VPS_WEBMETHODS_IP}"
 
   if [ "$DRY_RUN" = true ]; then
     echo -e "  ${YELLOW}[dry-run] Would update webMethods admin password${NC}"
@@ -558,8 +557,8 @@ rotate_webmethods_admin() {
   echo ""
   echo -e "  ${YELLOW}Vault Agent will auto-update /opt/secrets/webmethods.env within 5 min.${NC}"
   echo -e "  ${YELLOW}If Vault Agent is not yet deployed, manual steps:${NC}"
-  echo "  1. SSH: ssh -i ${VPS_SSH_KEY} ${VPS_SSH_USER}@${VPS_WEBMETHODS}"
-  echo "  2. Update .env: sed -i 's/ADMIN_PASSWORD=.*/ADMIN_PASSWORD=${new_password}/' /opt/webmethods/.env"
+  echo "  1. SSH: ssh -i \${VPS_SSH_KEY} \${VPS_SSH_USER}@\${VPS_WEBMETHODS_IP}"
+  echo "  2. Update ADMIN_PASSWORD in /opt/webmethods/.env from Vault stoa/vps/webmethods"
   echo "  3. Restart: cd /opt/webmethods && docker compose restart"
   echo ""
   echo -n "  Verifying webMethods is reachable... "
@@ -581,8 +580,8 @@ rotate_kong_admin() {
   local new_token
   new_token=$(generate_password 40)
 
-  echo "  New token: ${new_token:0:4}...${new_token: -4} (${#new_token} chars)"
-  echo "  VPS: ${VPS_KONG}"
+  echo "  New token: generated"
+  echo "  VPS: \${VPS_KONG_IP}"
 
   if [ "$DRY_RUN" = true ]; then
     echo -e "  ${YELLOW}[dry-run] Would update Kong admin token${NC}"
@@ -596,8 +595,8 @@ rotate_kong_admin() {
   echo ""
   echo -e "  ${YELLOW}Vault Agent will auto-update /opt/secrets/kong.env within 5 min.${NC}"
   echo -e "  ${YELLOW}If Vault Agent is not yet deployed, manual steps:${NC}"
-  echo "  1. SSH: ssh -i ${VPS_SSH_KEY} ${VPS_SSH_USER}@${VPS_KONG}"
-  echo "  2. Update: sed -i 's/KONG_ADMIN_TOKEN=.*/KONG_ADMIN_TOKEN=${new_token}/' ~/kong/.env"
+  echo "  1. SSH: ssh -i \${VPS_SSH_KEY} \${VPS_SSH_USER}@\${VPS_KONG_IP}"
+  echo "  2. Update KONG_ADMIN_TOKEN in ~/kong/.env from Vault stoa/vps/kong"
   echo "  3. Restart: cd ~/kong && docker compose restart"
   echo ""
   echo -n "  Verifying Kong admin API... "
@@ -619,8 +618,8 @@ rotate_gravitee_admin() {
   local new_password
   new_password=$(generate_password 32)
 
-  echo "  New password: ${new_password:0:4}...${new_password: -4} (${#new_password} chars)"
-  echo "  VPS: ${VPS_GRAVITEE}"
+  echo "  New password: generated"
+  echo "  VPS: \${VPS_GRAVITEE_IP}"
 
   if [ "$DRY_RUN" = true ]; then
     echo -e "  ${YELLOW}[dry-run] Would update Gravitee admin password${NC}"
@@ -634,7 +633,7 @@ rotate_gravitee_admin() {
   echo ""
   echo -e "  ${YELLOW}Vault Agent will auto-update /opt/secrets/gravitee.env within 5 min.${NC}"
   echo -e "  ${YELLOW}If Vault Agent is not yet deployed, manual steps:${NC}"
-  echo "  1. SSH: ssh -i ${VPS_SSH_KEY} ${VPS_SSH_USER}@${VPS_GRAVITEE}"
+  echo "  1. SSH: ssh -i \${VPS_SSH_KEY} \${VPS_SSH_USER}@\${VPS_GRAVITEE_IP}"
   echo "  2. Update .env with new ADMIN_PASSWORD"
   echo "  3. Restart: cd ~/gravitee && docker compose restart"
   echo ""
@@ -659,8 +658,8 @@ rotate_n8n_db() {
   local new_password
   new_password=$(generate_password 32)
 
-  echo "  New password: ${new_password:0:4}...${new_password: -4} (${#new_password} chars)"
-  echo "  VPS: ${VPS_N8N}"
+  echo "  New password: generated"
+  echo "  VPS: \${VPS_N8N_IP}"
 
   if [ "$DRY_RUN" = true ]; then
     echo -e "  ${YELLOW}[dry-run] Would update n8n PostgreSQL password${NC}"
@@ -674,10 +673,10 @@ rotate_n8n_db() {
   echo ""
   echo -e "  ${YELLOW}Vault Agent will auto-update /opt/secrets/n8n.env within 5 min.${NC}"
   echo -e "  ${YELLOW}If Vault Agent is not yet deployed, manual steps:${NC}"
-  echo "  1. SSH: ssh -i ${VPS_SSH_KEY} ${VPS_SSH_USER}@${VPS_N8N}"
+  echo "  1. SSH: ssh -i \${VPS_SSH_KEY} \${VPS_SSH_USER}@\${VPS_N8N_IP}"
   echo "  2. Change PostgreSQL password inside container:"
-  echo "     docker exec n8n-postgres psql -U n8n -c \"ALTER USER n8n PASSWORD '${new_password}';\""
-  echo "  3. Update .env: sed -i 's/POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=${new_password}/' /opt/n8n/.env"
+  echo "     docker exec -it n8n-postgres psql -U n8n, then ALTER USER n8n with the Vault stoa/vps/n8n POSTGRES_PASSWORD"
+  echo "  3. Update POSTGRES_PASSWORD in /opt/n8n/.env from Vault stoa/vps/n8n"
   echo "  4. Restart: cd /opt/n8n && docker compose down && docker compose up -d"
   echo ""
   echo -n "  Verifying n8n is reachable... "

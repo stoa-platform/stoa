@@ -103,7 +103,7 @@ try:
 except:
     print('')
 " 2>/dev/null || echo "")
-    echo "    Using gateway: ${GATEWAY_ID}"
+    echo "    Using the first self-registered gateway"
 else
     warn "No self-registered gateways found — deploy test will be skipped"
     GATEWAY_ID=""
@@ -185,7 +185,7 @@ except:
 " 2>/dev/null || echo "")
 
     if [ -n "$API_ID" ]; then
-        echo "    Deploying API ${API_ID} to gateway ${GATEWAY_ID}..."
+        echo "    Deploying the first tenant API to the selected gateway..."
         DEPLOY_RESP=$(curl -s -w "\n%{http_code}" \
             -X POST \
             -H "Authorization: Bearer $TOKEN" \
@@ -193,7 +193,6 @@ except:
             -d "{\"api_identifier\": \"${API_ID}\", \"environment\": \"dev\", \"gateway_ids\": [\"${GATEWAY_ID}\"]}" \
             "${API_URL}/v1/tenants/${TENANT_ID}/deployments" 2>/dev/null || echo -e "\n500")
         DEPLOY_CODE=$(echo "$DEPLOY_RESP" | tail -1)
-        DEPLOY_BODY=$(echo "$DEPLOY_RESP" | head -n -1)
 
         if [ "$DEPLOY_CODE" = "200" ] || [ "$DEPLOY_CODE" = "201" ]; then
             pass "POST /deployments → ${DEPLOY_CODE} (deployment created)"
@@ -224,7 +223,6 @@ except:
             fi
         else
             warn "POST /deployments → ${DEPLOY_CODE} (may need valid API + assignment)"
-            echo "    Response: $(echo "$DEPLOY_BODY" | head -c 200)"
         fi
     else
         warn "No APIs found in tenant ${TENANT_ID} — deploy test skipped"

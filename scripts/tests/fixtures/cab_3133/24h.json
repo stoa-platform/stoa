@@ -1,0 +1,29 @@
+{
+  "absence_threshold_hours": 3,
+  "hours": [
+    {"hour": 0, "input": {"has_extract": true, "extract_id": "ext-h00", "classification": "valid", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "NOMINAL", "processed": true, "absence_streak": 0}},
+    {"hour": 1, "input": {"has_extract": true, "extract_id": "ext-h01", "classification": "ambiguous", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "AMBIGU", "processed": false, "absence_streak": 0}},
+    {"hour": 2, "input": {"has_extract": true, "extract_id": "ext-h02", "classification": "anomaly", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "ANOMALIE", "processed": false, "absence_streak": 0}},
+    {"hour": 3, "input": {"has_extract": true, "extract_id": "ext-h00", "classification": "valid", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "DOUBLON", "processed": false, "absence_streak": 0}},
+    {"hour": 4, "input": {"has_extract": false, "extract_id": null, "classification": null, "providers": {"provider_a": "error", "provider_b": "error"}}, "expected": {"branch": "DOUBLE_ECHEC_FOURNISSEUR", "processed": false, "absence_streak": 0}},
+    {"hour": 5, "input": {"has_extract": false, "extract_id": null, "classification": null, "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "ABSENCE_EN_COURS", "processed": false, "absence_streak": 1}},
+    {"hour": 6, "input": {"has_extract": false, "extract_id": null, "classification": null, "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "ABSENCE_EN_COURS", "processed": false, "absence_streak": 2}},
+    {"hour": 7, "input": {"has_extract": false, "extract_id": null, "classification": null, "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "ABSENCE_PROLONGEE", "processed": false, "absence_streak": 3}},
+    {"hour": 8, "input": {"has_extract": true, "extract_id": "ext-h08", "classification": "valid", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "NOMINAL", "processed": true, "absence_streak": 0}},
+    {"hour": 9, "input": {"has_extract": true, "extract_id": "ext-h09", "classification": "valid", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "NOMINAL", "processed": true, "absence_streak": 0}},
+    {"hour": 10, "input": {"has_extract": true, "extract_id": "ext-h10", "classification": "valid", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "NOMINAL", "processed": true, "absence_streak": 0}},
+    {"hour": 11, "input": {"has_extract": true, "extract_id": "ext-h11", "classification": "valid", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "NOMINAL", "processed": true, "absence_streak": 0}},
+    {"hour": 12, "input": {"has_extract": true, "extract_id": "ext-h12", "classification": "valid", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "NOMINAL", "processed": true, "absence_streak": 0}},
+    {"hour": 13, "input": {"has_extract": true, "extract_id": "ext-h13", "classification": "valid", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "NOMINAL", "processed": true, "absence_streak": 0}},
+    {"hour": 14, "input": {"has_extract": true, "extract_id": "ext-h14", "classification": "valid", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "NOMINAL", "processed": true, "absence_streak": 0}},
+    {"hour": 15, "input": {"has_extract": true, "extract_id": "ext-h15", "classification": "valid", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "NOMINAL", "processed": true, "absence_streak": 0}},
+    {"hour": 16, "input": {"has_extract": true, "extract_id": "ext-h16", "classification": "valid", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "NOMINAL", "processed": true, "absence_streak": 0}},
+    {"hour": 17, "input": {"has_extract": true, "extract_id": "ext-h17", "classification": "valid", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "NOMINAL", "processed": true, "absence_streak": 0}},
+    {"hour": 18, "input": {"has_extract": true, "extract_id": "ext-h18", "classification": "valid", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "NOMINAL", "processed": true, "absence_streak": 0}},
+    {"hour": 19, "input": {"has_extract": true, "extract_id": "ext-h19", "classification": "valid", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "NOMINAL", "processed": true, "absence_streak": 0}},
+    {"hour": 20, "input": {"has_extract": true, "extract_id": "ext-h20", "classification": "valid", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "NOMINAL", "processed": true, "absence_streak": 0}},
+    {"hour": 21, "input": {"has_extract": true, "extract_id": "ext-h21", "classification": "valid", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "NOMINAL", "processed": true, "absence_streak": 0}},
+    {"hour": 22, "input": {"has_extract": true, "extract_id": "ext-h22", "classification": "valid", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "NOMINAL", "processed": true, "absence_streak": 0}},
+    {"hour": 23, "input": {"has_extract": true, "extract_id": "ext-h23", "classification": "valid", "providers": {"provider_a": "ok", "provider_b": "ok"}}, "expected": {"branch": "NOMINAL", "processed": true, "absence_streak": 0}}
+  ]
+}

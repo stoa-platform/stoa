@@ -13,6 +13,7 @@ import { config } from '../config';
 import { setApiBaseUrl } from '../services/api';
 
 const ACTIVE_ENV_KEY = 'stoa-portal-active-environment';
+const ENVIRONMENT_DISCOVERY_TIMEOUT_ERROR = 'Environment discovery timed out';
 
 export type PortalEnvironment = 'dev' | 'staging' | 'prod';
 export type PortalEnvironmentMode = 'full' | 'read-only' | 'promote-only';
@@ -109,16 +110,30 @@ export function PortalEnvironmentProvider({ children }: { children: ReactNode })
     }
 
     let cancelled = false;
+    let timedOut = false;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+      if (!cancelled) {
+        setError(ENVIRONMENT_DISCOVERY_TIMEOUT_ERROR);
+        setLoading(false);
+      }
+    }, config.api.timeout);
+
+    setLoading(true);
+    setError(null);
 
     async function fetchEnvironments() {
       try {
         const response = await fetch(`${config.api.baseUrl}/v1/environments`, {
           headers: { Authorization: `Bearer ${token}` },
+          signal: controller.signal,
         });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
 
-        if (cancelled) return;
+        if (cancelled || timedOut) return;
 
         const mapped: PortalEnvironmentConfig[] = data.environments.map(
           (env: {
@@ -155,8 +170,13 @@ export function PortalEnvironmentProvider({ children }: { children: ReactNode })
         }
       } catch (err) {
         if (cancelled) return;
+        if (timedOut) {
+          setError(ENVIRONMENT_DISCOVERY_TIMEOUT_ERROR);
+          return;
+        }
         setError(err instanceof Error ? err.message : 'Failed to fetch environments');
       } finally {
+        clearTimeout(timeoutId);
         if (!cancelled) setLoading(false);
       }
     }
@@ -164,6 +184,8 @@ export function PortalEnvironmentProvider({ children }: { children: ReactNode })
     fetchEnvironments();
     return () => {
       cancelled = true;
+      clearTimeout(timeoutId);
+      controller.abort();
     };
   }, [oidcAuth.user?.access_token]);
 

@@ -652,7 +652,7 @@ function App() {
   return (
     <ErrorBoundary
       onError={(error, errorInfo) => {
-        console.error('[App] Unhandled error:', error.message);
+        console.error('[App] Unhandled error');
         captureException(error, { componentStack: errorInfo.componentStack });
       }}
     >

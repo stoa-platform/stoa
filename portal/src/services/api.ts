@@ -75,24 +75,28 @@ apiClient.interceptors.response.use(
       switch (error.response.status) {
         case 401:
           // Token expired or invalid - could trigger re-auth
-          console.warn('API: Unauthorized - token may be expired');
+          console.warn('API: Unauthorized - token may be expired', error.response.status);
           break;
         case 403:
-          console.warn('API: Forbidden - insufficient permissions');
+          console.warn('API: Forbidden - insufficient permissions', error.response.status);
           break;
         case 404:
-          console.warn('API: Resource not found');
+          console.warn('API: Resource not found', error.response.status);
           break;
         case 500:
-          console.error('API: Server error');
+          console.error('API: Server error', error.response.status);
           break;
         default:
-          console.error('API: Request failed', error.response.status);
+          if (typeof error.response.status === 'number') {
+            console.error('API: Request failed', error.response.status);
+          } else {
+            console.error('API: Request failed');
+          }
       }
     } else if (error.request) {
-      console.error('API: No response received', error.message);
+      console.error('API: No response received');
     } else {
-      console.error('API: Request setup error', error.message);
+      console.error('API: Request setup error');
     }
     // CAB-1629: Replace raw HTTP status messages with user-friendly ones
     if (error instanceof Error) {

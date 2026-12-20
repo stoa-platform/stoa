@@ -4,7 +4,16 @@ package config
 
 import (
 	"github.com/spf13/cobra"
+
+	cfg "github.com/stoa-platform/stoa-go/pkg/config"
 )
+
+func contextNameArgs(cmd *cobra.Command, args []string) error {
+	if err := cobra.ExactArgs(1)(cmd, args); err != nil {
+		return err
+	}
+	return cfg.ValidateContextName(args[0])
+}
 
 // NewConfigCmd creates the config command
 func NewConfigCmd() *cobra.Command {

@@ -21,7 +21,7 @@ stoactl commands will operate against.
 
 Example:
   stoactl config use-context prod`,
-		Args: cobra.ExactArgs(1),
+		Args: contextNameArgs,
 		RunE: runUseContext,
 	}
 }

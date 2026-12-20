@@ -110,6 +110,17 @@ func TestConfigUseContext(t *testing.T) {
 	if err == nil {
 		t.Error("UseContext() error = nil, want error for nonexistent context")
 	}
+
+	// Older configs may already contain blank names.
+	for _, name := range []string{"", "   ", "\t\n"} {
+		cfg.Contexts = append(cfg.Contexts, Context{Name: name})
+		if err := cfg.UseContext(name); err == nil {
+			t.Errorf("UseContext(%q) succeeded, want error", name)
+		}
+		if cfg.CurrentContext != "prod" {
+			t.Errorf("UseContext(%q) changed current context to %q", name, cfg.CurrentContext)
+		}
+	}
 }
 
 // TestConfigGetCurrentContext tests retrieving the current context

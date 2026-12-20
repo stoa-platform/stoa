@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -136,8 +137,20 @@ func (c *Config) SetContext(name, server, tenant string) {
 	})
 }
 
+// ValidateContextName rejects empty or whitespace-only context names.
+func ValidateContextName(name string) error {
+	if strings.TrimSpace(name) == "" {
+		return fmt.Errorf("context name cannot be blank")
+	}
+	return nil
+}
+
 // UseContext switches to the specified context
 func (c *Config) UseContext(name string) error {
+	if err := ValidateContextName(name); err != nil {
+		return err
+	}
+
 	for _, ctx := range c.Contexts {
 		if ctx.Name == name {
 			c.CurrentContext = name

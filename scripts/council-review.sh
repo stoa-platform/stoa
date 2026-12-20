@@ -539,8 +539,7 @@ anthropic_call() {
                         return 0
                     fi
                 fi
-                log_error "anthropic_call: 200 OK but tool_use extraction failed"
-                log_error "Raw response saved to: ${raw}"
+                log_error "anthropic_call: operation=messages_create error_type=parse status=200"
                 return 1
                 ;;
             429|5*)
@@ -555,10 +554,8 @@ anthropic_call() {
                 return 1
                 ;;
             *)
-                log_error "anthropic_call: permanent failure status=${http_status} — NO retry"
-                if [ -s "$raw" ]; then
-                    log_error "Response body: $(head -c 200 "$raw")"
-                fi
+                local error_type; error_type=$([ "$http_status" = "000" ] && echo transport || echo http)
+                log_error "anthropic_call: operation=messages_create error_type=${error_type} status=${http_status} — NO retry"
                 return 1
                 ;;
         esac
@@ -637,7 +634,8 @@ fetch_linear_ticket() {
         --data-binary "$query" 2>/dev/null) || http_status="000"
 
     if [ "$http_status" != "200" ]; then
-        log_warn "fetch_linear_ticket: HTTP ${http_status} from Linear — ticket context unavailable"
+        local error_type; error_type=$([ "$http_status" = "000" ] && echo transport || echo http)
+        log_warn "fetch_linear_ticket: operation=linear_ticket_fetch error_type=${error_type} status=${http_status} — ticket context unavailable"
         return 0
     fi
 

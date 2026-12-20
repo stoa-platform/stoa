@@ -10,26 +10,12 @@
          ?v= is rewritten on container startup by 19-envsubst-custom.sh to invalidate any
          stale browser cache of /runtime-config.js (previously served with immutable). -->
     <script src="/runtime-config.js?v=__RUNTIME_CFG_V__"></script>
-    <!-- Prevent flash of wrong theme — runs before first paint -->
-    <script>
-      (function(){var t=localStorage.getItem('stoa-theme');var d=t==='dark'||(t!=='light'&&window.matchMedia('(prefers-color-scheme:dark)').matches);if(d)document.documentElement.classList.add('dark')})()
-    </script>
-    <style>
-      #stoa-splash{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:#f9fafb;transition:opacity .5s cubic-bezier(.4,0,.2,1)}
-      .dark #stoa-splash{background:#171717}
-      #stoa-splash.hide{opacity:0;pointer-events:none}
-      .stoa-sp-wrap{animation:stoa-breathe 2.5s ease-in-out infinite}
-      .stoa-sp-svg{animation:stoa-glow 2.5s ease-in-out infinite}
-      .stoa-sp-ring{animation:stoa-ring 2.5s linear infinite;transform-origin:16px 16px}
-      .stoa-sp-d1{animation:stoa-dot 1.6s ease-in-out 0s infinite}
-      .stoa-sp-d2{animation:stoa-dot 1.6s ease-in-out .2s infinite}
-      .stoa-sp-d3{animation:stoa-dot 1.6s ease-in-out .4s infinite}
-      .stoa-sp-d4{animation:stoa-dot 1.6s ease-in-out .6s infinite}
-      @keyframes stoa-breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.06)}}
-      @keyframes stoa-glow{0%,100%{filter:drop-shadow(0 0 10px rgba(5,150,105,.2))}50%{filter:drop-shadow(0 0 28px rgba(5,150,105,.5))}}
-      @keyframes stoa-ring{from{transform:rotate(0)}to{transform:rotate(360deg)}}
-      @keyframes stoa-dot{0%,100%{opacity:.4}50%{opacity:1}}
-    </style>
+    <!-- Prevent flash of wrong theme — runs before first paint. External file because the
+         Content-Security-Policy forbids inline scripts; ?v= is rewritten like runtime-config.js. -->
+    <script src="/theme-init.js?v=__RUNTIME_CFG_V__"></script>
+    <!-- Splash screen styles. External file because the Content-Security-Policy forbids
+         inline styles; ?v= is rewritten like runtime-config.js. -->
+    <link rel="stylesheet" href="/splash.css?v=__RUNTIME_CFG_V__" />
   </head>
   <body>
     <div id="stoa-splash" aria-live="polite" aria-label="Loading STOA Control Plane">

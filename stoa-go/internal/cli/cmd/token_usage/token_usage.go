@@ -158,29 +158,27 @@ func getTokenCompare(c *client.Client, timeRange string) (*TokenCompareResponse,
 	return &result, nil
 }
 
-func printTokenUsage(usage *TokenUsageResponse) {
-	fmt.Printf("Token Usage — Tenant: %s — Range: %s\n", usage.TenantID, usage.TimeRange)
-	fmt.Println("─────────────────────────────────────────────")
-
-	if len(usage.ByTool) == 0 {
-		output.Info("No token usage recorded for this period.")
-		return
+func usageRows(usage *TokenUsageResponse) [][]string {
+	if usage == nil || len(usage.ByTool) == 0 {
+		return nil
 	}
 
 	type toolEntry struct {
 		name   string
 		tokens int64
 	}
-	var entries []toolEntry
+	entries := make([]toolEntry, 0, len(usage.ByTool))
 	for name, tokens := range usage.ByTool {
 		entries = append(entries, toolEntry{name, tokens})
 	}
 	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].tokens > entries[j].tokens
+		if entries[i].tokens != entries[j].tokens {
+			return entries[i].tokens > entries[j].tokens
+		}
+		return entries[i].name < entries[j].name
 	})
 
-	headers := []string{"TOOL", "TOKENS", "% OF TOTAL"}
-	var rows [][]string
+	rows := make([][]string, 0, len(entries))
 	for _, e := range entries {
 		pct := float64(0)
 		if usage.TotalTokens > 0 {
@@ -192,11 +190,58 @@ func printTokenUsage(usage *TokenUsageResponse) {
 			fmt.Sprintf("%.1f%%", pct),
 		})
 	}
+	return rows
+}
+
+func printTokenUsage(usage *TokenUsageResponse) {
+	fmt.Printf("Token Usage — Tenant: %s — Range: %s\n", usage.TenantID, usage.TimeRange)
+	fmt.Println("─────────────────────────────────────────────")
+
+	if len(usage.ByTool) == 0 {
+		output.Info("No token usage recorded for this period.")
+		return
+	}
+
+	headers := []string{"TOOL", "TOKENS", "% OF TOTAL"}
+	rows := usageRows(usage)
 
 	printer := output.NewPrinter(output.FormatTable)
 	printer.PrintTable(headers, rows)
 
 	fmt.Printf("\nTotal: %s tokens\n", formatTokens(usage.TotalTokens))
+}
+
+func compareRows(comp *TokenCompareResponse) [][]string {
+	if comp == nil || len(comp.ByTool) == 0 {
+		return nil
+	}
+
+	type toolEntry struct {
+		name string
+		comp ToolComparison
+	}
+	entries := make([]toolEntry, 0, len(comp.ByTool))
+	for name, tc := range comp.ByTool {
+		entries = append(entries, toolEntry{name, tc})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].comp.Saved != entries[j].comp.Saved {
+			return entries[i].comp.Saved > entries[j].comp.Saved
+		}
+		return entries[i].name < entries[j].name
+	})
+
+	rows := make([][]string, 0, len(entries))
+	for _, e := range entries {
+		rows = append(rows, []string{
+			e.name,
+			formatTokens(e.comp.Before),
+			formatTokens(e.comp.After),
+			formatTokens(e.comp.Saved),
+			e.comp.ReductionPct,
+		})
+	}
+	return rows
 }
 
 func printTokenCompare(comp *TokenCompareResponse) {
@@ -208,29 +253,8 @@ func printTokenCompare(comp *TokenCompareResponse) {
 		return
 	}
 
-	type toolEntry struct {
-		name string
-		comp ToolComparison
-	}
-	var entries []toolEntry
-	for name, tc := range comp.ByTool {
-		entries = append(entries, toolEntry{name, tc})
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].comp.Saved > entries[j].comp.Saved
-	})
-
 	headers := []string{"TOOL", "BEFORE", "AFTER", "SAVED", "REDUCTION"}
-	var rows [][]string
-	for _, e := range entries {
-		rows = append(rows, []string{
-			e.name,
-			formatTokens(e.comp.Before),
-			formatTokens(e.comp.After),
-			formatTokens(e.comp.Saved),
-			e.comp.ReductionPct,
-		})
-	}
+	rows := compareRows(comp)
 
 	printer := output.NewPrinter(output.FormatTable)
 	printer.PrintTable(headers, rows)
@@ -250,7 +274,7 @@ func printTokenCompare(comp *TokenCompareResponse) {
 }
 
 func formatTokens(n int64) string {
-	if n >= 1_000_000 {
+	if n >= 999_950 {
 		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
 	}
 	if n >= 1_000 {

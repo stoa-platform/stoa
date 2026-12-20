@@ -29,7 +29,10 @@ Examples:
   stoactl delete consumer abc-123
 
   # Delete a contract
-  stoactl delete contract my-contract-id`,
+  stoactl delete contract my-contract-id
+
+  # Delete an MCP server by ID
+  stoactl delete mcpserver srv-1`,
 	}
 
 	cmd.AddCommand(newDeleteAPICmd())
@@ -41,6 +44,7 @@ Examples:
 	cmd.AddCommand(newDeleteServiceAccountCmd())
 	cmd.AddCommand(newDeletePlanCmd())
 	cmd.AddCommand(newDeleteWebhookCmd())
+	cmd.AddCommand(newDeleteMCPServerCmd())
 
 	return cmd
 }
@@ -207,6 +211,27 @@ func newDeleteWebhookCmd() *cobra.Command {
 				return err
 			}
 			return deleteResources(args, "webhook", c.DeleteWebhook)
+		},
+	}
+}
+
+func newDeleteMCPServerCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "mcpserver <id> [id...]",
+		Aliases: []string{"mcpservers", "mcp-server"},
+		Short:   "Delete one or more MCP servers",
+		Long: `Delete one or more MCP servers by ID. Requires an admin role.
+
+Examples:
+  stoactl delete mcpserver srv-1
+  stoactl delete mcpserver srv-1 srv-2`,
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := cmdflags.NewClientForMode()
+			if err != nil {
+				return err
+			}
+			return deleteResources(args, "mcpserver", c.DeleteMCPServer)
 		},
 	}
 }

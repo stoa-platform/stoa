@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stoa-platform/stoa-go/pkg/types"
@@ -368,5 +369,75 @@ func TestMCPHealthServerError(t *testing.T) {
 	_, err := c.MCPHealth()
 	if err == nil {
 		t.Error("MCPHealth() error = nil, want error for 500 response")
+	}
+}
+
+// --- CAB-3130: DeleteMCPServer ---
+
+// TestDeleteMCPServer checks the request shape and that 200 and 204 are success.
+func TestDeleteMCPServer(t *testing.T) {
+	for _, status := range []int{http.StatusNoContent, http.StatusOK} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodDelete {
+					t.Errorf("Expected DELETE request, got %s", r.Method)
+				}
+				if r.URL.Path != "/v1/admin/mcp/servers/srv-1" {
+					t.Errorf("Expected path /v1/admin/mcp/servers/srv-1, got %s", r.URL.Path)
+				}
+				if r.Header.Get("Authorization") != "Bearer test-token" {
+					t.Errorf("Expected Bearer test-token, got %s", r.Header.Get("Authorization"))
+				}
+				w.WriteHeader(status)
+			}))
+			defer server.Close()
+
+			c := NewWithConfig(server.URL, "test-tenant", "test-token")
+
+			if err := c.DeleteMCPServer("srv-1"); err != nil {
+				t.Errorf("DeleteMCPServer() error = %v, want nil for %d", err, status)
+			}
+		})
+	}
+}
+
+// TestDeleteMCPServerNotFound checks that 404 gives a "not found" error.
+func TestDeleteMCPServerNotFound(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"detail": "MCP server not found"}`))
+	}))
+	defer server.Close()
+
+	c := NewWithConfig(server.URL, "test-tenant", "test-token")
+
+	err := c.DeleteMCPServer("missing-srv")
+	if err == nil {
+		t.Fatal("DeleteMCPServer() error = nil, want error for 404 response")
+	}
+	if want := `mcp server "missing-srv" not found`; err.Error() != want {
+		t.Errorf("DeleteMCPServer() error = %q, want %q", err.Error(), want)
+	}
+}
+
+// TestDeleteMCPServerServerError checks that other statuses give an API error with the body.
+func TestDeleteMCPServerServerError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"detail": "internal error"}`))
+	}))
+	defer server.Close()
+
+	c := NewWithConfig(server.URL, "test-tenant", "test-token")
+
+	err := c.DeleteMCPServer("srv-1")
+	if err == nil {
+		t.Fatal("DeleteMCPServer() error = nil, want error for 500 response")
+	}
+	if !strings.Contains(err.Error(), "API error (500)") {
+		t.Errorf("DeleteMCPServer() error = %q, want it to contain %q", err.Error(), "API error (500)")
+	}
+	if !strings.Contains(err.Error(), "internal error") {
+		t.Errorf("DeleteMCPServer() error = %q, want it to contain the response body", err.Error())
 	}
 }

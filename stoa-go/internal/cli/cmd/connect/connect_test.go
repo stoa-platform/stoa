@@ -13,7 +13,7 @@ type agentTransport func(*http.Request) (*http.Response, error)
 
 func (f agentTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestSyncLoggingCLI(t *testing.T) {
+func TestRegressionCAB3096CLIMessages(t *testing.T) {
 	for _, tc := range []struct {
 		name, path    string
 		code          int

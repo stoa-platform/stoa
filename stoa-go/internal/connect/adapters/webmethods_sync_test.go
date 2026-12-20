@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-func TestSyncLoggingWebMethods(t *testing.T) {
+func TestRegressionCAB3096WebMethodsMessages(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, operation string
 		code                  int

@@ -611,21 +611,29 @@ func newGetEnvironmentsCmd() *cobra.Command {
 				return err
 			}
 
-			if len(resp.Items) == 0 {
+			if len(resp.Environments) == 0 {
 				output.Info("No environments found.")
 				return nil
 			}
 
 			switch printer.Format {
 			case output.FormatJSON:
-				return printer.PrintJSON(resp.Items)
+				return printer.PrintJSON(resp.Environments)
 			case output.FormatYAML:
-				return printer.PrintYAML(resp.Items)
+				return printer.PrintYAML(resp.Environments)
 			default:
-				headers := []string{"ID", "NAME", "TYPE", "URL", "STATUS"}
+				headers := []string{"CURRENT", "NAME", "LABEL", "MODE", "API URL"}
 				var rows [][]string
-				for _, e := range resp.Items {
-					rows = append(rows, []string{e.ID, e.Name, e.Type, e.URL, e.Status})
+				for _, e := range resp.Environments {
+					current := ""
+					if e.IsCurrent || e.Name == resp.Current {
+						current = "*"
+					}
+					apiURL := "-"
+					if e.Endpoints != nil {
+						apiURL = e.Endpoints.APIURL
+					}
+					rows = append(rows, []string{current, e.Name, e.Label, e.Mode, apiURL})
 				}
 				printer.PrintTable(headers, rows)
 			}

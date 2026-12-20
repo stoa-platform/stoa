@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -123,6 +124,62 @@ func TestGetEnvironmentsCmd_Aliases(t *testing.T) {
 	}
 }
 
+func TestRegressionCAB3158GetEnvironments(t *testing.T) {
+	const environments = `[
+		{"name":"production","label":"Production","mode":"read-only","color":"red","is_current":false,"endpoints":null},
+		{"name":"dev","label":"Development","mode":"full","color":"green","is_current":true,
+		 "endpoints":{"api_url":"https://api.example.com","keycloak_url":"https://auth.example.com",
+		              "keycloak_realm":"stoa","mcp_url":"https://mcp.example.com"}}
+	]`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"environments":`+environments+`,"current":"dev"}`)
+	}))
+	defer server.Close()
+
+	out, err := runGetCommand(t, server.URL, "environments")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "CURRENT NAME LABEL MODE API URL production Production read-only - * dev Development full https://api.example.com"
+	if strings.Join(strings.Fields(out), " ") != want {
+		t.Errorf("unexpected table:\n%s", out)
+	}
+
+	var expected []map[string]any
+	if err := json.Unmarshal([]byte(environments), &expected); err != nil {
+		t.Fatal(err)
+	}
+	for format, decode := range map[string]func([]byte, any) error{"json": json.Unmarshal, "yaml": yaml.Unmarshal} {
+		t.Run(format, func(t *testing.T) {
+			out, err := runGetCommand(t, server.URL, "environments", "-o", format)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []map[string]any
+			if err := decode([]byte(out), &got); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, expected) {
+				t.Errorf("unexpected environments:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestGetEnvironmentsEmptyList(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"environments":[],"current":"dev"}`)
+	}))
+	defer server.Close()
+	out, err := runGetCommand(t, server.URL, "environments")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "No environments found.\n" {
+		t.Errorf("unexpected empty list output: %q", out)
+	}
+}
+
 func TestGetPlansCmd_Aliases(t *testing.T) {
 	cmd := newGetPlansCmd()
 	found := false
@@ -160,7 +217,7 @@ func TestRegressionCAB3146GetMCPServersCommandRegistration(t *testing.T) {
 	}
 }
 
-func runGetMCPServers(t *testing.T, serverURL string, args ...string) (string, error) {
+func runGetCommand(t *testing.T, serverURL string, args ...string) (string, error) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -207,7 +264,7 @@ func TestRegressionCAB3146GetMCPServersOutput(t *testing.T) {
 	defer server.Close()
 
 	t.Run("table", func(t *testing.T) {
-		out, err := runGetMCPServers(t, server.URL, "mcpservers")
+		out, err := runGetCommand(t, server.URL, "mcpservers")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -226,7 +283,7 @@ func TestRegressionCAB3146GetMCPServersOutput(t *testing.T) {
 		{"yaml", []string{"mcp", "-o", "yaml"}, yaml.Unmarshal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out, err := runGetMCPServers(t, server.URL, tc.args...)
+			out, err := runGetCommand(t, server.URL, tc.args...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -246,7 +303,7 @@ func TestRegressionCAB3146GetMCPServersEmptyList(t *testing.T) {
 		_, _ = io.WriteString(w, `{"servers":[],"total_count":0}`)
 	}))
 	defer server.Close()
-	out, err := runGetMCPServers(t, server.URL, "mcpservers")
+	out, err := runGetCommand(t, server.URL, "mcpservers")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,13 +316,13 @@ func TestRegressionCAB3146GetMCPServersErrors(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}))
-	_, err := runGetMCPServers(t, server.URL, "mcpservers")
+	_, err := runGetCommand(t, server.URL, "mcpservers")
 	server.Close()
 	if err == nil || !strings.Contains(err.Error(), "failed to list MCP servers: API error (503): unavailable") {
 		t.Errorf("unexpected HTTP error: %v", err)
 	}
 
-	_, err = runGetMCPServers(t, server.URL, "mcpservers")
+	_, err = runGetCommand(t, server.URL, "mcpservers")
 	var requestErr *url.Error
 	if !errors.As(err, &requestErr) || !strings.Contains(err.Error(), "failed to list MCP servers") {
 		t.Errorf("expected a wrapped network error, got %v", err)

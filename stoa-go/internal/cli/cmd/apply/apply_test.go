@@ -3,8 +3,12 @@
 package apply
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stoa-platform/stoa-go/internal/cli/cmdflags"
@@ -342,6 +346,95 @@ func TestTenantFromResource_ContextFallback(t *testing.T) {
 // Precedence tests for ResolveTenant moved to cmdflags/flags_test.go and
 // cmdflags/client_test.go since apply no longer owns the resolver. See
 // TestResolveTenant_* in those files.
+
+type mcpTransport func(*http.Request) (*http.Response, error)
+
+func (f mcpTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestRegressionCAB3129ApplyMCPServerIdempotent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yaml")
+	const manifest = `apiVersion: gostoa.dev/v1beta1
+kind: MCPServer
+metadata:
+  name: weather
+spec:
+  displayName: Weather API
+  description: Local forecasts
+`
+	if err := os.WriteFile(path, []byte(manifest), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		existing  []types.MCPServerSummary
+		listError bool
+		applies   int
+		wantPosts int
+	}{
+		{name: "existing", existing: []types.MCPServerSummary{{Name: "weather", DisplayName: "Original"}}, applies: 1},
+		{name: "empty", applies: 1, wantPosts: 1},
+		{name: "different name", existing: []types.MCPServerSummary{{Name: "other"}}, applies: 1, wantPosts: 1},
+		{name: "apply twice", applies: 2, wantPosts: 1},
+		{name: "list failure", listError: true, applies: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			servers := append([]types.MCPServerSummary{}, tc.existing...)
+			posts := 0
+			original := http.DefaultTransport
+			defer func() { http.DefaultTransport = original }()
+			http.DefaultTransport = mcpTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != "/v1/admin/mcp/servers" {
+					t.Errorf("unexpected path %s", r.URL.Path)
+				}
+				rec := httptest.NewRecorder()
+				switch r.Method {
+				case http.MethodGet:
+					if tc.listError {
+						rec.WriteHeader(http.StatusInternalServerError)
+						break
+					}
+					_ = json.NewEncoder(rec).Encode(types.MCPServerListResponse{Servers: servers, TotalCount: len(servers)})
+				case http.MethodPost:
+					posts++
+					defer func() { _ = r.Body.Close() }()
+					var body map[string]string
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						return nil, err
+					}
+					if body["name"] != "weather" || body["display_name"] != "Weather API" || body["description"] != "Local forecasts" {
+						t.Errorf("unexpected create payload: %v", body)
+					}
+					server := types.MCPServerSummary{ID: "fake-id", Name: body["name"]}
+					servers = append(servers, server)
+					rec.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(rec).Encode(server)
+				default:
+					t.Errorf("unexpected method %s", r.Method)
+				}
+				return rec.Result(), nil
+			})
+
+			c := client.NewWithConfig("https://api.test", "", "")
+			for i := range tc.applies {
+				err := applyFile(c, path)
+				if tc.listError {
+					if err == nil || !strings.Contains(err.Error(), "failed to list MCP servers") {
+						t.Errorf("expected list error, got %v", err)
+					}
+				} else if err != nil {
+					t.Fatalf("apply %d: %v", i+1, err)
+				}
+				if posts != tc.wantPosts {
+					t.Fatalf("apply %d: got %d POSTs, want %d", i+1, posts, tc.wantPosts)
+				}
+				if want := len(tc.existing) + tc.wantPosts; len(servers) != want {
+					t.Fatalf("apply %d: got %d servers, want %d", i+1, len(servers), want)
+				}
+			}
+		})
+	}
+}
 
 func TestApplyFile_ToolMissingServerHint(t *testing.T) {
 	dir := t.TempDir()

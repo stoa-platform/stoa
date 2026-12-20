@@ -170,7 +170,7 @@ func applyFile(c *client.Client, path string) error {
 		spec, _ := resource.Spec.(map[string]any)
 		displayName, _ := spec["displayName"].(string)
 		description, _ := spec["description"].(string)
-		if _, err := c.CreateMCPServer(resource.Metadata.Name, displayName, description); err != nil {
+		if _, _, err := findOrCreateMCPServer(c, resource.Metadata.Name, displayName, description); err != nil {
 			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
 		}
 	case "ServiceAccount":
@@ -273,7 +273,11 @@ func applyTool(c *client.Client, resource types.Resource) error {
 		return fmt.Errorf("cannot resolve parent MCP server: add metadata.labels[\"mcp-server\"] or spec.apiRef.name")
 	}
 
-	serverID, created, err := findOrCreateMCPServer(c, serverName, resource)
+	desc := "Auto-created by stoactl apply"
+	if resource.Metadata.Namespace != "" {
+		desc = fmt.Sprintf("Auto-created by stoactl apply (namespace=%s)", resource.Metadata.Namespace)
+	}
+	serverID, created, err := findOrCreateMCPServer(c, serverName, serverName, desc)
 	if err != nil {
 		return err
 	}
@@ -316,7 +320,7 @@ func mcpServerForTool(r types.Resource, spec types.ToolSpec) string {
 // findOrCreateMCPServer looks up an MCP server by name. If missing, it creates
 // one and returns the new ID. The second return value is true when the server
 // was created by this call.
-func findOrCreateMCPServer(c *client.Client, name string, r types.Resource) (string, bool, error) {
+func findOrCreateMCPServer(c *client.Client, name, displayName, description string) (string, bool, error) {
 	list, err := c.ListMCPServers()
 	if err != nil {
 		return "", false, fmt.Errorf("failed to list MCP servers: %w", err)
@@ -326,11 +330,7 @@ func findOrCreateMCPServer(c *client.Client, name string, r types.Resource) (str
 			return srv.ID, false, nil
 		}
 	}
-	desc := "Auto-created by stoactl apply"
-	if r.Metadata.Namespace != "" {
-		desc = fmt.Sprintf("Auto-created by stoactl apply (namespace=%s)", r.Metadata.Namespace)
-	}
-	id, err := c.CreateMCPServer(name, name, desc)
+	id, err := c.CreateMCPServer(name, displayName, description)
 	if err != nil {
 		return "", false, fmt.Errorf("failed to create MCP server %q: %w", name, err)
 	}

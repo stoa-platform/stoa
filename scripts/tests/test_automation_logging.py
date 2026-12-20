@@ -166,7 +166,7 @@ def test_council_review(tmp_path, call, status, rc, code, expected):
               f'TIMEOUT_CMD="{tmp_path / "bin" / "fake-timeout"}"; {call}')
     env = {"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "FAKE_STATUS": status,
            "FAKE_RC": rc, "FAKE_BODY": HTML, "LINEAR_API_URL": URL,
-           "ANTHROPIC_API_KEY": "synthetic-key", "LINEAR_API_KEY": "synthetic-key"}
+           **{name: "synthetic" for name in ("ANTHROPIC_API_KEY", "LINEAR_API_KEY")}}
     proc = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert proc.returncode == code
     _check(proc.stderr, expected)

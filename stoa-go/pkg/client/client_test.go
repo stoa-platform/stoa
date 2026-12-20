@@ -729,3 +729,146 @@ func TestRegressionCAB3150ListSubscriptionsRoutesByTenant(t *testing.T) {
 		})
 	}
 }
+
+// TestRegressionCAB3154ListDeploymentsQueryEncoding verifies that
+// ListDeployments encodes query parameters with url.Values so special
+// characters and Unicode are preserved without parameter injection, empty
+// filters are omitted, and pagination parameters are preserved.
+// regression for CAB-3154
+func TestRegressionCAB3154ListDeploymentsQueryEncoding(t *testing.T) {
+	testCases := []struct {
+		name        string
+		apiID       string
+		environment string
+		status      string
+		page        int
+		pageSize    int
+	}{
+		{
+			name:        "special characters and unicode in all filters",
+			apiID:       "api+v1 &injected=1#frag café",
+			environment: "prod+eu &admin=true#sec 日本語",
+			status:      "in progress+ok&extra=2#end résumé",
+			page:        3,
+			pageSize:    25,
+		},
+		{
+			name:        "special characters without spaces prevent query injection",
+			apiID:       "api+v1&injected=1#frag-café",
+			environment: "prod+eu&admin=true#sec-日本語",
+			status:      "running+ok&extra=2#end-résumé",
+			page:        4,
+			pageSize:    15,
+		},
+		{
+			name:        "empty filters omitted",
+			apiID:       "",
+			environment: "",
+			status:      "",
+			page:        1,
+			pageSize:    50,
+		},
+		{
+			name:        "partial filters with special characters",
+			apiID:       "orders+2 &foo=bar#top naïve",
+			environment: "",
+			status:      "deployed+v2 #1&x=y 東京",
+			page:        2,
+			pageSize:    10,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+
+				if r.Method != http.MethodGet {
+					t.Errorf("method = %s, want %s", r.Method, http.MethodGet)
+				}
+				if r.URL.Path != "/v1/tenants/test-tenant/deployments" {
+					t.Errorf("path = %q, want %q", r.URL.Path, "/v1/tenants/test-tenant/deployments")
+				}
+
+				q := r.URL.Query()
+				wantParams := map[string]string{
+					"page":      strconv.Itoa(tc.page),
+					"page_size": strconv.Itoa(tc.pageSize),
+				}
+				if tc.apiID != "" {
+					wantParams["api_id"] = tc.apiID
+				}
+				if tc.environment != "" {
+					wantParams["environment"] = tc.environment
+				}
+				if tc.status != "" {
+					wantParams["status"] = tc.status
+				}
+
+				if len(q) != len(wantParams) {
+					t.Errorf("query param count = %d (%v), want %d (%v)", len(q), q, len(wantParams), wantParams)
+				}
+				for key := range q {
+					if _, ok := wantParams[key]; !ok {
+						t.Errorf("unexpected injected query param %q = %v", key, q[key])
+					}
+				}
+				for key, want := range wantParams {
+					vals, ok := q[key]
+					if !ok {
+						t.Errorf("missing query param %q, want %q", key, want)
+						continue
+					}
+					if len(vals) != 1 || vals[0] != want {
+						t.Errorf("query[%q] = %q, want [%q]", key, vals, want)
+					}
+				}
+
+				for _, filter := range []struct {
+					key string
+					val string
+				}{
+					{"api_id", tc.apiID},
+					{"environment", tc.environment},
+					{"status", tc.status},
+				} {
+					if filter.val == "" && q.Has(filter.key) {
+						t.Errorf("expected empty filter %q to be omitted, got %q", filter.key, q.Get(filter.key))
+					}
+				}
+
+				resp := types.DeploymentListResponse{
+					Items: []types.Deployment{
+						{
+							ID:          "dep-1",
+							TenantID:    "test-tenant",
+							APIID:       tc.apiID,
+							Environment: tc.environment,
+							Status:      tc.status,
+						},
+					},
+					Total:    1,
+					Page:     tc.page,
+					PageSize: tc.pageSize,
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(resp)
+			}))
+			defer server.Close()
+
+			c := NewWithConfig(server.URL, "test-tenant", "test-token")
+			got, err := c.ListDeployments(tc.apiID, tc.environment, tc.status, tc.page, tc.pageSize)
+			if err != nil {
+				t.Fatalf("ListDeployments() error = %v", err)
+			}
+			if !called {
+				t.Fatal("expected HTTP server to be called")
+			}
+			if got.Total != 1 || got.Page != tc.page || got.PageSize != tc.pageSize {
+				t.Errorf("pagination = (total=%d, page=%d, page_size=%d), want (1, %d, %d)",
+					got.Total, got.Page, got.PageSize, tc.page, tc.pageSize)
+			}
+		})
+	}
+}

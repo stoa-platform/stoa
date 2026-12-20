@@ -387,16 +387,19 @@ func (c *Client) MCPHealth() (*types.MCPHealthResponse, error) {
 
 // ListDeployments lists deployments for the current tenant
 func (c *Client) ListDeployments(apiID, environment, status string, page, pageSize int) (*types.DeploymentListResponse, error) {
-	path := fmt.Sprintf("/v1/tenants/%s/deployments?page=%d&page_size=%d", c.tenant, page, pageSize)
+	q := url.Values{}
+	q.Set("page", strconv.Itoa(page))
+	q.Set("page_size", strconv.Itoa(pageSize))
 	if apiID != "" {
-		path += "&api_id=" + apiID
+		q.Set("api_id", apiID)
 	}
 	if environment != "" {
-		path += "&environment=" + environment
+		q.Set("environment", environment)
 	}
 	if status != "" {
-		path += "&status=" + status
+		q.Set("status", status)
 	}
+	path := "/v1/tenants/" + c.tenant + "/deployments?" + q.Encode()
 
 	resp, err := c.do("GET", path, nil)
 	if err != nil {

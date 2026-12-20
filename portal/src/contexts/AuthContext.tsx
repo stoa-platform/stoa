@@ -145,6 +145,14 @@ function deriveScopesFromRoles(roles: string[]): string[] {
   return Array.from(scopes).sort();
 }
 
+function getHttpStatus(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const responseStatus = (error as { response?: { status?: unknown } }).response?.status;
+  if (typeof responseStatus === 'number') return responseStatus;
+  const status = (error as { status?: unknown }).status;
+  return typeof status === 'number' ? status : undefined;
+}
+
 function filterSystemRoles(roles: string[]): string[] {
   return roles.filter(
     (r) => !r.startsWith('default-roles-') && r !== 'offline_access' && r !== 'uma_authorization'
@@ -177,8 +185,8 @@ function extractUserFromToken(oidcUser: {
 
       // Extract roles from realm_access
       roles = filterSystemRoles(payload.realm_access?.roles || []);
-    } catch (e) {
-      console.warn('[AuthContext] Failed to decode access_token', e);
+    } catch {
+      console.warn('[AuthContext] Failed to decode access_token');
     }
   }
 
@@ -223,11 +231,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser((prev) => (prev ? { ...prev, tenant_id: tenantId } : null));
       }
       // Refresh token in background to get tenant_id in JWT for future sessions
-      oidc.signinSilent().catch((e) => {
-        console.warn('[AuthContext] Silent refresh after provisioning failed', e);
+      oidc.signinSilent().catch(() => {
+        console.warn('[AuthContext] Silent refresh after provisioning failed');
       });
     } catch (error) {
-      console.error('[AuthContext] Tenant provisioning failed', error);
+      const status = getHttpStatus(error);
+      if (status !== undefined) {
+        console.error('[AuthContext] Tenant provisioning failed', status);
+      } else {
+        console.error('[AuthContext] Tenant provisioning failed');
+      }
       provisioningRef.current = false;
     }
   }, [oidc]);
@@ -263,7 +276,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           : null
       );
     } catch (error) {
-      console.warn('[AuthContext] Failed to fetch /v1/me, using fallback', error);
+      const status = getHttpStatus(error);
+      if (status !== undefined) {
+        console.warn('[AuthContext] Failed to fetch /v1/me, using fallback', status);
+      } else {
+        console.warn('[AuthContext] Failed to fetch /v1/me, using fallback');
+      }
       // Fallback: derive permissions from roles locally
       setUser((prev) => {
         if (!prev) return null;

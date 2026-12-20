@@ -58,10 +58,12 @@ SERVICE_INFO = Info(
 )
 
 # Initialize service info
-SERVICE_INFO.info({
-    "name": "stoa-control-plane-api",
-    "version": settings.VERSION,
-})
+SERVICE_INFO.info(
+    {
+        "name": "stoa-control-plane-api",
+        "version": settings.VERSION,
+    }
+)
 
 # Pre-compiled regex patterns for path normalization
 UUID_PATTERN = re.compile(
@@ -69,6 +71,7 @@ UUID_PATTERN = re.compile(
     re.IGNORECASE,
 )
 NUMERIC_ID_PATTERN = re.compile(r"/\d+(?=/|$)")
+TENANT_PATH_PATTERN = re.compile(r"^/v1/tenants/[^/]+")
 
 
 # =============================================================================
@@ -146,9 +149,10 @@ class MetricsMiddleware:
     def _normalize_path(self, path: str) -> str:
         """Normalize path for metrics labels.
 
-        Replaces dynamic segments (UUIDs, IDs) with placeholders
+        Replaces dynamic segments (tenant slugs, UUIDs, numeric IDs) with placeholders
         to prevent high cardinality.
         """
+        path = TENANT_PATH_PATTERN.sub("/v1/tenants/{id}", path)
         # Replace UUIDs
         path = UUID_PATTERN.sub("{id}", path)
         # Replace numeric IDs

@@ -565,6 +565,176 @@ pub fn build_router(state: AppState) -> Router {
 
 // === HTTP Metrics Middleware ===
 
+/// Replays buffered HTTP body frames before delegating to the remaining stream.
+///
+/// Used when error snapshot capture stops buffering a streamed body that exceeded
+/// `snapshot_body_max_bytes`, ensuring no already-read bytes, trailers, or errors
+/// are lost when forwarding the request or returning the response.
+struct PrefixedBody {
+    prefix: std::collections::VecDeque<http_body::Frame<axum::body::Bytes>>,
+    rest: Option<axum::body::Body>,
+    terminal_error: Option<axum::Error>,
+}
+
+impl http_body::Body for PrefixedBody {
+    type Data = axum::body::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        if let Some(frame) = self.prefix.pop_front() {
+            return std::task::Poll::Ready(Some(Ok(frame)));
+        }
+        if let Some(err) = self.terminal_error.take() {
+            return std::task::Poll::Ready(Some(Err(err)));
+        }
+        match self.rest.as_mut() {
+            Some(rest) => match std::pin::Pin::new(rest).poll_frame(cx) {
+                std::task::Poll::Ready(None) => {
+                    self.rest = None;
+                    std::task::Poll::Ready(None)
+                }
+                other => other,
+            },
+            None => std::task::Poll::Ready(None),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.prefix.is_empty()
+            && self.terminal_error.is_none()
+            && self
+                .rest
+                .as_ref()
+                .is_none_or(http_body::Body::is_end_stream)
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        let prefix_bytes: u64 = self.prefix.iter().fold(0u64, |acc, frame| {
+            let len = frame
+                .data_ref()
+                .map_or(0, |d| u64::try_from(d.len()).unwrap_or(u64::MAX));
+            acc.saturating_add(len)
+        });
+
+        let mut hint = http_body::SizeHint::new();
+        match &self.rest {
+            Some(rest) => {
+                let rest_hint = rest.size_hint();
+                hint.set_lower(prefix_bytes.saturating_add(rest_hint.lower()));
+                if let Some(upper) = rest_hint.upper() {
+                    if let Some(total_upper) = prefix_bytes.checked_add(upper) {
+                        hint.set_upper(total_upper);
+                    }
+                }
+            }
+            None if self.terminal_error.is_none() => {
+                hint.set_exact(prefix_bytes);
+            }
+            None => {
+                hint.set_lower(prefix_bytes);
+            }
+        }
+        hint
+    }
+}
+
+/// Capture a bounded copy of an HTTP body for error snapshots without truncating
+/// or dropping application traffic (CAB-3169).
+///
+/// - When `max_bytes == 0`, `Content-Length > max_bytes`, or `body.size_hint().lower() > max_bytes`,
+///   body capture is skipped immediately and the original body is returned untouched.
+/// - For streamed/chunked bodies without an exact size hint, frames are buffered until
+///   either EOF (if total bytes `<= max_bytes`) or the first frame that pushes the total
+///   above `max_bytes`, at which point capture is skipped and buffered frames are stitched
+///   back in front of the remaining body stream so no bytes are ever lost.
+async fn capture_body_for_snapshot(
+    mut body: axum::body::Body,
+    headers: &axum::http::HeaderMap,
+    max_bytes: usize,
+) -> (axum::body::Bytes, axum::body::Body) {
+    let max_bytes_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+
+    if max_bytes == 0 {
+        return (axum::body::Bytes::new(), body);
+    }
+
+    if let Some(content_length) = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        if content_length > max_bytes_u64 {
+            return (axum::body::Bytes::new(), body);
+        }
+    }
+
+    if http_body::Body::size_hint(&body).lower() > max_bytes_u64 {
+        return (axum::body::Bytes::new(), body);
+    }
+
+    let mut buffered_frames = std::collections::VecDeque::new();
+    let mut total_data_bytes: usize = 0;
+
+    while let Some(frame_result) =
+        std::future::poll_fn(|cx| http_body::Body::poll_frame(std::pin::Pin::new(&mut body), cx))
+            .await
+    {
+        match frame_result {
+            Ok(frame) => {
+                let frame_len = frame.data_ref().map_or(0, axum::body::Bytes::len);
+                total_data_bytes = total_data_bytes.saturating_add(frame_len);
+                buffered_frames.push_back(frame);
+                if total_data_bytes > max_bytes {
+                    let rebuilt = axum::body::Body::new(PrefixedBody {
+                        prefix: buffered_frames,
+                        rest: Some(body),
+                        terminal_error: None,
+                    });
+                    return (axum::body::Bytes::new(), rebuilt);
+                }
+            }
+            Err(err) => {
+                let rebuilt = axum::body::Body::new(PrefixedBody {
+                    prefix: buffered_frames,
+                    rest: None,
+                    terminal_error: Some(err),
+                });
+                return (axum::body::Bytes::new(), rebuilt);
+            }
+        }
+    }
+
+    let has_trailers = buffered_frames.iter().any(http_body::Frame::is_trailers);
+    let captured = if total_data_bytes == 0 {
+        axum::body::Bytes::new()
+    } else if buffered_frames.len() == 1 && !has_trailers {
+        buffered_frames[0].data_ref().cloned().unwrap_or_default()
+    } else {
+        let mut buf = Vec::with_capacity(total_data_bytes);
+        for frame in &buffered_frames {
+            if let Some(data) = frame.data_ref() {
+                buf.extend_from_slice(data);
+            }
+        }
+        axum::body::Bytes::from(buf)
+    };
+
+    let rebuilt = if has_trailers {
+        axum::body::Body::new(PrefixedBody {
+            prefix: buffered_frames,
+            rest: None,
+            terminal_error: None,
+        })
+    } else {
+        axum::body::Body::from(captured.clone())
+    };
+
+    (captured, rebuilt)
+}
+
 /// Middleware that records Prometheus metrics for every HTTP request.
 /// On 5xx responses, triggers the diagnostic engine for automatic root-cause analysis (CAB-1542)
 /// and optionally captures an error snapshot with PII-masked body data (CAB-1645).
@@ -624,15 +794,12 @@ async fn http_metrics_middleware(
     let (request_headers_clone, request_body_bytes, request) = if snapshot_enabled {
         let (parts, body) = request.into_parts();
         let req_headers = parts.headers.clone();
-        // Cap body buffering at configured max
+        // Cap snapshot body buffering at configured max without truncating forwarded traffic (CAB-3169)
         let max_bytes = state.config.snapshot_body_max_bytes;
-        let body_bytes: axum::body::Bytes = match axum::body::to_bytes(body, max_bytes + 1).await {
-            Ok(b) => b,
-            Err(_) => axum::body::Bytes::new(),
-        };
-        // Rebuild the request with the buffered body
-        let rebuilt =
-            axum::http::Request::from_parts(parts, axum::body::Body::from(body_bytes.clone()));
+        let (body_bytes, preserved_body) =
+            capture_body_for_snapshot(body, &parts.headers, max_bytes).await;
+        // Rebuild the request with the preserved body
+        let rebuilt = axum::http::Request::from_parts(parts, preserved_body);
         (Some(req_headers), Some(body_bytes), rebuilt)
     } else {
         (None, None, request)
@@ -765,14 +932,11 @@ async fn http_metrics_middleware(
                     .unwrap_or(false);
 
             if !is_streaming {
-                // Buffer response body for snapshot
-                let resp_headers = response.headers().clone();
+                // Capture bounded response body excerpt without truncating traffic (CAB-3169)
                 let (resp_parts, resp_body) = response.into_parts();
                 let max_bytes = state.config.snapshot_body_max_bytes;
-                let resp_body_bytes = match axum::body::to_bytes(resp_body, max_bytes + 1).await {
-                    Ok(bytes) => bytes,
-                    Err(_) => axum::body::Bytes::new(),
-                };
+                let (resp_body_bytes, preserved_resp_body) =
+                    capture_body_for_snapshot(resp_body, &resp_parts.headers, max_bytes).await;
 
                 // Compile extra PII patterns
                 let extra_patterns: Vec<regex::Regex> = state
@@ -800,7 +964,7 @@ async fn http_metrics_middleware(
                         duration_ms: duration * 1000.0,
                         request_headers: req_hdrs,
                         request_body: req_body,
-                        response_headers: &resp_headers,
+                        response_headers: &resp_parts.headers,
                         response_body: &resp_body_bytes,
                         max_body_bytes: max_bytes,
                         extra_patterns: &extra_patterns,
@@ -808,11 +972,8 @@ async fn http_metrics_middleware(
 
                 state.snapshot_store.push(snapshot);
 
-                // Rebuild the response with the buffered body
-                return axum::http::Response::from_parts(
-                    resp_parts,
-                    axum::body::Body::from(resp_body_bytes),
-                );
+                // Rebuild the response with the preserved body
+                return axum::http::Response::from_parts(resp_parts, preserved_resp_body);
             }
         }
     }
@@ -1687,5 +1848,261 @@ mod tests {
                 "{environment:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn regression_cab3169_snapshot_preserves_oversized_http_bodies() {
+        let state = AppState::new(config::Config {
+            snapshot_enabled: true,
+            snapshot_body_max_bytes: 16,
+            ..config::Config::default()
+        });
+        let req_payload: Vec<u8> = (0u8..64).collect();
+        let resp_payload: Vec<u8> = (64u8..128).collect();
+        let observed_req = std::sync::Arc::new(tokio::sync::Mutex::new(None::<Vec<u8>>));
+
+        let observed_req_handler = observed_req.clone();
+        let resp_payload_handler = resp_payload.clone();
+        let app = Router::new()
+            .route(
+                "/fail",
+                post(move |body: axum::body::Bytes| {
+                    let observed = observed_req_handler.clone();
+                    let resp_body = resp_payload_handler.clone();
+                    async move {
+                        *observed.lock().await = Some(body.to_vec());
+                        (StatusCode::INTERNAL_SERVER_ERROR, resp_body)
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                http_metrics_middleware,
+            ));
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/fail")
+                    .header("x-request-id", "cab-3169-oversized")
+                    .body(Body::from(req_payload.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let received_req = observed_req
+            .lock()
+            .await
+            .clone()
+            .expect("handler should receive request body");
+        assert_eq!(
+            received_req, req_payload,
+            "handler must receive all 64 request bytes intact"
+        );
+
+        let received_resp = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            received_resp.as_ref(),
+            resp_payload.as_slice(),
+            "client must receive all 64 response bytes intact"
+        );
+
+        let snapshot = state
+            .snapshot_store
+            .get("cab-3169-oversized")
+            .expect("5xx error snapshot should still be recorded");
+        assert!(snapshot.request_body_excerpt.is_none());
+        assert!(snapshot.response_body_excerpt.is_none());
+    }
+
+    #[tokio::test]
+    async fn regression_cab3169_snapshot_preserves_oversized_streamed_bodies() {
+        let state = AppState::new(config::Config {
+            snapshot_enabled: true,
+            snapshot_body_max_bytes: 16,
+            ..config::Config::default()
+        });
+        let req_payload: Vec<u8> = (0u8..64).collect();
+        let resp_payload: Vec<u8> = (64u8..128).collect();
+        let observed_req = std::sync::Arc::new(tokio::sync::Mutex::new(None::<Vec<u8>>));
+
+        let observed_req_handler = observed_req.clone();
+        let resp_payload_handler = resp_payload.clone();
+        let app = Router::new()
+            .route(
+                "/fail-stream",
+                post(move |body: axum::body::Bytes| {
+                    let observed = observed_req_handler.clone();
+                    let chunks: Vec<Result<axum::body::Bytes, std::io::Error>> =
+                        resp_payload_handler
+                            .chunks(8)
+                            .map(|c| Ok(axum::body::Bytes::copy_from_slice(c)))
+                            .collect();
+                    async move {
+                        *observed.lock().await = Some(body.to_vec());
+                        axum::http::Response::builder()
+                            .status(StatusCode::INTERNAL_SERVER_ERROR)
+                            .body(Body::from_stream(futures::stream::iter(chunks)))
+                            .unwrap()
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                http_metrics_middleware,
+            ));
+
+        let req_chunks: Vec<Result<axum::body::Bytes, std::io::Error>> = req_payload
+            .chunks(8)
+            .map(|c| Ok(axum::body::Bytes::copy_from_slice(c)))
+            .collect();
+        let req_body = Body::from_stream(futures::stream::iter(req_chunks));
+        assert_eq!(http_body::Body::size_hint(&req_body).exact(), None);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/fail-stream")
+                    .header("x-request-id", "cab-3169-streamed")
+                    .body(req_body)
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let received_req = observed_req
+            .lock()
+            .await
+            .clone()
+            .expect("handler should receive streamed request body");
+        assert_eq!(
+            received_req, req_payload,
+            "handler must receive all 64 streamed request bytes intact"
+        );
+
+        let received_resp = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            received_resp.as_ref(),
+            resp_payload.as_slice(),
+            "client must receive all 64 streamed response bytes intact"
+        );
+
+        let snapshot = state
+            .snapshot_store
+            .get("cab-3169-streamed")
+            .expect("5xx error snapshot should still be recorded");
+        assert!(snapshot.request_body_excerpt.is_none());
+        assert!(snapshot.response_body_excerpt.is_none());
+    }
+
+    #[tokio::test]
+    async fn regression_cab3169_snapshot_captures_bodies_within_limit() {
+        let state = AppState::new(config::Config {
+            snapshot_enabled: true,
+            snapshot_body_max_bytes: 16,
+            ..config::Config::default()
+        });
+        let observed_req = std::sync::Arc::new(tokio::sync::Mutex::new(None::<Vec<u8>>));
+        let observed_req_handler = observed_req.clone();
+
+        let app = Router::new()
+            .route(
+                "/fail-small",
+                post(move |body: axum::body::Bytes| {
+                    let observed = observed_req_handler.clone();
+                    async move {
+                        *observed.lock().await = Some(body.to_vec());
+                        (StatusCode::INTERNAL_SERVER_ERROR, "rsp-exact-16byte")
+                    }
+                }),
+            )
+            .route(
+                "/fail-small-stream",
+                post(move |body: axum::body::Bytes| {
+                    let chunks: Vec<Result<axum::body::Bytes, std::io::Error>> = b"stream-12-ok"
+                        .chunks(4)
+                        .map(|c| Ok(axum::body::Bytes::copy_from_slice(c)))
+                        .collect();
+                    async move {
+                        let _ = body;
+                        axum::http::Response::builder()
+                            .status(StatusCode::INTERNAL_SERVER_ERROR)
+                            .body(Body::from_stream(futures::stream::iter(chunks)))
+                            .unwrap()
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                http_metrics_middleware,
+            ));
+
+        // 1. Exact boundary (16 bytes == max_bytes) with known-size bodies.
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/fail-small")
+                    .header("x-request-id", "cab-3169-exact-16")
+                    .body(Body::from("req-exact-16byte"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            observed_req.lock().await.as_deref(),
+            Some(b"req-exact-16byte".as_slice())
+        );
+        let resp_bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(&resp_bytes[..], b"rsp-exact-16byte");
+        let snap = state
+            .snapshot_store
+            .get("cab-3169-exact-16")
+            .expect("snapshot for exact-boundary 5xx");
+        assert_eq!(
+            snap.request_body_excerpt.as_deref(),
+            Some("req-exact-16byte")
+        );
+        assert_eq!(
+            snap.response_body_excerpt.as_deref(),
+            Some("rsp-exact-16byte")
+        );
+
+        // 2. Streamed bodies within limit (12 bytes <= 16).
+        let req_chunks: Vec<Result<axum::body::Bytes, std::io::Error>> = b"req-stream12"
+            .chunks(4)
+            .map(|c| Ok(axum::body::Bytes::copy_from_slice(c)))
+            .collect();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/fail-small-stream")
+                    .header("x-request-id", "cab-3169-small-stream")
+                    .body(Body::from_stream(futures::stream::iter(req_chunks)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let resp_bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(&resp_bytes[..], b"stream-12-ok");
+        let snap = state
+            .snapshot_store
+            .get("cab-3169-small-stream")
+            .expect("snapshot for small streamed 5xx");
+        assert_eq!(snap.request_body_excerpt.as_deref(), Some("req-stream12"));
+        assert_eq!(snap.response_body_excerpt.as_deref(), Some("stream-12-ok"));
     }
 }

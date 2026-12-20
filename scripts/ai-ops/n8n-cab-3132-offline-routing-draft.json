@@ -1,0 +1,663 @@
+{
+  "name": "CAB-3132 Offline Routing Draft",
+  "active": false,
+  "nodes": [
+    {
+      "id": "cab3132-01-manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        180,
+        360
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "cab3132-02-synthetic-input",
+      "name": "Synthetic Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const firstItem = $input.first();\nconst incoming = firstItem && firstItem.json ? firstItem.json : {};\nconst defaults = {\n  event_id: \"evt-synthetic-001\",\n  source_id: \"monitor-edge-01\",\n  source_endpoint: \"https://source.example.invalid/v1/health\",\n  observed_at: \"2026-01-15T10:00:00Z\",\n  last_heartbeat_at: \"2026-01-15T09:58:00Z\",\n  silence_threshold_seconds: 900,\n  error_rate_pct: 0.4,\n  latency_p95_ms: 120,\n  signal_confidence: 0.95,\n  anomaly_score: 0.08,\n  safe_mode: true,\n  provider_config: {\n    primary_endpoint: \"https://primary.example.invalid/v1/classify\",\n    backup_endpoint: \"https://backup.example.invalid/v1/classify\",\n    simulate_primary_failure: false,\n    simulate_backup_failure: false\n  },\n  quota_config: {\n    daily_limit: 20,\n    reset_timezone: \"UTC\"\n  },\n  dedup_config: {\n    window_seconds: 1800\n  }\n};\nconst merged = {\n  ...defaults,\n  ...incoming,\n  provider_config: {\n    ...defaults.provider_config,\n    ...(incoming.provider_config || {})\n  },\n  quota_config: {\n    ...defaults.quota_config,\n    ...(incoming.quota_config || {})\n  },\n  dedup_config: {\n    ...defaults.dedup_config,\n    ...(incoming.dedup_config || {})\n  }\n};\nreturn [{ json: merged }];"
+      }
+    },
+    {
+      "id": "cab3132-03-parse-normalise",
+      "name": "Parse and Normalise",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const firstItem = $input.first();\nconst raw = firstItem && firstItem.json ? firstItem.json : {};\nconst eventId = String(raw.event_id || \"evt-unknown\").trim();\nconst sourceId = String(raw.source_id || \"source-unknown\").trim().toLowerCase();\nconst observedMs = Date.parse(String(raw.observed_at || \"\"));\nconst observedValid = Number.isFinite(observedMs);\nconst observedEpoch = observedValid ? Math.floor(observedMs / 1000) : 0;\nconst utcDay = observedValid ? new Date(observedMs).toISOString().slice(0, 10) : \"1970-01-01\";\nconst thresholdSec = Math.max(1, Math.floor(Number(raw.silence_threshold_seconds ?? 900)));\nconst hasHeartbeat = raw.last_heartbeat_at !== null && raw.last_heartbeat_at !== undefined && String(raw.last_heartbeat_at).trim() !== \"\";\nconst heartbeatMs = hasHeartbeat ? Date.parse(String(raw.last_heartbeat_at)) : NaN;\nconst heartbeatMissing = !Number.isFinite(heartbeatMs);\nconst silenceSeconds = heartbeatMissing || !observedValid ? thresholdSec + 1 : Math.max(0, Math.floor((observedMs - heartbeatMs) / 1000));\nconst clamp = (value, min, max, fallback) => {\n  const num = Number(value);\n  if (!Number.isFinite(num)) return fallback;\n  return Math.min(max, Math.max(min, num));\n};\nconst providerRaw = raw.provider_config || {};\nconst quotaRaw = raw.quota_config || {};\nconst dedupRaw = raw.dedup_config || {};\nreturn [{\n  json: {\n    event_id: eventId,\n    source_id: sourceId,\n    source_endpoint: String(raw.source_endpoint || \"https://source.example.invalid/v1/health\").trim(),\n    observed_at: observedValid ? new Date(observedMs).toISOString() : \"1970-01-01T00:00:00.000Z\",\n    observed_epoch: observedEpoch,\n    utc_day: utcDay,\n    heartbeat_missing: heartbeatMissing,\n    silence_seconds: silenceSeconds,\n    silence_threshold_seconds: thresholdSec,\n    error_rate_pct: clamp(raw.error_rate_pct, 0, 100, 0),\n    latency_p95_ms: clamp(raw.latency_p95_ms, 0, 600000, 0),\n    signal_confidence: clamp(raw.signal_confidence, 0, 1, 1),\n    anomaly_score: clamp(raw.anomaly_score, 0, 1, 0),\n    safe_mode: raw.safe_mode !== false,\n    provider_config: {\n      primary_endpoint: String(providerRaw.primary_endpoint || \"https://primary.example.invalid/v1/classify\").trim(),\n      backup_endpoint: String(providerRaw.backup_endpoint || \"https://backup.example.invalid/v1/classify\").trim(),\n      simulate_primary_failure: Boolean(providerRaw.simulate_primary_failure),\n      simulate_backup_failure: Boolean(providerRaw.simulate_backup_failure)\n    },\n    quota_config: {\n      daily_limit: Math.max(1, Math.floor(clamp(quotaRaw.daily_limit, 1, 100000, 20))),\n      reset_timezone: \"UTC\"\n    },\n    dedup_config: {\n      window_seconds: Math.max(1, Math.floor(clamp(dedupRaw.window_seconds, 1, 86400, 1800)))\n    },\n    quota_state: raw.quota_state || null,\n    dedup_state: raw.dedup_state || null,\n    path: [\"parse_normalise\"],\n    attempts: []\n  }\n}];"
+      }
+    },
+    {
+      "id": "cab3132-04-deterministic-classification",
+      "name": "Deterministic Classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first().json;\nlet classification = \"calm\";\nlet classificationReason = \"within_nominal_bounds\";\nif (item.heartbeat_missing || item.silence_seconds >= item.silence_threshold_seconds) {\n  classification = \"silent_source\";\n  classificationReason = \"source_heartbeat_silent\";\n} else if (\n  item.safe_mode &&\n  item.signal_confidence >= 0.6 &&\n  (item.anomaly_score >= 0.75 || item.error_rate_pct >= 5.0 || item.latency_p95_ms >= 1500)\n) {\n  classification = \"safe_anomaly\";\n  classificationReason = \"deterministic_threshold_exceeded\";\n} else if (\n  item.signal_confidence < 0.6 ||\n  item.anomaly_score >= 0.35 ||\n  item.error_rate_pct >= 1.5 ||\n  item.latency_p95_ms >= 800 ||\n  !item.safe_mode\n) {\n  classification = \"ambiguous\";\n  classificationReason = \"mid_band_or_low_confidence\";\n}\nreturn [{\n  json: {\n    ...item,\n    classification,\n    classification_reason: classificationReason,\n    path: [...(item.path || []), `classify:${classification}`]\n  }\n}];"
+      }
+    },
+    {
+      "id": "cab3132-05-classification-switch",
+      "name": "Classification Switch",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1140,
+        360
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "rule-calm",
+                    "leftValue": "={{ $json.classification }}",
+                    "rightValue": "calm",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "calm"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "rule-ambiguous",
+                    "leftValue": "={{ $json.classification }}",
+                    "rightValue": "ambiguous",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ambiguous"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "rule-safe-anomaly",
+                    "leftValue": "={{ $json.classification }}",
+                    "rightValue": "safe_anomaly",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "safe_anomaly"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "rule-silent-source",
+                    "leftValue": "={{ $json.classification }}",
+                    "rightValue": "silent_source",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "silent_source"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "none"
+        }
+      }
+    },
+    {
+      "id": "cab3132-06-calm-branch",
+      "name": "Calm Branch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        120
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first().json;\nreturn [{\n  json: {\n    ...item,\n    needs_provider: false,\n    candidate_alert: false,\n    alert_severity: \"none\",\n    alert_reason: \"calm_nominal\",\n    alert_decision: \"suppress_calm\",\n    path: [...(item.path || []), \"branch:calm\"]\n  }\n}];"
+      }
+    },
+    {
+      "id": "cab3132-07-ambiguous-branch",
+      "name": "Ambiguous Branch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        280
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first().json;\nreturn [{\n  json: {\n    ...item,\n    needs_provider: true,\n    escalation_mode: \"triage\",\n    candidate_alert: true,\n    alert_severity: \"info\",\n    alert_reason: \"ambiguous_signal_review\",\n    path: [...(item.path || []), \"branch:ambiguous\"]\n  }\n}];"
+      }
+    },
+    {
+      "id": "cab3132-08-safe-anomaly-branch",
+      "name": "Safe Anomaly Branch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        440
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first().json;\nreturn [{\n  json: {\n    ...item,\n    needs_provider: true,\n    escalation_mode: \"anomaly_verify\",\n    candidate_alert: true,\n    alert_severity: \"high\",\n    alert_reason: \"safe_anomaly_detected\",\n    path: [...(item.path || []), \"branch:safe_anomaly\"]\n  }\n}];"
+      }
+    },
+    {
+      "id": "cab3132-09-silent-source-branch",
+      "name": "Silent Source Branch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        620
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first().json;\nreturn [{\n  json: {\n    ...item,\n    needs_provider: false,\n    candidate_alert: true,\n    alert_severity: \"warning\",\n    alert_reason: \"silent_source_detected\",\n    path: [...(item.path || []), \"branch:silent_source\"]\n  }\n}];"
+      }
+    },
+    {
+      "id": "cab3132-10-daily-quota-gate",
+      "name": "Daily Quota Gate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1660,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first().json;\nconst staticStore = typeof $getWorkflowStaticData === \"function\" ? $getWorkflowStaticData(\"global\") : {};\nconst incomingState = item.quota_state && typeof item.quota_state === \"object\"\n  ? { ...item.quota_state }\n  : (staticStore.quota && typeof staticStore.quota === \"object\" ? { ...staticStore.quota } : null);\nconst day = item.utc_day;\nconst limit = item.quota_config.daily_limit;\nlet used = 0;\nlet resetApplied = false;\nif (!incomingState || incomingState.day !== day) {\n  resetApplied = Boolean(incomingState && incomingState.day && incomingState.day !== day);\n  used = 0;\n} else {\n  used = Math.max(0, Math.floor(Number(incomingState.used || 0)));\n}\nlet allowed = false;\nif (used < limit) {\n  used += 1;\n  allowed = true;\n}\nconst nextState = { day, used, limit };\nif (typeof $getWorkflowStaticData === \"function\") {\n  staticStore.quota = nextState;\n}\nreturn [{\n  json: {\n    ...item,\n    quota_allowed: allowed,\n    quota_used: used,\n    quota_remaining: Math.max(0, limit - used),\n    quota_day: day,\n    quota_limit: limit,\n    quota_reset_applied: resetApplied,\n    quota_state: nextState,\n    alert_reason: allowed ? item.alert_reason : \"daily_quota_exhausted\",\n    alert_severity: allowed ? item.alert_severity : \"warning\",\n    path: [...(item.path || []), allowed ? \"quota:allowed\" : \"quota:exhausted\"]\n  }\n}];"
+      }
+    },
+    {
+      "id": "cab3132-11-quota-outcome-switch",
+      "name": "Quota Outcome Switch",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1900,
+        360
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "rule-quota-allowed",
+                    "leftValue": "={{ $json.quota_allowed }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "allowed"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "rule-quota-exhausted",
+                    "leftValue": "={{ $json.quota_allowed }}",
+                    "rightValue": false,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "exhausted"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "none"
+        }
+      }
+    },
+    {
+      "id": "cab3132-12-simulated-primary-provider",
+      "name": "Simulated Primary Provider",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2140,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first().json;\nconst failed = Boolean(item.provider_config && item.provider_config.simulate_primary_failure);\nconst endpoint = (item.provider_config && item.provider_config.primary_endpoint) || \"https://primary.example.invalid/v1/classify\";\nconst attempt = {\n  provider: \"primary\",\n  endpoint,\n  simulated: true,\n  status: failed ? \"failed\" : \"success\",\n  error_code: failed ? \"SIMULATED_PRIMARY_UNAVAILABLE\" : null,\n  verdict: failed ? null : (item.classification === \"safe_anomaly\" ? \"confirmed_anomaly\" : \"reviewed_ambiguous\")\n};\nreturn [{\n  json: {\n    ...item,\n    primary_succeeded: !failed,\n    active_provider: failed ? null : \"primary\",\n    attempts: [...(item.attempts || []), attempt],\n    path: [...(item.path || []), failed ? \"provider:primary_failed\" : \"provider:primary_success\"]\n  }\n}];"
+      }
+    },
+    {
+      "id": "cab3132-13-primary-provider-switch",
+      "name": "Primary Provider Switch",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2380,
+        300
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "rule-primary-success",
+                    "leftValue": "={{ $json.primary_succeeded }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "primary_success"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "rule-primary-failed",
+                    "leftValue": "={{ $json.primary_succeeded }}",
+                    "rightValue": false,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "primary_failed"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "none"
+        }
+      }
+    },
+    {
+      "id": "cab3132-14-simulated-backup-provider",
+      "name": "Simulated Backup Provider",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2620,
+        380
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first().json;\nconst failed = Boolean(item.provider_config && item.provider_config.simulate_backup_failure);\nconst endpoint = (item.provider_config && item.provider_config.backup_endpoint) || \"https://backup.example.invalid/v1/classify\";\nconst attempt = {\n  provider: \"backup\",\n  endpoint,\n  simulated: true,\n  status: failed ? \"failed\" : \"success\",\n  error_code: failed ? \"SIMULATED_BACKUP_UNAVAILABLE\" : null,\n  verdict: failed ? null : (item.classification === \"safe_anomaly\" ? \"confirmed_anomaly\" : \"reviewed_ambiguous\")\n};\nreturn [{\n  json: {\n    ...item,\n    backup_succeeded: !failed,\n    all_providers_failed: failed,\n    active_provider: failed ? \"none\" : \"backup\",\n    alert_severity: failed ? \"critical\" : item.alert_severity,\n    alert_reason: failed ? \"all_providers_failed\" : item.alert_reason,\n    attempts: [...(item.attempts || []), attempt],\n    path: [...(item.path || []), failed ? \"provider:backup_failed\" : \"provider:backup_success\"]\n  }\n}];"
+      }
+    },
+    {
+      "id": "cab3132-15-alert-dedup",
+      "name": "Alert Dedup",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2880,
+        440
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first().json;\nconst staticStore = typeof $getWorkflowStaticData === \"function\" ? $getWorkflowStaticData(\"global\") : {};\nconst rawCache = item.dedup_state && typeof item.dedup_state === \"object\"\n  ? { ...item.dedup_state }\n  : (staticStore.dedup && typeof staticStore.dedup === \"object\" ? { ...staticStore.dedup } : {});\nconst windowSeconds = item.dedup_config.window_seconds;\nconst nowEpoch = item.observed_epoch;\nconst activeCache = {};\nfor (const [key, seenEpoch] of Object.entries(rawCache)) {\n  const ts = Number(seenEpoch);\n  if (Number.isFinite(ts) && nowEpoch - ts >= 0 && nowEpoch - ts < windowSeconds) {\n    activeCache[key] = ts;\n  }\n}\nlet outcomeTag = \"nominal\";\nif (item.classification === \"silent_source\") {\n  outcomeTag = \"silent_source\";\n} else if (item.quota_allowed === false) {\n  outcomeTag = \"quota_exhausted\";\n} else if (item.all_providers_failed === true) {\n  outcomeTag = \"all_providers_failed\";\n} else if (item.active_provider) {\n  outcomeTag = `provider_${item.active_provider}`;\n}\nconst dedupKey = [item.classification, item.source_id, outcomeTag].join(\"|\");\nconst isDuplicate = Object.prototype.hasOwnProperty.call(activeCache, dedupKey);\nlet dedupStatus;\nlet alertDecision;\nif (isDuplicate) {\n  dedupStatus = \"duplicate_suppressed\";\n  alertDecision = \"suppress_duplicate\";\n} else {\n  activeCache[dedupKey] = nowEpoch;\n  dedupStatus = \"unique_allowed\";\n  if (item.all_providers_failed === true) {\n    alertDecision = \"escalate_all_providers_failed\";\n  } else if (item.quota_allowed === false) {\n    alertDecision = \"emit_quota_exhausted\";\n  } else {\n    alertDecision = \"emit_alert\";\n  }\n}\nif (typeof $getWorkflowStaticData === \"function\") {\n  staticStore.dedup = activeCache;\n}\nreturn [{\n  json: {\n    ...item,\n    dedup_key: dedupKey,\n    dedup_status: dedupStatus,\n    dedup_state: activeCache,\n    alert_decision: alertDecision,\n    path: [...(item.path || []), isDuplicate ? \"dedup:suppressed\" : \"dedup:allowed\"]\n  }\n}];"
+      }
+    },
+    {
+      "id": "cab3132-16-final-state-output",
+      "name": "Final State Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3140,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first().json;\nconst isCalm = item.classification === \"calm\";\nconst alertDecision = item.alert_decision || (isCalm ? \"suppress_calm\" : \"emit_alert\");\nconst finalPath = [...(item.path || []), \"final_state\"];\nreturn [{\n  json: {\n    event_id: item.event_id,\n    source_id: item.source_id,\n    classification: item.classification,\n    classification_reason: item.classification_reason,\n    path: finalPath,\n    attempts: Array.isArray(item.attempts) ? item.attempts : [],\n    active_provider: item.active_provider || null,\n    quota: {\n      day: item.quota_day || item.utc_day,\n      limit: item.quota_limit ?? item.quota_config.daily_limit,\n      used: item.quota_used ?? 0,\n      remaining: item.quota_remaining ?? item.quota_config.daily_limit,\n      allowed: item.quota_allowed !== undefined ? item.quota_allowed : true,\n      reset_applied: Boolean(item.quota_reset_applied)\n    },\n    dedup: {\n      key: item.dedup_key || null,\n      status: item.dedup_status || (isCalm ? \"bypassed_calm\" : \"unique_allowed\"),\n      window_seconds: item.dedup_config.window_seconds,\n      state: item.dedup_state || {}\n    },\n    alert_decision: alertDecision,\n    alert_severity: item.alert_severity || \"none\",\n    alert_reason: item.alert_reason || \"calm_nominal\",\n    read_only: true,\n    offline_simulation: true\n  }\n}];"
+      }
+    },
+    {
+      "id": "cab3132-17-external-sink-disabled",
+      "name": "External Notification Placeholder (Disabled)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3400,
+        360
+      ],
+      "disabled": true,
+      "parameters": {
+        "method": "GET",
+        "url": "https://alerts.example.invalid/v1/draft-preview",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Synthetic Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Synthetic Input": {
+      "main": [
+        [
+          {
+            "node": "Parse and Normalise",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse and Normalise": {
+      "main": [
+        [
+          {
+            "node": "Deterministic Classification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deterministic Classification": {
+      "main": [
+        [
+          {
+            "node": "Classification Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classification Switch": {
+      "main": [
+        [
+          {
+            "node": "Calm Branch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ambiguous Branch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Safe Anomaly Branch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Silent Source Branch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calm Branch": {
+      "main": [
+        [
+          {
+            "node": "Final State Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ambiguous Branch": {
+      "main": [
+        [
+          {
+            "node": "Daily Quota Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Safe Anomaly Branch": {
+      "main": [
+        [
+          {
+            "node": "Daily Quota Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Silent Source Branch": {
+      "main": [
+        [
+          {
+            "node": "Alert Dedup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily Quota Gate": {
+      "main": [
+        [
+          {
+            "node": "Quota Outcome Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Quota Outcome Switch": {
+      "main": [
+        [
+          {
+            "node": "Simulated Primary Provider",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert Dedup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simulated Primary Provider": {
+      "main": [
+        [
+          {
+            "node": "Primary Provider Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Primary Provider Switch": {
+      "main": [
+        [
+          {
+            "node": "Alert Dedup",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Simulated Backup Provider",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simulated Backup Provider": {
+      "main": [
+        [
+          {
+            "node": "Alert Dedup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Dedup": {
+      "main": [
+        [
+          {
+            "node": "Final State Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Final State Output": {
+      "main": [
+        [
+          {
+            "node": "External Notification Placeholder (Disabled)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true
+  },
+  "pinData": {},
+  "tags": []
+}

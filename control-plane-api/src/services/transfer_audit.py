@@ -551,7 +551,8 @@ def load_events(path: Path) -> list[Any]:
         events: list[Any] = json.loads(text, parse_constant=_reject_constant)
         return events
     events = []
-    for number, line in enumerate(text.splitlines(), start=1):
+    # read_text normalizes CRLF and CR to LF. Unicode separators belong to the JSON payload.
+    for number, line in enumerate(text.split("\n"), start=1):
         if not line.strip():
             continue
         try:

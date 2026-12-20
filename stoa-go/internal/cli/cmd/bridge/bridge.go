@@ -172,17 +172,7 @@ func runBridge(cmd *cobra.Command, args []string) error {
 
 		output.Success("Created MCP server %q (id=%s)", name, serverID)
 
-		for _, tool := range result.Tools {
-			spec := tool.Spec.(types.ToolSpec)
-			if err := c.AddToolToServer(serverID, tool.Metadata.Name, spec); err != nil {
-				output.Error("Failed to register tool %q: %v", tool.Metadata.Name, err)
-				continue
-			}
-			output.Info("  + %s", tool.Metadata.Name)
-		}
-
-		output.Success("Registered %d tools on MCP server %q", len(result.Tools), name)
-		return nil
+		return registerBridgeTools(serverID, name, result.Tools, c.AddToolToServer)
 	}
 
 	// Step 3: Generate YAML files
@@ -202,5 +192,30 @@ func runBridge(cmd *cobra.Command, args []string) error {
 		output.Info("  ⚠ %s", w)
 	}
 
+	return nil
+}
+
+func registerBridgeTools(
+	serverID, name string,
+	tools []types.Resource,
+	addTool func(string, string, types.ToolSpec) error,
+) error {
+	var succeeded, failed int
+	for _, tool := range tools {
+		spec := tool.Spec.(types.ToolSpec)
+		if err := addTool(serverID, tool.Metadata.Name, spec); err != nil {
+			failed++
+			output.Error("Failed to register tool %q: %v", tool.Metadata.Name, err)
+			continue
+		}
+		succeeded++
+		output.Info("  + %s", tool.Metadata.Name)
+	}
+
+	const summary = "MCP server %q: %d tools registered, %d failed"
+	if failed > 0 {
+		return fmt.Errorf(summary, name, succeeded, failed)
+	}
+	output.Success(summary, name, succeeded, failed)
 	return nil
 }

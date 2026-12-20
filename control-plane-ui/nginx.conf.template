@@ -3,12 +3,38 @@
 # query string, client address, referer, user agent or headers (CAB-3104).
 log_format request_summary 'method=$request_method status=$status duration=$request_time bytes=$bytes_sent';
 
+# Content-Security-Policy for responses that nginx serves itself: the SPA shell,
+# runtime config, static assets and the health check (CAB-3151).
+# Proxied responses ($upstream_addr is set) get an empty value, and nginx does
+# not send a header whose value is empty. /api/ therefore keeps the per-route
+# policy set by control-plane-api (CAB-2587) and /prometheus/ keeps the
+# upstream headers.
+# - script-src 'self': no inline script, no eval. index.html loads the theme
+#   script from /theme-init.js for this reason.
+# - style-src 'unsafe-inline': the splash screen styles in index.html.
+# - img-src https:: connector and MCP server icons come from external URLs.
+# - connect-src / frame-src https: http:: the API, Keycloak, the MCP gateway
+#   and Grafana are configured per deployment at runtime. The local Docker
+#   Compose stack serves them over http on other localhost ports.
+# Keep the value on one line: a header value cannot span lines.
+map $upstream_addr $console_csp {
+    ""      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self' https: http:; frame-src 'self' https: http:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
+    default "";
+}
+
 server {
     listen 8080;
     server_name localhost;
     root /usr/share/nginx/html;
     index index.html;
     access_log /var/log/nginx/access.log request_summary;
+
+    # Security headers. nginx ignores these server-level add_header directives
+    # in any location that defines its own add_header, so each such location
+    # below repeats them. /logs/ keeps its dedicated policy on purpose.
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Content-Security-Policy $console_csp always;
 
     # Gzip compression
     gzip on;
@@ -73,6 +99,9 @@ server {
     location / {
         try_files $uri $uri/ /index.html;
         add_header Cache-Control "no-cache" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy $console_csp always;
     }
 
     # API proxy. Content-Security-Policy is set by control-plane-api per route
@@ -98,6 +127,9 @@ server {
     location /health {
         return 200 'OK';
         add_header Content-Type text/plain;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy $console_csp always;
     }
 
     # Runtime config MUST NOT be cached — it's rewritten at container startup
@@ -107,12 +139,19 @@ server {
     location = /runtime-config.js {
         add_header Cache-Control "no-cache, no-store, must-revalidate" always;
         add_header Pragma "no-cache" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy $console_csp always;
         expires -1;
     }
 
-    # Cache static assets (hashed by Vite — safe to cache forever)
+    # Cache static assets (hashed by Vite — safe to cache forever).
+    # Unhashed scripts in public/ are cache-busted with ?v= in index.html.
     location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ {
         expires 1y;
         add_header Cache-Control "public, immutable";
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy $console_csp always;
     }
 }

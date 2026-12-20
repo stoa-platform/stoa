@@ -37,10 +37,18 @@ export interface PrometheusRangeSeries {
  * Returns the first scalar value or null if unavailable.
  */
 export function usePrometheusQuery(query: string, refreshInterval = 15_000) {
+  const [previousQuery, setPreviousQuery] = useState(query);
   const [data, setData] = useState<PrometheusResult[] | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Boolean(query));
   const [error, setError] = useState<string | null>(null);
   const latest = useRef(0);
+
+  if (query !== previousQuery) {
+    setPreviousQuery(query);
+    setData(null);
+    setError(null);
+    setLoading(Boolean(query));
+  }
 
   const fetchQuery = useCallback(async () => {
     const id = ++latest.current;
@@ -65,7 +73,8 @@ export function usePrometheusQuery(query: string, refreshInterval = 15_000) {
   }, [query]);
 
   useEffect(() => {
-    if (query) fetchQuery();
+    if (!query) return;
+    fetchQuery();
     if (refreshInterval > 0) {
       const interval = setInterval(fetchQuery, refreshInterval);
       return () => {
@@ -90,11 +99,20 @@ export function usePrometheusRange(
   step: string,
   refreshInterval = 15_000
 ) {
+  const [previousQuery, setPreviousQuery] = useState(query);
   const [data, setData] = useState<TimeSeriesPoint[] | null>(null);
   const [series, setSeries] = useState<PrometheusRangeSeries[] | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Boolean(query));
   const [error, setError] = useState<string | null>(null);
   const latest = useRef(0);
+
+  if (query !== previousQuery) {
+    setPreviousQuery(query);
+    setData(null);
+    setSeries(null);
+    setError(null);
+    setLoading(Boolean(query));
+  }
 
   const fetchRange = useCallback(async () => {
     const id = ++latest.current;
@@ -139,7 +157,8 @@ export function usePrometheusRange(
   }, [query, durationSeconds, step]);
 
   useEffect(() => {
-    if (query) fetchRange();
+    if (!query) return;
+    fetchRange();
     if (refreshInterval > 0) {
       const interval = setInterval(fetchRange, refreshInterval);
       return () => {

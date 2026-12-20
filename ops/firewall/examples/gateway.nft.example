@@ -1,0 +1,59 @@
+#!/usr/sbin/nft -f
+# Example nftables ruleset template for the "gateway" role (RFC 5737 ranges only).
+# Replace documentation CIDRs before preparing a production deployment plan.
+# Example target host placeholder: gateway-01.example.invalid
+
+flush ruleset
+
+table inet stoa_gateway {
+  set management_nets {
+    type ipv4_addr
+    flags interval
+    elements = { 192.0.2.0/24 }
+  }
+
+  set control_plane_nets {
+    type ipv4_addr
+    flags interval
+    elements = { 198.51.100.0/24 }
+  }
+
+  set upstream_egress_nets {
+    type ipv4_addr
+    flags interval
+    elements = { 203.0.113.0/24 }
+  }
+
+  chain input {
+    type filter hook input priority filter; policy drop;
+
+    # Allow loopback and established connections
+    iifname "lo" accept
+    ct state established,related accept
+    ct state invalid drop
+
+    # Basic ICMP/ICMPv6 diagnostics
+    ip protocol icmp icmp type { echo-request, destination-unreachable, time-exceeded } accept
+    ip6 nexthdr icmpv6 icmpv6 type { echo-request, nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert } accept
+
+    # Management SSH restricted to documentation management subnet
+    ip saddr @management_nets tcp dport 22 accept
+
+    # Public HTTPS gateway ingress
+    tcp dport 443 accept
+
+    # Control-plane admin API and metrics polling
+    ip saddr @control_plane_nets tcp dport { 8080, 9090 } accept
+  }
+
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+  }
+
+  chain output {
+    type filter hook output priority filter; policy accept;
+
+    # Allow established sessions and example upstream destinations
+    ip daddr @upstream_egress_nets tcp dport 443 accept
+  }
+}

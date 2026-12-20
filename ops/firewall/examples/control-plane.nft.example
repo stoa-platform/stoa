@@ -1,0 +1,57 @@
+#!/usr/sbin/nft -f
+# Example nftables ruleset template for the "control-plane" role (RFC 5737 ranges only).
+# Replace documentation CIDRs before preparing a production deployment plan.
+# Example target host placeholder: control-plane-01.example.invalid
+
+flush ruleset
+
+table inet stoa_control_plane {
+  set management_nets {
+    type ipv4_addr
+    flags interval
+    elements = { 192.0.2.0/24 }
+  }
+
+  set internal_platform_nets {
+    type ipv4_addr
+    flags interval
+    elements = { 198.51.100.0/24 }
+  }
+
+  set gateway_peer_nets {
+    type ipv4_addr
+    flags interval
+    elements = { 203.0.113.0/24 }
+  }
+
+  chain input {
+    type filter hook input priority filter; policy drop;
+
+    # Allow loopback and established connections
+    iifname "lo" accept
+    ct state established,related accept
+    ct state invalid drop
+
+    # Basic ICMP/ICMPv6 diagnostics
+    ip protocol icmp icmp type { echo-request, destination-unreachable, time-exceeded } accept
+    ip6 nexthdr icmpv6 icmpv6 type { echo-request, nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert } accept
+
+    # Management SSH restricted to documentation management subnet
+    ip saddr @management_nets tcp dport 22 accept
+
+    # Console and Portal HTTPS ingress
+    tcp dport 443 accept
+
+    # Internal Control Plane API traffic from platform and gateway peers
+    ip saddr @internal_platform_nets tcp dport 8000 accept
+    ip saddr @gateway_peer_nets tcp dport 8000 accept
+  }
+
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+  }
+
+  chain output {
+    type filter hook output priority filter; policy accept;
+  }
+}

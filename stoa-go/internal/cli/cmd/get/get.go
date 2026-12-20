@@ -55,6 +55,7 @@ Examples:
 	cmd.AddCommand(newGetEnvironmentsCmd())
 	cmd.AddCommand(newGetPlansCmd())
 	cmd.AddCommand(newGetWebhooksCmd())
+	cmd.AddCommand(newGetMCPServersCmd())
 
 	return cmd
 }
@@ -766,6 +767,51 @@ func newGetWebhooksCmd() *cobra.Command {
 						enabled = "true"
 					}
 					rows = append(rows, []string{wh.ID, wh.Name, wh.URL, enabled})
+				}
+				printer.PrintTable(headers, rows)
+			}
+
+			return nil
+		},
+	}
+}
+
+func newGetMCPServersCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "mcpservers",
+		Aliases: []string{"mcpserver", "mcp"},
+		Short:   "Display MCP servers",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := cmdflags.NewClientForMode()
+			if err != nil {
+				return err
+			}
+
+			resp, err := c.ListMCPServers()
+			if err != nil {
+				return fmt.Errorf("failed to list MCP servers: %w", err)
+			}
+
+			if len(resp.Servers) == 0 {
+				output.Info("No MCP servers found.")
+				return nil
+			}
+
+			format := output.ParseFormat(outputFormat)
+			printer := output.NewPrinter(format)
+			switch printer.Format {
+			case output.FormatJSON:
+				return printer.PrintJSON(resp.Servers)
+			case output.FormatYAML:
+				return printer.PrintYAML(resp.Servers)
+			default:
+				headers := []string{"ID", "NAME", "DISPLAY NAME", "CATEGORY", "STATUS", "TOOLS"}
+				var rows [][]string
+				for _, s := range resp.Servers {
+					rows = append(rows, []string{
+						s.ID, s.Name, s.DisplayName, s.Category, s.Status, fmt.Sprintf("%d", s.ToolCount),
+					})
 				}
 				printer.PrintTable(headers, rows)
 			}

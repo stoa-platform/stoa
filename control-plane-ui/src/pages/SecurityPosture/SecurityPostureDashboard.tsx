@@ -258,7 +258,7 @@ export function SecurityPostureDashboard() {
       );
       setFindings(realFindings);
     } else {
-      console.error('Failed to load security findings:', findingsResult.reason);
+      console.error('Failed to load security findings');
     }
     if (securityResult.status === 'fulfilled') setEvents(securityResult.value.data.events);
     if (driftResult.status === 'fulfilled') setDriftItems(driftResult.value.data.items || []);

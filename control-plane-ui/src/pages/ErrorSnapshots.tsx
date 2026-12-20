@@ -167,8 +167,8 @@ function ReplayCommand({ snapshotId }: { snapshotId: string }) {
       setCommand(result.curl_command);
       setWarning(result.warning || null);
       setVisible(true);
-    } catch (error) {
-      console.error('Failed to generate replay command:', error);
+    } catch {
+      console.error('Failed to generate replay command');
     } finally {
       setLoading(false);
     }
@@ -579,17 +579,17 @@ export function ErrorSnapshots() {
         setSnapshots(snapshotsResult.value.items);
         setTotal(snapshotsResult.value.total);
       } else {
-        console.error('Failed to load error snapshots:', snapshotsResult.reason);
+        console.error('Failed to load error snapshots');
       }
       if (statsResult.status === 'fulfilled') {
         setStats(statsResult.value);
       } else {
-        console.error('Failed to load error snapshot stats:', statsResult.reason);
+        console.error('Failed to load error snapshot stats');
       }
       if (!availableFilters && filtersResult.status === 'fulfilled') {
         setAvailableFilters(filtersResult.value);
       } else if (filtersResult.status === 'rejected') {
-        console.error('Failed to load error snapshot filters:', filtersResult.reason);
+        console.error('Failed to load error snapshot filters');
       }
     } finally {
       setLoading(false);
@@ -611,8 +611,8 @@ export function ErrorSnapshots() {
     try {
       await errorSnapshotsService.updateResolution(snapshotId, status);
       loadData();
-    } catch (error) {
-      console.error('Failed to update resolution:', error);
+    } catch {
+      console.error('Failed to update resolution');
     }
   };
 

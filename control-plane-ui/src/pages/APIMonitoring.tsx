@@ -394,8 +394,8 @@ function TransactionDetail({ transactionId }: { transactionId: string }) {
           `/v1/monitoring/transactions/${transactionId}`
         );
         setTransaction(response.data);
-      } catch (err) {
-        console.error('Failed to fetch transaction detail:', err);
+      } catch {
+        console.error('Failed to fetch transaction detail');
         setTransaction(null);
       } finally {
         setLoading(false);

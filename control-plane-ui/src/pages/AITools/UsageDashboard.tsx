@@ -49,12 +49,12 @@ export function UsageDashboard() {
       if (usageResult.status === 'fulfilled') {
         setUsage(usageResult.value);
       } else {
-        console.error('Failed to load usage:', usageResult.reason);
+        console.error('Failed to load usage');
       }
       if (historyResult.status === 'fulfilled') {
         setHistory(historyResult.value.dataPoints || []);
       } else {
-        console.error('Failed to load usage history:', historyResult.reason);
+        console.error('Failed to load usage history');
       }
 
       if (usageResult.status === 'rejected' && historyResult.status === 'rejected') {

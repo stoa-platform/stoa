@@ -65,9 +65,7 @@ export function useEvents({ tenantId, eventTypes, onEvent, enabled = true }: Use
         // so an unknown payload shape can't propagate past this boundary.
         if (!isValidEvent(parsed)) {
           if (import.meta.env.DEV) {
-            // P2-9: gate residual diagnostic behind DEV to avoid leaking
-            // parser state to end-user browser consoles in prod.
-            console.warn('SSE: dropped event with unexpected shape', parsed);
+            console.warn('SSE: dropped event with unexpected shape');
           }
           return;
         }
@@ -101,12 +99,12 @@ export function useEvents({ tenantId, eventTypes, onEvent, enabled = true }: Use
           default:
             // Unknown event type — drop silently (or log in DEV).
             if (import.meta.env.DEV) {
-              console.warn('SSE: dropped unknown event type', parsed.type);
+              console.warn('SSE: dropped unknown event type');
             }
         }
-      } catch (error) {
+      } catch {
         // P2-9: parse failure is diagnostic only, silence in prod.
-        if (import.meta.env.DEV) console.error('Failed to parse event:', error);
+        if (import.meta.env.DEV) console.error('Failed to parse event');
       }
     },
     [queryClient, tenantId, onEvent]

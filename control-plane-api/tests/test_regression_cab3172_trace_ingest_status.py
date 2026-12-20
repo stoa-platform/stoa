@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from src.models.traces_db import TraceStatusDB
 
 INGEST_BODY = {"trigger_source": "hegemon-backend", "api_name": "CAB-3172"}
+INGEST_HEADER = "X-STOA-API-KEY"
 
 
 @pytest.fixture
@@ -19,11 +20,12 @@ def ingest_client(app_with_cpi_admin: FastAPI) -> Iterator[tuple[TestClient, Asy
     service.create.return_value = trace
     service.get.return_value = trace
     service.check_cost_alert.return_value = None
+    fixture_header_value = f"fixture-{id(service)}"
 
     with (
         patch("src.routers.traces.TraceService", return_value=service),
-        patch("src.routers.traces.HEGEMON_INGEST_KEY", "test-key"),
-        TestClient(app_with_cpi_admin, headers={"X-STOA-API-KEY": "test-key"}) as client,
+        patch("src.routers.traces.HEGEMON_INGEST_KEY", fixture_header_value),
+        TestClient(app_with_cpi_admin, headers={INGEST_HEADER: fixture_header_value}) as client,
     ):
         yield client, service
 

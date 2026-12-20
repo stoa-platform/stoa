@@ -60,7 +60,7 @@ pub async fn trace_context_middleware(mut request: Request, next: Next) -> Respo
 /// Example: `00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01`
 ///
 /// Validation rules (W3C spec):
-/// - Exactly 4 fields separated by `-`
+/// - Exactly 4 fields separated by `-` for version `00` (future versions may add extra fields)
 /// - version: 2 hex chars, excluding the reserved value `ff`
 /// - trace_id: 32 hex chars, not all zeros
 /// - parent_id: 16 hex chars, not all zeros
@@ -90,6 +90,11 @@ fn parse_traceparent(value: &str) -> Option<RequestTraceContext> {
         || !version.chars().all(|c| c.is_ascii_hexdigit())
         || version.eq_ignore_ascii_case("ff")
     {
+        return None;
+    }
+
+    // W3C Trace Context: version 00 must have exactly 4 fields; future versions may add fields
+    if version == "00" && parts.len() != 4 {
         return None;
     }
 
@@ -211,10 +216,63 @@ mod tests {
 
     #[test]
     fn test_parse_traceparent_extra_fields_ignored() {
-        // W3C spec: future versions may add fields; parsers must not reject
-        let tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra";
-        let ctx = parse_traceparent(tp).expect("should parse with extra fields");
+        // W3C spec: future versions (> 00) may add fields; parsers must not reject
+        let tp = "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra";
+        let ctx = parse_traceparent(tp).expect("should parse future version with extra fields");
         assert_eq!(ctx.trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
+    }
+
+    #[tokio::test]
+    async fn regression_cab3161_traceparent_v00_exact_field_count() {
+        // Version 00 with extra fields (or trailing hyphen) must be rejected
+        for tp in [
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-a-b",
+        ] {
+            assert!(
+                parse_traceparent(tp).is_none(),
+                "version 00 with extra fields should be rejected: {tp}"
+            );
+        }
+
+        // Future versions (not 00 and not ff) may include extra fields
+        let future_tp = "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra";
+        let ctx = parse_traceparent(future_tp).expect("version 01 with extra fields should parse");
+        assert_eq!(ctx.trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_eq!(ctx.parent_span_id, "00f067aa0ba902b7");
+        assert_eq!(ctx.traceparent, future_tp);
+
+        // Reserved version ff with extra fields remains rejected
+        assert!(
+            parse_traceparent("ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra")
+                .is_none()
+        );
+
+        // Middleware passes through a v00 traceparent with extra fields without injecting context
+        // or echoing trace headers
+        let app = Router::new()
+            .route(
+                "/test",
+                get(|request: Request| async move {
+                    assert!(request.extensions().get::<RequestTraceContext>().is_none());
+                    StatusCode::OK
+                }),
+            )
+            .layer(axum::middleware::from_fn(trace_context_middleware));
+
+        let req = Request::builder()
+            .uri("/test")
+            .header(
+                "traceparent",
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra",
+            )
+            .body(Body::empty())
+            .expect("request");
+        let resp = app.oneshot(req).await.expect("response");
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(!resp.headers().contains_key("traceparent"));
+        assert!(!resp.headers().contains_key("x-stoa-trace-id"));
     }
 
     #[test]

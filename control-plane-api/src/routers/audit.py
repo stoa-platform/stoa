@@ -651,6 +651,29 @@ async def get_audit_actions(
     return _demo_audit_actions_response(tenant_id)
 
 
+async def _audit_export_rows(
+    db: AsyncSession,
+    tenant_id: str,
+    *,
+    start_date: datetime | None,
+    end_date: datetime | None,
+    limit: int,
+) -> list[dict[str, Any]]:
+    demo_enabled = _audit_demo_fallback_enabled()
+    try:
+        events = await AuditService(db).export_events(tenant_id, start_date=start_date, end_date=end_date, limit=limit)
+    except Exception as exc:
+        logger.warning("PostgreSQL audit export failed", exc_info=True)
+        if not demo_enabled:
+            raise HTTPException(status_code=503, detail="Audit export is temporarily unavailable") from exc
+    else:
+        if events or not demo_enabled:
+            return [_pg_event_to_dict(event) for event in events]
+
+    _init_demo_data()
+    return _filter_demo_audit_entries(tenant_id, start_date=start_date, end_date=end_date)[:limit]
+
+
 @router.get("/{tenant_id}/export/csv")
 @require_tenant_access
 async def export_audit_csv(
@@ -667,24 +690,7 @@ async def export_audit_csv(
     Returns a CSV file with all audit entries for the tenant.
     Data source: PostgreSQL (primary) -> demo data fallback.
     """
-    # Try PostgreSQL
-    rows: list[dict[str, Any]] = []
-    try:
-        audit_svc = AuditService(db)
-        events = await audit_svc.export_events(
-            tenant_id,
-            start_date=start_date,
-            end_date=end_date,
-            limit=limit,
-        )
-        rows = [_pg_event_to_dict(e) for e in events]
-    except Exception as e:
-        logger.warning(f"PostgreSQL export failed: {e}")
-
-    # Fallback to demo data only when explicitly enabled.
-    if not rows and _audit_demo_fallback_enabled():
-        _init_demo_data()
-        rows = _filter_demo_audit_entries(tenant_id, start_date=start_date, end_date=end_date)[:limit]
+    rows = await _audit_export_rows(db, tenant_id, start_date=start_date, end_date=end_date, limit=limit)
 
     # Generate CSV
     output = io.StringIO()
@@ -754,24 +760,7 @@ async def export_audit_json(
     Returns a JSON file with all audit entries for the tenant.
     Data source: PostgreSQL (primary) -> demo data fallback.
     """
-    # Try PostgreSQL
-    rows: list[dict[str, Any]] = []
-    try:
-        audit_svc = AuditService(db)
-        events = await audit_svc.export_events(
-            tenant_id,
-            start_date=start_date,
-            end_date=end_date,
-            limit=limit,
-        )
-        rows = [_pg_event_to_dict(e) for e in events]
-    except Exception as e:
-        logger.warning(f"PostgreSQL export failed: {e}")
-
-    # Fallback to demo data only when explicitly enabled.
-    if not rows and _audit_demo_fallback_enabled():
-        _init_demo_data()
-        rows = _filter_demo_audit_entries(tenant_id, start_date=start_date, end_date=end_date)[:limit]
+    rows = await _audit_export_rows(db, tenant_id, start_date=start_date, end_date=end_date, limit=limit)
 
     export_data = {
         "tenant_id": tenant_id,

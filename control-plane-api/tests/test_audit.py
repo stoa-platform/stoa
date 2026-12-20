@@ -51,7 +51,12 @@ def _make_app(user_roles=None, user_tenant_id=None):
         return user
 
     async def override_db():
-        yield AsyncMock()
+        db = AsyncMock()
+        result = MagicMock()
+        result.scalar.return_value = 0
+        result.scalars.return_value.all.return_value = []
+        db.execute.return_value = result
+        yield db
 
     test_app.dependency_overrides[get_current_user] = override_user
     test_app.dependency_overrides[get_db] = override_db

@@ -101,6 +101,19 @@ function extractCategories(items: MarketplaceItem[]): MarketplaceCategory[] {
     .sort((a, b) => b.count - a.count);
 }
 
+function logMarketplaceError(context: string, error: unknown): void {
+  const status =
+    typeof error === 'object' && error !== null
+      ? ((error as { response?: { status?: unknown }; status?: unknown }).response?.status ??
+        (error as { status?: unknown }).status)
+      : undefined;
+  if (typeof status === 'number') {
+    console.error(context, status);
+  } else {
+    console.error(context);
+  }
+}
+
 export const marketplaceService = {
   getItems: async (
     filters?: MarketplaceFilters
@@ -142,7 +155,7 @@ export const marketplaceService = {
 
       return { items: paginated, total: filtered.length, stats };
     } catch (error) {
-      console.error('Failed to fetch marketplace items:', error);
+      logMarketplaceError('Failed to fetch marketplace items', error);
       return {
         items: [],
         total: 0,
@@ -169,7 +182,7 @@ export const marketplaceService = {
 
       return [...apiItems, ...serverItems];
     } catch (error) {
-      console.error('Failed to fetch featured items:', error);
+      logMarketplaceError('Failed to fetch featured items', error);
       return [];
     }
   },

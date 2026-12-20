@@ -480,8 +480,8 @@ export function TryItForm({
       await navigator.clipboard.writeText(JSON.stringify(response, null, 2));
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch (err) {
-      console.error('Failed to copy:', err);
+    } catch {
+      console.error('Failed to copy');
     }
   };
 

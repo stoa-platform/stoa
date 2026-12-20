@@ -1,0 +1,939 @@
+// Copyright 2026 STOA Platform Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Hash-chained audit journal for the file transfer lifecycle.
+//!
+//! Each [`TransferAuditEvent`] commits to its predecessor through `prev_hash`
+//! and to its own content through `event_hash`: a lowercase hex SHA-256 of the
+//! canonical JSON form of every other field (object keys sorted, compact output).
+//! [`verify_transfer_chain`] re-derives every hash and re-checks every field rule
+//! without relying on the journal that produced the events.
+//!
+//! The chain proves internal consistency only. A writer able to rewrite every
+//! event from some point onwards, or to drop trailing events, produces a chain
+//! that still verifies. Anchor [`TransferAuditJournal::head_hash`] outside the
+//! journal to detect those rewrites.
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+const SHA256_HEX_LEN: usize = 64;
+
+/// Partial verdicts are allowed only for files strictly larger than 2 GiB.
+pub const PARTIAL_VERDICT_THRESHOLD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Clock source for timestamps read from the host UTC clock.
+pub const CLOCK_SOURCE_SYSTEM_UTC: &str = "system-utc";
+
+/// Clock source for timestamps read from an NTP-disciplined UTC clock.
+pub const CLOCK_SOURCE_NTP_UTC: &str = "ntp-utc";
+
+/// Lifecycle stage recorded by one transfer audit event.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferStage {
+    /// The sender deposited the file.
+    Deposit,
+    /// Content scanning started.
+    Scan,
+    /// The scanner returned a verdict. Requires `verdict_scope`.
+    Verdict,
+    /// The file is held in quarantine.
+    Quarantine,
+    /// A named approver cleared the file. Requires a non-blank `approver`.
+    Approval,
+    /// The file became available to the recipient. Requires [`ReleaseMode::Pull`].
+    Release,
+}
+
+/// Portion of the file covered by a verdict.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerdictScope {
+    /// The whole file was scanned.
+    Complete,
+    /// Only part of the file was scanned. The event must carry a
+    /// `file_size_bytes` above [`PARTIAL_VERDICT_THRESHOLD_BYTES`].
+    Partial,
+}
+
+/// Delivery mode of a released file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseMode {
+    /// The recipient fetches the file. The gateway never pushes it.
+    Pull,
+}
+
+/// Stage-specific metadata.
+///
+/// `verdict_scope`, `approver` and `release_mode` are only allowed on the
+/// `Verdict`, `Approval` and `Release` stages respectively. Any stage may
+/// record `file_size_bytes`.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransferMetadata {
+    pub verdict_scope: Option<VerdictScope>,
+    pub file_size_bytes: Option<u64>,
+    pub approver: Option<String>,
+    pub release_mode: Option<ReleaseMode>,
+}
+
+/// One entry of a transfer audit chain.
+///
+/// Unknown fields are rejected on deserialization so that stored events cannot
+/// carry data outside the hashed content.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransferAuditEvent {
+    /// Position in the chain, starting at 1 and increasing by exactly 1.
+    pub seq: u64,
+    pub transfer_id: String,
+    pub stage: TransferStage,
+    /// Lowercase hex SHA-256 of the transferred file.
+    pub file_sha256: String,
+    /// RFC 3339 timestamp in UTC, with a `Z` suffix.
+    pub timestamp_utc: String,
+    /// Clock that produced `timestamp_utc`, for example [`CLOCK_SOURCE_NTP_UTC`].
+    pub clock_source: String,
+    pub metadata: TransferMetadata,
+    /// `event_hash` of the previous event, or 64 zeros for the first event.
+    pub prev_hash: String,
+    /// Lowercase hex SHA-256 of the canonical JSON of every other field.
+    pub event_hash: String,
+}
+
+impl TransferAuditEvent {
+    /// Recompute the hash this event should carry in `event_hash`.
+    pub fn compute_hash(&self) -> String {
+        sha256_hex(self.canonical_json().as_bytes())
+    }
+
+    /// Compact JSON with sorted keys covering every field except `event_hash`.
+    fn canonical_json(&self) -> String {
+        // Exhaustive destructuring: a new field does not compile until it is hashed here.
+        let Self {
+            seq,
+            transfer_id,
+            stage,
+            file_sha256,
+            timestamp_utc,
+            clock_source,
+            metadata,
+            prev_hash,
+            event_hash: _,
+        } = self;
+        let TransferMetadata {
+            verdict_scope,
+            file_size_bytes,
+            approver,
+            release_mode,
+        } = metadata;
+        let mut value = serde_json::json!({
+            "seq": seq,
+            "transfer_id": transfer_id,
+            "stage": stage,
+            "file_sha256": file_sha256,
+            "timestamp_utc": timestamp_utc,
+            "clock_source": clock_source,
+            "metadata": {
+                "verdict_scope": verdict_scope,
+                "file_size_bytes": file_size_bytes,
+                "approver": approver,
+                "release_mode": release_mode,
+            },
+            "prev_hash": prev_hash,
+        });
+        value.sort_all_objects();
+        value.to_string()
+    }
+}
+
+/// Failure to append to, or verify, a transfer audit chain.
+#[derive(Clone, Debug, Eq, PartialEq, Error)]
+pub enum TransferChainError {
+    #[error("transfer audit chain is empty")]
+    EmptyChain,
+    #[error("transfer audit sequence out of order: expected {expected}, found {found}")]
+    OutOfSequence { expected: u64, found: u64 },
+    #[error("transfer audit sequence is exhausted")]
+    SequenceExhausted,
+    #[error("event {seq}: the first event must have a prev_hash of 64 zeros")]
+    InvalidGenesis { seq: u64 },
+    #[error("event {seq}: prev_hash does not match the previous event_hash")]
+    BrokenLink { seq: u64 },
+    #[error("event {seq}: event_hash does not match the event content")]
+    HashMismatch { seq: u64 },
+    #[error("event {seq}: transfer_id is blank")]
+    BlankTransferId { seq: u64 },
+    #[error("event {seq}: file_sha256 must be 64 lowercase hex characters")]
+    InvalidFileDigest { seq: u64 },
+    #[error("event {seq}: timestamp_utc must be an RFC 3339 UTC timestamp ending in Z")]
+    InvalidTimestamp { seq: u64 },
+    #[error("event {seq}: clock_source is blank")]
+    BlankClockSource { seq: u64 },
+    #[error("event {seq}: verdict events require verdict_scope")]
+    MissingVerdictScope { seq: u64 },
+    #[error("event {seq}: partial verdicts require file_size_bytes above 2 GiB")]
+    InvalidPartialVerdict { seq: u64 },
+    #[error("event {seq}: approval events require a non-blank approver")]
+    MissingApprover { seq: u64 },
+    #[error("event {seq}: release events require release_mode pull")]
+    InvalidReleaseMode { seq: u64 },
+    #[error("event {seq}: {field} is not allowed on {stage:?} events")]
+    UnexpectedMetadata {
+        seq: u64,
+        stage: TransferStage,
+        field: &'static str,
+    },
+}
+
+/// Append-only, in-memory transfer audit chain.
+///
+/// The journal assigns `seq`, `prev_hash`, `timestamp_utc`, `clock_source` and
+/// `event_hash` itself and rejects any event that [`verify_transfer_chain`]
+/// would reject. A rejected append leaves the chain unchanged.
+#[derive(Clone, Debug)]
+pub struct TransferAuditJournal {
+    clock_source: String,
+    events: Vec<TransferAuditEvent>,
+}
+
+impl TransferAuditJournal {
+    /// Create an empty journal whose timestamps come from `clock_source`.
+    pub fn new(clock_source: impl Into<String>) -> Self {
+        Self {
+            clock_source: clock_source.into(),
+            events: Vec::new(),
+        }
+    }
+
+    /// Append an event timestamped with the current UTC time.
+    pub fn append(
+        &mut self,
+        transfer_id: impl Into<String>,
+        stage: TransferStage,
+        file_sha256: impl Into<String>,
+        metadata: TransferMetadata,
+    ) -> Result<&TransferAuditEvent, TransferChainError> {
+        self.append_at(transfer_id, stage, file_sha256, metadata, Utc::now())
+    }
+
+    /// Append an event timestamped with `timestamp`, read from this journal's clock source.
+    pub fn append_at(
+        &mut self,
+        transfer_id: impl Into<String>,
+        stage: TransferStage,
+        file_sha256: impl Into<String>,
+        metadata: TransferMetadata,
+        timestamp: DateTime<Utc>,
+    ) -> Result<&TransferAuditEvent, TransferChainError> {
+        let (seq, prev_hash) = match self.events.last() {
+            Some(last) => (
+                last.seq
+                    .checked_add(1)
+                    .ok_or(TransferChainError::SequenceExhausted)?,
+                last.event_hash.clone(),
+            ),
+            None => (1, genesis_prev_hash()),
+        };
+        let mut event = TransferAuditEvent {
+            seq,
+            transfer_id: transfer_id.into(),
+            stage,
+            file_sha256: file_sha256.into(),
+            timestamp_utc: timestamp.to_rfc3339_opts(SecondsFormat::Micros, true),
+            clock_source: self.clock_source.clone(),
+            metadata,
+            prev_hash,
+            event_hash: String::new(),
+        };
+        validate_fields(&event)?;
+        event.event_hash = event.compute_hash();
+        let index = self.events.len();
+        self.events.push(event);
+        Ok(&self.events[index])
+    }
+
+    /// Events in append order.
+    pub fn events(&self) -> &[TransferAuditEvent] {
+        &self.events
+    }
+
+    /// `event_hash` of the latest event, to anchor outside the journal.
+    pub fn head_hash(&self) -> Option<&str> {
+        self.events.last().map(|event| event.event_hash.as_str())
+    }
+
+    /// Verify the whole chain held by this journal.
+    pub fn verify(&self) -> Result<(), TransferChainError> {
+        verify_transfer_chain(&self.events)
+    }
+}
+
+/// `prev_hash` carried by the first event of a chain.
+pub fn genesis_prev_hash() -> String {
+    "0".repeat(SHA256_HEX_LEN)
+}
+
+/// Verify a transfer audit chain from its first event.
+///
+/// For each event, in order: the sequence number, the link to the previous
+/// event, the field rules enforced by [`TransferAuditJournal`], then the
+/// recomputed `event_hash`. The first failure is returned.
+pub fn verify_transfer_chain(events: &[TransferAuditEvent]) -> Result<(), TransferChainError> {
+    if events.is_empty() {
+        return Err(TransferChainError::EmptyChain);
+    }
+    let genesis = genesis_prev_hash();
+    let mut expected_prev: &str = &genesis;
+    for (index, event) in events.iter().enumerate() {
+        let expected =
+            u64::try_from(index + 1).map_err(|_| TransferChainError::SequenceExhausted)?;
+        let seq = event.seq;
+        if seq != expected {
+            return Err(TransferChainError::OutOfSequence {
+                expected,
+                found: seq,
+            });
+        }
+        if event.prev_hash != expected_prev {
+            return Err(if seq == 1 {
+                TransferChainError::InvalidGenesis { seq }
+            } else {
+                TransferChainError::BrokenLink { seq }
+            });
+        }
+        validate_fields(event)?;
+        if event.compute_hash() != event.event_hash {
+            return Err(TransferChainError::HashMismatch { seq });
+        }
+        expected_prev = &event.event_hash;
+    }
+    Ok(())
+}
+
+fn validate_fields(event: &TransferAuditEvent) -> Result<(), TransferChainError> {
+    let seq = event.seq;
+    if event.transfer_id.trim().is_empty() {
+        return Err(TransferChainError::BlankTransferId { seq });
+    }
+    if !is_sha256_hex(&event.file_sha256) {
+        return Err(TransferChainError::InvalidFileDigest { seq });
+    }
+    if !is_utc_timestamp(&event.timestamp_utc) {
+        return Err(TransferChainError::InvalidTimestamp { seq });
+    }
+    if event.clock_source.trim().is_empty() {
+        return Err(TransferChainError::BlankClockSource { seq });
+    }
+    validate_metadata(seq, event.stage, &event.metadata)
+}
+
+fn validate_metadata(
+    seq: u64,
+    stage: TransferStage,
+    metadata: &TransferMetadata,
+) -> Result<(), TransferChainError> {
+    let unexpected = |field| TransferChainError::UnexpectedMetadata { seq, stage, field };
+
+    if stage == TransferStage::Verdict {
+        match metadata.verdict_scope {
+            None => return Err(TransferChainError::MissingVerdictScope { seq }),
+            Some(VerdictScope::Partial)
+                if !metadata
+                    .file_size_bytes
+                    .is_some_and(|size| size > PARTIAL_VERDICT_THRESHOLD_BYTES) =>
+            {
+                return Err(TransferChainError::InvalidPartialVerdict { seq });
+            }
+            Some(_) => {}
+        }
+    } else if metadata.verdict_scope.is_some() {
+        return Err(unexpected("verdict_scope"));
+    }
+
+    if stage == TransferStage::Approval {
+        if !metadata
+            .approver
+            .as_deref()
+            .is_some_and(|approver| !approver.trim().is_empty())
+        {
+            return Err(TransferChainError::MissingApprover { seq });
+        }
+    } else if metadata.approver.is_some() {
+        return Err(unexpected("approver"));
+    }
+
+    if stage == TransferStage::Release {
+        if metadata.release_mode != Some(ReleaseMode::Pull) {
+            return Err(TransferChainError::InvalidReleaseMode { seq });
+        }
+    } else if metadata.release_mode.is_some() {
+        return Err(unexpected("release_mode"));
+    }
+
+    Ok(())
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == SHA256_HEX_LEN
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_utc_timestamp(value: &str) -> bool {
+    value.ends_with('Z') && DateTime::parse_from_rfc3339(value).is_ok()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = String::with_capacity(SHA256_HEX_LEN);
+    for byte in Sha256::digest(bytes) {
+        hex.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        hex.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    hex
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TRANSFER: &str = "transfer-1";
+    const LARGE_FILE_BYTES: u64 = 3 * 1024 * 1024 * 1024;
+
+    /// In-place edit applied to one event of a valid chain.
+    type Tamper = fn(&mut TransferAuditEvent);
+
+    fn file_digest() -> String {
+        sha256_hex(b"file content")
+    }
+
+    fn sized() -> TransferMetadata {
+        TransferMetadata {
+            file_size_bytes: Some(LARGE_FILE_BYTES),
+            ..TransferMetadata::default()
+        }
+    }
+
+    /// Deposit -> Scan -> Verdict(Partial, 3 GiB) -> Quarantine -> Approval -> Release(Pull).
+    fn lifecycle() -> TransferAuditJournal {
+        let file = file_digest();
+        let mut journal = TransferAuditJournal::new(CLOCK_SOURCE_NTP_UTC);
+        journal
+            .append(TRANSFER, TransferStage::Deposit, &file, sized())
+            .unwrap();
+        journal
+            .append(TRANSFER, TransferStage::Scan, &file, sized())
+            .unwrap();
+        journal
+            .append(
+                TRANSFER,
+                TransferStage::Verdict,
+                &file,
+                TransferMetadata {
+                    verdict_scope: Some(VerdictScope::Partial),
+                    ..sized()
+                },
+            )
+            .unwrap();
+        journal
+            .append(
+                TRANSFER,
+                TransferStage::Quarantine,
+                &file,
+                TransferMetadata::default(),
+            )
+            .unwrap();
+        journal
+            .append(
+                TRANSFER,
+                TransferStage::Approval,
+                &file,
+                TransferMetadata {
+                    approver: Some("reviewer-a".into()),
+                    ..TransferMetadata::default()
+                },
+            )
+            .unwrap();
+        journal
+            .append(
+                TRANSFER,
+                TransferStage::Release,
+                &file,
+                TransferMetadata {
+                    release_mode: Some(ReleaseMode::Pull),
+                    ..TransferMetadata::default()
+                },
+            )
+            .unwrap();
+        journal
+    }
+
+    fn chain() -> Vec<TransferAuditEvent> {
+        lifecycle().events().to_vec()
+    }
+
+    /// Recompute `event_hash` after an edit, as a writer forging an event would.
+    fn reseal(event: &mut TransferAuditEvent) {
+        event.event_hash = event.compute_hash();
+    }
+
+    #[test]
+    fn full_lifecycle_chain_verifies() {
+        let journal = lifecycle();
+        let events = journal.events();
+
+        let stages: Vec<_> = events.iter().map(|event| event.stage).collect();
+        assert_eq!(
+            stages,
+            [
+                TransferStage::Deposit,
+                TransferStage::Scan,
+                TransferStage::Verdict,
+                TransferStage::Quarantine,
+                TransferStage::Approval,
+                TransferStage::Release,
+            ]
+        );
+        assert_eq!(events[0].prev_hash, "0".repeat(64));
+        for (index, event) in events.iter().enumerate() {
+            assert_eq!(event.seq, index as u64 + 1);
+            assert!(is_sha256_hex(&event.event_hash));
+            assert!(is_utc_timestamp(&event.timestamp_utc));
+            assert_eq!(event.clock_source, CLOCK_SOURCE_NTP_UTC);
+            if index > 0 {
+                assert_eq!(event.prev_hash, events[index - 1].event_hash);
+            }
+        }
+        let verdict = &events[2].metadata;
+        assert_eq!(verdict.verdict_scope, Some(VerdictScope::Partial));
+        assert!(verdict.file_size_bytes.unwrap() > PARTIAL_VERDICT_THRESHOLD_BYTES);
+        assert_eq!(events[5].metadata.release_mode, Some(ReleaseMode::Pull));
+        assert_eq!(journal.head_hash(), Some(events[5].event_hash.as_str()));
+        assert_eq!(journal.verify(), Ok(()));
+        assert_eq!(verify_transfer_chain(events), Ok(()));
+    }
+
+    #[test]
+    fn tampered_fields_are_detected() {
+        let cases: [(usize, Tamper); 7] = [
+            (0, |event| event.transfer_id = "transfer-2".into()),
+            (1, |event| event.file_sha256 = sha256_hex(b"other content")),
+            (2, |event| {
+                event.metadata.verdict_scope = Some(VerdictScope::Complete)
+            }),
+            (2, |event| {
+                event.metadata.file_size_bytes = Some(LARGE_FILE_BYTES + 1)
+            }),
+            (3, |event| {
+                event.timestamp_utc = "2020-01-01T00:00:00.000000Z".into()
+            }),
+            (4, |event| {
+                event.metadata.approver = Some("reviewer-b".into())
+            }),
+            (5, |event| {
+                event.clock_source = CLOCK_SOURCE_SYSTEM_UTC.into()
+            }),
+        ];
+        for (index, tamper) in cases {
+            let mut events = chain();
+            tamper(&mut events[index]);
+            assert_eq!(
+                verify_transfer_chain(&events),
+                Err(TransferChainError::HashMismatch {
+                    seq: index as u64 + 1
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn resealed_tampered_event_breaks_the_next_link() {
+        let mut events = chain();
+        events[1].metadata.file_size_bytes = Some(1);
+        reseal(&mut events[1]);
+        assert_eq!(
+            verify_transfer_chain(&events),
+            Err(TransferChainError::BrokenLink { seq: 3 })
+        );
+    }
+
+    #[test]
+    fn tampered_event_hash_is_detected() {
+        let mut events = chain();
+        events[3].event_hash = sha256_hex(b"forged");
+        assert_eq!(
+            verify_transfer_chain(&events),
+            Err(TransferChainError::HashMismatch { seq: 4 })
+        );
+
+        let mut events = chain();
+        events[5].event_hash = events[5].event_hash.to_uppercase();
+        assert_eq!(
+            verify_transfer_chain(&events),
+            Err(TransferChainError::HashMismatch { seq: 6 })
+        );
+    }
+
+    #[test]
+    fn tampered_prev_hash_is_detected() {
+        let mut events = chain();
+        events[3].prev_hash = sha256_hex(b"forged");
+        assert_eq!(
+            verify_transfer_chain(&events),
+            Err(TransferChainError::BrokenLink { seq: 4 })
+        );
+
+        // Resealing the event does not repair the link.
+        reseal(&mut events[3]);
+        assert_eq!(
+            verify_transfer_chain(&events),
+            Err(TransferChainError::BrokenLink { seq: 4 })
+        );
+    }
+
+    #[test]
+    fn wrong_genesis_prev_hash_is_detected() {
+        let mut events = chain();
+        events[0].prev_hash = sha256_hex(b"forged");
+        reseal(&mut events[0]);
+        assert_eq!(
+            verify_transfer_chain(&events),
+            Err(TransferChainError::InvalidGenesis { seq: 1 })
+        );
+    }
+
+    #[test]
+    fn deleted_event_is_detected_as_a_sequence_gap() {
+        let mut events = chain();
+        events.remove(2);
+        assert_eq!(
+            verify_transfer_chain(&events),
+            Err(TransferChainError::OutOfSequence {
+                expected: 3,
+                found: 4
+            })
+        );
+
+        let mut events = chain();
+        events.remove(0);
+        assert_eq!(
+            verify_transfer_chain(&events),
+            Err(TransferChainError::OutOfSequence {
+                expected: 1,
+                found: 2
+            })
+        );
+    }
+
+    #[test]
+    fn renumbering_after_deletion_still_breaks_the_link() {
+        let mut events = chain();
+        events.remove(2);
+        for event in &mut events[2..] {
+            event.seq -= 1;
+            reseal(event);
+        }
+        assert_eq!(
+            verify_transfer_chain(&events),
+            Err(TransferChainError::BrokenLink { seq: 3 })
+        );
+    }
+
+    #[test]
+    fn reordered_events_are_detected() {
+        let mut events = chain();
+        events.swap(1, 2);
+        assert_eq!(
+            verify_transfer_chain(&events),
+            Err(TransferChainError::OutOfSequence {
+                expected: 2,
+                found: 3
+            })
+        );
+    }
+
+    #[test]
+    fn empty_chain_is_rejected() {
+        assert_eq!(
+            verify_transfer_chain(&[]),
+            Err(TransferChainError::EmptyChain)
+        );
+        assert_eq!(
+            TransferAuditJournal::new(CLOCK_SOURCE_SYSTEM_UTC).verify(),
+            Err(TransferChainError::EmptyChain)
+        );
+    }
+
+    #[test]
+    fn verifier_rejects_invalid_timestamps_and_blank_clock_source() {
+        for timestamp in [
+            "2026-12-20T10:00:00+02:00",
+            "2026-12-20T10:00:00+00:00",
+            "2026-12-20T10:00:00",
+            "2026-13-20T10:00:00Z",
+            "not a timestamp",
+            "",
+        ] {
+            let mut events = chain();
+            events[2].timestamp_utc = timestamp.into();
+            reseal(&mut events[2]);
+            assert_eq!(
+                verify_transfer_chain(&events),
+                Err(TransferChainError::InvalidTimestamp { seq: 3 }),
+                "{timestamp:?}"
+            );
+        }
+
+        for clock_source in ["", "   "] {
+            let mut events = chain();
+            events[4].clock_source = clock_source.into();
+            reseal(&mut events[4]);
+            assert_eq!(
+                verify_transfer_chain(&events),
+                Err(TransferChainError::BlankClockSource { seq: 5 })
+            );
+        }
+    }
+
+    #[test]
+    fn verifier_rechecks_field_rules_on_resealed_events() {
+        let cases: [(usize, Tamper, TransferChainError); 4] = [
+            (
+                0,
+                |event| event.file_sha256 = event.file_sha256.to_uppercase(),
+                TransferChainError::InvalidFileDigest { seq: 1 },
+            ),
+            (
+                2,
+                |event| event.metadata.file_size_bytes = Some(PARTIAL_VERDICT_THRESHOLD_BYTES),
+                TransferChainError::InvalidPartialVerdict { seq: 3 },
+            ),
+            (
+                4,
+                |event| event.metadata.approver = None,
+                TransferChainError::MissingApprover { seq: 5 },
+            ),
+            (
+                5,
+                |event| event.metadata.release_mode = None,
+                TransferChainError::InvalidReleaseMode { seq: 6 },
+            ),
+        ];
+        for (index, tamper, expected) in cases {
+            let mut events = chain();
+            tamper(&mut events[index]);
+            reseal(&mut events[index]);
+            assert_eq!(verify_transfer_chain(&events), Err(expected));
+        }
+    }
+
+    #[test]
+    fn journal_rejects_invalid_events_without_changing_the_chain() {
+        let file = file_digest();
+        let mut journal = TransferAuditJournal::new(CLOCK_SOURCE_SYSTEM_UTC);
+        journal
+            .append(TRANSFER, TransferStage::Deposit, &file, sized())
+            .unwrap();
+        let head = journal.head_hash().unwrap().to_owned();
+
+        let cases = [
+            (
+                TransferStage::Scan,
+                file.to_uppercase(),
+                sized(),
+                TransferChainError::InvalidFileDigest { seq: 2 },
+            ),
+            (
+                TransferStage::Scan,
+                file[..63].to_owned(),
+                sized(),
+                TransferChainError::InvalidFileDigest { seq: 2 },
+            ),
+            (
+                TransferStage::Verdict,
+                file.clone(),
+                sized(),
+                TransferChainError::MissingVerdictScope { seq: 2 },
+            ),
+            (
+                TransferStage::Verdict,
+                file.clone(),
+                TransferMetadata {
+                    verdict_scope: Some(VerdictScope::Partial),
+                    file_size_bytes: Some(PARTIAL_VERDICT_THRESHOLD_BYTES),
+                    ..TransferMetadata::default()
+                },
+                TransferChainError::InvalidPartialVerdict { seq: 2 },
+            ),
+            (
+                TransferStage::Verdict,
+                file.clone(),
+                TransferMetadata {
+                    verdict_scope: Some(VerdictScope::Partial),
+                    ..TransferMetadata::default()
+                },
+                TransferChainError::InvalidPartialVerdict { seq: 2 },
+            ),
+            (
+                TransferStage::Approval,
+                file.clone(),
+                TransferMetadata::default(),
+                TransferChainError::MissingApprover { seq: 2 },
+            ),
+            (
+                TransferStage::Approval,
+                file.clone(),
+                TransferMetadata {
+                    approver: Some("  ".into()),
+                    ..TransferMetadata::default()
+                },
+                TransferChainError::MissingApprover { seq: 2 },
+            ),
+            (
+                TransferStage::Release,
+                file.clone(),
+                TransferMetadata::default(),
+                TransferChainError::InvalidReleaseMode { seq: 2 },
+            ),
+            (
+                TransferStage::Scan,
+                file.clone(),
+                TransferMetadata {
+                    approver: Some("reviewer-a".into()),
+                    ..TransferMetadata::default()
+                },
+                TransferChainError::UnexpectedMetadata {
+                    seq: 2,
+                    stage: TransferStage::Scan,
+                    field: "approver",
+                },
+            ),
+            (
+                TransferStage::Quarantine,
+                file.clone(),
+                TransferMetadata {
+                    release_mode: Some(ReleaseMode::Pull),
+                    ..TransferMetadata::default()
+                },
+                TransferChainError::UnexpectedMetadata {
+                    seq: 2,
+                    stage: TransferStage::Quarantine,
+                    field: "release_mode",
+                },
+            ),
+            (
+                TransferStage::Deposit,
+                file.clone(),
+                TransferMetadata {
+                    verdict_scope: Some(VerdictScope::Complete),
+                    ..TransferMetadata::default()
+                },
+                TransferChainError::UnexpectedMetadata {
+                    seq: 2,
+                    stage: TransferStage::Deposit,
+                    field: "verdict_scope",
+                },
+            ),
+        ];
+        for (stage, digest, metadata, expected) in cases {
+            assert_eq!(
+                journal.append(TRANSFER, stage, digest, metadata),
+                Err(expected)
+            );
+        }
+        assert_eq!(
+            journal.append(" ", TransferStage::Scan, &file, sized()),
+            Err(TransferChainError::BlankTransferId { seq: 2 })
+        );
+
+        assert_eq!(journal.events().len(), 1);
+        assert_eq!(journal.head_hash(), Some(head.as_str()));
+
+        // A complete verdict needs no size, and the chain resumes at seq 2.
+        let verdict = journal
+            .append(
+                TRANSFER,
+                TransferStage::Verdict,
+                &file,
+                TransferMetadata {
+                    verdict_scope: Some(VerdictScope::Complete),
+                    ..TransferMetadata::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            (verdict.seq, verdict.prev_hash.as_str()),
+            (2, head.as_str())
+        );
+        assert_eq!(journal.verify(), Ok(()));
+    }
+
+    #[test]
+    fn journal_rejects_a_blank_clock_source() {
+        let mut journal = TransferAuditJournal::new(" ");
+        assert_eq!(
+            journal.append(TRANSFER, TransferStage::Deposit, file_digest(), sized()),
+            Err(TransferChainError::BlankClockSource { seq: 1 })
+        );
+        assert!(journal.events().is_empty());
+    }
+
+    #[test]
+    fn canonical_form_is_pinned() {
+        let file = file_digest();
+        let timestamp = DateTime::parse_from_rfc3339("2026-12-20T08:30:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut journal = TransferAuditJournal::new(CLOCK_SOURCE_SYSTEM_UTC);
+        let event = journal
+            .append_at(
+                TRANSFER,
+                TransferStage::Deposit,
+                &file,
+                TransferMetadata {
+                    file_size_bytes: Some(1024),
+                    ..TransferMetadata::default()
+                },
+                timestamp,
+            )
+            .unwrap();
+
+        let genesis = genesis_prev_hash();
+        let expected = format!(
+            concat!(
+                r#"{{"clock_source":"system-utc","file_sha256":"{file}","#,
+                r#""metadata":{{"approver":null,"file_size_bytes":1024,"#,
+                r#""release_mode":null,"verdict_scope":null}},"#,
+                r#""prev_hash":"{genesis}","seq":1,"stage":"deposit","#,
+                r#""timestamp_utc":"2026-12-20T08:30:00.000000Z","transfer_id":"transfer-1"}}"#,
+            ),
+            file = file,
+            genesis = genesis,
+        );
+        assert_eq!(event.canonical_json(), expected);
+        assert_eq!(event.event_hash, sha256_hex(expected.as_bytes()));
+    }
+
+    #[test]
+    fn stored_chain_verifies_after_a_json_round_trip() {
+        let events = chain();
+        let stored = serde_json::to_string(&events).unwrap();
+        let loaded: Vec<TransferAuditEvent> = serde_json::from_str(&stored).unwrap();
+        assert_eq!(loaded, events);
+        assert_eq!(verify_transfer_chain(&loaded), Ok(()));
+
+        let mut value = serde_json::to_value(&events[5]).unwrap();
+        value["metadata"]["release_mode"] = "push".into();
+        assert!(serde_json::from_value::<TransferAuditEvent>(value).is_err());
+
+        let mut value = serde_json::to_value(&events[0]).unwrap();
+        value["unhashed"] = true.into();
+        assert!(serde_json::from_value::<TransferAuditEvent>(value).is_err());
+    }
+}

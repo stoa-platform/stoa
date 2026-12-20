@@ -50,6 +50,11 @@ def _run_gh(args: list[str]) -> str:
     return result.stdout
 
 
+def _describe_failure(operation: str, exc: BaseException) -> str:
+    status = getattr(exc, "code", None) or getattr(exc, "returncode", None) or "none"
+    return f"operation={operation} error_type={type(exc).__name__} status={status}"  # never str(exc)
+
+
 def _gh_pr_list(search_term: str) -> list[dict[str, Any]]:
     raw = _run_gh(
         [
@@ -69,9 +74,9 @@ def _gh_pr_list(search_term: str) -> list[dict[str, Any]]:
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise ValueError(f"gh pr list returned non-JSON: {raw!r}") from exc
+        raise ValueError("gh pr list returned non-JSON") from exc
     if not isinstance(parsed, list):
-        raise ValueError(f"gh pr list returned non-array: {raw!r}")
+        raise ValueError("gh pr list returned non-array")
     return parsed
 
 
@@ -136,17 +141,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     try:
         result = find_pr(args.issue_number, args.ticket_id)
-    except FileNotFoundError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
-    except subprocess.CalledProcessError as exc:
-        print(
-            f"error: gh failed with exit {exc.returncode}: {exc.stderr}",
-            file=sys.stderr,
-        )
-        return 1
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    except (OSError, subprocess.CalledProcessError, ValueError) as exc:  # never echo gh output
+        print(f"error: {_describe_failure('gh_pr_list', exc)}", file=sys.stderr)
         return 1
     print(json.dumps(result, separators=(",", ":")))
     return 0

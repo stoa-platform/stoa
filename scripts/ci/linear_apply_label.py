@@ -42,7 +42,6 @@ import argparse
 import json
 import os
 import sys
-import urllib.error
 import urllib.request
 from typing import Any
 
@@ -72,10 +71,15 @@ def _graphql(query: str, variables: dict[str, Any], api_key: str, *, timeout: in
     try:
         parsed = json.loads(body)
     except json.JSONDecodeError as exc:
-        raise ValueError(f"Linear returned non-JSON: {body!r}") from exc
+        raise ValueError("Linear returned non-JSON") from exc
     if parsed.get("errors"):
-        raise ValueError(f"GraphQL errors: {parsed['errors']}")
+        raise ValueError("Linear returned GraphQL errors")
     return parsed.get("data", {})
+
+
+def _describe_failure(operation: str, exc: BaseException) -> str:
+    status = getattr(exc, "code", None) or getattr(exc, "returncode", None) or "none"
+    return f"operation={operation} error_type={type(exc).__name__} status={status}"  # never str(exc)
 
 
 def _find_issue_id(ticket_id: str, api_key: str) -> str | None:
@@ -187,7 +191,7 @@ def apply_label_and_comment(
         try:
             base_result["comment_posted"] = _create_comment(issue_id, comment_body, api_key)
         except ValueError as exc:
-            print(f"warning: commentCreate failed: {exc}", file=sys.stderr)
+            print(f"warning: commentCreate failed {_describe_failure('comment_create', exc)}", file=sys.stderr)
 
     return base_result
 
@@ -227,8 +231,8 @@ def main(argv: list[str] | None = None) -> int:
         result = apply_label_and_comment(
             args.ticket_id, args.namespace, score, args.comment_body, api_key
         )
-    except (urllib.error.URLError, ValueError) as exc:
-        print(f"error: Linear sync failed: {exc}", file=sys.stderr)
+    except (OSError, ValueError) as exc:  # URLError and timeouts are OSError
+        print(f"error: Linear sync failed {_describe_failure('linear_sync', exc)}", file=sys.stderr)
         return 1
 
     print(json.dumps(result, separators=(",", ":")))

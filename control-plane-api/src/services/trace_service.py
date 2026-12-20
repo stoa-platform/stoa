@@ -210,58 +210,17 @@ class TraceService:
         """
         since = datetime.now(UTC) - timedelta(days=days)
 
-        base_filter = [
-            PipelineTraceDB.trigger_type == "ai-session",
-            PipelineTraceDB.created_at >= since,
-        ]
+        session_filters = [PipelineTraceDB.trigger_type == "ai-session"]
         if worker:
-            base_filter.append(PipelineTraceDB.trigger_source == worker)
+            session_filters.append(PipelineTraceDB.trigger_source == worker)
         if tenant_id:
-            base_filter.append(PipelineTraceDB.tenant_id == tenant_id)
+            session_filters.append(PipelineTraceDB.tenant_id == tenant_id)
 
-        # Total sessions
-        total_result = await self.session.execute(select(func.count(PipelineTraceDB.id)).where(*base_filter))
-        total_sessions = total_result.scalar() or 0
-
-        if total_sessions == 0:
-            return {
-                "days": days,
-                "totals": {
-                    "sessions": 0,
-                    "total_duration_ms": 0,
-                    "avg_duration_ms": 0,
-                    "success_count": 0,
-                    "success_rate": 0,
-                    "total_cost_usd": 0,
-                    "total_tokens": 0,
-                    "avg_cost_per_session": 0,
-                },
-                "workers": [],
-                "daily": [],
-            }
+        base_filter = [*session_filters, PipelineTraceDB.created_at >= since]
 
         # Fetch all matching traces for cost/token extraction
         all_traces_result = await self.session.execute(select(PipelineTraceDB).where(*base_filter))
         all_traces = list(all_traces_result.scalars().all())
-
-        # Totals
-        agg_result = await self.session.execute(
-            select(
-                func.count(PipelineTraceDB.id),
-                func.sum(PipelineTraceDB.total_duration_ms),
-                func.avg(PipelineTraceDB.total_duration_ms),
-            ).where(*base_filter)
-        )
-        row = agg_result.one()
-        total_count = row[0] or 0
-        total_duration = row[1] or 0
-        avg_duration = row[2] or 0
-
-        success_result = await self.session.execute(
-            select(func.count(PipelineTraceDB.id)).where(*base_filter, PipelineTraceDB.status == TraceStatusDB.SUCCESS)
-        )
-        success_count = success_result.scalar() or 0
-        success_rate = round(success_count / total_count * 100, 1) if total_count > 0 else 0
 
         # Aggregate cost/token data from session-summary steps
         total_cost = 0.0
@@ -297,8 +256,6 @@ class TraceService:
                 daily_cost_map[day_str]["cost"] += cost or 0
                 daily_cost_map[day_str]["tokens"] += tokens or 0
 
-        avg_cost = round(total_cost / total_count, 2) if total_count > 0 else 0
-
         # By-model aggregation (CAB-1692)
         model_map: dict[str, dict] = {}
         for trace in all_traces:
@@ -323,15 +280,10 @@ class TraceService:
         # Week-over-week cost delta (CAB-1693)
         prev_since = since - timedelta(days=days)
         prev_filter = [
-            PipelineTraceDB.trigger_type == "ai-session",
+            *session_filters,
             PipelineTraceDB.created_at >= prev_since,
             PipelineTraceDB.created_at < since,
         ]
-        if worker:
-            prev_filter.append(PipelineTraceDB.trigger_source == worker)
-        if tenant_id:
-            prev_filter.append(PipelineTraceDB.tenant_id == tenant_id)
-
         prev_traces_result = await self.session.execute(select(PipelineTraceDB).where(*prev_filter))
         prev_traces = list(prev_traces_result.scalars().all())
 
@@ -342,9 +294,51 @@ class TraceService:
             prev_cost += (meta.get("cost_usd", 0) if meta else 0) or 0
             prev_tokens += (meta.get("total_tokens", 0) if meta else 0) or 0
 
-        cost_delta_usd = round(total_cost - prev_cost, 2)
-        cost_delta_pct = round((total_cost - prev_cost) / prev_cost * 100, 1) if prev_cost > 0 else 0.0
-        tokens_delta = total_tokens - prev_tokens
+        deltas = {
+            "cost_delta_usd": round(total_cost - prev_cost, 2),
+            "cost_delta_pct": round((total_cost - prev_cost) / prev_cost * 100, 1) if prev_cost > 0 else 0.0,
+            "tokens_delta": total_tokens - prev_tokens,
+            "prev_cost_usd": round(prev_cost, 2),
+        }
+
+        if not all_traces:
+            return {
+                "days": days,
+                "totals": {
+                    "sessions": 0,
+                    "total_duration_ms": 0,
+                    "avg_duration_ms": 0,
+                    "success_count": 0,
+                    "success_rate": 0,
+                    "total_cost_usd": 0,
+                    "total_tokens": 0,
+                    "avg_cost_per_session": 0,
+                    **deltas,
+                },
+                "by_model": [],
+                "workers": [],
+                "daily": [],
+            }
+
+        # Totals
+        agg_result = await self.session.execute(
+            select(
+                func.count(PipelineTraceDB.id),
+                func.sum(PipelineTraceDB.total_duration_ms),
+                func.avg(PipelineTraceDB.total_duration_ms),
+            ).where(*base_filter)
+        )
+        row = agg_result.one()
+        total_count = row[0] or 0
+        total_duration = row[1] or 0
+        avg_duration = row[2] or 0
+
+        success_result = await self.session.execute(
+            select(func.count(PipelineTraceDB.id)).where(*base_filter, PipelineTraceDB.status == TraceStatusDB.SUCCESS)
+        )
+        success_count = success_result.scalar() or 0
+        success_rate = round(success_count / total_count * 100, 1) if total_count > 0 else 0
+        avg_cost = round(total_cost / total_count, 2) if total_count > 0 else 0
 
         # Per-worker stats
         worker_result = await self.session.execute(
@@ -421,10 +415,7 @@ class TraceService:
                 "total_cost_usd": round(total_cost, 2),
                 "total_tokens": total_tokens,
                 "avg_cost_per_session": avg_cost,
-                "cost_delta_usd": cost_delta_usd,
-                "cost_delta_pct": cost_delta_pct,
-                "tokens_delta": tokens_delta,
-                "prev_cost_usd": round(prev_cost, 2),
+                **deltas,
             },
             "by_model": by_model,
             "workers": workers,
@@ -545,19 +536,19 @@ class TraceService:
         metrics = (
             "# HELP hegemon_cost_usd_total Total Hegemon AI session cost in USD\n"
             "# TYPE hegemon_cost_usd_total gauge\n"
-            f'hegemon_cost_usd_total {totals["total_cost_usd"]}\n'
+            f"hegemon_cost_usd_total {totals['total_cost_usd']}\n"
             "# HELP hegemon_tokens_total Total tokens consumed by Hegemon sessions\n"
             "# TYPE hegemon_tokens_total gauge\n"
-            f'hegemon_tokens_total {totals["total_tokens"]}\n'
+            f"hegemon_tokens_total {totals['total_tokens']}\n"
             "# HELP hegemon_sessions_total Total Hegemon sessions today\n"
             "# TYPE hegemon_sessions_total gauge\n"
-            f'hegemon_sessions_total {totals["sessions"]}\n'
+            f"hegemon_sessions_total {totals['sessions']}\n"
             "# HELP hegemon_cost_per_session_usd Average cost per session\n"
             "# TYPE hegemon_cost_per_session_usd gauge\n"
-            f'hegemon_cost_per_session_usd {totals["avg_cost_per_session"]}\n'
+            f"hegemon_cost_per_session_usd {totals['avg_cost_per_session']}\n"
             "# HELP hegemon_success_rate Success rate percentage\n"
             "# TYPE hegemon_success_rate gauge\n"
-            f'hegemon_success_rate {totals["success_rate"]}\n'
+            f"hegemon_success_rate {totals['success_rate']}\n"
         )
 
         # Per-worker metrics (CAB-1695)

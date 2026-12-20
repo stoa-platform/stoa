@@ -622,6 +622,11 @@ export function ErrorSnapshots() {
     loadData();
   };
 
+  const handleFilterChange = (changes: ErrorSnapshotFilters) => {
+    setFilters((current) => ({ ...current, ...changes }));
+    setPage(1);
+  };
+
   const hasNext = page * pageSize < total;
 
   if (loading && snapshots.length === 0) {
@@ -717,10 +722,7 @@ export function ErrorSnapshots() {
             aria-label="Trigger"
             value={filters.trigger || ''}
             onChange={(e) =>
-              setFilters((f) => ({
-                ...f,
-                trigger: (e.target.value as SnapshotTrigger) || undefined,
-              }))
+              handleFilterChange({ trigger: (e.target.value as SnapshotTrigger) || undefined })
             }
             className="border border-neutral-300 dark:border-neutral-600 rounded-lg px-3 py-2 bg-white dark:bg-neutral-700 dark:text-white"
           >
@@ -736,12 +738,7 @@ export function ErrorSnapshots() {
           <select
             aria-label="Source"
             value={filters.source || ''}
-            onChange={(e) =>
-              setFilters((f) => ({
-                ...f,
-                source: e.target.value || undefined,
-              }))
-            }
+            onChange={(e) => handleFilterChange({ source: e.target.value || undefined })}
             className="border border-neutral-300 dark:border-neutral-600 rounded-lg px-3 py-2 bg-white dark:bg-neutral-700 dark:text-white"
           >
             <option value="">All Gateways</option>
@@ -757,10 +754,9 @@ export function ErrorSnapshots() {
             aria-label="Resolution status"
             value={filters.resolution_status || ''}
             onChange={(e) =>
-              setFilters((f) => ({
-                ...f,
+              handleFilterChange({
                 resolution_status: (e.target.value as SnapshotResolutionStatus) || undefined,
-              }))
+              })
             }
             className="border border-neutral-300 dark:border-neutral-600 rounded-lg px-3 py-2 bg-white dark:bg-neutral-700 dark:text-white"
           >

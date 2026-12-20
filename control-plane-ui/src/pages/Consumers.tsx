@@ -211,13 +211,19 @@ export function Consumers() {
     });
   }, []);
 
+  const allVisibleSelected =
+    paginatedConsumers.length > 0 && paginatedConsumers.every(({ id }) => selectedIds.has(id));
+
   const toggleAll = useCallback(() => {
-    if (selectedIds.size === paginatedConsumers.length) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(paginatedConsumers.map((c) => c.id)));
-    }
-  }, [selectedIds.size, paginatedConsumers]);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const { id } of paginatedConsumers) {
+        if (allVisibleSelected) next.delete(id);
+        else next.add(id);
+      }
+      return next;
+    });
+  }, [allVisibleSelected, paginatedConsumers]);
 
   const handleBulkRevoke = useCallback(async () => {
     const ids = Array.from(selectedIds);
@@ -437,10 +443,7 @@ export function Consumers() {
                     <input
                       aria-label="Select all displayed consumers"
                       type="checkbox"
-                      checked={
-                        paginatedConsumers.length > 0 &&
-                        selectedIds.size === paginatedConsumers.length
-                      }
+                      checked={allVisibleSelected}
                       onChange={toggleAll}
                       className="rounded border-neutral-300 dark:border-neutral-600"
                     />

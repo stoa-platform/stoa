@@ -235,6 +235,26 @@ func (c *Client) CreateMCPServer(name, displayName, description string) (string,
 	return result.ID, nil
 }
 
+// DeleteMCPServer deletes an MCP server by ID (CAB-3130)
+func (c *Client) DeleteMCPServer(id string) error {
+	resp, err := c.do("DELETE", fmt.Sprintf("/v1/admin/mcp/servers/%s", id), nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("mcp server %q not found", id)
+	}
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("API error (%d): %s", resp.StatusCode, string(body))
+	}
+
+	return nil
+}
+
 // AddToolToServer registers a tool on an existing MCP server
 func (c *Client) AddToolToServer(serverID string, name string, spec types.ToolSpec) error {
 	enabled := true

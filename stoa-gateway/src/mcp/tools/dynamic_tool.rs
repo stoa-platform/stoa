@@ -740,7 +740,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn logging_gw1_dynamic_tool_failures_keep_operation_status_duration() {
+    async fn regression_cab3101_dynamic_tool_failures_keep_operation_status_duration() {
         use crate::control_plane::tool_proxy::tests::{assert_timed, capture_logs, closed_url};
         use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
         let mock = MockServer::start().await;

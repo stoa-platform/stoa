@@ -306,7 +306,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn logging_gw1_grpc_failures_keep_operation_status_duration() {
+    async fn regression_cab3101_grpc_failures_keep_operation_status_duration() {
         use crate::control_plane::tool_proxy::tests::{assert_timed, capture_logs, closed_url};
         use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;

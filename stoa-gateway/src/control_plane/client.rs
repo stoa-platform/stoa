@@ -382,7 +382,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn logging_gw1_error_status_events_omit_remote_message() {
+    async fn regression_cab3101_error_status_events_omit_remote_message() {
         use crate::control_plane::tool_proxy::tests::{assert_timed, capture_logs};
         use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;

@@ -1698,7 +1698,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn logging_gw1_control_plane_failures_keep_operation_status_duration() {
+    async fn regression_cab3101_control_plane_failures_keep_operation_status_duration() {
         let server = MockServer::start().await;
         for (tool, status) in [("fail", 502), ("garbled", 200)] {
             let reply = ResponseTemplate::new(status).set_body_string("remote-body-marker");

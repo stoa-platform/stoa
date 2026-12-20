@@ -146,7 +146,8 @@ class LokiClient:
         query = f"{stream_selector} {line_filters}"
 
         entries = await self.query_range(query, start, end, limit=limit)
-        return self._format_call_entries(entries or [])
+        calls = self._format_call_entries(entries or [])
+        return sorted(calls, key=lambda call: call["timestamp"], reverse=True)
 
     async def get_recent_activity(
         self,

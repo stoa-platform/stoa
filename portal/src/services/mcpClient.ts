@@ -40,24 +40,31 @@ mcpClient.interceptors.response.use(
     if (error.response) {
       switch (error.response.status) {
         case 401:
-          console.warn('MCP: Unauthorized - authentication required for tool invocation');
+          console.warn(
+            'MCP: Unauthorized - authentication required for tool invocation',
+            error.response.status
+          );
           break;
         case 403:
-          console.warn('MCP: Forbidden - insufficient permissions');
+          console.warn('MCP: Forbidden - insufficient permissions', error.response.status);
           break;
         case 404:
-          console.warn('MCP: Tool not found');
+          console.warn('MCP: Tool not found', error.response.status);
           break;
         case 422:
-          console.warn('MCP: Invalid tool arguments');
+          console.warn('MCP: Invalid tool arguments', error.response.status);
           break;
         default:
-          console.error('MCP: Request failed', error.response.status);
+          if (typeof error.response.status === 'number') {
+            console.error('MCP: Request failed', error.response.status);
+          } else {
+            console.error('MCP: Request failed');
+          }
       }
     } else if (error.request) {
-      console.error('MCP: No response received', error.message);
+      console.error('MCP: No response received');
     } else {
-      console.error('MCP: Request setup error', error.message);
+      console.error('MCP: Request setup error');
     }
     return Promise.reject(error);
   }

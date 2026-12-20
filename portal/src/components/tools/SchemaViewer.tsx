@@ -262,8 +262,8 @@ export function SchemaViewer({
       await navigator.clipboard.writeText(JSON.stringify(schema, null, 2));
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch (err) {
-      console.error('Failed to copy schema:', err);
+    } catch {
+      console.error('Failed to copy schema');
     }
   };
 

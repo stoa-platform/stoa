@@ -1,0 +1,121 @@
+{
+  "name": "CAB-3138 PR Triage Draft",
+  "active": false,
+  "nodes": [
+    {
+      "id": "manual",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0],
+      "parameters": {}
+    },
+    {
+      "id": "fetch",
+      "name": "Fetch Open PRs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [220, 0],
+      "disabled": true,
+      "parameters": {
+        "method": "GET",
+        "url": "https://example.invalid/pulls?state=open",
+        "options": {}
+      }
+    },
+    {
+      "id": "sample",
+      "name": "Sample PRs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 0],
+      "parameters": {
+        "jsCode": "const prs = [\n  { number: 11, sha: 'aa11111', ci: 'passed', approved: true },\n  { number: 12, sha: 'bb22222', ci: 'pending' },\n  { number: 13, sha: 'cc33333', ci: 'failed' },\n  { number: 14, sha: 'dd44444', ci: 'passed', approved: false },\n  { number: 15, sha: 'ee55555', ci: 'passed', blocked: true },\n  { number: 16, sha: 'ff66666', ci: 'pending' }\n];\nconst seen = ['16:ff66666'];\nreturn [{ json: { prs, seen } }];"
+      }
+    },
+    {
+      "id": "empty",
+      "name": "Empty PR List?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [660, 0],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "zero-prs",
+              "leftValue": "={{ $json.prs.length }}",
+              "operator": { "type": "number", "operation": "equals" },
+              "rightValue": 0
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "stop",
+      "name": "Stop",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [880, -120],
+      "parameters": {}
+    },
+    {
+      "id": "classify",
+      "name": "Classify PRs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 120],
+      "parameters": {
+        "jsCode": "const allowed = [\"ready\", \"ci_pending\", \"ci_failed\", \"needs_review\", \"blocked\"];\nconst { prs, seen } = $input.first().json;\nfunction classify(pr) {\n  if (pr.blocked) return ['blocked', 'Resolve blocker'];\n  if (pr.ci === 'failed') return ['ci_failed', 'Check failed jobs'];\n  if (pr.ci !== 'passed') return ['ci_pending', 'Wait for checks'];\n  if (!pr.approved) return ['needs_review', 'Request review'];\n  return ['ready', 'Checks passed and approved'];\n}\nconst rows = prs.map(pr => {\n  const [status, report] = classify(pr);\n  if (!allowed.includes(status)) throw new Error('Unknown PR status');\n  return { PR: pr.number, SHA: pr.sha, status, report };\n});\nreturn [{ json: { rows, seen } }];"
+      }
+    },
+    {
+      "id": "dedup",
+      "name": "Filter Unseen PRs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 120],
+      "parameters": {
+        "jsCode": "const { rows, seen } = $input.first().json;\nconst keys = new Set(seen);\nconst fresh = [];\nfor (const row of rows) {\n  const key = `${row.PR}:${row.SHA}`;\n  if (keys.has(key)) continue;\n  keys.add(key);\n  fresh.push({ json: row });\n}\nreturn fresh;"
+      }
+    },
+    {
+      "id": "summary",
+      "name": "Build Table and Wake-up",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1320, 120],
+      "parameters": {
+        "jsCode": "const table = $input.all().map(item => item.json);\nconst ready = table.filter(row => row.status === 'ready').length;\nconst wakeUp = `Review the PR table. ${table.length} new, ${ready} ready.`;\nreturn [{ json: { table, wakeUp } }];"
+      }
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{ "node": "Fetch Open PRs", "type": "main", "index": 0 }]]
+    },
+    "Fetch Open PRs": {
+      "main": [[{ "node": "Sample PRs", "type": "main", "index": 0 }]]
+    },
+    "Sample PRs": {
+      "main": [[{ "node": "Empty PR List?", "type": "main", "index": 0 }]]
+    },
+    "Empty PR List?": {
+      "main": [
+        [{ "node": "Stop", "type": "main", "index": 0 }],
+        [{ "node": "Classify PRs", "type": "main", "index": 0 }]
+      ]
+    },
+    "Classify PRs": {
+      "main": [[{ "node": "Filter Unseen PRs", "type": "main", "index": 0 }]]
+    },
+    "Filter Unseen PRs": {
+      "main": [[{ "node": "Build Table and Wake-up", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" }
+}

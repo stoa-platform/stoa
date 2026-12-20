@@ -149,6 +149,9 @@ render_config demo | jq -e --arg api_image "$api_image" --arg server_id "$server
     elif $gateway.environment.STOA_CONTRACT_STATE_PATH != "/run/stoa-uac-contracts.json"
       or any($gateway.volumes[] | select(.source == $contract_source); (.bind.create_host_path // false)) then
       error("The gateway must restore contracts from the prepared snapshot")
+    elif any(.["stoa-gateway", "stoa-gateway-staging"];
+      .environment.STOA_POC_OUTBOUND_ALLOWED_ORIGINS != "http://mock-backend:9090") then
+      error("Demo gateways must allow only the mock-backend origin for private outbound requests")
     elif users_of("demo-policy-signer") != ["control-plane-api", "demo-policy-init"]
       or users_of("demo-policy-gateway") != ["demo-policy-init", "stoa-gateway"]
       or users_of("demo-keycloak-import") != ["demo-policy-init", "keycloak"] then

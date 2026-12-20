@@ -52,7 +52,7 @@ def test_regression_cab3138_manual_read_only(workflow, nodes):
 def test_regression_cab3138_public_content(workflow):
     # Keep restricted words out of the source as well as the workflow.
     restricted = (
-        r"sto[a]-v2|chris[t]ophe|c[v]e|gh[s]a|vulnerabilit[y]|explo[i]t|"
+        r"sto[a]-v2|chris[t]ophe|c[v]e|gh[s]a|vul[n]erabilit[y]|explo[i]t|"
         r"aud[i]t|lea[k]|p[i]i|security\s+review"
     )
     sensitive = (

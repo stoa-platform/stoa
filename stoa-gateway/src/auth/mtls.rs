@@ -34,7 +34,7 @@ use crate::metrics;
 ///
 /// Stored in request extensions by Stage 1 (extraction middleware).
 /// Used by Stage 3 (binding verification) and downstream handlers.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ClientCertInfo {
     /// SHA-256 fingerprint (hex lowercase, 64 chars)
     pub fingerprint: String,
@@ -48,6 +48,12 @@ pub struct ClientCertInfo {
     pub not_before: Option<DateTime<Utc>>,
     /// Certificate validity end
     pub not_after: Option<DateTime<Utc>>,
+}
+
+impl std::fmt::Debug for ClientCertInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientCertInfo").finish_non_exhaustive()
+    }
 }
 
 // =============================================================================
@@ -407,10 +413,7 @@ pub async fn mtls_extraction_middleware(
                 // Check if any X-SSL-* headers are present from untrusted source
                 let has_ssl_headers = request.headers().get(&config.header_verify).is_some();
                 if has_ssl_headers {
-                    warn!(
-                        client_ip = %client_ip,
-                        "mTLS headers from untrusted proxy"
-                    );
+                    warn!(outcome = "failure", "mTLS headers from untrusted proxy");
                     stats.denied.fetch_add(1, Ordering::Relaxed);
                     metrics::record_mtls_validation("denied", "unknown");
                     return Err(MtlsError::untrusted_proxy());
@@ -506,7 +509,6 @@ pub async fn mtls_extraction_middleware(
         if expiry < &Utc::now() {
             let date_str = expiry.to_rfc3339();
             warn!(
-                cert_fingerprint = &fingerprint[..8],
                 not_after = %date_str,
                 "Client certificate expired"
             );
@@ -524,8 +526,7 @@ pub async fn mtls_extraction_middleware(
             .any(|allowed| allowed == &issuer_dn)
     {
         warn!(
-            cert_fingerprint = &fingerprint[..8],
-            issuer = %issuer_dn,
+            outcome = "failure",
             "Certificate issuer not in allowed list"
         );
         stats.denied.fetch_add(1, Ordering::Relaxed);
@@ -533,13 +534,7 @@ pub async fn mtls_extraction_middleware(
         return Err(MtlsError::issuer_denied());
     }
 
-    let truncated_fp = &fingerprint[..std::cmp::min(8, fingerprint.len())];
-    debug!(
-        cert_fingerprint = truncated_fp,
-        subject = %subject_dn,
-        issuer = %issuer_dn,
-        "mTLS certificate extracted"
-    );
+    debug!(outcome = "success", "mTLS certificate extracted");
 
     let cert_info = ClientCertInfo {
         fingerprint,
@@ -574,7 +569,7 @@ pub fn verify_binding(
         None => {
             if require_binding {
                 warn!(
-                    cert_fingerprint = &cert_info.fingerprint[..8],
+                    outcome = "failure",
                     "JWT missing cnf claim but binding required"
                 );
                 stats.denied.fetch_add(1, Ordering::Relaxed);
@@ -583,8 +578,8 @@ pub fn verify_binding(
             }
             // Not required: warn and continue
             info!(
-                cert_fingerprint = &cert_info.fingerprint[..8],
-                "JWT has no cnf claim, binding not required — continuing"
+                outcome = "skipped",
+                "Certificate binding skipped because the cnf claim is optional and absent"
             );
             stats.success.fetch_add(1, Ordering::Relaxed);
             metrics::record_mtls_binding_check("skipped");
@@ -594,29 +589,19 @@ pub fn verify_binding(
             // Compare: cert fingerprint (hex) vs cnf.x5t#S256 (base64url)
             match fingerprints_match(&cert_info.fingerprint, thumbprint) {
                 Ok(true) => {
-                    debug!(
-                        cert_fingerprint = &cert_info.fingerprint[..8],
-                        "Certificate-token binding verified"
-                    );
+                    debug!(outcome = "success", "Certificate-token binding verified");
                     stats.success.fetch_add(1, Ordering::Relaxed);
                     metrics::record_mtls_binding_check("match");
                     Ok(())
                 }
                 Ok(false) => {
-                    warn!(
-                        cert_fingerprint = &cert_info.fingerprint[..8],
-                        "Certificate-token binding MISMATCH"
-                    );
+                    warn!(outcome = "failure", "Certificate-token binding mismatch");
                     stats.mismatch.fetch_add(1, Ordering::Relaxed);
                     metrics::record_mtls_binding_check("mismatch");
                     Err(MtlsError::binding_mismatch())
                 }
                 Err(e) => {
-                    warn!(
-                        cert_fingerprint = &cert_info.fingerprint[..8],
-                        error = %e,
-                        "Fingerprint comparison error"
-                    );
+                    warn!(outcome = "failure", "Fingerprint comparison error");
                     stats.invalid.fetch_add(1, Ordering::Relaxed);
                     metrics::record_mtls_binding_check("error");
                     Err(MtlsError::cert_invalid(&e))
@@ -1178,5 +1163,43 @@ mod tests {
         });
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+}
+
+#[cfg(test)]
+mod logging_gw3 {
+    use super::*;
+    use crate::control_plane::tool_proxy::tests::capture_logs;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn certificate_decisions_omit_distinguished_names() {
+        let config = MtlsConfig {
+            enabled: true,
+            allowed_issuers: vec!["CN=fake-private-demo".into()],
+            ..Default::default()
+        };
+        let settings = config.clone();
+        let app = axum::Router::new()
+            .fallback(|| async { "ok" })
+            .layer(axum::middleware::from_fn(move |req, next| {
+                mtls_extraction_middleware(settings.clone(), Default::default(), req, next)
+            }));
+        for (ca, status, message) in [
+            ("demo", 200, "mTLS certificate extracted"),
+            ("other", 403, "Certificate issuer not in allowed list"),
+        ] {
+            let req = Request::get("/protected")
+                .header(&config.header_verify, "SUCCESS")
+                .header(&config.header_fingerprint, "00".repeat(32))
+                .header(&config.header_subject_dn, "CN=fake-private-subject")
+                .header(&config.header_issuer_dn, format!("CN=fake-private-{ca}"))
+                .body(Body::empty())
+                .unwrap();
+            let (result, logs) = capture_logs(app.clone().oneshot(req)).await;
+            assert_eq!(result.unwrap().status(), status);
+            assert!(logs.contains(message));
+            assert!(!logs.contains("fake-private"));
+        }
     }
 }

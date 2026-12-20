@@ -142,7 +142,6 @@ impl JwtValidator {
 
         debug!(
             alg = ?header.alg,
-            kid = ?header.kid,
             "Decoding JWT header"
         );
 
@@ -214,11 +213,7 @@ impl JwtValidator {
             }
         }
 
-        debug!(
-            sub = %claims.sub,
-            tenant = ?claims.tenant_id(),
-            "JWT validated successfully"
-        );
+        debug!(outcome = "success", "JWT validated successfully");
 
         Ok(claims)
     }
@@ -274,13 +269,19 @@ impl TokenExtractor {
 // =============================================================================
 
 /// A validated token with claims.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ValidatedToken {
     /// The original token string
     pub raw_token: String,
 
     /// The validated claims
     pub claims: Claims,
+}
+
+impl std::fmt::Debug for ValidatedToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ValidatedToken").finish_non_exhaustive()
+    }
 }
 
 impl ValidatedToken {

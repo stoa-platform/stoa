@@ -184,8 +184,8 @@ impl PolicyEngine {
         // Convert input to regorus Value
         let input_json = match serde_json::to_string(input) {
             Ok(j) => j,
-            Err(e) => {
-                error!(error = %e, "Failed to serialize policy input");
+            Err(_) => {
+                error!("Failed to serialize policy input");
                 return PolicyDecision::Deny {
                     reason: "Internal error: failed to serialize policy input".to_string(),
                 };
@@ -194,8 +194,8 @@ impl PolicyEngine {
 
         let input_value = match Value::from_json_str(&input_json) {
             Ok(v) => v,
-            Err(e) => {
-                error!(error = %e, "Failed to parse policy input as Value");
+            Err(_) => {
+                error!("Failed to parse policy input as Value");
                 return PolicyDecision::Deny {
                     reason: "Internal error: failed to parse policy input".to_string(),
                 };
@@ -216,7 +216,6 @@ impl PolicyEngine {
 
                 if allowed {
                     debug!(
-                        user = ?input.user_id,
                         tool = %input.tool_name,
                         action = %input.action,
                         "Policy evaluation: ALLOW"
@@ -226,17 +225,15 @@ impl PolicyEngine {
                     // Try to get denial reason
                     let reason = self.get_denial_reason(&mut engine, input);
                     debug!(
-                        user = ?input.user_id,
                         tool = %input.tool_name,
                         action = %input.action,
-                        reason = %reason,
                         "Policy evaluation: DENY"
                     );
                     PolicyDecision::Deny { reason }
                 }
             }
             Err(e) => {
-                error!(error = %e, "Policy evaluation failed");
+                error!("Policy evaluation failed");
                 PolicyDecision::Deny {
                     reason: format!("Policy evaluation error: {}", e),
                 }
@@ -611,5 +608,47 @@ mod tests {
         let input = make_input(Action::ViewAudit, vec!["stoa:audit"], vec![]);
         let decision = engine.evaluate(&input);
         assert!(decision.is_allowed());
+    }
+}
+
+#[cfg(test)]
+mod logging_gw3 {
+    use super::*;
+    use crate::control_plane::tool_proxy::tests::capture_logs;
+
+    #[tokio::test]
+    async fn regression_cab3103_accept_and_deny_logs_have_no_personal_values() {
+        // A custom policy may return caller data in its denial reason.
+        let engine = PolicyEngine::new(PolicyEngineConfig {
+            default_policy: r#"package stoa.authz
+                default allow := false
+                allow if { input.action == "Read" }
+                denial_reason := input.user_email
+            "#
+            .into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut input = PolicyInput::new(
+            Some("fake-private-subject".into()),
+            Some("fake-private@example.invalid".into()),
+            "demo".into(),
+            "catalog".into(),
+            Action::Read,
+            vec![],
+            vec![],
+        );
+        let (accepted, logs) = capture_logs(async { engine.evaluate(&input) }).await;
+        assert!(matches!(accepted, PolicyDecision::Allow));
+        assert!(logs.contains("Policy evaluation: ALLOW"));
+        assert!(!logs.contains("fake-private"));
+
+        input.action = "CreateApi".into();
+        let (denied, logs) = capture_logs(async { engine.evaluate(&input) }).await;
+        assert!(
+            matches!(denied, PolicyDecision::Deny { reason } if reason == "fake-private@example.invalid")
+        );
+        assert!(logs.contains("Policy evaluation: DENY"));
+        assert!(!logs.contains("fake-private"));
     }
 }

@@ -16,7 +16,9 @@ CASES += [(gateway_instance, "gwi", action) for action in ACTIONS]
 
 @pytest.mark.parametrize("module,kind,action", CASES)
 @pytest.mark.parametrize("delay", [30, 60])
-async def test_messages(module, kind, action, delay, httpx_mock, monkeypatch, caplog):
+async def test_regression_cab_3095_reconciliation_messages(
+    module, kind, action, delay, httpx_mock, monkeypatch, caplog
+):
     caplog.set_level(logging.DEBUG)
     client = ControlPlaneClient("https://sample.invalid", "")
     monkeypatch.setattr(module, "cp_client", client)
@@ -53,7 +55,7 @@ async def test_messages(module, kind, action, delay, httpx_mock, monkeypatch, ca
 
 
 @pytest.mark.parametrize("handler", [gateway_binding.on_gwb_update, gateway_instance.on_gwi_update])
-async def test_missing_id_delay(handler):
+async def test_regression_cab_3095_missing_id_delay(handler):
     with pytest.raises(kopf.TemporaryError) as caught:
         await handler(
             spec={},
@@ -69,7 +71,7 @@ async def test_missing_id_delay(handler):
     assert "sample" not in str(caught.value)
 
 
-def test_transport_warnings_kept(caplog):
+def test_regression_cab_3095_transport_warnings_kept(caplog):
     caplog.set_level(logging.DEBUG)
     for name in ("src.cp_client", "httpx", "httpcore.http11"):
         logging.getLogger(name).info("sample-detail")

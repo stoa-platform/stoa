@@ -18,6 +18,9 @@ export function logsPath(targetUrl?: string): string {
 /** Allowed hostnames for embedded iframe URLs. */
 const ALLOWED_HOSTS = ['grafana.gostoa.dev', 'prometheus.gostoa.dev', 'localhost'];
 
+/** Allowed schemes for absolute embed URLs (CAB-3118). */
+const ALLOWED_PROTOCOLS = ['https:', 'http:'];
+
 /** Allowed same-origin paths for observability embeds. */
 const ALLOWED_RELATIVE_PREFIXES = ['/grafana/', '/prometheus/'];
 
@@ -25,6 +28,7 @@ const ALLOWED_RELATIVE_PREFIXES = ['/grafana/', '/prometheus/'];
 export function isAllowedEmbedUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
+    if (!ALLOWED_PROTOCOLS.includes(parsed.protocol)) return false;
     return ALLOWED_HOSTS.some(
       (host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`)
     );

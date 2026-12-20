@@ -7,7 +7,8 @@
 //! and to its own content through `event_hash`: a lowercase hex SHA-256 of the
 //! canonical JSON form of every other field (object keys sorted, compact output).
 //! [`verify_transfer_chain`] re-derives every hash and re-checks every field rule
-//! without relying on the journal that produced the events.
+//! without relying on the journal that produced the events. Every event of a
+//! chain carries the `transfer_id` and `file_sha256` of the first event.
 //!
 //! The chain proves internal consistency only. A writer able to rewrite every
 //! event from some point onwards, or to drop trailing events, produces a chain
@@ -172,8 +173,18 @@ pub enum TransferChainError {
     SerializationFailed { seq: u64 },
     #[error("invalid transfer audit event on JSONL line {line}")]
     InvalidJsonLine { line: usize },
-    #[error("event {seq}: transfer_id differs from the first event")]
-    TransferIdMismatch { seq: u64 },
+    #[error("event {seq}: transfer_id {actual:?} differs from the first event's {expected:?}")]
+    TransferIdMismatch {
+        seq: u64,
+        expected: String,
+        actual: String,
+    },
+    #[error("event {seq}: file_sha256 {actual:?} differs from the first event's {expected:?}")]
+    FileSha256Mismatch {
+        seq: u64,
+        expected: String,
+        actual: String,
+    },
     #[error("transfer audit head hash does not match the expected hash")]
     HeadHashMismatch,
     #[error("transfer audit sequence out of order: expected {expected}, found {found}")]
@@ -214,7 +225,8 @@ pub enum TransferChainError {
 ///
 /// The journal assigns `seq`, `prev_hash`, `timestamp_utc`, `clock_source` and
 /// `event_hash` itself and rejects any event that [`verify_transfer_chain`]
-/// would reject. A rejected append leaves the chain unchanged.
+/// would reject. The first event fixes the `transfer_id` and `file_sha256` of
+/// the chain. A rejected append leaves the chain unchanged.
 #[derive(Clone, Debug)]
 pub struct TransferAuditJournal {
     clock_source: String,
@@ -271,6 +283,9 @@ impl TransferAuditJournal {
             event_hash: String::new(),
         };
         validate_fields(&event)?;
+        if let Some(first) = self.events.first() {
+            validate_identity(first, &event)?;
+        }
         event.event_hash = event.compute_hash();
         let index = self.events.len();
         self.events.push(event);
@@ -320,11 +335,6 @@ pub fn parse_transfer_jsonl(input: &str) -> Result<Vec<TransferAuditEvent>, Tran
         events.push(event);
     }
     verify_transfer_chain(&events)?;
-    for event in &events[1..] {
-        if event.transfer_id != events[0].transfer_id {
-            return Err(TransferChainError::TransferIdMismatch { seq: event.seq });
-        }
-    }
     Ok(events)
 }
 
@@ -356,12 +366,13 @@ pub fn genesis_prev_hash() -> String {
 /// Verify a transfer audit chain from its first event.
 ///
 /// For each event, in order: the sequence number, the link to the previous
-/// event, the field rules enforced by [`TransferAuditJournal`], then the
-/// recomputed `event_hash`. The first failure is returned.
+/// event, the field rules enforced by [`TransferAuditJournal`], the recomputed
+/// `event_hash`, then the `transfer_id` and `file_sha256` fixed by the first
+/// event. The first failure is returned.
 pub fn verify_transfer_chain(events: &[TransferAuditEvent]) -> Result<(), TransferChainError> {
-    if events.is_empty() {
+    let Some(first) = events.first() else {
         return Err(TransferChainError::EmptyChain);
-    }
+    };
     let genesis = genesis_prev_hash();
     let mut expected_prev: &str = &genesis;
     for (index, event) in events.iter().enumerate() {
@@ -385,7 +396,31 @@ pub fn verify_transfer_chain(events: &[TransferAuditEvent]) -> Result<(), Transf
         if event.compute_hash() != event.event_hash {
             return Err(TransferChainError::HashMismatch { seq });
         }
+        validate_identity(first, event)?;
         expected_prev = &event.event_hash;
+    }
+    Ok(())
+}
+
+/// Reject an event whose `transfer_id` or `file_sha256` differs from the first event's.
+fn validate_identity(
+    first: &TransferAuditEvent,
+    event: &TransferAuditEvent,
+) -> Result<(), TransferChainError> {
+    let seq = event.seq;
+    if event.transfer_id != first.transfer_id {
+        return Err(TransferChainError::TransferIdMismatch {
+            seq,
+            expected: first.transfer_id.clone(),
+            actual: event.transfer_id.clone(),
+        });
+    }
+    if event.file_sha256 != first.file_sha256 {
+        return Err(TransferChainError::FileSha256Mismatch {
+            seq,
+            expected: first.file_sha256.clone(),
+            actual: event.file_sha256.clone(),
+        });
     }
     Ok(())
 }
@@ -558,6 +593,16 @@ mod tests {
         event.event_hash = event.compute_hash();
     }
 
+    /// Reseal `events[from]` and relink every later event, as a writer
+    /// rewriting the chain from that point would.
+    fn reseal_from(events: &mut [TransferAuditEvent], from: usize) {
+        reseal(&mut events[from]);
+        for index in from + 1..events.len() {
+            events[index].prev_hash = events[index - 1].event_hash.clone();
+            reseal(&mut events[index]);
+        }
+    }
+
     #[test]
     fn regression_cab3149_lifecycle_round_trip() {
         let mut journal = lifecycle();
@@ -678,8 +723,111 @@ mod tests {
         reseal(last);
         assert_eq!(
             parse_transfer_jsonl(&journal.to_jsonl().unwrap()),
-            Err(TransferChainError::TransferIdMismatch { seq: 6 })
+            Err(TransferChainError::TransferIdMismatch {
+                seq: 6,
+                expected: TRANSFER.into(),
+                actual: "transfer-2".into(),
+            })
         );
+    }
+
+    #[test]
+    fn regression_cab3153_journal_rejects_mixed_transfer_identity() {
+        let file = file_digest();
+        let other_file = sha256_hex(b"other content");
+        let mut journal = TransferAuditJournal::new(CLOCK_SOURCE_NTP_UTC);
+        journal
+            .append(TRANSFER, TransferStage::Deposit, &file, sized())
+            .unwrap();
+        let head = journal.head_hash().unwrap().to_owned();
+
+        let cases = [
+            (
+                "transfer-2",
+                file.clone(),
+                TransferChainError::TransferIdMismatch {
+                    seq: 2,
+                    expected: TRANSFER.into(),
+                    actual: "transfer-2".into(),
+                },
+                r#"event 2: transfer_id "transfer-2" differs from the first event's "transfer-1""#
+                    .to_owned(),
+            ),
+            (
+                TRANSFER,
+                other_file.clone(),
+                TransferChainError::FileSha256Mismatch {
+                    seq: 2,
+                    expected: file.clone(),
+                    actual: other_file.clone(),
+                },
+                format!(
+                    "event 2: file_sha256 {other_file:?} differs from the first event's {file:?}"
+                ),
+            ),
+        ];
+        for (transfer_id, digest, expected, message) in cases {
+            let error = journal
+                .append(transfer_id, TransferStage::Scan, digest, sized())
+                .unwrap_err();
+            assert_eq!(error, expected);
+            assert_eq!(error.to_string(), message);
+            assert_eq!(journal.events().len(), 1);
+            assert_eq!(journal.head_hash(), Some(head.as_str()));
+        }
+
+        // An event that repeats the first event's identity resumes at seq 2.
+        let scan = journal
+            .append(TRANSFER, TransferStage::Scan, &file, sized())
+            .unwrap();
+        assert_eq!((scan.seq, scan.prev_hash.as_str()), (2, head.as_str()));
+        assert_eq!(journal.verify(), Ok(()));
+    }
+
+    #[test]
+    fn regression_cab3153_verifier_rejects_mixed_transfer_identity() {
+        let cases: [(Tamper, TransferChainError); 2] = [
+            (
+                |event| event.transfer_id = "transfer-2".into(),
+                TransferChainError::TransferIdMismatch {
+                    seq: 2,
+                    expected: TRANSFER.into(),
+                    actual: "transfer-2".into(),
+                },
+            ),
+            (
+                |event| event.file_sha256 = sha256_hex(b"other content"),
+                TransferChainError::FileSha256Mismatch {
+                    seq: 2,
+                    expected: file_digest(),
+                    actual: sha256_hex(b"other content"),
+                },
+            ),
+        ];
+        for (tamper, expected) in cases {
+            // Rewrite every event from seq 2 onwards, so that only the identity
+            // change remains to be detected.
+            let mut journal = lifecycle();
+            for event in &mut journal.events[1..] {
+                tamper(event);
+            }
+            reseal_from(&mut journal.events, 1);
+            assert_eq!(
+                verify_transfer_chain(journal.events()),
+                Err(expected.clone())
+            );
+            assert_eq!(
+                verify_transfer_jsonl(&journal.to_jsonl().unwrap(), None),
+                Err(expected)
+            );
+        }
+
+        // The same rewrite of a non-identity field at seq 2 still verifies.
+        let mut journal = lifecycle();
+        journal.events[1].metadata.file_size_bytes = Some(1);
+        reseal_from(&mut journal.events, 1);
+        assert_eq!(verify_transfer_chain(journal.events()), Ok(()));
+        assert!(verify_transfer_jsonl(&journal.to_jsonl().unwrap(), None).is_ok());
     }
 
     #[test]

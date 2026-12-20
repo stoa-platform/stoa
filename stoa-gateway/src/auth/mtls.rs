@@ -250,6 +250,9 @@ mod hex {
     }
 
     pub fn decode(s: &str) -> Result<Vec<u8>, String> {
+        if !s.is_ascii() {
+            return Err("non-ASCII hex input".to_string());
+        }
         if !s.len().is_multiple_of(2) {
             return Err("odd hex length".to_string());
         }
@@ -1065,6 +1068,28 @@ mod tests {
     fn test_hex_decode_invalid() {
         assert!(hex::decode("zz").is_err());
         assert!(hex::decode("abc").is_err()); // odd length
+    }
+
+    #[test]
+    fn regression_cab3116_non_ascii_fingerprint_is_rejected_without_panic() {
+        // The first two bytes of this even-length input split the UTF-8 encoding of é.
+        assert_eq!(hex::decode("aé1"), Err("non-ASCII hex input".to_string()));
+
+        let cert = ClientCertInfo {
+            fingerprint: "ab".repeat(32),
+            subject_dn: "CN=test".to_string(),
+            issuer_dn: "CN=ca".to_string(),
+            serial: "01".to_string(),
+            not_before: None,
+            not_after: None,
+        };
+        let thumbprint = "a:é1";
+        assert!(fingerprints_match(&cert.fingerprint, thumbprint).is_err());
+
+        let stats = MtlsStats::new();
+        let err = verify_binding(&cert, Some(thumbprint), true, &stats).unwrap_err();
+        assert_eq!(err.error, "MTLS_CERT_INVALID");
+        assert_eq!(stats.invalid.load(Ordering::Relaxed), 1);
     }
 
     // -------------------------------------------------------------------------

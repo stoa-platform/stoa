@@ -37,14 +37,10 @@ spec:
       {{- else }}
       serviceAccountName: {{ .Values.stoaGateway.serviceAccount | default "default" }}
       {{- end }}
-      {{- if and .Values.infisical .Values.infisical.enabled }}
-      initContainers:
-        {{- include "stoa-platform.infisical-init-container" (dict "Values" .Values "secretPath" (.Values.infisical.defaultSecretPath | default "/")) | nindent 8 }}
-      {{- end }}
       containers:
         - name: stoa-gateway
-          image: "{{ .Values.stoaGateway.image.repository }}:{{ .Values.stoaGateway.image.tag }}"
-          imagePullPolicy: {{ .Values.stoaGateway.image.pullPolicy | default "Always" }}
+          {{- include "stoa-platform.pinnedImage" .Values.stoaGateway.image | nindent 10 }}
+          imagePullPolicy: {{ .Values.stoaGateway.image.pullPolicy | default "IfNotPresent" }}
           ports:
             - name: http
               containerPort: 8080
@@ -55,11 +51,53 @@ spec:
             - name: STOA_HOST
               value: "0.0.0.0"
             - name: STOA_CONTROL_PLANE_URL
-              value: {{ .Values.stoaGateway.controlPlaneUrl | default "http://stoa-control-plane-api.stoa-system.svc.cluster.local:80" | quote }}
+              value: {{ .Values.stoaGateway.controlPlaneUrl | default "http://stoa-control-plane-api.stoa-system.svc.cluster.local:8000" | quote }}
+            {{- with .Values.stoaGateway.policyBootTenants }}
+            - name: STOA_POLICY_BOOT_TENANTS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            - name: STOA_ROUTE_RELOAD_ENABLED
+              value: {{ .Values.stoaGateway.routing.reloadEnabled | quote }}
+            - name: STOA_ROUTE_RELOAD_INTERVAL_SECS
+              value: {{ .Values.stoaGateway.routing.reloadIntervalSecs | quote }}
+            - name: STOA_FEDERATION_ENABLED
+              value: {{ .Values.stoaGateway.federation.enabled | quote }}
+            - name: STOA_FEDERATION_CACHE_TTL_SECS
+              value: {{ .Values.stoaGateway.federation.cacheTtlSecs | quote }}
+            - name: STOA_FEDERATION_CACHE_MAX_ENTRIES
+              value: {{ .Values.stoaGateway.federation.cacheMaxEntries | quote }}
+            {{- $upstreams := .Values.stoaGateway.federation.upstreamsSecretRef }}
+            {{- if or .Values.stoaGateway.federation.enabled $upstreams }}
+            - name: STOA_FEDERATION_UPSTREAMS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "federation.upstreamsSecretRef.name is required" $upstreams.name | quote }}
+                  key: {{ required "federation.upstreamsSecretRef.key is required" $upstreams.key | quote }}
+            {{- end }}
+            - name: STOA_API_PROXY__ENABLED
+              value: {{ .Values.stoaGateway.apiProxy.enabled | quote }}
+            - name: STOA_API_PROXY__REQUIRE_AUTH
+              value: {{ .Values.stoaGateway.apiProxy.requireAuth | quote }}
+            {{- range $backend, $fields := .Values.stoaGateway.apiProxy.backends }}
+            {{- if not (regexMatch "^[a-z][a-z0-9]*(_[a-z0-9]+)*$" $backend) }}
+            {{- fail "apiProxy backend names must be lowercase identifiers" }}
+            {{- end }}
+            {{- range $field, $value := $fields }}
+            {{- if not (has $field (list "enabled" "base_url" "auth_type" "auth_header" "rate_limit_rpm" "timeout_secs" "circuit_breaker_enabled" "fallback_direct" "required_scopes" "required_roles" "public" "allowed_paths")) }}
+            {{- fail "apiProxy backend contains an unsupported field; credentials must use the existing credential store" }}
+            {{- end }}
+            - name: {{ printf "STOA_API_PROXY__BACKENDS__%s__%s" ($backend | upper) ($field | upper) }}
+              {{- if kindIs "slice" $value }}
+              value: {{ $value | toJson | quote }}
+              {{- else }}
+              value: {{ $value | quote }}
+              {{- end }}
+            {{- end }}
+            {{- end }}
             - name: STOA_KEYCLOAK_URL
               value: {{ .Values.stoaGateway.keycloakUrl | default "" | quote }}
             - name: STOA_KEYCLOAK_REALM
-              value: {{ .Values.stoaGateway.keycloakRealm | default "stoa" | quote }}
+              value: {{ .Values.stoaGateway.keycloakRealm | default (include "stoa-platform.keycloakRealm" .) | quote }}
             - name: STOA_KEYCLOAK_CLIENT_ID
               value: {{ .Values.stoaGateway.keycloakClientId | default "stoa-mcp-gateway" | quote }}
             - name: STOA_LOG_LEVEL
@@ -81,7 +119,7 @@ spec:
             - name: STOA_AUTO_REGISTER
               value: {{ .Values.stoaGateway.autoRegister | default true | quote }}
             - name: STOA_ENVIRONMENT
-              value: {{ .Values.stoaGateway.environment | default "dev" | quote }}
+              value: {{ include "stoa-platform.environment" (dict "root" $ "value" .Values.stoaGateway.environment) | quote }}
             {{- if and .Values.stoaGateway.kafka .Values.stoaGateway.kafka.enabled }}
             - name: STOA_KAFKA_ENABLED
               value: "true"
@@ -96,9 +134,9 @@ spec:
               value: {{ .Values.stoaGateway.kafka.errorsTopic | quote }}
             {{- end }}
             {{- end }}
-            {{- if .Values.stoaGateway.otelEndpoint }}
+            {{- with include "stoa-platform.otelEndpoint" (dict "root" $ "value" .Values.stoaGateway.otelEndpoint) }}
             - name: STOA_OTEL_ENDPOINT
-              value: {{ .Values.stoaGateway.otelEndpoint | quote }}
+              value: {{ . | quote }}
             {{- end }}
             {{- if .Values.stoaGateway.secretName }}
             - name: STOA_CONTROL_PLANE_API_KEY
@@ -126,7 +164,7 @@ spec:
             {{- end }}
           livenessProbe:
             httpGet:
-              path: /health
+              path: /health/live
               port: http
             initialDelaySeconds: 5
             periodSeconds: 10
@@ -162,11 +200,6 @@ spec:
               mountPath: /etc/stoa/policies
               readOnly: true
             {{- end }}
-            {{- if and .Values.infisical .Values.infisical.enabled }}
-            - name: infisical-secrets
-              mountPath: /secrets
-              readOnly: true
-            {{- end }}
       securityContext:
         runAsNonRoot: true
         fsGroup: 1000
@@ -177,9 +210,6 @@ spec:
         - name: policies
           configMap:
             name: stoa-gateway-policies
-        {{- end }}
-        {{- if and .Values.infisical .Values.infisical.enabled }}
-        {{- include "stoa-platform.infisical-volumes" . | nindent 8 }}
         {{- end }}
       {{- with .Values.stoaGateway.nodeSelector }}
       nodeSelector:

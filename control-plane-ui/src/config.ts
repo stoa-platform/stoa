@@ -38,8 +38,7 @@
 // This allows a single Docker image to be deployed to any environment.
 const rt = (typeof window !== 'undefined' &&
   (window as unknown as Record<string, unknown>).__STOA_RUNTIME__) as
-  | Record<string, string>
-  | undefined;
+  Record<string, string> | undefined;
 
 /** Read a config value: runtime (container env) > build-time (Vite) > fallback */
 const env = (key: string, fallback: string): string =>
@@ -56,7 +55,7 @@ export const config = {
   // Application metadata
   app: {
     title: import.meta.env.VITE_APP_TITLE || 'STOA Control Plane',
-    version: import.meta.env.VITE_APP_VERSION || '2.0.0',
+    version: (import.meta.env.VITE_APP_VERSION || '').trim() || '0.0.0-dev',
     environment: ENVIRONMENT,
     isDev: IS_DEV,
     baseDomain: BASE_DOMAIN,

@@ -1,9 +1,6 @@
 //! Catalog tool expansion mode (CAB-2113 Phase 0).
 //!
-//! `per-op` is the canonical kebab-case value; `per_operation` is accepted as
-//! a deprecated alias so existing docs / manifests keep parsing (PR3 doc drift
-//! fix: `control-plane-api/src/routers/portal.py` pre-2026-04-19 used the
-//! snake form). Prefer the canonical form in new configs.
+//! Set `STOA_TOOL_EXPANSION_MODE=per-op` to expose one tool per OpenAPI operation.
 
 use serde::{Deserialize, Serialize};
 
@@ -14,9 +11,6 @@ pub enum ExpansionMode {
     #[default]
     Coarse,
     /// One tool per OpenAPI operation via `/apis/expanded`.
-    // TODO(GW-3): drop the `per_operation` snake_case alias after the
-    // post-2026-05-15 doc-drift window closes. Only `per-op` should remain.
-    #[serde(alias = "per_operation")]
     PerOp,
 }
 
@@ -25,17 +19,18 @@ mod tests {
     use super::ExpansionMode;
 
     #[test]
-    fn expansion_mode_accepts_kebab_and_snake_alias() {
-        // Canonical kebab-case value (CAB-2113 Phase 0).
-        let kebab: ExpansionMode = serde_json::from_str("\"per-op\"").unwrap();
-        assert_eq!(kebab, ExpansionMode::PerOp);
+    fn expansion_mode_accepts_per_op() {
+        let mode: ExpansionMode = serde_json::from_str(r#""per-op""#).unwrap();
+        assert_eq!(mode, ExpansionMode::PerOp);
+    }
 
-        // Deprecated snake-case alias — kept only for the PR3 doc-drift window
-        // on `control-plane-api/src/routers/portal.py`. Drop with Release N+1.
-        let snake: ExpansionMode = serde_json::from_str("\"per_operation\"").unwrap();
-        assert_eq!(snake, ExpansionMode::PerOp);
+    #[test]
+    fn regression_expansion_mode_rejects_per_operation() {
+        assert!(serde_json::from_str::<ExpansionMode>(r#""per_operation""#).is_err());
+    }
 
-        // Default stays coarse — flipping to per-op must be explicit.
+    #[test]
+    fn expansion_mode_defaults_to_coarse() {
         assert_eq!(ExpansionMode::default(), ExpansionMode::Coarse);
     }
 }

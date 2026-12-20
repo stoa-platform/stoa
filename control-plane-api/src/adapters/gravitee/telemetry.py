@@ -86,7 +86,10 @@ def _normalize_gravitee_log(entry: dict) -> dict:
     """Normalize a Gravitee log entry to the common telemetry schema."""
     timestamp = entry.get("timestamp", entry.get("@timestamp", ""))
     if isinstance(timestamp, int):
-        timestamp = datetime.fromtimestamp(timestamp / 1000, tz=UTC).isoformat()
+        try:
+            timestamp = datetime.fromtimestamp(timestamp / 1000, tz=UTC).isoformat()
+        except (OverflowError, OSError, ValueError):
+            timestamp = ""
     return {
         "timestamp": timestamp,
         "gateway_type": "gravitee",

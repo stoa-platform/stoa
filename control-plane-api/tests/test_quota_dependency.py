@@ -1,5 +1,7 @@
 """Tests for quota check dependency (CAB-1388)."""
+
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -12,6 +14,7 @@ from src.dependencies.quota import (
     _seconds_until_monthly_reset,
     check_quota,
 )
+from src.services.cache_service import TTLCache
 
 
 # ── _seconds_until_daily_reset ──
@@ -143,6 +146,24 @@ class TestGetPlanLimits:
 
         assert result == {"daily_request_limit": 500, "monthly_request_limit": 15000}
         mock_cache.set.assert_awaited_once()
+
+    async def test_repeat_lookup_uses_cached_plan_limits(self) -> None:
+        consumer_id = uuid4()
+        limits = {"daily_request_limit": 500, "monthly_request_limit": 15000}
+        subscription_result = MagicMock()
+        subscription_result.first.return_value = SimpleNamespace(plan_id=uuid4())
+        plan_result = MagicMock()
+        plan_result.scalar_one_or_none.return_value = SimpleNamespace(**limits)
+        db = AsyncMock()
+        db.execute.side_effect = [subscription_result, plan_result]
+
+        with patch("src.dependencies.quota.quota_plan_cache", new=TTLCache(default_ttl_seconds=30)):
+            assert await _get_plan_limits(consumer_id, "tenant-a", db) == limits
+            assert db.execute.await_count == 2
+
+            db.execute.reset_mock()
+            assert await _get_plan_limits(consumer_id, "tenant-a", db) == limits
+            db.execute.assert_not_called()
 
 
 # ── check_quota ──

@@ -10,16 +10,19 @@ Mapper rollout so MCP tokens authenticate even before the mapper lands.
 """
 
 import hashlib
+import hmac
 import time
 
 import httpx
+import jwt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
+from jwt.exceptions import PyJWTError
 from pydantic import BaseModel
 
 from ..config import settings
 from ..logging_config import bind_request_context, get_logger
+from ..tenant_id import is_valid_tenant_id
 from .sender_constrained import validate_sender_constrained_token
 
 logger = get_logger(__name__)
@@ -31,6 +34,9 @@ security = HTTPBearer(auto_error=False)
 _KC_PUBLIC_KEY_CACHE: dict[str, tuple[str, float]] = {}
 _KC_PUBLIC_KEY_TTL_SEC = 300.0
 _KC_HTTP_TIMEOUT_SEC = 3.0
+# Clock-skew tolerance for exp, nbf and iat; matches the gateway's JWT validator.
+_JWT_LEEWAY_SECONDS = 30
+_TENANT_BOOTSTRAP_ROUTES = {("GET", "/v1/me"), ("POST", "/v1/me/tenant")}
 
 
 def _kc_issuer_url() -> str:
@@ -55,8 +61,23 @@ class User(BaseModel):
     tenant_id: str | None = None
 
 
+class TokenValidationError(PyJWTError):
+    """Application-level claim rejection, mapped to 401 together with library errors."""
+
+
+def _normalize_tenant_claim(value: object) -> str:
+    """Match the gateway wire contract without coercing ambiguous identities."""
+    if isinstance(value, list) and len(value) == 1:
+        value = value[0]
+    if not isinstance(value, str) or value == "unknown" or not is_valid_tenant_id(value):
+        raise TokenValidationError("invalid_tenant_claim")
+    return value
+
+
 def _demo_auth_bypass_enabled(request: Request) -> bool:
-    return bool(getattr(settings, "STOA_DISABLE_AUTH", False)) and request.headers.get("X-Demo-Mode", "").lower() == "true"
+    return (
+        bool(getattr(settings, "STOA_DISABLE_AUTH", False)) and request.headers.get("X-Demo-Mode", "").lower() == "true"
+    )
 
 
 def _demo_bypass_user(request: Request) -> User:
@@ -103,6 +124,12 @@ async def get_keycloak_public_key() -> str:
     return pem
 
 
+def _operator_key_is_configured(operator_key: str) -> bool:
+    """Compare the presented operator key with every configured key in constant time."""
+    presented = operator_key.encode("utf-8")
+    return any(hmac.compare_digest(presented, key.encode("utf-8")) for key in settings.gateway_api_keys_list)
+
+
 async def get_current_user(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
@@ -116,7 +143,7 @@ async def get_current_user(
 
     # Service-to-service auth for internal operators (ADR-042)
     operator_key = request.headers.get("X-Operator-Key")
-    if operator_key and operator_key in settings.gateway_api_keys_list:
+    if operator_key and _operator_key_is_configured(operator_key):
         # CAB-2146: fingerprint the key so the rate-limit bucket is per-operator.
         # Never log or store the raw key — only the sha256[:16] fingerprint.
         fingerprint = hashlib.sha256(operator_key.encode("utf-8")).hexdigest()[:16]
@@ -134,6 +161,10 @@ async def get_current_user(
             "email": "",
             "name": "stoa-operator",
             "tenant_id": None,
+            # CAB-2079 P3-03: let the audit trail tell operators apart by key
+            # fingerprint (the raw key is never stored).
+            "type": "operator",
+            "operator_fingerprint": fingerprint,
         }
         return User(
             id="stoa-operator",
@@ -167,12 +198,15 @@ async def get_current_user(
         # CAB-2094: issuer comes from the PUBLIC URL regardless of where we
         # fetched the public key (which may be the internal SVC URL).
         expected_issuer = _kc_issuer_url()
+        # `exp` and `iat` are required: the library verifies them only when present,
+        # and a token without `exp` would otherwise never expire.
         payload = jwt.decode(
             token,
             public_key,
             algorithms=["RS256"],
             issuer=expected_issuer,
-            options={"verify_aud": False, "verify_iss": True},
+            leeway=_JWT_LEEWAY_SECONDS,
+            options={"verify_aud": False, "verify_iss": True, "require": ["exp", "iat"]},
         )
 
         # Debug: log payload structure (not values) for troubleshooting
@@ -227,7 +261,8 @@ async def get_current_user(
                 azp=payload.get("azp"),
                 hint="Ensure Audience Mapper is configured in Keycloak for this client",
             )
-            raise JWTError(f"Invalid audience: {token_aud}. Expected: {list(valid_audiences)}")
+            # The token audiences and the accepted list stay in the log above, not in the response.
+            raise TokenValidationError("Invalid audience")
 
         # Deprecation warning for legacy audiences (control-plane-ui, stoa-portal)
         # These clients should configure Audience Mappers in Keycloak to include
@@ -268,12 +303,18 @@ async def get_current_user(
         email = payload.get("email", "")
         username = payload.get("preferred_username", "")
         # Lazy import to avoid circular: dependencies -> rbac -> dependencies
-        from .rbac import normalize_roles
+        from .rbac import Role, normalize_roles
 
         roles = normalize_roles(payload.get("realm_access", {}).get("roles", []))
-        # Handle tenant_id as either string or list (from group membership mapper)
-        raw_tenant_id = payload.get("tenant_id")
-        tenant_id = (raw_tenant_id[0] if raw_tenant_id else None) if isinstance(raw_tenant_id, list) else raw_tenant_id
+        tenant_id = _normalize_tenant_claim(payload["tenant_id"]) if "tenant_id" in payload else None
+        legacy_tenant = _normalize_tenant_claim(payload["tenant"]) if "tenant" in payload else None
+        if tenant_id is not None and legacy_tenant is not None and tenant_id != legacy_tenant:
+            raise TokenValidationError("conflicting_tenant_claims")
+        # Legacy claims never establish identity. Match the route independently of any mount prefix.
+        if legacy_tenant is not None and tenant_id is None and Role.CPI_ADMIN not in roles:
+            route_path = getattr(request.scope.get("route"), "path", None)
+            if (request.method, route_path) not in _TENANT_BOOTSTRAP_ROUTES:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Authenticated tenant is required")
 
         # Get user ID from 'sub' claim (Keycloak UUID)
         # The 'sub' claim is mandatory in OIDC access tokens — if missing, the
@@ -338,13 +379,15 @@ async def get_current_user(
             tenant_id=tenant_id,
         )
 
-    except JWTError as e:
+    except PyJWTError as e:
         logger.error(
             "JWT validation failed",
             error=str(e),
             error_type=type(e).__name__,
         )
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=f"Invalid token: {e!s}")
+        # Application-owned claim rejections keep their text; library messages stay in the logs.
+        reason = str(e) if isinstance(e, TokenValidationError) else "verification failed"
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=f"Invalid token: {reason}")
     except httpx.HTTPError as e:
         logger.error(
             "Failed to fetch Keycloak public key",

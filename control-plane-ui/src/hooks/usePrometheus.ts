@@ -40,41 +40,41 @@ export function usePrometheusQuery(query: string, refreshInterval = 15_000) {
   const [data, setData] = useState<PrometheusResult[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const mountedRef = useRef(true);
+  const latest = useRef(0);
 
   const fetchQuery = useCallback(async () => {
+    const id = ++latest.current;
     if (!query) return;
     try {
       const { data: json } = await httpClient.get<PrometheusResponse>(`${PROMETHEUS_BASE}/query`, {
         params: { query },
         timeout: PROMETHEUS_TIMEOUT_MS,
       });
-      if (mountedRef.current) {
+      if (id === latest.current) {
         setData(json.data.result);
         setError(null);
       }
     } catch (err: unknown) {
-      if (mountedRef.current) {
+      if (id === latest.current) {
         setError(err instanceof Error ? err.message : 'Prometheus unavailable');
         setData(null);
       }
     } finally {
-      if (mountedRef.current) setLoading(false);
+      if (id === latest.current) setLoading(false);
     }
   }, [query]);
 
   useEffect(() => {
-    mountedRef.current = true;
     if (query) fetchQuery();
     if (refreshInterval > 0) {
       const interval = setInterval(fetchQuery, refreshInterval);
       return () => {
-        mountedRef.current = false;
+        latest.current += 1;
         clearInterval(interval);
       };
     }
     return () => {
-      mountedRef.current = false;
+      latest.current += 1;
     };
   }, [fetchQuery, refreshInterval, query]);
 
@@ -94,9 +94,10 @@ export function usePrometheusRange(
   const [series, setSeries] = useState<PrometheusRangeSeries[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const mountedRef = useRef(true);
+  const latest = useRef(0);
 
   const fetchRange = useCallback(async () => {
+    const id = ++latest.current;
     if (!query) return;
     try {
       const end = Math.floor(Date.now() / 1000);
@@ -108,7 +109,7 @@ export function usePrometheusRange(
           timeout: PROMETHEUS_TIMEOUT_MS,
         }
       );
-      if (mountedRef.current) {
+      if (id === latest.current) {
         const matrix: PrometheusRangeSeries[] = json.data.result.map((result) => ({
           metric: result.metric,
           values:
@@ -127,28 +128,27 @@ export function usePrometheusRange(
         setError(null);
       }
     } catch (err: unknown) {
-      if (mountedRef.current) {
+      if (id === latest.current) {
         setError(err instanceof Error ? err.message : 'Prometheus unavailable');
         setSeries(null);
         setData(null);
       }
     } finally {
-      if (mountedRef.current) setLoading(false);
+      if (id === latest.current) setLoading(false);
     }
   }, [query, durationSeconds, step]);
 
   useEffect(() => {
-    mountedRef.current = true;
     if (query) fetchRange();
     if (refreshInterval > 0) {
       const interval = setInterval(fetchRange, refreshInterval);
       return () => {
-        mountedRef.current = false;
+        latest.current += 1;
         clearInterval(interval);
       };
     }
     return () => {
-      mountedRef.current = false;
+      latest.current += 1;
     };
   }, [fetchRange, refreshInterval, query]);
 
@@ -161,7 +161,7 @@ export function scalarValue(results: PrometheusResult[] | null): number | null {
   const val = results[0].value?.[1];
   if (val === undefined) return null;
   const n = parseFloat(val);
-  return isNaN(n) ? null : n;
+  return n === Number(val) ? n : null;
 }
 
 /** Extract results grouped by a label */
@@ -170,11 +170,14 @@ export function groupByLabel(
   label: string
 ): Record<string, number> {
   if (!results) return {};
-  const groups: Record<string, number> = {};
+  const groups = Object.create(null) as Record<string, number>;
   for (const r of results) {
+    const value = r.value?.[1] || '0';
+    const val = parseFloat(value);
+    if (!Number.isFinite(val) || val !== Number(value)) continue;
     const raw = r.metric[label];
     const key = raw && raw.trim() ? raw : UNLABELLED_LABEL;
-    groups[key] = (groups[key] || 0) + parseFloat(r.value?.[1] || '0');
+    groups[key] = (groups[key] ?? 0) + val;
   }
   return groups;
 }

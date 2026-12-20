@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import User, get_current_user
+from ..auth.rbac import decide_tenant_access, require_role
 from ..database import get_db
 from ..schemas.billing import (
     DepartmentBudgetCreate,
@@ -26,16 +27,15 @@ router = APIRouter(
 
 def _has_tenant_access(user: User, tenant_id: str) -> bool:
     """Check if user has access to a tenant."""
-    if "cpi-admin" in user.roles:
-        return True
-    return user.tenant_id == tenant_id
+    decide_tenant_access(user, tenant_id, mode="resource")
+    return True
 
 
 @router.post("", response_model=DepartmentBudgetResponse, status_code=201)
 async def create_budget(
     tenant_id: str,
     request: DepartmentBudgetCreate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_role(["cpi-admin", "tenant-admin", "devops"])),
     db: AsyncSession = Depends(get_db),
 ):
     """Create a new department budget."""
@@ -45,7 +45,7 @@ async def create_budget(
     service = BillingService(db)
     budget = await service.create_budget(tenant_id, request, created_by=user.email)
     await db.commit()
-    logger.info("Created budget %s for tenant %s by %s", budget.id, tenant_id, user.email)
+    logger.info("Created budget %s for tenant %s", budget.id, tenant_id)
     return budget
 
 
@@ -78,9 +78,12 @@ async def get_billing_budget(
 
     service = BillingService(db)
     try:
-        return await service.get_budget(budget_id)
+        budget = await service.get_budget(budget_id)
     except ValueError:
         raise HTTPException(status_code=404, detail="Budget not found")
+    if budget.tenant_id != tenant_id:
+        raise HTTPException(status_code=404, detail="Budget not found")
+    return budget
 
 
 @router.put("/{budget_id}", response_model=DepartmentBudgetResponse)
@@ -88,7 +91,7 @@ async def update_billing_budget(
     tenant_id: str,
     budget_id: UUID,
     request: DepartmentBudgetUpdate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_role(["cpi-admin", "tenant-admin", "devops"])),
     db: AsyncSession = Depends(get_db),
 ):
     """Update a department budget configuration."""
@@ -97,12 +100,12 @@ async def update_billing_budget(
 
     service = BillingService(db)
     try:
-        budget = await service.update_budget(budget_id, request)
+        budget = await service.update_budget(budget_id, request, tenant_id=tenant_id)
     except ValueError:
         raise HTTPException(status_code=404, detail="Budget not found")
 
     await db.commit()
-    logger.info("Updated budget %s by %s", budget_id, user.email)
+    logger.info("Updated budget %s for tenant %s actor_id=%s", budget_id, tenant_id, user.id)
     return budget
 
 
@@ -110,7 +113,7 @@ async def update_billing_budget(
 async def delete_budget(
     tenant_id: str,
     budget_id: UUID,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_role(["cpi-admin", "tenant-admin", "devops"])),
     db: AsyncSession = Depends(get_db),
 ):
     """Delete a department budget."""
@@ -124,4 +127,4 @@ async def delete_budget(
 
     await service.repo.delete(budget_obj)
     await db.commit()
-    logger.info("Deleted budget %s by %s", budget_id, user.email)
+    logger.info("Deleted budget %s for tenant %s actor_id=%s", budget_id, tenant_id, user.id)

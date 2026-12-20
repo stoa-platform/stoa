@@ -53,6 +53,7 @@ function StatusBadge({ status }: { status: UsageCallStatus }) {
 
 function formatTimestamp(timestamp: string): string {
   const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) return '—';
   const now = new Date();
   const diffMs = now.getTime() - date.getTime();
   const diffMins = Math.floor(diffMs / 60000);
@@ -117,6 +118,10 @@ export const CallsTable = memo(function CallsTable({
 
   // Calculate pagination
   const totalPages = Math.max(1, Math.ceil(filteredCalls.length / PAGE_SIZE));
+
+  useEffect(() => {
+    setCurrentPage((page) => Math.min(page, totalPages));
+  }, [totalPages]);
 
   // Memoize paginated calls
   const paginatedCalls = useMemo(
@@ -184,9 +189,7 @@ export const CallsTable = memo(function CallsTable({
                       <div className="text-sm font-medium text-neutral-900 dark:text-white">
                         {call.tool_name}
                       </div>
-                      <div className="text-xs text-neutral-400 dark:text-neutral-500">
-                        {call.tool_id}
-                      </div>
+                      <div className="text-xs text-muted">{call.tool_id}</div>
                     </div>
                   </td>
                   <td className="px-4 py-3">

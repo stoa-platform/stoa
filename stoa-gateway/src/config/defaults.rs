@@ -16,6 +16,14 @@ pub(super) fn default_true() -> bool {
     true
 }
 
+pub(super) fn default_admin_required_acr() -> String {
+    "2".to_string()
+}
+
+pub(super) fn default_admin_accepted_amr() -> Vec<String> {
+    vec!["otp".to_string(), "hwk".to_string(), "swk".to_string()]
+}
+
 pub(super) fn default_port() -> u16 {
     8080
 }
@@ -58,6 +66,14 @@ pub(super) fn default_audit_spool_high_water_pct() -> u8 {
 
 pub(super) fn default_policy_enabled() -> bool {
     true
+}
+
+pub(super) fn default_policy_expected_issuer() -> String {
+    "stoa-control-plane".to_string()
+}
+
+pub(super) fn default_policy_audience() -> String {
+    "stoa-gateway".to_string()
 }
 
 pub(super) fn default_zombie_detection() -> bool {
@@ -272,6 +288,30 @@ pub(super) fn default_memory_limit_mb() -> u64 {
     512
 }
 
+pub(super) fn default_memory_backpressure_high_ratio() -> f64 {
+    crate::memory::DEFAULT_HIGH_WATERMARK_RATIO
+}
+
+pub(super) fn default_memory_backpressure_low_ratio() -> f64 {
+    crate::memory::DEFAULT_LOW_WATERMARK_RATIO
+}
+
+pub(super) fn default_backpressure_liveness_fail_after_secs() -> u64 {
+    300
+}
+
+pub(super) fn default_http_idle_timeout_secs() -> u64 {
+    crate::server::DEFAULT_IDLE_TIMEOUT_SECS
+}
+
+pub(super) fn default_http_header_read_timeout_secs() -> u64 {
+    crate::server::DEFAULT_HEADER_READ_TIMEOUT_SECS
+}
+
+pub(super) fn default_http_max_connections() -> usize {
+    crate::server::DEFAULT_MAX_CONNECTIONS
+}
+
 pub(super) fn default_snapshot_max_count() -> usize {
     100
 }
@@ -307,11 +347,27 @@ pub(super) fn default_log_format() -> Option<LogFormat> {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            admin_require_strong_auth: None,
+            admin_required_acr: default_admin_required_acr(),
+            admin_accepted_amr: default_admin_accepted_amr(),
             port: default_port(),
             host: default_host(),
+            mcp_server_id: None,
+            mcp_tool_server_ids: Default::default(),
+            allow_legacy_tenant_claim: false,
+            rest_default_deny: default_true(),
             jwt_secret: None,
             jwt_issuer: None,
             keycloak_url: None,
+            mcp_forward_user_token: false,
+            mcp_audience: None,
+            ext_authz_grpc_addr: None,
+            ext_authz_audience: None,
+            ext_authz_required_scopes: vec![],
+            keycloak_client_key_path: None,
+            keycloak_client_key_id: None,
+            keycloak_client_assertion_audience: None,
+            service_token_max_ttl_secs: default_service_token_max_ttl_secs(),
             keycloak_realm: None,
             keycloak_client_id: None,
             keycloak_client_secret: None,
@@ -319,7 +375,13 @@ impl Default for Config {
             keycloak_internal_url: None,
             gateway_external_url: default_gateway_external_url(),
             control_plane_url: None,
+            standalone: false,
+            contract_state_path: None,
             control_plane_api_key: None,
+            decisions_dir: None,
+            decisions_signing_key_file: None,
+            decisions_signing_kid: None,
+            decisions_trust_jwks_file: None,
             audit_spool_dir: default_audit_spool_dir(),
             audit_spool_capacity_bytes: default_audit_spool_capacity_bytes(),
             audit_spool_segment_bytes: default_audit_spool_segment_bytes(),
@@ -341,6 +403,11 @@ impl Default for Config {
             websocket_enabled: false,
             policy_path: None,
             policy_enabled: default_policy_enabled(),
+            policy_boot_tenants: Vec::new(),
+            policy_trust_jwks_file: None,
+            source_rights_jwks_file: None,
+            policy_expected_issuer: default_policy_expected_issuer(),
+            policy_audience: default_policy_audience(),
             log_level: default_log_level(),
             log_format: default_log_format(),
             otel_enabled: default_otel_enabled(),
@@ -357,6 +424,7 @@ impl Default for Config {
             shadow_min_samples: default_shadow_min_samples(),
             shadow_gitlab_project: None,
             environment: default_environment(),
+            environment_explicit: false,
             auto_register: default_auto_register(),
             advertise_url: None,
             heartbeat_interval_secs: default_heartbeat_interval(),
@@ -463,11 +531,57 @@ impl Default for Config {
             ip_blocklist_file: None,
             tcp_rate_limit_per_ip: None,
             memory_limit_mb: default_memory_limit_mb(),
+            memory_limit_explicit: false,
+            memory_backpressure_high_ratio: default_memory_backpressure_high_ratio(),
+            memory_backpressure_low_ratio: default_memory_backpressure_low_ratio(),
+            backpressure_liveness_fail_after_secs: default_backpressure_liveness_fail_after_secs(),
+            http_idle_timeout_secs: default_http_idle_timeout_secs(),
+            http_header_read_timeout_secs: default_http_header_read_timeout_secs(),
+            http_max_connections: default_http_max_connections(),
             snapshot_enabled: false,
             snapshot_max_count: default_snapshot_max_count(),
             snapshot_max_age_secs: default_snapshot_max_age_secs(),
             snapshot_body_max_bytes: default_snapshot_body_max_bytes(),
             snapshot_extra_pii_patterns: vec![],
+            admin_routes_disabled: false,
+            policy_local_artifacts_dir: None,
+            poc_agents_enabled: false,
+            poc_bootstrap_secret: None,
+            poc_uac_contracts_dir: None,
+            poc_credentials_file: None,
+            poc_public_base_url: None,
+            poc_role_artifacts_dir: None,
+            poc_role_floor_dir: None,
+            poc_outbound_allowed_origins: vec![],
+            poc_max_revoked_chains: default_poc_max_revoked_chains(),
+            poc_chain_budget: default_poc_chain_budget(),
+            poc_caller_budget: default_poc_caller_budget(),
+            poc_max_admission_entries: default_poc_max_admission_entries(),
+            poc_caller_budget_window_secs: default_poc_caller_budget_window_secs(),
         }
     }
+}
+
+pub(super) fn default_poc_max_revoked_chains() -> usize {
+    crate::auth::poc_admission::DEFAULT_MAX_REVOKED_CHAINS
+}
+
+pub(super) fn default_poc_chain_budget() -> u64 {
+    crate::auth::poc_admission::DEFAULT_CHAIN_BUDGET
+}
+
+pub(super) fn default_poc_caller_budget() -> u64 {
+    crate::auth::poc_admission::DEFAULT_CALLER_BUDGET
+}
+
+pub(super) fn default_poc_max_admission_entries() -> usize {
+    crate::auth::poc_admission::DEFAULT_MAX_ADMISSION_ENTRIES
+}
+
+pub(super) fn default_poc_caller_budget_window_secs() -> u32 {
+    crate::auth::poc_admission::DEFAULT_CALLER_BUDGET_WINDOW_SECS
+}
+
+pub(super) fn default_service_token_max_ttl_secs() -> u64 {
+    crate::control_plane::DEFAULT_SERVICE_TOKEN_MAX_TTL_SECS
 }

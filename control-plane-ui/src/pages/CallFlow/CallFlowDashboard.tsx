@@ -177,11 +177,11 @@ export function CallFlowDashboard() {
 
   // ─── KPI Queries ───
 
-  const totalRequests = usePrometheusQuery(queries.totalRequests, refreshMs || 15_000);
-  const totalErrors = usePrometheusQuery(queries.totalErrors, refreshMs || 15_000);
-  const p50Latency = usePrometheusQuery(queries.p50Latency, refreshMs || 15_000);
-  const p99Latency = usePrometheusQuery(queries.p99Latency, refreshMs || 15_000);
-  const activeModes = usePrometheusQuery(queries.activeModes, refreshMs || 15_000);
+  const totalRequests = usePrometheusQuery(queries.totalRequests, refreshMs);
+  const totalErrors = usePrometheusQuery(queries.totalErrors, refreshMs);
+  const p50Latency = usePrometheusQuery(queries.p50Latency, refreshMs);
+  const p99Latency = usePrometheusQuery(queries.p99Latency, refreshMs);
+  const activeModes = usePrometheusQuery(queries.activeModes, refreshMs);
 
   // ─── Throughput (per-mode range queries for stacked area) ───
 
@@ -189,64 +189,61 @@ export function CallFlowDashboard() {
     queries.edgeMcpTrend,
     rangeCfg.seconds,
     rangeCfg.step,
-    refreshMs || 15_000
+    refreshMs
   );
   const sidecarTrend = usePrometheusRange(
     queries.sidecarTrend,
     rangeCfg.seconds,
     rangeCfg.step,
-    refreshMs || 15_000
+    refreshMs
   );
   const connectTrend = usePrometheusRange(
     queries.connectTrend,
     rangeCfg.seconds,
     rangeCfg.step,
-    refreshMs || 15_000
+    refreshMs
   );
 
   // ─── Latency histogram buckets ───
 
-  const latencyBuckets = usePrometheusQuery(queries.latencyBuckets, refreshMs || 15_000);
+  const latencyBuckets = usePrometheusQuery(queries.latencyBuckets, refreshMs);
 
   // ─── Error breakdown by status code ───
 
-  const statusMix = usePrometheusQuery(queries.statusMix, refreshMs || 15_000);
-  const errorsByStatus = usePrometheusQuery(queries.errorsByStatus, refreshMs || 15_000);
-  const clientErrorsByStatus = usePrometheusQuery(
-    queries.clientErrorsByStatus,
-    refreshMs || 15_000
-  );
+  const statusMix = usePrometheusQuery(queries.statusMix, refreshMs);
+  const errorsByStatus = usePrometheusQuery(queries.errorsByStatus, refreshMs);
+  const clientErrorsByStatus = usePrometheusQuery(queries.clientErrorsByStatus, refreshMs);
 
   // ─── Top routes by P95 latency ───
 
-  const topRoutesP95 = usePrometheusQuery(queries.topRoutesP95, refreshMs || 15_000);
-  const topRoutesCalls = usePrometheusQuery(queries.topRoutesCalls, refreshMs || 15_000);
+  const topRoutesP95 = usePrometheusQuery(queries.topRoutesP95, refreshMs);
+  const topRoutesCalls = usePrometheusQuery(queries.topRoutesCalls, refreshMs);
   const trafficHeatmap = usePrometheusRange(
     queries.trafficHeatmap,
     HEATMAP_DURATION_SECONDS,
     HEATMAP_STEP,
-    refreshMs || 15_000
+    refreshMs
   );
 
   // ─── Fallback queries (when service graph is not available) ───
 
   const fallbackRequests = usePrometheusQuery(
     `sum(increase(stoa_mcp_tools_calls_total[${timeRange}]))`,
-    refreshMs || 15_000
+    refreshMs
   );
   const fallbackLatency = usePrometheusQuery(
     `sum(rate(stoa_mcp_tool_duration_seconds_sum[5m])) / sum(rate(stoa_mcp_tool_duration_seconds_count[5m]))`,
-    refreshMs || 15_000
+    refreshMs
   );
   const fallbackErrors = usePrometheusQuery(
     `sum(increase(stoa_mcp_tools_calls_total{status="error"}[${timeRange}]))`,
-    refreshMs || 15_000
+    refreshMs
   );
   const fallbackTrend = usePrometheusRange(
     `sum(rate(stoa_mcp_tools_calls_total[5m]))`,
     rangeCfg.seconds,
     rangeCfg.step,
-    refreshMs || 15_000
+    refreshMs
   );
 
   // ─── Fetch live traces ───
@@ -314,7 +311,9 @@ export function CallFlowDashboard() {
     // statusFilter is handled server-side via status_code param
     if (latencyFilter && LATENCY_RANGE_MAP[latencyFilter]) {
       const [min, max] = LATENCY_RANGE_MAP[latencyFilter];
-      result = result.filter((t) => t.durationMs >= min && t.durationMs < max);
+      result = result.filter(
+        (t) => (min === 0 ? t.durationMs >= 0 : t.durationMs > min) && t.durationMs <= max
+      );
     }
     return result;
   }, [traces, routeFilter, latencyFilter]);
@@ -453,7 +452,7 @@ export function CallFlowDashboard() {
     useServiceGraph ? queries.requestsTrend : `sum(rate(stoa_mcp_tools_calls_total[5m]))`,
     rangeCfg.seconds,
     rangeCfg.step,
-    refreshMs || 15_000
+    refreshMs
   );
 
   // ─── Handlers ───
@@ -526,6 +525,7 @@ export function CallFlowDashboard() {
         </div>
         <div className="flex items-center gap-3 flex-wrap">
           <select
+            aria-label="Service type"
             value={serviceType}
             onChange={(e) => setServiceType(e.target.value)}
             className="border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 px-3 py-2 rounded-lg text-sm"
@@ -668,7 +668,7 @@ export function CallFlowDashboard() {
               icon={CheckCircle}
               colorClass={
                 successRateVal === null
-                  ? 'text-neutral-400'
+                  ? 'text-muted'
                   : successRateVal >= 99
                     ? 'text-green-600'
                     : successRateVal >= 95
@@ -764,7 +764,7 @@ export function CallFlowDashboard() {
           {/* ─── Traffic Heatmap ─── */}
           <ChartCard
             title="Traffic Heatmap (24h × Routes)"
-            icon={<Activity className="h-5 w-5 text-neutral-400" />}
+            icon={<Activity className="h-5 w-5 text-muted" />}
           >
             <TrafficHeatmap
               cells={heatmapCells.cells}
@@ -792,7 +792,7 @@ export function CallFlowDashboard() {
                     {activeFilterCount} filter{activeFilterCount > 1 ? 's' : ''} — clear
                   </button>
                 )}
-                <span className="text-xs text-neutral-400 dark:text-neutral-500">
+                <span className="text-xs text-muted">
                   {filteredTraces.length}/{traces.length} traces
                 </span>
               </div>
@@ -842,7 +842,7 @@ export function CallFlowDashboard() {
                       className="w-full"
                     />
                   ) : (
-                    <div className="h-[100px] flex items-center justify-center text-sm text-neutral-400 dark:text-neutral-500">
+                    <div className="h-[100px] flex items-center justify-center text-sm text-muted">
                       {trend.error
                         ? 'Unavailable'
                         : key === 'edge-mcp'

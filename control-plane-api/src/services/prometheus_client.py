@@ -5,6 +5,7 @@ Uses httpx.AsyncClient with context managers following existing patterns.
 """
 
 import logging
+import math
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -253,8 +254,12 @@ class PrometheusClient:
 
     async def get_daily_calls(self, user_id: str, tenant_id: str, days: int = 7) -> list[dict[str, Any]]:
         """Get daily call counts for the last N days."""
+        if days <= 0:
+            return []
+
         end = datetime.utcnow()
-        start = end - timedelta(days=days)
+        # Prometheus includes both endpoints in a range query.
+        start = end - timedelta(days=days - 1)
         label_sets = self._mcp_call_label_sets(tenant_id=tenant_id)
         query = self._sum_increase_query(MCP_TOOL_CALLS_METRIC, label_sets, "1d")
 
@@ -542,8 +547,7 @@ class PrometheusClient:
                 values = result.get("result", [])
                 if values:
                     raw_value = float(values[0].get("value", [0, 0])[1])
-                    # Handle NaN and Inf
-                    if raw_value != raw_value or raw_value == float("inf"):
+                    if not math.isfinite(raw_value):
                         return default
                     return int(raw_value)
             return default
@@ -559,7 +563,7 @@ class PrometheusClient:
                 values = result.get("result", [])
                 if values:
                     raw_value = float(values[0].get("value", [0, 0])[1])
-                    if raw_value != raw_value or raw_value == float("inf"):
+                    if not math.isfinite(raw_value):
                         return default
                     return raw_value
             return default
@@ -575,7 +579,7 @@ class PrometheusClient:
             for item in result.get("result", []):
                 metric = item.get("metric", {})
                 value = float(item.get("value", [0, 0])[1])
-                if value != value:  # NaN check
+                if not math.isfinite(value):
                     value = 0
                 tool_name = metric.get("tool_name") or metric.get("tool") or "Unknown Tool"
                 tools.append(
@@ -598,7 +602,7 @@ class PrometheusClient:
             for item in result.get("result", []):
                 for timestamp, value in item.get("values", []):
                     raw = float(value)
-                    if raw != raw:  # NaN
+                    if not math.isfinite(raw):
                         raw = 0.0
                     points.append(
                         {
@@ -619,7 +623,7 @@ class PrometheusClient:
             for item in result.get("result", []):
                 metric = item.get("metric", {})
                 raw = float(item.get("value", [0, 0])[1])
-                if raw != raw:
+                if not math.isfinite(raw):
                     raw = 0.0
                 entries.append(
                     {
@@ -644,7 +648,7 @@ class PrometheusClient:
                 for timestamp, value in item.get("values", []):
                     date = datetime.utcfromtimestamp(timestamp).strftime("%Y-%m-%d")
                     raw_value = float(value)
-                    if raw_value != raw_value:  # NaN check
+                    if not math.isfinite(raw_value):
                         raw_value = 0
                     daily.append(
                         {

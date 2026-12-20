@@ -155,14 +155,18 @@ impl RouteRegistry {
         self.routes.insert(route.path_prefix.clone(), route);
     }
 
-    /// Find route for a path
+    /// Find the route with the longest prefix that matches at a path segment boundary.
     pub fn find_route(&self, path: &str) -> Option<&RouteConfig> {
         // Find longest matching prefix
         let mut best_match: Option<&RouteConfig> = None;
         let mut best_len = 0;
 
         for (prefix, route) in &self.routes {
-            if path.starts_with(prefix) && prefix.len() > best_len {
+            if prefix.len() > best_len
+                && path.strip_prefix(prefix).is_some_and(|suffix| {
+                    suffix.is_empty() || prefix.ends_with('/') || suffix.starts_with('/')
+                })
+            {
                 best_match = Some(route);
                 best_len = prefix.len();
             }
@@ -615,6 +619,48 @@ mod tests {
 
         let route = registry.find_route("/api/v1/health").unwrap();
         assert_eq!(route.upstream_url, "http://health:8080");
+    }
+
+    #[test]
+    fn regression_route_registry_matches_at_segment_boundaries() {
+        let mut registry = RouteRegistry::new();
+        registry.add_route(make_route("/api", "http://api:80"));
+
+        for path in ["/api", "/api/", "/api/v1/users"] {
+            let prefix = registry
+                .find_route(path)
+                .map(|route| route.path_prefix.as_str());
+            assert_eq!(prefix, Some("/api"), "path: {path}");
+        }
+    }
+
+    #[test]
+    fn regression_route_registry_rejects_partial_segments() {
+        let mut registry = RouteRegistry::new();
+        registry.add_route(make_route("/api", "http://api:80"));
+        let paths = ["/apiary", "/api-v2/items"];
+
+        for path in paths {
+            assert!(registry.find_route(path).is_none(), "path: {path}");
+        }
+
+        registry.add_route(make_route("/", "http://default:80"));
+        for path in paths {
+            let prefix = registry
+                .find_route(path)
+                .map(|route| route.path_prefix.as_str());
+            assert_eq!(prefix, Some("/"), "path: {path}");
+        }
+    }
+
+    #[test]
+    fn regression_route_registry_accepts_prefix_with_trailing_slash() {
+        let mut registry = RouteRegistry::new();
+        registry.add_route(make_route("/api", "http://api:80"));
+        registry.add_route(make_route("/api/", "http://api-subtree:80"));
+
+        let route = registry.find_route("/api/x").unwrap();
+        assert_eq!(route.path_prefix, "/api/");
     }
 
     #[test]

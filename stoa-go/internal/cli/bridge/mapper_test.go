@@ -554,6 +554,30 @@ func TestMapOperationsToTools_ExcludeTags(t *testing.T) {
 	}
 }
 
+// regression for CAB-2942: An excluded tag takes precedence over both inclusion filters.
+func TestMapOperationsToTools_ExcludeTagsOverrideInclusion(t *testing.T) {
+	parsed, err := ParseOpenAPI([]byte(minimalSpec))
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+	createPet := parsed.Doc.Paths.Map()["/pets"].Post
+	createPet.Tags = append(createPet.Tags, "internal")
+
+	result := MapOperationsToTools(parsed.Doc, MapOptions{
+		Namespace:   "test",
+		IncludeOps:  []string{"listPets", "createPet"},
+		IncludeTags: []string{"pets"},
+		ExcludeTags: []string{"internal"},
+	})
+
+	if got := len(result.Tools); got != 1 {
+		t.Fatalf("tool count = %d, want 1", got)
+	}
+	if got := result.Tools[0].Metadata.Name; got != "list-pets" {
+		t.Errorf("tool name = %q, want list-pets", got)
+	}
+}
+
 func TestMapOperationsToTools_IncludeOps(t *testing.T) {
 	parsed, err := ParseOpenAPI([]byte(minimalSpec))
 	if err != nil {
@@ -621,6 +645,23 @@ func TestBaseURL(t *testing.T) {
 	url := BaseURL(parsed.Doc)
 	if url != "https://api.example.com/v1" {
 		t.Errorf("BaseURL = %q, want https://api.example.com/v1", url)
+	}
+}
+
+// regression for CAB-2932: BaseURL preserves server declaration order.
+func TestBaseURLUsesFirstDeclaredServer(t *testing.T) {
+	const spec = `{
+  "openapi": "3.0.0",
+  "info": { "title": "Test API", "version": "1.0.0" },
+  "servers": [{ "url": "/v2" }, { "url": "/v1" }],
+  "paths": {}
+}`
+	parsed, err := ParseOpenAPI([]byte(spec))
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+	if got, want := BaseURL(parsed.Doc), "/v2"; got != want {
+		t.Errorf("BaseURL = %q, want %q", got, want)
 	}
 }
 

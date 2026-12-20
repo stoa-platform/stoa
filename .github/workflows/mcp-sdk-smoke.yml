@@ -11,16 +11,30 @@ on:
     paths:
       - 'stoa-gateway/**'
       - '.github/workflows/mcp-sdk-smoke.yml'
+      - 'scripts/ci/require_steps.py'
+      - 'scripts/ci/tests/test_regression_cab_2618_required_steps.py'
   push:
     branches: [main]
     paths:
       - 'stoa-gateway/**'
       - '.github/workflows/mcp-sdk-smoke.yml'
+      - 'scripts/ci/require_steps.py'
+      - 'scripts/ci/mcp_prod_smoke_truth.sh'
   schedule:
     # 08:00 UTC daily probe against prod — catches config drift / chart
     # regressions that bypass the repo (e.g. tool registry changes).
     - cron: '0 8 * * *'
   workflow_dispatch:
+    inputs:
+      target:
+        description: Probe prod or build and smoke the local gateway; neither deploys a service.
+        type: choice
+        options: [prod, local]
+        default: prod
+      MCP_PROD_SMOKE_REQUIRED:
+        description: 'Deprecated compatibility input; ignored. Production checks are always required.'
+        type: boolean
+        default: true
 
 concurrency:
   group: mcp-sdk-smoke-${{ github.ref }}
@@ -32,13 +46,24 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -Dwarnings
-  PY_MCP_VERSION: '1.0.0'
+  # ÉPINGLÉ, et non un plancher. `mcp>=1.0.0` prenait la dernière
+  # publication à chaque exécution : le SDK est passé en 2.0.0, qui SUPPRIME
+  # `streamablehttp_client` et le remplace par `streamable_http_client` — une
+  # API différente (plus de `headers` : on lui passe un httpx.AsyncClient
+  # construit par l'appelant). Le smoke cassait donc sans qu'aucun commit ne
+  # le provoque. Un plancher de version dans une suite de test n'est pas une
+  # souplesse, c'est une dépendance non déterministe.
+  # 2.0.0 = version courante, vers laquelle le script est désormais PORTÉ
+  # (plus de position d'attente sur une 1.x figée). L'épinglage reste : ce
+  # qui cassait n'était pas la version mais le PLANCHER, qui laissait entrer
+  # une majeure sans qu'aucun commit ne le décide.
+  PY_MCP_VERSION: '2.2.0'
 
 jobs:
   pre-merge:
     # PR + main push: build the gateway from HEAD and run the smoke
     # against a locally-started binary. This is the blocking gate.
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    if: github.event_name == 'pull_request' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'local')
     name: Pre-merge (local gateway)
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -47,6 +72,7 @@ jobs:
         working-directory: stoa-gateway
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        id: checkout
 
       - name: Install system deps (rdkafka + python3)
         working-directory: .
@@ -55,80 +81,108 @@ jobs:
           sudo apt-get install -y libcurl4-openssl-dev libsasl2-dev cmake build-essential \
             python3 python3-venv python3-pip
 
+      # `working-directory` est REQUIS par cette action (aucun défaut) et
+      # manquait ici : rust-cache lançait donc `cargo metadata` à la racine du
+      # dépôt, où il n'y a pas de Cargo.toml, et le job mourait au setup.
+      # Ce workflow n'avait donc JAMAIS pu s'exécuter — alors que son en-tête
+      # annonce qu'il attrape les régressions de schéma CAB-2106/2109/2112
+      # avant la prod. Un garde écrit EN RÉPONSE à des incidents, qui n'a jamais
+      # tourné. `defaults.run.working-directory` ne corrige pas le cas : il ne
+      # s'applique qu'aux étapes `run:`, jamais aux `uses:`.
+      # rust-scheduled-checks.yml, lui, passait bien l'entrée.
       - uses: ./.github/actions/setup-rust-env
+        with:
+          working-directory: stoa-gateway
 
       - name: Install MCP Python SDK
+        id: sdk
         working-directory: .
         run: |
+          grep -q "^mcp==${PY_MCP_VERSION} " .github/workflows/requirements/mcp-sdk.txt || { echo "::error::requirements/mcp-sdk.txt does not pin mcp==${PY_MCP_VERSION}"; exit 1; }
           python3 -m venv .venv-mcp
-          .venv-mcp/bin/pip install --quiet "mcp>=${PY_MCP_VERSION}"
+          .venv-mcp/bin/pip install --quiet --require-hashes -r .github/workflows/requirements/mcp-sdk.txt
 
       - name: Build gateway binary
+        id: build
         run: cargo build --release
 
-      - name: Boot gateway and wait for /health
-        run: |
-          STOA_PORT=8080 \
-          STOA_JWT_VALIDATION_DISABLED=true \
-          STOA_OTEL_ENDPOINT='' \
-          ./target/release/stoa-gateway >"${RUNNER_TEMP}/gateway.log" 2>&1 &
-          echo $! > "${RUNNER_TEMP}/gateway.pid"
-          for i in $(seq 1 30); do
-            if curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1; then
-              echo "gateway ready on :8080 (after ${i}s)"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "::error::gateway never became healthy"
-          tail -80 "${RUNNER_TEMP}/gateway.log" || true
-          exit 1
+      - name: Run authenticated MCP SDK smoke
+        id: smoke
+        run: ../.venv-mcp/bin/python tests/e2e/local_mcp_sdk_smoke.py
 
-      - name: Run MCP SDK smoke
-        env:
-          STOA_GATEWAY_URL: http://127.0.0.1:8080/mcp/sse
-          # Local gateway boots without jwt_validator (no KC) → accepts any
-          # Bearer unchallenged (stoa-gateway/src/mcp/sse.rs:280). This lets
-          # us exercise the CAB-2121-gated discovery surface without a real
-          # token. Post-deploy prod probe omits this → runs public stages only.
-          STOA_GATEWAY_BEARER: dummy
-          # tools/call requires a real scope (UAC layer in handle_tools_call).
-          # A dummy bearer gets through the has_auth gate but has no scope —
-          # leave tool-invocation to the post-deploy probe with a real token.
-          STOA_SMOKE_CALL_TOOL: '0'
-        run: ../.venv-mcp/bin/python tests/e2e/mcp_sdk_smoke.py
-
-      - name: Dump gateway log on failure
-        if: failure()
-        run: tail -200 "${RUNNER_TEMP}/gateway.log" || true
-
-      - name: Stop gateway
+      - name: Require executed MCP checks
         if: always()
-        run: |
-          PID=$(cat "${RUNNER_TEMP}/gateway.pid" 2>/dev/null || echo)
-          [ -n "$PID" ] && kill "$PID" 2>/dev/null || true
-          wait 2>/dev/null || true
+        working-directory: .
+        env:
+          REQUIRED_STEP_RESULTS: ${{ toJSON(steps) }}
+        run: python3 scripts/ci/require_steps.py checkout sdk build smoke
 
   post-deploy:
     # Daily cron + manual dispatch: probe prod `mcp.gostoa.dev`. Catches
     # config drift that the repo-level gate misses (tool registry, chart
     # defaults changed out-of-band, etc.).
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # CAB-2618: every selected probe is mandatory. An unavailable public
+    # endpoint fails; its retirement remains a separate human decision.
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.target != 'local')
     name: Post-deploy (prod probe)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      mcp_prod_status: ${{ steps.truth.outputs.mcp_prod_status }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        id: checkout
+
+      - name: Check prod MCP DNS
+        id: dns
+        run: |
+          if getent hosts mcp.gostoa.dev >/dev/null 2>&1; then
+            echo "resolves=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "resolves=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Install python3 + MCP Python SDK
+        id: sdk
+        if: success() && steps.dns.outputs.resolves == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y python3 python3-venv python3-pip
+          grep -q "^mcp==${PY_MCP_VERSION} " .github/workflows/requirements/mcp-sdk.txt || { echo "::error::requirements/mcp-sdk.txt does not pin mcp==${PY_MCP_VERSION}"; exit 1; }
           python3 -m venv .venv-mcp
-          .venv-mcp/bin/pip install --quiet "mcp>=${PY_MCP_VERSION}"
+          .venv-mcp/bin/pip install --quiet --require-hashes -r .github/workflows/requirements/mcp-sdk.txt
 
       - name: Run MCP SDK smoke against prod
+        id: smoke
+        if: success() && steps.dns.outputs.resolves == 'true'
         env:
           STOA_GATEWAY_URL: https://mcp.gostoa.dev/mcp/sse
           STOA_SMOKE_CALL_TOOL: '0'
-        run: .venv-mcp/bin/python stoa-gateway/tests/e2e/mcp_sdk_smoke.py
+        run: |
+          set +e
+          .venv-mcp/bin/python stoa-gateway/tests/e2e/mcp_sdk_smoke.py
+          code=$?
+          set -e
+          echo "ran=true" >> "$GITHUB_OUTPUT"
+          echo "exit_code=${code}" >> "$GITHUB_OUTPUT"
+          exit "${code}"
+
+      - name: Record MCP prod smoke verdict
+        id: truth
+        if: success() || failure()
+        env:
+          MCP_SMOKE_EVENT: ${{ github.event_name }}
+          MCP_SMOKE_REQUIRED_INPUT: 'true'
+          MCP_SMOKE_DNS: ${{ steps.dns.outputs.resolves }}
+          MCP_SMOKE_RAN: ${{ steps.smoke.outputs.ran }}
+          MCP_SMOKE_EXIT: ${{ steps.smoke.outputs.exit_code }}
+          MCP_SMOKE_SETUP: ${{ steps.sdk.outcome }}
+          MCP_COMMIT: ${{ github.sha }}
+          MCP_ENVIRONMENT: prod
+        run: bash scripts/ci/mcp_prod_smoke_truth.sh
+
+      - name: Require executed MCP checks
+        if: always()
+        env:
+          REQUIRED_STEP_RESULTS: ${{ toJSON(steps) }}
+        run: python3 scripts/ci/require_steps.py checkout dns sdk smoke truth

@@ -58,6 +58,18 @@ describe('UsageChart', () => {
     expect(trendEl).toBeInTheDocument();
   });
 
+  it('shows 0.0% trend when the previous window baseline is zero', () => {
+    const zeroBaselineData = [0, 0, 0, 5, 5, 5].map((calls, i) => ({
+      timestamp: `2026-02-1${i}`,
+      calls,
+      successRate: 1,
+      avgLatencyMs: 10,
+      costUnits: 0,
+    }));
+    render(<UsageChart data={zeroBaselineData} metric="calls" title="API Calls" />);
+    expect(screen.getByText('0.0%')).toBeInTheDocument();
+  });
+
   it('renders Recharts BarChart container', () => {
     render(<UsageChart data={mockData} metric="calls" title="API Calls" />);
     expect(screen.getByTestId('bar-chart')).toBeInTheDocument();

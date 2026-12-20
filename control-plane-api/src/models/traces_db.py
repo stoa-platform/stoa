@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database import Base
+from ..tenant_id import MAX_TENANT_ID_LENGTH
 
 
 class TraceStatusDB(enum.StrEnum):
@@ -42,7 +43,7 @@ class PipelineTraceDB(Base):
     git_files_changed: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
 
     # Target info
-    tenant_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    tenant_id: Mapped[str | None] = mapped_column(String(MAX_TENANT_ID_LENGTH), nullable=True, index=True)
     api_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     api_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     environment: Mapped[str | None] = mapped_column(String(50), nullable=True)

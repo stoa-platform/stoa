@@ -1,5 +1,6 @@
 """Kafka service for event-driven architecture"""
 
+import asyncio
 import json
 import logging
 import uuid
@@ -153,7 +154,8 @@ class KafkaService:
             logger.debug(f"Kafka disabled — skipping {event_type} event to {topic}")
             return str(uuid.uuid4())
 
-        if not self._producer:
+        producer = self._producer
+        if not producer:
             raise RuntimeError("Kafka producer not initialized")
 
         masker = get_masker()
@@ -164,9 +166,12 @@ class KafkaService:
         event = self._create_event(event_type, tenant_id, masked_payload, user_id)
         partition_key = key or tenant_id
 
+        def send_and_wait_for_ack() -> None:
+            future = producer.send(topic, value=event, key=partition_key)
+            future.get(timeout=10)
+
         try:
-            future = self._producer.send(topic, value=event, key=partition_key)
-            future.get(timeout=10)  # Wait for confirmation
+            await asyncio.to_thread(send_and_wait_for_ack)
             logger.info(f"Published {event_type} event to {topic}: {event['id']}")
             return event["id"]
         except KafkaError as e:

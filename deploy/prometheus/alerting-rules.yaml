@@ -61,6 +61,40 @@ spec:
             description: "STOA Gateway has been down for more than 1 minute"
             runbook_url: "https://github.com/stoa-platform/stoa/blob/main/docs/runbooks/alerting-runbooks.md#stoa-gateway-down"
 
+        # StoaGatewayDown handles failed scrapes. Each configured service exports
+        # both families even before traffic, with different sets of reason labels.
+        - alert: StoaGatewayToolPolicyMetricsMissing
+          expr: |
+            (
+              stoa_tool_permission_service_configured{job="stoa-gateway"} == 1
+              and on (job, instance) (up{job="stoa-gateway"} == 1)
+            )
+            unless ignoring (reason) (
+              stoa_tool_policy_readiness
+              and ignoring (reason) stoa_tool_policy_refresh_failures_total
+            )
+          for: 5m
+          labels:
+            severity: warning
+            component: stoa-gateway
+          annotations:
+            summary: "STOA Gateway tool policy metrics missing"
+            description: "The permission service is configured. Tool policy readiness or refresh failure metrics have been missing from successful scrapes for 5 minutes."
+
+        - alert: StoaGatewayToolPolicyStale
+          expr: |
+            stoa_tool_policy_readiness{job="stoa-gateway",reason="policy_stale"} == 1
+            and on (job, instance) (stoa_tool_permission_service_configured{job="stoa-gateway"} == 1)
+            and on (job, instance) (up{job="stoa-gateway"} == 1)
+          for: 1m
+          labels:
+            severity: critical
+            component: stoa-gateway
+          annotations:
+            summary: "STOA Gateway tool policy is stale"
+            description: "The last loaded policy on {{ $labels.instance }} has failed readiness checks for 1 minute. Check refresh failures and signer trust."
+            runbook_url: "https://github.com/stoa-platform/stoa/blob/main/docs/runbooks/tool-permissions-deny-by-default.md#denials-before-readiness-drops"
+
         - alert: StoaGatewayOidcFailure
           expr: |
             sum(rate(stoa_mcp_tools_calls_total{status="error"}[5m])) > 0
@@ -74,6 +108,63 @@ spec:
             summary: "STOA Gateway OIDC authentication may be failing"
             description: "STOA Gateway has errors but no successful tool calls — possible OIDC token failure"
             runbook_url: "https://github.com/stoa-platform/stoa/blob/main/docs/runbooks/alerting-runbooks.md#stoa-gateway-oidc"
+
+    # ============================================
+    # STOA Gateway resource / connection alerts
+    # ============================================
+    - name: stoa.stoa-gateway-resources.rules
+      rules:
+        - alert: StoaGatewayMemoryHigh
+          expr: |
+            gateway_memory_usage_bytes > 0.7 * gateway_memory_limit_bytes
+          for: 10m
+          labels:
+            severity: warning
+            component: stoa-gateway
+          annotations:
+            summary: "STOA Gateway memory above 70% of its limit"
+            description: "Gateway {{ $labels.pod }} RSS is above 70% of the configured limit for 10 minutes; backpressure starts at 80%."
+            runbook_url: "https://github.com/stoa-platform/stoa/blob/main/docs/runbooks/alerting-runbooks.md#stoa-gateway-memory"
+
+        - alert: StoaGatewayBackpressureRejections
+          expr: |
+            sum by (pod) (rate(gateway_backpressure_rejections_total[5m])) > 0
+          for: 2m
+          labels:
+            severity: critical
+            component: stoa-gateway
+          annotations:
+            summary: "STOA Gateway rejecting requests with 503 (memory backpressure)"
+            description: "Gateway {{ $labels.pod }} is rejecting {{ $value | humanize }} req/s with 503 because memory backpressure is active."
+            runbook_url: "https://github.com/stoa-platform/stoa/blob/main/docs/runbooks/alerting-runbooks.md#stoa-gateway-memory"
+
+        - alert: StoaGatewayConnectionsHigh
+          expr: |
+            (
+              gateway_http_connections_active > 0.8 * gateway_http_connections_max
+              and gateway_http_connections_max > 0
+            )
+            or gateway_process_open_fds > 8192
+          for: 10m
+          labels:
+            severity: warning
+            component: stoa-gateway
+          annotations:
+            summary: "STOA Gateway open connections high"
+            description: "Gateway {{ $labels.pod }} holds a high number of client connections or open sockets (value {{ $value }}) for 10 minutes."
+            runbook_url: "https://github.com/stoa-platform/stoa/blob/main/docs/runbooks/alerting-runbooks.md#stoa-gateway-connections"
+
+        - alert: StoaGatewayConnectionsRejected
+          expr: |
+            sum by (pod) (rate(gateway_http_connections_rejected_total[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+            component: stoa-gateway
+          annotations:
+            summary: "STOA Gateway connection cap reached"
+            description: "Gateway {{ $labels.pod }} is closing new connections because the connection cap is reached."
+            runbook_url: "https://github.com/stoa-platform/stoa/blob/main/docs/runbooks/alerting-runbooks.md#stoa-gateway-connections"
 
     # ============================================
     # STOA Gateway mTLS Alerts (CAB-864)

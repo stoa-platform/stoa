@@ -188,6 +188,7 @@ impl ControlPlaneClient {
             "Creating API in control plane"
         );
 
+        let started = std::time::Instant::now();
         let response = self.client.post(&url).json(&request).send().await?;
 
         if response.status() == reqwest::StatusCode::CONFLICT {
@@ -200,7 +201,7 @@ impl ControlPlaneClient {
         if !response.status().is_success() {
             let status = response.status().as_u16();
             let message = response.text().await.unwrap_or_default();
-            error!(status, message = %message, "Control plane API error");
+            log_error_status("create_api", status, started);
             return Err(ControlPlaneError::Api { status, message });
         }
 
@@ -230,6 +231,7 @@ impl ControlPlaneClient {
             "Updating API state"
         );
 
+        let started = std::time::Instant::now();
         let response = self.client.patch(&url).json(&request).send().await?;
 
         if response.status() == reqwest::StatusCode::NOT_FOUND {
@@ -241,7 +243,7 @@ impl ControlPlaneClient {
         if !response.status().is_success() {
             let status = response.status().as_u16();
             let message = response.text().await.unwrap_or_default();
-            error!(status, message = %message, "State update failed");
+            log_error_status("update_api_state", status, started);
             return Err(ControlPlaneError::Api { status, message });
         }
 
@@ -261,6 +263,7 @@ impl ControlPlaneClient {
 
         debug!(url = %url, api_id = %api_id, "Deleting API (rollback)");
 
+        let started = std::time::Instant::now();
         let response = self.client.delete(&url).send().await?;
 
         if response.status() == reqwest::StatusCode::NOT_FOUND {
@@ -271,7 +274,7 @@ impl ControlPlaneClient {
         if !response.status().is_success() {
             let status = response.status().as_u16();
             let message = response.text().await.unwrap_or_default();
-            error!(status, message = %message, "Delete failed");
+            log_error_status("delete_api", status, started);
             return Err(ControlPlaneError::RollbackFailed(message));
         }
 
@@ -311,6 +314,15 @@ impl ControlPlaneClient {
 
         Ok(response.json().await?)
     }
+}
+
+/// Record a failed control plane call by operation, status and duration only.
+fn log_error_status(operation: &'static str, status: u16, started: std::time::Instant) {
+    let duration_ms = started.elapsed().as_millis() as u64;
+    error!(
+        operation,
+        status, duration_ms, "Control plane returned error status"
+    );
 }
 
 // =============================================================================
@@ -367,5 +379,58 @@ mod tests {
         let json = serde_json::to_string(&request).unwrap();
         assert!(json.contains("\"classification\":\"VH\""));
         assert!(json.contains("\"state\":\"pending_review\""));
+    }
+
+    #[tokio::test]
+    async fn regression_cab3101_error_status_events_omit_remote_message() {
+        use crate::control_plane::tool_proxy::tests::{assert_timed, capture_logs};
+        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let reply = ResponseTemplate::new(503).set_body_string("remote-msg-marker");
+        Mock::given(any()).respond_with(reply).mount(&server).await;
+        let config = ControlPlaneConfig {
+            api_url: server.uri(),
+            timeout_seconds: 5,
+        };
+        let client = ControlPlaneClient::new(config).unwrap();
+        let create = CreateApiRequest {
+            tenant_id: "acme".into(),
+            name: "weather".into(),
+            endpoint: "/v1/weather".into(),
+            classification: Classification::H,
+            policies: vec![],
+            backend_url: None,
+            description: None,
+            state: ApiState::PendingSync,
+            policy_version: "v1".into(),
+            created_by: "user@acme.test".into(),
+        };
+        let update = UpdateStateRequest {
+            state: "active".into(),
+            reason: None,
+            git_commit_id: None,
+            merge_request_url: None,
+        };
+
+        let (errors, logs) = capture_logs(async {
+            [
+                client.create_api(create).await.unwrap_err(),
+                client.update_state("api-1", update).await.unwrap_err(),
+                client.delete_api("api-1").await.unwrap_err(),
+            ]
+        })
+        .await;
+
+        // Returned errors keep the remote message; the events do not.
+        for error in errors {
+            assert!(error.to_string().contains("remote-msg-marker"), "{error}");
+        }
+        assert!(!logs.contains("remote-msg-marker"), "{logs}");
+        let expected = r#"
+        ERROR Control plane returned error status operation="create_api" status=503
+        ERROR Control plane returned error status operation="update_api_state" status=503
+        ERROR Control plane returned error status operation="delete_api" status=503
+        "#;
+        assert_timed(&logs, expected);
     }
 }

@@ -96,7 +96,7 @@ impl UpstreamMcpClient {
 
     /// Initialize connection to upstream (MCP initialize handshake)
     pub async fn initialize(&mut self) -> Result<(), UpstreamError> {
-        info!(url = %self.config.url, "Initializing connection to upstream MCP server");
+        info!("Initializing connection to upstream MCP server");
 
         let request = json!({
             "jsonrpc": "2.0",
@@ -144,7 +144,7 @@ impl UpstreamMcpClient {
 
     /// Discover tools from upstream MCP server
     pub async fn discover_tools(&self) -> Result<Vec<ToolDefinition>, UpstreamError> {
-        debug!(url = %self.config.url, "Discovering tools from upstream");
+        debug!("Discovering tools from upstream");
 
         let request = json!({
             "jsonrpc": "2.0",
@@ -160,11 +160,7 @@ impl UpstreamMcpClient {
                 let definitions: Vec<ToolDefinition> =
                     tools.iter().filter_map(parse_tool_definition).collect();
 
-                info!(
-                    count = definitions.len(),
-                    url = %self.config.url,
-                    "Discovered tools from upstream"
-                );
+                info!(count = definitions.len(), "Discovered tools from upstream");
 
                 return Ok(definitions);
             }
@@ -180,7 +176,7 @@ impl UpstreamMcpClient {
 
     /// Call a tool on the upstream MCP server
     pub async fn call_tool(&self, name: &str, args: Value) -> Result<Value, UpstreamError> {
-        debug!(tool = %name, url = %self.config.url, "Calling tool on upstream");
+        debug!(tool = %name, "Calling tool on upstream");
 
         let request = json!({
             "jsonrpc": "2.0",
@@ -226,7 +222,7 @@ impl UpstreamMcpClient {
             .json(request)
             .send()
             .await
-            .map_err(|e| UpstreamError::ConnectionFailed(e.to_string()))?;
+            .map_err(|e| UpstreamError::ConnectionFailed(e.without_url().to_string()))?;
 
         if !response.status().is_success() {
             return Err(UpstreamError::HttpError(response.status().as_u16()));
@@ -235,7 +231,7 @@ impl UpstreamMcpClient {
         response
             .json()
             .await
-            .map_err(|e| UpstreamError::ParseError(e.to_string()))
+            .map_err(|e| UpstreamError::ParseError(e.without_url().to_string()))
     }
 }
 
@@ -282,7 +278,7 @@ fn parse_tool_definition(json: &Value) -> Option<ToolDefinition> {
             idempotent_hint: a.get("idempotentHint").and_then(|v| v.as_bool()),
             open_world_hint: a.get("openWorldHint").and_then(|v| v.as_bool()),
         }),
-        tenant_id: None, // Upstream tools are global
+        tenant_id: None, // Tenant isolation is enforced by FederatedTool
     })
 }
 
@@ -350,6 +346,9 @@ impl FederatedTool {
 
 #[async_trait]
 impl Tool for FederatedTool {
+    fn tenant_id(&self) -> Option<&str> {
+        Some(&self.tenant_id)
+    }
     fn name(&self) -> &str {
         &self.name
     }
@@ -373,17 +372,12 @@ impl Tool for FederatedTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
         // Tenant isolation check
         if ctx.tenant_id != self.tenant_id {
-            return Err(ToolError::PermissionDenied(format!(
-                "Tool {} not available for tenant {}",
-                self.name, ctx.tenant_id
-            )));
+            let name = &self.name;
+            warn!(tool = %name, caller = %ctx.tenant_id, "Tenant mismatch");
+            return Err(ToolError::NotFound(format!("Tool '{name}' not found")));
         }
 
-        debug!(
-            tool = %self.name,
-            upstream = %self.upstream.url(),
-            "Executing federated tool"
-        );
+        debug!(tool = %self.name, "Executing federated tool");
 
         // Call upstream MCP server
         match self.upstream.call_tool(&self.upstream_name, args).await {
@@ -409,9 +403,128 @@ impl Tool for FederatedTool {
 }
 
 #[cfg(test)]
+pub(crate) fn federated(name: &str, url: String) -> FederatedTool {
+    let base = UpstreamMcpConfig::default();
+    let client = Arc::new(UpstreamMcpClient::new(UpstreamMcpConfig { url, ..base }));
+    let def = parse_tool_definition(&json!({"name":"get","description":"Read"})).unwrap();
+    FederatedTool::new(name.into(), def, client, "get".into(), "tenant-a".into())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control_plane::tool_proxy::tests::LogBuffer;
+    use crate::mcp::tools::dynamic_tool::tests::ctx_for_tenant;
     use std::collections::HashMap;
+    use wiremock::{matchers::body_partial_json, Mock, MockServer, ResponseTemplate};
+
+    const URL_MARKER: &str = "upstream-url-marker";
+
+    fn upstream(base: &str) -> UpstreamMcpClient {
+        UpstreamMcpClient::new(UpstreamMcpConfig {
+            url: format!("{base}/{URL_MARKER}"),
+            ..Default::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn regression_upstream_traces_preserve_operations_without_urls() {
+        let server = MockServer::start().await;
+        for (method, result) in [
+            ("initialize", json!({})),
+            ("tools/list", json!({"tools": [{"name": "get"}]})),
+            ("tools/call", json!({"content": [{"text": "ok"}]})),
+        ] {
+            Mock::given(body_partial_json(json!({"method": method})))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"result": result})))
+                .mount(&server)
+                .await;
+        }
+
+        // A parallel test may register the same callsites without a subscriber.
+        let _quiet = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+        let logs = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter("stoa_gateway::federation::upstream=debug")
+            .with_ansi(false)
+            .with_target(false)
+            .without_time()
+            .with_writer(logs.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let mut client = upstream(&server.uri());
+        client.initialize().await.unwrap();
+        let mut tools = client.discover_tools().await.unwrap();
+        assert_eq!(tools.len(), 1);
+        let definition = tools.pop().unwrap();
+        let upstream_name = definition.name.clone();
+        let tool = FederatedTool::new(
+            "remote_get".into(),
+            definition,
+            Arc::new(client),
+            upstream_name,
+            "tenant-a".into(),
+        );
+        let result = tool
+            .execute(json!({}), &ctx_for_tenant("tenant-a"))
+            .await
+            .unwrap();
+        assert_eq!(json!(result)["content"][0]["text"], "ok");
+
+        let captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+        for expected in [
+            "INFO Initializing connection to upstream MCP server",
+            "DEBUG Discovering tools from upstream",
+            "INFO Discovered tools from upstream count=1",
+            "DEBUG Executing federated tool tool=remote_get",
+            "DEBUG Calling tool on upstream tool=get",
+        ] {
+            assert!(
+                captured.contains(expected),
+                "Missing {expected} in {captured}"
+            );
+        }
+        assert!(!captured.contains(URL_MARKER));
+    }
+
+    #[tokio::test]
+    async fn regression_upstream_errors_preserve_variants_without_urls() {
+        let server = MockServer::start().await;
+        Mock::given(body_partial_json(json!({"method": "tools/list"})))
+            .respond_with(ResponseTemplate::new(200).set_body_string("invalid json"))
+            .mount(&server)
+            .await;
+        Mock::given(body_partial_json(json!({"method": "tools/call"})))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+
+        let connection = upstream("unsupported://example.test")
+            .initialize()
+            .await
+            .unwrap_err();
+        assert!(matches!(connection, UpstreamError::ConnectionFailed(_)));
+        let client = upstream(&server.uri());
+        let parse = client.discover_tools().await.unwrap_err();
+        assert!(matches!(parse, UpstreamError::ParseError(_)));
+        let status = client.call_tool("get", json!({})).await.unwrap_err();
+        assert!(matches!(status, UpstreamError::HttpError(503)));
+        for error in [connection, parse, status] {
+            assert!(!error.to_string().contains(URL_MARKER));
+            assert!(!format!("{error:?}").contains(URL_MARKER));
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_federated_tool_of_other_tenant_is_indistinguishable_from_unknown_tool() {
+        let server = MockServer::start().await;
+        let tool = federated("remote", server.uri());
+        assert_eq!(tool.definition().tenant_id.as_deref(), Some("tenant-a"));
+        let mock = Mock::given(body_partial_json(json!({"params":{"name":"get"}})));
+        let ok = ResponseTemplate::new(200).set_body_json(json!({"result":{}}));
+        mock.respond_with(ok).mount(&server).await;
+        crate::mcp::tools::dynamic_tool::tests::check_private(&tool, &server).await;
+    }
 
     #[test]
     fn test_transport_type_from_str() {

@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import * as Toast from '@stoa/shared/components/Toast';
 import { createAuthMock } from '../test/helpers';
 import { useAuth } from '../contexts/AuthContext';
 import type { PersonaRole } from '../test/helpers';
@@ -254,6 +255,17 @@ describe('APIs', () => {
     });
   });
 
+  it('shows the catalog error when the All tenants request fails', async () => {
+    const errorMessage = 'Unable to load the All tenants API catalog';
+    vi.mocked(apiService.getAdminApis).mockRejectedValueOnce(new Error(errorMessage));
+
+    renderAPIs();
+
+    expect(await screen.findByText(errorMessage)).toBeVisible();
+    expect(screen.getByDisplayValue('All tenants')).toBeVisible();
+    expect(apiService.getAdminApis).toHaveBeenCalledWith();
+  });
+
   it('renders the Create API button', async () => {
     renderAPIs();
     expect(await screen.findByText('Create API')).toBeInTheDocument();
@@ -276,6 +288,17 @@ describe('APIs', () => {
     await waitFor(() => {
       expect(screen.getByDisplayValue('Oasis Gunters')).toBeInTheDocument();
     });
+  });
+
+  it('shows the catalog error when the tenant API list request fails', async () => {
+    vi.mocked(useAuth).mockReturnValue(createAuthMock('viewer'));
+    const errorMessage = 'Unable to load the tenant API catalog';
+    vi.mocked(apiService.getApis).mockRejectedValueOnce(new Error(errorMessage));
+
+    renderAPIs();
+
+    expect(await screen.findByText(errorMessage)).toBeVisible();
+    expect(apiService.getApis).toHaveBeenCalledWith('oasis-gunters', 'dev');
   });
 
   it('renders status filter dropdown', async () => {
@@ -330,7 +353,7 @@ describe('APIs', () => {
     expect(lifecycleLinks[0]).toHaveAttribute('href', '/apis/oasis-gunters/payment-api');
   });
 
-  it('creates lifecycle drafts through the canonical endpoint', async () => {
+  it.each(['pasted', 'generated', 'reference'])('creates a %s lifecycle draft', async (source) => {
     vi.mocked(useAuth).mockReturnValue(createAuthMock('tenant-admin'));
     vi.mocked(apiService.createLifecycleDraft).mockResolvedValue({
       catalog_id: 'api-new',
@@ -369,15 +392,28 @@ describe('APIs', () => {
     await user.type(screen.getByTestId('api-form-display-name'), 'Payments API');
     await user.type(screen.getByTestId('api-form-description'), 'Payments');
     await user.type(screen.getByTestId('api-form-backend-url'), 'https://payments.internal');
-    fireEvent.change(screen.getByTestId('api-form-openapi-spec'), {
-      target: {
-        value: JSON.stringify({
-          openapi: '3.0.3',
-          info: { title: 'Payments API', version: '1.0.0' },
-          paths: { '/payments': { get: { responses: { '200': { description: 'ok' } } } } },
-        }),
+    const spec = screen.getByTestId('api-form-openapi-spec');
+    const contract = {
+      openapi: '3.0.3',
+      info: { title: 'Payments API', version: '1.0.0', description: 'Payments' },
+      paths: {
+        '/payments': {
+          get: { summary: 'List payments', responses: { '200': { description: 'OK' } } },
+        },
       },
-    });
+    };
+    if (source === 'generated') {
+      await user.click(screen.getByText('Visual OpenAPI editor'));
+      await user.type(screen.getByLabelText('Path 1'), '/payments');
+      await user.type(screen.getByLabelText('Summary 1'), 'List payments');
+      await user.click(screen.getByRole('button', { name: 'Generate specification' }));
+      expect(spec).toHaveValue(JSON.stringify(contract, null, 2));
+      expect(apiService.createLifecycleDraft).not.toHaveBeenCalled();
+    } else if (source === 'reference') {
+      await user.type(screen.getByTestId('lifecycle-spec-reference'), 'catalog/payments');
+    } else {
+      fireEvent.change(spec, { target: { value: JSON.stringify(contract) } });
+    }
     await user.click(screen.getByRole('button', { name: 'Create lifecycle draft' }));
 
     await waitFor(() => {
@@ -388,10 +424,49 @@ describe('APIs', () => {
           display_name: 'Payments API',
           backend_url: 'https://payments.internal',
           tags: [],
-          spec_reference: null,
+          openapi_spec: source === 'reference' ? undefined : contract,
+          spec_reference: source === 'reference' ? 'catalog/payments' : null,
         })
       );
     });
+  });
+
+  it('keeps the editor out of manual entry, import and edit forms', async () => {
+    const user = userEvent.setup();
+    renderAPIs();
+    await user.click(await screen.findByRole('button', { name: 'Create API' }));
+    for (const name of ['Manual Entry', 'Import OpenAPI/Swagger']) {
+      await user.click(screen.getByRole('button', { name }));
+      expect(screen.queryByTestId('api-draft-editor')).not.toBeInTheDocument();
+    }
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await user.click(screen.getAllByRole('button', { name: 'Edit' })[0]);
+    expect(screen.getByText('Edit API')).toBeVisible();
+    expect(screen.queryByTestId('api-draft-editor')).not.toBeInTheDocument();
+  });
+
+  it('blocks lifecycle draft creation for a non-object inline spec', async () => {
+    vi.mocked(useAuth).mockReturnValue(createAuthMock('tenant-admin'));
+    renderAPIs();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: 'Create API' }));
+    fireEvent.change(screen.getByTestId('api-form-name'), { target: { value: 'payments-api' } });
+    fireEvent.change(screen.getByTestId('api-form-display-name'), {
+      target: { value: 'Payments API' },
+    });
+    fireEvent.change(screen.getByTestId('api-form-backend-url'), {
+      target: { value: 'https://payments.internal' },
+    });
+    fireEvent.change(screen.getByTestId('api-form-openapi-spec'), {
+      target: { value: '[]' },
+    });
+    await user.click(screen.getByRole('button', { name: 'Create lifecycle draft' }));
+
+    expect(
+      await screen.findByText('OpenAPI/Swagger spec must be a JSON or YAML object')
+    ).toBeVisible();
+    expect(apiService.createLifecycleDraft).not.toHaveBeenCalled();
   });
 
   it('does not expose legacy deployment workflow links in read-only mode', async () => {
@@ -425,6 +500,62 @@ describe('APIs', () => {
         })
       );
     });
+  });
+
+  it('shows the OpenAPI validation error and keeps the manual creation form open', async ({
+    onTestFinished,
+  }) => {
+    vi.mocked(useAuth).mockReturnValue(createAuthMock('tenant-admin'));
+    const message = "Invalid OpenAPI spec: missing 'openapi' or 'swagger' version field";
+    const notifyError = vi.fn();
+    const toastActions = vi.spyOn(Toast, 'useToastActions').mockReturnValue({
+      success: vi.fn(),
+      error: notifyError,
+      warning: vi.fn(),
+      info: vi.fn(),
+      dismiss: vi.fn(),
+      clearAll: vi.fn(),
+    });
+    const createApi = vi.mocked(apiService.createApi);
+    onTestFinished(() => {
+      createApi.mockReset();
+      toastActions.mockRestore();
+    });
+    createApi.mockRejectedValueOnce(new Error(message));
+
+    const name = 'manual-api';
+    const displayName = 'Manual API';
+    const backendUrl = 'https://manual.internal';
+    const spec = JSON.stringify({ info: { title: displayName, version: '1.0.0' }, paths: {} });
+    const user = userEvent.setup();
+    renderAPIs();
+
+    await user.click(await screen.findByRole('button', { name: 'Create API' }));
+    const form = within(screen.getByRole('dialog', { name: 'Create New API' }));
+    await user.click(form.getByRole('button', { name: 'Manual Entry' }));
+    await user.type(form.getByTestId('api-form-name'), name);
+    await user.type(form.getByTestId('api-form-display-name'), displayName);
+    await user.type(form.getByTestId('api-form-backend-url'), backendUrl);
+    fireEvent.change(form.getByTestId('api-form-openapi-spec'), { target: { value: spec } });
+    await user.click(form.getByRole('button', { name: 'Create API' }));
+
+    await waitFor(() => expect(notifyError).toHaveBeenCalledWith('Creation failed', message));
+    expect(createApi).toHaveBeenCalledWith(
+      'oasis-gunters',
+      expect.objectContaining({
+        name,
+        display_name: displayName,
+        backend_url: backendUrl,
+        openapi_spec: spec,
+      })
+    );
+
+    const retainedForm = within(screen.getByRole('dialog', { name: 'Create New API' }));
+    expect(retainedForm.getByTestId('api-form-name')).toHaveValue(name);
+    expect(retainedForm.getByTestId('api-form-display-name')).toHaveValue(displayName);
+    expect(retainedForm.getByTestId('api-form-backend-url')).toHaveValue(backendUrl);
+    expect(retainedForm.getByTestId('api-form-openapi-spec')).toHaveValue(spec);
+    expect(retainedForm.getByRole('button', { name: 'Create API' })).toBeEnabled();
   });
 
   it('keeps existing deployment route href out of the API list', async () => {

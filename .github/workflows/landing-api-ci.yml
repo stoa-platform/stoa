@@ -4,26 +4,27 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - 'landing-api/**'
+      - 'platform/landing-api/**'
       - '.github/workflows/landing-api-ci.yml'
   push:
     branches: [main]
     paths:
-      - 'landing-api/**'
+      - 'platform/landing-api/**'
       - '.github/workflows/landing-api-ci.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
-  checks: write
 
 jobs:
   ci:
+    permissions:
+      contents: read
     name: Lint and Test (landing-api)
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:5db6dac2ef5dcff512f4f00a009c3c332b9f2f28f24277175bf3e4a3d02ef83a
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -44,24 +45,24 @@ jobs:
         uses: ./.github/actions/setup-python-env
         with:
           python-version: '3.12'
-          working-directory: landing-api
+          working-directory: platform/landing-api
 
       - name: Run linter (ruff)
-        working-directory: landing-api
+        working-directory: platform/landing-api
         continue-on-error: true
         run: |
-          pip install ruff
+          pip install --require-hashes -r "$GITHUB_WORKSPACE/.github/workflows/requirements/ruff.txt"
           ruff check src/
 
       - name: Run type checker (mypy)
-        working-directory: landing-api
+        working-directory: platform/landing-api
         continue-on-error: true
         run: |
-          pip install mypy
+          pip install --require-hashes -r "$GITHUB_WORKSPACE/.github/workflows/requirements/mypy.txt"
           mypy src/ --ignore-missing-imports
 
       - name: Run tests
-        working-directory: landing-api
+        working-directory: platform/landing-api
         env:
           STOA_DB_USER: postgres
           STOA_DB_PASSWORD: postgres
@@ -69,20 +70,20 @@ jobs:
           STOA_DB_HOST: localhost
           STOA_DB_PORT: '5432'
         run: |
-          pip install pytest pytest-asyncio pytest-cov httpx
+          pip install --require-hashes -r "$GITHUB_WORKSPACE/.github/workflows/requirements/landing-tests.txt"
           pytest tests/ -v --tb=short \
             --cov=src \
             --cov-report=xml:coverage.xml \
             --junitxml=test-results.xml
 
       - name: Upload test results
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: test-results-landing-api
           path: |
-            landing-api/test-results.xml
-            landing-api/coverage.xml
+            platform/landing-api/test-results.xml
+            platform/landing-api/coverage.xml
           retention-days: 30
 
       - name: Test Report
@@ -90,19 +91,19 @@ jobs:
         if: always()
         with:
           name: 'landing-api Tests'
-          path: 'landing-api/test-results.xml'
+          path: 'platform/landing-api/test-results.xml'
           reporter: java-junit
           fail-on-error: false
 
       - name: Job Summary
         if: always()
         run: |
-          echo "## landing-api CI Results" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          if [ -f "landing-api/test-results.xml" ]; then
+          echo "## landing-api CI Results" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "platform/landing-api/test-results.xml" ]; then
             python3 -c "
           import xml.etree.ElementTree as ET
-          tree = ET.parse('landing-api/test-results.xml')
+          tree = ET.parse('platform/landing-api/test-results.xml')
           root = tree.getroot()
           tests = int(root.get('tests', 0))
           failures = int(root.get('failures', 0))
@@ -115,5 +116,5 @@ jobs:
           print(f'| Passed | {passed} |')
           print(f'| Failed | {failures + errors} |')
           print(f'| Skipped | {skipped} |')
-          " >> $GITHUB_STEP_SUMMARY
+          " >> "$GITHUB_STEP_SUMMARY"
           fi

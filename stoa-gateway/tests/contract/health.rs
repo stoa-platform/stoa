@@ -20,7 +20,7 @@ async fn test_ready_shape() {
     let app = TestApp::new();
     let (status, body) = app.get("/ready").await;
     assert_eq!(status, axum::http::StatusCode::OK);
-    // /ready returns plain text "READY"
+    // /ready returns plain text "READY" in standalone dev mode
     assert_snapshot!("ready-response", body);
 }
 

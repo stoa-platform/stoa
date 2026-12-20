@@ -42,12 +42,14 @@ function createWrapper() {
   );
 }
 
-// Helper: create a fake OIDC user with JWT access_token containing roles
+function createAccessToken(roles: string[], claims: { sub?: string } = {}) {
+  const payload = { realm_access: { roles }, ...claims };
+  return `header.${btoa(JSON.stringify(payload))}.signature`;
+}
+
 function createOidcUser(roles: string[], name = 'Parzival', email = 'parzival@oasis.gg') {
-  const payload = { realm_access: { roles }, sub: 'user-1' };
-  const fakeJwt = `header.${btoa(JSON.stringify(payload))}.signature`;
   return {
-    access_token: fakeJwt,
+    access_token: createAccessToken(roles, { sub: 'user-1' }),
     profile: { sub: 'user-1', email, name, preferred_username: name.toLowerCase() },
   };
 }
@@ -100,6 +102,35 @@ describe('AuthContext', () => {
     expect(result.current.user?.email).toBe('parzival@oasis.gg');
     expect(result.current.user?.roles).toContain('cpi-admin');
     expect(result.current.isReady).toBe(true);
+  });
+
+  it('uses the OIDC profile subject when the access token has no subject', async () => {
+    mockOidcState.isAuthenticated = true;
+    mockOidcState.user = {
+      access_token: createAccessToken(['devops']),
+      profile: { sub: 'oidc-profile-user' },
+    };
+
+    const { result } = await act(async () =>
+      renderHook(() => useAuth(), { wrapper: createWrapper() })
+    );
+
+    expect(result.current.user?.id).toBe('oidc-profile-user');
+    expect(result.current.user?.roles).toEqual(['devops']);
+  });
+
+  it('uses the OIDC profile subject as the user id when subjects differ', async () => {
+    mockOidcState.isAuthenticated = true;
+    mockOidcState.user = {
+      access_token: createAccessToken(['devops'], { sub: 'token-user' }),
+      profile: { sub: 'oidc-profile-user' },
+    };
+
+    const { result } = await act(async () =>
+      renderHook(() => useAuth(), { wrapper: createWrapper() })
+    );
+
+    expect(result.current.user?.id).toBe('oidc-profile-user');
   });
 
   it('sets auth token on API services when authenticated', () => {

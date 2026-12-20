@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Copy, Check, Terminal, Code, Cpu } from 'lucide-react';
 import type { MCPTool } from '../../types';
 import { config } from '../../config';
@@ -11,7 +11,11 @@ type TabType = 'claude-desktop' | 'python' | 'curl';
 
 export function QuickStartGuide({ tool }: QuickStartGuideProps) {
   const [activeTab, setActiveTab] = useState<TabType>('claude-desktop');
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
+  const copied = copyStatus === 'copied';
+  const copyTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
   const mcpGatewayUrl = config.services.mcpGateway.url;
 
@@ -60,6 +64,7 @@ export function QuickStartGuide({ tool }: QuickStartGuideProps) {
   };
 
   const exampleArgs = generateExampleArgs();
+  const pythonContent = `Use the ${tool.name} tool with: ${JSON.stringify(exampleArgs)}`;
 
   const codeSnippets: Record<TabType, string> = {
     'claude-desktop': `// claude_desktop_config.json
@@ -110,7 +115,7 @@ response = client.messages.create(
     }],
     messages=[{
         "role": "user",
-        "content": "Use the ${tool.name} tool with: ${JSON.stringify(exampleArgs)}"
+        "content": ${JSON.stringify(pythonContent)}
     }]
 )
 
@@ -132,9 +137,18 @@ curl -X POST "${mcpGatewayUrl}/mcp/tools/invoke" \\
   };
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(codeSnippets[activeTab]);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(codeSnippets[activeTab]);
+    } catch {
+      window.clearTimeout(copyTimer.current);
+      setCopyStatus('error');
+      return;
+    }
+
+    window.clearTimeout(copyTimer.current);
+    setCopyStatus('copied');
+    copyTimer.current = window.setTimeout(() => setCopyStatus('idle'), 2000);
   };
 
   return (
@@ -162,7 +176,7 @@ curl -X POST "${mcpGatewayUrl}/mcp/tools/invoke" \\
         <button
           onClick={handleCopy}
           className="absolute top-3 right-3 p-2 bg-neutral-700 hover:bg-neutral-600 rounded text-neutral-300 transition-colors z-10"
-          title="Copy to clipboard"
+          title={copied ? 'Copied!' : 'Copy to clipboard'}
         >
           {copied ? <Check className="h-4 w-4 text-green-400" /> : <Copy className="h-4 w-4" />}
         </button>
@@ -173,6 +187,11 @@ curl -X POST "${mcpGatewayUrl}/mcp/tools/invoke" \\
 
       {/* Help Text */}
       <div className="px-4 py-3 bg-neutral-50 dark:bg-neutral-800/50 border-t border-neutral-200 dark:border-neutral-700 rounded-b-lg">
+        {copyStatus === 'error' && (
+          <p role="alert" className="mb-2 text-sm text-red-600 dark:text-red-400">
+            Could not copy to the clipboard. Select the code and copy it manually.
+          </p>
+        )}
         <p className="text-xs text-neutral-500 dark:text-neutral-400">
           {activeTab === 'claude-desktop' && (
             <>

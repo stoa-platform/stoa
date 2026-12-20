@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { renderHook, waitFor } from '@testing-library/react';
 
-import { usePrometheusQuery, usePrometheusRange } from '../../hooks/usePrometheus';
+import { groupByLabel, usePrometheusQuery, usePrometheusRange } from '../../hooks/usePrometheus';
 
 vi.mock('../../services/http', async () => {
   const actual = await vi.importActual<typeof import('../../services/http')>('../../services/http');
@@ -62,5 +62,20 @@ describe('regression/CAB-2029', () => {
     await waitFor(() => expect(getMock).toHaveBeenCalledTimes(2));
     expect(getMock.mock.calls[1][0]).toBe('/v1/metrics/query_range');
     expect(getMock.mock.calls[1][0]).not.toMatch(/^\/api\//);
+  });
+});
+
+describe('regression/prometheus-label-aggregation', () => {
+  it.each(['constructor', 'toString', '__proto__', 'api'])('sums values for %s', (job) => {
+    const groups = groupByLabel(
+      [
+        { metric: { job }, value: [1, '2'] },
+        { metric: { job }, value: [2, '3'] },
+      ],
+      'job'
+    );
+
+    expect(Object.prototype.hasOwnProperty.call(groups, job)).toBe(true);
+    expect(groups[job]).toBe(5);
   });
 });

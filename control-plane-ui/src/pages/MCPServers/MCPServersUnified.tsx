@@ -99,8 +99,11 @@ const HIGH_RISK_SLUGS = new Set(['stripe', 'cloudflare']);
 
 export function MCPServersUnified() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const defaultTab: TabId = 'platform';
-  const activeTab = (searchParams.get('tab') as TabId) || defaultTab;
+  const requestedTab = searchParams.get('tab');
+  const activeTab: TabId =
+    requestedTab === 'custom' || (requestedTab === 'catalog' && ENABLE_MCP_CATALOG)
+      ? requestedTab
+      : 'platform';
   const setActiveTab = useCallback(
     (tab: TabId) => setSearchParams({ tab }, { replace: true }),
     [setSearchParams]
@@ -442,6 +445,7 @@ function CatalogTab() {
       {/* Toolbar */}
       <div className="flex justify-end gap-3">
         <select
+          aria-label="Environment"
           value={environmentFilter}
           onChange={(e) => setEnvironmentFilter(e.target.value as Environment | '')}
           className="px-3 py-2 text-sm border border-neutral-300 dark:border-neutral-600 rounded-lg bg-white dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300"

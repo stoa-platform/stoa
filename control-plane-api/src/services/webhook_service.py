@@ -12,7 +12,9 @@ import hashlib
 import hmac
 import json
 import logging
+from collections.abc import Coroutine
 from datetime import datetime, timedelta
+from typing import Any
 from uuid import UUID
 
 import httpx
@@ -33,6 +35,25 @@ logger = logging.getLogger(__name__)
 # Retry configuration
 MAX_RETRY_ATTEMPTS = 5
 RETRY_DELAYS = [60, 300, 900, 3600, 7200]  # 1min, 5min, 15min, 1h, 2h
+
+# Keep deliveries alive while they run, including during retry backoff.
+_background_deliveries: set[asyncio.Task[None]] = set()
+
+
+def _spawn_delivery(coro: Coroutine[Any, Any, None], webhook_id: UUID, delivery_id: UUID) -> None:
+    task = asyncio.create_task(coro)
+    _background_deliveries.add(task)
+
+    def on_done(completed: asyncio.Task[None]) -> None:
+        _background_deliveries.discard(completed)
+        if completed.cancelled():
+            return
+
+        error = completed.exception()
+        if error is not None:
+            logger.error("Webhook %s delivery %s failed in background", webhook_id, delivery_id, exc_info=error)
+
+    task.add_done_callback(on_done)
 
 
 class WebhookService:
@@ -184,7 +205,7 @@ class WebhookService:
             deliveries.append(delivery)
 
             # Dispatch asynchronously (fire and forget for immediate response)
-            asyncio.create_task(self._deliver_webhook(webhook, delivery))
+            _spawn_delivery(self._deliver_webhook(webhook, delivery), webhook.id, delivery.id)
 
         logger.info(f"Dispatched {event_type} to {len(deliveries)} webhooks for subscription {subscription.id}")
         return deliveries
@@ -370,7 +391,7 @@ class WebhookService:
             self.db.add(delivery)
             await self.db.flush()
             deliveries.append(delivery)
-            asyncio.create_task(self._deliver_webhook(webhook, delivery))
+            _spawn_delivery(self._deliver_webhook(webhook, delivery), webhook.id, delivery.id)
 
         logger.info(f"Dispatched {event_type} to {len(deliveries)} webhooks for deployment {deployment.id}")
         return deliveries
@@ -448,7 +469,7 @@ class WebhookService:
         await self.db.flush()
 
         # Dispatch again
-        asyncio.create_task(self._deliver_webhook(webhook, delivery))
+        _spawn_delivery(self._deliver_webhook(webhook, delivery), webhook.id, delivery.id)
         return delivery
 
 

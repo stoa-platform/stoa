@@ -5,6 +5,8 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.sql import Insert
 
 from src.models.catalog import APICatalog
 
@@ -89,6 +91,24 @@ class TestListAPIs:
 
         assert resp.status_code == 503
         assert "temporarily unavailable" in resp.json()["detail"]
+
+    def test_list_returns_503_when_runtime_summary_load_fails(
+        self, client_as_tenant_admin: TestClient, mock_db_session: AsyncMock
+    ) -> None:
+        api = _mock_catalog_api()
+        with (
+            patch(f"{CATALOG_REPO_PATH}.get_portal_apis", return_value=([api], 1)) as read_catalog,
+            patch(
+                "src.routers.apis.load_api_runtime_deployment_summaries",
+                side_effect=RuntimeError("Failed to load runtime summaries"),
+            ) as load_summaries,
+        ):
+            resp = client_as_tenant_admin.get("/v1/tenants/acme/apis")
+
+        read_catalog.assert_awaited_once()
+        load_summaries.assert_awaited_once_with(mock_db_session, [api.id])
+        assert resp.status_code == 503
+        assert resp.json()["detail"] == "API listing temporarily unavailable. Please try again later."
 
     def test_other_tenant_forbidden(self, app_with_other_tenant, client_as_other_tenant):
         with patch(CATALOG_REPO_PATH) as MockRepo:
@@ -176,6 +196,56 @@ paths:
         event_payload = mock_kafka.emit_api_created.call_args.kwargs["api_data"]
         assert event_payload["openapi_spec"]["paths"]["/quotes"]["get"]["operationId"] == "listQuotes"
 
+    def test_create_persists_yaml_swagger_as_mapping(
+        self, client_as_tenant_admin: TestClient, mock_db_session: AsyncMock
+    ) -> None:
+        swagger_yaml = """
+swagger: "2.0"
+info:
+  title: Quotes API
+  version: 1.0.0
+paths:
+  /quotes:
+    get:
+      operationId: listQuotes
+      responses:
+        "200":
+          description: OK
+"""
+        expected_spec = {
+            "swagger": "2.0",
+            "info": {"title": "Quotes API", "version": "1.0.0"},
+            "paths": {"/quotes": {"get": {"operationId": "listQuotes", "responses": {"200": {"description": "OK"}}}}},
+        }
+
+        with (
+            patch("src.routers.apis.settings.GITOPS_CREATE_API_ENABLED", False),
+            patch(CATALOG_REPO_PATH),
+            patch(KAFKA_PATH) as mock_kafka,
+        ):
+            mock_kafka.emit_api_created = AsyncMock(return_value="evt-1")
+            mock_kafka.emit_audit_event = AsyncMock(return_value="evt-2")
+            resp = client_as_tenant_admin.post(
+                "/v1/tenants/acme/apis",
+                json={
+                    "name": "quotes-api",
+                    "display_name": "Quotes API",
+                    "backend_url": "https://quotes.example.com",
+                    "openapi_spec": swagger_yaml,
+                },
+            )
+
+        assert resp.status_code == 200
+        (catalog_insert,) = [
+            call.args[0]
+            for call in mock_db_session.execute.await_args_list
+            if isinstance(call.args[0], Insert) and call.args[0].table.name == APICatalog.__tablename__
+        ]
+        assert catalog_insert.compile().params["openapi_spec"] == expected_spec
+        mock_kafka.emit_api_created.assert_awaited_once()
+        event_payload = mock_kafka.emit_api_created.await_args.kwargs["api_data"]
+        assert event_payload["openapi_spec"] == expected_spec
+
     def test_create_duplicate_returns_409(self, app_with_tenant_admin, client_as_tenant_admin):
         from src.database import get_db
 
@@ -245,6 +315,26 @@ class TestUpdateAPI:
                 )
 
         assert resp.status_code == 200
+
+    def test_regression_cab_2902_update_clears_tags(self, client_as_tenant_admin: TestClient) -> None:
+        mock_api = _mock_catalog_api(tags=["weather"])
+        mock_api.api_metadata["tags"] = ["weather"]
+
+        with patch(CATALOG_REPO_PATH) as MockRepo, patch(KAFKA_PATH) as mock_kafka:
+            MockRepo.return_value.get_api_by_id = AsyncMock(return_value=mock_api)
+            mock_kafka.emit_api_updated = AsyncMock()
+            mock_kafka.emit_audit_event = AsyncMock()
+            resp = client_as_tenant_admin.put(
+                "/v1/tenants/acme/apis/weather-api",
+                json={"tags": []},
+            )
+
+        assert resp.status_code == 200
+        assert resp.json()["tags"] == []
+        assert mock_api.tags == []
+        assert mock_api.api_metadata["tags"] == []
+        mock_kafka.emit_api_updated.assert_awaited_once()
+        assert mock_kafka.emit_api_updated.await_args.kwargs["api_data"]["tags"] == []
 
     def test_update_not_found(self, app_with_tenant_admin, client_as_tenant_admin):
         with patch(CATALOG_REPO_PATH) as MockRepo:

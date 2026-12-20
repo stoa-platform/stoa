@@ -23,6 +23,7 @@ from ..models.skill import Skill
 from ..models.subscription import Subscription
 from ..models.tenant import Tenant
 from ..models.webhook import TenantWebhook
+from ..schemas.mcp_connector import CONNECTOR_MASK
 from ..schemas.tenant_dr import (
     ExportedBackendApi,
     ExportedConsumer,
@@ -160,6 +161,7 @@ class TenantExportService:
                     sunset_at=contract.sunset_at,
                     deprecation_reason=contract.deprecation_reason,
                     grace_period_days=contract.grace_period_days,
+                    policies=contract.policies,
                     bindings=binding_dicts,
                     created_at=contract.created_at,
                 )
@@ -537,6 +539,11 @@ class TenantImportService:
                         sunset_at=contract.sunset_at,
                         deprecation_reason=contract.deprecation_reason,
                         grace_period_days=contract.grace_period_days,
+                        policies=(
+                            [policy.model_dump() for policy in contract.policies]
+                            if contract.policies is not None
+                            else None
+                        ),
                     )
                 )
                 # Import bindings
@@ -685,6 +692,10 @@ class TenantImportService:
         created = 0
         skipped = 0
         for server in servers:
+            # Display URLs cannot be restored as working endpoints.
+            if CONNECTOR_MASK in server.base_url:
+                skipped += 1
+                continue
             existing = await self.db.execute(select(ExternalMCPServer).where(ExternalMCPServer.name == server.name))
             if existing.scalar_one_or_none():
                 if conflict == "fail":

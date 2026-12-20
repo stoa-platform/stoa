@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { createAuthMock } from '../test/helpers';
 import { useAuth } from '../contexts/AuthContext';
 import type { PersonaRole } from '../test/helpers';
+import type { ErrorSnapshotFilters, ErrorSnapshotListResponse } from '../types';
 
 // Mock AuthContext
 vi.mock('../contexts/AuthContext', () => ({
@@ -168,6 +170,58 @@ describe('ErrorSnapshots', () => {
     await waitFor(() => {
       expect(screen.getByText('Error Snapshots (1)')).toBeInTheDocument();
     });
+  });
+
+  it('loads the next and previous pages of snapshots and disables navigation at the ends', async () => {
+    const user = userEvent.setup();
+    const snapshots = Array.from({ length: 21 }, (_, index) => ({
+      id: `snapshot-${index + 1}`,
+      timestamp: '2026-01-15T09:45:12.345Z',
+      tenant_id: 'oasis-gunters',
+      trigger: '5xx' as const,
+      status: 502,
+      method: 'POST',
+      path: `/api/v1/payments/${index + 1}`,
+      duration_ms: 30042,
+      source: 'stoa',
+      resolution_status: 'unresolved' as const,
+    }));
+    const firstPage = snapshots.slice(0, 20);
+    mockGetSnapshots.mockImplementation(
+      async (_filters: ErrorSnapshotFilters, page: number): Promise<ErrorSnapshotListResponse> => ({
+        items: page === 2 ? snapshots.slice(20) : firstPage,
+        total: snapshots.length,
+        page,
+        page_size: 20,
+      })
+    );
+
+    renderComponent();
+
+    expect(await screen.findByText('/api/v1/payments/1')).toBeVisible();
+    expect(screen.getByText('Showing 1 to 20 of 21')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled();
+    expect(mockGetSnapshots).toHaveBeenCalledWith(expect.anything(), 1, 20);
+
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+
+    expect(await screen.findByText('/api/v1/payments/21')).toBeVisible();
+    expect(mockGetSnapshots).toHaveBeenCalledWith(expect.anything(), 2, 20);
+    expect(screen.queryByText('/api/v1/payments/1')).not.toBeInTheDocument();
+    expect(screen.getByText('Showing 21 to 21 of 21')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+
+    mockGetSnapshots.mockClear();
+    await user.click(screen.getByRole('button', { name: 'Previous' }));
+
+    expect(await screen.findByText('/api/v1/payments/1')).toBeVisible();
+    expect(mockGetSnapshots).toHaveBeenCalledWith(expect.anything(), 1, 20);
+    expect(screen.getAllByText(/^\/api\/v1\/payments\/\d+$/).map((row) => row.textContent)).toEqual(
+      firstPage.map(({ path }) => path)
+    );
+    expect(screen.getByText('Showing 1 to 20 of 21')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
   });
 
   it('shows resolution status badge', async () => {

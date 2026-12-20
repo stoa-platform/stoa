@@ -1,8 +1,48 @@
 import { defineConfig, devices } from '@playwright/test';
 import { defineBddConfig } from 'playwright-bdd';
 import * as dotenv from 'dotenv';
+import { mkdtempSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { basename, join, relative, resolve, sep } from 'node:path';
 
+const evidenceDir = process.env.PI2_EVIDENCE_DIR;
 dotenv.config();
+
+// Shared CI runs all projects by tag without starting a local stack.
+const composeRequested = process.argv.some((arg, index) =>
+  arg === '--project=demo-compose' || (arg === '--project' && process.argv[index + 1] === 'demo-compose'),
+);
+
+// From e2e, export DEMO_ADMIN_PASSWORD, DEMO_CONSUMER_PASSWORD and PI2_EVIDENCE_DIR (existing private directory outside the repo).
+// npm run bddgen && npx playwright test --project=demo-compose --grep @pi2-demo
+function prepareProof() {
+  if (!evidenceDir?.trim()) throw new Error('PI2_EVIDENCE_DIR is required for demo-compose');
+  const repo = realpathSync.native(new URL('../', import.meta.url));
+  const outside = (path: string) => relative(repo, path).split(sep)[0] === '..';
+  const root = realpathSync.native(evidenceDir);
+  const absolute = resolve(evidenceDir);
+  if (!outside(absolute) || !outside(root) || realpathSync.native(absolute) !== root || !statSync(root).isDirectory())
+    throw new Error('PI2_EVIDENCE_DIR must resolve outside the repository');
+  const run = mkdtempSync(join(root, '.pi2-'));
+  process.env.PI2_PLAYWRIGHT_RUN = run;
+  process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1';
+  process.env.PLAYWRIGHT_LAST_RUN_OUTPUT_FILE = join(run, 'last-run.json');
+  delete process.env.PW_TEST_REPORTER;
+  // Only --list is inspection. Even an empty successful shard must fail without verified proof.
+  process.once('exit', code => {
+    try {
+      if (code === 0 && !process.argv.includes('--list'))
+        renameSync(join(run, 'verified'), join(root, basename(run).slice(1)));
+    } catch {
+      process.exitCode = 1;
+      console.error('Missing or unpublishable Compose evidence. Run the complete @pi2-demo scenario.');
+    } finally {
+      rmSync(run, { recursive: true, force: true });
+    }
+  });
+  return run;
+}
+
+const run = composeRequested ? prepareProof() : process.env.TEST_WORKER_INDEX && process.env.PI2_PLAYWRIGHT_RUN;
 
 const testDir = defineBddConfig({
   features: 'features/**/*.feature',
@@ -22,7 +62,8 @@ export default defineConfig({
     timeout: 10000,
   },
 
-  reporter: [
+  ...(run && { outputDir: join(run, 'work'), preserveOutput: 'never' as const }),
+  reporter: run ? [['./reporters/compose-reporter.ts']] : [
     ['html', { outputFolder: 'reports/html', open: 'never' }],
     ['json', { outputFile: 'reports/results.json' }],
     ['list'],
@@ -82,6 +123,31 @@ export default defineConfig({
       },
       dependencies: ['auth-setup'],
       testMatch: /console/,
+      grepInvert: /@pi2-demo/,
+    },
+
+    // Interactive Compose bootstrap provides the account. Never reuse persona state.
+    {
+      name: 'demo-compose',
+      testMatch: /demo-console\.feature\.spec\.[cm]?[jt]s$/,
+      testIgnore: run ? [] : /demo-console/,
+      grep: /@pi2-demo/,
+      timeout: 180_000,
+      retries: 0,
+      metadata: {
+        portal: `http://localhost:${Number(process.env.PORT_PORTAL || 3002)}`,
+        api: `http://localhost:${Number(process.env.PORT_API || 8000)}`,
+        keycloak: `http://localhost:${Number(process.env.PORT_KEYCLOAK || 8080)}`,
+        gateway: `http://localhost:${Number(process.env.PORT_GATEWAY || 8081)}`,
+      },
+      use: {
+        ...devices['Desktop Chrome'],
+        baseURL: `http://localhost:${Number(process.env.PORT_CONSOLE || 3000)}`,
+        storageState: { cookies: [], origins: [] },
+        trace: 'off',
+        screenshot: 'off',
+        video: 'off',
+      },
     },
 
     // Demo showcase (portal browse + gateway HTTP)

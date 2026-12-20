@@ -19,13 +19,13 @@
 #   2 — Technical error (missing deps, gitleaks block, >=2 axes failed, etc.)
 #
 # See .claude/rules/council-s3.md for full documentation.
-# CAB-2047 Step 1: skeleton + args parsing + Étape 0 pre-checks.
-# CAB-2047 Step 2a: cost guardrails (disable + daily cap + SHA dedup).
-# CAB-2047 Step 2b: anthropic_call + evaluate_axis(conformance) + MOCK_API.
-# CAB-2047 Step 3a: externalize prompts to scripts/council-prompts/*.md.
-# CAB-2047 Step 3b: fetch_linear_ticket + fetch_db_context + evaluate_axis context injection.
-# CAB-2047 Step 3c: parallel 4-axis orchestration + aggregate_scores + council-history.jsonl.
-# CAB-2047 Step 4: source guard for bats test suite + .claude/rules/council-s3.md + skill update.
+# Step 1: skeleton + args parsing + Étape 0 pre-checks.
+# Step 2a: cost guardrails (disable + daily cap + SHA dedup).
+# Step 2b: anthropic_call + evaluate_axis(conformance) + MOCK_API.
+# Step 3a: externalize prompts to scripts/council-prompts/*.md.
+# Step 3b: fetch_linear_ticket + fetch_db_context + evaluate_axis context injection.
+# Step 3c: parallel 4-axis orchestration + aggregate_scores + council-history.jsonl.
+# Step 4: source guard for bats test suite + .claude/rules/council-s3.md + skill update.
 
 set -euo pipefail
 
@@ -45,7 +45,7 @@ DIFF_RANGE="origin/main..HEAD"
 TICKET=""
 TRIVY_REPORT=""
 MAX_DIFF_LINES=10000
-DB_PATH="${REPO_ROOT}/docs/stoa-impact.db"
+DB_PATH="${REPO_ROOT}/docs/internal/stoa-impact.db"
 DB_STALE_DAYS=7
 DIFF_TRUNCATED=false
 COUNCIL_TMPDIR=""
@@ -91,49 +91,43 @@ now_ms() {
 }
 
 # =============================================================================
-# Secrets resolution (CAB-2046 follow-up)
+# Secrets resolution (OpenBao replaces Infisical)
 # =============================================================================
 
-# Resolve ANTHROPIC_API_KEY from environment, with Infisical fallback via
-# the machine-identity helper `infisical-token` (pattern from
-# `scripts/demo/demo-dry-run.sh`). Called once at main() startup and
-# exports the resolved key into the environment for anthropic_call().
+# Resolve ANTHROPIC_API_KEY from the environment, with an OpenBao fallback
+# through scripts/lib/stoa-secret.sh (secret/stoa/tooling/anthropic, field
+# ANTHROPIC_API_KEY). Called once at main() startup; exports the resolved key
+# for anthropic_call().
 #
 # Resolution order:
 #   1. ANTHROPIC_API_KEY already set in env  → no-op
 #   2. MOCK_API=1                            → no-op (mock fixtures, no real key)
-#   3. COUNCIL_NO_INFISICAL=1                → skip fallback entirely
-#   4. `infisical` + `infisical-token` CLIs  → fetch from /anthropic in Infisical
-#   5. None of the above                     → silent return (anthropic_call
-#      later reports the existing "ANTHROPIC_API_KEY not set" error)
+#   3. COUNCIL_NO_SECRET_BACKEND=1           → skip the fallback entirely
+#      (COUNCIL_NO_INFISICAL=1 is still honoured as an alias)
+#   4. OpenBao via stoa_secret               → export the key
+#   5. Otherwise the helper's one-line reason goes to stderr and anthropic_call
+#      later reports the existing "ANTHROPIC_API_KEY not set" error.
 #
 # The key value is NEVER logged. Only the resolution source is logged.
 resolve_api_key() {
     [ -n "${ANTHROPIC_API_KEY:-}" ] && return 0
     [ "${MOCK_API:-0}" = "1" ] && return 0
+    [ "${COUNCIL_NO_SECRET_BACKEND:-0}" = "1" ] && return 0
     [ "${COUNCIL_NO_INFISICAL:-0}" = "1" ] && return 0
 
-    command -v infisical       >/dev/null 2>&1 || return 0
-    command -v infisical-token >/dev/null 2>&1 || return 0
-
-    local token
-    token=$(infisical-token --raw 2>/dev/null) || return 0
-    [ -z "$token" ] && return 0
-
-    local project_id="${INFISICAL_PROJECT_ID:-97972ffc-990b-4d28-9c4d-0664d217f03b}"
-    local infisical_env="${INFISICAL_ENV:-prod}"
-    local infisical_path="${INFISICAL_ANTHROPIC_PATH:-/anthropic}"
-
-    local resolved
-    resolved=$(INFISICAL_TOKEN="$token" infisical secrets get ANTHROPIC_API_KEY \
-        --env="$infisical_env" \
-        --path="$infisical_path" \
-        --projectId="$project_id" \
-        --plain 2>/dev/null) || return 0
+    local helper resolved
+    helper="$(dirname "${BASH_SOURCE[0]}")/lib/stoa-secret.sh"
+    if [ ! -r "$helper" ]; then
+        log_warn "OpenBao helper not found: ${helper}"
+        return 0
+    fi
+    # shellcheck source=scripts/lib/stoa-secret.sh
+    . "$helper"
+    resolved=$(stoa_secret anthropic ANTHROPIC_API_KEY) || resolved=""
     [ -z "$resolved" ] && return 0
 
     export ANTHROPIC_API_KEY="$resolved"
-    log_info "ANTHROPIC_API_KEY resolved via Infisical (${infisical_path} env=${infisical_env})"
+    log_info "ANTHROPIC_API_KEY resolved via OpenBao (stoa/tooling/anthropic)"
     return 0
 }
 
@@ -158,13 +152,12 @@ OPTIONS:
 ENVIRONMENT:
   ANTHROPIC_API_KEY     Required for API calls. Resolution order:
                         1. Env var (set in GitHub secrets or .env)
-                        2. Infisical fallback via infisical-token helper
-                           (path /anthropic, env prod, project 97972ffc...).
-                           Skipped when COUNCIL_NO_INFISICAL=1 or MOCK_API=1.
-  COUNCIL_NO_INFISICAL  Set to "1" to skip Infisical fallback (CI-only behavior)
-  INFISICAL_ENV         Infisical environment slug (default: prod)
-  INFISICAL_ANTHROPIC_PATH  Infisical folder path (default: /anthropic)
-  INFISICAL_PROJECT_ID  Infisical project/workspace ID (default: repo convention)
+                        2. OpenBao fallback via scripts/lib/stoa-secret.sh
+                           (secret/stoa/tooling/anthropic, field ANTHROPIC_API_KEY;
+                           STOA_OPENBAO_* variables are documented there).
+                           Skipped when COUNCIL_NO_SECRET_BACKEND=1 or MOCK_API=1.
+  COUNCIL_NO_SECRET_BACKEND  Set to "1" to skip the OpenBao fallback (CI-only
+                        behavior). COUNCIL_NO_INFISICAL=1 is an alias.
   LINEAR_API_KEY        Optional — enables --ticket context fetching (read-only
                         token from Vault: stoa/shared/linear_token)
   LINEAR_TIMEOUT_S      Linear API timeout in seconds (default: 10)
@@ -187,7 +180,7 @@ EXIT CODES:
 
 EXAMPLES:
   # Review staged changes against main
-  council-review.sh --diff origin/main..HEAD --ticket CAB-2047
+  council-review.sh --diff origin/main..HEAD --ticket TICKET-XXXX
 
   # Review last 5 commits with Trivy context
   council-review.sh --diff HEAD~5..HEAD --trivy-report /tmp/trivy.json
@@ -271,7 +264,7 @@ check_dependencies() {
 
 # =============================================================================
 # Cost guardrail 1: COUNCIL_DISABLE kill-switch (Step 2a)
-# Fast-path exit before anything else runs. Redundant with CAB-2048's
+# Fast-path exit before anything else runs. Redundant with
 # DISABLE_COUNCIL_GATE=1 from the pre-push hook, but also covers CI and
 # manual invocation scenarios.
 # =============================================================================
@@ -546,8 +539,7 @@ anthropic_call() {
                         return 0
                     fi
                 fi
-                log_error "anthropic_call: 200 OK but tool_use extraction failed"
-                log_error "Raw response saved to: ${raw}"
+                log_error "anthropic_call: operation=messages_create error_type=parse status=200"
                 return 1
                 ;;
             429|5*)
@@ -562,10 +554,8 @@ anthropic_call() {
                 return 1
                 ;;
             *)
-                log_error "anthropic_call: permanent failure status=${http_status} — NO retry"
-                if [ -s "$raw" ]; then
-                    log_error "Response body: $(head -c 200 "$raw")"
-                fi
+                local error_type; error_type=$([ "$http_status" = "000" ] && echo transport || echo http)
+                log_error "anthropic_call: operation=messages_create error_type=${error_type} status=${http_status} — NO retry"
                 return 1
                 ;;
         esac
@@ -622,7 +612,7 @@ fetch_linear_ticket() {
     fi
 
     if [[ ! "$TICKET" =~ ^[A-Z]+-[0-9]+$ ]]; then
-        log_warn "fetch_linear_ticket: invalid ticket format '${TICKET}' (expected e.g. CAB-2047)"
+        log_warn "fetch_linear_ticket: invalid ticket format '${TICKET}' (expected e.g. PROJ-123)"
         return 0
     fi
 
@@ -644,7 +634,8 @@ fetch_linear_ticket() {
         --data-binary "$query" 2>/dev/null) || http_status="000"
 
     if [ "$http_status" != "200" ]; then
-        log_warn "fetch_linear_ticket: HTTP ${http_status} from Linear — ticket context unavailable"
+        local error_type; error_type=$([ "$http_status" = "000" ] && echo transport || echo http)
+        log_warn "fetch_linear_ticket: operation=linear_ticket_fetch error_type=${error_type} status=${http_status} — ticket context unavailable"
         return 0
     fi
 
@@ -1010,7 +1001,7 @@ compute_cost_eur() {
 
 # =============================================================================
 # Step 3c: write_history — append one JSONL entry to council-history.jsonl.
-# Fields match the spec in CAB-2047 description. All numeric fields are real
+# Fields match the Council S3 JSONL schema. All numeric fields are real
 # JSON numbers (via --argjson), booleans are real JSON booleans, strings are
 # real JSON strings. Never fails the script — a history write error just logs
 # a warning, since the review verdict has already been computed.
@@ -1108,8 +1099,8 @@ main() {
     check_dependencies
     log_ok "Dependencies: jq curl git awk sed gitleaks ${TIMEOUT_CMD}"
 
-    # --- 1b. Resolve ANTHROPIC_API_KEY from env or Infisical fallback -------
-    # No-op when already set, under MOCK_API, or when COUNCIL_NO_INFISICAL=1.
+    # --- 1b. Resolve ANTHROPIC_API_KEY from env or OpenBao fallback ---------
+    # No-op when already set, under MOCK_API, or when COUNCIL_NO_SECRET_BACKEND=1.
     resolve_api_key
 
     # --- 2. Diff lines + empty diff fast-path -------------------------------

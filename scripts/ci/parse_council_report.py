@@ -250,14 +250,18 @@ def parse_text(text: str, stage: str, *, source_hint: str) -> dict[str, Any]:
     }
 
 
+def _describe(operation: str, exc: BaseException) -> str:
+    return f"operation={operation} error_type={type(exc).__name__} status=none"  # never str(exc)
+
+
 def _read_execution_text(path: Path) -> tuple[str, bool]:
     """Return (text, file_existed). Empty string + False if missing."""
     if not path.exists():
         return "", False
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"warning: could not parse execution file {path}: {exc}", file=sys.stderr)
+    except (OSError, ValueError) as exc:  # ValueError covers JSON and Unicode decode errors
+        print(f"warning: {_describe('read_execution_file', exc)}", file=sys.stderr)
         return "", True
     return _concat_assistant_text(data), True
 
@@ -284,16 +288,13 @@ def run(
         try:
             actual_size = execution_file.stat().st_size
         except OSError as exc:
-            print(
-                f"error: could not stat execution file {execution_file}: {exc}",
-                file=sys.stderr,
-            )
+            print(f"error: {_describe('stat_execution_file', exc)}", file=sys.stderr)
             return 2, _empty_result()
         if actual_size > MAX_EXECUTION_BYTES:
             print(
-                f"error: execution file {execution_file} is {actual_size} bytes, "
-                f"exceeds {MAX_EXECUTION_BYTES}-byte limit — possible pathological "
-                f"Claude output; refusing to parse",
+                "error: operation=read_execution_file error_type=SizeLimitExceeded "
+                f"status=refused size={actual_size} exceeds limit={MAX_EXECUTION_BYTES}"
+                " — possible pathological Claude output; refusing to parse",
                 file=sys.stderr,
             )
             return 2, _empty_result()
@@ -320,11 +321,8 @@ def run(
         if fallback_comment.exists():
             try:
                 body = fallback_comment.read_text(encoding="utf-8")
-            except OSError as exc:
-                print(
-                    f"warning: could not read fallback comment {fallback_comment}: {exc}",
-                    file=sys.stderr,
-                )
+            except (OSError, ValueError) as exc:
+                print(f"warning: {_describe('read_fallback_comment', exc)}", file=sys.stderr)
                 body = ""
             if body:
                 result = parse_text(body, stage, source_hint="fallback")

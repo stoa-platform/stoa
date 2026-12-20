@@ -17,7 +17,7 @@ export function extractList<T>(data: unknown, label: string): T[] {
   if (
     data !== null &&
     typeof data === 'object' &&
-    'items' in data &&
+    Object.prototype.hasOwnProperty.call(data, 'items') &&
     Array.isArray((data as { items: unknown }).items)
   ) {
     return (data as { items: T[] }).items;

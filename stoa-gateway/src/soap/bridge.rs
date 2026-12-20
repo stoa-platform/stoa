@@ -77,6 +77,7 @@ pub fn soap_response_to_json(xml: &str) -> Result<Value, String> {
     let mut depth: usize = 0;
     let mut result: HashMap<String, Value> = HashMap::new();
     let mut current_element: Option<String> = None;
+    let mut leaf_text = String::new();
     let mut fault_string: Option<String> = None;
     let mut fault_code: Option<String> = None;
     let mut in_fault_string = false;
@@ -104,38 +105,32 @@ pub fn soap_response_to_json(xml: &str) -> Result<Value, String> {
                     if in_fault && local.eq_ignore_ascii_case("faultcode") {
                         in_fault_code = true;
                     }
-                    // Capture leaf element names at depth 2 (inside operation response wrapper)
+                    // Capture leaf elements inside the operation response wrapper.
                     if depth >= 2 && !in_fault {
-                        current_element = Some(local.to_string());
+                        current_element = Some(local);
+                        leaf_text.clear();
                     }
+                }
+            }
+            Ok(Event::CData(ref e)) if in_body => {
+                let text = e.decode().map_err(|e| format!("XML parse error: {e}"))?;
+                if in_fault_string {
+                    fault_string.get_or_insert_with(String::new).push_str(&text);
+                } else if in_fault_code {
+                    fault_code.get_or_insert_with(String::new).push_str(&text);
+                } else if current_element.is_some() {
+                    leaf_text.push_str(&text);
                 }
             }
             Ok(Event::Text(ref e)) if in_body => {
                 let decoded = e.decode().unwrap_or_default();
-                let text = unescape(&decoded).unwrap_or_default().to_string();
-                let text = text.trim().to_string();
-                if text.is_empty() {
-                    continue;
-                }
-
+                let text = unescape(&decoded).unwrap_or_default();
                 if in_fault_string {
-                    fault_string = Some(text);
+                    fault_string.get_or_insert_with(String::new).push_str(&text);
                 } else if in_fault_code {
-                    fault_code = Some(text);
-                } else if let Some(ref elem) = current_element {
-                    // Try to parse as number or boolean
-                    let val = if let Ok(n) = text.parse::<i64>() {
-                        Value::Number(n.into())
-                    } else if let Ok(f) = text.parse::<f64>() {
-                        serde_json::Number::from_f64(f)
-                            .map(Value::Number)
-                            .unwrap_or(Value::String(text.clone()))
-                    } else if text == "true" || text == "false" {
-                        Value::Bool(text == "true")
-                    } else {
-                        Value::String(text)
-                    };
-                    result.insert(elem.clone(), val);
+                    fault_code.get_or_insert_with(String::new).push_str(&text);
+                } else if current_element.is_some() {
+                    leaf_text.push_str(&text);
                 }
             }
             Ok(Event::End(ref e)) if in_body => {
@@ -156,7 +151,21 @@ pub fn soap_response_to_json(xml: &str) -> Result<Value, String> {
                     in_fault = false;
                 }
 
-                current_element = None;
+                let text = leaf_text.trim();
+                if let Some(elem) = current_element.take().filter(|_| !text.is_empty()) {
+                    let val = if let Ok(n) = text.parse::<i64>() {
+                        Value::Number(n.into())
+                    } else if let Ok(f) = text.parse::<f64>() {
+                        serde_json::Number::from_f64(f)
+                            .map(Value::Number)
+                            .unwrap_or_else(|| Value::String(text.to_owned()))
+                    } else if text == "true" || text == "false" {
+                        Value::Bool(text == "true")
+                    } else {
+                        Value::String(text.to_owned())
+                    };
+                    result.insert(elem, val);
+                }
                 depth = depth.saturating_sub(1);
             }
             Ok(Event::Eof) => break,
@@ -168,8 +177,12 @@ pub fn soap_response_to_json(xml: &str) -> Result<Value, String> {
 
     // Check for SOAP fault
     if let Some(fault_str) = fault_string {
-        let code = fault_code.unwrap_or_else(|| "Server".to_string());
-        return Err(format!("SOAP Fault [{code}]: {fault_str}"));
+        let code = fault_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Server");
+        return Err(format!("SOAP Fault [{code}]: {}", fault_str.trim()));
     }
 
     Ok(Value::Object(result.into_iter().collect()))
@@ -399,6 +412,25 @@ mod tests {
     }
 
     #[test]
+    fn regression_soap_success_cdata() {
+        let xml = r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body>
+    <GetResponse>
+      <Label><![CDATA[A &amp; B]]></Label>
+      <Count><![CDATA[42]]></Count>
+      <Active><![CDATA[true]]></Active>
+      <Mixed>pre <![CDATA[<x>]]> post</Mixed>
+    </GetResponse>
+  </soap:Body>
+</soap:Envelope>"#;
+        let result = soap_response_to_json(xml).expect("should parse");
+        assert_eq!(result["Label"], "A &amp; B");
+        assert_eq!(result["Count"], 42);
+        assert_eq!(result["Active"], true);
+        assert_eq!(result["Mixed"], "pre <x> post");
+    }
+
+    #[test]
     fn test_soap_response_to_json_fault() {
         let xml = r#"<?xml version="1.0"?>
 <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
@@ -414,6 +446,56 @@ mod tests {
         let err = result.unwrap_err();
         assert!(err.contains("SOAP Fault"));
         assert!(err.contains("Invalid operation"));
+    }
+
+    fn parse_fault(fields: &str) -> Result<Value, String> {
+        soap_response_to_json(&format!(
+            r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body><soap:Fault>{fields}</soap:Fault></soap:Body>
+</soap:Envelope>"#
+        ))
+    }
+
+    #[test]
+    fn regression_soap_fault_cdata_message() {
+        let result = parse_fault(
+            "<faultcode>soap:Client</faultcode>
+             <faultstring><![CDATA[Invalid operation]]></faultstring>",
+        );
+        assert_eq!(
+            result,
+            Err("SOAP Fault [soap:Client]: Invalid operation".into())
+        );
+    }
+
+    #[test]
+    fn regression_soap_fault_cdata_code_and_message() {
+        let result = parse_fault(
+            "<faultcode><![CDATA[soap:Server]]></faultcode>
+             <faultstring><![CDATA[Operation failed]]></faultstring>",
+        );
+        assert_eq!(
+            result,
+            Err("SOAP Fault [soap:Server]: Operation failed".into())
+        );
+    }
+
+    #[test]
+    fn regression_soap_fault_mixed_text_cdata() {
+        let result = parse_fault(
+            "<faultcode> soap:<![CDATA[Cli]]>ent </faultcode>
+             <faultstring> Error <![CDATA[<item>]]> failed </faultstring>",
+        );
+        assert_eq!(
+            result,
+            Err("SOAP Fault [soap:Client]: Error <item> failed".into())
+        );
+    }
+
+    #[test]
+    fn regression_soap_fault_cdata_preserves_literal_entities() {
+        let result = parse_fault("<faultstring><![CDATA[A &amp; B]]></faultstring>");
+        assert_eq!(result, Err("SOAP Fault [Server]: A &amp; B".into()));
     }
 
     #[test]

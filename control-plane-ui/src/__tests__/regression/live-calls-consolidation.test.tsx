@@ -1,31 +1,44 @@
 /**
- * Regression: legacy call-flow deep links must land in the Live Calls model.
+ * Regression: legacy call-flow URLs must land in Live Calls.
  */
-import { describe, expect, it } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { LegacyCallFlowTraceRedirect } from '../../pages/CallFlow/LegacyCallFlowTraceRedirect';
+import { describe, expect, it, vi } from 'vitest';
+import { screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { createPath, useLocation } from 'react-router-dom';
+import App from '../../App';
+import { renderWithProviders } from '../../test/helpers';
+
+// Load the route modules before timing the redirect assertions.
+import '../../pages/CallFlow';
+import '../../pages/CallFlow/LegacyCallFlowTraceRedirect';
+
+vi.mock('react-oidc-context', () => {
+  const oidc = { isAuthenticated: true, isLoading: false, user: null };
+  return { useAuth: () => oidc, hasAuthParams: () => false };
+});
+
+vi.mock('../../components/Layout', () => ({
+  Layout: ({ children }: { children: ReactNode }) => children,
+}));
+
+vi.mock('../../pages/CallFlow', () => ({
+  CallFlowDashboard: LocationProbe,
+  TraceDetail: LocationProbe,
+}));
 
 function LocationProbe() {
-  const location = useLocation();
-  return <div data-testid="location">{location.pathname}</div>;
+  return <output data-testid="location">{createPath(useLocation())}</output>;
 }
 
 describe('regression/live-calls-consolidation', () => {
-  it('redirects legacy call-flow trace links to Live Calls trace details', async () => {
-    render(
-      <MemoryRouter initialEntries={['/call-flow/trace/abc123']}>
-        <Routes>
-          <Route path="/call-flow/trace/:traceId" element={<LegacyCallFlowTraceRedirect />} />
-          <Route path="/observability/live-calls/trace/:traceId" element={<LocationProbe />} />
-        </Routes>
-      </MemoryRouter>
-    );
+  it.each([
+    ['/call-flow/trace/abc123', '/observability/live-calls/trace/abc123'],
+    ['/call-flow/trace/abc%2F123%3Fx%3D1', '/observability/live-calls/trace/abc%2F123%3Fx%3D1'],
+    ['/call-flow', '/observability/live-calls'],
+  ])('redirects %s to %s', async (route, destination) => {
+    renderWithProviders(<App />, { route });
 
-    await waitFor(() => {
-      expect(screen.getByTestId('location')).toHaveTextContent(
-        '/observability/live-calls/trace/abc123'
-      );
-    });
+    const location = await screen.findByTestId('location', undefined, { timeout: 3000 });
+    expect(location.textContent).toBe(destination);
   });
 });

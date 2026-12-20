@@ -20,6 +20,7 @@ import { useToastActions } from '@stoa/shared/components/Toast';
 import { useConfirm } from '@stoa/shared/components/ConfirmDialog';
 import { EmptyState } from '@stoa/shared/components/EmptyState';
 import { CardSkeleton } from '@stoa/shared/components/Skeleton';
+import { MASKED_CONNECTOR_VALUE } from '../../types';
 import type {
   ExternalMCPServerDetail as ServerDetail,
   ExternalMCPServerUpdate,
@@ -303,9 +304,9 @@ export function ExternalMCPServerDetail() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
           {/* Health Status */}
           <div>
-            <label className="block text-sm font-medium text-neutral-500 dark:text-neutral-400 mb-1">
+            <p className="block text-sm font-medium text-neutral-500 dark:text-neutral-400 mb-1">
               Health Status
-            </label>
+            </p>
             <div
               className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full ${healthConfig.bgColor}`}
             >
@@ -323,35 +324,44 @@ export function ExternalMCPServerDetail() {
 
           {/* Base URL */}
           <div>
-            <label className="block text-sm font-medium text-neutral-500 dark:text-neutral-400 mb-1">
+            <p className="block text-sm font-medium text-neutral-500 dark:text-neutral-400 mb-1">
               Base URL
-            </label>
-            <a
-              href={server.base_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center gap-1 text-blue-600 hover:text-blue-800 text-sm"
-            >
-              {server.base_url}
-              <ExternalLink className="h-3 w-3" />
-            </a>
+            </p>
+            {server.base_url.includes(MASKED_CONNECTOR_VALUE) ? (
+              <p className="break-all text-sm">{server.base_url}</p>
+            ) : (
+              <a
+                href={server.base_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-1 text-blue-600 hover:text-blue-800 text-sm"
+              >
+                {server.base_url}
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
           </div>
 
           {/* Transport & Auth */}
           <div>
-            <label className="block text-sm font-medium text-neutral-500 dark:text-neutral-400 mb-1">
+            <p className="block text-sm font-medium text-neutral-500 dark:text-neutral-400 mb-1">
               Transport / Auth
-            </label>
+            </p>
             <p className="text-sm text-neutral-900 dark:text-white">
               {server.transport.toUpperCase()} / {server.auth_type.replace('_', ' ')}
             </p>
+            {server.has_credentials && (
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                Credentials {MASKED_CONNECTOR_VALUE}
+              </p>
+            )}
           </div>
 
           {/* Status */}
           <div>
-            <label className="block text-sm font-medium text-neutral-500 dark:text-neutral-400 mb-1">
+            <p className="block text-sm font-medium text-neutral-500 dark:text-neutral-400 mb-1">
               Status
-            </label>
+            </p>
             <label className="relative inline-flex items-center cursor-pointer">
               <input
                 type="checkbox"
@@ -371,9 +381,9 @@ export function ExternalMCPServerDetail() {
         {/* Description */}
         {server.description && (
           <div className="mt-6 pt-6 border-t dark:border-neutral-700">
-            <label className="block text-sm font-medium text-neutral-500 dark:text-neutral-400 mb-1">
+            <p className="block text-sm font-medium text-neutral-500 dark:text-neutral-400 mb-1">
               Description
-            </label>
+            </p>
             <p className="text-sm text-neutral-700 dark:text-neutral-300">{server.description}</p>
           </div>
         )}
@@ -448,7 +458,7 @@ export function ExternalMCPServerDetail() {
                       {tool.description}
                     </p>
                   )}
-                  <p className="text-xs text-neutral-400 dark:text-neutral-500 mt-1">
+                  <p className="text-xs text-muted mt-1">
                     Synced: {new Date(tool.synced_at).toLocaleString()}
                   </p>
                 </div>
@@ -457,8 +467,22 @@ export function ExternalMCPServerDetail() {
                   {/* Input Schema Preview */}
                   {tool.input_schema && (
                     <button
-                      onClick={() => {
-                        navigator.clipboard.writeText(JSON.stringify(tool.input_schema, null, 2));
+                      onClick={async () => {
+                        try {
+                          if (!navigator.clipboard?.writeText) {
+                            toast.error('Copy failed', 'Clipboard access is unavailable');
+                            return;
+                          }
+                          await navigator.clipboard.writeText(
+                            JSON.stringify(tool.input_schema, null, 2)
+                          );
+                        } catch {
+                          toast.error(
+                            'Copy failed',
+                            'Could not copy the input schema to the clipboard'
+                          );
+                          return;
+                        }
                         toast.info('Schema copied', 'Input schema copied to clipboard');
                       }}
                       className="text-xs text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-200"

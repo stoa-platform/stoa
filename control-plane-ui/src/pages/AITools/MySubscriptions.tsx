@@ -47,9 +47,9 @@ export function MySubscriptions() {
           })
         );
         setTools(toolMap);
-      } catch (err) {
-        console.error('Failed to load subscriptions:', err);
-        setError(err instanceof Error ? err.message : 'Failed to load subscriptions');
+      } catch {
+        console.error('Failed to load subscriptions');
+        setError('Failed to load subscriptions');
       } finally {
         setLoading(false);
       }
@@ -64,8 +64,8 @@ export function MySubscriptions() {
       setUnsubscribing(subscription.id);
       await mcpGatewayService.unsubscribeTool(subscription.id);
       setSubscriptions((prev) => prev.filter((s) => s.id !== subscription.id));
-    } catch (err) {
-      console.error('Failed to unsubscribe:', err);
+    } catch {
+      console.error('Failed to unsubscribe');
     } finally {
       setUnsubscribing(null);
     }
@@ -179,12 +179,10 @@ export function MySubscriptions() {
                     </td>
                     <td className="px-6 py-4">
                       <div className="flex items-center gap-2 text-sm text-neutral-600 dark:text-neutral-300">
-                        <Activity className="h-4 w-4 text-neutral-400 dark:text-neutral-500" />
+                        <Activity className="h-4 w-4 text-muted" />
                         <span>{sub.usageCount} calls</span>
                         {sub.usageLimit && (
-                          <span className="text-neutral-400 dark:text-neutral-500">
-                            / {sub.usageLimit} limit
-                          </span>
+                          <span className="text-muted">/ {sub.usageLimit} limit</span>
                         )}
                       </div>
                     </td>
@@ -198,7 +196,7 @@ export function MySubscriptions() {
                       <div className="flex items-center justify-end gap-2">
                         <button
                           onClick={() => navigate(`/ai-tools/${encodeURIComponent(sub.toolName)}`)}
-                          className="p-2 text-neutral-400 hover:text-neutral-600 transition-colors"
+                          className="p-2 text-muted hover:text-neutral-600 transition-colors"
                           title="View details"
                         >
                           <ExternalLink className="h-4 w-4" />

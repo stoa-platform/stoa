@@ -6,7 +6,7 @@
  */
 
 import { useState, useEffect } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useLocation, useParams, useNavigate, Link } from 'react-router-dom';
 import {
   ArrowLeft,
   FlaskConical,
@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useAPI } from '../../hooks/useAPIs';
 import { config } from '../../config';
+import { usePortalEnvironment } from '../../contexts/EnvironmentContext';
 import {
   EnvironmentSelector,
   RequestBuilder,
@@ -25,11 +26,32 @@ import {
   SandboxConfirmationModal,
 } from '../../components/testing';
 import type { Environment } from '../../components/testing';
+import {
+  buildRequestUrl,
+  isValidPath,
+  supportsBody,
+  validatePrefill,
+} from '../../components/testing/http';
 import type { RequestConfig } from '../../components/testing';
 import type { ResponseData } from '../../components/testing';
 
 // Define available environments based on portal mode
-const getAvailableEnvironments = (): Environment[] => {
+const getAvailableEnvironments = (
+  source?: Pick<ReturnType<typeof usePortalEnvironment>, 'environments' | 'loading' | 'error'>
+): Environment[] => {
+  if (config.testing.gatewayBaseUrl) {
+    return !source || source.loading || source.error
+      ? []
+      : source.environments
+          .filter((environment) => environment.is_current)
+          .map((environment) => ({
+            id: environment.name,
+            name: environment.name,
+            displayName: environment.label,
+            baseUrl: config.testing.gatewayBaseUrl,
+            isProduction: environment.name === 'prod',
+          }));
+  }
   const isProductionPortal = config.portalMode === 'production';
 
   if (isProductionPortal) {
@@ -67,13 +89,23 @@ interface TestHistoryItem {
 export function APITestingSandbox() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const request = validatePrefill(useLocation().state?.request);
 
   const { data: api, isLoading: apiLoading, isError, error } = useAPI(id);
 
-  const environments = getAvailableEnvironments();
-  const [selectedEnvironment, setSelectedEnvironment] = useState<Environment | null>(
+  const environmentSource = usePortalEnvironment();
+  const environments = getAvailableEnvironments(environmentSource);
+  const [storedEnvironment, setSelectedEnvironment] = useState<Environment | null>(
     environments[0] || null
   );
+  const selectedEnvironment = config.testing.gatewayBaseUrl
+    ? (environments[0] ?? null)
+    : storedEnvironment;
+  const requestBaseUrl = selectedEnvironment
+    ? `${selectedEnvironment.baseUrl}${
+        config.testing.gatewayBaseUrl && api ? `/apis/${encodeURIComponent(api.id)}` : ''
+      }`
+    : '';
 
   const [response, setResponse] = useState<ResponseData | null>(null);
   const [isRequestLoading, setIsRequestLoading] = useState(false);
@@ -99,7 +131,7 @@ export function APITestingSandbox() {
   }, [selectedEnvironment]);
 
   const executeRequest = async (requestConfig: RequestConfig) => {
-    if (!selectedEnvironment) return;
+    if (!selectedEnvironment || !isValidPath(requestConfig.path)) return;
 
     // Check if we need confirmation for production
     if (requireConfirmation && selectedEnvironment.isProduction && !sessionConfirmed) {
@@ -114,14 +146,7 @@ export function APITestingSandbox() {
     const startTime = performance.now();
 
     try {
-      // Build the full URL with query params
-      let url = `${selectedEnvironment.baseUrl}${requestConfig.path}`;
-      const enabledParams = requestConfig.queryParams.filter((p) => p.enabled && p.key);
-      if (enabledParams.length > 0) {
-        const params = new URLSearchParams();
-        enabledParams.forEach((p) => params.append(p.key, p.value));
-        url += `?${params.toString()}`;
-      }
+      const url = buildRequestUrl(requestBaseUrl + requestConfig.path, requestConfig.queryParams);
 
       // Build headers
       const headers: Record<string, string> = {};
@@ -136,9 +161,7 @@ export function APITestingSandbox() {
         method: requestConfig.method,
         headers,
         body:
-          ['POST', 'PUT', 'PATCH'].includes(requestConfig.method) && requestConfig.body
-            ? requestConfig.body
-            : undefined,
+          supportsBody(requestConfig.method) && requestConfig.body ? requestConfig.body : undefined,
         credentials: 'include', // Include cookies for auth
       });
 
@@ -152,12 +175,15 @@ export function APITestingSandbox() {
       });
 
       // Parse response body
-      let body: unknown;
+      const rawBody = await fetchResponse.text();
+      let body: unknown = rawBody;
       const contentType = fetchResponse.headers.get('content-type');
       if (contentType?.includes('application/json')) {
-        body = await fetchResponse.json();
-      } else {
-        body = await fetchResponse.text();
+        try {
+          body = rawBody.trim() ? JSON.parse(rawBody) : null;
+        } catch {
+          body = rawBody;
+        }
       }
 
       const responseData: ResponseData = {
@@ -165,6 +191,7 @@ export function APITestingSandbox() {
         statusText: fetchResponse.statusText,
         headers: responseHeaders,
         body,
+        rawBody,
         timing: {
           total: totalTime,
         },
@@ -327,8 +354,9 @@ export function APITestingSandbox() {
           <div className="bg-white dark:bg-neutral-800 rounded-lg border border-neutral-200 dark:border-neutral-700 p-4">
             <h2 className="text-lg font-semibold text-neutral-900 dark:text-white mb-4">Request</h2>
             <RequestBuilder
-              baseUrl={selectedEnvironment?.baseUrl || ''}
+              baseUrl={requestBaseUrl}
               initialPath={defaultPath}
+              initialRequest={request}
               onSubmit={executeRequest}
               isLoading={isRequestLoading}
               disabled={!selectedEnvironment}
@@ -406,7 +434,7 @@ export function APITestingSandbox() {
                       >
                         {item.status}
                       </span>
-                      <span className="text-xs text-neutral-400 dark:text-neutral-500">
+                      <span className="text-xs text-muted">
                         {item.timing < 1000
                           ? `${item.timing.toFixed(0)}ms`
                           : `${(item.timing / 1000).toFixed(1)}s`}

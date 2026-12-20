@@ -1,7 +1,13 @@
 # =============================================================================
 # GitHub Actions: Required Checks — Branch Protection Gates
 # =============================================================================
-# Lightweight workflow containing the 3 branch-protection required checks.
+# Lightweight workflow containing 3 des 4 checks requis par la protection de
+# branche. Le QUATRIÈME — `Regression Test Guard` — vit dans un autre
+# workflow. La formulation précédente (« the 3 branch-protection required
+# checks ») laissait croire que ce fichier les portait TOUS : quiconque veut
+# l'inventaire des gardes doit interroger la protection de branche, pas ce
+# fichier. Vérifié le 2026-07-30 : License Compliance, SBOM Generation,
+# Verify Signed Commits (ici) + Regression Test Guard (ailleurs).
 # Extracted from security-scan.yml to avoid trigger delays caused by the
 # heavy 15-job security workflow (SAST, container scans, dependency audits).
 #
@@ -15,27 +21,50 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main]
+  merge_group:
 
 permissions:
   contents: read
 
 jobs:
+  image-pinning:
+    name: Image Pinning Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Test changed-file image pinning guard
+        run: python3 -B -m unittest discover -s scripts/ci/tests -p 'test*image_pinning*.py'
+      - name: Require pinned images in changed files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 -B scripts/ci/check_image_pinning.py --base "$BASE_SHA" --head "$HEAD_SHA"
+
   # ==========================================================================
-  # 1. Verify Signed Commits (warning only — Gate 6A policy)
+  # 1. Verify Signed Commits (GitHub verification, CAB-2689)
   # ==========================================================================
-  # Policy: bots exempt; human commits before baseline grandfathered; human
-  # commits at/after baseline must be GPG-signed (warning only at Gate 6A).
-  # Baseline and exemption rules live in .github/scripts/check-signed-commits.py.
-  # Gate 6B will flip continue-on-error off after a stabilization window.
+  # Policy: every commit is checked against GitHub's own verification
+  # (commits API), not against the author name. Unverified automation commits
+  # (GitHub Bot accounts, [bot] names, service accounts) fail the job whatever
+  # their author date; unverified human commits warn, or fail when the
+  # repository variable SIGNED_COMMITS_MODE is set to "enforce". Author-date
+  # grandfathering (forgeable) is off for pull_request and merge_group ranges,
+  # whose commits are new by definition, and only enabled on push (CAB-2695).
+  # Rules live in .github/scripts/check-signed-commits.py.
   verify-signatures:
     name: Verify Signed Commits
     runs-on: ubuntu-latest
-    continue-on-error: true # Warning only (Gate 6A)
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
+          persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Self-test signed-commits checker
@@ -43,9 +72,13 @@ jobs:
 
       - name: Verify commit signatures
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_TOKEN: ${{ github.token }}
+          SIGNED_COMMITS_MODE: ${{ vars.SIGNED_COMMITS_MODE || 'warn' }}
         run: |
           set -u
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
+          if [ "$EVENT_NAME" = "pull_request" ]; then
             BASE_SHA="${{ github.event.pull_request.base.sha }}"
             HEAD_SHA="${{ github.event.pull_request.head.sha }}"
             if git cat-file -e "$BASE_SHA" 2>/dev/null && git cat-file -e "$HEAD_SHA" 2>/dev/null; then
@@ -67,61 +100,50 @@ jobs:
             exit 0
           fi
 
+          # Fail-closed: grandfathering is opt-in and only for push events.
+          GRANDFATHER_ARGS=()
+          if [ "$EVENT_NAME" = "push" ]; then
+            GRANDFATHER_ARGS=(--allow-grandfather)
+          fi
+
           python3 .github/scripts/check-signed-commits.py \
             --summary-file "$GITHUB_STEP_SUMMARY" \
+            "${GRANDFATHER_ARGS[@]}" \
             "${COMMITS[@]}"
 
   # ==========================================================================
-  # 2. License Compliance (Trivy SPDX)
+  # 2. License Compliance — offline after checkout
   # ==========================================================================
   license-compliance:
     name: License Compliance
     runs-on: ubuntu-latest
-    continue-on-error: true # Warning only for copyleft
+    # warn (défaut): ne fait jamais échouer la CI. deny: 1er temps, licences interdites
+    # (AGPL, SSPL, BUSL, commerciales). enforce: 2e temps, blocage complet.
+    # Variable de dépôt LICENSES_MODE; la changer relève de l'administrateur.
+    env:
+      LICENSES_MODE: ${{ vars.LICENSES_MODE || 'warn' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - name: Cache Trivy DB
-        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
-        with:
-          path: ~/.cache/trivy
-          key: ${{ runner.os }}-trivy-${{ github.run_id }}
-          restore-keys: ${{ runner.os }}-trivy-
+      - name: Self-test offline license and packaging controls
+        continue-on-error: ${{ env.LICENSES_MODE != 'deny' && env.LICENSES_MODE != 'enforce' }}
+        run: python3 -B -m unittest discover -s tests/licences -v
 
-      - name: Scan licenses
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
-        with:
-          scan-type: 'fs'
-          scan-ref: '.'
-          format: 'spdx-json'
-          output: 'licenses.spdx.json'
-          scanners: 'license'
-
-      - name: Self-test copyleft checker
-        run: python3 .github/scripts/check-copyleft.py --self-test
-
-      - name: Check for copyleft licenses
-        run: |
-          echo "## License Compliance" >> $GITHUB_STEP_SUMMARY
-          if [ -f licenses.spdx.json ]; then
-            COPYLEFT=$(python3 .github/scripts/check-copyleft.py licenses.spdx.json 2>/dev/null || echo "")
-            if [ -n "$COPYLEFT" ]; then
-              echo "::warning::Copyleft licenses detected:"
-              echo "$COPYLEFT"
-              echo "$COPYLEFT" >> $GITHUB_STEP_SUMMARY
-            else
-              echo "No copyleft licenses detected :white_check_mark:" >> $GITHUB_STEP_SUMMARY
-            fi
-          fi
+      - name: Check licenses without network
+        continue-on-error: ${{ env.LICENSES_MODE != 'deny' && env.LICENSES_MODE != 'enforce' }}
+        run: >-
+          python3 -B scripts/ci/check_licences_offline.py
+          --mode "$LICENSES_MODE" --report license-report.json
 
       - name: Upload license report
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: license-report
-          path: licenses.spdx.json
+          path: license-report.json
           retention-days: 30
+          if-no-files-found: ${{ (env.LICENSES_MODE == 'deny' || env.LICENSES_MODE == 'enforce') && 'error' || 'warn' }}
 
   # ==========================================================================
   # 3. SBOM Generation (Trivy CycloneDX + SPDX)
@@ -133,31 +155,59 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
+      # Cache the Trivy DB at the action's default cache-dir (not ~/.cache/trivy).
+      # A daily key lets later jobs reuse today's database; skip-db-update then
+      # avoids a fresh registry pull on every subsequent step (HTTP 429, CAB-2895).
+      # Do not grant actions: write (CAB-2331). Restore still works with
+      # actions: read; a job may save the cache when the default token allows it.
+      - name: Set Trivy DB cache date
+        id: trivy-date
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
       - name: Cache Trivy DB
-        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        id: trivy-db
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
-          path: ~/.cache/trivy
-          key: ${{ runner.os }}-trivy-${{ github.run_id }}
-          restore-keys: ${{ runner.os }}-trivy-
+          path: ${{ github.workspace }}/.cache/trivy
+          key: ${{ runner.os }}-trivy-db-${{ steps.trivy-date.outputs.date }}
+          restore-keys: |
+            ${{ runner.os }}-trivy-db-
 
       - name: Generate CycloneDX SBOM
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
+        env:
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: ${{ steps.trivy-db.outputs.cache-hit }}
+          # Never skip the Java DB on the first step: a restored daily cache
+          # may only contain the vulnerability DB (CAB-2895).
         with:
+          version: 'v0.69.3'
           scan-type: 'fs'
           scan-ref: '.'
           format: 'cyclonedx'
           output: 'sbom-cyclonedx.json'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
 
       - name: Generate SPDX SBOM
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
+        env:
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: 'true'
+          TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
         with:
+          version: 'v0.69.3'
           scan-type: 'fs'
           scan-ref: '.'
           format: 'spdx-json'
           output: 'sbom-spdx.json'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
 
       - name: Upload SBOMs
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom
           path: |

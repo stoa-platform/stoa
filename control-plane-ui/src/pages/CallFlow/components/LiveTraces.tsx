@@ -1,3 +1,4 @@
+import { RowAction } from '@stoa/shared/components/RowAction';
 import { useState } from 'react';
 import { AlertTriangle, ChevronLeft, ChevronRight, Inbox } from 'lucide-react';
 
@@ -114,12 +115,19 @@ function WaterfallBar({ spans, totalMs }: { spans: TraceSpan[]; totalMs: number 
 export function LiveTraces({
   traces,
   onSelectTrace,
-  pageSize = 10,
+  pageSize: requestedPageSize = 10,
   emptyMessage,
 }: LiveTracesProps) {
   const [page, setPage] = useState(0);
+  const pageSize =
+    Number.isInteger(requestedPageSize) && requestedPageSize > 0 ? requestedPageSize : 10;
   const totalPages = Math.ceil(traces.length / pageSize);
-  const pagedTraces = traces.slice(page * pageSize, (page + 1) * pageSize);
+  const lastPage = Math.max(0, totalPages - 1);
+  const effectivePage = Math.min(page, lastPage);
+
+  if (page > lastPage) {
+    setPage(effectivePage);
+  }
 
   if (traces.length === 0) {
     return (
@@ -131,6 +139,10 @@ export function LiveTraces({
       </div>
     );
   }
+
+  const start = effectivePage * pageSize;
+  const end = Math.min(start + pageSize, traces.length);
+  const pagedTraces = traces.slice(start, end);
 
   return (
     <div>
@@ -187,7 +199,12 @@ export function LiveTraces({
                         <AlertTriangle className="h-3 w-3 text-red-500 flex-shrink-0" />
                       )}
                       <span className="font-mono text-xs text-neutral-700 dark:text-neutral-300 truncate max-w-[180px]">
-                        {t.method} {t.route}
+                        <RowAction
+                          aria-label={`View trace ${t.method} ${t.route}`}
+                          onActivate={() => onSelectTrace?.(t.id)}
+                        >
+                          {t.method} {t.route}
+                        </RowAction>
                       </span>
                     </div>
                   </td>
@@ -222,13 +239,13 @@ export function LiveTraces({
       {totalPages > 1 && (
         <div className="flex items-center justify-between mt-3 pt-3 border-t border-neutral-200 dark:border-neutral-700">
           <span className="text-xs text-neutral-500 dark:text-neutral-400">
-            {page * pageSize + 1}–{Math.min((page + 1) * pageSize, traces.length)} of{' '}
-            {traces.length}
+            {start + 1}–{end} of {traces.length}
           </span>
           <div className="flex items-center gap-1">
             <button
-              onClick={() => setPage((p) => Math.max(0, p - 1))}
-              disabled={page === 0}
+              aria-label="Previous page"
+              onClick={() => setPage(Math.max(0, effectivePage - 1))}
+              disabled={effectivePage === 0}
               className="p-1 rounded hover:bg-neutral-100 dark:hover:bg-neutral-700 disabled:opacity-30"
             >
               <ChevronLeft className="h-4 w-4" />
@@ -238,7 +255,7 @@ export function LiveTraces({
                 key={i}
                 onClick={() => setPage(i)}
                 className={`px-2 py-0.5 text-xs rounded ${
-                  i === page
+                  i === effectivePage
                     ? 'bg-blue-600 text-white'
                     : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-700'
                 }`}
@@ -247,8 +264,9 @@ export function LiveTraces({
               </button>
             ))}
             <button
-              onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-              disabled={page >= totalPages - 1}
+              aria-label="Next page"
+              onClick={() => setPage(Math.min(lastPage, effectivePage + 1))}
+              disabled={effectivePage === lastPage}
               className="p-1 rounded hover:bg-neutral-100 dark:hover:bg-neutral-700 disabled:opacity-30"
             >
               <ChevronRight className="h-4 w-4" />

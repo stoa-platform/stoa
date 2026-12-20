@@ -1,0 +1,93 @@
+name: Demo candidate smoke
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/demo-candidate-smoke.yml
+      - .github/workflows/demo-smoke.yml
+      - .github/workflows/release-please.yml
+      - scripts/ci/demo_candidate_images.py
+      - scripts/ci/tests/test_regression_release_candidate_gate.py
+
+permissions:
+  contents: read
+
+jobs:
+  candidate-manifest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Render PR candidate from published indexes
+        id: manifest
+        shell: python
+        run: |
+          import json, os, subprocess, sys
+          sys.path.insert(0, "scripts/ci")
+          from demo_candidate_images import REPOS, manifest
+
+          # Read-only replay fixture. The UI index must differ from the demo
+          # default so that ignoring the candidate cannot pass this smoke.
+          revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          candidate = {
+              "revision": revision,
+              "components": {"control-plane-ui": "1.14.1"},
+              "images": {
+                  "control-plane-api": "ghcr.io/stoa-platform/control-plane-api@sha256:0d5ffa811da98f1fedb2470ed741352f3cb6587360c80a628c5b500a00beb575",
+                  "control-plane-ui": "ghcr.io/stoa-platform/control-plane-ui@sha256:be1d5743d7cf724b66f873049dd781812d41b90a85d030b68ca2ab42c70be4fc",
+                  "portal": "ghcr.io/stoa-platform/portal@sha256:4900deb20db7d2a2de8cc9db5844918ffe5e978fc215c28bab8b41d0b4e94ca0",
+                  "stoa-gateway": "ghcr.io/stoa-platform/stoa-gateway@sha256:9da3af1189afad2a0f27b6b9ac1a444879489805a7b0042aad8ab371fad909a3",
+              },
+          }
+          subprocess.run(["./scripts/demo/gen-env.sh"], check=True)
+          model = json.loads(subprocess.check_output([
+              "docker", "compose", "-f", "docker-compose.yml", "-f", "docker-compose.demo.yml",
+              "--profile", "demo", "config", "--format", "json",
+          ], cwd="deploy/docker-compose"))
+          refs = candidate["images"]
+          images = manifest(model, refs)
+          default = model["services"]["control-plane-ui"]["image"]
+          if refs.keys() != set(REPOS.values()) or len(images.splitlines()) != 9:
+              raise SystemExit("Incomplete PR candidate")
+          if default.split("@")[-1] == refs["control-plane-ui"].split("@")[-1]:
+              raise SystemExit("Refresh the PR fixture to exercise a different UI digest")
+          print(json.dumps(candidate, sort_keys=True))
+          print("Default UI:", default)
+          print(images)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"revision={revision}", file=out)
+              print(f"images<<EOF\n{images}\nEOF", file=out)
+    outputs:
+      revision: ${{ steps.manifest.outputs.revision }}
+      images: ${{ steps.manifest.outputs.images }}
+
+  demo-smoke-replay:
+    needs: candidate-manifest
+    permissions:
+      contents: read
+    uses: ./.github/workflows/demo-smoke.yml
+    with:
+      revision: ${{ needs.candidate-manifest.outputs.revision }}
+      images: ${{ needs.candidate-manifest.outputs.images }}
+
+  compare:
+    needs: [candidate-manifest, demo-smoke-replay]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare PR head and all nine observed image references
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REVISION: ${{ needs.candidate-manifest.outputs.revision }}
+          IMAGES: ${{ needs.candidate-manifest.outputs.images }}
+          OBSERVED_REVISION: ${{ needs.demo-smoke-replay.outputs.observed_revision }}
+          OBSERVED_IMAGES: ${{ needs.demo-smoke-replay.outputs.observed_images }}
+        run: |
+          set -euo pipefail
+          [[ -n "$HEAD_SHA" && "$REVISION" == "$HEAD_SHA" && "$OBSERVED_REVISION" == "$REVISION" ]]
+          [[ $(grep -c '^image [a-z0-9-]* built ' <<< "$IMAGES") == 9 ]]
+          diff -u <(cut -d' ' -f2,4 <<< "$IMAGES") <(printf '%s\n' "$OBSERVED_IMAGES")
+          printf 'Matched revision %s and all nine candidate images\n' "$REVISION"

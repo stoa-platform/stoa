@@ -1,4 +1,4 @@
-//! API Proxy handler — routes `/apis/{backend}/*` to upstream (CAB-1724).
+//! API Proxy handler — routes `/proxy/{backend}/*` to upstream (CAB-1724).
 //!
 //! Credential injection: reads the backend API key from CredentialStore
 //! (keyed by backend name) and injects it into the upstream request.
@@ -20,6 +20,9 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
 
+use crate::auth::access_requirement::{authorize, Identity, TypClaimPolicy};
+use crate::auth::middleware::AuthenticatedUser;
+use crate::auth::tenant::is_identity_header;
 use crate::metrics;
 use crate::state::AppState;
 
@@ -31,6 +34,7 @@ static API_PROXY_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceL
 fn get_api_proxy_client() -> &'static reqwest::Client {
     API_PROXY_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(60))
             .connect_timeout(Duration::from_secs(5))
             .pool_max_idle_per_host(64)
@@ -40,6 +44,51 @@ fn get_api_proxy_client() -> &'static reqwest::Client {
             .build()
             .expect("Failed to create API proxy HTTP client")
     })
+}
+
+// Validate Axum's decoded capture before constructing the one URL sent upstream.
+fn proxy_target(
+    base: &str,
+    rest: &str,
+    query: Option<&str>,
+    prefixes: &[String],
+) -> Result<reqwest::Url, StatusCode> {
+    let lower = rest.to_ascii_lowercase();
+    let ambiguous = rest
+        .chars()
+        .any(|c| c.is_control() || c == '\\' || c == ';')
+        || rest.starts_with('/')
+        || rest.contains("//")
+        || rest.split('/').any(|segment| matches!(segment, "." | ".."))
+        || ["%2e", "%2f", "%5c", "%25", "%3b"]
+            .iter()
+            .any(|encoded| lower.contains(*encoded));
+    let path = format!("/{rest}");
+    let allowed = prefixes.is_empty()
+        || prefixes.iter().any(|prefix| {
+            let prefix = prefix.trim_end_matches('/');
+            prefix.is_empty() || path == prefix || path.starts_with(&format!("{prefix}/"))
+        });
+    if ambiguous || !allowed {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let mut target = reqwest::Url::parse(base).map_err(|_| StatusCode::BAD_GATEWAY)?;
+    if !matches!(target.scheme(), "http" | "https")
+        || target.host_str().is_none()
+        || target.query().is_some()
+        || target.fragment().is_some()
+    {
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    // Segment insertion preserves the base path and encodes reserved characters,
+    // including residual percent signs, rather than interpreting them a second time.
+    target
+        .path_segments_mut()
+        .map_err(|_| StatusCode::BAD_GATEWAY)?
+        .pop_if_empty()
+        .extend(rest.split('/'));
+    target.set_query(query);
+    Ok(target)
 }
 
 // ---------------------------------------------------------------------------
@@ -107,7 +156,7 @@ fn check_backend_rate_limit(backend_name: &str, rpm: u32) -> bool {
     bucket.try_acquire()
 }
 
-/// Handler for `/apis/{backend}/{path}` — proxy to upstream with credential injection.
+/// Handler for `/proxy/{backend}/{path}` — proxy to upstream with credential injection.
 ///
 /// Flow:
 /// 1. Look up backend in ApiProxyRegistry
@@ -157,23 +206,39 @@ pub async fn api_proxy_handler(
         }
     };
 
-    // 3. Check allowed paths (if configured)
-    if !backend.config.allowed_paths.is_empty() {
-        let path_with_slash = format!("/{rest}");
-        let allowed = backend
-            .config
-            .allowed_paths
-            .iter()
-            .any(|prefix| path_with_slash.starts_with(prefix));
-        if !allowed {
-            warn!(
-                backend = %backend_name,
-                path = %rest,
-                "API proxy: path not in allowed list"
-            );
-            return (StatusCode::FORBIDDEN, "Path not allowed for this backend").into_response();
-        }
+    // Access requirement: before allowed paths, quota, credential and upstream.
+    // The reason stays in the log only; no token, claim or identity is logged.
+    let decision = authorize(
+        proxy_identity(&request),
+        (&backend.config).into(),
+        TypClaimPolicy::default(),
+    );
+    if let Err(reason) = decision {
+        warn!(backend = %backend_name, reason = ?reason, "API proxy: access refused");
+        metrics::record_api_proxy_request(
+            &backend_name,
+            &method_str,
+            403,
+            start.elapsed().as_secs_f64(),
+        );
+        return (StatusCode::FORBIDDEN, "Access denied").into_response();
     }
+
+    // Check before quota/credentials; pass this same URL object to reqwest below.
+    let upstream_url = match proxy_target(
+        &backend.config.base_url,
+        &rest,
+        request.uri().query(),
+        &backend.config.allowed_paths,
+    ) {
+        Ok(target) => target,
+        Err(status) => {
+            if status == StatusCode::FORBIDDEN {
+                warn!(backend = %backend_name, "API proxy: path not permitted");
+            }
+            return (status, "Proxy target not permitted").into_response();
+        }
+    };
 
     // 4. Circuit breaker check (CAB-1726)
     if backend.config.circuit_breaker_enabled {
@@ -230,16 +295,6 @@ pub async fn api_proxy_handler(
             });
     }
 
-    // 6. Build upstream URL
-    let upstream_url = format!("{}/{}", backend.config.base_url.trim_end_matches('/'), rest);
-
-    // Preserve query string
-    let upstream_url = if let Some(query) = request.uri().query() {
-        format!("{upstream_url}?{query}")
-    } else {
-        upstream_url
-    };
-
     debug!(
         backend = %backend_name,
         upstream = %upstream_url,
@@ -250,35 +305,30 @@ pub async fn api_proxy_handler(
     // 7. Fetch credential from store (keyed by "api-proxy:{backend}")
     let credential_key = format!("api-proxy:{backend_name}");
     let credential = state.credential_store.get(&credential_key);
+    if backend.config.public && credential.is_some() {
+        error!(backend = %backend_name, "API proxy: public backend has a service credential");
+        metrics::record_api_proxy_request(
+            &backend_name,
+            &method_str,
+            403,
+            start.elapsed().as_secs_f64(),
+        );
+        return (StatusCode::FORBIDDEN, "Access denied").into_response();
+    }
 
     // 8. Build upstream request
     let method = request.method().clone();
     let client = get_api_proxy_client();
 
-    let mut upstream_req = client.request(method, &upstream_url);
+    let mut upstream_req = client.request(method, upstream_url.clone());
 
     // Set timeout from backend config
     upstream_req = upstream_req.timeout(Duration::from_secs(backend.config.timeout_secs));
 
-    // Copy relevant headers (skip hop-by-hop headers)
-    let skip_headers = [
-        "host",
-        "connection",
-        "transfer-encoding",
-        "te",
-        "trailer",
-        "upgrade",
-        "keep-alive",
-        "proxy-authorization",
-        "proxy-authenticate",
-    ];
-
+    // Copy relevant headers. Gateway-level credentials stay at the gateway;
+    // the backend credential is injected below.
     for (name, value) in request.headers() {
-        let name_lower = name.as_str().to_lowercase();
-        if !skip_headers.contains(&name_lower.as_str())
-            && !name_lower.starts_with("x-stoa-")
-            && name_lower != backend.config.auth_header.to_lowercase()
-        {
+        if is_forwarded_request_header(name.as_str(), &backend.config.auth_header) {
             if let Ok(v) = reqwest::header::HeaderValue::from_bytes(value.as_bytes()) {
                 upstream_req = upstream_req.header(name.as_str(), v);
             }
@@ -407,7 +457,7 @@ pub async fn api_proxy_handler(
     // Copy response headers (strip hop-by-hop)
     for (name, value) in upstream_resp.headers() {
         let name_lower = name.as_str().to_lowercase();
-        if !skip_headers.contains(&name_lower.as_str()) {
+        if !HOP_BY_HOP_HEADERS.contains(&name_lower.as_str()) {
             if let Ok(v) = HeaderValue::from_bytes(value.as_bytes()) {
                 response_builder = response_builder.header(name.as_str(), v);
             }
@@ -458,6 +508,22 @@ pub async fn api_proxy_handler(
     }
 }
 
+/// Identity seen by the proxy. A validated user comes from the auth layer.
+/// Any Authorization header without a validated user (malformed, another
+/// scheme, or a Bearer not validated upstream) counts as rejected, never absent.
+fn proxy_identity(request: &Request<Body>) -> Identity<'_> {
+    if let Some(user) = request.extensions().get::<AuthenticatedUser>() {
+        Identity::Present(user)
+    } else if request
+        .headers()
+        .contains_key(axum::http::header::AUTHORIZATION)
+    {
+        Identity::Rejected
+    } else {
+        Identity::Absent
+    }
+}
+
 /// Handler for listing registered API proxy backends (admin endpoint).
 /// Returns JSON array of backend names + status.
 pub async fn list_api_proxy_backends(State(state): State<AppState>) -> Response {
@@ -501,9 +567,155 @@ pub async fn list_api_proxy_backends(State(state): State<AppState>) -> Response 
         .into_response()
 }
 
+/// Hop-by-hop headers, never copied in either direction.
+const HOP_BY_HOP_HEADERS: [&str; 9] = [
+    "host",
+    "connection",
+    "transfer-encoding",
+    "te",
+    "trailer",
+    "upgrade",
+    "keep-alive",
+    "proxy-authorization",
+    "proxy-authenticate",
+];
+
+/// Caller credentials for the gateway itself, not relayed to a backend.
+const GATEWAY_CREDENTIAL_HEADERS: [&str; 3] = ["authorization", "cookie", "dpop"];
+
+/// Whether a caller request header is relayed to the backend.
+///
+/// Exclude hop-by-hop headers, caller identity, gateway credentials and
+/// the credential header that the gateway sets for the backend.
+fn is_forwarded_request_header(name: &str, backend_auth_header: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    !HOP_BY_HOP_HEADERS.contains(&name.as_str())
+        && !GATEWAY_CREDENTIAL_HEADERS.contains(&name.as_str())
+        && !is_identity_header(&name)
+        && !name.eq_ignore_ascii_case(backend_auth_header)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::credentials::{AuthType, BackendCredential};
+    use axum::http::header::AUTHORIZATION;
+    use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+
+    fn user(scope: &str) -> AuthenticatedUser {
+        let claims = serde_json::from_value(serde_json::json!({
+            "sub": "u", "exp": 4_102_444_800i64, "iat": 0, "iss": "https://issuer.example",
+            "aud": "stoa", "typ": "Bearer", "scope": scope
+        }))
+        .unwrap();
+        AuthenticatedUser {
+            user_id: "u".into(),
+            username: None,
+            email: None,
+            tenant_id: None,
+            claims,
+            raw_token: String::new(),
+        }
+    }
+
+    async fn call(
+        backend: serde_json::Value,
+        who: Option<&str>,
+        authz: Option<&str>,
+    ) -> (StatusCode, usize) {
+        let upstream = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&upstream)
+            .await;
+        let mut b = serde_json::json!({ "enabled": true, "base_url": upstream.uri() });
+        b.as_object_mut()
+            .unwrap()
+            .extend(backend.as_object().unwrap().clone());
+        let api = serde_json::json!({ "enabled": true, "backends": { "t": b } });
+        let config = crate::config::Config {
+            api_proxy: serde_json::from_value(api).unwrap(),
+            ..Default::default()
+        };
+        let state = AppState::new(config);
+        state.credential_store.upsert(BackendCredential {
+            route_id: "api-proxy:t".into(),
+            auth_type: AuthType::ApiKey,
+            header_name: "X-Service-Key".into(),
+            header_value: "fixture-service-value".into(),
+            oauth2: None,
+            allowed_origin: None,
+            shared_with_tenants: false,
+        });
+        let mut req = Request::builder().uri("/proxy/t/echo");
+        if let Some(a) = authz {
+            req = req.header(AUTHORIZATION, a);
+        }
+        let mut req = req.body(Body::empty()).unwrap();
+        if let Some(scope) = who {
+            req.extensions_mut().insert(user(scope));
+        }
+        let res = api_proxy_handler(State(state), Path("t/echo".into()), req).await;
+        (
+            res.status(),
+            upstream.received_requests().await.unwrap().len(),
+        )
+    }
+
+    #[tokio::test]
+    async fn regression_proxy_token_without_required_scope_is_403_without_upstream_call() {
+        let guarded = serde_json::json!({ "required_scopes": ["proxy:read"], "rate_limit_rpm": 1 });
+        assert_eq!(
+            call(guarded.clone(), Some("openid"), None).await,
+            (StatusCode::FORBIDDEN, 0)
+        );
+        // The refusal did not consume the single RPM token of a fresh backend.
+        assert_eq!(
+            call(guarded, Some("proxy:read"), None).await,
+            (StatusCode::OK, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn proxy_backend_without_requirement_is_403() {
+        let r = call(serde_json::json!({}), Some("proxy:read"), None).await;
+        assert_eq!(r, (StatusCode::FORBIDDEN, 0));
+    }
+
+    #[tokio::test]
+    async fn regression_proxy_unvalidated_authorization_is_rejected_not_absent() {
+        let public = serde_json::json!({ "public": true, "auth_type": "none" });
+        for header in ["Basic dTpw", "Bearer", "Bearer not-validated", ""] {
+            assert_eq!(
+                call(public.clone(), None, Some(header)).await,
+                (StatusCode::FORBIDDEN, 0),
+                "{header:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_proxy_public_backend_never_injects_service_credential() {
+        let public = serde_json::json!({ "public": true, "auth_type": "none" });
+        assert_eq!(call(public, None, None).await, (StatusCode::FORBIDDEN, 0));
+    }
+
+    #[test]
+    fn test_forwarded_request_headers() {
+        for name in ["Authorization", "authorization", "Cookie", "DPoP", "dpop"] {
+            assert!(!is_forwarded_request_header(name, "X-API-Key"), "{name}");
+        }
+        for name in ["Host", "Connection", "Proxy-Authorization", "X-Stoa-Tenant"] {
+            assert!(!is_forwarded_request_header(name, "X-API-Key"), "{name}");
+        }
+        for &name in crate::auth::tenant::IDENTITY_HEADER_CASES {
+            assert!(!is_forwarded_request_header(name, "X-API-Key"), "{name}");
+        }
+        assert!(!is_forwarded_request_header("x-api-key", "X-API-Key"));
+        for name in ["Content-Type", "Accept", "X-Request-Id", "X-Custom"] {
+            assert!(is_forwarded_request_header(name, "X-API-Key"), "{name}");
+        }
+    }
 
     #[test]
     fn test_api_proxy_client_created() {

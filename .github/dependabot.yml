@@ -1,100 +1,140 @@
 version: 2
+
+# One weekly version-update PR across all configured ecosystems.
+# Security updates have a separate Dependabot limit.
+multi-ecosystem-groups:
+  weekly-dependencies:
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 1
+    update-types: ["minor", "patch"]
+    commit-message:
+      prefix: "chore(deps)"
+
 updates:
   # Python - Control Plane API
   - package-ecosystem: "pip"
     directory: "/control-plane-api"
     schedule:
-      interval: "monthly"
-    open-pull-requests-limit: 5
+      interval: "weekly"
+    patterns: ["*"]
+    multi-ecosystem-group: "weekly-dependencies"
     groups:
-      python-deps:
+      minor-and-patch:
         patterns: ["*"]
-    commit-message:
-      prefix: "chore(deps)"
-
-  # NPM - Portal
-  - package-ecosystem: "npm"
-    directory: "/portal"
-    schedule:
-      interval: "monthly"
-    open-pull-requests-limit: 3
-    # Block major bumps — too many breaking incidents (Vite 8, Tailwind 4, ESLint 10). Major upgrades via dedicated tickets.
+        update-types: ["minor", "patch"]
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # Router introspection changed in 0.137; stay on 0.136.x until migrated.
+      # Range filters all >=0.137.0 releases before candidate selection (preventing
+      # fallback to older broken 0.137+ releases) while keeping 0.136.x patches eligible.
+      - dependency-name: "fastapi"
+        versions:
+          - ">= 0.137.0"
+      # 2.1 honors Enum(create_type=False); stay on 2.0.x until the PostgreSQL fixture is migrated.
+      # Range keeps 2.0.x patches eligible while blocking all >=2.1.0 releases.
+      - dependency-name: "sqlalchemy"
+        versions:
+          - ">= 2.1.0"
+
+  # NPM - Portal, Control Plane UI and E2E Tests
+  - package-ecosystem: "npm"
+    directories:
+      - "/portal"
+      - "/control-plane-ui"
+      - "/e2e"
+    schedule:
+      interval: "weekly"
+    patterns: ["*"]
+    multi-ecosystem-group: "weekly-dependencies"
     groups:
-      npm-portal:
+      minor-and-patch:
         patterns: ["*"]
-    commit-message:
-      prefix: "chore(deps)"
+        update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      # ESM-only 0.5 releases require ESLint 9+; both apps still use ESLint 8.
+      # A range, not a list of releases: a list missed 0.5.8 (#3191).
+      - dependency-name: "eslint-plugin-react-refresh"
+        versions:
+          - ">= 0.5.0"
 
   # GitHub Actions
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "monthly"
+      interval: "weekly"
+    patterns: ["*"]
+    multi-ecosystem-group: "weekly-dependencies"
     groups:
-      gha-deps:
+      minor-and-patch:
         patterns: ["*"]
-    commit-message:
-      prefix: "chore(ci)"
-
-  # NPM - Control Plane UI
-  - package-ecosystem: "npm"
-    directory: "/control-plane-ui"
-    schedule:
-      interval: "monthly"
-    open-pull-requests-limit: 3
-    # Block major bumps — too many breaking incidents (Vite 8, Tailwind 4, ESLint 10). Major upgrades via dedicated tickets.
+        update-types: ["minor", "patch"]
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
-    groups:
-      npm-ui:
-        patterns: ["*"]
-    commit-message:
-      prefix: "chore(deps)"
-
-  # NPM - E2E Tests
-  - package-ecosystem: "npm"
-    directory: "/e2e"
-    schedule:
-      interval: "monthly"
-    open-pull-requests-limit: 2
-    groups:
-      npm-e2e:
-        patterns: ["*"]
-    commit-message:
-      prefix: "chore(deps)"
 
   # Cargo - STOA Gateway
   - package-ecosystem: "cargo"
     directory: "/stoa-gateway"
     schedule:
-      interval: "monthly"
-    open-pull-requests-limit: 3
+      interval: "weekly"
+    patterns: ["*"]
+    multi-ecosystem-group: "weekly-dependencies"
     groups:
-      cargo-deps:
+      minor-and-patch:
         patterns: ["*"]
-    commit-message:
-      prefix: "chore(deps)"
+        update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      # Pingora 0.8.1 still constructs a zero-capacity Tokio buffer.
+      - dependency-name: "tokio"
+        versions:
+          - "1.54.0"
+          - "1.54.1"
 
-  # Python - CLI
-  - package-ecosystem: "pip"
-    directory: "/cli"
-    schedule:
-      interval: "monthly"
-    open-pull-requests-limit: 2
-    groups:
-      python-cli:
-        patterns: ["*"]
-    commit-message:
-      prefix: "chore(deps)"
-
-  # Docker
+  # Docker - application build contexts (there is no root Dockerfile)
   - package-ecosystem: "docker"
-    directory: "/"
+    directories:
+      - "/control-plane-api"
+      - "/control-plane-ui"
+      - "/portal"
+      - "/stoa-gateway"
+      - "/stoa-go"
     schedule:
-      interval: "monthly"
-    commit-message:
-      prefix: "chore(docker)"
+      interval: "weekly"
+    patterns: ["*"]
+    multi-ecosystem-group: "weekly-dependencies"
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      # 3.13 introduces HIGH findings; other newer runtimes need separate validation.
+      # Keep Python 3.11 until validated; Docker ignores match numeric releases, not tag suffixes.
+      - dependency-name: "python"
+        versions:
+          - "3.12"
+          - "3.13"
+          - "3.14"
+          - "3.15"
+
+  # Dockerfile.agent uses Python 3.12, which the application block ignores.
+  - package-ecosystem: "docker"
+    directories:
+      - "/examples/agent-roles"
+      - "/deploy/poc-roles-agents"
+    schedule:
+      interval: "weekly"
+    patterns: ["*"]
+    multi-ecosystem-group: "weekly-dependencies"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "python"
+        versions: [">=3.13"]

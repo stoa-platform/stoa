@@ -1,6 +1,6 @@
 //! Git API Client
 //!
-//! CAB-912: Client for GitLab API interactions.
+//! Client for GitLab API interactions.
 //!
 //! Operations:
 //! - Get current commit hash (for version checking)
@@ -12,7 +12,7 @@
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tracing::{debug, error, info};
+use tracing::{error, info};
 
 // =============================================================================
 // Error Types
@@ -165,8 +165,6 @@ impl GitClient {
             urlencoding::encode(&self.config.default_branch)
         );
 
-        debug!(url = %url, "Fetching current Git version");
-
         let response = self
             .client
             .get(&url)
@@ -176,17 +174,15 @@ impl GitClient {
 
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let message = response.text().await.unwrap_or_default();
-            error!(status, message = %message, "Git API error");
-            return Err(GitError::Api { status, message });
+            error!(operation = "get_current_version", status);
+            return Err(GitError::Api {
+                status,
+                message: format!("HTTP {status}"),
+            });
         }
 
         let branch: Branch = response.json().await?;
-        info!(
-            commit_id = %branch.commit.id,
-            short_id = %branch.commit.short_id,
-            "Got current Git version"
-        );
+        info!("Got current Git version");
 
         Ok(branch.commit.id)
     }
@@ -210,13 +206,6 @@ impl GitClient {
             actions,
         };
 
-        debug!(
-            url = %url,
-            branch = %branch,
-            message = %message,
-            "Creating Git commit"
-        );
-
         let response = self
             .client
             .post(&url)
@@ -227,17 +216,12 @@ impl GitClient {
 
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let message = response.text().await.unwrap_or_default();
-            error!(status, message = %message, "Commit failed");
-            return Err(GitError::CommitFailed(message));
+            error!(operation = "create_commit", status);
+            return Err(GitError::CommitFailed(format!("HTTP {status}")));
         }
 
         let commit: CommitResponse = response.json().await?;
-        info!(
-            commit_id = %commit.id,
-            short_id = %commit.short_id,
-            "Commit created successfully"
-        );
+        info!("Commit created successfully");
 
         Ok(commit)
     }
@@ -263,13 +247,15 @@ impl GitClient {
 
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let message = response.text().await.unwrap_or_default();
-            error!(status, message = %message, "Branch creation failed");
-            return Err(GitError::Api { status, message });
+            error!(operation = "create_branch", status);
+            return Err(GitError::Api {
+                status,
+                message: format!("HTTP {status}"),
+            });
         }
 
         let branch: Branch = response.json().await?;
-        info!(branch = %branch.name, "Branch created");
+        info!("Branch created");
 
         Ok(branch)
     }
@@ -295,13 +281,6 @@ impl GitClient {
             description: description.to_string(),
         };
 
-        debug!(
-            source = %source_branch,
-            target = %target_branch,
-            title = %title,
-            "Creating merge request"
-        );
-
         let response = self
             .client
             .post(&url)
@@ -312,17 +291,12 @@ impl GitClient {
 
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let message = response.text().await.unwrap_or_default();
-            error!(status, message = %message, "Merge request creation failed");
-            return Err(GitError::MergeRequestFailed(message));
+            error!(operation = "create_merge_request", status);
+            return Err(GitError::MergeRequestFailed(format!("HTTP {status}")));
         }
 
         let mr: MergeRequestResponse = response.json().await?;
-        info!(
-            iid = mr.iid,
-            url = %mr.web_url,
-            "Merge request created"
-        );
+        info!("Merge request created");
 
         Ok(mr)
     }
@@ -369,6 +343,78 @@ impl GitClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control_plane::tool_proxy::tests::LogBuffer;
+    use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn regression_gitlab_errors_log_only_operation_and_status() {
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(502).set_body_string("PRIVATE_BODY"))
+            .expect(4)
+            .mount(&server)
+            .await;
+        let client = GitClient::new(GitClientConfig {
+            api_url: server.uri(),
+            project_id: "PRIVATE_PROJECT".into(),
+            default_branch: "PRIVATE_DEFAULT".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let logs = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter("stoa_gateway::git::client=trace")
+            .json()
+            .with_writer(logs.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let version = client.get_current_version().await.unwrap_err();
+        let commit = client
+            .create_commit("PRIVATE_BRANCH", "PRIVATE_COMMIT", vec![])
+            .await
+            .unwrap_err();
+        let branch = client.create_branch("PRIVATE_BRANCH").await.unwrap_err();
+        let merge_request = client
+            .create_merge_request(
+                "PRIVATE_SOURCE",
+                "PRIVATE_TARGET",
+                "PRIVATE_TITLE",
+                "PRIVATE_DESCRIPTION",
+            )
+            .await
+            .unwrap_err();
+
+        for error in [version, branch] {
+            assert!(
+                matches!(error, GitError::Api { status: 502, message } if message == "HTTP 502")
+            );
+        }
+        assert!(matches!(commit, GitError::CommitFailed(message) if message == "HTTP 502"));
+        assert!(
+            matches!(merge_request, GitError::MergeRequestFailed(message) if message == "HTTP 502")
+        );
+
+        let captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+        assert!(!captured.contains("PRIVATE_"));
+        assert!(!captured.contains(&server.uri()));
+        let mut events = captured.lines();
+        for operation in [
+            "get_current_version",
+            "create_commit",
+            "create_branch",
+            "create_merge_request",
+        ] {
+            let event: serde_json::Value = serde_json::from_str(events.next().unwrap()).unwrap();
+            assert_eq!(event["level"], "ERROR");
+            assert_eq!(
+                event["fields"],
+                serde_json::json!({ "operation": operation, "status": 502 })
+            );
+        }
+        assert!(events.next().is_none());
+    }
 
     #[test]
     fn test_config_default() {

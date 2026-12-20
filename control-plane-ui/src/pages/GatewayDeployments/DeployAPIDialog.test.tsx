@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createAuthMock } from '../../test/helpers';
 import { useAuth } from '../../contexts/AuthContext';
@@ -98,17 +98,63 @@ describe('DeployAPIDialog', () => {
     expect(screen.getByText('Cancel')).toBeInTheDocument();
   });
 
-  it('shows error when every initial load endpoint fails (allSettled)', async () => {
-    // After P1-1 (allSettled), a single-endpoint failure no longer
-    // short-circuits the dialog. The error banner only renders when every
-    // init endpoint rejects.
-    mockGetCatalogEntries.mockRejectedValue(new Error('Failed'));
-    mockGetTenants.mockRejectedValue(new Error('Failed'));
-    mockGetGatewayInstances.mockRejectedValue(new Error('Failed'));
+  it.each([
+    { failed: 'tenants', calls: [['Failed to load tenants']] },
+    { failed: 'gateways', calls: [['Failed to load gateway instances']] },
+    {
+      failed: 'both',
+      calls: [['Failed to load tenants'], ['Failed to load gateway instances']],
+    },
+  ])('reports initial load failures for $failed', async ({ failed, calls }) => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => consoleError.mockRestore());
+    const marker = 'synthetic-load-error';
+    if (failed === 'tenants' || failed === 'both') {
+      mockGetTenants.mockRejectedValueOnce(new Error(marker));
+    }
+    if (failed === 'gateways' || failed === 'both') {
+      mockGetGatewayInstances.mockRejectedValueOnce(new Error(marker));
+    }
+
     render(<DeployAPIDialog onClose={onClose} onDeployed={onDeployed} />);
-    await waitFor(() => {
-      expect(screen.getByText(/failed/i)).toBeInTheDocument();
-    });
+    await screen.findByText('API');
+
+    expect(consoleError.mock.calls).toStrictEqual(calls);
+    expect(consoleError.mock.calls.flat().join(' ')).not.toContain(marker);
+    if (failed === 'both') {
+      expect(screen.getByText('Failed to load data')).toBeVisible();
+    } else {
+      expect(screen.queryByText('Failed to load data')).not.toBeInTheDocument();
+    }
+    if (failed === 'gateways') {
+      await waitFor(() => expect(mockGetApis).toHaveBeenCalledWith('oasis-gunters'));
+    }
+  });
+
+  it.each([
+    {
+      data: { detail: 'The target gateway is disabled' },
+      message: 'The target gateway is disabled',
+    },
+    {
+      data: { detail: [{ msg: 'Select a valid environment' }, { msg: 'Select a gateway' }] },
+      message: 'Select a valid environment',
+    },
+    { data: {}, message: 'Failed to deploy API' },
+  ])('shows "$message" after a deployment failure', async ({ data, message }) => {
+    mockGetApis.mockResolvedValue([
+      { id: 'api-1', name: 'payments', version: '1.0.0', tenant_id: 'oasis-gunters' },
+    ]);
+    mockDeployApiToEnv.mockRejectedValueOnce({ response: { data } });
+    render(<DeployAPIDialog onClose={onClose} onDeployed={onDeployed} />);
+
+    await screen.findByRole('option', { name: 'payments v1.0.0' });
+    fireEvent.change(screen.getByLabelText('API'), { target: { value: 'payments' } });
+    fireEvent.click(await screen.findByRole('checkbox', { name: /STOA Edge MCP/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Deploy to 1 gateway' }));
+
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(onDeployed).not.toHaveBeenCalled();
   });
 
   it('clears selected gateways when environment changes and accepts prod/production aliases', async () => {

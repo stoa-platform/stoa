@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from copy import deepcopy
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -51,6 +52,8 @@ from .ports import (
     ValidateApiDraftCommand,
 )
 
+PRODUCTION_GIT_GUARD_CODE = "production_requires_git_backed_desired_state"
+
 
 class ApiLifecycleService:
     """Coordinates the lifecycle of one catalog API across STOA control-plane state."""
@@ -60,10 +63,12 @@ class ApiLifecycleService:
         repository: ApiLifecycleRepository,
         audit_sink: LifecycleAuditSink,
         portal_publisher: PortalPublisherPort | None = None,
+        deployment_notifier: Callable[[GatewayDeployment, str], None] | None = None,
     ):
         self.repository = repository
         self.audit_sink = audit_sink
         self.portal_publisher = portal_publisher or CatalogPortalPublisher()
+        self.deployment_notifier = deployment_notifier
 
     async def create_draft(self, command: CreateApiDraftCommand, actor: LifecycleActor) -> ApiLifecycleState:
         """Create a catalog draft without deploying or publishing it."""
@@ -327,6 +332,17 @@ class ApiLifecycleService:
                 status_code=failure_status,
             )
             raise
+        guard_message = _production_git_guard_violation(api, gateway)
+        if guard_message:
+            await self._audit_deploy_failure(
+                api,
+                actor,
+                environment=environment,
+                code=PRODUCTION_GIT_GUARD_CODE,
+                message=guard_message,
+                status_code=409,
+            )
+            raise ApiLifecycleTransitionError(guard_message)
         desired_state = {
             **GatewayDeploymentService.build_desired_state(api),
             "target_environment": environment,
@@ -421,6 +437,25 @@ class ApiLifecycleService:
             raise ApiLifecycleTransitionError(
                 f"Deployment '{deployment.id}' is '{_wire_value(deployment.sync_status)}', not 'synced'"
             )
+
+        current = GatewayDeploymentService.build_desired_state(api)
+        identity_keys = ("api_catalog_id", "api_id", "tenant_id", "version", "backend_url", "spec_hash")
+        if (
+            not _deployment_synced_to_desired_generation(deployment)
+            or deployment.synced_generation != deployment.desired_generation
+            or any((deployment.desired_state or {}).get(key) != current[key] for key in identity_keys)
+        ):
+            await self._audit_publish_failure(
+                api,
+                actor,
+                environment=environment,
+                code="deployment_stale",
+                message="The current catalog desired state has not been acknowledged",
+                status_code=409,
+                gateway_instance_id=gateway.id,
+                deployment_id=deployment.id,
+            )
+            raise ApiLifecycleTransitionError("The current catalog desired state has not been acknowledged")
 
         validation_result = await self._validate_publishable_spec(api, actor, environment, gateway.id, deployment.id)
         spec_hash = _spec_fingerprint(api.openapi_spec)
@@ -576,6 +611,22 @@ class ApiLifecycleService:
             source_environment=source_environment,
             gateway_role="target",
         )
+        # Refuse before _upsert_promotion: the router commits on refusal, so a later
+        # check would persist a Promotion row (or revive a stale one with force=true).
+        guard_message = _production_git_guard_violation(api, target_gateway)
+        if guard_message:
+            await self._audit_promotion_failure(
+                api,
+                actor,
+                source_environment=source_environment,
+                target_environment=target_environment,
+                code=PRODUCTION_GIT_GUARD_CODE,
+                message=guard_message,
+                status_code=409,
+                source_gateway_instance_id=source_gateway.id,
+                target_gateway_instance_id=target_gateway.id,
+            )
+            raise ApiLifecycleTransitionError(guard_message)
 
         source_deployment = await self.repository.get_gateway_deployment(api.id, source_gateway.id)
         if not source_deployment:
@@ -847,6 +898,10 @@ class ApiLifecycleService:
         force: bool,
         promotion_id: UUID | None = None,
     ) -> tuple[GatewayDeployment, str]:
+        # Backstop only: public actions run the audited production guard before this point.
+        guard_message = _production_git_guard_violation(api, gateway)
+        if guard_message:
+            raise ApiLifecycleTransitionError(guard_message)
         now = datetime.now(UTC)
         existing = await self.repository.get_gateway_deployment(api.id, gateway.id)
         if existing:
@@ -866,6 +921,8 @@ class ApiLifecycleService:
             existing.sync_attempts = 0
             existing.desired_generation = (existing.desired_generation or 0) + 1
             saved = await self.repository.save_gateway_deployment(existing)
+            if self.deployment_notifier:
+                self.deployment_notifier(saved, api.tenant_id)
             return saved, "updated"
 
         deployment = GatewayDeployment(
@@ -882,6 +939,8 @@ class ApiLifecycleService:
             promotion_id=promotion_id,
         )
         created = await self.repository.create_gateway_deployment(deployment)
+        if self.deployment_notifier:
+            self.deployment_notifier(created, api.tenant_id)
         return created, "created"
 
     async def _resolve_promotion_gateway(
@@ -1251,6 +1310,18 @@ def _normalize_deployment_environment(value: str) -> str:
 
 def _wire_value(value: object) -> str:
     return str(getattr(value, "value", value))
+
+
+def _production_git_guard_violation(api: APICatalog, gateway: GatewayTarget) -> str | None:
+    """Return the refusal message when a production target lacks a Git-backed desired state."""
+    # Production targets require a Git-backed desired state (runtime reconciliation
+    # contract, ADF-G2). Lifecycle drafts without a catalog commit stay db_shortcut
+    # and are only tolerated in dev/staging.
+    try:
+        GatewayDeploymentService.require_git_backed_desired_state(api, gateway)
+    except PermissionError as exc:
+        return str(exc)
+    return None
 
 
 def _deployment_synced_to_desired_generation(deployment: GatewayDeployment) -> bool:

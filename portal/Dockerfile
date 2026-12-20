@@ -1,7 +1,7 @@
 # Build stage
 # NOTE: Build context must be repo root (not portal/)
 # Use: docker build -f portal/Dockerfile .
-FROM node:20-alpine AS builder
+FROM node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS builder
 
 WORKDIR /app
 
@@ -31,7 +31,8 @@ WORKDIR /app/portal
 ARG VITE_BASE_DOMAIN=gostoa.dev
 ARG VITE_ENVIRONMENT=production
 ARG VITE_APP_TITLE="STOA Developer Portal"
-ARG VITE_APP_VERSION=1.0.0
+ARG APP_VERSION=
+ARG VITE_APP_VERSION=
 
 # MCP Gateway Configuration
 ARG VITE_MCP_URL=https://mcp.gostoa.dev
@@ -83,14 +84,25 @@ ENV VITE_BASE_DOMAIN=$VITE_BASE_DOMAIN \
 
 # Cache-bust: ARG change invalidates this layer, ensuring fresh Vite build per commit
 ARG CACHEBUST=unknown
-RUN npm run build
+# Prefer the release-tag build-arg; fall back to package.json or 0.0.0-dev for local builds.
+RUN VERSION="$(node -p "const pick = (v) => (typeof v === 'string' ? v.trim() : ''); pick(process.env.VITE_APP_VERSION) || pick(process.env.APP_VERSION) || pick(require('./package.json').version) || '0.0.0-dev'")" \
+    && export VITE_APP_VERSION="$VERSION" \
+    && npm run build
 
 # Production stage - Use nginx-unprivileged for Kubernetes compatibility
-FROM nginxinc/nginx-unprivileged:alpine
+FROM nginxinc/nginx-unprivileged:alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e AS runtime
 
-# Upgrade Alpine packages to fix CVEs (zlib CVE-2026-22184, CVE-2026-27171)
+# Preserve the project distribution notices in the runtime image.
+COPY LICENSE NOTICE /usr/share/licenses/stoa/
+
+# Upgrade Alpine packages to fix CVEs (zlib CVE-2026-22184, CVE-2026-27171;
+# libxml2 and libexpat, CAB-2353).
+# The release build reuses the GitHub Actions layer cache, so an unchanged
+# `apk upgrade` layer would keep the packages of the previous build. Change
+# APK_UPGRADE_REFRESH to force a fresh upgrade when Alpine ships new fixes.
+ARG APK_UPGRADE_REFRESH=2026-11-30
 USER root
-RUN apk upgrade --no-cache
+RUN echo "apk refresh ${APK_UPGRADE_REFRESH}" && apk upgrade --no-cache
 USER nginx
 
 # Default API backend (overridden by K8s env var)

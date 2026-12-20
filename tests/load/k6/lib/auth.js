@@ -75,7 +75,7 @@ export function getAccessToken(forceRefresh = false) {
   });
 
   if (!success) {
-    console.error(`Token request failed: ${response.status} - ${response.body}`);
+    console.error(`Token request failed (${response.status})`);
     fail('Failed to obtain access token');
   }
 

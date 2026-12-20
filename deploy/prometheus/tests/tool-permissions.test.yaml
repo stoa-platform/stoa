@@ -1,0 +1,123 @@
+# Run from this directory using the PrometheusRule spec.
+# tmp=$(mktemp -d)
+# yq '.spec' ../alerting-rules.yaml > "$tmp/rules.yaml"
+# cp tool-permissions.test.yaml "$tmp/" && (cd "$tmp" && promtool test rules tool-permissions.test.yaml)
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+  - name: Only configured instances missing either policy family should alert
+    interval: 1m
+    input_series:
+      - series: 'up{job="stoa-gateway",instance="disabled"}'
+        values: '1x5'
+      - series: 'stoa_tool_permission_service_configured{job="stoa-gateway",instance="disabled"}'
+        values: '0x5'
+      - series: 'up{job="stoa-gateway",instance="complete"}'
+        values: '1x5'
+      - series: 'stoa_tool_permission_service_configured{job="stoa-gateway",instance="complete"}'
+        values: '1x5'
+      - series: 'stoa_tool_policy_readiness{job="stoa-gateway",instance="complete",reason="ok"}'
+        values: '1x5'
+      - series: 'stoa_tool_policy_refresh_failures_total{job="stoa-gateway",instance="complete",reason="cp_unreachable"}'
+        values: '0+1x5'
+      - series: 'up{job="stoa-gateway",instance="missing-both"}'
+        values: '1x5'
+      - series: 'stoa_tool_permission_service_configured{job="stoa-gateway",instance="missing-both"}'
+        values: '1x5'
+      - series: 'up{job="stoa-gateway",instance="missing-counter"}'
+        values: '1x5'
+      - series: 'stoa_tool_permission_service_configured{job="stoa-gateway",instance="missing-counter"}'
+        values: '1x5'
+      - series: 'stoa_tool_policy_readiness{job="stoa-gateway",instance="missing-counter",reason="ok"}'
+        values: '1x5'
+      - series: 'up{job="stoa-gateway",instance="missing-readiness"}'
+        values: '1x5'
+      - series: 'stoa_tool_permission_service_configured{job="stoa-gateway",instance="missing-readiness"}'
+        values: '1x5'
+      - series: 'stoa_tool_policy_refresh_failures_total{job="stoa-gateway",instance="missing-readiness",reason="cp_unreachable"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoaGatewayToolPolicyStale
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: StoaGatewayToolPolicyMetricsMissing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: StoaGatewayToolPolicyMetricsMissing
+        exp_alerts:
+          - exp_labels: {job: stoa-gateway, instance: missing-both, component: stoa-gateway, severity: warning}
+            exp_annotations: &annotations
+              summary: "STOA Gateway tool policy metrics missing"
+              description: "The permission service is configured. Tool policy readiness or refresh failure metrics have been missing from successful scrapes for 5 minutes."
+          - exp_labels: {job: stoa-gateway, instance: missing-counter, component: stoa-gateway, severity: warning}
+            exp_annotations: *annotations
+          - exp_labels: {job: stoa-gateway, instance: missing-readiness, component: stoa-gateway, severity: warning}
+            exp_annotations: *annotations
+
+  - name: Failed scrapes are handled by StoaGatewayDown alone
+    interval: 1m
+    input_series:
+      - series: 'up{job="stoa-gateway",instance="down"}'
+        values: '0x5'
+      - series: 'stoa_tool_permission_service_configured{job="stoa-gateway",instance="down"}'
+        values: '1x5'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoaGatewayToolPolicyMetricsMissing
+        exp_alerts: []
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="StoaGatewayDown",alertstate="firing",instance="down"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+
+  - name: Only sustained stale policy on a reachable configured gateway alerts
+    interval: 1m
+    input_series:
+      - series: 'up{job="stoa-gateway",instance="affected"}'
+        values: '1x3'
+      - series: 'stoa_tool_permission_service_configured{job="stoa-gateway",instance="affected"}'
+        values: '1x3'
+      - series: 'stoa_tool_policy_readiness{job="stoa-gateway",instance="affected",reason="policy_stale"}'
+        values: '0 1 1 0'
+      - series: 'up{job="stoa-gateway",instance="transient"}'
+        values: '1x3'
+      - series: 'stoa_tool_permission_service_configured{job="stoa-gateway",instance="transient"}'
+        values: '1x3'
+      - series: 'stoa_tool_policy_readiness{job="stoa-gateway",instance="transient",reason="policy_stale"}'
+        values: '0 1 0 0'
+      - series: 'up{job="stoa-gateway",instance="starting"}'
+        values: '1x3'
+      - series: 'stoa_tool_permission_service_configured{job="stoa-gateway",instance="starting"}'
+        values: '1x3'
+      - series: 'stoa_tool_policy_readiness{job="stoa-gateway",instance="starting",reason="policy_not_loaded"}'
+        values: '1x3'
+      - series: 'up{job="stoa-gateway",instance="disabled"}'
+        values: '1x3'
+      - series: 'stoa_tool_permission_service_configured{job="stoa-gateway",instance="disabled"}'
+        values: '0x3'
+      - series: 'stoa_tool_policy_readiness{job="stoa-gateway",instance="disabled",reason="policy_stale"}'
+        values: '1x3'
+      - series: 'up{job="stoa-gateway",instance="down"}'
+        values: '0x3'
+      - series: 'stoa_tool_permission_service_configured{job="stoa-gateway",instance="down"}'
+        values: '1x3'
+      - series: 'stoa_tool_policy_readiness{job="stoa-gateway",instance="down",reason="policy_stale"}'
+        values: '1x3'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StoaGatewayToolPolicyStale
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: StoaGatewayToolPolicyStale
+        exp_alerts:
+          - exp_labels: {job: stoa-gateway, instance: affected, reason: policy_stale, component: stoa-gateway, severity: critical}
+            exp_annotations:
+              summary: "STOA Gateway tool policy is stale"
+              description: "The last loaded policy on affected has failed readiness checks for 1 minute. Check refresh failures and signer trust."
+              runbook_url: "https://github.com/stoa-platform/stoa/blob/main/docs/runbooks/tool-permissions-deny-by-default.md#denials-before-readiness-drops"
+      - eval_time: 3m
+        alertname: StoaGatewayToolPolicyStale
+        exp_alerts: []

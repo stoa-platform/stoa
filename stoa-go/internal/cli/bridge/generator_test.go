@@ -112,6 +112,31 @@ func TestGenerateToolFiles_CreatesOutputDir(t *testing.T) {
 	}
 }
 
+// regression test for CAB-2951
+func TestGenerateToolFiles_RejectsExistingFileAsOutputDir(t *testing.T) {
+	outputPath := filepath.Join(t.TempDir(), "output")
+	const originalContent = "keep this file intact\n"
+	if err := os.WriteFile(outputPath, []byte(originalContent), 0600); err != nil {
+		t.Fatalf("write existing output file: %v", err)
+	}
+
+	result, err := GenerateToolFiles(nil, GenerateOptions{OutputDir: outputPath})
+	if result != nil {
+		t.Errorf("expected nil result, got %+v", result)
+	}
+	if err == nil || !strings.Contains(err.Error(), "failed to create output directory") {
+		t.Errorf("expected output-directory creation error, got %v", err)
+	}
+
+	data, err := os.ReadFile(outputPath)
+	if err != nil {
+		t.Fatalf("read existing output file: %v", err)
+	}
+	if string(data) != originalContent {
+		t.Errorf("existing output file content = %q, want %q", data, originalContent)
+	}
+}
+
 func TestMarshalTool_ValidYAML(t *testing.T) {
 	enabled := true
 	tool := types.Resource{

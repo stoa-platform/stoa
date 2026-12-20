@@ -8,6 +8,7 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database import Base
+from ..tenant_id import MAX_TENANT_ID_LENGTH
 
 
 class ChatTokenUsage(Base):
@@ -26,7 +27,7 @@ class ChatTokenUsage(Base):
     )
 
     id: Mapped[str] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid4)
-    tenant_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    tenant_id: Mapped[str] = mapped_column(String(MAX_TENANT_ID_LENGTH), nullable=False, index=True)
     user_id: Mapped[str] = mapped_column(String(255), nullable=False)
     model: Mapped[str] = mapped_column(String(100), nullable=False)
     source: Mapped[str | None] = mapped_column(String(20), nullable=True, default="console")

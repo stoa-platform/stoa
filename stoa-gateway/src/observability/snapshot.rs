@@ -122,6 +122,12 @@ impl StoreInner {
         let max_age = std::time::Duration::from_secs(max_age_secs);
         let before = self.snapshots.len();
 
+        // Restore oldest-first order before retain compacts the wrapped buffer.
+        if before == self.capacity && self.next_index != 0 {
+            self.snapshots.rotate_left(self.next_index);
+            self.next_index = 0;
+        }
+
         self.snapshots.retain(|s| {
             s.captured_at
                 .map(|t| now.duration_since(t) < max_age)
@@ -142,12 +148,12 @@ impl StoreInner {
 }
 
 impl SnapshotStore {
-    /// Create a new enabled store with the given capacity and TTL.
+    /// Create a store with the given capacity and TTL. Zero capacity disables storage.
     pub fn new(capacity: usize, max_age_secs: u64) -> Self {
         Self {
             inner: RwLock::new(StoreInner::new(capacity)),
             max_age_secs,
-            is_enabled: true,
+            is_enabled: capacity > 0,
         }
     }
 
@@ -284,6 +290,24 @@ mod tests {
     }
 
     #[test]
+    fn regression_ttl_eviction_preserves_newest_first_after_wrap() {
+        let store = SnapshotStore::new(3, 60);
+        store.push(make_snapshot("overwritten", 500));
+        let mut expired = make_snapshot("expired", 500);
+        expired.captured_at = Some(Instant::now() - std::time::Duration::from_secs(120));
+        store.push(expired);
+        store.push(make_snapshot("older", 500));
+        store.push(make_snapshot("newest", 500));
+
+        store.evict_expired();
+
+        let (items, total) = store.list(3, 0);
+        assert_eq!(total, 2);
+        assert_eq!(items[0].request_id, "newest");
+        assert_eq!(items[1].request_id, "older");
+    }
+
+    #[test]
     fn list_empty() {
         let store = SnapshotStore::new(10, 3600);
         let (items, total) = store.list(20, 0);
@@ -327,6 +351,14 @@ mod tests {
         store.push(make_snapshot("req-2", 502));
         let cleared = store.clear();
         assert_eq!(cleared, 2);
+        assert!(store.is_empty());
+    }
+
+    #[test]
+    fn regression_zero_capacity_disables_snapshots() {
+        let store = SnapshotStore::new(0, 60);
+        store.push(make_snapshot("zero", 500));
+        assert!(!store.is_enabled());
         assert!(store.is_empty());
     }
 

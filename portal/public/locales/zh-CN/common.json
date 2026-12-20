@@ -1,0 +1,51 @@
+{
+  "nav": {
+    "home": "首页",
+    "apiCatalog": "API 目录",
+    "aiTools": "AI 工具",
+    "subscriptions": "订阅",
+    "applications": "应用",
+    "usage": "用量",
+    "workspace": "工作区",
+    "documentation": "文档",
+    "gateways": "网关"
+  },
+  "welcome": {
+    "greeting": "欢迎回来，{{name}}",
+    "greetingDefault": "欢迎使用 STOA",
+    "subtitle": "在开发者门户中查找、订阅和测试 API。"
+  },
+  "common": {
+    "loading": "正在加载…",
+    "error": "发生错误",
+    "retry": "重试",
+    "save": "保存",
+    "cancel": "取消",
+    "delete": "删除",
+    "edit": "编辑",
+    "create": "创建",
+    "search": "搜索",
+    "noResults": "未找到结果",
+    "viewAll": "查看全部"
+  },
+  "a11y": {
+    "skipToMain": "跳至主要内容"
+  },
+  "testing": {
+    "httpMethod": "HTTP 方法",
+    "requestPath": "请求路径",
+    "enableQueryParameter": "启用第 {{index}} 个查询参数",
+    "queryParameterKey": "第 {{index}} 个查询参数的名称",
+    "queryParameterValue": "第 {{index}} 个查询参数的值",
+    "enableHeader": "启用第 {{index}} 个请求头",
+    "headerName": "第 {{index}} 个请求头的名称",
+    "headerValue": "第 {{index}} 个请求头的值",
+    "requestBody": "请求体（JSON）"
+  },
+  "footer": {
+    "documentation": "文档",
+    "support": "支持",
+    "terms": "服务条款",
+    "privacy": "隐私政策"
+  }
+}

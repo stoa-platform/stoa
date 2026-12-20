@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '20'
       - name: Install shared deps (lockfile-enforced)
@@ -38,9 +38,7 @@ jobs:
         run: npm ci
       - name: Generate types from current spec
         working-directory: shared
-        run: |
-          npx openapi-typescript ../control-plane-api/openapi-snapshot.json -o /tmp/generated-check.ts
-          node scripts/inject-tsnocheck.mjs /tmp/generated-check.ts
+        run: npx openapi-typescript ../control-plane-api/openapi-snapshot.json -o /tmp/generated-check.ts
       - name: Check for drift
         run: |
           if ! diff -q shared/api-types/generated.ts /tmp/generated-check.ts > /dev/null 2>&1; then

@@ -72,6 +72,14 @@ pub struct ApiRoute {
     /// Only URLs from untrusted sources (OAuth2 token endpoints, consumer-provided) need SSRF validation.
     #[serde(default)]
     pub trusted_backend: bool,
+    /// Allows anonymous access under the default access rule for published REST
+    /// and contract routes. Explicit caller authentication still applies.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub public: bool,
+    /// Require caller authentication before proxying, regardless of `contract_key`.
+    /// Caller authentication currently accepts a valid bearer JWT.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_auth: bool,
 }
 
 /// Snapshot of the full route table (immutable once created).
@@ -215,6 +223,8 @@ mod tests {
             upstreams: vec![],
             load_balancer: LbStrategy::default(),
             trusted_backend: false,
+            public: false,
+            require_auth: false,
         }
     }
 
@@ -376,6 +386,33 @@ mod tests {
         }"#;
         let route: ApiRoute = serde_json::from_str(json).expect("deserialize");
         assert_eq!(route.upstream_http_version, UpstreamHttpVersion::H2);
+    }
+
+    #[test]
+    fn regression_require_auth_defaults_to_false_when_absent() {
+        let json = r#"{
+            "id": "r1", "name": "test", "tenant_id": "acme",
+            "path_prefix": "/api", "backend_url": "https://b.test",
+            "methods": [], "spec_hash": "abc", "activated": true
+        }"#;
+        let route: ApiRoute = serde_json::from_str(json).expect("deserialize");
+        assert!(!route.require_auth);
+        let serialized = serde_json::to_value(&route).expect("serialize");
+        assert!(serialized.get("require_auth").is_none());
+    }
+
+    #[test]
+    fn regression_require_auth_explicit_true_survives_json_round_trip() {
+        let json = r#"{
+            "id": "r1", "name": "test", "tenant_id": "acme",
+            "path_prefix": "/api", "backend_url": "https://b.test",
+            "methods": [], "spec_hash": "abc", "activated": true,
+            "require_auth": true
+        }"#;
+        let route: ApiRoute = serde_json::from_str(json).expect("deserialize");
+        assert!(route.require_auth);
+        let serialized = serde_json::to_value(&route).expect("serialize");
+        assert_eq!(serialized["require_auth"], serde_json::Value::Bool(true));
     }
 
     #[test]

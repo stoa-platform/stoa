@@ -34,6 +34,7 @@ import type { API } from '../types';
 import type { Schemas } from '@stoa/shared/api-types';
 import type { ApiLifecycleState } from '../services/api/apiLifecycle';
 import { ApiLifecyclePanel } from './ApiLifecyclePanel';
+import { ApiGatewayAssignmentsPanel } from './ApiGatewayAssignmentsPanel';
 
 type TabId = 'overview' | 'spec' | 'versions' | 'deployments' | 'promotions';
 
@@ -46,7 +47,7 @@ const statusColors: Record<string, string> = {
 export function APIDetail() {
   const { tenantId, apiId } = useParams<{ tenantId: string; apiId: string }>();
   const navigate = useNavigate();
-  const { hasPermission } = useAuth();
+  const { hasPermission, hasRole } = useAuth();
   const { canEdit, canDelete, canDeploy } = useEnvironmentMode();
   const toast = useToastActions();
   const [confirm, ConfirmDialog] = useConfirm();
@@ -66,11 +67,12 @@ export function APIDetail() {
     enabled: !!tenantId && !!apiId,
   });
 
-  const { data: lifecycle, isLoading: lifecycleLoading } = useQuery({
+  const lifecycleQuery = useQuery({
     queryKey: ['api-lifecycle', tenantId, apiId],
     queryFn: () => apiService.getApiLifecycleState(tenantId!, apiId!),
     enabled: !!tenantId && !!apiId,
   });
+  const { data: lifecycle, isLoading: lifecycleLoading, isError, refetch } = lifecycleQuery;
 
   // Fetch version history (lazy — only when tab is active)
   const { data: versions = [], isLoading: versionsLoading } = useQuery({
@@ -237,7 +239,24 @@ export function APIDetail() {
         {activeTab === 'spec' && <SpecTab api={api} />}
         {activeTab === 'versions' && <VersionsTab versions={versions} loading={versionsLoading} />}
         {activeTab === 'deployments' && (
-          <DeploymentsTab lifecycle={lifecycle} loading={lifecycleLoading} />
+          <div className="space-y-6">
+            {lifecycle?.catalog_id && (
+              <ApiGatewayAssignmentsPanel
+                key={lifecycle.catalog_id}
+                tenantId={tenantId!}
+                apiId={lifecycle.catalog_id}
+                canDeploy={canDeploy && hasPermission('admin:servers')}
+                isCpiAdmin={hasRole('cpi-admin')}
+              />
+            )}
+            {isError && !lifecycle && (
+              <div role="alert">
+                Could not load the API lifecycle. <Button onClick={() => refetch()}>Retry</Button>
+              </div>
+            )}
+            {lifecycle && !lifecycle.catalog_id && <p>Gateway assignments require a catalog ID.</p>}
+            <DeploymentsTab lifecycle={lifecycle} loading={lifecycleLoading} />
+          </div>
         )}
         {activeTab === 'promotions' && (
           <PromotionsTab lifecycle={lifecycle} loading={lifecycleLoading} />
@@ -305,6 +324,7 @@ function OverviewTab({ api }: { api: API }) {
 }
 
 function SpecTab({ api }: { api: API }) {
+  const toast = useToastActions();
   const [copied, setCopied] = useState(false);
   const { data, isLoading, error } = useQuery({
     queryKey: ['api-openapi', api.tenant_id, api.name],
@@ -352,7 +372,17 @@ function SpecTab({ api }: { api: API }) {
   const prettySpec = JSON.stringify(data.spec, null, 2);
 
   const copySpec = async () => {
-    await navigator.clipboard.writeText(prettySpec);
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard unavailable');
+      }
+      await navigator.clipboard.writeText(prettySpec);
+    } catch {
+      setCopied(false);
+      toast.error('Failed to copy OpenAPI specification');
+      return;
+    }
+
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1500);
   };
@@ -529,7 +559,7 @@ function DeploymentsTab({
                     {d.gateway_resource_id && <span>resource {d.gateway_resource_id}</span>}
                   </div>
                 </div>
-                <span className="text-xs text-neutral-400 dark:text-neutral-500">
+                <span className="text-xs text-muted">
                   {d.last_sync_success
                     ? new Date(d.last_sync_success).toLocaleString()
                     : d.last_sync_attempt
@@ -639,7 +669,7 @@ function PromotionsTab({
                 )}
               </div>
             </div>
-            <div className="text-xs text-neutral-400 dark:text-neutral-500">
+            <div className="text-xs text-muted">
               {p.requested_by && <span>{p.requested_by}</span>}
               {p.completed_at && (
                 <span> · completed {new Date(p.completed_at).toLocaleString()}</span>

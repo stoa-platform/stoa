@@ -114,7 +114,7 @@ export class DataSeeder {
     });
 
     if (!resp.ok()) {
-      throw new Error(`Auth failed (${resp.status()}): ${await resp.text()}`);
+      throw new Error(`Auth failed (${resp.status()})`);
     }
 
     const data = await resp.json();
@@ -197,7 +197,7 @@ export class DataSeeder {
           status: 'draft',
         });
       } else {
-        console.warn(`Failed to create API ${apiDef.name}: ${resp.status()} ${await resp.text()}`);
+        console.warn(`API creation failed (${resp.status()})`);
       }
     }
 
@@ -247,9 +247,7 @@ export class DataSeeder {
           tools_count: 0,
         });
       } else {
-        console.warn(
-          `Failed to create MCP server ${mcpDef.name}: ${resp.status()} ${await resp.text()}`,
-        );
+        console.warn(`MCP server creation failed (${resp.status()})`);
       }
     }
 
@@ -284,9 +282,7 @@ export class DataSeeder {
           status: 'pending',
         });
       } else {
-        console.warn(
-          `Failed to create subscription for ${api.name}: ${resp.status()} ${await resp.text()}`,
-        );
+        console.warn(`Subscription creation failed (${resp.status()})`);
       }
     }
 

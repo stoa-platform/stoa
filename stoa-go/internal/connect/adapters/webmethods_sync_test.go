@@ -4,11 +4,76 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestRegressionCAB3096WebMethodsMessages(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, operation string
+		code                  int
+		fallback              bool
+	}{
+		{"create failure", `{"errorDetails":"RefProperty synthetic-detail"}`, "POST", 500, false},
+		{"fallback failure", "synthetic-detail", "PUT", 502, true},
+		{"unexpected JSON", `{"message":"synthetic-detail"}`, "POST", 201, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs strings.Builder
+			defer log.SetOutput(log.Writer())
+			log.SetOutput(&logs)
+			adapter := NewWebMethodsAdapter(AdapterConfig{})
+			conflict := false
+			adapter.client.Transport = contractTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Body != nil {
+					defer func() { _ = r.Body.Close() }()
+				}
+				rec := httptest.NewRecorder()
+				switch {
+				case r.Method == "GET" && !conflict:
+					_, _ = rec.WriteString(`{"apiResponse":[]}`)
+				case r.Method == "GET":
+					_, _ = rec.WriteString(`{"apiResponse":[{"apiName":"stoa-sample","id":"api-1"}]}`)
+				case r.Method == "POST" && tc.fallback && !conflict:
+					conflict = true
+					rec.WriteHeader(http.StatusConflict)
+				default:
+					if r.Method != tc.operation {
+						t.Errorf("unexpected method %s", r.Method)
+					}
+					rec.WriteHeader(tc.code)
+					_, _ = rec.WriteString(tc.body)
+				}
+				return rec.Result(), nil
+			})
+			result, err := adapter.SyncRoutes(t.Context(), "https://gateway.test", []Route{
+				{Name: "sample", Activated: true, DeploymentID: "dep-1"},
+			})
+			messages := []string{logs.String()}
+			if tc.code >= 400 {
+				if err == nil {
+					t.Fatal("expected sync failure")
+				}
+				routeErr := result.FailedRoutes["dep-1"]
+				if tc.code == 500 && !strings.Contains(routeErr, "RefProperty") {
+					t.Error("missing parser category")
+				}
+				messages = append(messages, err.Error(), routeErr)
+			} else if err != nil || len(result.FailedRoutes) != 0 {
+				t.Fatal("unexpected sync failure")
+			}
+			for _, msg := range messages {
+				if strings.Contains(msg, "synthetic-detail") || !strings.Contains(msg, "("+strconv.Itoa(tc.code)+")") || !strings.Contains(msg, tc.operation) {
+					t.Errorf("unexpected sync message %q", msg)
+				}
+			}
+		})
+	}
+}
 
 func TestWebMethodsSyncRoutes(t *testing.T) {
 	var createdAPIs []string

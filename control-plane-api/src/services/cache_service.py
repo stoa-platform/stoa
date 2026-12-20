@@ -5,6 +5,7 @@ For multi-instance deployments, replace with Redis.
 
 Performance optimization: CAB-PERF
 """
+
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -15,6 +16,7 @@ from typing import Any
 @dataclass
 class CacheEntry:
     """Cache entry with value and expiration time."""
+
     value: Any
     expires_at: datetime
 
@@ -49,18 +51,21 @@ class TTLCache:
     async def set(self, key: str, value: Any, ttl_seconds: int | None = None) -> None:
         """Set value in cache with TTL."""
         ttl = ttl_seconds if ttl_seconds is not None else self._default_ttl
+        if ttl <= 0:
+            await self.delete(key)
+            return
+
         expires_at = datetime.utcnow() + timedelta(seconds=ttl)
 
         async with self._lock:
-            # Evict oldest entries if cache is full
-            if len(self._cache) >= self._max_size:
+            if self._max_size <= 0:
+                return
+
+            if len(self._cache) >= self._max_size and key not in self._cache:
                 await self._evict_expired()
-                # If still full, remove oldest entries
                 if len(self._cache) >= self._max_size:
-                    oldest_keys = sorted(
-                        self._cache.keys(),
-                        key=lambda k: self._cache[k].expires_at
-                    )[:len(self._cache) // 10]  # Remove 10%
+                    count = max(1, len(self._cache) // 10)
+                    oldest_keys = sorted(self._cache, key=lambda k: self._cache[k].expires_at)[:count]
                     for k in oldest_keys:
                         del self._cache[k]
 
@@ -77,10 +82,7 @@ class TTLCache:
     async def _evict_expired(self) -> int:
         """Remove expired entries. Called internally with lock held."""
         now = datetime.utcnow()
-        expired_keys = [
-            k for k, v in self._cache.items()
-            if now > v.expires_at
-        ]
+        expired_keys = [k for k, v in self._cache.items() if now > v.expires_at]
         for k in expired_keys:
             del self._cache[k]
         return len(expired_keys)
@@ -122,6 +124,7 @@ def cached(cache: TTLCache, key_prefix: str, ttl_seconds: int | None = None):
         async def validate_key(key_hash: str) -> dict:
             ...
     """
+
     def decorator(func):
         @wraps(func)
         async def wrapper(*args, **kwargs):
@@ -143,5 +146,7 @@ def cached(cache: TTLCache, key_prefix: str, ttl_seconds: int | None = None):
                 await cache.set(cache_key, result, ttl_seconds)
 
             return result
+
         return wrapper
+
     return decorator

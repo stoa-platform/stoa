@@ -26,8 +26,8 @@ import json
 import os
 import sys
 import time
-import urllib.error
 import urllib.request
+from typing import NoReturn
 
 API_BASE = "https://api.anthropic.com/v1"
 POLL_INTERVAL_INITIAL = 10  # seconds
@@ -36,7 +36,14 @@ ANTHROPIC_VERSION = "2023-06-01"
 ANTHROPIC_BETA = "message-batches-2024-09-24"
 
 
-def api_request(method: str, path: str, api_key: str, data: dict | None = None) -> dict:
+def _fail(operation: str, exc: BaseException) -> NoReturn:
+    status = getattr(exc, "code", None) or "none"
+    kind = type(exc).__name__  # never str(exc): it can carry response bodies and URLs
+    print(f"error: operation={operation} error_type={kind} status={status}", file=sys.stderr)
+    sys.exit(1)
+
+
+def api_request(method: str, path: str, api_key: str, data: dict | None = None, op="") -> dict:
     """Make an authenticated request to the Anthropic API."""
     url = f"{API_BASE}{path}"
     headers = {
@@ -50,10 +57,8 @@ def api_request(method: str, path: str, api_key: str, data: dict | None = None) 
     try:
         with urllib.request.urlopen(req) as resp:
             return json.loads(resp.read().decode())
-    except urllib.error.HTTPError as e:
-        error_body = e.read().decode() if e.fp else ""
-        print(f"API error {e.code}: {error_body}", file=sys.stderr)
-        sys.exit(1)
+    except (OSError, ValueError) as e:  # HTTP/transport: OSError; decode: ValueError
+        _fail(op, e)
 
 
 def create_batch(api_key: str, model: str, prompt: str, max_tokens: int) -> str:
@@ -70,7 +75,7 @@ def create_batch(api_key: str, model: str, prompt: str, max_tokens: int) -> str:
             }
         ],
     }
-    result = api_request("POST", "/messages/batches", api_key, payload)
+    result = api_request("POST", "/messages/batches", api_key, payload, op="create_batch")
     batch_id = result["id"]
     print(f"Batch created: {batch_id}")
     return batch_id
@@ -81,7 +86,7 @@ def poll_batch(api_key: str, batch_id: str, max_wait: int) -> dict:
     elapsed = 0
     interval = POLL_INTERVAL_INITIAL
     while elapsed < max_wait:
-        status = api_request("GET", f"/messages/batches/{batch_id}", api_key)
+        status = api_request("GET", f"/messages/batches/{batch_id}", api_key, op="poll_batch")
         processing_status = status.get("processing_status", "unknown")
         print(f"  Status: {processing_status} ({elapsed}s elapsed)")
         if processing_status == "ended":
@@ -95,7 +100,7 @@ def poll_batch(api_key: str, batch_id: str, max_wait: int) -> dict:
 
 def fetch_results(api_key: str, batch_id: str) -> list[dict]:
     """Fetch batch results via the results endpoint."""
-    result = api_request("GET", f"/messages/batches/{batch_id}/results", api_key)
+    result = api_request("GET", f"/messages/batches/{batch_id}/results", api_key, op="fetch_results")
     # The results endpoint returns JSONL; handle both list and single-object responses
     if isinstance(result, list):
         return result
@@ -135,6 +140,14 @@ def extract_usage(results: list[dict]) -> dict:
     }
 
 
+def _read_file(path: str, operation: str) -> str:
+    try:
+        with open(path) as f:
+            return f.read()
+    except (OSError, ValueError) as e:
+        _fail(operation, e)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Anthropic Batch API processor")
     parser.add_argument("--prompt-file", required=True, help="Path to prompt text file")
@@ -151,11 +164,9 @@ def main() -> None:
         sys.exit(1)
 
     # Build prompt from files
-    with open(args.prompt_file) as f:
-        prompt = f.read()
+    prompt = _read_file(args.prompt_file, "read_prompt")
     if args.context_file:
-        with open(args.context_file) as f:
-            context = f.read()
+        context = _read_file(args.context_file, "read_context")
         prompt = f"Context:\n{context}\n\n---\n\nTask:\n{prompt}"
 
     print(f"Model: {args.model}")

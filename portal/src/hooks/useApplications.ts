@@ -6,7 +6,7 @@
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { applicationsService, ListApplicationsParams } from '../services/applications';
-import { usePortalEnvironment } from '../contexts/EnvironmentContext';
+import { usePortalEnvironment, type PortalEnvironment } from '../contexts/EnvironmentContext';
 import type { Application, ApplicationCreateRequest, PaginatedResponse } from '../types';
 
 /**
@@ -39,12 +39,13 @@ export function useApplication(id: string | undefined) {
  */
 export function useCreateApplication() {
   const queryClient = useQueryClient();
+  const { activeEnvironment } = usePortalEnvironment();
 
-  return useMutation<Application, Error, ApplicationCreateRequest>({
+  return useMutation<Application, Error, ApplicationCreateRequest, PortalEnvironment>({
     mutationFn: (data) => applicationsService.createApplication(data),
-    onSuccess: () => {
-      // Invalidate applications list
-      queryClient.invalidateQueries({ queryKey: ['applications'] });
+    onMutate: () => activeEnvironment,
+    onSuccess: (_application, _request, environment) => {
+      queryClient.invalidateQueries({ queryKey: [environment, 'applications'] });
     },
   });
 }
@@ -70,11 +71,14 @@ export function useUpdateApplication(id: string) {
  */
 export function useDeleteApplication() {
   const queryClient = useQueryClient();
+  const { activeEnvironment } = usePortalEnvironment();
 
-  return useMutation<void, Error, string>({
+  return useMutation<void, Error, string, PortalEnvironment>({
     mutationFn: (id) => applicationsService.deleteApplication(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['applications'] });
+    onMutate: () => activeEnvironment,
+    onSuccess: (_data, id, environment) => {
+      queryClient.invalidateQueries({ queryKey: [environment, 'applications'] });
+      queryClient.removeQueries({ queryKey: [environment, 'application', id] });
     },
   });
 }
@@ -84,12 +88,13 @@ export function useDeleteApplication() {
  */
 export function useRegenerateSecret(id: string) {
   const queryClient = useQueryClient();
+  const { activeEnvironment } = usePortalEnvironment();
 
-  return useMutation<{ client_secret: string }, Error>({
+  return useMutation<{ client_secret: string }, Error, void, PortalEnvironment>({
     mutationFn: () => applicationsService.regenerateSecret(id),
-    onSuccess: () => {
-      // Invalidate the specific application to refresh data
-      queryClient.invalidateQueries({ queryKey: ['application', id] });
+    onMutate: () => activeEnvironment,
+    onSuccess: (_data, _variables, environment) => {
+      queryClient.invalidateQueries({ queryKey: [environment, 'application', id] });
     },
   });
 }

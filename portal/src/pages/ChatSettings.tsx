@@ -1,7 +1,6 @@
 /**
  * ChatSettings — per-tenant chat feature configuration for the Portal.
  * Accessible by tenant-admin (mirrors API authorization).
- * CAB-1853
  */
 import { useState, useEffect } from 'react';
 import { MessageSquare, Save, AlertTriangle } from 'lucide-react';
@@ -28,10 +27,7 @@ export function ChatSettings() {
     setLoading(true);
     getChatSettings(tenantId)
       .then((data) => setSettings(data))
-      .catch((err: unknown) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        setError(`Failed to load settings: ${msg}`);
-      })
+      .catch(() => setError('Failed to load settings'))
       .finally(() => setLoading(false));
   }, [tenantId]);
 
@@ -45,9 +41,8 @@ export function ChatSettings() {
       setSettings(updated);
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setError(`Failed to save settings: ${msg}`);
+    } catch {
+      setError('Failed to save settings');
     } finally {
       setSaving(false);
     }
@@ -161,12 +156,13 @@ export function ChatSettings() {
               step={10_000}
               disabled={loading}
               value={settings.chat_daily_budget}
-              onChange={(e) =>
+              onChange={(e) => {
+                const value = e.currentTarget.valueAsNumber;
                 setSettings((s) => ({
                   ...s,
-                  chat_daily_budget: Math.max(0, parseInt(e.target.value, 10) || 0),
-                }))
-              }
+                  chat_daily_budget: Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0,
+                }));
+              }}
               className="w-40 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50"
             />
             <span className="text-sm text-gray-500 dark:text-gray-400">tokens / day</span>

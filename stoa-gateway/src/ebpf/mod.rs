@@ -273,6 +273,8 @@ mod tests {
             upstreams: vec![],
             load_balancer: Default::default(),
             trusted_backend: false,
+            public: false,
+            require_auth: false,
         }
     }
 

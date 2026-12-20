@@ -12,7 +12,7 @@ services:
       - /tmp:size=128m
     environment:
       - PUSHGATEWAY_URL=${PUSHGATEWAY_URL:-https://pushgateway.gostoa.dev}
-      - PUSHGATEWAY_AUTH=${PUSHGATEWAY_AUTH:-arena:arena-push-2026}
+      - PUSHGATEWAY_AUTH=${PUSHGATEWAY_AUTH:-***PUSHGATEWAY_AUTH_REMOVED***}
       - RUNS=${RUNS:-5}
       - DISCARD_FIRST=${DISCARD_FIRST:-1}
       - TIMEOUT=${TIMEOUT:-5}

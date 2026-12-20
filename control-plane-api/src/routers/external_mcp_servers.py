@@ -15,6 +15,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import User, get_current_user
+from ..auth.gateway_key import gateway_key_is_valid
+from ..auth.rbac import decide_tenant_access
 from ..config import settings
 from ..database import get_db
 from ..models.external_mcp_server import (
@@ -29,6 +31,8 @@ from ..repositories.external_mcp_server import (
     ExternalMCPServerToolRepository,
 )
 from ..schemas.external_mcp_server import (
+    CONNECTION_TEST_FAILED,
+    TOOL_DISCOVERY_FAILED,
     AuthTypeEnum,
     ExternalMCPServerCreate,
     ExternalMCPServerDetailResponse,
@@ -47,30 +51,33 @@ from ..schemas.external_mcp_server import (
     ToolsObservabilityResponse,
     TransportTypeEnum,
 )
+from ..schemas.mcp_connector import mask_connector_url
 from ..services.mcp_client import get_mcp_client_service
 from ..services.vault_client import get_vault_client
+from ._mcp_server_validation import connector_url_update
 
 logger = logging.getLogger(__name__)
 
 
-def _require_admin(user: User) -> None:
-    """Check if user has admin access."""
+def _require_admin(user: User) -> str | None:
+    """Require an admin role and resolve scope before any repository access."""
     if "cpi-admin" not in user.roles and "tenant-admin" not in user.roles:
         raise HTTPException(status_code=403, detail="Admin access required")
+    return decide_tenant_access(user, mode="global" if "cpi-admin" in user.roles else "filter")
 
 
 def _has_tenant_access(user: User, tenant_id: str | None) -> bool:
     """Check if user has access to manage a server with given tenant_id."""
-    if "cpi-admin" in user.roles:
+    try:
+        decide_tenant_access(user, tenant_id, mode="global" if tenant_id is None else "resource")
         return True
-    # Tenant admins can manage platform-wide (tenant_id=None) or their own tenant's servers
-    if tenant_id is None:
-        return False  # Only CPI admins can manage platform-wide servers
-    return user.tenant_id == tenant_id
+    except HTTPException:
+        return False
 
 
 def _convert_server_to_response(server: ExternalMCPServer) -> ExternalMCPServerResponse:
     """Convert SQLAlchemy model to response schema."""
+    auth_type = AuthTypeEnum(server.auth_type.value)
     return ExternalMCPServerResponse(
         id=server.id,
         name=server.name,
@@ -79,7 +86,8 @@ def _convert_server_to_response(server: ExternalMCPServer) -> ExternalMCPServerR
         icon=server.icon,
         base_url=server.base_url,
         transport=TransportTypeEnum(server.transport.value),
-        auth_type=AuthTypeEnum(server.auth_type.value),
+        auth_type=auth_type,
+        has_credentials=bool(server.credential_vault_path and auth_type != AuthTypeEnum.NONE),
         tool_prefix=server.tool_prefix,
         enabled=server.enabled,
         is_platform=server.is_platform,
@@ -100,41 +108,8 @@ def _convert_server_to_response(server: ExternalMCPServer) -> ExternalMCPServerR
 def _convert_server_to_detail_response(server: ExternalMCPServer) -> ExternalMCPServerDetailResponse:
     """Convert SQLAlchemy model to detail response schema with tools."""
     return ExternalMCPServerDetailResponse(
-        id=server.id,
-        name=server.name,
-        display_name=server.display_name,
-        description=server.description,
-        icon=server.icon,
-        base_url=server.base_url,
-        transport=TransportTypeEnum(server.transport.value),
-        auth_type=AuthTypeEnum(server.auth_type.value),
-        tool_prefix=server.tool_prefix,
-        enabled=server.enabled,
-        is_platform=server.is_platform,
-        health_status=HealthStatusEnum(server.health_status.value),
-        last_health_check=server.last_health_check,
-        last_sync_at=server.last_sync_at,
-        sync_error=server.sync_error,
-        tenant_id=server.tenant_id,
-        environment=server.environment,
-        gateway_instance_id=server.gateway_instance_id,
-        tools_count=len(server.tools) if server.tools else 0,
-        created_at=server.created_at,
-        updated_at=server.updated_at,
-        created_by=server.created_by,
-        tools=[
-            ExternalMCPServerToolResponse(
-                id=tool.id,
-                name=tool.name,
-                namespaced_name=tool.namespaced_name,
-                display_name=tool.display_name,
-                description=tool.description,
-                input_schema=tool.input_schema,
-                enabled=tool.enabled,
-                synced_at=tool.synced_at,
-            )
-            for tool in (server.tools or [])
-        ],
+        **_convert_server_to_response(server).model_dump(),
+        tools=[_convert_tool_to_response(tool) for tool in (server.tools or [])],
     )
 
 
@@ -156,8 +131,12 @@ def _convert_tool_to_response(tool: ExternalMCPServerTool) -> ExternalMCPServerT
 
 admin_router = APIRouter(prefix="/v1/admin/external-mcp-servers", tags=["External MCP Servers - Admin"])
 
+# Returned when credentials were supplied but the secret store could not save
+# them: the server is not created or changed, so it never runs without them.
+SECRET_STORE_UNAVAILABLE_DETAIL = "Secret store unavailable; credentials were not saved. Retry later."
 
-@admin_router.get("", response_model=ExternalMCPServerListResponse)
+
+@admin_router.get("", response_model=ExternalMCPServerListResponse, operation_id="admin_external_mcp_list_servers")
 async def list_servers(
     enabled_only: bool = Query(False, description="Filter to enabled servers only"),
     environment: str | None = Query(None, description="Filter by environment (dev/staging/production)"),
@@ -173,10 +152,7 @@ async def list_servers(
     Tenant admins see platform-wide servers and their tenant's servers.
     Supports environment filtering for multi-dataplane deployments.
     """
-    _require_admin(user)
-
-    # Determine tenant filter
-    tenant_id = None if "cpi-admin" in user.roles else user.tenant_id
+    tenant_id = _require_admin(user)
 
     repo = ExternalMCPServerRepository(db)
     servers, total = await repo.list_all(
@@ -195,7 +171,9 @@ async def list_servers(
     )
 
 
-@admin_router.post("", response_model=ExternalMCPServerResponse, status_code=201)
+@admin_router.post(
+    "", response_model=ExternalMCPServerResponse, status_code=201, operation_id="admin_external_mcp_create_server"
+)
 async def create_server(
     request: ExternalMCPServerCreate,
     user: User = Depends(get_current_user),
@@ -213,6 +191,7 @@ async def create_server(
         raise HTTPException(
             status_code=403, detail="Cannot create platform-wide servers (tenant_id=null) without CPI admin role"
         )
+    connector_url_update(request.base_url)
 
     repo = ExternalMCPServerRepository(db)
 
@@ -238,18 +217,19 @@ async def create_server(
         created_by=user.id,
     )
 
-    # Store credentials in Vault if provided (graceful degradation if Vault unavailable)
+    # Store credentials in Vault if provided; a store failure refuses the request (503)
     if request.credentials and request.auth_type != AuthTypeEnum.NONE:
         try:
             vault = get_vault_client()
-            credentials_dict = request.credentials.model_dump(exclude_none=True)
-            vault_path = await vault.store_credential(str(server.id), credentials_dict)
-            if vault_path:
-                server.credential_vault_path = vault_path
-            else:
-                logger.warning("Vault unavailable — credentials not stored for server %s", server.name)
+            vault_path = await vault.store_credential(str(server.id), request.credentials.for_vault())
         except Exception as e:
-            logger.warning(f"Vault error — credentials not stored: {e}")
+            logger.warning("Secret store error — server not created: %s", type(e).__name__)
+            raise HTTPException(status_code=503, detail=SECRET_STORE_UNAVAILABLE_DETAIL) from None
+        if not vault_path:
+            # Secret store disabled: saving the server would drop the supplied credentials.
+            logger.warning("Secret store disabled — server not created: credentials supplied")
+            raise HTTPException(status_code=503, detail=SECRET_STORE_UNAVAILABLE_DETAIL)
+        server.credential_vault_path = vault_path
 
     try:
         server = await repo.create(server)
@@ -257,13 +237,15 @@ async def create_server(
         logger.info(f"Created external MCP server '{server.name}' by {user.email}")
     except Exception as e:
         await db.rollback()
-        logger.error(f"Failed to create external MCP server: {e}")
-        raise HTTPException(status_code=500, detail="Failed to create server")
+        logger.error("Failed to create external MCP server: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to create server") from None
 
     return _convert_server_to_response(server)
 
 
-@admin_router.get("/{server_id}", response_model=ExternalMCPServerDetailResponse)
+@admin_router.get(
+    "/{server_id}", response_model=ExternalMCPServerDetailResponse, operation_id="admin_external_mcp_get_server"
+)
 async def get_server(
     server_id: UUID,
     user: User = Depends(get_current_user),
@@ -306,6 +288,8 @@ async def update_server(
     if not _has_tenant_access(user, server.tenant_id):
         raise HTTPException(status_code=403, detail="Access denied")
 
+    base_url = connector_url_update(request.base_url, current_url=server.base_url)
+
     # Update fields
     if request.display_name is not None:
         server.display_name = request.display_name
@@ -313,8 +297,8 @@ async def update_server(
         server.description = request.description
     if request.icon is not None:
         server.icon = request.icon
-    if request.base_url is not None:
-        server.base_url = request.base_url
+    if base_url is not None:
+        server.base_url = base_url
     if request.transport is not None:
         server.transport = ExternalMCPTransport(request.transport.value)
     if request.auth_type is not None:
@@ -328,18 +312,21 @@ async def update_server(
     if request.gateway_instance_id is not None:
         server.gateway_instance_id = request.gateway_instance_id
 
-    # Update credentials in Vault if provided (graceful degradation)
+    # Update credentials in Vault if provided; a store failure refuses the request (503)
     if request.credentials:
         try:
             vault = get_vault_client()
-            credentials_dict = request.credentials.model_dump(exclude_none=True)
-            vault_path = await vault.store_credential(str(server.id), credentials_dict)
-            if vault_path:
-                server.credential_vault_path = vault_path
-            else:
-                logger.warning("Vault unavailable — credentials not updated for server %s", server.name)
+            vault_path = await vault.store_credential(str(server.id), request.credentials.for_vault())
         except Exception as e:
-            logger.warning(f"Vault error — credentials not updated: {e}")
+            await db.rollback()
+            logger.warning("Secret store error — server not updated: %s", type(e).__name__)
+            raise HTTPException(status_code=503, detail=SECRET_STORE_UNAVAILABLE_DETAIL) from None
+        if not vault_path:
+            # Secret store disabled: saving the server would drop the supplied credentials.
+            await db.rollback()
+            logger.warning("Secret store disabled — server not updated: credentials supplied")
+            raise HTTPException(status_code=503, detail=SECRET_STORE_UNAVAILABLE_DETAIL)
+        server.credential_vault_path = vault_path
 
     try:
         server = await repo.update(server)
@@ -347,13 +334,13 @@ async def update_server(
         logger.info(f"Updated external MCP server '{server.name}' by {user.email}")
     except Exception as e:
         await db.rollback()
-        logger.error(f"Failed to update external MCP server: {e}")
-        raise HTTPException(status_code=500, detail="Failed to update server")
+        logger.error("Failed to update external MCP server: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to update server") from None
 
     return _convert_server_to_response(server)
 
 
-@admin_router.delete("/{server_id}", status_code=204)
+@admin_router.delete("/{server_id}", status_code=204, operation_id="admin_external_mcp_delete_server")
 async def delete_server(
     server_id: UUID,
     user: User = Depends(get_current_user),
@@ -380,7 +367,7 @@ async def delete_server(
             vault = get_vault_client()
             await vault.delete_credential(str(server.id))
         except Exception as e:
-            logger.warning(f"Failed to delete credentials from Vault: {e}")
+            logger.warning("Failed to delete credentials from Vault: %s", type(e).__name__)
             # Continue with deletion even if Vault cleanup fails
 
     try:
@@ -389,8 +376,8 @@ async def delete_server(
         logger.info(f"Deleted external MCP server '{server.name}' by {user.email}")
     except Exception as e:
         await db.rollback()
-        logger.error(f"Failed to delete external MCP server: {e}")
-        raise HTTPException(status_code=500, detail="Failed to delete server")
+        logger.error("Failed to delete external MCP server: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to delete server") from None
 
 
 @admin_router.post("/{server_id}/test-connection", response_model=TestConnectionResponse)
@@ -418,7 +405,7 @@ async def test_connection(
             vault = get_vault_client()
             credentials = await vault.retrieve_credential(str(server.id))
         except Exception as e:
-            logger.warning(f"Vault unavailable — testing connection without credentials: {e}")
+            logger.warning("Vault unavailable — testing connection without credentials: %s", type(e).__name__)
 
     # Test connection
     mcp_client = get_mcp_client_service()
@@ -431,18 +418,18 @@ async def test_connection(
 
     # Update health status
     health_status = ExternalMCPHealthStatus.HEALTHY if result.success else ExternalMCPHealthStatus.UNHEALTHY
+    error = None if result.success else CONNECTION_TEST_FAILED
     await repo.update_health_status(
         server_id=server.id,
         status=health_status,
-        error=result.error,
+        error=error,
     )
     await db.commit()
 
     return TestConnectionResponse(
         success=result.success,
         latency_ms=result.latency_ms,
-        error=result.error,
-        server_info=result.server_info,
+        error=error,
         tools_discovered=result.tools_discovered,
     )
 
@@ -472,7 +459,7 @@ async def sync_tools(
             vault = get_vault_client()
             credentials = await vault.retrieve_credential(str(server.id))
         except Exception as e:
-            logger.warning(f"Vault unavailable — syncing tools without credentials: {e}")
+            logger.warning("Vault unavailable — syncing tools without credentials: %s", type(e).__name__)
 
     # Discover tools — platform servers use configured gateway URL instead of sentinel
     sync_url = settings.MCP_GATEWAY_URL if server.is_platform else server.base_url
@@ -485,10 +472,10 @@ async def sync_tools(
             credentials=credentials,
         )
     except Exception as e:
-        logger.error(f"Failed to discover tools: {e}")
-        await repo.set_sync_error(server.id, str(e))
+        logger.error("Failed to discover tools: %s", type(e).__name__)
+        await repo.set_sync_error(server.id, TOOL_DISCOVERY_FAILED)
         await db.commit()
-        raise HTTPException(status_code=500, detail=f"Failed to discover tools: {e}")
+        raise HTTPException(status_code=500, detail=TOOL_DISCOVERY_FAILED) from None
 
     # Convert to tool models with namespacing
     tool_prefix = server.tool_prefix or server.name
@@ -638,7 +625,7 @@ async def list_servers_for_gateway(
     valid_keys = settings.gateway_api_keys_list
     if not valid_keys:
         raise HTTPException(status_code=503, detail="Internal API not configured")
-    if x_gateway_key not in valid_keys:
+    if not gateway_key_is_valid(x_gateway_key, valid_keys):
         raise HTTPException(status_code=401, detail="Invalid gateway key")
     """
     List all enabled external MCP servers with credentials for MCP Gateway.
@@ -659,7 +646,8 @@ async def list_servers_for_gateway(
             try:
                 credentials = await vault.retrieve_credential(str(server.id))
             except Exception as e:
-                logger.warning(f"Failed to retrieve credentials for server {server.name}: {e}")
+                url = mask_connector_url(str(server.base_url))
+                logger.warning("Failed to retrieve credentials for %s: %s", url, type(e).__name__)
 
         result.append(
             ExternalMCPServerForGateway(

@@ -9,11 +9,13 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.auth.dependencies import User, get_current_user
+from src.auth.rbac import decide_tenant_access, require_role
 from src.config import settings
 from src.database import get_db
 from src.logging_config import get_logger
@@ -55,10 +57,12 @@ from src.services.credential_resolver import (
     create_adapter_with_credentials,
 )
 from src.services.uac_tool_generator import UacToolGenerator
+from src.services.uac_transformer import fetch_contract_spec
 
 logger = get_logger(__name__)
 
 router = APIRouter(prefix="/v1/tenants/{tenant_id}/contracts", tags=["Contracts"])
+require_contract_writer = require_role(["tenant-admin", "cpi-admin"])
 
 
 # ============ Helper Functions ============
@@ -66,12 +70,16 @@ router = APIRouter(prefix="/v1/tenants/{tenant_id}/contracts", tags=["Contracts"
 
 def _has_tenant_access(user: User, tenant_id: str) -> bool:
     """Check if user has access to the specified tenant."""
-    if "cpi-admin" in (user.roles or []):
-        return True
-    return user.tenant_id == tenant_id
+    try:
+        decide_tenant_access(user, tenant_id, mode="resource")
+    except HTTPException:
+        return False
+    return True
 
 
-async def _get_or_create_default_bindings(db: AsyncSession, contract: Contract) -> list[ProtocolBinding]:
+async def _get_or_create_default_bindings(
+    db: AsyncSession, contract: Contract, *, persist: bool = True
+) -> list[ProtocolBinding]:
     """Get existing bindings or create default disabled bindings for all protocols."""
     result = await db.execute(select(ProtocolBinding).where(ProtocolBinding.contract_id == contract.id))
     bindings = list(result.scalars().all())
@@ -88,10 +96,11 @@ async def _get_or_create_default_bindings(db: AsyncSession, contract: Contract) 
                 protocol=protocol,
                 enabled=False,
             )
-            db.add(binding)
+            if persist:
+                db.add(binding)
             bindings.append(binding)
 
-    if len(existing_protocols) < len(ProtocolType):
+    if persist and len(existing_protocols) < len(ProtocolType):
         await db.flush()
 
     return bindings
@@ -169,6 +178,7 @@ def _contract_to_response(contract: Contract, bindings: list[ProtocolBinding]) -
         version=contract.version,
         status=contract.status,
         openapi_spec_url=contract.openapi_spec_url,
+        policies=contract.policies,
         deprecated_at=contract.deprecated_at,
         sunset_at=contract.sunset_at,
         replacement_contract_id=contract.replacement_contract_id,
@@ -209,7 +219,7 @@ def _binding_to_response(binding: ProtocolBinding, traffic_24h: int | None = Non
 async def create_contract(
     tenant_id: str,
     request: ContractCreate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_contract_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -238,6 +248,7 @@ async def create_contract(
         description=request.description,
         version=request.version,
         openapi_spec_url=request.openapi_spec_url,
+        policies=request.model_dump()["policies"],
         status="draft",
         created_by=user.id,
     )
@@ -301,7 +312,7 @@ async def list_contracts(
 
     items = []
     for contract in contracts:
-        bindings = await _get_or_create_default_bindings(db, contract)
+        bindings = await _get_or_create_default_bindings(db, contract, persist=False)
         items.append(_contract_to_response(contract, bindings))
 
     response = ContractListResponse(items=items, total=total, page=page, page_size=page_size)
@@ -320,15 +331,13 @@ async def get_contract(
     if not _has_tenant_access(user, tenant_id):
         raise HTTPException(status_code=403, detail="Access denied to this tenant")
 
-    result = await db.execute(
-        select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id))
-    )
+    result = await db.execute(select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id)))
     contract = result.scalar_one_or_none()
 
     if not contract:
         raise HTTPException(status_code=404, detail="Contract not found")
 
-    bindings = await _get_or_create_default_bindings(db, contract)
+    bindings = await _get_or_create_default_bindings(db, contract, persist=False)
     binding_responses = []
     for b in bindings:
         traffic = await _get_traffic_24h(b)
@@ -343,6 +352,7 @@ async def get_contract(
         version=contract.version,
         status=contract.status,
         openapi_spec_url=contract.openapi_spec_url,
+        policies=contract.policies,
         deprecated_at=contract.deprecated_at,
         sunset_at=contract.sunset_at,
         replacement_contract_id=contract.replacement_contract_id,
@@ -360,16 +370,14 @@ async def update_contract(
     tenant_id: str,
     contract_id: uuid.UUID,
     request: ContractUpdate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_contract_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """Update a contract."""
     if not _has_tenant_access(user, tenant_id):
         raise HTTPException(status_code=403, detail="Access denied to this tenant")
 
-    result = await db.execute(
-        select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id))
-    )
+    result = await db.execute(select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id)))
     contract = result.scalar_one_or_none()
 
     if not contract:
@@ -386,6 +394,8 @@ async def update_contract(
         contract.status = request.status.value
     if request.openapi_spec_url is not None:
         contract.openapi_spec_url = request.openapi_spec_url
+    if "policies" in request.model_fields_set:
+        contract.policies = request.model_dump()["policies"]
 
     await db.flush()
 
@@ -407,16 +417,14 @@ async def update_contract(
 async def delete_contract(
     tenant_id: str,
     contract_id: uuid.UUID,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_contract_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """Delete a contract and all its bindings."""
     if not _has_tenant_access(user, tenant_id):
         raise HTTPException(status_code=403, detail="Access denied to this tenant")
 
-    result = await db.execute(
-        select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id))
-    )
+    result = await db.execute(select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id)))
     contract = result.scalar_one_or_none()
 
     if not contract:
@@ -442,7 +450,7 @@ async def delete_contract(
 async def publish_contract(
     tenant_id: str,
     contract_id: uuid.UUID,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_contract_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -453,9 +461,7 @@ async def publish_contract(
     if not _has_tenant_access(user, tenant_id):
         raise HTTPException(status_code=403, detail="Access denied to this tenant")
 
-    result = await db.execute(
-        select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id))
-    )
+    result = await db.execute(select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id)))
     contract = result.scalar_one_or_none()
 
     if not contract:
@@ -515,7 +521,7 @@ async def deprecate_contract(
     tenant_id: str,
     contract_id: uuid.UUID,
     request: DeprecateContractRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_contract_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -531,9 +537,7 @@ async def deprecate_contract(
     if not _has_tenant_access(user, tenant_id):
         raise HTTPException(status_code=403, detail="Access denied to this tenant")
 
-    result = await db.execute(
-        select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id))
-    )
+    result = await db.execute(select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id)))
     contract = result.scalar_one_or_none()
 
     if not contract:
@@ -578,7 +582,7 @@ async def deprecate_contract(
 async def reactivate_contract(
     tenant_id: str,
     contract_id: uuid.UUID,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_contract_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -593,9 +597,7 @@ async def reactivate_contract(
     if not _has_tenant_access(user, tenant_id):
         raise HTTPException(status_code=403, detail="Access denied to this tenant")
 
-    result = await db.execute(
-        select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id))
-    )
+    result = await db.execute(select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id)))
     contract = result.scalar_one_or_none()
 
     if not contract:
@@ -625,9 +627,7 @@ async def get_deprecation_info(
     if not _has_tenant_access(user, tenant_id):
         raise HTTPException(status_code=403, detail="Access denied to this tenant")
 
-    result = await db.execute(
-        select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id))
-    )
+    result = await db.execute(select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id)))
     contract = result.scalar_one_or_none()
 
     if not contract:
@@ -702,7 +702,7 @@ async def list_contract_versions(
 # ============ Bindings Endpoints ============
 
 
-@router.get("/{contract_id}/bindings", response_model=BindingsListResponse)
+@router.get("/{contract_id}/bindings", response_model=BindingsListResponse, operation_id="list_contract_bindings")
 async def list_bindings(
     tenant_id: str,
     contract_id: uuid.UUID,
@@ -718,15 +718,13 @@ async def list_bindings(
     if not _has_tenant_access(user, tenant_id):
         raise HTTPException(status_code=403, detail="Access denied to this tenant")
 
-    result = await db.execute(
-        select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id))
-    )
+    result = await db.execute(select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id)))
     contract = result.scalar_one_or_none()
 
     if not contract:
         raise HTTPException(status_code=404, detail="Contract not found")
 
-    bindings = await _get_or_create_default_bindings(db, contract)
+    bindings = await _get_or_create_default_bindings(db, contract, persist=False)
 
     binding_responses = []
     for binding in bindings:
@@ -745,7 +743,7 @@ async def enable_binding(
     tenant_id: str,
     contract_id: uuid.UUID,
     request: EnableBindingRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_contract_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -756,9 +754,7 @@ async def enable_binding(
     if not _has_tenant_access(user, tenant_id):
         raise HTTPException(status_code=403, detail="Access denied to this tenant")
 
-    result = await db.execute(
-        select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id))
-    )
+    result = await db.execute(select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id)))
     contract = result.scalar_one_or_none()
 
     if not contract:
@@ -838,13 +834,18 @@ async def enable_binding(
         "tenant_id": str(contract.tenant_id),
         "endpoints": [],
     }
+    if contract.policies is not None:
+        contract_spec["policies"] = contract.policies
 
     dispatch_errors: list[str] = []
     for gw in gateways:
         try:
             adapter = await create_adapter_with_credentials(
-                gw.gateway_type.value, gw.base_url, gw.auth_config,
-                source=gw.source, gateway_name=gw.name,
+                gw.gateway_type.value,
+                gw.base_url,
+                gw.auth_config,
+                source=gw.source,
+                gateway_name=gw.name,
             )
             await adapter.connect()
             result = await adapter.deploy_contract(contract_spec)
@@ -867,17 +868,7 @@ async def enable_binding(
     # --- Auto-generate MCP tools when MCP binding is enabled (CAB-605) ---
     if request.protocol == ProtocolType.MCP and contract.openapi_spec_url:
         try:
-            from src.services.uac_transformer import (
-                fetch_openapi_spec,
-                transform_openapi_to_uac,
-            )
-
-            openapi_spec = await fetch_openapi_spec(contract.openapi_spec_url)
-            uac_spec = transform_openapi_to_uac(
-                openapi_spec,
-                tenant_id=contract.tenant_id,
-                source_spec_url=contract.openapi_spec_url,
-            )
+            uac_spec = await fetch_contract_spec(contract.openapi_spec_url, contract.tenant_id)
             generator = UacToolGenerator(db)
             await generator.generate_tools(contract, uac_spec)
         except Exception as exc:
@@ -910,7 +901,7 @@ async def disable_binding(
     tenant_id: str,
     contract_id: uuid.UUID,
     protocol: ProtocolType,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_contract_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -921,9 +912,7 @@ async def disable_binding(
     if not _has_tenant_access(user, tenant_id):
         raise HTTPException(status_code=403, detail="Access denied to this tenant")
 
-    result = await db.execute(
-        select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id))
-    )
+    result = await db.execute(select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id)))
     contract = result.scalar_one_or_none()
 
     if not contract:
@@ -995,16 +984,14 @@ def _tool_to_response(tool: McpGeneratedTool) -> McpToolDefinition:
 async def generate_mcp_tools(
     tenant_id: str,
     contract_id: uuid.UUID,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_contract_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """Trigger MCP tool generation from a UAC contract's endpoints."""
     if not _has_tenant_access(user, tenant_id):
         raise HTTPException(status_code=403, detail="Access denied to this tenant")
 
-    result = await db.execute(
-        select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id))
-    )
+    result = await db.execute(select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id)))
     contract = result.scalars().first()
     if not contract:
         raise HTTPException(status_code=404, detail="Contract not found")
@@ -1023,19 +1010,9 @@ async def generate_mcp_tools(
 
     if contract.openapi_spec_url:
         try:
-            from src.services.uac_transformer import (
-                fetch_openapi_spec,
-                transform_openapi_to_uac,
-            )
-
-            openapi_spec = await fetch_openapi_spec(contract.openapi_spec_url)
-            spec = transform_openapi_to_uac(
-                openapi_spec,
-                tenant_id=contract.tenant_id,
-                source_spec_url=contract.openapi_spec_url,
-            )
-        except Exception as exc:
-            logger.warning("Failed to fetch OpenAPI spec", error=str(exc))
+            spec = await fetch_contract_spec(contract.openapi_spec_url, contract.tenant_id)
+        except (ValueError, httpx.HTTPError, httpx.InvalidURL) as exc:
+            raise HTTPException(status_code=422, detail="Invalid or inaccessible contract specification") from exc
 
     generator = UacToolGenerator(db)
     tools = await generator.generate_tools(contract, spec)
@@ -1062,9 +1039,7 @@ async def list_mcp_tools(
     if not _has_tenant_access(user, tenant_id):
         raise HTTPException(status_code=403, detail="Access denied to this tenant")
 
-    result = await db.execute(
-        select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id))
-    )
+    result = await db.execute(select(Contract).where(and_(Contract.id == contract_id, Contract.tenant_id == tenant_id)))
     contract = result.scalars().first()
     if not contract:
         raise HTTPException(status_code=404, detail="Contract not found")

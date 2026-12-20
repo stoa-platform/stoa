@@ -16,6 +16,7 @@ import { APIFilters } from '../../components/apis/APIFilters';
 import { apiCatalogService } from '../../services/apiCatalog';
 import { config } from '../../config';
 import { useAuth } from '../../contexts/AuthContext';
+import { usePortalEnvironment } from '../../contexts/EnvironmentContext';
 import { loadNamespace } from '../../i18n';
 import type { API } from '../../types';
 
@@ -64,6 +65,7 @@ function useDebounce<T>(value: T, delay: number): T {
 
 export function APICatalog() {
   const queryClient = useQueryClient();
+  const { activeEnvironment } = usePortalEnvironment();
   const { user } = useAuth();
   const { t, i18n: i18nInstance } = useTranslation('catalog');
   const i18nEnabled = config.features.enableI18n;
@@ -90,12 +92,16 @@ export function APICatalog() {
   const prefetchAPI = useCallback(
     (id: string) => {
       queryClient.prefetchQuery({
-        queryKey: ['api', id],
-        queryFn: () => apiCatalogService.getAPI(id),
+        queryKey: [activeEnvironment, 'api', id],
+        queryFn: async () => {
+          const api = await apiCatalogService.getAPI(id);
+          if (api === null) throw new Error('Failed to fetch API');
+          return api;
+        },
         staleTime: 60 * 1000, // 1 minute, matches useAPI hook
       });
     },
-    [queryClient]
+    [queryClient, activeEnvironment]
   );
 
   // Debounce search for better performance (300ms delay)
@@ -272,7 +278,7 @@ export function APICatalog() {
       {!apisLoading && !apisError && apis.length === 0 && (
         <div className="bg-white dark:bg-neutral-800 rounded-lg border border-neutral-200 dark:border-neutral-700 p-12 text-center">
           <div className="inline-flex p-4 bg-neutral-100 dark:bg-neutral-700 rounded-full mb-4">
-            <BookOpen className="h-8 w-8 text-neutral-400 dark:text-neutral-500" />
+            <BookOpen className="h-8 w-8 text-muted" />
           </div>
           <h2 className="text-xl font-semibold text-neutral-900 dark:text-white mb-2">
             {i18nEnabled ? t('noApisFound') : 'No APIs Found'}

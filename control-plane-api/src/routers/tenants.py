@@ -8,14 +8,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import Permission, Role, User, get_current_user, require_permission
+from ..auth.rbac import decide_tenant_access
 from ..database import get_db
 from ..models.tenant import Tenant, TenantProvisioningStatus, TenantStatus
 from ..repositories.tenant import TenantRepository
 from ..schemas.tenant import (
     TenantCreate,
     TenantProvisioningStatusResponse,
-    TenantProvisionRequest,
-    TenantProvisionResponse,
     TenantResponse,
     TenantUpdate,
     TenantUsageResponse,
@@ -27,6 +26,7 @@ from ..services.kafka_service import Topics, kafka_service
 from ..services.keycloak_service import keycloak_service
 from ..services.tenant_dr_service import TenantExportService, TenantImportService
 from ..services.tenant_provisioning_service import deprovision_tenant, provision_tenant
+from ..tenant_id import is_valid_new_tenant_id
 
 logger = logging.getLogger(__name__)
 
@@ -74,8 +74,7 @@ async def get_tenant_usage(
     git: GitProvider = Depends(get_git_provider),
 ):
     """Get tenant resource usage and limits."""
-    if Role.CPI_ADMIN not in user.roles and user.tenant_id != tenant_id:
-        raise HTTPException(status_code=403, detail="Access denied")
+    decide_tenant_access(user, tenant_id, mode="resource")
 
     repo = TenantRepository(db)
     tenant = await repo.get_by_id(tenant_id)
@@ -114,11 +113,15 @@ async def list_tenants(user: User = Depends(get_current_user), db: AsyncSession 
     - CPI Admin: See all tenants
     - Others: See only their own tenant
     """
+    is_admin = Role.CPI_ADMIN in user.roles
+    tenant_id = (
+        decide_tenant_access(user, mode="global")
+        if is_admin
+        else decide_tenant_access(user, user.tenant_id, mode="resource")
+    )
     try:
         repo = TenantRepository(db)
-        is_admin = Role.CPI_ADMIN in user.roles
-
-        tenants = await repo.list_for_user(tenant_id=user.tenant_id, is_admin=is_admin)
+        tenants = await repo.list_for_user(tenant_id=tenant_id, is_admin=is_admin)
 
         return [_tenant_to_response(t) for t in tenants]
 
@@ -131,8 +134,7 @@ async def list_tenants(user: User = Depends(get_current_user), db: AsyncSession 
 async def get_tenant(tenant_id: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     """Get tenant by ID from database (cached, TTL 30s)."""
     # Check access
-    if Role.CPI_ADMIN not in user.roles and user.tenant_id != tenant_id:
-        raise HTTPException(status_code=403, detail="Access denied")
+    decide_tenant_access(user, tenant_id, mode="resource")
 
     # Check cache first
     cache_key = f"tenant:{tenant_id}"
@@ -165,8 +167,7 @@ async def get_provisioning_status(
     db: AsyncSession = Depends(get_db),
 ):
     """Get tenant provisioning status."""
-    if Role.CPI_ADMIN not in user.roles and user.tenant_id != tenant_id:
-        raise HTTPException(status_code=403, detail="Access denied")
+    decide_tenant_access(user, tenant_id, mode="resource")
 
     repo = TenantRepository(db)
     tenant = await repo.get_by_id(tenant_id)
@@ -185,87 +186,6 @@ async def get_provisioning_status(
     )
 
 
-@router.post("/provision", response_model=TenantProvisionResponse, status_code=201)
-@require_permission(Permission.TENANTS_CREATE)
-async def provision_tenant_endpoint(
-    request: TenantProvisionRequest,
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Provision a new tenant with Keycloak realm (CAB-1547).
-
-    Idempotent: returns existing tenant if already provisioned.
-    Creates DB record + Keycloak realm synchronously.
-    CPI Admin only.
-    """
-    tenant_id = request.name.lower().replace(" ", "-")
-    realm_name = tenant_id
-
-    repo = TenantRepository(db)
-
-    # Idempotent: return existing tenant if already provisioned
-    existing = await repo.get_by_id(tenant_id)
-    if existing:
-        return TenantProvisionResponse(
-            tenant_id=existing.id,
-            realm_name=realm_name,
-            provisioning_status=existing.provisioning_status or "ready",
-        )
-
-    try:
-        # Create DB record first
-        tenant = Tenant(
-            id=tenant_id,
-            name=request.display_name,
-            description=request.description,
-            status=TenantStatus.ACTIVE.value,
-            provisioning_status=TenantProvisioningStatus.PROVISIONING.value,
-            settings={"owner_email": request.owner_email},
-        )
-        tenant = await repo.create(tenant)
-
-        # Create Keycloak realm
-        await keycloak_service.create_realm(realm_name=realm_name, display_name=request.display_name)
-
-        # Mark provisioning as ready
-        tenant.provisioning_status = TenantProvisioningStatus.READY.value
-        tenant = await repo.update(tenant)
-
-        # Emit audit event
-        await kafka_service.emit_audit_event(
-            tenant_id=tenant_id,
-            action="provision",
-            resource_type="tenant",
-            resource_id=tenant_id,
-            user_id=user.id,
-            details={"realm_name": realm_name},
-        )
-
-        logger.info("Provisioned tenant %s with realm %s by %s", tenant_id, realm_name, user.username)
-
-        return TenantProvisionResponse(
-            tenant_id=tenant_id,
-            realm_name=realm_name,
-            provisioning_status=TenantProvisioningStatus.READY.value,
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        # Mark provisioning as failed in DB if tenant was created
-        try:
-            tenant_record = await repo.get_by_id(tenant_id)
-            if tenant_record:
-                tenant_record.provisioning_status = TenantProvisioningStatus.FAILED.value
-                tenant_record.provisioning_error = str(e)
-                await repo.update(tenant_record)
-        except Exception:
-            logger.warning("Failed to update provisioning status for %s", tenant_id)
-        logger.error("Failed to provision tenant %s: %s", tenant_id, e)
-        raise HTTPException(status_code=500, detail=f"Provisioning failed: {e!s}")
-
-
 @router.get("/{tenant_id}/export", response_model=TenantExportResponse)
 async def export_tenant(
     tenant_id: str,
@@ -282,8 +202,7 @@ async def export_tenant(
     Requires: tenant-admin (own tenant) or cpi-admin (any tenant).
     """
     # Access control: own tenant or admin
-    if Role.CPI_ADMIN not in user.roles and user.tenant_id != tenant_id:
-        raise HTTPException(status_code=403, detail="Access denied")
+    decide_tenant_access(user, tenant_id, mode="resource")
 
     try:
         export_service = TenantExportService(db)
@@ -333,6 +252,7 @@ async def import_tenant(
     # CPI Admin only for import
     if Role.CPI_ADMIN not in user.roles:
         raise HTTPException(status_code=403, detail="Import requires cpi-admin role")
+    decide_tenant_access(user, tenant_id, mode="resource")
 
     try:
         import_service = TenantImportService(db)
@@ -384,6 +304,10 @@ async def create_tenant(
     3. Return immediately — poll provisioning-status for progress
     """
     tenant_id = tenant_data.name.lower().replace(" ", "-")
+    # Reject non-ASCII input even if lowercasing maps it to an ASCII identifier.
+    if not tenant_data.name.isascii() or not is_valid_new_tenant_id(tenant_id):
+        raise HTTPException(status_code=422, detail="Invalid tenant identifier")
+    decide_tenant_access(user, tenant_id, mode="resource")
 
     try:
         repo = TenantRepository(db)
@@ -396,10 +320,7 @@ async def create_tenant(
             # Recreate is safe: hard-purge the old row then create fresh. Archived
             # rows that DID provision (kc_group_id set) stay 409 — those are real
             # decommissioned tenants and re-using the ID is a compliance concern.
-            if (
-                existing.status == TenantStatus.ARCHIVED.value
-                and existing.kc_group_id is None
-            ):
+            if existing.status == TenantStatus.ARCHIVED.value and existing.kc_group_id is None:
                 await repo.delete(existing)
                 await kafka_service.emit_audit_event(
                     tenant_id=tenant_id,
@@ -479,6 +400,7 @@ async def update_tenant(
     db: AsyncSession = Depends(get_db),
 ):
     """Update tenant in database"""
+    decide_tenant_access(user, tenant_id, mode="resource")
     try:
         repo = TenantRepository(db)
 
@@ -541,6 +463,7 @@ async def delete_tenant(tenant_id: str, user: User = Depends(get_current_user), 
     Triggers async deprovisioning saga: disables policies, deletes KC group,
     emits namespace cleanup event, archives tenant.
     """
+    decide_tenant_access(user, tenant_id, mode="resource")
     try:
         repo = TenantRepository(db)
 

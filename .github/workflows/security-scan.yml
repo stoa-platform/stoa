@@ -14,27 +14,92 @@ name: Security Scan
 on:
   push:
     branches: [main, develop]
-  pull_request:
-    branches: [main]
+  # PR runs are driven by ci-gate.yml: called via workflow_call.
+  workflow_call:
   schedule:
     - cron: '0 6 * * *' # Daily 6:00 AM UTC
   workflow_dispatch:
 
 permissions:
   contents: read
-  security-events: write
-  actions: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: security-scan-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  scan-changes:
+    name: Detect scan contexts
+    runs-on: ubuntu-latest
+    outputs:
+      control-plane-api: ${{ steps.diff.outputs.control-plane-api }}
+      portal: ${{ steps.diff.outputs.portal }}
+      stoa-gateway: ${{ steps.diff.outputs.stoa-gateway }}
+      control-plane-ui: ${{ steps.diff.outputs.control-plane-ui }}
+      container-scan: ${{ steps.diff.outputs.container-scan }}
+      container-matrix: ${{ steps.matrix.outputs.container-matrix }}
+      sast-rust: ${{ steps.diff.outputs.sast-rust }}
+      sast-python: ${{ steps.diff.outputs.sast-python }}
+      sast-javascript: ${{ steps.diff.outputs.sast-javascript }}
+      sast-control-plane-ui: ${{ steps.web.outputs.control-plane-ui }}
+      sast-portal: ${{ steps.web.outputs.portal }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+
+      - name: Select changed scan contexts
+        id: diff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 -B .github/scripts/security-scan-changes.py
+
+      - name: Include the report-only deadline in the scan matrix
+        id: matrix
+        env:
+          MATRIX: ${{ steps.diff.outputs.container-matrix }}
+        shell: python
+        run: |
+          import json, os, runpy
+
+          selector = runpy.run_path(".github/scripts/security-scan-changes.py")
+          matrix = json.loads(os.environ["MATRIX"])
+          for target in matrix["component"]:
+              target["report_only_until"] = selector["REPORT_ONLY_UNTIL"].isoformat()
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"container-matrix={json.dumps(matrix)}", file=out)
+
+      - name: Filter JavaScript scan components
+        if: github.event_name == 'pull_request'
+        id: web
+        uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
+        with:
+          # Use the checked-out Git history without adding PR API permissions.
+          token: ''
+          base: ${{ github.event.pull_request.base.sha }}
+          predicate-quantifier: every
+          filters: ${{ steps.diff.outputs.web-filters }}
+
+      - name: Validate JavaScript filter outputs
+        if: github.event_name == 'pull_request'
+        env:
+          UI_CHANGED: ${{ steps.web.outputs.control-plane-ui }}
+          PORTAL_CHANGED: ${{ steps.web.outputs.portal }}
+        run: |
+          for changed in "$UI_CHANGED" "$PORTAL_CHANGED"; do
+            case "$changed" in true|false) ;; *) exit 1 ;; esac
+          done
+
   # ==========================================================================
   # 1. SAST — Rust (Clippy strict)
   # ==========================================================================
   sast-rust:
     name: SAST Rust (Clippy)
+    needs: scan-changes
+    if: needs.scan-changes.outputs.sast-rust == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -52,7 +117,7 @@ jobs:
           components: clippy
 
       - name: Cache Cargo
-        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
             ~/.cargo/bin/
@@ -79,6 +144,8 @@ jobs:
   # ==========================================================================
   sast-python:
     name: SAST Python (Bandit)
+    needs: scan-changes
+    if: needs.scan-changes.outputs.sast-python == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -89,12 +156,12 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Set up Python
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.11'
 
       - name: Install Bandit
-        run: pip install bandit[toml]
+        run: pip install --require-hashes -r .github/workflows/requirements/bandit.txt
 
       - name: Run Bandit
         run: |
@@ -108,7 +175,7 @@ jobs:
           bandit -r ${{ matrix.project }}/ --severity-level medium --confidence-level medium
 
       - name: Upload Bandit results
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: bandit-${{ matrix.project }}
@@ -120,6 +187,8 @@ jobs:
   # ==========================================================================
   sast-javascript:
     name: SAST JavaScript (ESLint)
+    needs: scan-changes
+    if: needs.scan-changes.outputs.sast-javascript == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -130,18 +199,25 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Check project has ESLint configured
+        # Keep each check name reporting; unchanged PR components pass through.
+        # Push, merge-group and nightly events always run both components.
+        if: github.event_name != 'pull_request' || needs.scan-changes.outputs[format('sast-{0}', matrix.project)] == 'true'
         id: check
         run: |
           if [ -f "${{ matrix.project }}/package.json" ] && grep -q '"eslint"' "${{ matrix.project }}/package.json"; then
-            echo "exists=true" >> $GITHUB_OUTPUT
+            echo "exists=true" >> "$GITHUB_OUTPUT"
           else
-            echo "exists=false" >> $GITHUB_OUTPUT
+            echo "exists=false" >> "$GITHUB_OUTPUT"
             echo "::warning::No ESLint config in ${{ matrix.project }}/, skipping"
           fi
 
+      - name: Report unchanged component
+        if: github.event_name == 'pull_request' && needs.scan-changes.outputs[format('sast-{0}', matrix.project)] == 'false'
+        run: echo 'JavaScript security scan passed through because this component is unchanged.' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Set up Node.js
         if: steps.check.outputs.exists == 'true'
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '20'
           cache: 'npm'
@@ -152,16 +228,23 @@ jobs:
         working-directory: ${{ matrix.project }}
         run: npm ci
 
-      - name: Install ESLint security plugin
-        if: steps.check.outputs.exists == 'true'
-        working-directory: ${{ matrix.project }}
-        run: npm install --no-save eslint-plugin-security
-
       - name: Run ESLint security report (non-blocking)
         if: steps.check.outputs.exists == 'true'
         continue-on-error: true  # Non-blocking: report is collected, blocking gate runs in next step
         working-directory: ${{ matrix.project }}
         run: |
+          # Flat config projects (ESLint 9+) run the same rules through their
+          # dedicated eslint.security.config.js. The eslintrc command after this
+          # block is kept for projects still on ESLint 8.
+          if compgen -G 'eslint.config.*' > /dev/null; then
+            npx eslint 'src/**/*.{ts,tsx}' \
+              --config eslint.security.config.js \
+              --no-config-lookup \
+              --rule '{"security/detect-object-injection": "error", "security/detect-non-literal-regexp": "error", "security/detect-unsafe-regex": "error", "security/detect-buffer-noassert": "error", "security/detect-eval-with-expression": "error", "security/detect-no-csrf-before-method-override": "error", "security/detect-possible-timing-attacks": "error"}' \
+              --max-warnings 0 \
+              --format json --output-file eslint-security.json
+            exit $?
+          fi
           npx eslint 'src/**/*.{ts,tsx}' \
             --plugin security \
             --rule '{"security/detect-object-injection": "error", "security/detect-non-literal-regexp": "error", "security/detect-unsafe-regex": "error", "security/detect-buffer-noassert": "error", "security/detect-eval-with-expression": "error", "security/detect-no-csrf-before-method-override": "error", "security/detect-possible-timing-attacks": "error"}' \
@@ -172,6 +255,15 @@ jobs:
         if: steps.check.outputs.exists == 'true'
         working-directory: ${{ matrix.project }}
         run: |
+          # Flat config projects (ESLint 9+): the gate rules live in the
+          # dedicated eslint.security.config.js. No fallback on this path, so a
+          # config or parser error fails the gate instead of being masked.
+          if compgen -G 'eslint.config.*' > /dev/null; then
+            npx eslint 'src/**/*.{ts,tsx}' \
+              --config eslint.security.config.js \
+              --no-config-lookup
+            exit $?
+          fi
           npx eslint 'src/**/*.{ts,tsx}' \
             --no-eslintrc \
             --parser @typescript-eslint/parser \
@@ -190,6 +282,8 @@ jobs:
   # ==========================================================================
   dependency-scan:
     name: Dependency Scan
+    needs: scan-changes
+    if: needs.scan-changes.outputs.container-scan == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -197,60 +291,60 @@ jobs:
 
       # --- Rust ---
       - name: Install Rust toolchain
+        if: ${{ !cancelled() && needs.scan-changes.outputs.stoa-gateway == 'true' }}
         uses: dtolnay/rust-toolchain@4be9e76fd7c4901c61fb841f559994984270fce7 # stable
 
       - name: Install cargo-audit
-        run: cargo install cargo-audit
+        if: ${{ !cancelled() && needs.scan-changes.outputs.stoa-gateway == 'true' }}
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-audit@0.22.2
+          fallback: none
 
       - name: Cargo audit
+        if: ${{ !cancelled() && needs.scan-changes.outputs.stoa-gateway == 'true' }}
         working-directory: stoa-gateway
-        continue-on-error: true  # thiserror v1 transitive dep from prometheus — tracked
         run: cargo audit
 
       # --- Python ---
       - name: Set up Python
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        if: ${{ !cancelled() && needs.scan-changes.outputs.control-plane-api == 'true' }}
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.11'
 
       - name: Install pip-audit
-        run: pip install pip-audit
+        if: ${{ !cancelled() && needs.scan-changes.outputs.control-plane-api == 'true' }}
+        run: pip install --require-hashes -r .github/workflows/requirements/pip-audit.txt
 
       - name: Pip audit — control-plane-api
-        continue-on-error: true  # tracked vulns (CVE-2024-23342), not blocking
+        if: ${{ !cancelled() && needs.scan-changes.outputs.control-plane-api == 'true' }}
         run: |
-          if [ -f "control-plane-api/requirements.txt" ]; then
-            # CVE-2024-23342: ecdsa Minerva timing attack — transitive dep of python-jose.
-            # python-jose[cryptography] uses the 'cryptography' backend for all signing ops;
-            # ecdsa is never exercised. Upstream (python-ecdsa) won't fix: side-channel
-            # attacks are out of scope for that project. No replacement version available.
-            pip-audit -r control-plane-api/requirements.txt --desc \
-              --ignore-vuln CVE-2024-23342
-          fi
+          # CVE-2024-23342: ecdsa Minerva timing attack — transitive dep of python-jose.
+          # python-jose[cryptography] uses the 'cryptography' backend for all signing ops;
+          # ecdsa is never exercised. Upstream (python-ecdsa) won't fix: side-channel
+          # attacks are out of scope for that project. No replacement version available.
+          # Audit the hash-locked set the image installs, transitive packages included.
+          pip-audit -r control-plane-api/requirements-lock.txt --desc \
+            --ignore-vuln CVE-2024-23342
 
       # --- JavaScript ---
       - name: Set up Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        if: ${{ !cancelled() && (needs.scan-changes.outputs.control-plane-ui == 'true' || needs.scan-changes.outputs.portal == 'true') }}
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '20'
 
       - name: NPM audit — control-plane-ui
-        continue-on-error: true  # GHSA-3ppc-4f35-3m26 in dev chain, not blocking
-        run: |
-          if [ -f "control-plane-ui/package-lock.json" ]; then
-            # --omit=dev: audit only production dependencies.
-            # GHSA-3ppc-4f35-3m26 (minimatch ReDoS) is in @typescript-eslint/eslint-plugin
-            # dev-dep chain. Not present in production runtime. Fix requires eslint v10
-            # breaking upgrade; deferring until typescript-eslint v8 migration is planned.
-            cd control-plane-ui && npm audit --audit-level=high --omit=dev
-          fi
+        if: ${{ !cancelled() && needs.scan-changes.outputs.control-plane-ui == 'true' }}
+        working-directory: control-plane-ui
+        # Production dependencies only; development tooling is outside this gate.
+        run: npm audit --audit-level=high --omit=dev
 
       - name: NPM audit — portal
-        continue-on-error: true  # audit-level=high, non-blocking
-        run: |
-          if [ -f "portal/package-lock.json" ]; then
-            cd portal && npm audit --audit-level=high --omit=dev
-          fi
+        if: ${{ !cancelled() && needs.scan-changes.outputs.portal == 'true' }}
+        working-directory: portal
+        run: npm audit --audit-level=high --omit=dev
 
   # ==========================================================================
   # 6. Secret Scan (Gitleaks)
@@ -284,6 +378,161 @@ jobs:
           fi
 
   # ==========================================================================
+  # 6a. Secret Guard (local hook rules on the commit range)
+  # ==========================================================================
+  # Runs scripts/ci/precommit_secrets.py --range on the commits of the event.
+  # The scanner always comes from the protected base revision (pull request
+  # base, merge group base, or the revision a branch pointed to before a push),
+  # never from the revision under test: it is read as git data from the fetched
+  # history into a temporary directory outside the checkout, and no file of the
+  # candidate checkout is executed. A base revision that is not in that history,
+  # or whose scanner has no range mode, is an error; there is no fallback to
+  # the candidate scanner.
+  # Events without a commit range (schedule, manual run, branch creation or
+  # deletion) skip the checkout and end with an explicit successful no-op.
+  secret-guard:
+    name: Secret Guard (Hook Rules)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # Decided from event fields alone, before any checkout.
+      - name: Select commit range
+        id: range
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_AFTER_SHA: ${{ github.event.after }}
+          PUSH_CREATED: ${{ github.event.created }}
+          PUSH_DELETED: ${{ github.event.deleted }}
+        run: |
+          set -euo pipefail
+          full_id='^([0-9a-f]{40}|[0-9a-f]{64})$'
+          no_id='^0+$'
+
+          # scan BASE HEAD MODE: a range is selected only between two full commit ids.
+          scan() {
+            local id
+            for id in "$1" "$2"; do
+              if [[ ! "$id" =~ $full_id || "$id" =~ $no_id ]]; then
+                echo "::error::Secret guard: the event does not provide two full commit ids"
+                exit 1
+              fi
+            done
+            printf 'scan=true\nbase=%s\nhead=%s\nmode=%s\n' "$1" "$2" "$3" >> "$GITHUB_OUTPUT"
+          }
+
+          skip() {
+            echo "$1"
+            echo "scan=false" >> "$GITHUB_OUTPUT"
+          }
+
+          case "$EVENT_NAME" in
+            pull_request)
+              scan "$PR_BASE_SHA" "$PR_HEAD_SHA" merge-base
+              ;;
+            merge_group)
+              scan "$MG_BASE_SHA" "$MG_HEAD_SHA" merge-base
+              ;;
+            push)
+              if [[ "$PUSH_DELETED" == "true" || "$PUSH_AFTER_SHA" =~ $no_id ]]; then
+                # Branch deletion: the ref has no commit left to scan.
+                skip "::notice::Secret guard: branch deletion, no commit to scan"
+              elif [[ "$PUSH_CREATED" == "true" || "$PUSH_BEFORE_SHA" =~ $no_id ]]; then
+                # Branch creation: there is no prior revision to compare with, and so no
+                # protected base revision to take the scanner from. Commits reach a
+                # protected branch through pull_request or merge_group runs, which scan
+                # their own range, and the Gitleaks job scans the pushed tree.
+                skip "::notice::Secret guard: branch creation, no prior revision to compare with"
+              else
+                # The branch may have moved backwards: compare with the previous revision
+                # itself (--direct), and accept a push that adds no commit (--allow-empty).
+                scan "$PUSH_BEFORE_SHA" "$PUSH_AFTER_SHA" direct
+              fi
+              ;;
+            schedule|workflow_dispatch)
+              skip "Secret guard: this event has no commit range, nothing to scan"
+              ;;
+            *)
+              echo "::error::Secret guard: unsupported event"
+              exit 1
+              ;;
+          esac
+
+      - name: Checkout candidate revision
+        if: steps.range.outputs.scan == 'true'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run secret guard on commit range
+        if: steps.range.outputs.scan == 'true'
+        shell: bash
+        # The git commands of this step and of the scanner act on the repository of the
+        # current directory.
+        working-directory: candidate
+        env:
+          BASE_SHA: ${{ steps.range.outputs.base }}
+          HEAD_SHA: ${{ steps.range.outputs.head }}
+          SCAN_MODE: ${{ steps.range.outputs.mode }}
+        run: |
+          set -euo pipefail
+
+          fail() {
+            echo "::error::Secret guard: $1"
+            exit 1
+          }
+
+          # The scanner is the blob of the protected base revision, read from the fetched
+          # history and written outside the checkout. Git output is never shown.
+          git rev-parse --verify --quiet "${BASE_SHA}^{commit}" >/dev/null 2>&1 \
+            || fail "the protected base revision does not resolve to a commit"
+          scanner_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/secret-guard.XXXXXX" 2>/dev/null)" \
+            || fail "unable to create a temporary directory"
+          trap 'rm -rf -- "$scanner_dir"' EXIT
+          scanner="$scanner_dir/precommit_secrets.py"
+          git show "${BASE_SHA}:scripts/ci/precommit_secrets.py" >"$scanner" 2>/dev/null \
+            || fail "unable to read the scanner from the protected base revision"
+          # No fallback: a base revision without the range mode marker cannot scan this event.
+          grep -qxF -- 'RANGE_MODE_SUPPORTED = True' "$scanner" 2>/dev/null \
+            || fail "the scanner of the protected base revision has no range mode"
+
+          # Isolated mode (-I) and no bytecode (-B): nothing is loaded from the candidate.
+          case "$SCAN_MODE" in
+            merge-base)
+              python3 -I -B "$scanner" --range "$BASE_SHA" "$HEAD_SHA"
+              ;;
+            direct)
+              python3 -I -B "$scanner" --range "$BASE_SHA" "$HEAD_SHA" --direct --allow-empty
+              ;;
+            *)
+              fail "unknown scan mode"
+              ;;
+          esac
+
+      # Explicit success keeps "Scan results" green; a missing decision fails closed.
+      - name: Confirm there is no commit range to scan
+        if: steps.range.outputs.scan != 'true'
+        shell: bash
+        env:
+          SCAN: ${{ steps.range.outputs.scan }}
+        run: |
+          set -euo pipefail
+          if [[ "$SCAN" != "false" ]]; then
+            echo "::error::Secret guard: the commit range selection gave no decision"
+            exit 1
+          fi
+          echo "Secret guard: no checkout and no scan for this event"
+
+  # ==========================================================================
   # 6b. OpSec Scan (infrastructure IPs, financial data, client refs)
   # ==========================================================================
   opsec-scan:
@@ -305,21 +554,17 @@ jobs:
   # ==========================================================================
   container-scan:
     name: Container Scan
+    needs: scan-changes
+    if: needs.scan-changes.outputs.container-scan == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30  # Rust build (~10 min) + Trivy scan
-    continue-on-error: true  # Base image vulns — tracked, not blocking
+    permissions:
+      contents: read
+      security-events: write  # upload-sarif
+      actions: read  # upload-sarif reads workflow run metadata
     strategy:
       fail-fast: false
-      matrix:
-        image:
-          - name: control-plane-api
-            path: control-plane-api
-          - name: portal
-            path: portal
-          - name: stoa-gateway
-            path: stoa-gateway
-          - name: control-plane-ui
-            path: control-plane-ui
+      matrix: ${{ fromJSON(needs.scan-changes.outputs.container-matrix) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -327,57 +572,199 @@ jobs:
       - name: Check Dockerfile exists
         id: check
         run: |
-          if [ -f "${{ matrix.image.path }}/Dockerfile" ]; then
-            echo "exists=true" >> $GITHUB_OUTPUT
+          if [ -f "${{ matrix.component.path }}/${{ matrix.component.dockerfile }}" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
           else
-            echo "exists=false" >> $GITHUB_OUTPUT
-            echo "::warning::No Dockerfile for ${{ matrix.image.name }}, skipping"
+            echo "::error::No ${{ matrix.component.dockerfile }} for ${{ matrix.component.name }}"
+            exit 1
           fi
+
+      # Cache the Trivy DB at the action's default cache-dir (not ~/.cache/trivy).
+      # A daily key lets later jobs reuse today's database; skip-db-update then
+      # avoids a fresh registry pull on every subsequent step (HTTP 429, CAB-2895).
+      # Do not grant actions: write (CAB-2331). Restore still works with
+      # actions: read; a job may save the cache when the default token allows it.
+      - name: Set Trivy DB cache date
+        if: steps.check.outputs.exists == 'true'
+        id: trivy-date
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
 
       - name: Cache Trivy DB
         if: steps.check.outputs.exists == 'true'
-        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        id: trivy-db
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
-          path: ~/.cache/trivy
-          key: ${{ runner.os }}-trivy-${{ github.run_id }}
-          restore-keys: ${{ runner.os }}-trivy-
+          path: ${{ github.workspace }}/.cache/trivy
+          key: ${{ runner.os }}-trivy-db-${{ steps.trivy-date.outputs.date }}
+          restore-keys: |
+            ${{ runner.os }}-trivy-db-
+
+      - name: Stage project license and notice
+        if: steps.check.outputs.exists == 'true'
+        env:
+          COMPONENT: ${{ matrix.component.path }}
+        run: python3 -B scripts/ci/release_legal.py --dest "$COMPONENT"
+
+      - name: Set up Docker Buildx
+        if: steps.check.outputs.exists == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build image for scanning
         if: steps.check.outputs.exists == 'true'
-        run: |
-          # portal and control-plane-ui need repo root context for shared/ deps
-          if [ "${{ matrix.image.name }}" = "portal" ] || [ "${{ matrix.image.name }}" = "control-plane-ui" ]; then
-            docker build -t stoa/${{ matrix.image.name }}:scan -f ${{ matrix.image.path }}/Dockerfile .
-          else
-            docker build -t stoa/${{ matrix.image.name }}:scan ${{ matrix.image.path }}/
-          fi
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.component.context }}
+          file: ${{ matrix.component.path }}/${{ matrix.component.dockerfile }}
+          load: true
+          push: false
+          tags: stoa/${{ matrix.component.name }}:scan
+          # Refresh OS security updates: the stage that installs OS packages is never taken from the cache
+          # (a cached "apk upgrade" kept a fixed CVE in the scanned image). Builder stages stay cached.
+          # The agent images (Dockerfile.agent) are small and always rebuilt from scratch.
+          # Keycloak has no named runtime stage: the whole image is rebuilt from its pinned base.
+          no-cache: ${{ matrix.component.name == 'control-plane-api' || matrix.component.name == 'keycloak' || matrix.component.dockerfile == 'Dockerfile.agent' }}
+          no-cache-filters: ${{ contains(fromJSON('["stoa-gateway", "portal", "control-plane-ui"]'), matrix.component.name) && 'runtime' || '' }}
+          cache-from: type=gha,scope=security-scan-${{ matrix.component.name }}
+          cache-to: type=gha,mode=max,scope=security-scan-${{ matrix.component.name }}
 
       - name: Run Trivy (SARIF)
+        id: trivy-report
         if: steps.check.outputs.exists == 'true'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
+        env:
+          # Never suppress findings through the repository's .trivyignore.
+          TRIVY_IGNOREFILE: /dev/null
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: ${{ steps.trivy-db.outputs.cache-hit }}
+          # Never skip the Java DB on the first step: a restored daily cache
+          # may only contain the vulnerability DB (CAB-2895).
         with:
-          image-ref: 'stoa/${{ matrix.image.name }}:scan'
+          version: 'v0.69.3'
+          image-ref: 'stoa/${{ matrix.component.name }}:scan'
           format: 'sarif'
-          output: 'trivy-${{ matrix.image.name }}.sarif'
+          output: 'trivy-${{ matrix.component.name }}.sarif'
           severity: 'CRITICAL,HIGH'
           vuln-type: 'os,library'
-          ignore-unfixed: true
+          ignore-unfixed: false
+          exit-code: '0'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
 
       - name: Upload to GitHub Security
         if: steps.check.outputs.exists == 'true'
         continue-on-error: true  # Requires GitHub Advanced Security (private repos)
-        uses: github/codeql-action/upload-sarif@2d3fe93d4896727350828f23e48f5391e6d3f022 # v3
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
-          sarif_file: 'trivy-${{ matrix.image.name }}.sarif'
-          category: 'trivy-${{ matrix.image.name }}'
+          sarif_file: 'trivy-${{ matrix.component.name }}.sarif'
+          category: 'trivy-${{ matrix.component.name }}'
 
-      - name: Run Trivy (fail on HIGH+)
-        if: steps.check.outputs.exists == 'true'
+      # Only explicitly scoped HIGH exceptions may be enabled by the matrix.
+      # SARIF and the separate CRITICAL gate never use this policy.
+      - name: Write HIGH gate exceptions
+        id: exceptions
+        if: ${{ !cancelled() && steps.check.outputs.exists == 'true' }}
+        env:
+          COMPONENT: ${{ matrix.component.name }}
+          EXCEPTIONS: ${{ matrix.component.high_exceptions }}
+          REPORT_ONLY_UNTIL: ${{ matrix.component.report_only_until }}
+        shell: python
+        run: |
+          import os, sys
+          from datetime import date
+          from pathlib import Path
+
+          advisory = os.environ["EXCEPTIONS"]
+          if not advisory:
+              sys.exit(0)
+          if (os.environ["COMPONENT"], advisory) != ("keycloak", "CVE-2026-102554"):
+              sys.exit("No package policy for this HIGH exception")
+
+          deadline = date.fromisoformat(os.environ["REPORT_ONLY_UNTIL"])
+          if date.today() > deadline:
+              sys.exit(0)
+          policy = Path(os.environ["RUNNER_TEMP"]) / "trivy-high.rego"
+          policy.write_text(f"""package trivy
+          import rego.v1
+          ignore if {{
+              input.Severity == "HIGH"
+              input.VulnerabilityID == "{advisory}"
+              input.PkgName == "com.google.guava:guava"
+          }}
+          """)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"policy={policy}", file=out)
+          message = f"Keycloak allows {advisory} on com.google.guava:guava at HIGH through {deadline}."
+          print(f"::warning::{message}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(message, file=summary)
+
+      - name: Run Trivy (fail on fixable HIGH+)
+        if: ${{ !cancelled() && steps.check.outputs.exists == 'true' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
+        env:
+          TRIVY_IGNOREFILE: /dev/null
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: 'true'
+          TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
         with:
-          image-ref: 'stoa/${{ matrix.image.name }}:scan'
+          version: 'v0.69.3'
+          skip-setup-trivy: ${{ steps.trivy-report.outcome == 'success' }}
+          image-ref: 'stoa/${{ matrix.component.name }}:scan'
           format: 'table'
           severity: 'CRITICAL,HIGH'
           vuln-type: 'os,library'
           ignore-unfixed: true
+          ignore-policy: ${{ steps.exceptions.outputs.policy }}
           exit-code: '1'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
+
+      - name: Run Trivy (fail on any CRITICAL)
+        if: ${{ !cancelled() && steps.check.outputs.exists == 'true' }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
+        env:
+          TRIVY_IGNOREFILE: /dev/null
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: 'true'
+          TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
+        with:
+          version: 'v0.69.3'
+          skip-setup-trivy: ${{ steps.trivy-report.outcome == 'success' }}
+          image-ref: 'stoa/${{ matrix.component.name }}:scan'
+          format: 'table'
+          severity: 'CRITICAL'
+          vuln-type: 'os,library'
+          ignore-unfixed: false
+          exit-code: '1'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
+
+  scan-summary:
+    name: Scan results
+    if: always()
+    needs: [scan-changes, secret-guard, dependency-scan, container-scan, sast-rust, sast-python, sast-javascript]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require selected scans or accept ignored paths
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -e '
+            .["scan-changes"].result == "success" and
+            .["secret-guard"].result == "success" and
+            (. as $results | [
+              ["dependency-scan", "container-scan"],
+              ["container-scan", "container-scan"],
+              ["sast-rust", "sast-rust"],
+              ["sast-python", "sast-python"],
+              ["sast-javascript", "sast-javascript"]
+            ] | all(.[];
+              $results["scan-changes"].outputs[.[1]] as $run |
+              $results[.[0]].result as $result |
+              if $run == "true" then $result == "success"
+              elif $run == "false" then $result == "skipped"
+              else false end))
+          '

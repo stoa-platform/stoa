@@ -161,6 +161,55 @@ class TestPromotionServiceApprove:
                 user_id="uid-2",
             )
 
+    @staticmethod
+    def _pending_promotion(target_gateway_ids) -> Promotion:
+        promo = Promotion()
+        promo.id = uuid.uuid4()
+        promo.tenant_id = "acme"
+        promo.api_id = "api-1"
+        promo.source_environment = "dev"
+        promo.target_environment = "staging"
+        promo.status = PromotionStatus.PENDING.value
+        promo.requested_by = "user1"
+        promo.target_gateway_ids = target_gateway_ids
+        return promo
+
+    @pytest.mark.asyncio
+    async def test_approve_rejects_non_list_target_gateway_ids(self, service):
+        # regression for CAB-2914: a scalar target_gateway_ids must not be approved
+        promo = self._pending_promotion("gw-1")
+        service.repo.get_by_id_and_tenant = AsyncMock(return_value=promo)
+        service.repo.update = AsyncMock(return_value=promo)
+
+        with pytest.raises(ValueError, match="must be a list"):
+            await service.approve_promotion(
+                tenant_id="acme",
+                promotion_id=promo.id,
+                approved_by="admin",
+                user_id="uid-2",
+            )
+
+        service.repo.update.assert_not_awaited()
+        assert promo.status == PromotionStatus.PENDING.value
+
+    @pytest.mark.asyncio
+    async def test_approve_rejects_invalid_target_gateway_uuid(self, service):
+        # regression for CAB-2914: malformed gateway IDs must not be approved
+        promo = self._pending_promotion(["not-a-uuid"])
+        service.repo.get_by_id_and_tenant = AsyncMock(return_value=promo)
+        service.repo.update = AsyncMock(return_value=promo)
+
+        with pytest.raises(ValueError, match="invalid target gateway ID"):
+            await service.approve_promotion(
+                tenant_id="acme",
+                promotion_id=promo.id,
+                approved_by="admin",
+                user_id="uid-2",
+            )
+
+        service.repo.update.assert_not_awaited()
+        assert promo.status == PromotionStatus.PENDING.value
+
     @pytest.mark.asyncio
     async def test_approve_not_found(self, service):
         service.repo.get_by_id_and_tenant = AsyncMock(return_value=None)
@@ -283,6 +332,71 @@ class TestPromotionServiceComplete:
 
         with pytest.raises(ValueError, match="linked gateway deployments"):
             await service.complete_promotion(promotion_id=promo.id)
+
+    @staticmethod
+    def _promoting_promotion() -> Promotion:
+        promo = Promotion()
+        promo.id = uuid.uuid4()
+        promo.status = PromotionStatus.PROMOTING.value
+        return promo
+
+    @staticmethod
+    def _linked_deployment(sync_status: DeploymentSyncStatus) -> GatewayDeployment:
+        deployment = GatewayDeployment()
+        deployment.id = uuid.uuid4()
+        deployment.sync_status = sync_status
+        return deployment
+
+    @pytest.mark.asyncio
+    async def test_complete_rejects_unsynced_linked_deployments(self, service):
+        # regression for CAB-2914: completion is blocked while any linked deployment is not synced
+        promo = self._promoting_promotion()
+        service.repo.get_by_id = AsyncMock(return_value=promo)
+        service.repo.update = AsyncMock(return_value=promo)
+        service.gw_deploy_repo.list_by_promotion = AsyncMock(
+            return_value=[
+                self._linked_deployment(DeploymentSyncStatus.SYNCED),
+                self._linked_deployment(DeploymentSyncStatus.PENDING),
+            ]
+        )
+
+        with pytest.raises(ValueError, match="until all linked gateway deployments are synced"):
+            await service.complete_promotion(promotion_id=promo.id)
+
+        assert promo.status == PromotionStatus.PROMOTING.value
+        service.repo.update.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_complete_single_linked_deployment_sets_target_id(self, service):
+        promo = self._promoting_promotion()
+        deployment = self._linked_deployment(DeploymentSyncStatus.SYNCED)
+        service.repo.get_by_id = AsyncMock(return_value=promo)
+        service.repo.update = AsyncMock(return_value=promo)
+        service.gw_deploy_repo.list_by_promotion = AsyncMock(return_value=[deployment])
+
+        result = await service.complete_promotion(promotion_id=promo.id)
+
+        assert result.status == PromotionStatus.PROMOTED.value
+        assert result.target_deployment_id == deployment.id
+        service.gw_deploy_repo.list_by_promotion.assert_awaited_once_with(promo.id)
+
+    @pytest.mark.asyncio
+    async def test_complete_multi_linked_deployments_leaves_target_id_none(self, service):
+        promo = self._promoting_promotion()
+        service.repo.get_by_id = AsyncMock(return_value=promo)
+        service.repo.update = AsyncMock(return_value=promo)
+        service.gw_deploy_repo.list_by_promotion = AsyncMock(
+            return_value=[
+                self._linked_deployment(DeploymentSyncStatus.SYNCED),
+                self._linked_deployment(DeploymentSyncStatus.SYNCED),
+            ]
+        )
+
+        result = await service.complete_promotion(promotion_id=promo.id)
+
+        assert result.status == PromotionStatus.PROMOTED.value
+        assert result.target_deployment_id is None
+        assert result.completed_at is not None
 
     @pytest.mark.asyncio
     async def test_fail_promotion(self, service):

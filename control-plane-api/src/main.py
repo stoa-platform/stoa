@@ -11,6 +11,8 @@ from contextlib import asynccontextmanager, suppress
 import httpx
 import sqlalchemy.exc
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -32,6 +34,7 @@ from .middleware.http_logging import HTTPLoggingMiddleware
 from .middleware.metrics import MetricsMiddleware, get_metrics
 from .middleware.pii_masking import PIIMaskingMiddleware
 from .middleware.rate_limit import limiter, rate_limit_exceeded_handler
+from .middleware.security_headers import SecurityHeadersMiddleware
 from .opensearch import search_router, setup_opensearch
 from .opensearch.audit_middleware import AuditMiddleware
 from .routers import (
@@ -136,6 +139,7 @@ from .services import (
     keycloak_service,
     metrics_service,
 )
+from .services.encryption_service import ensure_backend_encryption_key
 from .services.gateway_service import gateway_service
 from .tracing_config import configure_tracing, shutdown_tracing
 from .workers.audit_trail_consumer import audit_trail_consumer
@@ -202,6 +206,8 @@ async def lifespan(app: FastAPI):
         version=settings.VERSION,
         environment=settings.ENVIRONMENT,
     )
+    # Refuses to start only when BACKEND_ENCRYPTION_KEY_REQUIRED is set.
+    ensure_backend_encryption_key()
     if not settings.audit_demo_fallback_enabled:
         logger.info(
             "Audit demo fallback disabled",
@@ -699,6 +705,17 @@ app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 
 
 # === CAB-1122: Global exception handlers — structured error taxonomy ===
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    route_path = getattr(request.scope.get("route"), "path", "")
+    if not route_path.startswith((external_mcp_servers_admin_router.prefix, tenant_mcp_servers_router.prefix)):
+        return await request_validation_exception_handler(request, exc)
+
+    # A missing field can attach the entire unvalidated body, including credentials.
+    detail = [{key: error[key] for key in ("loc", "msg", "type")} for error in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": detail})
+
+
 @app.exception_handler(sqlalchemy.exc.IntegrityError)
 async def integrity_error_handler(request: Request, exc: sqlalchemy.exc.IntegrityError) -> JSONResponse:
     detail = str(exc.orig) if exc.orig else str(exc)
@@ -783,6 +800,11 @@ add_error_snapshot_middleware(app)
 
 # Audit middleware (CAB-307) - registered at init, lazy-connects to OpenSearch at request time
 app.add_middleware(AuditMiddleware)
+
+# Security headers (CAB-2587). Added last so this is the outermost user
+# middleware and every response — including errors — carries exactly one CSP:
+# strict for the API, and the Swagger/ReDoc policy only on /docs and /redoc.
+app.add_middleware(SecurityHeadersMiddleware)
 
 # Routers
 app.include_router(tenants.router)

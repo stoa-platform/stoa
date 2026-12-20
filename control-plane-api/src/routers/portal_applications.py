@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.dependencies import User, get_current_user
+from ..auth.rbac import decide_tenant_access
 from ..database import get_db
 from ..models.portal_application import PortalApplication, PortalAppStatus, SecurityProfile
 from ..repositories.portal_application import PortalApplicationRepository
@@ -221,6 +222,9 @@ async def create_application(
     - fapi_baseline: confidential KC client + FAPI 2.0 Security Profile
     - fapi_advanced: confidential KC client + FAPI 2.0 + DPoP
     """
+    tenant_id = (
+        user.tenant_id if data.tenant_id is None else decide_tenant_access(user, data.tenant_id, mode="resource")
+    )
     repo = PortalApplicationRepository(db)
     profile = data.security_profile
 
@@ -256,7 +260,7 @@ async def create_application(
         display_name=data.display_name,
         description=data.description,
         owner_id=user.id,
-        tenant_id=data.tenant_id,
+        tenant_id=tenant_id,
         redirect_uris=data.redirect_uris,
         security_profile=profile,
         jwks_uri=data.jwks_uri,
@@ -277,7 +281,7 @@ async def create_application(
         # All OAuth2/FAPI profiles — create Keycloak client
         try:
             kc_result = await keycloak_service.create_client(
-                tenant_id=data.tenant_id or "default",
+                tenant_id=tenant_id or "default",
                 name=data.name,
                 display_name=data.display_name,
                 redirect_uris=data.redirect_uris,

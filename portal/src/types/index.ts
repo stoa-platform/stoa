@@ -188,6 +188,7 @@ export type APIAudience = 'public' | 'internal' | 'partner';
 export interface API {
   id: string;
   name: string;
+  displayName?: string;
   version: string;
   description: string;
   category?: string;
@@ -238,11 +239,7 @@ export interface APIResponse {
 
 // Security profile types (CAB-1744)
 export type SecurityProfile =
-  | 'api_key'
-  | 'oauth2_public'
-  | 'oauth2_confidential'
-  | 'fapi_baseline'
-  | 'fapi_advanced';
+  'api_key' | 'oauth2_public' | 'oauth2_confidential' | 'fapi_baseline' | 'fapi_advanced';
 
 // Consumer Application types (field names match backend ApplicationResponse — snake_case)
 export interface Application {
@@ -960,6 +957,7 @@ export interface MarketplaceFilters {
   search?: string;
   type?: MarketplaceItemType | 'all';
   category?: string;
+  audience?: string;
   status?: string;
   tags?: string[];
   authType?: string; // CAB-1906: oauth2, api_key, mtls, basic
@@ -980,11 +978,7 @@ export interface MarketplaceStats {
 // ---------------------------------------------------------------------------
 
 export type NotificationType =
-  | 'api_update'
-  | 'subscription_expiry'
-  | 'key_rotation'
-  | 'system_alert'
-  | 'usage_threshold';
+  'api_update' | 'subscription_expiry' | 'key_rotation' | 'system_alert' | 'usage_threshold';
 
 export interface Notification {
   id: string;

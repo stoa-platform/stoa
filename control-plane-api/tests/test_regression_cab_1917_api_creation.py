@@ -11,29 +11,41 @@ Covers:
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from src.routers import apis
 
 # ---------------------------------------------------------------------------
-# 1. Legacy deploy endpoint — deprecation headers
+# 1. Legacy deploy endpoint — deprecation headers and OpenAPI metadata
 # ---------------------------------------------------------------------------
 
 
 class TestRegression_LegacyDeployDeprecation:
-    """CAB-1917: deploy_to_environment must return Deprecation headers."""
+    """Cover legacy deploy deprecation in the HTTP response and OpenAPI schema."""
 
-    def test_deploy_returns_deprecation_header(self, client_as_tenant_admin):
+    def test_regression_cab_2880_deploy_returns_deprecation_headers(self, client_as_tenant_admin: TestClient) -> None:
         with patch("src.routers.api_gateway_assignments.DeploymentOrchestrationService") as mock_svc_cls:
             mock_svc = MagicMock()
             mock_svc.deploy_api_to_env = AsyncMock(return_value=[MagicMock(id="dep-1")])
             mock_svc_cls.return_value = mock_svc
 
-            resp = client_as_tenant_admin.post(
+            response = client_as_tenant_admin.post(
                 "/v1/tenants/acme/apis/test-api/deploy",
                 json={"environment": "dev"},
             )
 
-        assert resp.status_code == 201
-        assert resp.headers.get("Deprecation") == "true"
-        assert resp.headers.get("Sunset") == "2026-06-01"
+        assert response.status_code == 201
+        assert response.headers["Deprecation"] == "true"
+        assert response.headers["Sunset"] == "2026-06-01"
+        assert response.headers["Link"] == '</v1/tenants/{tenant_id}/promotions>; rel="successor-version"'
+
+    def test_regression_cab_2880_only_legacy_deploy_is_deprecated_in_openapi(self, app: FastAPI) -> None:
+        paths = app.openapi()["paths"]
+        deploy_path = "/v1/tenants/{tenant_id}/apis/{api_id}/deploy"
+
+        assert paths[deploy_path]["post"]["deprecated"] is True
+        assert paths[f"{deploy_path}/validate"]["post"].get("deprecated", False) is False
 
 
 # ---------------------------------------------------------------------------
@@ -200,6 +212,27 @@ class TestRegression_OpenAPISpecValidation:
 
         assert resp.status_code == 200
 
+    def test_regression_cab_2856_unsupported_openapi_version_rejected(self, client_as_tenant_admin):
+        spec = '{"openapi": "4.0.0", "info": {"title": "Test", "version": "1.0"}, "paths": {}}'
+        with patch("src.routers.apis.git_service") as mock_git:
+            mock_git._project = True
+            mock_git.list_apis = AsyncMock(return_value=[])
+
+            resp = client_as_tenant_admin.post(
+                "/v1/tenants/acme/apis",
+                json={
+                    "name": "test-api",
+                    "display_name": "Test API",
+                    "backend_url": "https://api.example.com",
+                    "openapi_spec": spec,
+                },
+            )
+
+        assert resp.status_code == 400
+        detail = resp.json()["detail"]
+        assert "Unsupported OpenAPI version" in detail
+        assert "4.0.0" in detail
+
     def test_invalid_json_spec_rejected(self, client_as_tenant_admin):
         with patch("src.routers.apis.git_service") as mock_git:
             mock_git._project = True
@@ -217,6 +250,54 @@ class TestRegression_OpenAPISpecValidation:
 
         assert resp.status_code == 400
         assert "Invalid OpenAPI spec" in resp.json()["detail"]
+
+    def test_create_rejects_yaml_sequence_without_side_effects(
+        self, client_as_tenant_admin: TestClient, mock_db_session: AsyncMock
+    ) -> None:
+        with (
+            patch("src.routers.apis.settings.GITOPS_CREATE_API_ENABLED", False),
+            patch("src.routers.apis.kafka_service", autospec=True) as mock_kafka,
+        ):
+            response = client_as_tenant_admin.post(
+                "/v1/tenants/acme/apis",
+                json={
+                    "name": "test-api",
+                    "display_name": "Test API",
+                    "backend_url": "https://api.example.com",
+                    "openapi_spec": "- openapi: 3.0.3\n- paths: {}\n",
+                },
+            )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Invalid OpenAPI spec: must be a JSON/YAML object"
+        assert not any(call.args[0].is_insert for call in mock_db_session.execute.call_args_list)
+        mock_db_session.commit.assert_not_called()
+        mock_kafka.emit_api_created.assert_not_called()
+        mock_kafka.emit_audit_event.assert_not_called()
+
+    def test_gitops_create_rejects_non_object_spec_before_building_git_client(
+        self, client_as_tenant_admin: TestClient
+    ) -> None:
+        with (
+            patch.object(apis.settings, "GITOPS_CREATE_API_ENABLED", True),
+            patch.object(apis.settings, "GITOPS_ELIGIBLE_TENANTS", ["acme"]),
+            patch.object(apis, "_create_api_gitops", wraps=apis._create_api_gitops) as gitops_create,
+            patch.object(apis, "_build_catalog_git_client", autospec=True) as build_git_client,
+        ):
+            response = client_as_tenant_admin.post(
+                "/v1/tenants/acme/apis",
+                json={
+                    "name": "test-api",
+                    "display_name": "Test API",
+                    "backend_url": "https://api.example.com",
+                    "openapi_spec": "- openapi: 3.0.3\n- paths: {}\n",
+                },
+            )
+
+        gitops_create.assert_awaited_once()
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Invalid OpenAPI spec: must be a JSON/YAML object"
+        build_git_client.assert_not_called()
 
     def test_spec_missing_version_rejected(self, client_as_tenant_admin):
         with patch("src.routers.apis.git_service") as mock_git:

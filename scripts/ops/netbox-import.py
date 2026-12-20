@@ -76,6 +76,11 @@ class NetboxClient:
         return obj
 
 
+def _describe_failure(operation: str, exc: BaseException) -> str:
+    status = getattr(exc, "code", None) or "none"
+    return f"operation={operation} error_type={type(exc).__name__} status={status}"  # never str(exc)
+
+
 def import_all(client: NetboxClient) -> None:
     """Import the full STOA infrastructure."""
 
@@ -271,10 +276,14 @@ def main() -> None:
         status = client.get("/status/")
         print(f"Connected to Netbox {status.get('netbox-version', '?')}")
     except Exception as e:
-        print(f"ERROR: Cannot connect to {args.url}: {e}", file=sys.stderr)
+        print(f"ERROR: {_describe_failure('netbox_status', e)}", file=sys.stderr)
         sys.exit(1)
 
-    import_all(client)
+    try:
+        import_all(client)
+    except (OSError, ValueError) as e:  # HTTP/transport: OSError; decode: ValueError
+        print(f"ERROR: {_describe_failure('netbox_import', e)}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

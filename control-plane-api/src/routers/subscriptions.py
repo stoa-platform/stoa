@@ -4,6 +4,7 @@ import asyncio
 import logging
 import math
 import uuid as uuid_mod
+from typing import cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -11,9 +12,12 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import User, get_current_user
+from ..auth.gateway_key import require_gateway_key
+from ..auth.rbac import decide_tenant_access
 from ..database import get_db
 from ..models.portal_application import SecurityProfile
 from ..models.subscription import Subscription, SubscriptionStatus
+from ..repositories.catalog import CatalogRepository
 from ..repositories.plan import PlanRepository
 from ..repositories.portal_application import PortalApplicationRepository
 from ..repositories.subscription import SubscriptionRepository
@@ -66,9 +70,11 @@ def _extract_auth_token(request: Request) -> str | None:
 
 def _has_tenant_access(user: User, tenant_id: str) -> bool:
     """Check if user has read access to a tenant's resources."""
-    if "cpi-admin" in user.roles:
-        return True
-    return user.tenant_id == tenant_id
+    try:
+        decide_tenant_access(user, tenant_id, mode="resource")
+    except HTTPException:
+        return False
+    return True
 
 
 def _has_tenant_admin_access(user: User, tenant_id: str) -> bool:
@@ -78,9 +84,14 @@ def _has_tenant_admin_access(user: User, tenant_id: str) -> bool:
     tenant-admin), not just tenant membership. Viewer and devops roles
     with matching tenant_id are denied.
     """
-    if "cpi-admin" in user.roles:
-        return True
-    return "tenant-admin" in user.roles and user.tenant_id == tenant_id
+    return bool({"cpi-admin", "tenant-admin"} & set(user.roles)) and _has_tenant_access(user, tenant_id)
+
+
+def _scoped_user(user: User = Depends(get_current_user)) -> User:
+    """Reject missing tenant identity before any subscription lookup."""
+    if "cpi-admin" not in user.roles:
+        decide_tenant_access(user, mode="filter")
+    return user
 
 
 async def _status_reason_from_request(request: Request, default: str) -> str:
@@ -105,7 +116,7 @@ async def _status_reason_from_request(request: Request, default: str) -> str:
 async def create_subscription(
     request: SubscriptionCreate,
     raw_request: Request,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_scoped_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -118,17 +129,9 @@ async def create_subscription(
     Uses OAuth2 client_credentials flow — no API key is generated.
     The consumer's Application keycloak_client_id is stored as oauth_client_id.
     """
-    repo = SubscriptionRepository(db)
+    decide_tenant_access(user, request.tenant_id, mode="resource")
 
-    # Check for existing subscription
-    existing = await repo.get_by_application_and_api(request.application_id, request.api_id)
-    if existing:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Subscription already exists for this application and API (status: {existing.status.value})",
-        )
-
-    # Look up PortalApplication to get keycloak_client_id (REQUIRED for OAuth2 flow)
+    # Authorize the application before disclosing whether a subscription exists.
     app_repo = PortalApplicationRepository(db)
     try:
         portal_app = await app_repo.get_by_id(UUID(request.application_id))
@@ -144,12 +147,27 @@ async def create_subscription(
             detail="Application not found. Please create an application first.",
         )
 
+    if portal_app.tenant_id != request.tenant_id:
+        raise HTTPException(status_code=403, detail="Access denied to this application")
+    if portal_app.owner_id != user.id and not _has_tenant_admin_access(user, request.tenant_id):
+        raise HTTPException(status_code=403, detail="Access denied to this application")
+
+    repo = SubscriptionRepository(db)
+
+    # Check for existing subscription
+    existing = await repo.get_by_application_and_api(request.application_id, request.api_id)
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Subscription already exists for this application and API (status: {existing.status.value})",
+        )
+
     if portal_app.security_profile == SecurityProfile.API_KEY:
         oauth_client_id = None
     elif not portal_app.keycloak_client_id:
         raise HTTPException(
             status_code=400,
-            detail="Application has no OAuth2 client configured. " "Please regenerate credentials in My Applications.",
+            detail="Application has no OAuth2 client configured. Please regenerate credentials in My Applications.",
         )
     else:
         oauth_client_id = portal_app.keycloak_client_id
@@ -172,9 +190,14 @@ async def create_subscription(
 
     try:
         subscription = await repo.create(subscription)
+        # No e-mail address or credential identifier in logs: the subscription
+        # id leads to the subscriber and the OAuth client.
         logger.info(
-            f"Created subscription {subscription.id} for app={request.application_name} "
-            f"api={request.api_name} user={user.email} oauth_client_id={oauth_client_id}"
+            "Created subscription %s for app=%s api=%s subscriber=%s",
+            subscription.id,
+            request.application_name,
+            request.api_name,
+            user.id,
         )
 
         # Emit webhook event (CAB-315)
@@ -288,7 +311,7 @@ async def list_my_subscriptions(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     environment: str | None = Query(None, description="Filter by environment"),
-    user: User = Depends(get_current_user),
+    user: User = Depends(_scoped_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -298,6 +321,7 @@ async def list_my_subscriptions(
     """
     repo = SubscriptionRepository(db)
 
+    tenant_id = decide_tenant_access(user, mode="global" if "cpi-admin" in user.roles else "filter")
     is_admin = bool({"cpi-admin", "tenant-admin"} & set(user.roles))
     db_status = SubscriptionStatus(status.value) if status else None
     subscriptions, total = await repo.list_by_subscriber(
@@ -307,6 +331,7 @@ async def list_my_subscriptions(
         page_size=page_size,
         environment=environment,
         is_admin=is_admin,
+        tenant_id=tenant_id,
     )
 
     return SubscriptionListResponse(
@@ -321,7 +346,7 @@ async def list_my_subscriptions(
 @router.get("/{subscription_id}", response_model=SubscriptionResponse)
 async def get_subscription(
     subscription_id: UUID,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_scoped_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Get subscription details by ID"""
@@ -331,8 +356,8 @@ async def get_subscription(
     if not subscription:
         raise HTTPException(status_code=404, detail="Subscription not found")
 
-    # Check access: subscriber or tenant admin
-    if subscription.subscriber_id != user.id and not _has_tenant_access(user, subscription.tenant_id):
+    # Authorize the object's tenant even when the subscriber matches.
+    if not _has_tenant_access(user, subscription.tenant_id):
         raise HTTPException(status_code=403, detail="Access denied")
 
     return SubscriptionResponse.model_validate(subscription)
@@ -341,7 +366,7 @@ async def get_subscription(
 @router.delete("/{subscription_id}", status_code=204)
 async def cancel_subscription(
     subscription_id: UUID,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_scoped_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -354,6 +379,8 @@ async def cancel_subscription(
 
     if not subscription:
         raise HTTPException(status_code=404, detail="Subscription not found")
+
+    decide_tenant_access(user, cast(str, subscription.tenant_id), mode="resource")
 
     # Only subscriber can cancel their own subscription
     if subscription.subscriber_id != user.id:
@@ -369,7 +396,7 @@ async def cancel_subscription(
         actor_id=user.id,
     )
 
-    logger.info(f"Subscription {subscription_id} cancelled by subscriber {user.email}")
+    logger.info("Subscription %s cancelled", subscription_id)
 
 
 # ============== Key Rotation Endpoint (CAB-314) ==============
@@ -380,7 +407,7 @@ async def rotate_api_key(
     subscription_id: UUID,
     response: Response,
     request: KeyRotationRequest = KeyRotationRequest(),
-    user: User = Depends(get_current_user),
+    user: User = Depends(_scoped_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -405,8 +432,8 @@ async def rotate_api_key(
     if not subscription:
         raise HTTPException(status_code=404, detail="Subscription not found")
 
-    # Check access: subscriber owns this subscription or is tenant admin
-    if subscription.subscriber_id != user.id and not _has_tenant_access(user, subscription.tenant_id):
+    # Authorize the object's tenant even when the subscriber matches.
+    if not _has_tenant_access(user, subscription.tenant_id):
         raise HTTPException(status_code=403, detail="Access denied")
 
     # Can only rotate active subscriptions
@@ -479,7 +506,7 @@ async def rotate_api_key(
 @router.get("/{subscription_id}/rotation-info", response_model=SubscriptionWithRotationInfo)
 async def get_subscription_rotation_info(
     subscription_id: UUID,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_scoped_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -494,7 +521,7 @@ async def get_subscription_rotation_info(
         raise HTTPException(status_code=404, detail="Subscription not found")
 
     # Check access
-    if subscription.subscriber_id != user.id and not _has_tenant_access(user, subscription.tenant_id):
+    if not _has_tenant_access(user, subscription.tenant_id):
         raise HTTPException(status_code=403, detail="Access denied")
 
     # Check if there's an active grace period
@@ -521,7 +548,7 @@ MAX_TTL_TOTAL_DAYS = 60
 async def extend_subscription_ttl(
     subscription_id: UUID,
     request: TTLExtendRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_scoped_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -627,7 +654,7 @@ async def list_tenant_subscriptions(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     environment: str | None = Query(None, description="Filter by environment"),
-    user: User = Depends(get_current_user),
+    user: User = Depends(_scoped_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -663,7 +690,7 @@ async def list_pending_subscriptions(
     tenant_id: str,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
-    user: User = Depends(get_current_user),
+    user: User = Depends(_scoped_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -696,7 +723,7 @@ async def approve_subscription(
     subscription_id: UUID,
     request: SubscriptionApprove,
     raw_request: Request,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_scoped_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -753,7 +780,7 @@ async def revoke_subscription(
     subscription_id: UUID,
     request: SubscriptionRevoke,
     raw_request: Request,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_scoped_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -780,7 +807,7 @@ async def revoke_subscription(
         actor_id=user.id,
     )
 
-    logger.info(f"Subscription {subscription_id} revoked by {user.email} " f"reason={request.reason}")
+    logger.info("Subscription %s revoked", subscription_id)
 
     # Emit webhook event (CAB-315)
     try:
@@ -801,7 +828,7 @@ async def revoke_subscription(
 async def suspend_subscription(
     subscription_id: UUID,
     raw_request: Request,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_scoped_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -831,7 +858,7 @@ async def suspend_subscription(
         actor_id=user.id,
     )
 
-    logger.info(f"Subscription {subscription_id} suspended by {user.email}")
+    logger.info("Subscription %s suspended", subscription_id)
 
     await emit_subscription_suspended(db, subscription)
 
@@ -843,7 +870,7 @@ async def suspend_subscription(
 async def reactivate_subscription(
     subscription_id: UUID,
     raw_request: Request,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_scoped_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -871,7 +898,7 @@ async def reactivate_subscription(
         actor_id=user.id,
     )
 
-    logger.info(f"Subscription {subscription_id} reactivated by {user.email}")
+    logger.info("Subscription %s reactivated", subscription_id)
 
     await emit_subscription_reactivated(db, subscription)
 
@@ -885,7 +912,7 @@ async def reactivate_subscription(
 async def reject_subscription(
     subscription_id: UUID,
     request: SubscriptionReject,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_scoped_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -913,7 +940,7 @@ async def reject_subscription(
         actor_id=user.id,
     )
 
-    logger.info(f"Subscription {subscription_id} rejected by {user.email} " f"reason={request.reason}")
+    logger.info("Subscription %s rejected", subscription_id)
 
     # Emit webhook event
     try:
@@ -928,7 +955,7 @@ async def reject_subscription(
 async def bulk_subscription_action(
     request: BulkSubscriptionAction,
     raw_request: Request,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_scoped_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -1003,7 +1030,7 @@ async def bulk_subscription_action(
 @router.get("/tenant/{tenant_id}/stats", response_model=SubscriptionStats)
 async def get_subscription_stats(
     tenant_id: str,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_scoped_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -1035,7 +1062,7 @@ class _ValidateKeyBody(BaseModel):
     api_key: str
 
 
-@router.post("/validate-key", deprecated=True)
+@router.post("/validate-key", deprecated=True, dependencies=[Depends(require_gateway_key)])
 async def validate_api_key(
     response: Response,
     body: _ValidateKeyBody | None = None,
@@ -1088,6 +1115,16 @@ async def validate_api_key(
                 f"Expires at: {subscription.previous_key_expires_at}"
             )
 
+    # Portal ``api_key`` applications hold the key themselves. The gateway sends no route,
+    # so the key must resolve to exactly one live subscription.
+    if not subscription:
+        portal_app = await PortalApplicationRepository(db).get_active_api_key_app(api_key_hash)
+        if portal_app is not None:
+            live = await repo.list_live_by_application(portal_app, limit=2)
+            if len(live) != 1:
+                raise HTTPException(status_code=403, detail="API key has no single active subscription")
+            subscription = live[0]
+
     if not subscription:
         raise HTTPException(status_code=401, detail="API key not found")
 
@@ -1100,17 +1137,23 @@ async def validate_api_key(
 
     now = datetime.utcnow()
 
-    if subscription.expires_at and now > subscription.expires_at:
+    if subscription.expires_at and now >= subscription.expires_at:
         raise HTTPException(status_code=403, detail="Subscription expired")
+
+    catalog_id = await CatalogRepository(db).get_catalog_id(
+        cast(str, subscription.tenant_id), cast(str, subscription.api_id)
+    )
 
     # Build result with grace period info
     result = {
         "valid": True,
         "subscription_id": str(subscription.id),
+        "expires_at": subscription.expires_at,
         "application_id": subscription.application_id,
         "application_name": subscription.application_name,
         "subscriber_id": subscription.subscriber_id,
-        "api_id": subscription.api_id,
+        # Gateway routes are keyed by catalog UUID; Portal subscriptions store the catalog api_id.
+        "api_id": str(catalog_id) if catalog_id else subscription.api_id,
         "api_name": subscription.api_name,
         "tenant_id": subscription.tenant_id,
         "plan_id": subscription.plan_id,
@@ -1129,7 +1172,11 @@ async def validate_api_key(
 # ============== OAuth2 Subscription Validation Endpoint (Gateway) ==============
 
 
-@router.post("/validate-subscription", response_model=SubscriptionValidateOAuthResponse)
+@router.post(
+    "/validate-subscription",
+    response_model=SubscriptionValidateOAuthResponse,
+    dependencies=[Depends(require_gateway_key)],
+)
 async def validate_subscription_oauth(
     body: SubscriptionValidateOAuthRequest,
     db: AsyncSession = Depends(get_db),
@@ -1151,7 +1198,7 @@ async def validate_subscription_oauth(
     from datetime import datetime
 
     now = datetime.utcnow()
-    if subscription.expires_at and now > subscription.expires_at:
+    if subscription.expires_at and now >= subscription.expires_at:
         raise HTTPException(status_code=403, detail="Subscription expired")
 
     # Look up security_profile from portal application
@@ -1172,6 +1219,8 @@ async def validate_subscription_oauth(
     return SubscriptionValidateOAuthResponse(
         valid=True,
         subscription_id=str(subscription.id),
+        oauth_client_id=subscription.oauth_client_id,
+        expires_at=subscription.expires_at,
         application_id=subscription.application_id,
         application_name=subscription.application_name,
         subscriber_id=subscription.subscriber_id,

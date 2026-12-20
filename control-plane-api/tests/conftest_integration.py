@@ -5,7 +5,7 @@ Requires DATABASE_URL environment variable pointing to a PostgreSQL instance.
 Used by tests marked with @pytest.mark.integration.
 
 Usage:
-    DATABASE_URL=postgresql+asyncpg://stoa_test:stoa_test@localhost:5432/stoa_test \
+    DATABASE_URL=postgresql+asyncpg://test_user:dummy-secret@localhost:5432/test_db \
       pytest -m integration -v
 """
 import os

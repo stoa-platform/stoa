@@ -58,10 +58,17 @@ const typeColors: Record<string, string> = {
   object: 'bg-neutral-100 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-300',
 };
 
+function requiredFieldsOf(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : [];
+}
+
 function PropertyRow({ name, property, isRequired, depth = 0 }: PropertyRowProps) {
   const [isExpanded, setIsExpanded] = useState(depth < 2);
   const hasChildren = property.type === 'object' && property.properties;
   const hasArrayItems = property.type === 'array' && property.items;
+  const requiredFields = requiredFieldsOf(
+    hasArrayItems ? property.items?.required : property.required
+  );
 
   const TypeIcon = typeIcons[property.type] || Code;
   const typeColor =
@@ -94,9 +101,9 @@ function PropertyRow({ name, property, isRequired, depth = 0 }: PropertyRowProps
         <div className="w-4 h-4 mt-0.5 flex-shrink-0">
           {hasChildren || hasArrayItems ? (
             isExpanded ? (
-              <ChevronDown className="h-4 w-4 text-neutral-400 dark:text-neutral-500" />
+              <ChevronDown className="h-4 w-4 text-muted" />
             ) : (
-              <ChevronRight className="h-4 w-4 text-neutral-400 dark:text-neutral-500" />
+              <ChevronRight className="h-4 w-4 text-muted" />
             )
           ) : (
             <span className="block w-1 h-1 bg-neutral-300 dark:bg-neutral-600 rounded-full mt-1.5 ml-1.5" />
@@ -204,7 +211,7 @@ function PropertyRow({ name, property, isRequired, depth = 0 }: PropertyRowProps
               key={childName}
               name={childName}
               property={childProp as MCPPropertySchema}
-              isRequired={false}
+              isRequired={requiredFields.includes(childName)}
               depth={depth + 1}
             />
           ))}
@@ -221,7 +228,7 @@ function PropertyRow({ name, property, isRequired, depth = 0 }: PropertyRowProps
                 key={childName}
                 name={childName}
                 property={childProp as MCPPropertySchema}
-                isRequired={false}
+                isRequired={requiredFields.includes(childName)}
                 depth={depth + 1}
               />
             ))
@@ -255,8 +262,8 @@ export function SchemaViewer({
       await navigator.clipboard.writeText(JSON.stringify(schema, null, 2));
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch (err) {
-      console.error('Failed to copy schema:', err);
+    } catch {
+      console.error('Failed to copy schema');
     }
   };
 
@@ -273,7 +280,7 @@ export function SchemaViewer({
     );
   }
 
-  const requiredFields = schema.required || [];
+  const requiredFields = requiredFieldsOf(schema.required);
   const properties = schema.properties || {};
   const propertyCount = Object.keys(properties).length;
   const requiredCount = requiredFields.length;

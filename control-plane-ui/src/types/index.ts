@@ -103,11 +103,7 @@ export type Application = Schemas['ApplicationResponse'] & {
 };
 
 export type SecurityProfile =
-  | 'api_key'
-  | 'oauth2_public'
-  | 'oauth2_confidential'
-  | 'fapi_baseline'
-  | 'fapi_advanced';
+  'api_key' | 'oauth2_public' | 'oauth2_confidential' | 'fapi_baseline' | 'fapi_advanced';
 
 export interface ApplicationCreate {
   name: string;
@@ -652,12 +648,7 @@ export interface APITransactionStats {
 export type ComponentHealth = 'healthy' | 'degraded' | 'unhealthy' | 'unknown';
 export type GitOpsSyncStatus = 'Synced' | 'OutOfSync' | 'Unknown' | 'NotFound' | 'Error';
 export type GitOpsHealthStatus =
-  | 'Healthy'
-  | 'Degraded'
-  | 'Progressing'
-  | 'Suspended'
-  | 'Missing'
-  | 'Unknown';
+  'Healthy' | 'Degraded' | 'Progressing' | 'Suspended' | 'Missing' | 'Unknown';
 export type PlatformEventSeverity = 'info' | 'warning' | 'error';
 
 export interface ComponentStatus {
@@ -722,6 +713,8 @@ export interface ApplicationDiffResponse {
 // External MCP Server Types
 // =============================================================================
 
+export const MASKED_CONNECTOR_VALUE = '********';
+
 export type ExternalMCPTransport = 'sse' | 'http' | 'websocket';
 export type ExternalMCPAuthType = 'none' | 'api_key' | 'bearer_token' | 'oauth2';
 export type ExternalMCPHealthStatus = 'unknown' | 'healthy' | 'degraded' | 'unhealthy';
@@ -746,6 +739,7 @@ export interface ExternalMCPServer {
   base_url: string;
   transport: ExternalMCPTransport;
   auth_type: ExternalMCPAuthType;
+  has_credentials?: boolean;
   tool_prefix?: string;
   enabled: boolean;
   is_platform?: boolean;
@@ -1059,12 +1053,7 @@ export type GatewayType =
 export type GatewayMode = 'edge-mcp' | 'sidecar' | 'proxy' | 'shadow' | 'connect';
 export type GatewayInstanceStatus = 'online' | 'offline' | 'degraded' | 'maintenance';
 export type DeploymentSyncStatus =
-  | 'pending'
-  | 'syncing'
-  | 'synced'
-  | 'drifted'
-  | 'error'
-  | 'deleting';
+  'pending' | 'syncing' | 'synced' | 'drifted' | 'error' | 'deleting';
 
 // ---- GatewayInstance --------------------------------------------------------
 // Wire = `Schemas['GatewayInstanceResponse']`. Post-CAB-2159 the backend
@@ -1317,17 +1306,7 @@ export interface PaginatedGatewayDeployments {
   page_size: number;
 }
 
-// UI summary types for platform dashboards. The backend endpoints
-// (`/v1/admin/gateways/health-summary`, `/v1/admin/gateways/modes/stats`)
-// are not yet modelled as canonical schemas (returns `unknown`); tracked in
-// BACKEND-GAPS-CAB-2159.md §BUG-9.
-export interface GatewayHealthSummary {
-  online: number;
-  offline: number;
-  degraded: number;
-  maintenance: number;
-  total: number;
-}
+export type GatewayHealthSummary = Schemas['GatewayHealthSummaryResponse'];
 
 export interface GatewayModeStats {
   modes: Array<{
@@ -1345,13 +1324,7 @@ export interface GatewayModeStats {
 // =============================================================================
 
 export type PolicyType =
-  | 'cors'
-  | 'rate_limit'
-  | 'jwt_validation'
-  | 'ip_filter'
-  | 'logging'
-  | 'caching'
-  | 'transform';
+  'cors' | 'rate_limit' | 'jwt_validation' | 'ip_filter' | 'logging' | 'caching' | 'transform';
 export type PolicyScope = 'api' | 'gateway' | 'tenant';
 
 export interface GatewayPolicy {
@@ -1443,10 +1416,7 @@ export type GuardrailsState =
   | 'stale_data';
 
 export type GuardrailsStaleReason =
-  | 'prom_unreachable'
-  | 'scrape_gap'
-  | 'producer_absent'
-  | 'stale_unknown';
+  'prom_unreachable' | 'scrape_gap' | 'producer_absent' | 'stale_unknown';
 
 export type GuardrailKey = 'pii' | 'injection' | 'prompt_guard' | 'content_filter' | 'rate_limit';
 
@@ -1470,71 +1440,12 @@ export type GuardrailsMetricField =
   | 'content_filter_blocks'
   | 'rate_limit_blocks';
 
-// CAB-2164 local wrapper: guardrails event stream consumed by
-// `GuardrailsDashboard.tsx`. Backend does not publish a canonical schema —
-// these fields reflect the observed runtime contract.
-export interface GatewayGuardrailsEvent {
-  timestamp: string;
-  trace_id: string;
-  span_id: string;
-  tool: string;
-  action: string;
-  reason: string;
-  [key: string]: unknown;
-}
-
-export interface GatewayGuardrailsResponse {
-  events: GatewayGuardrailsEvent[];
-  total: number;
-  // TODO(WAVE-2): replace with Schemas['...'] once backend exposes a canonical
-  // guardrails-events schema (see BACKEND-GAPS-CAB-2159.md §BUG-6).
-  [key: string]: unknown;
-}
-
-// CAB-2164 local wrapper: per-instance metrics mirror the aggregate health
-// slice but for a single gateway. Backend endpoint is not yet modelled as a
-// canonical schema.
-export interface GatewayInstanceMetrics {
-  gateway_id: string;
-  requests_total?: number;
-  errors_total?: number;
-  latency_p50_ms?: number;
-  latency_p95_ms?: number;
-  latency_p99_ms?: number;
-  // TODO(WAVE-2): replace with Schemas['GatewayInstanceMetrics'] once backend
-  // exposes a canonical schema (see BACKEND-GAPS-CAB-2159.md §BUG-7).
-  [key: string]: unknown;
-}
-
-// CAB-2164 local wrapper: deployment status summary for admin dashboard.
-// Backend returns a status breakdown aggregated across all deployments.
-export interface DeploymentStatusSummary {
-  total: number;
-  synced: number;
-  pending: number;
-  syncing: number;
-  drifted: number;
-  error: number;
-  deleting: number;
-  // TODO(WAVE-2): replace with Schemas['DeploymentStatusSummary'] once backend
-  // exposes a canonical schema (see BACKEND-GAPS-CAB-2159.md §BUG-8).
-  [key: string]: unknown;
-}
-
 // Workflow Engine types (CAB-593)
 export type WorkflowType =
-  | 'user_registration'
-  | 'consumer_registration'
-  | 'tenant_owner_onboarding';
+  'user_registration' | 'consumer_registration' | 'tenant_owner_onboarding';
 export type WorkflowMode = 'auto' | 'manual' | 'approval_chain';
 export type WorkflowStatus =
-  | 'pending'
-  | 'in_progress'
-  | 'approved'
-  | 'rejected'
-  | 'provisioning'
-  | 'completed'
-  | 'failed';
+  'pending' | 'in_progress' | 'approved' | 'rejected' | 'provisioning' | 'completed' | 'failed';
 export type Sector = 'fintech' | 'startup' | 'enterprise';
 export type StepAction = 'approved' | 'rejected' | 'skipped';
 
@@ -1781,12 +1692,7 @@ export interface ConnectorCatalogResponse {
 // ============== Subscription Management (CAB-1635) ==============
 
 export type SubscriptionStatus =
-  | 'pending'
-  | 'active'
-  | 'suspended'
-  | 'revoked'
-  | 'expired'
-  | 'rejected';
+  'pending' | 'active' | 'suspended' | 'revoked' | 'expired' | 'rejected';
 
 export interface Subscription {
   id: string;

@@ -18,7 +18,8 @@ spec:
   restartPolicy: Never
   containers:
     - name: test
-      image: curlimages/curl:8.7.1
+      image: curlimages/curl:8.7.1@sha256:25d29daeb9b14b89e2fa8cc17c70e4b188bca1466086907c2d9a4b56b59d8e21
+      imagePullPolicy: {{ .Values.testConnection.pullPolicy | default "IfNotPresent" }}
       command: ["/bin/sh", "-c"]
       args:
         - |
@@ -54,7 +55,7 @@ spec:
 
           # Keycloak (if accessible in-cluster)
           check "Keycloak health" \
-            "http://keycloak-http.{{ .Release.Namespace }}.svc.cluster.local:80/health/ready" || true
+            "{{ include "stoa-platform.keycloakInternalUrl" . }}/health/ready" || true
 
           echo ""
           echo "Results: ${PASS} passed, ${FAIL} failed"

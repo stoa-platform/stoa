@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { createAuthMock, renderWithProviders } from '../../test/helpers';
 import { useAuth } from '../../contexts/AuthContext';
 import type { PersonaRole } from '../../test/helpers';
@@ -58,6 +58,23 @@ describe('UsageDashboard', () => {
   it('renders period selector with default option', async () => {
     renderWithProviders(<UsageDashboard />);
     expect(await screen.findByText('Last 7 days')).toBeInTheDocument();
+  });
+
+  it('refetches usage and history with the selected period and grouping', async () => {
+    renderWithProviders(<UsageDashboard />);
+    const weekSelector = await screen.findByRole('combobox', { name: 'Period' });
+    expect(weekSelector).toHaveValue('week');
+
+    fireEvent.change(weekSelector, { target: { value: 'day' } });
+    const daySelector = await screen.findByRole('combobox', { name: 'Period' });
+    expect(daySelector).toHaveValue('day');
+    expect(mockGetMyUsage).toHaveBeenLastCalledWith({ period: 'day' });
+    expect(mockGetUsageHistory).toHaveBeenLastCalledWith({ period: 'day', groupBy: 'hour' });
+
+    fireEvent.change(daySelector, { target: { value: 'month' } });
+    expect(await screen.findByRole('combobox', { name: 'Period' })).toHaveValue('month');
+    expect(mockGetMyUsage).toHaveBeenLastCalledWith({ period: 'month' });
+    expect(mockGetUsageHistory).toHaveBeenLastCalledWith({ period: 'month', groupBy: 'day' });
   });
 
   it('renders stats cards', async () => {

@@ -1,4 +1,4 @@
-FROM golang:1.22-alpine AS builder
+FROM golang:1.27-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS builder
 
 RUN apk add --no-cache git ca-certificates
 
@@ -10,7 +10,8 @@ COPY . .
 RUN CGO_ENABLED=0 go build -ldflags "-s -w -X main.Version=dev -X main.Commit=$(git rev-parse --short HEAD 2>/dev/null || echo none)" \
     -o /stoa-connect ./cmd/stoa-connect
 
-FROM alpine:3.19
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+COPY LICENSE NOTICE /usr/share/licenses/stoa/
 RUN apk add --no-cache ca-certificates curl
 COPY --from=builder /stoa-connect /usr/local/bin/stoa-connect
 ENTRYPOINT ["/usr/local/bin/stoa-connect"]

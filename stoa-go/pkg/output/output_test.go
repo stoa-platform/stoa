@@ -3,6 +3,9 @@
 package output
 
 import (
+	"encoding/json"
+	"errors"
+	"slices"
 	"testing"
 )
 
@@ -133,6 +136,42 @@ func TestPrinterPrintJSONError(t *testing.T) {
 	err := printer.PrintJSON(invalidData)
 	if err == nil {
 		t.Error("PrintJSON() error = nil, want error for unmarshalable data")
+	}
+}
+
+// regression for CAB-2931
+func TestPrinterPrintPropagatesJSONMarshalError(t *testing.T) {
+	printer := NewPrinter(FormatJSON)
+	err := printer.Print(make(chan int), nil, nil, nil)
+
+	var unsupportedType *json.UnsupportedTypeError
+	if !errors.As(err, &unsupportedType) {
+		t.Fatalf("Print() error = %v, want *json.UnsupportedTypeError", err)
+	}
+}
+
+// regression for CAB-2941
+func TestPrinterPrintWideUsesWideRowFormatter(t *testing.T) {
+	printer := NewPrinter(FormatWide)
+	rows := []any{"bravo", "alpha", "charlie"}
+	standardCalls := 0
+	var wideCalls []any
+
+	err := printer.Print(rows, []string{"Name"}, func(row any) []string {
+		standardCalls++
+		return []string{row.(string)}
+	}, func(row any) []string {
+		wideCalls = append(wideCalls, row)
+		return []string{row.(string)}
+	})
+	if err != nil {
+		t.Fatalf("Print() error = %v, want nil", err)
+	}
+	if standardCalls != 0 {
+		t.Errorf("standard formatter called %d times, want 0", standardCalls)
+	}
+	if want := []any{"bravo", "alpha", "charlie"}; !slices.Equal(wideCalls, want) {
+		t.Errorf("wide formatter calls = %v, want %v", wideCalls, want)
 	}
 }
 

@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0  # Need full history for tag detection
 
@@ -46,7 +46,7 @@ jobs:
 
       - name: Install Helm
         if: steps.check_tag.outputs.exists == 'false'
-        uses: azure/setup-helm@v5
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.14.0
 
@@ -57,7 +57,11 @@ jobs:
       - name: Package chart
         if: steps.check_tag.outputs.exists == 'false'
         run: |
+          python3 -B scripts/ci/release_legal.py --dest charts/stoa-platform
           helm package charts/stoa-platform --destination /tmp/helm-release/
+          for archive in /tmp/helm-release/stoa-platform-*.tgz; do
+            python3 -B scripts/ci/release_legal.py --archive "$archive"
+          done
           echo "Package contents:"
           ls -la /tmp/helm-release/
 

@@ -3,9 +3,10 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ReactNode } from 'react';
+import { mockAPI } from '../test/helpers';
 import {
   useAPIs,
   useAPI,
@@ -85,6 +86,33 @@ describe('useAPIs', () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
     expect(apiCatalogService.listAPIs).toHaveBeenCalledWith(params);
+  });
+
+  it('reports a refetch error while retaining the last successful catalog page', async () => {
+    const catalogPage = {
+      items: [mockAPI()],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+    };
+    const refetchError = new Error('Catalog refresh failed');
+    vi.mocked(apiCatalogService.listAPIs)
+      .mockResolvedValueOnce(catalogPage)
+      .mockRejectedValueOnce(refetchError);
+
+    const { result } = renderHook(() => useAPIs(), { wrapper: createWrapper() });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data).toEqual(catalogPage);
+
+    await act(async () => {
+      await result.current.refetch();
+    });
+
+    await waitFor(() => expect(result.current.isRefetchError).toBe(true));
+    expect(result.current.error).toBe(refetchError);
+    expect(result.current.data).toEqual(catalogPage);
   });
 });
 

@@ -71,12 +71,15 @@ export function BackendApisList() {
     return items;
   }, [data?.items, searchTerm, statusFilter]);
 
-  const paginatedApis = useMemo(() => {
-    const start = (page - 1) * PAGE_SIZE;
-    return filteredApis.slice(start, start + PAGE_SIZE);
-  }, [filteredApis, page]);
-
   const totalPages = Math.max(1, Math.ceil(filteredApis.length / PAGE_SIZE));
+  const effectivePage = Math.min(page, totalPages);
+
+  if (page > totalPages) {
+    setPage(effectivePage);
+  }
+
+  const start = (effectivePage - 1) * PAGE_SIZE;
+  const paginatedApis = filteredApis.slice(start, start + PAGE_SIZE);
 
   const handleToggleStatus = useCallback(
     async (api: BackendApi) => {
@@ -166,8 +169,9 @@ export function BackendApisList() {
       {/* Filters */}
       <div className="flex gap-4">
         <div className="relative flex-1 max-w-sm">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-neutral-400" />
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted" />
           <input
+            aria-label="Search APIs..."
             type="text"
             placeholder="Search APIs..."
             value={searchTerm}
@@ -179,6 +183,7 @@ export function BackendApisList() {
           />
         </div>
         <select
+          aria-label="Status"
           value={statusFilter}
           onChange={(e) => {
             setStatusFilter(e.target.value);
@@ -308,18 +313,18 @@ export function BackendApisList() {
               </span>
               <div className="flex gap-2">
                 <button
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  disabled={page <= 1}
+                  onClick={() => setPage(Math.max(1, effectivePage - 1))}
+                  disabled={effectivePage <= 1}
                   className="px-3 py-1 text-sm border rounded disabled:opacity-50 dark:border-neutral-600 dark:text-neutral-300"
                 >
                   Previous
                 </button>
                 <span className="px-3 py-1 text-sm text-neutral-500 dark:text-neutral-400">
-                  {page} / {totalPages}
+                  {effectivePage} / {totalPages}
                 </span>
                 <button
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  disabled={page >= totalPages}
+                  onClick={() => setPage(Math.min(totalPages, effectivePage + 1))}
+                  disabled={effectivePage >= totalPages}
                   className="px-3 py-1 text-sm border rounded disabled:opacity-50 dark:border-neutral-600 dark:text-neutral-300"
                 >
                   Next

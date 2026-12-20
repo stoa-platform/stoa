@@ -16,6 +16,19 @@ export interface ListGatewaysParams {
   status?: string;
 }
 
+function logGatewayError(context: string, error: unknown): void {
+  const status =
+    typeof error === 'object' && error !== null
+      ? ((error as { response?: { status?: unknown }; status?: unknown }).response?.status ??
+        (error as { status?: unknown }).status)
+      : undefined;
+  if (typeof status === 'number') {
+    console.error(context, status);
+  } else {
+    console.error(context);
+  }
+}
+
 export const gatewaysService = {
   listGateways: async (params?: ListGatewaysParams): Promise<GatewayInstancesResponse> => {
     try {
@@ -30,7 +43,7 @@ export const gatewaysService = {
       });
       return response.data;
     } catch (error) {
-      console.error('Failed to fetch gateways:', error);
+      logGatewayError('Failed to fetch gateways', error);
       return { items: [], total: 0, page: 1, page_size: 20 };
     }
   },
@@ -40,7 +53,7 @@ export const gatewaysService = {
       const response = await apiClient.get<GatewayInstance>(`/v1/admin/gateways/${id}`);
       return response.data;
     } catch (error) {
-      console.error(`Failed to fetch gateway ${id}:`, error);
+      logGatewayError('Failed to fetch gateway', error);
       return null;
     }
   },
@@ -50,7 +63,7 @@ export const gatewaysService = {
       const response = await apiClient.get<GatewayModeStats[]>('/v1/admin/gateways/modes/stats');
       return response.data;
     } catch (error) {
-      console.error('Failed to fetch mode stats:', error);
+      logGatewayError('Failed to fetch mode stats', error);
       return [];
     }
   },
@@ -60,7 +73,7 @@ export const gatewaysService = {
       await apiClient.post(`/v1/admin/gateways/${id}/health`);
       return true;
     } catch (error) {
-      console.error(`Failed to trigger health check for gateway ${id}:`, error);
+      logGatewayError('Failed to trigger health check for gateway', error);
       return false;
     }
   },

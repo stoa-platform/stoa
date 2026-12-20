@@ -150,6 +150,7 @@ class DiagnosticService:
             tls_start = time.monotonic()
             try:
                 ctx = ssl.create_default_context()
+                ctx.minimum_version = ssl.TLSVersion.TLSv1_2  # no TLS 1.0/1.1
                 with socket.create_connection((host, port), timeout=5) as raw_sock:
                     ctx.wrap_socket(raw_sock, server_hostname=host)
                 tls_ms = (time.monotonic() - tls_start) * 1000
@@ -231,7 +232,7 @@ class DiagnosticService:
                     tenant_id=tenant_id,
                     gateway_id=gateway_id,
                     root_causes=causes,
-                    timing=TimingBreakdown(total_ms=float(log.duration_ms) if log.duration_ms else None),
+                    timing=TimingBreakdown(total_ms=float(log.duration_ms) if log.duration_ms is not None else None),
                     request_summary=self._build_request_summary(log),
                     error_count=1,
                     time_range_minutes=0,
@@ -327,6 +328,7 @@ class DiagnosticService:
                     hops.append(HopInfo(protocol=protocol, pseudonym=pseudonym))
 
         # Parse X-Stoa-Timing for gateway timing info
+        timing_hops = 0
         timing_header = resp.headers.get("x-stoa-timing", "")
         if timing_header:
             for part in timing_header.split(";"):
@@ -334,6 +336,7 @@ class DiagnosticService:
                     try:
                         hop_count = int(part.split("=")[1])
                         if hop_count > 0 and not hops:
+                            timing_hops = hop_count
                             intermediaries.append(f"detected:{hop_count} hops (from X-Stoa-Timing)")
                     except (ValueError, IndexError):
                         pass
@@ -343,7 +346,7 @@ class DiagnosticService:
 
         return NetworkPath(
             hops=hops,
-            total_hops=len(hops),
+            total_hops=len(hops) or timing_hops,
             detected_intermediaries=[h.pseudonym for h in hops] + intermediaries,
             total_latency_ms=round(total_latency_ms, 2),
         )
@@ -407,7 +410,7 @@ class DiagnosticService:
             )
 
         if category == ErrorCategory.TIMEOUT:
-            duration_info = f" (duration: {log.duration_ms}ms)" if log.duration_ms else ""
+            duration_info = f" (duration: {log.duration_ms}ms)" if log.duration_ms is not None else ""
             return RootCause(
                 category=DiagnosticCategory.CONNECTIVITY,
                 confidence=0.8,
@@ -493,7 +496,7 @@ class DiagnosticService:
             )
 
         if status == 504:
-            duration_info = f" (duration: {log.duration_ms}ms)" if log.duration_ms else ""
+            duration_info = f" (duration: {log.duration_ms}ms)" if log.duration_ms is not None else ""
             return RootCause(
                 category=DiagnosticCategory.CONNECTIVITY,
                 confidence=0.8,
@@ -524,7 +527,7 @@ class DiagnosticService:
 
     def _aggregate_timing(self, logs: list[ExecutionLog]) -> TimingBreakdown:
         """Aggregate timing from execution logs."""
-        durations = [log.duration_ms for log in logs if log.duration_ms]
+        durations = [log.duration_ms for log in logs if log.duration_ms is not None]
         if not durations:
             return TimingBreakdown()
         avg_ms = sum(durations) / len(durations)

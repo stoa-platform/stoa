@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -36,9 +37,12 @@ def parse_openapi_contract(spec: str | dict[str, Any] | None) -> dict[str, Any] 
         if not spec.strip():
             return None
         try:
-            parsed = json.loads(spec) if spec.lstrip().startswith("{") else yaml.safe_load(spec)
-        except (json.JSONDecodeError, yaml.YAMLError) as exc:
-            raise ApiLifecycleValidationError(f"Invalid OpenAPI spec: unable to parse: {exc}") from exc
+            parsed = json.loads(spec)
+        except json.JSONDecodeError:
+            try:
+                parsed = yaml.safe_load(spec)
+            except yaml.YAMLError as exc:
+                raise ApiLifecycleValidationError(f"Invalid OpenAPI spec: unable to parse: {exc}") from exc
     else:
         raise ApiLifecycleValidationError("Invalid OpenAPI spec: expected a JSON/YAML string or object")
 
@@ -95,12 +99,12 @@ def _validate_spec_version(spec: dict[str, Any]) -> tuple[str, str]:
     swagger_version = spec.get("swagger")
     if openapi_version:
         version = str(openapi_version)
-        if not version.startswith("3"):
+        if not re.fullmatch(r"3\.[0-9]+\.[0-9]+", version):
             _invalid("openapi_version_unsupported", f"Unsupported OpenAPI version: {version}. Supported: 3.x")
         return "openapi", version
     if swagger_version:
         version = str(swagger_version)
-        if not version.startswith("2"):
+        if version != "2.0":
             _invalid("swagger_version_unsupported", f"Unsupported Swagger version: {version}. Supported: 2.0")
         return "swagger", version
     _invalid("openapi_version_missing", "OpenAPI spec must declare 'openapi' or 'swagger'")
@@ -115,6 +119,8 @@ def _validate_paths(paths: dict[str, Any]) -> int:
             _invalid("openapi_path_item_invalid", f"OpenAPI path item must be an object: {path}")
 
         for method, operation in path_item.items():
+            if not isinstance(method, str):
+                _invalid("openapi_operation_invalid", f"Invalid operation key: {path}")
             if method.lower() not in HTTP_METHODS:
                 continue
             operation_count += 1

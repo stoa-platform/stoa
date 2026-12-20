@@ -2,17 +2,18 @@
 UAC Transformer — OpenAPI to UAC Contract conversion.
 
 Fetches an OpenAPI spec from a URL, extracts paths/methods/operationIds/schemas,
-and generates a UacContractSpec. Includes SSRF blocklist for URL fetching.
+and generates a UacContractSpec. Pins OpenAPI requests to a validated address.
 """
 
 import hashlib
-import ipaddress
 import logging
+import unicodedata
 from urllib.parse import urlparse
 
 import httpx
 
 from src.schemas.uac import UacClassification, UacContractSpec, UacEndpointSpec
+from src.services import outbound_url
 
 logger = logging.getLogger(__name__)
 
@@ -32,15 +33,14 @@ def is_blocked_url(url: str) -> bool:
         return True
 
     host = parsed.hostname
-    if not host:
+    if not host or parsed.scheme not in {"http", "https"} or parsed.username is not None:
         return True
 
     if host in _BLOCKED_HOSTS:
         return True
 
     try:
-        ip = ipaddress.ip_address(host)
-        return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified
+        return not outbound_url._is_public_ip(host)
     except ValueError:
         # Not an IP — hostname is allowed (DNS resolves at request time)
         pass
@@ -62,14 +62,30 @@ async def fetch_openapi_spec(url: str, timeout: float = 30.0) -> dict:
         ValueError: If URL is blocked (SSRF) or spec is invalid.
         httpx.HTTPError: If the fetch fails.
     """
-    if is_blocked_url(url):
-        raise ValueError(f"URL blocked by SSRF policy: {url}")
-
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(
+        timeout=timeout,
+        trust_env=False,
+        follow_redirects=False,
+        event_hooks={"request": [outbound_url.pin_outbound_request]},
+    ) as client:
         resp = await client.get(url)
         resp.raise_for_status()
         result: dict = resp.json()
         return result
+
+
+async def fetch_contract_spec(url: str, tenant_id: str) -> UacContractSpec:
+    """Check each distinct backend origin before passing endpoints to tool generation."""
+    document = await fetch_openapi_spec(url)
+    spec = transform_openapi_to_uac(document, tenant_id=tenant_id, source_spec_url=url)
+    checked = set()
+    for endpoint in spec.endpoints:
+        target = httpx.URL(endpoint.backend_url)
+        origin = (target.scheme, target.userinfo, target.netloc)
+        if origin not in checked:
+            await outbound_url.ensure_public_http_url(str(target))
+            checked.add(origin)
+    return spec
 
 
 def transform_openapi_to_uac(
@@ -113,6 +129,10 @@ def transform_openapi_to_uac(
         if not backend_base_url:
             backend_base_url = ""
 
+    # Offline conversion can reject unsafe literals without resolving names.
+    if backend_base_url and is_blocked_url(backend_base_url):
+        raise outbound_url.UnsafeOutboundURLError("Invalid contract backend")
+
     # Extract endpoints from paths
     endpoints = _extract_endpoints(openapi_spec, backend_base_url)
 
@@ -140,16 +160,22 @@ def _title_to_name(title: str) -> str:
 
     E.g., "Payment Service API" -> "payment-service-api"
     """
-    name = title.lower().strip()
-    # Replace non-alphanumeric chars with hyphens
+    title = title.strip()
+    name = unicodedata.normalize("NFD", title.lower())
     result = []
     for ch in name:
-        if ch.isalnum():
+        if unicodedata.category(ch) == "Mn":
+            continue
+        if ch.isascii() and ch.isalnum():
             result.append(ch)
         elif result and result[-1] != "-":
             result.append("-")
 
     cleaned = "".join(result).strip("-")
+    if not cleaned and len(title) > 1 and any(ch.isalnum() for ch in title):
+        digest = hashlib.sha256(name.encode("utf-8")).hexdigest()
+        return f"unnamed-api-{digest[:12]}"
+
     # Ensure at least 2 chars for regex pattern
     if len(cleaned) < 2:
         cleaned = cleaned + "-api" if cleaned else "unnamed-api"

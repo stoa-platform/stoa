@@ -5,7 +5,7 @@
 //! Supports JSON-RPC batch requests (array of requests).
 
 use axum::{
-    body::Bytes,
+    body::{to_bytes, Bytes},
     extract::{Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{sse::Event, IntoResponse, Response, Sse},
@@ -17,14 +17,19 @@ use serde_json::{json, Value};
 use std::{convert::Infallible, time::Duration};
 use tokio::sync::mpsc;
 use tokio_stream::{wrappers::ReceiverStream, StreamExt};
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info};
 use uuid::Uuid;
 
-use crate::mcp::session::Session;
+use crate::mcp::handlers::{
+    extract_auth_context, list_permitted_tools, AuthContext, AuthError, JournalUnavailable,
+    ToolsCallRequest, DECISION_HEADER,
+};
+use crate::mcp::resources::read_permitted_tool_resource;
+use crate::mcp::session::{Session, SessionOwner};
 use crate::mcp::tools::ToolContext;
 use crate::metrics;
 use crate::optimization::{OptimizationSettings, TokenOptimizer};
-use crate::state::{AppState, PolicyCallerCtx};
+use crate::state::AppState;
 
 // ============================================
 // JSON-RPC Types
@@ -57,7 +62,18 @@ pub struct JsonRpcError {
     pub data: Option<Value>,
 }
 
+const JOURNAL_UNAVAILABLE: i32 = -32053;
+
 impl JsonRpcResponse {
+    fn decision_header(&self) -> Option<axum::http::HeaderValue> {
+        let meta = self
+            .result
+            .as_ref()
+            .and_then(|r| r.get("_meta"))
+            .or_else(|| self.error.as_ref()?.data.as_ref())?;
+        meta.get("decision_id")?.as_str()?.parse().ok()
+    }
+
     pub fn success(id: Option<Value>, result: Value) -> Self {
         Self {
             jsonrpc: "2.0".to_string(),
@@ -88,27 +104,40 @@ pub const METHOD_NOT_FOUND: i32 = -32601;
 pub const INVALID_PARAMS: i32 = -32602;
 pub const INTERNAL_ERROR: i32 = -32603;
 
-/// JSON-RPC methods that are part of the MCP capability-negotiation /
-/// discovery surface. MCP clients (claude.ai, MCP Inspector, claude-code)
-/// call these right after `initialize` — before any OAuth flow has
-/// attached a Bearer token — so 401-ing them breaks the whole handshake
-/// even when the server later advertises OAuth on protected operations.
-///
-/// CAB-2121: tightened to the bare handshake surface only. `tools/list`,
-/// `resources/*`, `prompts/*`, `completion/complete`, `roots/list`, and
-/// `logging/setLevel` were removed because they leak tool/resource
-/// inventory to anonymous callers over Streamable HTTP (`POST /mcp`) —
-/// the REST equivalents (`/mcp/tools/list`, `/mcp/v1/tools`, …) are
-/// JWT-gated by the router-level `mcp_jwt_required` middleware.
-///
-/// `notifications/*` are fire-and-forget client messages with no response
-/// body, equally safe to accept anonymously.
-const PUBLIC_METHODS: &[&str] = &[
-    "initialize",
-    "ping",
-    "notifications/initialized",
-    "notifications/cancelled",
-];
+// Anonymous handshake is stateless; tenant sessions require verified identity.
+
+fn rpc_auth_failure(error: AuthError, id: Option<Value>) -> Response {
+    let (status, message) = error;
+    let mut response = (status, Json(JsonRpcResponse::error(id, -32001, message))).into_response();
+    if status == StatusCode::UNAUTHORIZED {
+        response.headers_mut().insert(
+            "WWW-Authenticate",
+            axum::http::HeaderValue::from_static(
+                r#"Bearer resource_metadata="/.well-known/oauth-protected-resource""#,
+            ),
+        );
+    }
+    response
+}
+
+fn identity_context(auth: AuthContext) -> ToolContext {
+    ToolContext {
+        tenant_id: auth.tenant_id,
+        user_id: auth.user_id,
+        user_email: auth.user_email,
+        request_id: Uuid::new_v4().to_string(),
+        roles: auth.roles,
+        scopes: auth.scopes,
+        raw_token: auth.raw_token,
+        admin_authorization: auth.admin_authorization,
+        sub_account_id: auth.sub_account_id,
+        master_account_id: auth.master_account_id,
+        skill_instructions: None,
+        progress_token: None,
+        consumer_id: auth.consumer_id,
+        from_control_plane: false,
+    }
+}
 
 // ============================================
 // MCP Protocol Version Negotiation (2025-11-25)
@@ -179,8 +208,25 @@ pub struct SseQueryParams {
 /// - SSE stream for streaming responses
 pub async fn handle_sse_post(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    mut headers: HeaderMap,
     Query(params): Query<SseQueryParams>,
+    body: Bytes,
+) -> Response {
+    let request_id = crate::mcp::handlers::request_id(&headers);
+    if let Ok(value) = request_id.parse() {
+        headers.insert("x-request-id", value);
+    }
+    let mut response = handle_sse_post_inner(state, headers, params, body).await;
+    if let Ok(value) = request_id.parse() {
+        response.headers_mut().insert("x-request-id", value);
+    }
+    response
+}
+
+async fn handle_sse_post_inner(
+    state: AppState,
+    headers: HeaderMap,
+    params: SseQueryParams,
     body: Bytes,
 ) -> Response {
     // === Phase 5: Batch Request Detection (MCP 2025-03-26) ===
@@ -215,7 +261,7 @@ pub async fn handle_sse_post(
         }
     };
 
-    let request_id = Uuid::new_v4().to_string();
+    let request_id = crate::mcp::handlers::request_id(&headers);
     debug!(
         request_id = %request_id,
         method = %request.method,
@@ -233,140 +279,48 @@ pub async fn handle_sse_post(
         .into_response();
     }
 
-    // === OAuth 2.1 Auth Challenge (RFC 9728) ===
-    // Public methods = the MCP capability-negotiation / discovery surface;
-    // see `PUBLIC_METHODS` for the rationale. Tool invocation is gated by
-    // the UAC / OPA layer in `handle_tools_call`, not here.
-    let has_auth = headers.get(header::AUTHORIZATION).is_some();
-
-    if !PUBLIC_METHODS.contains(&request.method.as_str()) && !has_auth {
-        debug!(
-            method = %request.method,
-            "Unauthenticated request to protected method — returning 401"
-        );
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(
-                "WWW-Authenticate",
-                r#"Bearer resource_metadata="/.well-known/oauth-protected-resource""#,
-            )],
-            Json(JsonRpcResponse::error(
-                request.id,
-                -32001,
-                "Authentication required",
-            )),
-        )
-            .into_response();
-    }
-
-    // === JWT Validation & Identity Extraction ===
-    // Extract Bearer token from Authorization header
-    let raw_token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|auth| {
-            let parts: Vec<&str> = auth.splitn(2, ' ').collect();
-            if parts.len() == 2 && parts[0].to_lowercase() == "bearer" {
-                Some(parts[1].trim().to_string())
-            } else {
-                None
+    if !headers.contains_key(header::AUTHORIZATION) {
+        if let Some(response) = anonymous_handshake(&state, &request).await {
+            if request.id.is_none() && request.method.starts_with("notifications/") {
+                return StatusCode::NO_CONTENT.into_response();
             }
-        });
-
-    // Validate JWT and extract user identity (including scopes for OPA policy evaluation)
-    let (tenant_id, user_id, user_email, roles, scopes, validated_token) = if let Some(ref token) =
-        raw_token
-    {
-        if let Some(ref validator) = state.jwt_validator {
-            match validator.validate(token).await {
-                Ok(claims) => {
-                    let tenant = claims
-                        .tenant_id()
-                        .map(|t| t.to_string())
-                        .or_else(|| extract_tenant(&headers))
-                        .unwrap_or_else(|| "default".to_string());
-                    let uid = Some(claims.user_id().to_string());
-                    let email = claims.email.clone();
-                    let r: Vec<String> =
-                        claims.realm_roles().iter().map(|s| s.to_string()).collect();
-                    // Extract OAuth scopes from JWT (ADR-012 12-Scope Model)
-                    let s: Vec<String> = claims.scopes().iter().map(|s| s.to_string()).collect();
-                    debug!(
-                        user_id = ?uid,
-                        tenant_id = %tenant,
-                        scopes = ?s,
-                        "JWT validated — user authenticated"
-                    );
-                    (tenant, uid, email, r, s, Some(token.clone()))
-                }
-                Err(e) => {
-                    warn!(error = %e, "JWT validation failed");
-                    return (
-                            StatusCode::UNAUTHORIZED,
-                            [(
-                                "WWW-Authenticate",
-                                r#"Bearer error="invalid_token", resource_metadata="/.well-known/oauth-protected-resource""#,
-                            )],
-                            Json(JsonRpcResponse::error(
-                                request.id,
-                                -32001,
-                                format!("Invalid token: {}", e),
-                            )),
-                        )
-                            .into_response();
-                }
-            }
-        } else {
-            // No JWT validator configured — accept token but don't validate
-            debug!("JWT validator not configured — skipping token validation");
-            let tenant = extract_tenant(&headers).unwrap_or_else(|| "default".to_string());
-            (tenant, None, None, vec![], vec![], Some(token.clone()))
+            return Json(response).into_response();
         }
-    } else {
-        // No token present (public methods only reach here)
-        let tenant = extract_tenant(&headers).unwrap_or_else(|| "default".to_string());
-        (tenant, None, None, vec![], vec![], None)
+    }
+    let auth = match extract_auth_context(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(error) => return rpc_auth_failure(error, request.id),
     };
+    let owner = SessionOwner::from_auth(&auth);
 
     // Resolve or create session
     let session_id = match params.session_id {
         Some(ref id) => {
-            // Touch existing session
-            let _ = state.session_manager.get(id).await;
+            if !state.session_manager.touch_owned(id, owner) {
+                return StatusCode::FORBIDDEN.into_response();
+            }
             id.clone()
         }
         None => {
             // First request (initialize) — create a session
             let id = Uuid::new_v4().to_string();
-            let session = Session::new(id.clone(), tenant_id.clone());
+            let session = Session::owned(id.clone(), owner);
             state.session_manager.create(session).await;
             metrics::update_session_count(state.session_manager.count());
             id
         }
     };
 
-    let ctx = ToolContext {
-        tenant_id,
-        user_id,
-        user_email,
-        request_id: request_id.clone(),
-        roles,
-        scopes,
-        raw_token: validated_token,
-        skill_instructions: None, // SSE: skills resolved per-tool in handler
-        progress_token: None,     // SSE: no progress push (half-duplex)
-        consumer_id: "unknown".to_string(), // SSE: azp not yet extracted in SSE path
-        from_control_plane: false,
-    };
+    let ctx = identity_context(auth.clone());
 
     // Route to handler
     let response = match request.method.as_str() {
-        "initialize" => handle_initialize(&state, &request, &ctx, &session_id).await,
+        "initialize" => handle_initialize(&state, &request, &session_id).await,
         "ping" => handle_ping(&request),
         "tools/list" => handle_tools_list(&state, &request, &ctx).await,
-        "tools/call" => handle_tools_call(&state, &request, &ctx, &session_id).await,
-        "resources/list" => handle_resources_list(&state, &request).await,
-        "resources/read" => handle_resources_read(&state, &request).await,
+        "tools/call" => handle_tools_call(&state, &request, &headers, &session_id, auth).await,
+        "resources/list" => handle_resources_list(&state, &request, &ctx).await,
+        "resources/read" => handle_resources_read(&state, &request, &ctx).await,
         "resources/templates/list" => handle_resources_templates_list(&request),
         "prompts/list" => handle_prompts_list(&request),
         "prompts/get" => handle_prompts_get(&request),
@@ -397,12 +351,21 @@ pub async fn handle_sse_post(
     // client accepts `text/event-stream`, wrap the JSON-RPC response in an
     // SSE frame; otherwise keep the legacy `application/json` body for
     // back-compat with curl / claude-code CLI callers that omit Accept.
-    if accepts_event_stream(&headers) {
-        return build_sse_single_response(&session_id, &response);
+    let mut resp = if accepts_event_stream(&headers) {
+        build_sse_single_response(&response)
+    } else {
+        Json(&response).into_response()
+    };
+    if let Some(id) = response.decision_header() {
+        resp.headers_mut().insert(DECISION_HEADER, id);
     }
-
-    // Always return Mcp-Session-Id header (required by Streamable HTTP transport)
-    let mut resp = Json(response).into_response();
+    if response
+        .error
+        .as_ref()
+        .is_some_and(|e| e.code == JOURNAL_UNAVAILABLE)
+    {
+        *resp.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+    }
     if let Ok(header_value) = session_id.parse() {
         resp.headers_mut().insert("Mcp-Session-Id", header_value);
     }
@@ -411,23 +374,26 @@ pub async fn handle_sse_post(
 
 /// Does the client accept `text/event-stream` for this request?
 ///
-/// Parses the `Accept` header as a comma-separated media-range list and
-/// checks for an explicit `text/event-stream` token (case-insensitive,
-/// tolerant of quality values like `;q=0.9`). Wildcards (`*/*`) do NOT
-/// count as acceptance — legacy HTTP clients like curl that send no
-/// Accept (or only `*/*`) keep the pre-existing JSON response so this fix
-/// stays strictly additive.
+/// Requires an explicit `text/event-stream` range in `Accept` and skips
+/// ranges with zero quality. Clients that omit `Accept` or send only
+/// `*/*` keep the JSON response.
 pub fn accepts_event_stream(headers: &HeaderMap) -> bool {
     headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .map(|accept| {
-            accept.split(',').any(|media_range| {
-                let mime = media_range.split(';').next().unwrap_or("").trim();
-                mime.eq_ignore_ascii_case("text/event-stream")
-            })
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|accept| accept.split(','))
+        .any(|media_range| {
+            let mut parts = media_range.split(';');
+            let mime = parts.next().unwrap_or_default().trim();
+            mime.eq_ignore_ascii_case("text/event-stream")
+                && !parts.any(|param| {
+                    param.split_once('=').is_some_and(|(name, value)| {
+                        name.trim().eq_ignore_ascii_case("q")
+                            && value.trim().parse::<f64>() == Ok(0.0)
+                    })
+                })
         })
-        .unwrap_or(false)
 }
 
 /// Build the SSE response that carries a single JSON-RPC reply.
@@ -436,7 +402,7 @@ pub fn accepts_event_stream(headers: &HeaderMap) -> bool {
 /// closes the stream. The spec allows — and in fact recommends — closing
 /// after all correlated responses have been sent; clients that need
 /// server-initiated notifications open a long-lived `GET /mcp/sse`.
-fn build_sse_single_response(session_id: &str, response: &JsonRpcResponse) -> Response {
+fn build_sse_single_response(response: &JsonRpcResponse) -> Response {
     let data = serde_json::to_string(response).unwrap_or_else(|e| {
         error!(error = %e, "SSE: failed to serialize JSON-RPC response");
         json!({
@@ -451,18 +417,13 @@ fn build_sse_single_response(session_id: &str, response: &JsonRpcResponse) -> Re
     let one_event: Box<dyn Stream<Item = Result<Event, Infallible>> + Send + Unpin> =
         Box::new(stream::iter(std::iter::once(Ok(event))));
 
-    let mut resp = Sse::new(one_event)
+    Sse::new(one_event)
         .keep_alive(
             axum::response::sse::KeepAlive::new()
                 .interval(Duration::from_secs(15))
                 .text("ping"),
         )
-        .into_response();
-
-    if let Ok(header_value) = session_id.parse() {
-        resp.headers_mut().insert("Mcp-Session-Id", header_value);
-    }
-    resp
+        .into_response()
 }
 
 /// POST /mcp — MCP Streamable HTTP Transport (spec 2025-11-25)
@@ -493,31 +454,31 @@ pub async fn handle_sse_get(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(params): Query<SseQueryParams>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+) -> Response {
+    let create_session = params.session_id.is_none();
     let session_id = params
         .session_id
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let tenant_id = extract_tenant(&headers).unwrap_or_else(|| "default".to_string());
-
-    info!(
-        session_id = %session_id,
-        tenant_id = %tenant_id,
-        "SSE connection established"
-    );
-
-    // Create session
-    let session = Session::new(session_id.clone(), tenant_id.clone());
-    state.session_manager.create(session).await;
+    let (claims, _) = match crate::auth::tenant::request_mcp_identity(&state, &headers).await {
+        Ok(identity) => identity,
+        Err(error) => return error.into_response(),
+    };
+    let tenant_id = match crate::auth::tenant::require_tenant(&claims) {
+        Ok(tenant) => tenant.to_string(),
+        Err(error) => return error.into_response(),
+    };
+    let (tx, rx) = mpsc::channel::<Event>(32);
+    if !state.session_manager.register_owned_channel(
+        &session_id,
+        SessionOwner::from_claims(&tenant_id, &claims),
+        tx.clone(),
+        create_session,
+    ) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    info!(session_id = %session_id, tenant_id = %tenant_id, "SSE connection established");
     metrics::track_sse_connect();
     metrics::update_session_count(state.session_manager.count());
-
-    // Create event stream
-    let (tx, rx) = mpsc::channel::<Event>(32);
-
-    // Register channel for NotificationBus (CAB-1178: enables push events from Kafka consumer)
-    state
-        .session_manager
-        .register_channel(&session_id, tx.clone());
 
     // Send initial endpoint event
     let endpoint_event = Event::default()
@@ -532,27 +493,18 @@ pub async fn handle_sse_get(
     let tenant_id_clone = tenant_id.clone();
     let session_manager = state.session_manager.clone();
     let connect_time = std::time::Instant::now();
+    let authorization_deadline = crate::auth::tenant::authorization_deadline(claims.exp);
 
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(30));
-        loop {
-            interval.tick().await;
-
-            // Check if session still exists
-            if session_manager.get(&session_id_clone).await.is_none() {
-                debug!(session_id = %session_id_clone, "Session expired, closing SSE");
-                break;
-            }
-
-            // Send keepalive
-            let event = Event::default().comment("keepalive");
-            if tx_keepalive.send(event).await.is_err() {
-                debug!(session_id = %session_id_clone, "SSE client disconnected");
-                break;
-            }
-        }
+        keep_sse_alive(
+            &session_manager,
+            &session_id_clone,
+            &tx_keepalive,
+            authorization_deadline,
+        )
+        .await;
         // Unregister NotificationBus channel on disconnect (CAB-1178)
-        session_manager.unregister_channel(&session_id_clone);
+        session_manager.unregister_channel_if_same(&session_id_clone, &tx_keepalive);
 
         // Track disconnect with duration
         let duration = connect_time.elapsed().as_secs_f64();
@@ -561,33 +513,68 @@ pub async fn handle_sse_get(
     });
 
     // Convert to stream
-    let stream = ReceiverStream::new(rx).map(Ok);
+    let stream = ReceiverStream::new(rx).map(Ok::<_, Infallible>);
 
-    Sse::new(stream).keep_alive(
-        axum::response::sse::KeepAlive::new()
-            .interval(Duration::from_secs(15))
-            .text("ping"),
-    )
+    Sse::new(stream)
+        .keep_alive(
+            axum::response::sse::KeepAlive::new()
+                .interval(Duration::from_secs(15))
+                .text("ping"),
+        )
+        .into_response()
+}
+
+async fn keep_sse_alive(
+    sessions: &super::session::SessionManager,
+    session_id: &str,
+    tx: &mpsc::Sender<Event>,
+    authorization_deadline: tokio::time::Instant,
+) {
+    let mut interval = tokio::time::interval(Duration::from_secs(30));
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(authorization_deadline) => break,
+            _ = tx.closed() => break,
+            _ = interval.tick() => {},
+        }
+
+        if sessions.get(session_id).await.is_none() {
+            debug!(%session_id, "Session expired, closing SSE");
+            break;
+        }
+
+        // A slow client can fill the queue. A keepalive is expendable and
+        // must never block disconnect or authorization expiry.
+        let _ = tx.try_send(Event::default().comment("keepalive"));
+    }
 }
 
 /// DELETE /mcp/sse - Close session
 pub async fn handle_sse_delete(
     State(state): State<AppState>,
     Query(params): Query<SseQueryParams>,
-) -> impl IntoResponse {
+    headers: HeaderMap,
+) -> Response {
+    let (claims, _) = match crate::auth::tenant::request_mcp_identity(&state, &headers).await {
+        Ok(identity) => identity,
+        Err(error) => return error.into_response(),
+    };
     if let Some(session_id) = params.session_id {
-        // Unregister NotificationBus channel before removing session (CAB-1178)
-        state.session_manager.unregister_channel(&session_id);
-
-        if state.session_manager.remove(&session_id).await {
+        let tenant = claims
+            .tenant_id()
+            .expect("request_mcp_identity requires tenant");
+        if state
+            .session_manager
+            .remove_for_owner(&session_id, SessionOwner::from_claims(tenant, &claims))
+        {
             info!(session_id = %session_id, "Session closed");
             metrics::update_session_count(state.session_manager.count());
-            StatusCode::NO_CONTENT
+            StatusCode::NO_CONTENT.into_response()
         } else {
-            StatusCode::NOT_FOUND
+            StatusCode::FORBIDDEN.into_response()
         }
     } else {
-        StatusCode::BAD_REQUEST
+        StatusCode::BAD_REQUEST.into_response()
     }
 }
 
@@ -605,6 +592,10 @@ async fn handle_batch_request(
     params: SseQueryParams,
     batch: Value,
 ) -> Response {
+    let auth = match extract_auth_context(&state, &headers).await {
+        Ok(auth) => auth,
+        Err(error) => return rpc_auth_failure(error, None),
+    };
     let requests: Vec<Value> = match batch.as_array() {
         Some(arr) => arr.clone(),
         None => {
@@ -630,6 +621,7 @@ async fn handle_batch_request(
         .map(|req_value| {
             let state = state.clone();
             let headers = headers.clone();
+            let auth = auth.clone();
             let params_clone = SseQueryParams {
                 session_id: params.session_id.clone(),
             };
@@ -650,7 +642,7 @@ async fn handle_batch_request(
                 };
 
                 // Route to appropriate handler
-                process_single_request(&state, &headers, &params_clone, request).await
+                process_authenticated_request(&state, &headers, &params_clone, request, auth).await
             }
         })
         .collect();
@@ -658,7 +650,13 @@ async fn handle_batch_request(
     let responses: Vec<JsonRpcResponse> = futures::future::join_all(futures).await;
 
     // Return session ID if we have one
-    let mut resp = Json(responses).into_response();
+    let mut resp = Json(&responses).into_response();
+    for id in responses
+        .iter()
+        .filter_map(JsonRpcResponse::decision_header)
+    {
+        resp.headers_mut().append(DECISION_HEADER, id);
+    }
     if let Some(ref session_id) = params.session_id {
         if let Ok(value) = session_id.parse() {
             resp.headers_mut().insert("Mcp-Session-Id", value);
@@ -679,43 +677,52 @@ pub async fn process_single_request(
         return JsonRpcResponse::error(request.id, INVALID_REQUEST, "Invalid JSON-RPC version");
     }
 
-    // For batch processing, we need simplified auth check
-    // Full auth is handled in the main handler for single requests
-    let has_auth = headers.get(header::AUTHORIZATION).is_some();
-
-    if !PUBLIC_METHODS.contains(&request.method.as_str()) && !has_auth {
-        return JsonRpcResponse::error(request.id, -32001, "Authentication required");
+    // The same validator is used by single HTTP, batch HTTP and WebSocket messages.
+    // Revalidation here also rejects tokens that expire after a WebSocket upgrade.
+    if !headers.contains_key(header::AUTHORIZATION) {
+        if let Some(response) = anonymous_handshake(state, &request).await {
+            return response;
+        }
     }
+    let auth = match extract_auth_context(state, headers).await {
+        Ok(auth) => auth,
+        Err((_, message)) => return JsonRpcResponse::error(request.id, -32001, message),
+    };
+    process_authenticated_request(state, headers, params, request, auth).await
+}
 
-    // Extract tenant and create minimal context
-    let tenant_id = extract_tenant(headers).unwrap_or_else(|| "default".to_string());
+async fn process_authenticated_request(
+    state: &AppState,
+    headers: &HeaderMap,
+    params: &SseQueryParams,
+    request: JsonRpcRequest,
+    auth: AuthContext,
+) -> JsonRpcResponse {
+    if request.jsonrpc != "2.0" {
+        return JsonRpcResponse::error(request.id, INVALID_REQUEST, "Invalid JSON-RPC version");
+    }
     let session_id = params
         .session_id
         .clone()
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-
-    let ctx = ToolContext {
-        tenant_id,
-        user_id: None,
-        user_email: None,
-        request_id: Uuid::new_v4().to_string(),
-        roles: vec![],
-        scopes: vec![],
-        raw_token: None,
-        skill_instructions: None,
-        progress_token: None,
-        consumer_id: "unknown".to_string(),
-        from_control_plane: false,
-    };
+    if let Some(id) = &params.session_id {
+        if !state
+            .session_manager
+            .touch_owned(id, SessionOwner::from_auth(&auth))
+        {
+            return JsonRpcResponse::error(request.id, -32003, "Session owner mismatch");
+        }
+    }
+    let ctx = identity_context(auth.clone());
 
     // Route to handler
     match request.method.as_str() {
-        "initialize" => handle_initialize(state, &request, &ctx, &session_id).await,
+        "initialize" => handle_initialize(state, &request, &session_id).await,
         "ping" => handle_ping(&request),
         "tools/list" => handle_tools_list(state, &request, &ctx).await,
-        "tools/call" => handle_tools_call(state, &request, &ctx, &session_id).await,
-        "resources/list" => handle_resources_list(state, &request).await,
-        "resources/read" => handle_resources_read(state, &request).await,
+        "tools/call" => handle_tools_call(state, &request, headers, &session_id, auth).await,
+        "resources/list" => handle_resources_list(state, &request, &ctx).await,
+        "resources/read" => handle_resources_read(state, &request, &ctx).await,
         "resources/templates/list" => handle_resources_templates_list(&request),
         "prompts/list" => handle_prompts_list(&request),
         "prompts/get" => handle_prompts_get(&request),
@@ -746,10 +753,24 @@ pub async fn process_single_request(
 // JSON-RPC Method Handlers
 // ============================================
 
+/// Capability negotiation never reads tools or creates a tenant-scoped session.
+async fn anonymous_handshake(
+    state: &AppState,
+    request: &JsonRpcRequest,
+) -> Option<JsonRpcResponse> {
+    match request.method.as_str() {
+        "initialize" => Some(handle_initialize(state, request, "").await),
+        "ping" => Some(handle_ping(request)),
+        "notifications/initialized" | "notifications/cancelled" => {
+            Some(JsonRpcResponse::success(request.id.clone(), json!({})))
+        }
+        _ => None,
+    }
+}
+
 async fn handle_initialize(
     state: &AppState,
     request: &JsonRpcRequest,
-    _ctx: &ToolContext,
     session_id: &str,
 ) -> JsonRpcResponse {
     debug!("Handling initialize request");
@@ -860,7 +881,11 @@ async fn handle_tools_list(
     request: &JsonRpcRequest,
     ctx: &ToolContext,
 ) -> JsonRpcResponse {
-    let tools = state.tool_registry.list(Some(&ctx.tenant_id));
+    if ctx.tenant_id.is_empty() {
+        return JsonRpcResponse::error(request.id.clone(), -32003, "Missing tenant context");
+    }
+
+    let tools = list_permitted_tools(state, &ctx.tenant_id).await;
 
     let result = json!({
         "tools": tools
@@ -869,125 +894,140 @@ async fn handle_tools_list(
     JsonRpcResponse::success(request.id.clone(), result)
 }
 
+/// Adapt JSON-RPC to the existing execution pipeline, including tenant permissions,
+/// guardrails, rate limits, budgets, policy, metrics and metering.
 async fn handle_tools_call(
     state: &AppState,
     request: &JsonRpcRequest,
-    ctx: &ToolContext,
+    headers: &HeaderMap,
     session_id: &str,
+    auth: AuthContext,
 ) -> JsonRpcResponse {
     let params = match &request.params {
-        Some(p) => p,
+        Some(params) => params,
         None => {
-            return JsonRpcResponse::error(request.id.clone(), INVALID_PARAMS, "Missing params");
+            return JsonRpcResponse::error(request.id.clone(), INVALID_PARAMS, "Missing params")
         }
     };
-
-    let tool_name = match params.get("name").and_then(|v| v.as_str()) {
-        Some(n) => n,
+    let name = match params.get("name").and_then(Value::as_str) {
+        Some(name) => name.to_string(),
         None => {
-            return JsonRpcResponse::error(request.id.clone(), INVALID_PARAMS, "Missing tool name");
+            return JsonRpcResponse::error(request.id.clone(), INVALID_PARAMS, "Missing tool name")
         }
     };
-
-    let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
-
-    // Get tool from registry
-    let tool = match state.tool_registry.get(tool_name) {
-        Some(t) => t,
-        None => {
-            return JsonRpcResponse::error(
-                request.id.clone(),
-                METHOD_NOT_FOUND,
-                format!("Tool '{}' not found", tool_name),
-            );
-        }
-    };
-
-    // Check UAC permission using OPA policy engine (Phase 2: CAB-1094)
-    // Default to stoa:read scope for authenticated users without explicit scopes
-    let required_action = tool.required_action();
-    let effective_scopes = if ctx.scopes.is_empty() && ctx.user_id.is_some() {
-        vec!["stoa:read".to_string()]
-    } else {
-        ctx.scopes.clone()
-    };
-
-    if let Err(e) = state.uac_enforcer.check_with_context(
-        PolicyCallerCtx {
-            user_id: ctx.user_id.clone(),
-            user_email: ctx.user_email.clone(),
-            scopes: effective_scopes.clone(),
-            roles: ctx.roles.clone(),
-        },
-        &ctx.tenant_id,
-        tool_name,
-        required_action,
-    ) {
-        warn!(
-            tool = %tool_name,
-            action = ?required_action,
-            tenant = %ctx.tenant_id,
-            scopes = ?effective_scopes,
-            "UAC policy denied: {}",
-            e
-        );
+    let arguments = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let response = crate::mcp::handlers::mcp_tools_call_with_auth(
+        state.clone(),
+        headers.clone(),
+        ToolsCallRequest { name, arguments },
+        Some(auth),
+    )
+    .await;
+    if response.extensions().get::<JournalUnavailable>().is_some() {
         return JsonRpcResponse::error(
             request.id.clone(),
-            -32001, // Permission denied
-            format!("Permission denied: {}", e),
+            JOURNAL_UNAVAILABLE,
+            "Decision journal unavailable",
         );
     }
+    let id = response
+        .headers()
+        .get(DECISION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let mut reply = tool_call_reply(state, request, session_id, response).await;
+    if let Some(id) = id {
+        if let Some(error) = &mut reply.error {
+            error.data.get_or_insert_with(|| json!({}))["decision_id"] = json!(id);
+        } else if let Some(result) = &mut reply.result {
+            result["_meta"]["decision_id"] = json!(id);
+        }
+    }
+    reply
+}
 
-    // === Phase 4: Token Optimization (ADR-015) ===
-    // Retrieve optimization settings from session metadata
-    let opt_settings = state
+async fn tool_call_reply(
+    state: &AppState,
+    request: &JsonRpcRequest,
+    session_id: &str,
+    response: Response,
+) -> JsonRpcResponse {
+    let status = response.status();
+    let request_id = response
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let body = match to_bytes(response.into_body(), 16 * 1024 * 1024).await {
+        Ok(body) => body,
+        Err(_) => {
+            return JsonRpcResponse::error(
+                request.id.clone(),
+                INTERNAL_ERROR,
+                "Tool response too large",
+            )
+        }
+    };
+    let result: Value = match serde_json::from_slice(&body) {
+        Ok(result) => result,
+        Err(_) => {
+            return JsonRpcResponse::error(
+                request.id.clone(),
+                INTERNAL_ERROR,
+                "Invalid tool response",
+            )
+        }
+    };
+    if !status.is_success() {
+        let code = match status {
+            StatusCode::UNAUTHORIZED
+            | StatusCode::FORBIDDEN
+            | StatusCode::BAD_REQUEST
+            | StatusCode::SERVICE_UNAVAILABLE => -32001,
+            StatusCode::TOO_MANY_REQUESTS => -32029,
+            StatusCode::NOT_FOUND => METHOD_NOT_FOUND,
+            _ => INTERNAL_ERROR,
+        };
+        let mut response = JsonRpcResponse::error(request.id.clone(), code, "Tool call rejected");
+        if let Some(error) = &mut response.error {
+            error.data = Some(
+                if matches!(
+                    status,
+                    StatusCode::BAD_REQUEST | StatusCode::SERVICE_UNAVAILABLE
+                ) {
+                    json!({"requestId": request_id})
+                } else {
+                    json!({"httpStatus": status.as_u16(), "result": result})
+                },
+            );
+        }
+        return response;
+    }
+    // Preserve the session's negotiated response optimization after execution controls.
+    let settings = state
         .session_manager
         .get_metadata(session_id, "optimization_settings")
         .await
         .and_then(|json| OptimizationSettings::from_metadata(&json).ok())
         .unwrap_or_default();
-
-    // Execute tool
-    match tool.execute(arguments, ctx).await {
-        Ok(result) => {
-            let mut result_json = json!({
-                "content": result.content
-            });
-            if let Some(true) = result.is_error {
-                result_json["isError"] = json!(true);
-            }
-
-            // Apply token optimization if enabled (Phase 4: ADR-015)
-            let optimized_result = if opt_settings.is_enabled() {
-                let optimizer = TokenOptimizer::new(opt_settings.clone());
-                let (optimized, stats) = optimizer.optimize(&result_json);
-
-                debug!(
-                    tool = %tool_name,
-                    opt_level = ?opt_settings.level,
-                    input_bytes = stats.input_bytes,
-                    output_bytes = stats.output_bytes,
-                    reduction_pct = stats.reduction_pct,
-                    "Token optimization applied"
-                );
-
-                optimized
-            } else {
-                result_json
-            };
-
-            JsonRpcResponse::success(request.id.clone(), optimized_result)
-        }
-        Err(e) => {
-            error!(tool = %tool_name, error = %e, "Tool execution failed");
-            JsonRpcResponse::error(request.id.clone(), INTERNAL_ERROR, e.to_string())
-        }
-    }
+    let result = if settings.is_enabled() {
+        TokenOptimizer::new(settings).optimize(&result).0
+    } else {
+        result
+    };
+    JsonRpcResponse::success(request.id.clone(), result)
 }
 
-async fn handle_resources_list(state: &AppState, request: &JsonRpcRequest) -> JsonRpcResponse {
+async fn handle_resources_list(
+    state: &AppState,
+    request: &JsonRpcRequest,
+    ctx: &ToolContext,
+) -> JsonRpcResponse {
     // Map registered tools to MCP resources (each tool is also a resource)
-    let tools = state.tool_registry.list(None);
+    let tools = list_permitted_tools(state, &ctx.tenant_id).await;
     let resources: Vec<serde_json::Value> = tools
         .iter()
         .map(|t| {
@@ -1145,15 +1185,19 @@ async fn handle_logging_set_level(
 /// `resources/read` — read a resource by URI (MCP 2025-03-26)
 ///
 /// Supports `stoa://tools/{name}` URIs, returning the full tool schema as JSON.
-/// Returns ResourceNotFound (-32002) for unknown tools or unsupported URI schemes.
-async fn handle_resources_read(state: &AppState, request: &JsonRpcRequest) -> JsonRpcResponse {
+/// Returns ResourceNotFound (-32002) for unknown or inaccessible tools.
+async fn handle_resources_read(
+    state: &AppState,
+    request: &JsonRpcRequest,
+    ctx: &ToolContext,
+) -> JsonRpcResponse {
     let uri = match request
         .params
         .as_ref()
         .and_then(|p| p.get("uri"))
         .and_then(|v| v.as_str())
     {
-        Some(u) => u.to_string(),
+        Some(u) => u,
         None => {
             return JsonRpcResponse::error(
                 request.id.clone(),
@@ -1165,7 +1209,7 @@ async fn handle_resources_read(state: &AppState, request: &JsonRpcRequest) -> Js
 
     // Only stoa://tools/{name} URIs are supported
     let tool_name = match uri.strip_prefix("stoa://tools/") {
-        Some(n) => n.to_string(),
+        Some(n) => n,
         None => {
             return JsonRpcResponse::error(
                 request.id.clone(),
@@ -1178,13 +1222,9 @@ async fn handle_resources_read(state: &AppState, request: &JsonRpcRequest) -> Js
         }
     };
 
-    // Look up tool in registry
-    let tools = state.tool_registry.list(None);
-    let found = tools.iter().find(|t| t.name == tool_name);
-
-    match found {
+    match read_permitted_tool_resource(state, &ctx.tenant_id, tool_name).await {
         Some(tool) => {
-            let tool_json = serde_json::to_string_pretty(tool).unwrap_or_default();
+            let tool_json = serde_json::to_string_pretty(&tool).unwrap_or_default();
             let result = json!({
                 "contents": [{
                     "uri": uri,
@@ -1222,21 +1262,33 @@ pub fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
         })
 }
 
-fn extract_tenant(headers: &HeaderMap) -> Option<String> {
-    // Try X-Tenant-ID header first
-    if let Some(tenant) = headers.get("X-Tenant-ID") {
-        return tenant.to_str().ok().map(|s| s.to_string());
-    }
-
-    // JWT-based tenant extraction happens at the SSE POST handler layer
-    // (lines 254-306) where the full auth context is available.
-    // This fallback returns None when no X-Tenant-ID header is present.
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn test_batch_ws_tenant_header_is_not_identity() {
+        let mut state = AppState::new(crate::config::Config::default());
+        state.jwt_validator = None;
+        let mut headers = HeaderMap::new();
+        headers.insert("X-Tenant-ID", "acme".parse().unwrap());
+        headers.insert(header::AUTHORIZATION, "Bearer unverified".parse().unwrap());
+        for method in ["tools/list", "tools/call"] {
+            let response = process_single_request(
+                &state,
+                &headers,
+                &SseQueryParams { session_id: None },
+                JsonRpcRequest {
+                    jsonrpc: "2.0".to_string(),
+                    method: method.to_string(),
+                    params: None,
+                    id: Some(json!(1)),
+                },
+            )
+            .await;
+            assert_eq!(response.error.unwrap().code, -32001);
+        }
+    }
 
     #[test]
     fn test_json_rpc_response_success() {
@@ -1289,28 +1341,6 @@ mod tests {
         assert!(SUPPORTED_VERSIONS.contains(&"2024-11-05"));
     }
 
-    // === extract_tenant tests ===
-
-    #[test]
-    fn test_extract_tenant_from_header() {
-        let mut headers = HeaderMap::new();
-        headers.insert("X-Tenant-ID", "acme-corp".parse().unwrap());
-        assert_eq!(extract_tenant(&headers), Some("acme-corp".to_string()));
-    }
-
-    #[test]
-    fn test_extract_tenant_missing_header() {
-        let headers = HeaderMap::new();
-        assert_eq!(extract_tenant(&headers), None);
-    }
-
-    #[test]
-    fn test_extract_tenant_empty_header() {
-        let mut headers = HeaderMap::new();
-        headers.insert("X-Tenant-ID", "".parse().unwrap());
-        assert_eq!(extract_tenant(&headers), Some("".to_string()));
-    }
-
     // === JsonRpcResponse edge cases ===
 
     #[test]
@@ -1354,6 +1384,28 @@ mod tests {
     fn test_negotiate_version_empty_string() {
         let result = negotiate_protocol_version(Some(""));
         assert_eq!(result, DEFAULT_PROTOCOL_VERSION);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn full_sse_queue_does_not_block_authorization_expiry() {
+        let sessions = super::super::session::SessionManager::default();
+        let (tx, mut rx) = mpsc::channel(1);
+        assert!(sessions.register_owned_channel(
+            "test-session",
+            SessionOwner::test("test-tenant"),
+            tx.clone(),
+            true
+        ));
+        tx.try_send(Event::default().comment("buffered")).unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            keep_sse_alive(&sessions, "test-session", &tx, deadline),
+        )
+        .await
+        .expect("keepalive should stop at the deadline even when the queue is full");
+        assert!(rx.try_recv().is_ok());
     }
 
     // === SseQueryParams deserialization ===
@@ -1571,6 +1623,45 @@ mod tests {
     fn test_accepts_event_stream_with_q_values() {
         assert!(accepts_event_stream(&accept(
             "application/json;q=0.8, text/event-stream;q=0.9"
+        )));
+    }
+
+    #[test]
+    fn regression_sse_repeated_accept() {
+        let mut headers = accept("application/json");
+        headers.append(header::ACCEPT, "text/event-stream".parse().unwrap());
+        assert!(accepts_event_stream(&headers));
+
+        let mut headers = accept("application/json");
+        headers.append(header::ACCEPT, "text/event-stream;q=0".parse().unwrap());
+        assert!(!accepts_event_stream(&headers));
+    }
+
+    #[test]
+    fn regression_sse_rejects_zero_quality() {
+        assert!(!accepts_event_stream(&accept(
+            "application/json, text/event-stream;q=0"
+        )));
+        assert!(!accepts_event_stream(&accept("text/event-stream;q=0, */*")));
+    }
+
+    #[test]
+    fn regression_sse_rejects_decimal_zero_quality() {
+        assert!(!accepts_event_stream(&accept("text/event-stream;q=0.0")));
+        assert!(!accepts_event_stream(&accept("text/event-stream;q=0.000")));
+    }
+
+    #[test]
+    fn regression_sse_accepts_positive_quality() {
+        assert!(accepts_event_stream(&accept(
+            "application/json;q=0, text/event-stream;q=0.001"
+        )));
+    }
+
+    #[test]
+    fn regression_sse_handles_quality_after_parameters() {
+        assert!(!accepts_event_stream(&accept(
+            "Text/Event-Stream; charset=utf-8; Q = 0"
         )));
     }
 

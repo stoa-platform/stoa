@@ -11,6 +11,7 @@ use parking_lot::RwLock;
 
 use crate::mcp::tools::dynamic_tool::DynamicTool;
 use crate::mcp::tools::{ToolAnnotations, ToolDefinition, ToolRegistry, ToolSchema};
+use crate::proxy::credentials::CredentialStore;
 use crate::uac::schema::{EndpointSideEffects, UacContractSpec, UacEndpoint};
 use crate::uac::Action;
 
@@ -20,6 +21,10 @@ use super::{BindingOutput, ProtocolBinder};
 pub struct McpBinder {
     tool_registry: Arc<ToolRegistry>,
     contract_tool_names: RwLock<HashMap<String, Vec<String>>>,
+    /// Backend credential store attached to the generated tools.
+    credential_store: Option<Arc<CredentialStore>>,
+    /// Optional outbound address policy attached to the generated tools.
+    outbound_policy: Option<Arc<crate::proxy::outbound_policy::OutboundAddressPolicy>>,
 }
 
 impl McpBinder {
@@ -28,7 +33,25 @@ impl McpBinder {
         Self {
             tool_registry,
             contract_tool_names: RwLock::new(HashMap::new()),
+            credential_store: None,
+            outbound_policy: None,
         }
+    }
+
+    /// Attach the backend credential store so generated tools authenticate
+    /// upstream with the credential stored under `DynamicTool::credential_key`.
+    pub fn with_credential_store(mut self, store: Arc<CredentialStore>) -> Self {
+        self.credential_store = Some(store);
+        self
+    }
+
+    /// Attach an outbound address policy to every generated dynamic tool.
+    pub fn with_outbound_policy(
+        mut self,
+        policy: Arc<crate::proxy::outbound_policy::OutboundAddressPolicy>,
+    ) -> Self {
+        self.outbound_policy = Some(policy);
+        self
     }
 
     /// Tool name prefix for a contract (used for cascade deletion).
@@ -159,7 +182,10 @@ impl McpBinder {
     }
 
     /// Create DynamicTool instances from a contract for registration.
-    fn create_dynamic_tools(contract: &UacContractSpec) -> Vec<Arc<dyn crate::mcp::tools::Tool>> {
+    fn create_dynamic_tools(
+        &self,
+        contract: &UacContractSpec,
+    ) -> Vec<Arc<dyn crate::mcp::tools::Tool>> {
         contract
             .endpoints
             .iter()
@@ -193,7 +219,15 @@ impl McpBinder {
                     &contract.tenant_id,
                 )
                 .with_action(action)
-                .with_annotations(ToolAnnotations::from_action(action));
+                .with_human_approval(
+                    endpoint
+                        .llm
+                        .as_ref()
+                        .is_some_and(|llm| llm.requires_human_approval),
+                )
+                .with_annotations(ToolAnnotations::from_action(action))
+                .with_credential_store(self.credential_store.clone())
+                .with_outbound_policy(self.outbound_policy.clone());
 
                 Arc::new(tool) as Arc<dyn crate::mcp::tools::Tool>
             })
@@ -215,7 +249,7 @@ impl ProtocolBinder for McpBinder {
         }
 
         // Create and register new tools
-        let tools = Self::create_dynamic_tools(contract);
+        let tools = self.create_dynamic_tools(contract);
         let count = tools.len();
         let definitions = Self::generate_tool_definitions(contract);
 
@@ -367,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn test_generate_definitions_description_uses_llm_metadata() {
+    fn binder_propagates_human_approval_requirement() {
         let mut contract = sample_contract();
         contract.endpoints[1].llm = Some(EndpointLlm {
             summary: "Delete a payment.".to_string(),
@@ -392,6 +426,11 @@ mod tests {
             .description
             .contains("Requires human approval: true"));
         assert!(defs[1].description.contains("HUMAN APPROVAL REQUIRED"));
+
+        let tools = McpBinder::new(Arc::default()).create_dynamic_tools(&contract);
+        assert!(tools[1].requires_human_approval());
+        assert!(!tools[0].requires_human_approval());
+        assert_eq!(tools[1].description(), defs[1].description);
     }
 
     #[test]
@@ -451,6 +490,75 @@ mod tests {
         assert_eq!(registry.count(), 2);
         assert!(registry.exists("uac:acme:payments:list_payments"));
         assert!(registry.exists("uac:acme:payments:delete_payment"));
+    }
+
+    #[tokio::test]
+    async fn demo_httpbin_contract_tool_calls_get_on_backend() {
+        use crate::mcp::tools::{ToolContent, ToolContext};
+        use serde_json::json;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let upstream = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/get"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"ok": true, "path": "/get", "service": "mock-backend"})),
+            )
+            .expect(1)
+            .mount(&upstream)
+            .await;
+
+        let mut contract: UacContractSpec =
+            serde_json::from_str(include_str!("../../../../specs/uac/demo-httpbin.uac.json"))
+                .expect("valid demo contract JSON");
+        assert!(contract.validate().is_empty());
+        let endpoint = &mut contract.endpoints[0];
+        let suffix = endpoint
+            .backend_url
+            .strip_prefix("http://mock-backend:9090")
+            .expect("demo backend origin");
+        endpoint.backend_url = format!("{}{}", upstream.uri(), suffix);
+        assert!(contract.validate().is_empty());
+
+        let registry = Arc::new(ToolRegistry::new());
+        let binder = McpBinder::new(registry.clone());
+        binder.bind(&contract).await.expect("bind demo contract");
+
+        let tool = registry
+            .get_for_tenant("demo_httpbin_get", "demo-tenant")
+            .expect("demo tenant tool");
+        assert!(registry
+            .get_for_tenant("demo_httpbin_get", "demo")
+            .is_none());
+        let context = ToolContext {
+            tenant_id: "demo-tenant".to_string(),
+            user_id: None,
+            user_email: None,
+            request_id: "demo-httpbin-test".to_string(),
+            roles: vec![],
+            scopes: vec!["stoa:read".to_string()],
+            raw_token: None,
+            admin_authorization: Err("Admin action not permitted"),
+            sub_account_id: None,
+            master_account_id: None,
+            skill_instructions: None,
+            progress_token: None,
+            consumer_id: "stoa-demo-mcp-invoker".to_string(),
+            from_control_plane: false,
+        };
+        let result = tool
+            .execute(json!({}), &context)
+            .await
+            .expect("execute demo tool");
+        assert!(result.content.iter().any(|content| {
+            matches!(content, ToolContent::Text { text } if text.contains("\"/get\""))
+        }));
+
+        let requests = upstream.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].url.path(), "/get");
     }
 
     #[tokio::test]
@@ -555,5 +663,206 @@ mod tests {
         let defs = McpBinder::generate_tool_definitions(&contract);
         // Classification is route-level concern, tools still generated
         assert_eq!(defs.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn bound_tools_authenticate_upstream_with_backend_credentials() {
+        use crate::mcp::tools::dynamic_tool::tests::{
+            api_key_for, api_key_store, api_keys_received, orders_upstream,
+        };
+
+        // The credential key carries the contract tenant, then the tool name.
+        let key = "mcp-tool:t1:uac:t1:payments:list_payments";
+        let upstream = orders_upstream().await;
+        let mut contract = sample_contract();
+        contract.tenant_id = "t1".to_string();
+        contract.endpoints[0].backend_url = format!("{}/orders", upstream.uri());
+        let registry = Arc::new(ToolRegistry::new());
+        let binder = McpBinder::new(registry.clone())
+            .with_credential_store(api_key_store(&[key], &upstream.uri()));
+        binder.bind(&contract).await.unwrap();
+
+        let tool = registry.get("uac:t1:payments:list_payments").unwrap();
+        let keys = api_keys_received(tool.as_ref(), "t1", &upstream).await;
+        assert_eq!(keys, [api_key_for(key)]);
+    }
+
+    // ---------------------------------------------------------------------
+    // Known limits (CAB-2854, follow-up of CAB-2634).
+    //
+    // These tests record the current tool-name collision behaviour inside a
+    // single tenant. They are a baseline, not a specification: a later fix
+    // that rejects or disambiguates collisions is expected to change them.
+    // ---------------------------------------------------------------------
+
+    fn collision_endpoint(path: &str, operation_id: Option<&str>) -> UacEndpoint {
+        UacEndpoint {
+            path: path.to_string(),
+            methods: vec!["GET".to_string()],
+            backend_url: format!("https://backend.acme.com/v1{path}"),
+            method: None,
+            description: None,
+            operation_id: operation_id.map(str::to_string),
+            input_schema: None,
+            output_schema: None,
+            llm: None,
+        }
+    }
+
+    fn collision_contract(name: &str, endpoints: Vec<UacEndpoint>) -> UacContractSpec {
+        let mut spec = UacContractSpec::new(name, "acme");
+        spec.status = ContractStatus::Published;
+        spec.endpoints = endpoints;
+        spec
+    }
+
+    fn lookup_llm_contract(name: &str, path: &str) -> UacContractSpec {
+        let mut endpoint = collision_endpoint(path, None);
+        endpoint.llm = Some(EndpointLlm {
+            summary: format!("Look up {name}."),
+            intent: format!("Use to read {name} without changing state."),
+            tool_name: "lookup".to_string(),
+            side_effects: EndpointSideEffects::Read,
+            safe_for_agents: true,
+            requires_human_approval: false,
+            examples: vec![EndpointLlmExample {
+                input: serde_json::json!({}),
+                expected_output_contains: None,
+            }],
+        });
+        collision_contract(name, vec![endpoint])
+    }
+
+    #[tokio::test]
+    async fn known_limit_shared_llm_tool_name_last_bind_wins() {
+        // Known limit: two contracts in one tenant with the same llm.tool_name silently overwrite each other.
+        let registry = Arc::new(ToolRegistry::new());
+        let binder = McpBinder::new(registry.clone());
+
+        let orders = lookup_llm_contract("orders", "/orders");
+        let billing = lookup_llm_contract("billing", "/billing");
+
+        binder.bind(&orders).await.expect("bind orders");
+        binder.bind(&billing).await.expect("bind billing");
+
+        assert_eq!(registry.count(), 1);
+        let tool = registry.get("lookup").expect("shared tool registered");
+        let description = tool.description();
+        assert!(description.contains("billing"), "got: {description}");
+        assert!(description.contains("/billing"), "got: {description}");
+        assert!(!description.contains("orders"), "got: {description}");
+    }
+
+    #[tokio::test]
+    async fn known_limit_unbind_removes_tool_shared_with_other_contract() {
+        // Known limit: unbinding one contract removes a tool name that another bound contract still relies on.
+        let registry = Arc::new(ToolRegistry::new());
+        let binder = McpBinder::new(registry.clone());
+
+        binder
+            .bind(&lookup_llm_contract("orders", "/orders"))
+            .await
+            .expect("bind orders");
+        binder
+            .bind(&lookup_llm_contract("billing", "/billing"))
+            .await
+            .expect("bind billing");
+        assert!(registry.exists("lookup"));
+
+        let removed = binder.unbind("acme:orders").await.expect("unbind orders");
+
+        assert_eq!(removed, 1);
+        assert!(!registry.exists("lookup"));
+        assert_eq!(registry.count(), 0);
+    }
+
+    #[tokio::test]
+    async fn known_limit_operation_id_collides_with_index_fallback() {
+        // Known limit: an explicit operation_id can equal the "{contract}-{index}" fallback of another endpoint.
+        let registry = Arc::new(ToolRegistry::new());
+        let binder = McpBinder::new(registry.clone());
+
+        let contract = collision_contract(
+            "pay",
+            vec![
+                collision_endpoint("/first", Some("pay-1")),
+                collision_endpoint("/second", None),
+            ],
+        );
+
+        assert!(contract.validate().is_empty(), "{:?}", contract.validate());
+
+        let defs = McpBinder::generate_tool_definitions(&contract);
+        assert_eq!(defs.len(), 2);
+        assert_eq!(defs[0].name, "uac:acme:pay:pay-1");
+        assert_eq!(defs[1].name, "uac:acme:pay:pay-1");
+
+        let output = binder.bind(&contract).await.expect("bind");
+        match output {
+            BindingOutput::Tools(bound) => assert_eq!(bound.len(), 2),
+            _ => panic!("expected BindingOutput::Tools"),
+        }
+        assert_eq!(registry.count(), 1);
+        let tool = registry.get("uac:acme:pay:pay-1").expect("tool registered");
+        assert!(tool.description().contains("/second"));
+    }
+
+    #[tokio::test]
+    async fn known_limit_rebind_removes_tools_of_contract_sharing_prefix() {
+        // Known limit: contract "pay" has prefix "uac:acme:pay:", which also matches the tools of contract "pay:v2".
+        let registry = Arc::new(ToolRegistry::new());
+        let binder = McpBinder::new(registry.clone());
+
+        let pay = collision_contract("pay", vec![collision_endpoint("/charge", Some("charge"))]);
+        let pay_v2 = collision_contract(
+            "pay:v2",
+            vec![collision_endpoint("/refund", Some("refund"))],
+        );
+
+        binder.bind(&pay).await.expect("bind pay");
+        binder.bind(&pay_v2).await.expect("bind pay:v2");
+        assert_eq!(registry.count(), 2);
+        assert!(registry.exists("uac:acme:pay:charge"));
+        assert!(registry.exists("uac:acme:pay:v2:refund"));
+
+        binder.bind(&pay).await.expect("re-bind pay");
+
+        assert_eq!(registry.count(), 1);
+        assert!(registry.exists("uac:acme:pay:charge"));
+        assert!(!registry.exists("uac:acme:pay:v2:refund"));
+    }
+
+    #[tokio::test]
+    async fn known_limit_control_distinct_names_stay_isolated() {
+        // Positive control: distinct contract and tool names keep their tools apart through bind and unbind.
+        let registry = Arc::new(ToolRegistry::new());
+        let binder = McpBinder::new(registry.clone());
+
+        let orders = collision_contract(
+            "orders",
+            vec![collision_endpoint("/orders", Some("list_orders"))],
+        );
+        let billing = collision_contract(
+            "billing",
+            vec![collision_endpoint("/invoices", Some("list_invoices"))],
+        );
+
+        binder.bind(&orders).await.expect("bind orders");
+        binder.bind(&billing).await.expect("bind billing");
+        assert_eq!(registry.count(), 2);
+
+        // Re-binding one contract leaves the other untouched.
+        binder.bind(&orders).await.expect("re-bind orders");
+        assert_eq!(registry.count(), 2);
+        assert!(registry.exists("uac:acme:billing:list_invoices"));
+
+        let removed = binder.unbind("acme:orders").await.expect("unbind orders");
+        assert_eq!(removed, 1);
+        assert_eq!(registry.count(), 1);
+        assert!(!registry.exists("uac:acme:orders:list_orders"));
+        let billing_tool = registry
+            .get("uac:acme:billing:list_invoices")
+            .expect("billing tool survives");
+        assert!(billing_tool.description().contains("/invoices"));
     }
 }

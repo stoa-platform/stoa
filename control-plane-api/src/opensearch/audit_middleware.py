@@ -22,7 +22,9 @@ Usage:
 
 import contextlib
 import hashlib
+import ipaddress
 import logging
+import math
 import time
 import uuid
 from contextvars import ContextVar
@@ -38,6 +40,108 @@ logger = logging.getLogger("stoa.audit")
 
 # Context variable for correlation ID
 correlation_id_ctx: ContextVar[str] = ContextVar("correlation_id", default="")
+
+# Data minimisation of the actor's network identifiers (applied before either
+# audit store is written): the source address is reduced to its network and the
+# user agent is only kept when the call did not succeed.
+IPV4_TRUNCATION_PREFIX = 24
+IPV6_TRUNCATION_PREFIX = 48
+# Longest user agent kept on a failed call: the width of audit_events.user_agent
+# (String(512)). The cut counts code points, like the PostgreSQL column: it is
+# safe for UTF-8 (a multi-byte character is kept whole or dropped whole) but it
+# may separate a grapheme (a combining mark, an emoji ZWJ sequence).
+USER_AGENT_MAX_LENGTH = 512
+
+
+# IPv6 prefixes that embed an IPv4 address (RFC 4291 s2.5.5, RFC 6052, RFC 8215,
+# RFC 4380 and RFC 3056, the last two via ``ipaddress``). The embedded IPv4 address is extracted and minimised with
+# the IPv4 policy, so that none of these forms can carry a full IPv4 address past
+# the /48 truncation (6to4 and the /48 NAT64 layout keep it in the top 48 bits).
+_IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")  # deprecated ::a.b.c.d
+_NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")  # RFC 6052 s2.1
+_NAT64_LOCAL_USE = ipaddress.IPv6Network("64:ff9b:1::/48")  # RFC 8215
+_LOW_32_BITS = (1 << 32) - 1
+
+
+def _embedded_ipv4(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """Return the IPv4 address embedded in ``address``, or ``None``.
+
+    Forms handled: IPv4-mapped (``::ffff:a.b.c.d``), IPv4-compatible
+    (``::a.b.c.d``, deprecated; ``::`` and ``::1`` are not IPv4-compatible
+    addresses and are left to the IPv6 rule), NAT64 well-known prefix
+    (``64:ff9b::/96``), NAT64 local-use prefix (``64:ff9b:1::/48``, only in its
+    /96 layout: the other RFC 6052 layouts cannot be told apart without the
+    operator's prefix length, and the /48 truncation then drops every bit of the
+    IPv4 address anyway), Teredo (``2001::/32``: the client address, XOR-decoded;
+    the Teredo server address is not the caller and is dropped) and 6to4
+    (``2002::/16``).
+    """
+    if address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    if address.sixtofour is not None:
+        return address.sixtofour
+    if address.teredo is not None:
+        _server, client = address.teredo
+        return client
+    if address in _NAT64_WELL_KNOWN:
+        return ipaddress.IPv4Address(int(address) & _LOW_32_BITS)
+    if address in _NAT64_LOCAL_USE:
+        middle_bits = (int(address) >> 32) & ((1 << 48) - 1)  # bits 48-95
+        if middle_bits == 0:
+            return ipaddress.IPv4Address(int(address) & _LOW_32_BITS)
+        return None
+    if address in _IPV4_COMPATIBLE and int(address) > 1:
+        return ipaddress.IPv4Address(int(address) & _LOW_32_BITS)
+    return None
+
+
+def truncate_ip(host: str | None) -> str | None:
+    """Return the network address of ``host`` (IPv4 /24, IPv6 /48).
+
+    ``None`` and ``""`` are returned unchanged. A value that is not a string, or
+    that does not parse as an IP address (e.g. a unix socket path or a test
+    client name), is refused: the function returns ``None`` so that an
+    unminimised value is never written and the audit event is never lost. An
+    IPv6 address that embeds an IPv4 address (see :func:`_embedded_ipv4`) is
+    truncated as that IPv4 address. A zone index (``%eth0``) is dropped.
+    """
+    if host is not None and not isinstance(host, str):
+        return None
+    if not host:
+        return host
+    try:
+        address = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return None
+    if isinstance(address, ipaddress.IPv6Address):
+        embedded = _embedded_ipv4(address)
+        if embedded is not None:
+            address = embedded
+    prefix = IPV4_TRUNCATION_PREFIX if address.version == 4 else IPV6_TRUNCATION_PREFIX
+    network = ipaddress.ip_network((address, prefix), strict=False)
+    return str(network.network_address)
+
+
+def minimise_actor(actor: dict, outcome: str) -> dict:
+    """Apply the data-minimisation rules to an extracted actor, in place.
+
+    The source address is truncated with :func:`truncate_ip`; the user agent is
+    dropped when ``outcome`` is ``"success"`` and kept otherwise (failure,
+    denied, error), where it is useful to investigate the call, cut to
+    :data:`USER_AGENT_MAX_LENGTH` code points. A kept user agent that is not a
+    string is refused (``None``), like a source address that is not a string in
+    :func:`truncate_ip`; ``None`` and ``""`` are returned unchanged.
+    """
+    actor["ip_address"] = truncate_ip(actor.get("ip_address"))
+    if outcome == "success":
+        actor["user_agent"] = None
+    else:
+        user_agent = actor.get("user_agent")
+        if user_agent is not None and not isinstance(user_agent, str):
+            actor["user_agent"] = None
+        elif isinstance(user_agent, str) and len(user_agent) > USER_AGENT_MAX_LENGTH:
+            actor["user_agent"] = user_agent[:USER_AGENT_MAX_LENGTH]
+    return actor
 
 
 class EventCategory(StrEnum):
@@ -189,6 +293,28 @@ class AuditLogger:
         await self.log(event)
 
 
+def _split_timing(value: str, separator: str) -> list[str]:
+    """Split outside quoted strings, preserving escapes for the next pass."""
+    if '"' not in value:
+        return value.split(separator)
+
+    parts = []
+    start = 0
+    quoted = escaped = False
+    for index, char in enumerate(value):
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif char == separator and not quoted:
+            parts.append(value[start:index])
+            start = index + 1
+    parts.append(value[start:])
+    return parts
+
+
 def parse_server_timing(header: str) -> dict[str, float]:
     """Parse a Server-Timing header into a dict of stage → duration_ms.
 
@@ -196,17 +322,21 @@ def parse_server_timing(header: str) -> dict[str, float]:
     Returns: {"stage": 12.34, "stage2": 5.67}
     """
     timings: dict[str, float] = {}
-    for entry in header.split(","):
+    for entry in _split_timing(header, ","):
         entry = entry.strip()
         if not entry:
             continue
-        parts = entry.split(";")
+        parts = _split_timing(entry, ";")
         name = parts[0].strip()
+        if not name:
+            continue
         for param in parts[1:]:
             param = param.strip()
             if param.startswith("dur="):
                 with contextlib.suppress(ValueError):
-                    timings[name] = float(param[4:])
+                    duration = float(param[4:])
+                    if math.isfinite(duration):
+                        timings[name] = duration
     return timings
 
 
@@ -297,7 +427,7 @@ class AuditMiddleware(BaseHTTPMiddleware):
         finally:
             # Extract actor AFTER call_next so that endpoint-level
             # Depends(get_current_user) has populated request.state.user
-            actor = await self._extract_actor(request)
+            actor = minimise_actor(await self._extract_actor(request), outcome)
 
             # Calculate latency
             latency_ms = (time.time() - start_time) * 1000
@@ -344,7 +474,7 @@ class AuditMiddleware(BaseHTTPMiddleware):
                 try:
                     resource = self._extract_resource(request)
                     await self._write_pg_audit(
-                        tenant_id=actor.get("tenant_id", "unknown"),
+                        tenant_id=actor.get("tenant_id") or "platform",
                         actor_id=actor.get("id"),
                         actor_email=actor.get("email"),
                         actor_type=actor.get("type", "user"),
@@ -431,10 +561,13 @@ class AuditMiddleware(BaseHTTPMiddleware):
                     "id": user.get("sub"),
                     "email": user.get("email"),
                     "name": user.get("name"),
-                    "type": "user",
+                    # "operator" for X-Operator-Key callers (CAB-2079 P3-03), "user" otherwise
+                    "type": user.get("type", "user"),
                     "tenant_id": user.get("tenant_id"),
                 }
             )
+            if user.get("operator_fingerprint"):
+                actor["operator_fingerprint"] = user["operator_fingerprint"]
         elif hasattr(request.state, "api_key"):
             api_key = request.state.api_key
             actor.update(

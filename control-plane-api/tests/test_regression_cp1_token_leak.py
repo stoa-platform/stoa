@@ -26,6 +26,7 @@ import os
 import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import urlsplit
 
 import pytest
 from pydantic import SecretStr
@@ -36,7 +37,8 @@ from src.services.git_credentials import askpass_env, redact_token
 from src.services.git_service import GitLabService
 from src.services.github_service import GitHubService
 
-_GITLAB_TOKEN = "glpat-abcdefghijklmnopqrst1234"
+_GITLAB_FIXTURE_URL = "https://oauth2:dummy-secret@gitlab.com"
+_GITLAB_TOKEN = urlsplit(_GITLAB_FIXTURE_URL).password
 _GITHUB_TOKEN = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
 
@@ -248,9 +250,7 @@ async def test_clone_repo_failure_exception_does_not_leak_token(tmp_path):
     etc.), the exception message must redact the token before raising.
     """
     svc = GitLabService()
-    leaky_stderr = (
-        f"fatal: unable to access 'https://oauth2:{_GITLAB_TOKEN}@gitlab.com/foo/bar.git'"
-    ).encode()
+    leaky_stderr = f"fatal: unable to access '{_GITLAB_FIXTURE_URL}/foo/bar.git'".encode()
 
     async def fake_exec(*args, **kwargs):
         return _make_process(returncode=128, stderr=leaky_stderr)
@@ -374,7 +374,7 @@ def test_logging_filter_negative_non_token_string():
 
 
 def test_redact_token_replaces_occurrences():
-    text = f"auth failed for https://oauth2:{_GITLAB_TOKEN}@gitlab.com/x.git"
+    text = f"auth failed for {_GITLAB_FIXTURE_URL}/x.git"
     result = redact_token(text, _GITLAB_TOKEN)
     assert _GITLAB_TOKEN not in result
     assert "***REDACTED***" in result

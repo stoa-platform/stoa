@@ -5,24 +5,31 @@
 
 [package]
 name = "stoa-gateway"
-version = "0.9.25"
+version = "0.9.63"
 edition = "2021"
 authors = ["STOA Platform <contact@gostoa.dev>"]
 description = "STOA MCP Gateway - Legacy-to-AI Bridge"
 license = "Apache-2.0"
 
+[workspace]
+members = ["crates/stoa-uac"]
+default-members = [".", "crates/stoa-uac"]
+resolver = "2"
+
 [dependencies]
+stoa-uac = { path = "crates/stoa-uac" }
+
 # === Existing (keep these) ===
 axum = { version = "0.7", features = ["macros", "ws"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 prometheus = { version = "0.13", default-features = false }  # no protobuf (RUSTSEC-2024-0437)
-jsonwebtoken = { version = "10", features = ["rust_crypto"] }  # RUSTSEC-2023-0071: rsa timing vuln — no upstream fix, low risk (JWT verify only, no RSA decrypt)
+jsonwebtoken = { version = "10", features = ["aws_lc_rs"] }  # Keep RSA support without the vulnerable RustCrypto backend
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "http2"] }
 async-trait = "0.1"
 
@@ -33,12 +40,16 @@ parking_lot = "0.12"                    # Non-poisoning RwLock
 hostname = "0.4"                         # Get local hostname for auto-registration (ADR-028)
 
 # === NEW - Phase 2: MCP SSE Transport ===
-tokio-stream = "0.1"                    # SSE event streams
+tokio-stream = { version = "0.1", features = ["net"] }                    # SSE event streams
 futures = "0.3"                          # Stream combinators
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }  # CAB-1758: WS proxy backend connections
 uuid = { version = "1", features = ["v4", "serde"] }  # Session IDs
 rand = "0.10"                                # Thread-local PRNG for traceparent (perf)
 socket2 = "0.6"                             # TCP backlog tuning (perf)
+hyper = { version = "1", features = ["server", "http1", "http2"] }  # HTTP server with connection-level limits
+hyper-util = { version = "0.1", features = ["server", "server-auto", "tokio", "http1", "http2"] }
+http-body = "1"                             # Response body wrapper for in-flight tracking
+tower = { version = "0.5", features = ["util"] }  # Router oneshot from the HTTP server loop
 urlencoding = "2"                           # URL encoding for query params
 url = "2"                                    # URL parsing (admin input validation — GW-1 P1-9)
 
@@ -54,11 +65,13 @@ base64 = "0.22"                              # Base64url decode for RFC 8705 thu
 ipnet = "2"                                  # CIDR matching for trusted proxies
 
 # === Sender-Constrained Tokens — DPoP (CAB-438, RFC 9449) ===
+aws-lc-rs = "1.18.2"                         # Ephemeral RS256 keypair generation for local agent tokens
+pem = "3"                                    # PKCS#8 PEM encoding for ephemeral local RS256 keys
 sha2 = "0.11"                                # SHA-256 for DPoP access token hash (ath claim)
 form_urlencoded = "1"                        # Parse application/x-www-form-urlencoded (RFC 7523 client_assertion)
 
 # === SOAP/XML Bridge (CAB-1762) ===
-quick-xml = { version = "0.39", features = ["serialize"] }  # SOAP/WSDL XML parsing
+quick-xml = { version = "0.41", features = ["serialize"] }  # SOAP/WSDL XML parsing
 
 # === Memory Budget (CAB-1829) ===
 libc = "0.2"
@@ -80,24 +93,40 @@ rdkafka = { version = "0.39", features = ["cmake-build"], optional = true }
 pnet = { version = "0.35", optional = true }
 
 # === WASM Plugin Runtime (CAB-1644) ===
-wasmtime = { version = "43", optional = true }
+wasmtime = { version = "48.0.11", optional = true }
 toml = "1.0"                                         # Plugin manifest parsing
 
 # === Pingora Connection Pool (CAB-1849) ===
-pingora-core = { version = "0.8", optional = true }
-pingora-http = { version = "0.8", optional = true }
+pingora-core = { version = "0.9", optional = true }
+pingora-http = { version = "0.9", optional = true }
 bytes = { version = "1", optional = true }
 
 # === Phase 7: K8s CRD + Federation (CAB-1105) ===
-kube = { version = "3.0", features = ["runtime", "derive"], optional = true }
-k8s-openapi = { version = "0.27", features = ["latest"], optional = true }
+kube = { version = "4.2.1", features = ["runtime", "derive"], optional = true }
+k8s-openapi = { version = "0.28", features = ["latest"], optional = true }
 schemars = { version = "1", optional = true }
 
 # === Phase 5: OpenTelemetry Distributed Tracing (CAB-1374 / CAB-1831: always-on) ===
-opentelemetry = { version = "0.27", features = ["trace"] }
-opentelemetry_sdk = { version = "0.27", features = ["rt-tokio"] }
-opentelemetry-otlp = { version = "0.27", default-features = false, features = ["grpc-tonic", "trace"] }
-tracing-opentelemetry = "0.28"
+# Keep this line on one minor. opentelemetry_sdk 0.32.1 is the floor that
+# fixes the W3C baggage unbounded-allocation advisory (<= 0.32.0). The gateway
+# does not enable baggage; propagation is TraceContext. Companions that share
+# the API must match: opentelemetry 0.32, opentelemetry-otlp 0.32, and
+# tracing-opentelemetry 0.33 (that release tracks opentelemetry 0.32).
+# otlp's grpc-tonic feature pulls tonic 0.14 for the exporter only. The
+# gateway gRPC stack stays on the pinned tonic 0.12.
+opentelemetry = { version = "0.32", features = ["trace"] }
+opentelemetry_sdk = { version = "0.32.1", features = ["rt-tokio", "trace"] }
+opentelemetry-otlp = { version = "0.32", default-features = false, features = ["grpc-tonic", "trace"] }
+tracing-opentelemetry = "0.33"
+
+tonic = { version = "=0.12.3", features = ["transport", "codegen", "prost"] }
+prost = "=0.13.5"
+prost-types = "=0.13.5"
+tonic-health = "=0.12.3"
+
+[build-dependencies]
+protox = "=0.10.0"
+tonic-build = "=0.12.3"
 
 [features]
 default = []
@@ -113,6 +142,7 @@ criterion = "0.8"
 figment = { version = "0.10", features = ["yaml", "env", "test"] }  # "test" gates figment::Jail for hermetic env-var tests (CAB-2165 Bundle 1)
 insta = { version = "1", features = ["json", "redactions"] }
 tokio-test = "0.4"
+tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 wiremock = "0.6"
 tempfile = "3"

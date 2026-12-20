@@ -137,6 +137,22 @@ class TestDedupCacheStateMachine:
         assert verdict is DedupVerdict.NEW  # retry, not DUPLICATE
 
     @pytest.mark.asyncio
+    async def test_regression_cab_2847_mark_done_after_release(self) -> None:
+        cache = WebhookDedupCache()
+        source = "github"
+        delivery_id = "test-delivery-1"
+        result = {"status": "processed"}
+
+        verdict, _ = await cache.claim(source, delivery_id)
+        assert verdict is DedupVerdict.NEW
+        await cache.release(source, delivery_id)
+        await cache.mark_done(source, delivery_id, result)
+
+        verdict, cached = await cache.claim(source, delivery_id)
+        assert verdict is DedupVerdict.DUPLICATE
+        assert cached == result
+
+    @pytest.mark.asyncio
     async def test_sources_do_not_collide(self):
         """github:id-1 and gitlab:id-1 are separate keys.
 

@@ -439,63 +439,8 @@ impl TrafficCapture {
     /// Messages are expected as JSON-serialized `CapturedTransaction` objects.
     /// Uses rdkafka `StreamConsumer` for async consumption.
     #[cfg(feature = "kafka")]
-    async fn capture_kafka_replay(&self, brokers: &[String], topic: &str, group_id: &str) {
-        use rdkafka::config::ClientConfig;
-        use rdkafka::consumer::{Consumer, StreamConsumer};
-        use rdkafka::Message;
-
-        let consumer: StreamConsumer = match ClientConfig::new()
-            .set("bootstrap.servers", brokers.join(","))
-            .set("group.id", group_id)
-            .set("auto.offset.reset", "earliest")
-            .set("enable.auto.commit", "true")
-            .create()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                error!(error = %e, "Failed to create Kafka consumer");
-                return;
-            }
-        };
-
-        if let Err(e) = consumer.subscribe(&[topic]) {
-            error!(error = %e, topic = %topic, "Failed to subscribe to Kafka topic");
-            return;
-        }
-
-        info!(topic = %topic, group = %group_id, "Kafka replay capture started");
-
-        while self.running.load(std::sync::atomic::Ordering::SeqCst) {
-            match tokio::time::timeout(std::time::Duration::from_secs(1), consumer.recv()).await {
-                Ok(Ok(msg)) => {
-                    if let Some(payload) = msg.payload() {
-                        match serde_json::from_slice::<CapturedTransaction>(payload) {
-                            Ok(tx) => {
-                                if self.tx.send(tx).await.is_err() {
-                                    info!("Capture channel closed, stopping Kafka replay");
-                                    return;
-                                }
-                            }
-                            Err(e) => {
-                                warn!(
-                                    error = %e,
-                                    offset = msg.offset(),
-                                    "Failed to deserialize Kafka message as CapturedTransaction"
-                                );
-                            }
-                        }
-                    }
-                }
-                Ok(Err(e)) => {
-                    warn!(error = %e, "Kafka consumer error");
-                }
-                Err(_) => {
-                    // Timeout — loop back to check running flag
-                }
-            }
-        }
-
-        info!("Kafka replay capture stopped");
+    async fn capture_kafka_replay(&self, _brokers: &[String], _topic: &str, _group_id: &str) {
+        warn!("Kafka replay disabled: CapturedTransaction has no verified tenant attribution");
     }
 
     /// Fallback when kafka feature is not enabled
@@ -522,7 +467,7 @@ impl TrafficCapture {
         // Parse request line
         let request_line = lines.next()?;
         let parts: Vec<&str> = request_line.split_whitespace().collect();
-        if parts.len() < 2 {
+        if parts.len() < 2 || parts[0].starts_with("HTTP/") {
             return None;
         }
 
@@ -579,8 +524,11 @@ impl TrafficCapture {
         }
 
         // Parse body if JSON
-        let body = if body_start < raw.len() && content_type.as_deref() == Some("application/json")
-        {
+        let is_json = content_type
+            .as_deref()
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("application/json"));
+        let body = if body_start < raw.len() && is_json {
             serde_json::from_slice(&raw[body_start..]).ok()
         } else {
             None
@@ -688,6 +636,31 @@ mod tests {
         let response = TrafficCapture::parse_response(raw).unwrap();
         assert_eq!(response.status_code, 200);
         assert!(response.body.is_some());
+    }
+
+    #[test]
+    fn regression_shadow_dispatch_http_response() {
+        let raw = b"HTTP/1.1 200 OK\r\n\r\n";
+        assert!(TrafficCapture::parse_request(raw).is_none());
+        let response = TrafficCapture::parse_response(raw).unwrap();
+        assert_eq!(response.status_code, 200);
+    }
+
+    #[test]
+    fn regression_shadow_dispatch_error_response() {
+        let raw = b"HTTP/1.0 404 Not Found\r\n\r\n";
+        assert!(TrafficCapture::parse_request(raw).is_none());
+        let response = TrafficCapture::parse_response(raw).unwrap();
+        assert_eq!(response.status_code, 404);
+    }
+
+    #[test]
+    fn regression_shadow_dispatch_valid_request() {
+        let raw = b"GET /items?page=1 HTTP/1.1\r\n\r\n";
+        let request = TrafficCapture::parse_request(raw).unwrap();
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.path, "/items");
+        assert_eq!(request.query_params["page"], "1");
     }
 
     #[test]
@@ -848,6 +821,21 @@ mod tests {
         assert!(req.body.is_some());
         let body = req.body.unwrap();
         assert_eq!(body["key"], "value");
+    }
+
+    #[test]
+    fn regression_parse_request_json_charset() {
+        for content_type in [
+            "application/json; charset=utf-8",
+            "Application/JSON ; charset=utf-8",
+        ] {
+            let raw = format!(
+                "POST /api HTTP/1.1\r\nContent-Type: {content_type}\r\n\r\n{{\"ok\":true}}"
+            );
+            let req = TrafficCapture::parse_request(raw.as_bytes()).unwrap();
+            assert_eq!(req.body, Some(serde_json::json!({"ok": true})));
+            assert_eq!(req.content_type.as_deref(), Some(content_type));
+        }
     }
 
     #[test]

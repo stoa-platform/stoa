@@ -134,7 +134,7 @@ for VPS_IP in "${!UNIQUE_VPS[@]}"; do
   echo "  [3/7] Creating .env file (L0, instance=$INSTANCE_LABEL)..."
   ssh -i "$SSH_KEY" "${VPS_SSH_USER[$VPS_IP]}@${VPS_IP}" "cat > ${REMOTE_DIR}/.env <<ENVEOF
 PUSHGATEWAY_URL=${PUSHGATEWAY_URL}
-PUSHGATEWAY_AUTH=arena:arena-push-2026
+PUSHGATEWAY_AUTH=***PUSHGATEWAY_AUTH_REMOVED***
 RUNS=5
 DISCARD_FIRST=1
 TIMEOUT=5
@@ -146,16 +146,16 @@ OPENSEARCH_USER=\${OPENSEARCH_USER:-}
 OPENSEARCH_PASSWORD=\${OPENSEARCH_PASSWORD:-}
 ENVEOF"
 
-  # bench-vps uses centralized OpenSearch (OVH K8s prod)
-  if [ "$VPS_IP" = "94.23.107.106" ]; then
+  # bench-vps uses centralized OpenSearch. Identity comes from VPS_BENCH_IP.
+  if [ "${UNIQUE_VPS[$VPS_IP]}" = "bench-vps" ]; then
     ssh -i "$SSH_KEY" "${VPS_SSH_USER[$VPS_IP]}@${VPS_IP}" "sed -i 's|OPENSEARCH_ENABLED=.*|OPENSEARCH_ENABLED=true|; s|OPENSEARCH_URL=.*|OPENSEARCH_URL=https://opensearch-api.gostoa.dev|' ${REMOTE_DIR}/.env"
-    echo "    (OpenSearch credentials must be set manually from Infisical: prod/opensearch/ADMIN_PASSWORD)"
+    echo "    (OpenSearch credentials must be set manually: scripts/lib/stoa-secret.sh opensearch ADMIN_PASSWORD)"
   fi
 
   echo "  [4/7] Creating .env.enterprise file (L1, instance=$INSTANCE_LABEL)..."
   ssh -i "$SSH_KEY" "${VPS_SSH_USER[$VPS_IP]}@${VPS_IP}" "cat > ${REMOTE_DIR}/.env.enterprise <<ENVEOF
 PUSHGATEWAY_URL=${PUSHGATEWAY_URL}
-PUSHGATEWAY_AUTH=arena:arena-push-2026
+PUSHGATEWAY_AUTH=***PUSHGATEWAY_AUTH_REMOVED***
 RUNS=5
 DISCARD_FIRST=1
 TIMEOUT=10
@@ -167,8 +167,8 @@ OPENSEARCH_USER=\${OPENSEARCH_USER:-}
 OPENSEARCH_PASSWORD=\${OPENSEARCH_PASSWORD:-}
 ENVEOF"
 
-  # bench-vps uses centralized OpenSearch (OVH K8s prod)
-  if [ "$VPS_IP" = "94.23.107.106" ]; then
+  # bench-vps uses centralized OpenSearch. Identity comes from VPS_BENCH_IP.
+  if [ "${UNIQUE_VPS[$VPS_IP]}" = "bench-vps" ]; then
     ssh -i "$SSH_KEY" "${VPS_SSH_USER[$VPS_IP]}@${VPS_IP}" "sed -i 's|OPENSEARCH_ENABLED=.*|OPENSEARCH_ENABLED=true|; s|OPENSEARCH_URL=.*|OPENSEARCH_URL=https://opensearch-api.gostoa.dev|' ${REMOTE_DIR}/.env.enterprise"
   fi
 
@@ -250,4 +250,4 @@ echo "  ssh -i $SSH_KEY \${user}@\${VPS_STOA_IP} 'cd /opt/arena && docker compos
 echo "  ssh -i $SSH_KEY \${user}@\${VPS_KONG_IP} 'cd /opt/arena && docker compose run --rm arena'     # Kong"
 echo "  ssh -i $SSH_KEY \${user}@\${VPS_AGENTGATEWAY_IP} 'cd /opt/arena && docker compose run --rm arena' # agentgateway"
 echo "  ssh -i $SSH_KEY \${user}@\${VPS_BENCH_IP} 'cd /opt/arena && docker compose run --rm arena'    # bench (all 3 remote)"
-echo "  curl -sf -u arena:arena-push-2026 https://pushgateway.gostoa.dev/metrics | grep enterprise_dimension"
+echo "  curl -sf -u ***PUSHGATEWAY_AUTH_REMOVED*** https://pushgateway.gostoa.dev/metrics | grep enterprise_dimension"

@@ -1,16 +1,27 @@
-"""Unit tests for EmailService — email.py (CAB-1437 Phase 2)
+"""Unit tests for EmailService.
 
 Tests send_email (enabled/disabled), SMTP interactions, and key rotation notification.
 """
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from src.services.email import EmailService
+
+RECIPIENT = "recipient-marker@example.test"
+SUBJECT = "subject-marker"
+SMTP_DETAIL = "smtp-detail-marker"
+
+
+def assert_delivery_log(caplog: pytest.LogCaptureFixture, level: int, message: str) -> None:
+    assert caplog.record_tuples == [("src.services.email", level, message)]
+    for marker in (RECIPIENT, SUBJECT, SMTP_DETAIL):
+        assert marker not in caplog.text
 
 
 @pytest.fixture()
@@ -41,9 +52,13 @@ def service_enabled():
 
 
 class TestDisabledMode:
-    async def test_send_email_returns_true_when_disabled(self, service_disabled):
-        result = await service_disabled.send_email("user@test.com", "Test", "<p>Hi</p>")
+    async def test_send_email_returns_true_when_disabled(
+        self, service_disabled: EmailService, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO, logger="src.services.email")
+        result = await service_disabled.send_email(RECIPIENT, SUBJECT, "<p>Hi</p>")
         assert result is True
+        assert_delivery_log(caplog, logging.INFO, "Email delivery disabled")
 
     async def test_no_smtp_connection_when_disabled(self, service_disabled):
         with patch("smtplib.SMTP") as mock_smtp:
@@ -55,14 +70,16 @@ class TestDisabledMode:
 
 
 class TestEnabledMode:
-    async def test_send_email_success(self, service_enabled):
+    async def test_send_email_success(self, service_enabled: EmailService, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.INFO, logger="src.services.email")
         mock_server = MagicMock()
         with patch("smtplib.SMTP", return_value=mock_server):
             mock_server.__enter__ = MagicMock(return_value=mock_server)
             mock_server.__exit__ = MagicMock(return_value=False)
-            result = await service_enabled.send_email("user@test.com", "Hello", "<p>Hi</p>")
+            result = await service_enabled.send_email(RECIPIENT, SUBJECT, "<p>Hi</p>")
 
         assert result is True
+        assert_delivery_log(caplog, logging.INFO, "Email delivery succeeded")
         mock_server.starttls.assert_called_once()
         mock_server.login.assert_called_once_with("user@test.local", "secret")
         mock_server.sendmail.assert_called_once()
@@ -72,15 +89,17 @@ class TestEnabledMode:
         with patch("smtplib.SMTP", return_value=mock_server):
             mock_server.__enter__ = MagicMock(return_value=mock_server)
             mock_server.__exit__ = MagicMock(return_value=False)
-            result = await service_enabled.send_email(
-                "user@test.com", "Hello", "<p>Hi</p>", text_body="Hi"
-            )
+            result = await service_enabled.send_email("user@test.com", "Hello", "<p>Hi</p>", text_body="Hi")
         assert result is True
 
-    async def test_send_email_smtp_failure(self, service_enabled):
-        with patch("smtplib.SMTP", side_effect=ConnectionRefusedError("no server")):
-            result = await service_enabled.send_email("user@test.com", "Hello", "<p>Hi</p>")
+    async def test_send_email_smtp_failure(
+        self, service_enabled: EmailService, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO, logger="src.services.email")
+        with patch("smtplib.SMTP", side_effect=ConnectionRefusedError(SMTP_DETAIL)):
+            result = await service_enabled.send_email(RECIPIENT, SUBJECT, "<p>Hi</p>")
         assert result is False
+        assert_delivery_log(caplog, logging.ERROR, "Email delivery failed: ConnectionRefusedError")
 
     async def test_no_tls_when_disabled(self):
         env = {

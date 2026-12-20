@@ -10,10 +10,14 @@ Complementary to test_portal_applications.py. Focuses on:
 
 import uuid
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
+import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from src.auth.dependencies import User
+from src.auth.rbac import decide_tenant_access
 from src.models.portal_application import PortalApplication, PortalAppStatus, SecurityProfile
 
 
@@ -173,6 +177,70 @@ class TestGetApplication:
 
 class TestCreateApplication:
     """POST /v1/applications"""
+
+    @patch("src.routers.portal_applications.decide_tenant_access", wraps=decide_tenant_access)
+    @patch("src.routers.portal_applications.keycloak_service.create_client", new_callable=AsyncMock)
+    @patch("src.routers.portal_applications.PortalApplicationRepository")
+    def test_create_cpi_admin_explicit_tenant(
+        self,
+        mock_repo_cls: Mock,
+        create_client: AsyncMock,
+        decide: Mock,
+        app_with_cpi_admin: FastAPI,
+        mock_user_cpi_admin: User,
+    ) -> None:
+        repo = AsyncMock()
+        repo.get_by_owner_and_name.return_value = None
+        repo.create.side_effect = lambda app: app
+        mock_repo_cls.return_value = repo
+        create_client.return_value = {"client_id": "client", "id": "client-uuid"}
+        calls = Mock()
+        calls.attach_mock(decide, "decide")
+        calls.attach_mock(create_client, "create_client")
+        calls.attach_mock(repo.create, "create")
+
+        with TestClient(app_with_cpi_admin) as client:
+            response = client.post(
+                "/v1/applications",
+                json={"name": "my-app", "display_name": "My App", "tenant_id": "partner"},
+            )
+
+        assert response.status_code == 200
+        assert [call[0] for call in calls.mock_calls] == ["decide", "create_client", "create"]
+        decide.assert_called_once_with(mock_user_cpi_admin, "partner", mode="resource")
+        assert create_client.await_args.kwargs["tenant_id"] == "partner"
+        assert repo.create.await_args.args[0].tenant_id == "partner"
+        assert response.json()["tenant_id"] == "partner"
+
+    @pytest.mark.parametrize("profile", ["api_key", "oauth2_public"])
+    @patch("src.routers.portal_applications.api_key_service.generate_key")
+    @patch("src.routers.portal_applications.keycloak_service.create_client", new_callable=AsyncMock)
+    @patch("src.routers.portal_applications.PortalApplicationRepository")
+    def test_create_denies_other_tenant_without_side_effects(
+        self,
+        mock_repo_cls: Mock,
+        create_client: AsyncMock,
+        generate_key: Mock,
+        app_with_tenant_admin: FastAPI,
+        mock_db_session: AsyncMock,
+        profile: str,
+    ) -> None:
+        repo = AsyncMock()
+        repo.get_by_owner_and_name.return_value = None
+        mock_repo_cls.return_value = repo
+
+        with TestClient(app_with_tenant_admin) as client:
+            response = client.post(
+                "/v1/applications",
+                json={"name": "my-app", "display_name": "My App", "security_profile": profile, "tenant_id": "partner"},
+            )
+
+        assert response.status_code == 403
+        repo.get_by_owner_and_name.assert_not_called()
+        generate_key.assert_not_called()
+        create_client.assert_not_called()
+        repo.create.assert_not_called()
+        mock_db_session.commit.assert_not_called()
 
     @patch("src.routers.portal_applications.keycloak_service")
     @patch("src.routers.portal_applications.PortalApplicationRepository")

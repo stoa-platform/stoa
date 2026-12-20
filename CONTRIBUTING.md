@@ -6,6 +6,29 @@ First off, thank you for considering contributing to STOA! 🏛️
 
 This project and everyone participating in it is governed by our [Code of Conduct](CODE_OF_CONDUCT.md). By participating, you are expected to uphold this code. Please report unacceptable behavior to conduct@gostoa.dev.
 
+## Your first contribution
+
+New to STOA? This is the short path. The rest of this guide is reference
+material you can read later.
+
+1. **Pick an issue.** Browse issues labeled
+   [`good first issue`](https://github.com/stoa-platform/stoa/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+   and comment on the one you want, so nobody else picks it at the same time.
+   Not sure where to start? Ask in
+   [Discussions](https://github.com/stoa-platform/stoa/discussions).
+2. **Set up only what you touch.** You do not need the full platform. Install
+   the toolchain of the component named in the issue (for example Python for
+   `control-plane-api/`, Node.js for `portal/`, Rust for `stoa-gateway/`) and
+   run its tests as described in
+   [DEVELOPMENT.md](DEVELOPMENT.md#component-setup).
+3. **Open a pull request.** Fork the repository, create a branch
+   (`docs/…`, `fix/…`, `test/…`), and open a pull request that links the issue.
+   Commits must be signed and signed off (`git commit -S -s`); see
+   [Developer Certificate of Origin](#developer-certificate-of-origin-dco).
+4. **Expect a first response.** We aim to reply to external contributors within
+   3 business days (see [SUPPORT.md](SUPPORT.md#first-response)). Small, focused
+   pull requests are reviewed fastest.
+
 ## How Can I Contribute?
 
 ### Reporting Bugs
@@ -96,9 +119,81 @@ Issues that don't meet the Marchemalo Standard will be labeled `needs-triage` an
 3. Add tests if applicable
 4. Ensure the test suite passes
 5. Update documentation as needed
-6. Submit your pull request!
+6. Add a line under **Unreleased** in [CHANGELOG.md](CHANGELOG.md) if the change is visible to users
+7. Submit your pull request!
+
+### Picking Up a Good First Issue
+
+Issues labeled `good first issue` are open to anyone.
+To claim one, comment "I'd like to take this" on the issue. No need to ask for assignment.
+After about two weeks without a comment or pull request, the issue is open to anyone again, no blame attached.
+The same rule applies to larger issues labeled `help wanted`.
+
+## AI Usage Policy
+
+Contributors may use AI tools to explore ideas, explain code, draft code or
+documentation, propose tests, and assist with debugging and review. The same
+contribution standards apply regardless of the tool used.
+
+- **You remain responsible.** Understand every submitted change and verify its
+  correctness, security, licensing, and suitability for the project. AI output
+  is a draft, not evidence that a change is correct.
+- **Human verification is required before merge.** A human must inspect the final
+  diff, check generated claims and references, and run or review the relevant
+  tests and checks. Automated reviews and passing CI do not replace this review.
+- **Keep prompts free of secrets and private data.** Never send credentials,
+  tokens, private keys, personal data, customer data, or confidential source code
+  or documents to an AI tool, including through attachments or automatic context
+  collection. Use public material or sanitized, synthetic examples instead.
+- **Make AI involvement explicit.** Follow the commit trailer convention below
+  for AI-produced content and completed human verification.
+
+### AI and Human Verification Trailers
+
+**Traceability start marker: 2026-11-05.** This convention applies prospectively
+to new contributions from this date. Do not rewrite past history, backfill
+trailers on old commits, or infer AI use or human verification for older work.
+
+Use these exact trailer names in the final paragraph of the commit message:
+
+```text
+AI-Generated-By: <tool>
+Human-Verified-By: <name>
+```
+
+Keep them in the same trailer block as `Signed-off-by`, with no blank line in
+between, so that `git interpret-trailers` sees both.
+
+- Add `AI-Generated-By` when an AI tool produced any submitted content, including
+  code, tests, or documentation. Replace `<tool>` with the actual tool name;
+  repeat the trailer if multiple tools produced content.
+- Add `Human-Verified-By` only after the named human has actually verified the
+  final change. Replace `<name>` with that person's name, with their agreement.
+  An AI agent must never claim to be the human verifier or invent an attestation.
+- If human review is pending, omit `Human-Verified-By` and state that review is
+  pending in the pull request. Record the completed verification with this
+  trailer in the final merge commit message before merge, without rewriting
+  earlier commits. Preserve applicable AI trailers in merge commit messages.
+- These trailers complement the required DCO `Signed-off-by` trailer and commit
+  signature; they do not replace either or establish human review by themselves.
+
+An optional [commit message template](.gitmessage) provides commented prompts.
+From the repository root, enable it in the local repository configuration:
+
+```bash
+git config --local commit.template "$(pwd)/.gitmessage"
+git commit -S -s
+```
+
+Edit the message in your editor: write a Conventional Commit subject and body,
+then copy and fill in only the applicable trailers, removing the leading `#`.
+Do not submit placeholder values. The template leaves attestations commented
+out so that it cannot assert a review that has not happened. `-S` signs the
+commit and `-s` adds DCO sign-off; `git commit -m` bypasses the template.
 
 ## Development Setup
+
+New to the project? The [contributor getting-started guide](docs/contributing/getting-started.md) walks through fork, environment, local run, tests and the pull request checks, and links back here for the conventions.
 
 ### Prerequisites
 
@@ -200,6 +295,18 @@ make test
 
 ## Coding Standards
 
+### Language
+
+STOA is an open source project with an international audience, so English is the default for everything that lands in this repository or is published from it:
+
+- pull request titles, descriptions and review comments;
+- commit messages;
+- code comments, log messages and error messages;
+- documentation, runbooks, changelogs and release notes;
+- issues and public communication about the project.
+
+Private, internal discussions may use another language, but anything committed or published must be in English. When you touch a file that still contains non-English text, translating it in the same change is welcome but not required.
+
 ### Branch Naming
 
 Use prefixes to categorize your branches:
@@ -240,6 +347,22 @@ docs: update API reference for v0.2
 
 > Commits are validated automatically by [commitlint](https://commitlint.js.org/) via a Husky git hook. Invalid commit messages will be rejected locally.
 
+> For AI-produced content and completed human verification, add the footers described in [AI and Human Verification Trailers](#ai-and-human-verification-trailers).
+
+The Husky hooks also require Python 3 and scan staged additions and commit messages for private
+keys, access tokens, and literal credentials. Sensitive filenames (`.env*` except
+`.env*.example`/`.sample`/`.template`, `*.pem`, `*.key`, `*.tfvars`, `credentials`,
+`credentials.json`) are rejected when added or renamed. Install the hooks with `npm ci` at the
+repository root. Use variable references (for example `process.env.API_KEY`) or
+`REPLACE_FROM_VAULT` instead of literal credentials; diagnostics omit matched data.
+This local check complements the full Gitleaks scan in CI.
+
+Run the offline hook regression tests with:
+
+```bash
+python3 -B -m unittest scripts.ci.tests.test_regression_precommit_secrets -v
+```
+
 ### Developer Certificate of Origin (DCO)
 
 All contributions must be signed off to certify you have the right to submit the code under the project's open source license.
@@ -250,6 +373,23 @@ git commit -s -m "feat(api): add new endpoint"
 ```
 
 This adds a `Signed-off-by: Your Name <email>` line to your commit. See [CLA.md](CLA.md) for detailed instructions on signing commits, configuring automatic sign-off, and fixing unsigned commits.
+
+<a id="the-dco-check-and-squash-merges"></a>
+
+#### The DCO check and merge commits
+
+No pull request check verifies the `Signed-off-by:` trailer today. A `DCO Check` GitHub Actions workflow enforced it from January to March 2026. It was removed on 2026-03-05 (#1467). The required `Verify Signed Commits` check verifies commit signatures (GPG or SSH) only. Sign-off remains mandatory and maintainers verify it during review.
+
+We merge pull requests into `main` with a merge commit. Your original commits and their `Signed-off-by:` trailers remain unchanged in the project history.
+
+If you missed a sign-off, fix it on your branch and push the updated commits to the same pull request. Choose the command that fits your situation.
+
+```bash
+git commit --amend -s --no-edit      # last commit only
+git rebase --signoff origin/main     # every commit on the branch
+git cherry-pick -s <sha>             # when backporting a commit from a merged pull request
+git push --force-with-lease
+```
 
 ### Code Style
 
@@ -314,13 +454,14 @@ make help
 ## Documentation
 
 - Update relevant docs when changing functionality
-- Use clear, concise language
+- Write in English (see [Language](#language)), using clear, concise wording
 - Include code examples where helpful
 - Keep the README up to date
+- Record user-visible changes under **Unreleased** in [CHANGELOG.md](CHANGELOG.md); releases are cut per milestone as described in [RELEASING.md](RELEASING.md)
 
 ## Community
 
-- [Discord](https://discord.gg/j8tHSSes) — Chat with the community
+- [Discord](https://discord.gostoa.dev) — Chat with the community
 - [Twitter/X](https://x.com/gostoa) — Follow for updates
 - [Email](mailto:hello@gostoa.dev) — Reach out directly
 

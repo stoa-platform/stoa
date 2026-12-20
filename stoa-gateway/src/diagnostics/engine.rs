@@ -76,6 +76,9 @@ impl ReportBuffer {
     }
 
     fn push(&mut self, report: DiagnosticReport) {
+        if self.capacity == 0 {
+            return;
+        }
         if self.reports.len() < self.capacity {
             self.reports.push(report);
         } else {
@@ -387,6 +390,15 @@ mod tests {
         assert_eq!(recent.len(), 2);
         assert_eq!(recent[0].request_meta.status_code, 503);
         assert_eq!(recent[1].request_meta.status_code, 500);
+    }
+
+    #[test]
+    fn regression_zero_capacity_diagnostics() {
+        let engine = DiagnosticEngine::new(0);
+        let report = engine.diagnose(make_input(500, None));
+
+        assert!(engine.get_report(&report.request_id).is_none());
+        assert!(engine.recent_reports(1).is_empty());
     }
 
     #[test]

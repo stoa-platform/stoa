@@ -5,7 +5,11 @@
  */
 
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Plus, Trash2, Send, Loader2 } from 'lucide-react';
+import { config } from '../../config';
+import { buildRequestUrl, supportsBody, verbs } from './http';
+import '../../i18n';
 
 export interface Header {
   key: string;
@@ -14,7 +18,7 @@ export interface Header {
 }
 
 export interface RequestConfig {
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
+  method: (typeof verbs)[number];
   path: string;
   headers: Header[];
   body: string;
@@ -23,6 +27,7 @@ export interface RequestConfig {
 
 interface RequestBuilderProps {
   baseUrl: string;
+  initialRequest?: RequestConfig;
   initialPath?: string;
   initialMethod?: RequestConfig['method'];
   onSubmit: (request: RequestConfig) => void;
@@ -30,9 +35,7 @@ interface RequestBuilderProps {
   disabled?: boolean;
 }
 
-const HTTP_METHODS: RequestConfig['method'][] = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'];
-
-const METHOD_COLORS: Record<RequestConfig['method'], string> = {
+const METHOD_COLORS: Partial<Record<RequestConfig['method'], string>> = {
   GET: 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 border-green-300 dark:border-green-700',
   POST: 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 border-blue-300 dark:border-blue-700',
   PUT: 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-700',
@@ -44,20 +47,33 @@ const METHOD_COLORS: Record<RequestConfig['method'], string> = {
 
 export function RequestBuilder({
   baseUrl,
+  initialRequest: initial,
   initialPath = '/',
   initialMethod = 'GET',
   onSubmit,
   isLoading = false,
   disabled = false,
 }: RequestBuilderProps) {
-  const [method, setMethod] = useState<RequestConfig['method']>(initialMethod);
-  const [path, setPath] = useState(initialPath);
-  const [headers, setHeaders] = useState<Header[]>([
+  const { t } = useTranslation();
+  const label = (key: string, en: string, values?: Record<string, string | number>) => {
+    const translated = config.features.enableI18n
+      ? String(t(key, { defaultValue: en, ...values }))
+      : en;
+    if (!values) return translated;
+    return Object.entries(values).reduce(
+      (text, [name, value]) => text.split(`{{${name}}}`).join(String(value)),
+      translated
+    );
+  };
+  const [method, setMethod] = useState(initial?.method ?? initialMethod);
+  const [path, setPath] = useState(initial?.path ?? initialPath);
+  const defaults: Header[] = [
     { key: 'Content-Type', value: 'application/json', enabled: true },
     { key: 'Accept', value: 'application/json', enabled: true },
-  ]);
-  const [queryParams, setQueryParams] = useState<Header[]>([]);
-  const [body, setBody] = useState('');
+  ];
+  const [headers, setHeaders] = useState(initial?.headers ?? defaults);
+  const [queryParams, setQueryParams] = useState<Header[]>(initial?.queryParams ?? []);
+  const [body, setBody] = useState(initial?.body ?? '');
   const [activeTab, setActiveTab] = useState<'params' | 'headers' | 'body'>('params');
 
   const addHeader = () => {
@@ -99,24 +115,14 @@ export function RequestBuilder({
     });
   };
 
-  const buildFullUrl = () => {
-    let url = `${baseUrl}${path}`;
-    const enabledParams = queryParams.filter((p) => p.enabled && p.key);
-    if (enabledParams.length > 0) {
-      const params = new URLSearchParams();
-      enabledParams.forEach((p) => params.append(p.key, p.value));
-      url += `?${params.toString()}`;
-    }
-    return url;
-  };
-
-  const showBodyTab = ['POST', 'PUT', 'PATCH'].includes(method);
+  const showBodyTab = supportsBody(method);
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
       {/* URL Bar */}
       <div className="flex gap-2">
         <select
+          aria-label={label('testing.httpMethod', 'HTTP method')}
           value={method}
           onChange={(e) => setMethod(e.target.value as RequestConfig['method'])}
           disabled={disabled}
@@ -124,10 +130,10 @@ export function RequestBuilder({
             px-3 py-2.5 border rounded-lg font-medium text-sm
             focus:ring-2 focus:ring-primary-500 focus:border-primary-500
             disabled:opacity-50 disabled:cursor-not-allowed
-            ${METHOD_COLORS[method]}
+            ${METHOD_COLORS[method] ?? 'bg-neutral-100 text-neutral-800'}
           `}
         >
-          {HTTP_METHODS.map((m) => (
+          {verbs.map((m) => (
             <option key={m} value={m}>
               {m}
             </option>
@@ -136,6 +142,7 @@ export function RequestBuilder({
 
         <div className="flex-1 relative">
           <input
+            aria-label={label('testing.requestPath', 'Request path')}
             type="text"
             value={path}
             onChange={(e) => setPath(e.target.value)}
@@ -147,7 +154,7 @@ export function RequestBuilder({
 
         <button
           type="submit"
-          disabled={disabled || isLoading}
+          disabled={disabled || isLoading || method === 'TRACE'}
           className="inline-flex items-center gap-2 px-4 py-2.5 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed font-medium"
         >
           {isLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
@@ -155,11 +162,13 @@ export function RequestBuilder({
         </button>
       </div>
 
+      {method === 'TRACE' && <p role="status">Browsers cannot send TRACE requests.</p>}
+
       {/* Full URL Preview */}
       <div className="text-xs text-neutral-500 dark:text-neutral-400">
         <span className="font-medium">Full URL:</span>{' '}
         <code className="bg-neutral-100 dark:bg-neutral-700 px-2 py-0.5 rounded break-all">
-          {buildFullUrl()}
+          {buildRequestUrl(baseUrl + path, queryParams)}
         </code>
       </div>
 
@@ -236,6 +245,13 @@ export function RequestBuilder({
             {queryParams.map((param, index) => (
               <div key={index} className="flex items-center gap-2">
                 <input
+                  aria-label={label(
+                    'testing.enableQueryParameter',
+                    'Enable query parameter {{index}}',
+                    {
+                      index: index + 1,
+                    }
+                  )}
                   type="checkbox"
                   checked={param.enabled}
                   onChange={(e) => updateQueryParam(index, 'enabled', e.target.checked)}
@@ -243,6 +259,9 @@ export function RequestBuilder({
                   className="h-4 w-4 rounded border-neutral-300 dark:border-neutral-600 text-primary-600 focus:ring-primary-500"
                 />
                 <input
+                  aria-label={label('testing.queryParameterKey', 'Query parameter key {{index}}', {
+                    index: index + 1,
+                  })}
                   type="text"
                   value={param.key}
                   onChange={(e) => updateQueryParam(index, 'key', e.target.value)}
@@ -251,6 +270,13 @@ export function RequestBuilder({
                   className="flex-1 px-3 py-1.5 border border-neutral-300 dark:border-neutral-600 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-700 dark:bg-neutral-800 dark:text-white"
                 />
                 <input
+                  aria-label={label(
+                    'testing.queryParameterValue',
+                    'Query parameter value {{index}}',
+                    {
+                      index: index + 1,
+                    }
+                  )}
                   type="text"
                   value={param.value}
                   onChange={(e) => updateQueryParam(index, 'value', e.target.value)}
@@ -262,7 +288,7 @@ export function RequestBuilder({
                   type="button"
                   onClick={() => removeQueryParam(index)}
                   disabled={disabled}
-                  className="p-1.5 text-neutral-400 dark:text-neutral-500 hover:text-red-500 dark:hover:text-red-400 transition-colors disabled:opacity-50"
+                  className="p-1.5 text-muted hover:text-red-500 dark:hover:text-red-400 transition-colors disabled:opacity-50"
                 >
                   <Trash2 className="h-4 w-4" />
                 </button>
@@ -286,6 +312,9 @@ export function RequestBuilder({
             {headers.map((header, index) => (
               <div key={index} className="flex items-center gap-2">
                 <input
+                  aria-label={label('testing.enableHeader', 'Enable header {{index}}', {
+                    index: index + 1,
+                  })}
                   type="checkbox"
                   checked={header.enabled}
                   onChange={(e) => updateHeader(index, 'enabled', e.target.checked)}
@@ -293,6 +322,9 @@ export function RequestBuilder({
                   className="h-4 w-4 rounded border-neutral-300 dark:border-neutral-600 text-primary-600 focus:ring-primary-500"
                 />
                 <input
+                  aria-label={label('testing.headerName', 'Header name {{index}}', {
+                    index: index + 1,
+                  })}
                   type="text"
                   value={header.key}
                   onChange={(e) => updateHeader(index, 'key', e.target.value)}
@@ -301,6 +333,9 @@ export function RequestBuilder({
                   className="flex-1 px-3 py-1.5 border border-neutral-300 dark:border-neutral-600 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-700 dark:bg-neutral-800 dark:text-white"
                 />
                 <input
+                  aria-label={label('testing.headerValue', 'Header value {{index}}', {
+                    index: index + 1,
+                  })}
                   type="text"
                   value={header.value}
                   onChange={(e) => updateHeader(index, 'value', e.target.value)}
@@ -312,7 +347,7 @@ export function RequestBuilder({
                   type="button"
                   onClick={() => removeHeader(index)}
                   disabled={disabled}
-                  className="p-1.5 text-neutral-400 dark:text-neutral-500 hover:text-red-500 dark:hover:text-red-400 transition-colors disabled:opacity-50"
+                  className="p-1.5 text-muted hover:text-red-500 dark:hover:text-red-400 transition-colors disabled:opacity-50"
                 >
                   <Trash2 className="h-4 w-4" />
                 </button>
@@ -354,6 +389,7 @@ export function RequestBuilder({
               </button>
             </div>
             <textarea
+              aria-label={label('testing.requestBody', 'Request body (JSON)')}
               value={body}
               onChange={(e) => setBody(e.target.value)}
               placeholder='{\n  "key": "value"\n}'

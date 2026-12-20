@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.auth.rbac import require_role
+from src.auth.rbac import require_role, resolve_effective_tenant
 from src.database import get_db
 from src.models.gateway_deployment import DeploymentSyncStatus, GatewayDeployment
 from src.repositories.gateway_deployment import GatewayDeploymentRepository
@@ -109,7 +109,7 @@ async def deploy_api(
     return [_deployment_to_dict(dep) for dep in deployments]
 
 
-@router.get("", response_model=PaginatedGatewayDeployments)
+@router.get("", response_model=PaginatedGatewayDeployments, operation_id="admin_list_deployments")
 async def list_deployments(
     sync_status: str | None = Query(None, description="Filter by sync status"),
     gateway_instance_id: UUID | None = Query(None),
@@ -164,6 +164,7 @@ async def list_console_deployments(
     separate fields so transient gateway connectivity does not overwrite the
     runtime reconciliation state.
     """
+    tenant_id = resolve_effective_tenant(user, tenant_id)
     deploy_repo = GatewayDeploymentRepository(db)
     items, total = await deploy_repo.list_console_contract(
         environment=environment,
@@ -185,7 +186,7 @@ async def list_catalog_entries(
 
     result = await db.execute(
         select(APICatalog.id, APICatalog.api_name, APICatalog.tenant_id, APICatalog.version)
-        .where(APICatalog.status == "active")
+        .where(APICatalog.status.in_(("ready", "published", "active")), APICatalog.deleted_at.is_(None))
         .order_by(APICatalog.api_name)
         .limit(200)
     )
@@ -193,7 +194,7 @@ async def list_catalog_entries(
     return [{"id": str(r.id), "api_name": r.api_name, "tenant_id": r.tenant_id, "version": r.version} for r in rows]
 
 
-@router.get("/{deployment_id}", response_model=GatewayDeploymentResponse)
+@router.get("/{deployment_id}", response_model=GatewayDeploymentResponse, operation_id="admin_get_deployment")
 async def get_deployment(
     deployment_id: UUID,
     db: AsyncSession = Depends(get_db),

@@ -31,6 +31,8 @@ export function ToolDetail() {
 
   // Load data
   useEffect(() => {
+    let cancelled = false;
+
     async function loadTool() {
       if (!toolName) return;
 
@@ -43,11 +45,12 @@ export function ToolDetail() {
         mcpGatewayService.getTool(toolName),
         mcpGatewayService.getToolUsage(toolName, { period: 'month' }),
       ]);
+      if (cancelled) return;
 
       if (toolResult.status === 'fulfilled') {
         setTool(toolResult.value);
       } else {
-        console.error('Failed to load tool:', toolResult.reason);
+        console.error('Failed to load tool');
         const err = toolResult.reason;
         setError(err instanceof Error ? err.message : 'Failed to load tool');
       }
@@ -60,6 +63,9 @@ export function ToolDetail() {
     }
 
     loadTool();
+    return () => {
+      cancelled = true;
+    };
   }, [toolName]);
 
   const methodColors: Record<string, string> = {
@@ -175,12 +181,10 @@ export function ToolDetail() {
                   </div>
                 )}
                 {tool.tenantId && (
-                  <span className="text-xs text-neutral-400 dark:text-neutral-500">
-                    Tenant: {tool.tenantId}
-                  </span>
+                  <span className="text-xs text-muted">Tenant: {tool.tenantId}</span>
                 )}
                 {tool.endpoint && (
-                  <span className="flex items-center gap-1 text-xs text-neutral-400 dark:text-neutral-500">
+                  <span className="flex items-center gap-1 text-xs text-muted">
                     <ExternalLink className="h-3 w-3" />
                     API-backed
                   </span>

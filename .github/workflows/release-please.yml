@@ -4,52 +4,580 @@ on:
   push:
     branches:
       - main
+    paths:
+      - .release-please-manifest.json
+  schedule:
+    # Cadence release PR maintenance every 2 hours instead of running on every push to main.
+    - cron: '0 */2 * * *'
+  workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
-  packages: write       # needed by docker-publish (GHCR push)
-  id-token: write       # needed by docker-publish (cosign keyless)
-  attestations: write   # needed by docker-publish (SLSA provenance)
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Keep distinct from docker-publish's caller workflow/ref concurrency group.
+  # Each release merge needs its own run, including retries after main advances.
+  group: release-orchestration-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
-  release-please:
+  maintain-release-pr:
+    # Coalesce overlapping release-PR maintenance runs without cancelling
+    # downstream candidate/release publication jobs (which run under the
+    # per-SHA workflow group and release-creation-${{ github.ref }}).
+    concurrency:
+      group: release-please-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - &require_token
+        name: Require dedicated Release Please token
+        env:
+          RELEASE_PLEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: |
+          if [ -z "$RELEASE_PLEASE_TOKEN" ]; then
+            echo "::error::RELEASE_PLEASE_TOKEN is required"
+            exit 1
+          fi
+      - name: Maintain release pull requests
+        uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          skip-github-release: true
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  resolve-candidate:
+    needs: maintain-release-pr
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions: &read_candidate
+      contents: read
+      pull-requests: read
+    outputs:
+      present: ${{ steps.resolve.outputs.present }}
+      revision: ${{ steps.resolve.outputs.revision }}
+      components: ${{ steps.resolve.outputs.components }}
+      tags: ${{ steps.resolve.outputs.tags }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - &checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - &resolve
+        name: Resolve merged pending release PRs at the checked-out revision
+        id: resolve
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json, os, re, subprocess
+          from pathlib import Path
+
+          revision = os.environ["GITHUB_SHA"]
+          head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          if not re.fullmatch("[0-9a-f]{40}", revision) or revision != head:
+              raise SystemExit("Invalid candidate revision")
+          config = json.loads(Path("release-please-config.json").read_text())
+          versions = json.loads(Path(".release-please-manifest.json").read_text())
+          allowed = {"control-plane-api", "control-plane-ui", "portal", "stoa-gateway", "stoa-go"}
+          # Paths are the component names used for changelogs and downstream output keys.
+          if config["packages"].keys() != allowed or not all(config[k] is True for k in (
+              "draft", "force-tag-creation", "separate-pull-requests", "include-component-in-tag", "include-v-in-tag"
+          )):
+              raise SystemExit("Unexpected release configuration")
+
+          # Filter by label on the issues endpoint, then read each PR's merge commit.
+          repo = "repos/" + os.environ["GITHUB_REPOSITORY"]
+          pages = json.loads(subprocess.check_output([
+              "gh", "api", "--paginate", "--slurp",
+              repo + "/issues?state=closed&labels=autorelease%3A%20pending&per_page=100",
+          ]))
+          if not isinstance(pages, list) or not pages or not all(isinstance(p, list) for p in pages):
+              raise SystemExit("Incomplete pending PR response")
+          components = {}
+          pulls = []
+          for issue in (item for page in pages for item in page):
+              if "pull_request" not in issue:
+                  continue
+              pr = json.loads(subprocess.check_output(["gh", "api", f"{repo}/pulls/{issue['number']}"]))
+              if pr["merged_at"] is None:
+                  continue
+              merge = pr["merge_commit_sha"]
+              if pr["base"]["ref"] != "main" or not re.fullmatch("[0-9a-f]{40}", merge or "") or merge == "0" * 40:
+                  raise SystemExit(f"Invalid merge for pending PR #{issue['number']}")
+              # Only a later merge can be skipped when retrying the original push.
+              if merge != revision:
+                  pending = f"pending PR #{issue['number']} at {merge}"
+                  try:
+                      status = subprocess.check_output([
+                          "gh", "api", f"{repo}/compare/{revision}...{merge}?per_page=1", "--jq", ".status",
+                      ], text=True).strip()
+                  except subprocess.CalledProcessError:
+                      raise SystemExit(f"Cannot compare {pending} with revision {revision}")
+                  if status == "behind":
+                      raise SystemExit(f"Blocking release: {pending} is behind revision {revision}. "
+                                       "Check its original push run and pending label.")
+                  if status != "ahead":
+                      raise SystemExit(f"Cannot order {pending} against revision {revision} (status: {status!r})")
+                  print(f"Skipping {pending} ahead of revision {revision}.")
+                  continue
+              match = re.fullmatch(r"chore\(main\): release ([a-z-]+) ([0-9]+\.[0-9]+\.[0-9]+)", pr["title"])
+              if not match:
+                  raise SystemExit(f"Ambiguous release PR #{issue['number']}")
+              name, version = match.groups()
+              if (name not in allowed or name in components or config["packages"][name]["component"] != name
+                      or versions[name] != version):
+                  raise SystemExit(f"Unexpected component or version in PR #{issue['number']}")
+              components[name] = version
+              pulls.append(issue["number"])
+
+          tags = sorted(f"{k}-v{v}" for k, v in components.items())
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"present={str(bool(tags)).lower()}", file=out)
+              print(f"revision={revision}", file=out)
+              print(f"components={json.dumps(components, sort_keys=True)}", file=out)
+              print(f"tags={json.dumps(tags)}", file=out)
+              print(f"pulls={json.dumps(pulls)}", file=out)
+
+  build-candidate-images:
+    needs: resolve-candidate
+    if: needs.resolve-candidate.outputs.present == 'true'
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/docker-publish.yml
+    with:
+      services: control-plane-api,control-plane-ui,portal,stoa-gateway
+
+  candidate-manifest:
+    needs: [resolve-candidate, build-candidate-images]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      revision: ${{ steps.manifest.outputs.revision }}
+      images: ${{ steps.manifest.outputs.images }}
+      json_sha: ${{ steps.manifest.outputs.json_sha }}
+      text_sha: ${{ steps.manifest.outputs.text_sha }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - *checkout
+      - name: Validate publication indexes and render the demo candidate
+        id: manifest
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ needs.resolve-candidate.outputs.revision }}
+          COMPONENTS: ${{ needs.resolve-candidate.outputs.components }}
+          TAGS: ${{ needs.resolve-candidate.outputs.tags }}
+          FIRST_ATTEMPT: ${{ needs.resolve-candidate.outputs.attempt }}
+        run: |
+          import hashlib, io, json, os, re, subprocess, sys, zipfile
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts/ci")
+          from demo_candidate_images import PREFIX, REPOS, manifest
+
+          revision = os.environ["REVISION"]
+          components = json.loads(os.environ["COMPONENTS"])
+          tags = json.loads(os.environ["TAGS"])
+          if not revision or revision != os.environ["GITHUB_SHA"] or not components:
+              raise SystemExit("Missing or inconsistent candidate revision or components")
+          if tags != sorted(f"{k}-v{v}" for k, v in components.items()):
+              raise SystemExit("Inconsistent candidate tags")
+
+          # A full rerun resolves a new candidate. Failed-only retries can reuse
+          # successful matrix cells back to (and including) that resolution.
+          repo = "repos/" + os.environ["GITHUB_REPOSITORY"] + "/actions"
+          run = repo + "/runs/" + os.environ["GITHUB_RUN_ID"]
+          attempt = run + "/attempts/" + os.environ["FIRST_ATTEMPT"]
+          start = json.loads(subprocess.check_output(["gh", "api", attempt]))["run_started_at"]
+          pages = json.loads(subprocess.check_output([
+              "gh", "api", "--paginate", "--slurp", run + "/artifacts?per_page=100"
+          ]))
+          artifacts = [a for page in pages for a in page["artifacts"] if a["created_at"] >= start]
+          refs = {}
+          for name in sorted(set(REPOS.values())):
+              matches = [a for a in artifacts if a["name"] == "published-" + name]
+              if len(matches) != 1 or matches[0]["expired"]:
+                  raise SystemExit(f"Missing, expired or ambiguous proof for {name}")
+              url = f"{repo}/artifacts/{matches[0]['id']}/zip"
+              with zipfile.ZipFile(io.BytesIO(subprocess.check_output(["gh", "api", url]))) as archive:
+                  files = [p for p in archive.namelist() if Path(p).name == "publication.json"]
+                  if files != ["evidence/publication.json"]:
+                      raise SystemExit(f"Expected one publication proof for {name}")
+                  proof = json.loads(archive.read(files[0]))
+              ref, children = proof["ref"], proof["children"]
+              if (proof["revision"] != revision or children.keys() != {"amd64", "arm64"}
+                      or not re.fullmatch(re.escape(PREFIX + name) + r"@sha256:[0-9a-f]{64}", ref)
+                      or not all(re.fullmatch(r"sha256:[0-9a-f]{64}", d) for d in children.values())
+                      or len({ref.split("@")[1], *children.values()}) != 3):
+                  raise SystemExit(f"Invalid publication index for {name}")
+              refs[name] = ref
+
+          candidate = {"revision": revision, "components": components, "images": refs}
+          subprocess.run(["./scripts/demo/gen-env.sh"], check=True)
+          model = json.loads(subprocess.check_output([
+              "docker", "compose", "-f", "docker-compose.yml", "-f", "docker-compose.demo.yml",
+              "--profile", "demo", "config", "--format", "json",
+          ], cwd="deploy/docker-compose"))
+          images = manifest(model, candidate["images"])
+          if not images or len(images.splitlines()) != 9 or len(refs) != 4:
+              raise SystemExit("Incomplete demo image block")
+          text = "\n".join([f"revision {revision}", *("tag " + tag for tag in tags), images]) + "\n"
+          root = Path(os.environ["RUNNER_TEMP"])
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              for ext, key, content in (("json", "json_sha", json.dumps(candidate, sort_keys=True) + "\n"),
+                                        ("txt", "text_sha", text)):
+                  data = content.encode()
+                  (root / f"release-candidate.{ext}").write_bytes(data)
+                  print(f"{key}={hashlib.sha256(data).hexdigest()}", file=out)
+              print(f"revision={revision}", file=out)
+              print(f"images<<EOF\n{images}\nEOF", file=out)
+      - name: Save both candidate representations
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        with:
+          name: release-candidate
+          path: |
+            ${{ runner.temp }}/release-candidate.json
+            ${{ runner.temp }}/release-candidate.txt
+          if-no-files-found: error
+
+  demo-smoke-replay:
+    needs: candidate-manifest
+    permissions:
+      contents: read
+    uses: ./.github/workflows/demo-smoke.yml
+    with:
+      revision: ${{ needs.candidate-manifest.outputs.revision }}
+      images: ${{ needs.candidate-manifest.outputs.images }}
+
+  release-gate:
+    needs: [resolve-candidate, candidate-manifest, demo-smoke-replay]
+    if: needs.demo-smoke-replay.result == 'success'
+    runs-on: ubuntu-latest
+    permissions: *read_candidate
+    outputs:
+      authorized: ${{ steps.gate.outputs.authorized }}
+    steps:
+      - *checkout
+      - name: Download the exact candidate used for replay
+        uses: &download actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
+        with:
+          artifact-ids: ${{ needs.candidate-manifest.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidate
+      - *resolve
+      - name: Compare replay observations, candidate and remote tags
+        id: gate
+        env:
+          PHASE: gate
+          META: ${{ toJSON(needs.candidate-manifest.outputs) }}
+          COMPONENTS: ${{ needs.resolve-candidate.outputs.components }}
+          TAGS: ${{ needs.resolve-candidate.outputs.tags }}
+          PENDING: ${{ steps.resolve.outputs.tags }}
+          OBSERVED_REVISION: ${{ needs.demo-smoke-replay.outputs.observed_revision }}
+          OBSERVED_IMAGES: ${{ needs.demo-smoke-replay.outputs.observed_images }}
+        shell: python
+        # Repeat the same identity checks before and after the creating action.
+        run: &verify |
+          import hashlib, json, os, re, subprocess, sys
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts/ci")
+          from demo_candidate_images import PREFIX, REPOS
+
+          env = os.environ
+          phase = env["PHASE"]
+          meta = json.loads(env["META"])
+          revision = env["GITHUB_SHA"]
+          root = Path(env["RUNNER_TEMP"]) / "candidate"
+
+          def summary(message):
+              with open(env["GITHUB_STEP_SUMMARY"], "a") as out:
+                  print(message, file=out)
+
+          def check(ok, label):
+              summary(f"- {'PASS' if ok else 'FAIL'} {label}")
+              if not ok:
+                  raise SystemExit(label)
+
+          def output(key, value):
+              with open(env["GITHUB_OUTPUT"], "a") as out:
+                  print(f"{key}={value}", file=out)
+
+          summary(f"### Release {phase} at {revision}, manifest attempt {meta['attempt']}, "
+                  f"artifact {meta['artifact_id']}, current attempt {env['GITHUB_RUN_ATTEMPT']}")
+          check(meta["artifact_id"].isdigit() and 0 < int(meta["attempt"]) <= int(env["GITHUB_RUN_ATTEMPT"]),
+                "Manifest identity")
+          documents = {}
+          for ext, key in (("json", "json_sha"), ("txt", "text_sha")):
+              name = f"release-candidate.{ext}"
+              documents[name] = (root / name).read_bytes()
+              check(hashlib.sha256(documents[name]).hexdigest() == meta[key], f"{name} SHA-256")
+          candidate = json.loads(documents["release-candidate.json"])
+          components, refs = candidate["components"], candidate["images"]
+          tags = sorted(f"{k}-v{v}" for k, v in components.items())
+          check(candidate["revision"] == meta["revision"] == revision and tags, f"Revision and tags {tags}")
+          check(refs.keys() == set(REPOS.values()) and len(REPOS) == 9 and all(
+              re.fullmatch(re.escape(PREFIX + k) + r"@sha256:[0-9a-f]{64}", v) for k, v in refs.items()
+          ), "Product repositories and index references")
+          expected = [f"{s} {refs[r]}" for s, r in sorted(REPOS.items())]
+          images = "\n".join(f"image {s} built {refs[r]}" for s, r in sorted(REPOS.items()))
+          text = "\n".join([f"revision {revision}", *("tag " + tag for tag in tags), images]) + "\n"
+          check(text.encode() == documents["release-candidate.txt"] and images == meta["images"],
+                "JSON, text and replay input agree")
+
+          if phase == "gate":
+              observed = env["OBSERVED_IMAGES"]
+              summary("Expected\n~~~\n" + "\n".join(expected) + "\n~~~\nObserved\n~~~\n"
+                      + env["OBSERVED_REVISION"] + "\n" + observed + "\n~~~")
+              check(env["OBSERVED_REVISION"], "observed_revision present")
+              check(env["OBSERVED_REVISION"] == revision, "Observed revision matches")
+              check(observed, "observed_images present")
+              lines = observed.split("\n")
+              for line in expected:
+                  summary(f"- {line.split()[0]} matches exactly once: {lines.count(line) == 1}")
+              check(lines == expected, "Exact ordered observations for all nine services")
+              check(components == json.loads(env["COMPONENTS"]) and tags == json.loads(env["TAGS"])
+                    == json.loads(env["PENDING"]), "Pending releases still match the resolved candidate")
+
+          present = set()
+          for tag in tags:
+              ref = "refs/tags/" + tag
+              result = subprocess.run(["git", "ls-remote", "--exit-code", "--tags", "origin", ref, ref + "^{}"],
+                                      stdout=subprocess.PIPE, text=True)
+              if result.returncode == 2:
+                  check(phase != "created" and not result.stdout, f"{tag} absent before creation")
+                  continue
+              check(result.returncode == 0, f"Read remote tag {tag}")
+              targets = {}
+              for row in result.stdout.splitlines():
+                  sha, name = row.split("\t")
+                  if name not in (ref, ref + "^{}") or name in targets or not re.fullmatch("[0-9a-f]{40}", sha):
+                      raise SystemExit(f"Ambiguous remote tag {tag}")
+                  targets[name] = sha
+              check(ref in targets and targets.get(ref + "^{}", targets[ref]) == revision, f"{tag} targets {revision}")
+              present.add(tag)
+
+          if phase == "gate":
+              output("authorized", json.dumps(meta))
+              sys.exit(0)
+
+          repo = "repos/" + env["GITHUB_REPOSITORY"]
+
+          def api(path, *args):
+              return subprocess.check_output(["gh", "api", *args, repo + "/releases" + path])
+
+          # A failed creation can leave drafts, tags or a subset of the assets.
+          # Reconcile by ID. Never overwrite an existing asset or move a tag.
+          drafts = {}
+          pages = json.loads(api("?per_page=100", "--paginate", "--slurp"))
+          check(isinstance(pages, list) and pages and all(isinstance(p, list) for p in pages),
+                "Complete release listing")
+          for release in (item for page in pages for item in page):
+              tag = release["tag_name"]
+              if tag not in tags:
+                  continue
+              check(release["draft"] is True and tag in present and tag not in drafts and type(release["id"]) is int
+                    and release["target_commitish"] in (revision, "main"), f"Compatible draft {tag}")
+              drafts[tag] = release["id"]
+
+          if phase == "preflight":
+              pending = set(json.loads(env["PENDING"]))
+              # A full rerun rebuilds the evidence and cannot adopt an existing draft.
+              check(not drafts or int(env["GITHUB_RUN_ATTEMPT"]) > int(meta["attempt"]),
+                    "Only resume drafts on a retry of failed jobs (gh run rerun <original-run-id> --failed)")
+              check(pending | drafts.keys() == set(tags), "Pending and recovered drafts cover candidate")
+          elif phase == "created":
+              previous = json.loads(env["PREVIOUS"])
+              action = json.loads(env["ACTION"]) or {}
+              reported = {key.removesuffix("--release_created") for key, value in action.items()
+                          if key.endswith("--release_created") and value == "true"}
+              check(reported <= components.keys() and set(drafts) == set(tags), "Exact draft coverage")
+              for name, version in components.items():
+                  tag = f"{name}-v{version}"
+                  if name in reported:
+                      check(action[name + "--tag_name"] == tag and action[name + "--version"] == version
+                            and str(drafts[tag]) == action[name + "--id"]
+                            and action.get(name + "--draft") != "false", f"Created draft {tag}")
+                  else:
+                      check(previous.get(tag) == drafts[tag], f"Recovered {tag}")
+                  check(tag not in previous or previous[tag] == drafts[tag], f"Stable draft ID for {tag}")
+                  for field, value in (("release_created", "true"), ("version", version), ("tag_name", tag),
+                                       ("id", drafts[tag]), ("draft", action.get(name + "--draft", ""))):
+                      output(f"{name}--{field}", value)
+          else:
+              raise SystemExit("Unknown release phase")
+
+          for tag, release_id in drafts.items():
+              pages = json.loads(api(f"/{release_id}/assets?per_page=100", "--paginate", "--slurp"))
+              check(isinstance(pages, list) and pages and all(isinstance(p, list) for p in pages),
+                    f"Complete asset listing for {tag}")
+              for name, data in documents.items():
+                  assets = [a for page in pages for a in page if a["name"] == name]
+                  if not assets and phase == "preflight":
+                      continue
+                  if not assets:
+                      url = f"https://uploads.github.com/{repo}/releases/{release_id}/assets?name={name}"
+                      assets = [json.loads(subprocess.check_output([
+                          "gh", "api", "--method", "POST", url, "-H", "Content-Type: application/octet-stream",
+                          "--input", str(root / name),
+                      ]))]
+                  check(len(assets) == 1 and assets[0]["name"] == name, f"Unique {tag}/{name}")
+                  content = api(f"/assets/{assets[0]['id']}", "-H", "Accept: application/octet-stream")
+                  check(hashlib.sha256(content).digest() == hashlib.sha256(data).digest(), f"Verified {tag}/{name}")
+
+          if phase == "preflight":
+              # A separate release PR can advance another package while smoke runs.
+              fetch = subprocess.run(["git", "fetch", "--no-tags", "origin", "refs/heads/main"])
+              check(fetch.returncode == 0, "Fetch current main")
+              head = subprocess.check_output(["git", "rev-parse", "FETCH_HEAD"], text=True).strip()
+              check(subprocess.run(["git", "merge-base", "--is-ancestor", revision, head]).returncode == 0,
+                    f"Qualified commit {revision} is still on main at {head}")
+              versions = json.loads(subprocess.check_output(["git", "show", head + ":.release-please-manifest.json"]))
+              check(subprocess.run(["git", "diff", "--quiet", revision, head, "--",
+                                    "release-please-config.json"]).returncode == 0
+                    and all(versions.get(k) == v for k, v in components.items()),
+                    "Release configuration and versions of qualified components unchanged")
+              plan = {k: {"version": v, "tag_exists": f"{k}-v{v}" in present}
+                      for k, v in components.items() if f"{k}-v{v}" not in drafts}
+              output("plan", json.dumps(plan))
+              output("previous", json.dumps(drafts))
+              output("create", str(bool(plan)).lower())
+
+  release-please:
+    name: create-releases
+    needs: release-gate
+    if: needs.release-gate.result == 'success'
+    # Serialize the final pending-set check and creation across revisions.
+    # If a newer queued job displaces maintenance or creation, rerun the original
+    # merge run. After partial creation retry failed jobs only to reuse the proof.
+    concurrency:
+      group: release-creation-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: read
+    runs-on: ubuntu-latest
+    env:
+      META: ${{ needs.release-gate.outputs.authorized }}
     outputs:
       # Per-component release outputs
-      api_release_created: ${{ steps.release.outputs['control-plane-api--release_created'] }}
-      api_tag_name: ${{ steps.release.outputs['control-plane-api--tag_name'] }}
-      api_version: ${{ steps.release.outputs['control-plane-api--version'] }}
-      ui_release_created: ${{ steps.release.outputs['control-plane-ui--release_created'] }}
-      ui_tag_name: ${{ steps.release.outputs['control-plane-ui--tag_name'] }}
-      ui_version: ${{ steps.release.outputs['control-plane-ui--version'] }}
-      portal_release_created: ${{ steps.release.outputs['portal--release_created'] }}
-      portal_tag_name: ${{ steps.release.outputs['portal--tag_name'] }}
-      portal_version: ${{ steps.release.outputs['portal--version'] }}
-      gateway_release_created: ${{ steps.release.outputs['stoa-gateway--release_created'] }}
-      gateway_tag_name: ${{ steps.release.outputs['stoa-gateway--tag_name'] }}
-      gateway_version: ${{ steps.release.outputs['stoa-gateway--version'] }}
-      stoa_go_release_created: ${{ steps.release.outputs['stoa-go--release_created'] }}
-      stoa_go_tag_name: ${{ steps.release.outputs['stoa-go--tag_name'] }}
-      stoa_go_version: ${{ steps.release.outputs['stoa-go--version'] }}
+      api_release_created: ${{ steps.verified.outputs['control-plane-api--release_created'] }}
+      api_tag_name: ${{ steps.verified.outputs['control-plane-api--tag_name'] }}
+      api_version: ${{ steps.verified.outputs['control-plane-api--version'] }}
+      ui_release_created: ${{ steps.verified.outputs['control-plane-ui--release_created'] }}
+      ui_tag_name: ${{ steps.verified.outputs['control-plane-ui--tag_name'] }}
+      ui_version: ${{ steps.verified.outputs['control-plane-ui--version'] }}
+      portal_release_created: ${{ steps.verified.outputs['portal--release_created'] }}
+      portal_tag_name: ${{ steps.verified.outputs['portal--tag_name'] }}
+      portal_version: ${{ steps.verified.outputs['portal--version'] }}
+      gateway_release_created: ${{ steps.verified.outputs['stoa-gateway--release_created'] }}
+      gateway_tag_name: ${{ steps.verified.outputs['stoa-gateway--tag_name'] }}
+      gateway_version: ${{ steps.verified.outputs['stoa-gateway--version'] }}
+      stoa_go_release_created: ${{ steps.verified.outputs['stoa-go--release_created'] }}
+      stoa_go_tag_name: ${{ steps.verified.outputs['stoa-go--tag_name'] }}
+      stoa_go_version: ${{ steps.verified.outputs['stoa-go--version'] }}
       # Aggregate: true if any component released
       any_release_created: ${{ steps.aggregate.outputs.any_release }}
       released_services: ${{ steps.aggregate.outputs.services }}
+      # Published (non-draft) release outputs
+      any_release_published: ${{ steps.release_state.outputs.any_release_published }}
+      published_services: ${{ steps.release_state.outputs.published_services }}
+      stoa_go_release_published: ${{ steps.release_state.outputs.stoa_go_release_published }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-
-      - name: Release Please
-        id: release
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v4
+      - *checkout
+      - name: Download the authorized candidate by ID
+        uses: *download
         with:
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
-          config-file: release-please-config.json
-          manifest-file: .release-please-manifest.json
+          artifact-ids: ${{ fromJSON(needs.release-gate.outputs.authorized).artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidate
+      - *resolve
+      - name: Recheck pending releases, remote state and authorized documents
+        id: preflight
+        shell: python
+        env:
+          PHASE: preflight
+          GH_TOKEN: ${{ github.token }}
+          PENDING: ${{ steps.resolve.outputs.tags }}
+        run: *verify
+      - *require_token
+      # The manifest action scans all pending PRs on main, including later,
+      # unqualified merges. Create only the exact refs and drafts authorized above.
+      - name: Create qualified tags and drafts at the tested merge
+        id: release
+        if: steps.preflight.outputs.create == 'true'
+        shell: python
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          PLAN: ${{ steps.preflight.outputs.plan }}
+        run: |
+          import json, os, re, subprocess
+          from pathlib import Path
+
+          def create(path, **payload):
+              endpoint = "repos/" + os.environ["GITHUB_REPOSITORY"] + path
+              return json.loads(subprocess.check_output(
+                  ["gh", "api", endpoint, "--method", "POST", "--input", "-"], input=json.dumps(payload).encode()
+              ))
+
+          revision = os.environ["GITHUB_SHA"]
+          for name, item in json.loads(os.environ["PLAN"]).items():
+              version = item["version"]
+              tag = f"{name}-v{version}"
+              # Use the release notes committed by Release Please at this SHA.
+              changelog = (Path(name) / "CHANGELOG.md").read_text()
+              sections = re.split(r"^## ", changelog, maxsplit=2, flags=re.M)
+              heading, _, notes = (sections[1] if len(sections) > 1 else "").partition("\n")
+              if not heading.startswith(f"[{version}]") or not notes.strip():
+                  raise SystemExit(f"Missing release notes for {tag}")
+              if not item["tag_exists"]:
+                  create("/git/refs", ref="refs/tags/" + tag, sha=revision)
+              draft = create("/releases", tag_name=tag, target_commitish=revision, draft=True,
+                             name=tag, body=notes.strip())
+              if (draft["draft"] is not True or draft["tag_name"] != tag or draft["target_commitish"] != revision
+                      or type(draft["id"]) is not int):
+                  raise SystemExit(f"Unexpected draft for {tag}")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  for key, value in (("release_created", "true"), ("version", version), ("tag_name", tag),
+                                     ("id", draft["id"]), ("draft", "true")):
+                      print(f"{name}--{key}={value}", file=out)
+
+      - name: Verify created and recovered drafts and attach qualified evidence
+        id: verified
+        shell: python
+        env:
+          PHASE: created
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ steps.preflight.outputs.previous }}
+          ACTION: ${{ toJSON(steps.release.outputs) }}
+        run: *verify
+
+      - name: Mark only verified release PRs as tagged
+        id: mark
+        shell: python
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          PULLS: ${{ steps.resolve.outputs.pulls }}
+        run: |
+          import json, os, subprocess
+          for number in json.loads(os.environ["PULLS"]):
+              subprocess.run(["gh", "pr", "edit", str(number), "--repo", os.environ["GITHUB_REPOSITORY"],
+                              "--add-label", "autorelease: tagged", "--remove-label", "autorelease: pending"], check=True)
 
       - name: Aggregate release outputs
         id: aggregate
@@ -57,61 +585,176 @@ jobs:
           SERVICES=""
           ANY="false"
 
-          if [ "${{ steps.release.outputs['control-plane-api--release_created'] }}" = "true" ]; then
+          if [ "${{ steps.verified.outputs['control-plane-api--release_created'] }}" = "true" ]; then
             SERVICES="${SERVICES:+$SERVICES,}control-plane-api"
             ANY="true"
-            echo "control-plane-api released: ${{ steps.release.outputs['control-plane-api--tag_name'] }}"
+            echo "control-plane-api released: ${{ steps.verified.outputs['control-plane-api--tag_name'] }}"
           fi
-          if [ "${{ steps.release.outputs['control-plane-ui--release_created'] }}" = "true" ]; then
+          if [ "${{ steps.verified.outputs['control-plane-ui--release_created'] }}" = "true" ]; then
             SERVICES="${SERVICES:+$SERVICES,}control-plane-ui"
             ANY="true"
-            echo "control-plane-ui released: ${{ steps.release.outputs['control-plane-ui--tag_name'] }}"
+            echo "control-plane-ui released: ${{ steps.verified.outputs['control-plane-ui--tag_name'] }}"
           fi
-          if [ "${{ steps.release.outputs['portal--release_created'] }}" = "true" ]; then
+          if [ "${{ steps.verified.outputs['portal--release_created'] }}" = "true" ]; then
             SERVICES="${SERVICES:+$SERVICES,}portal"
             ANY="true"
-            echo "portal released: ${{ steps.release.outputs['portal--tag_name'] }}"
+            echo "portal released: ${{ steps.verified.outputs['portal--tag_name'] }}"
           fi
-          if [ "${{ steps.release.outputs['stoa-gateway--release_created'] }}" = "true" ]; then
+          if [ "${{ steps.verified.outputs['stoa-gateway--release_created'] }}" = "true" ]; then
             SERVICES="${SERVICES:+$SERVICES,}stoa-gateway"
             ANY="true"
-            echo "stoa-gateway released: ${{ steps.release.outputs['stoa-gateway--tag_name'] }}"
+            echo "stoa-gateway released: ${{ steps.verified.outputs['stoa-gateway--tag_name'] }}"
           fi
-          if [ "${{ steps.release.outputs['stoa-go--release_created'] }}" = "true" ]; then
+          if [ "${{ steps.verified.outputs['stoa-go--release_created'] }}" = "true" ]; then
             SERVICES="${SERVICES:+$SERVICES,}stoa-go"
             ANY="true"
-            echo "stoa-go released: ${{ steps.release.outputs['stoa-go--tag_name'] }}"
+            echo "stoa-go released: ${{ steps.verified.outputs['stoa-go--tag_name'] }}"
           fi
 
-          echo "any_release=$ANY" >> $GITHUB_OUTPUT
-          echo "services=$SERVICES" >> $GITHUB_OUTPUT
+          {
+            echo "any_release=$ANY"
+            echo "services=$SERVICES"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Inspect release publication state
+        id: release_state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API_CREATED: ${{ steps.verified.outputs['control-plane-api--release_created'] }}
+          API_TAG: ${{ steps.verified.outputs['control-plane-api--tag_name'] }}
+          API_ID: ${{ steps.verified.outputs['control-plane-api--id'] }}
+          API_DRAFT: ${{ steps.verified.outputs['control-plane-api--draft'] }}
+          UI_CREATED: ${{ steps.verified.outputs['control-plane-ui--release_created'] }}
+          UI_TAG: ${{ steps.verified.outputs['control-plane-ui--tag_name'] }}
+          UI_ID: ${{ steps.verified.outputs['control-plane-ui--id'] }}
+          UI_DRAFT: ${{ steps.verified.outputs['control-plane-ui--draft'] }}
+          PORTAL_CREATED: ${{ steps.verified.outputs['portal--release_created'] }}
+          PORTAL_TAG: ${{ steps.verified.outputs['portal--tag_name'] }}
+          PORTAL_ID: ${{ steps.verified.outputs['portal--id'] }}
+          PORTAL_DRAFT: ${{ steps.verified.outputs['portal--draft'] }}
+          GATEWAY_CREATED: ${{ steps.verified.outputs['stoa-gateway--release_created'] }}
+          GATEWAY_TAG: ${{ steps.verified.outputs['stoa-gateway--tag_name'] }}
+          GATEWAY_ID: ${{ steps.verified.outputs['stoa-gateway--id'] }}
+          GATEWAY_DRAFT: ${{ steps.verified.outputs['stoa-gateway--draft'] }}
+          STOA_GO_CREATED: ${{ steps.verified.outputs['stoa-go--release_created'] }}
+          STOA_GO_TAG: ${{ steps.verified.outputs['stoa-go--tag_name'] }}
+          STOA_GO_ID: ${{ steps.verified.outputs['stoa-go--id'] }}
+          STOA_GO_DRAFT: ${{ steps.verified.outputs['stoa-go--draft'] }}
+        run: |
+          set -euo pipefail
+
+          ANY_PUBLISHED="false"
+          PUBLISHED_SERVICES=""
+          STOA_GO_PUBLISHED="false"
+
+          inspect_release_draft() {
+            local service="$1"
+            local tag="$2"
+            local release_id="$3"
+            local draft_output="$4"
+            local is_draft=""
+
+            # 1. Explicit action output <component>--draft ('true' or 'false').
+            if [ "$draft_output" = "true" ] || [ "$draft_output" = "false" ]; then
+              printf '%s\n' "$draft_output"
+              return 0
+            fi
+
+            # 2. Fallback: look up the exact created release by ID (supports drafts).
+            if [ -n "$release_id" ]; then
+              if [[ ! "$release_id" =~ ^[0-9]+$ ]]; then
+                echo "::error::Invalid release id '${release_id}' for ${service} (${tag:-unknown})" >&2
+                return 1
+              fi
+              if is_draft="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${release_id}" --jq .draft)"; then
+                if [ "$is_draft" = "true" ] || [ "$is_draft" = "false" ]; then
+                  printf '%s\n' "$is_draft"
+                  return 0
+                fi
+              fi
+              echo "::error::Unable to determine draft status for ${service} (${tag:-unknown}, release id '${release_id}')" >&2
+              return 1
+            fi
+
+            # 3. Fail closed: never assume published and never query /releases/tags/<tag>.
+            echo "::error::Unable to determine draft status for ${service} (${tag:-unknown}): missing draft output and release id" >&2
+            return 1
+          }
+
+          check_component() {
+            local service="$1"
+            local key="$2"
+            local created="$3"
+            local tag="$4"
+            local release_id="$5"
+            local draft_output="$6"
+            local is_draft=""
+
+            if [ "$created" != "true" ]; then
+              return 0
+            fi
+
+            is_draft="$(inspect_release_draft "$service" "$tag" "$release_id" "$draft_output")" || exit 1
+            if [ "$is_draft" = "false" ]; then
+              echo "${service} (${tag}): published"
+              echo "${key}_status=published" >> "$GITHUB_OUTPUT"
+              PUBLISHED_SERVICES="${PUBLISHED_SERVICES:+$PUBLISHED_SERVICES,}${service}"
+              ANY_PUBLISHED="true"
+              if [ "$service" = "stoa-go" ]; then
+                STOA_GO_PUBLISHED="true"
+              fi
+            elif [ "$is_draft" = "true" ]; then
+              echo "${service} (${tag}): draft (skipping publish triggers)"
+              echo "${key}_status=draft" >> "$GITHUB_OUTPUT"
+            else
+              echo "::error::Unexpected draft status '${is_draft}' for ${service} (${tag})" >&2
+              exit 1
+            fi
+          }
+
+          check_component "control-plane-api" "api"     "$API_CREATED"     "$API_TAG"     "$API_ID"     "$API_DRAFT"
+          check_component "control-plane-ui"  "ui"      "$UI_CREATED"      "$UI_TAG"      "$UI_ID"      "$UI_DRAFT"
+          check_component "portal"            "portal"  "$PORTAL_CREATED"  "$PORTAL_TAG"  "$PORTAL_ID"  "$PORTAL_DRAFT"
+          check_component "stoa-gateway"      "gateway" "$GATEWAY_CREATED" "$GATEWAY_TAG" "$GATEWAY_ID" "$GATEWAY_DRAFT"
+          check_component "stoa-go"           "stoa_go" "$STOA_GO_CREATED" "$STOA_GO_TAG" "$STOA_GO_ID" "$STOA_GO_DRAFT"
+
+          {
+            echo "any_release_published=${ANY_PUBLISHED}"
+            echo "published_services=${PUBLISHED_SERVICES}"
+            echo "stoa_go_release_published=${STOA_GO_PUBLISHED}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Output release summary
         if: ${{ steps.aggregate.outputs.any_release == 'true' }}
         run: |
-          echo "### Releases Created" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Component | Version | Tag |" >> $GITHUB_STEP_SUMMARY
-          echo "|-----------|---------|-----|" >> $GITHUB_STEP_SUMMARY
-          if [ "${{ steps.release.outputs['control-plane-api--release_created'] }}" = "true" ]; then
-            echo "| control-plane-api | ${{ steps.release.outputs['control-plane-api--version'] }} | ${{ steps.release.outputs['control-plane-api--tag_name'] }} |" >> $GITHUB_STEP_SUMMARY
-          fi
-          if [ "${{ steps.release.outputs['control-plane-ui--release_created'] }}" = "true" ]; then
-            echo "| control-plane-ui | ${{ steps.release.outputs['control-plane-ui--version'] }} | ${{ steps.release.outputs['control-plane-ui--tag_name'] }} |" >> $GITHUB_STEP_SUMMARY
-          fi
-          if [ "${{ steps.release.outputs['portal--release_created'] }}" = "true" ]; then
-            echo "| portal | ${{ steps.release.outputs['portal--version'] }} | ${{ steps.release.outputs['portal--tag_name'] }} |" >> $GITHUB_STEP_SUMMARY
-          fi
-          if [ "${{ steps.release.outputs['stoa-gateway--release_created'] }}" = "true" ]; then
-            echo "| stoa-gateway | ${{ steps.release.outputs['stoa-gateway--version'] }} | ${{ steps.release.outputs['stoa-gateway--tag_name'] }} |" >> $GITHUB_STEP_SUMMARY
-          fi
-          if [ "${{ steps.release.outputs['stoa-go--release_created'] }}" = "true" ]; then
-            echo "| stoa-go | ${{ steps.release.outputs['stoa-go--version'] }} | ${{ steps.release.outputs['stoa-go--tag_name'] }} |" >> $GITHUB_STEP_SUMMARY
-          fi
+          {
+            echo "### Releases Created"
+            echo ""
+            echo "| Component | Version | Tag | Status |"
+            echo "|-----------|---------|-----|--------|"
+            if [ "${{ steps.verified.outputs['control-plane-api--release_created'] }}" = "true" ]; then
+              echo "| control-plane-api | ${{ steps.verified.outputs['control-plane-api--version'] }} | ${{ steps.verified.outputs['control-plane-api--tag_name'] }} | ${{ steps.release_state.outputs.api_status }} |"
+            fi
+            if [ "${{ steps.verified.outputs['control-plane-ui--release_created'] }}" = "true" ]; then
+              echo "| control-plane-ui | ${{ steps.verified.outputs['control-plane-ui--version'] }} | ${{ steps.verified.outputs['control-plane-ui--tag_name'] }} | ${{ steps.release_state.outputs.ui_status }} |"
+            fi
+            if [ "${{ steps.verified.outputs['portal--release_created'] }}" = "true" ]; then
+              echo "| portal | ${{ steps.verified.outputs['portal--version'] }} | ${{ steps.verified.outputs['portal--tag_name'] }} | ${{ steps.release_state.outputs.portal_status }} |"
+            fi
+            if [ "${{ steps.verified.outputs['stoa-gateway--release_created'] }}" = "true" ]; then
+              echo "| stoa-gateway | ${{ steps.verified.outputs['stoa-gateway--version'] }} | ${{ steps.verified.outputs['stoa-gateway--tag_name'] }} | ${{ steps.release_state.outputs.gateway_status }} |"
+            fi
+            if [ "${{ steps.verified.outputs['stoa-go--release_created'] }}" = "true" ]; then
+              echo "| stoa-go | ${{ steps.verified.outputs['stoa-go--version'] }} | ${{ steps.verified.outputs['stoa-go--tag_name'] }} | ${{ steps.release_state.outputs.stoa_go_status }} |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
   trigger-goreleaser:
+    permissions:
+      contents: write
+      packages: write
     needs: release-please
-    if: ${{ needs.release-please.outputs.stoa_go_release_created == 'true' }}
+    if: ${{ needs.release-please.outputs.stoa_go_release_published == 'true' }}
     uses: ./.github/workflows/stoa-go-release.yml
     secrets: inherit
     with:
@@ -119,8 +762,9 @@ jobs:
       version: ${{ needs.release-please.outputs.stoa_go_version }}
 
   trigger-docs-changelog-sync:
+    permissions: {}
     needs: release-please
-    if: ${{ needs.release-please.outputs.any_release_created == 'true' }}
+    if: ${{ needs.release-please.outputs.any_release_published == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Dispatch release-published event to stoa-docs
@@ -134,4 +778,4 @@ jobs:
           gh api repos/stoa-platform/stoa-docs/dispatches \
             -X POST \
             -f event_type=release-published \
-            -F 'client_payload[services]=${{ needs.release-please.outputs.released_services }}'
+            -F 'client_payload[services]=${{ needs.release-please.outputs.published_services }}'

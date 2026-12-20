@@ -17,6 +17,7 @@ function formatLastUsed(timestamp: string | null | undefined): string {
   if (!timestamp) return 'Never';
 
   const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) return '—';
   const now = new Date();
   const diffMs = now.getTime() - date.getTime();
   const diffMins = Math.floor(diffMs / 60000);
@@ -141,7 +142,7 @@ export function SubscriptionsList({ subscriptions, isLoading = false }: Subscrip
                   </span>
                   <StatusBadge status={sub.status} />
                 </div>
-                <div className="flex items-center gap-3 text-xs text-neutral-400 dark:text-neutral-500 mb-1">
+                <div className="flex items-center gap-3 text-xs text-muted mb-1">
                   <span>{sub.call_count_total.toLocaleString()} calls</span>
                   <span>•</span>
                   <span>Last used {formatLastUsed(sub.last_used_at)}</span>
@@ -154,9 +155,10 @@ export function SubscriptionsList({ subscriptions, isLoading = false }: Subscrip
 
               <Link
                 to={`/servers/${sub.tool_id}`}
-                className="opacity-0 group-hover:opacity-100 transition-opacity p-1 hover:bg-neutral-200 dark:hover:bg-neutral-600 rounded"
+                aria-label={`View ${sub.tool_name} details`}
+                className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity p-1 hover:bg-neutral-200 dark:hover:bg-neutral-600 rounded"
               >
-                <ExternalLink className="w-4 h-4 text-neutral-400 dark:text-neutral-500" />
+                <ExternalLink className="w-4 h-4 text-muted" />
               </Link>
             </div>
           ))}

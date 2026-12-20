@@ -40,7 +40,6 @@ stoaGateway:
   enabled: true
   replicas: 2
   mode: edge-mcp
-  environment: staging
   keycloakUrl: "https://staging-auth.gostoa.dev"
   logLevel: info
   policies:
@@ -66,3 +65,7 @@ stoaGateway:
     limits:
       cpu: 500m
       memory: 256Mi
+
+# Bootstrap derives its origins from stoa.domain.
+stoa:
+  domain: gostoa.dev

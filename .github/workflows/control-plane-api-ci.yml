@@ -19,15 +19,8 @@ on:
       - '.github/workflows/reusable-gitops-deploy.yml'
       - '.github/actions/**'
 
-  pull_request:
-    branches:
-      - main
-    paths:
-      - 'control-plane-api/**'
-      - '.github/workflows/control-plane-api-ci.yml'
-      - '.github/workflows/reusable-python-ci.yml'
-      - '.github/actions/**'
-
+  # PR runs are driven by ci-gate.yml: called via workflow_call.
+  workflow_call:
   workflow_dispatch:
     inputs:
       environment:
@@ -39,15 +32,12 @@ on:
           - dev
           - prod
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 permissions:
   contents: read
-  id-token: write
-  checks: write
-  attestations: write
+
+concurrency:
+  group: control-plane-api-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # === Git provider config gate (CAB-1889 CP-2) ===
@@ -58,8 +48,10 @@ jobs:
   git-config-gate:
     name: Git provider config gate
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - name: Check for legacy settings.GIT_* reads
         working-directory: control-plane-api
         run: |
@@ -73,10 +65,11 @@ jobs:
       python-version: '3.11'
       coverage-threshold: 70
       test-markers: not integration
+      parallel-tests: true
+      test-shards: 2
       runner: ubuntu-latest
     permissions:
       contents: read
-      checks: write
 
   # === Integration Tests: real PostgreSQL ===
   # CAB-2114: moved to ubuntu-latest. The self-hosted runner pool leaked
@@ -86,28 +79,47 @@ jobs:
   # disappear at the cost of a few free CI minutes per PR.
   integration:
     name: Integration Tests
-    needs: ci
     runs-on: ubuntu-latest
+    timeout-minutes: 20  # A4
+    permissions:
+      contents: read
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:5db6dac2ef5dcff512f4f00a009c3c332b9f2f28f24277175bf3e4a3d02ef83a
         env:
           POSTGRES_USER: stoa_test
           POSTGRES_PASSWORD: stoa_test
-          POSTGRES_DB: stoa_test
+          POSTGRES_DB: stoa_o1_test_ci
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U stoa_test -d stoa_o1_test_ci"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/setup-python-env
         with:
           python-version: '3.11'
           working-directory: control-plane-api
+      # Keep MemoryStorage's module-wide clock out of the shared pytest processes.
+      - name: Run isolated operator quota HTTP test
+        working-directory: control-plane-api
+        env:
+          STOA_ENABLE_KAFKA_CONSUMERS: 'false'
+          ENABLE_DEPLOYMENT_WORKER: 'false'
+          ENABLE_SNAPSHOT_CONSUMER: 'false'
+        run: |
+          pytest tests/isolated/operator_rate_limit_http.py::test_operator_http_quota_is_enforced_per_key \
+            -v --tb=short --junitxml=junit-operator-quota.xml
+          python - <<'PYXML'
+          import xml.etree.ElementTree as ET
+          root = ET.parse("junit-operator-quota.xml").getroot()
+          cases = root.findall(".//testcase")
+          assert len(cases) == 1 and cases[0].get("name") == "test_operator_http_quota_is_enforced_per_key"
+          assert not any(root.findall(f".//{tag}") for tag in ("skipped", "failure", "error"))
+          PYXML
       - name: Run adapter boundary tests (CAB-1951)
         working-directory: control-plane-api
         env:
@@ -119,7 +131,8 @@ jobs:
       - name: Run DB integration tests
         working-directory: control-plane-api
         env:
-          DATABASE_URL: postgresql+asyncpg://stoa_test:stoa_test@localhost:5432/stoa_test
+          DATABASE_URL: postgresql+asyncpg://stoa_test:stoa_test@localhost:5432/stoa_o1_test_ci
+          STOA_O1_PG_TEST_URL: postgresql+asyncpg://stoa_test:stoa_test@localhost:5432/stoa_o1_test_ci
           STOA_ENABLE_KAFKA_CONSUMERS: 'false'  # CAB-2085
           ENABLE_DEPLOYMENT_WORKER: 'false'
           ENABLE_SNAPSHOT_CONSUMER: 'false'
@@ -127,10 +140,69 @@ jobs:
           pytest tests/ -v -m integration --ignore=tests/test_opensearch.py --tb=short --junit-xml=junit-integration.xml
       - name: Upload integration test results
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: integration-test-results
-          path: control-plane-api/junit-integration.xml
+          path: |
+            control-plane-api/junit-integration.xml
+            control-plane-api/junit-operator-quota.xml
+
+  # === Vault API compatibility: hvac client against OpenBao (ADR-075) ===
+  # OpenBao is the secrets backend STOA ships; customers may still point the
+  # control plane at HashiCorp Vault, so the client stays on the plain Vault
+  # API. This job runs that client against the pinned OpenBao release that
+  # the reference deployments use.
+  # The service starts in dev mode (the image's default command): in-memory,
+  # unsealed, listening on every interface on port 8200, root token taken
+  # from BAO_DEV_ROOT_TOKEN_ID. The server only lives for this job, so its
+  # token is a fixed throwaway value.
+  openbao-compat:
+    name: OpenBao compatibility (hvac)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    services:
+      openbao:
+        image: openbao/openbao:2.7.2@sha256:5046911075e137e154ce49ab051502f4ec7cf367d484ae4a4dce665d9b90561f
+        env:
+          BAO_DEV_ROOT_TOKEN_ID: ci-openbao-dev-root
+        ports:
+          - 8200:8200
+        options: >-
+          --health-cmd "bao status -address=http://localhost:8200"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: ./.github/actions/setup-python-env
+        with:
+          python-version: '3.11'
+          working-directory: control-plane-api
+      - name: Run VaultClient against OpenBao
+        working-directory: control-plane-api
+        env:
+          VAULT_IT_ADDR: http://localhost:8200
+          VAULT_IT_TOKEN: ci-openbao-dev-root
+          STOA_ENABLE_KAFKA_CONSUMERS: 'false'  # CAB-2085
+          ENABLE_DEPLOYMENT_WORKER: 'false'
+          ENABLE_SNAPSHOT_CONSUMER: 'false'
+        run: |
+          pytest tests/test_int_vault_client_openbao.py -v --tb=short --junitxml=junit-openbao.xml
+          # Without VAULT_IT_ADDR the module skips; a green job must have run every test.
+          python - <<'PYXML'
+          import xml.etree.ElementTree as ET
+          root = ET.parse("junit-openbao.xml").getroot()
+          assert root.findall(".//testcase"), "no test collected"
+          assert not any(root.findall(f".//{tag}") for tag in ("skipped", "failure", "error"))
+          PYXML
+      - name: Upload OpenBao compatibility results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openbao-compat-results
+          path: control-plane-api/junit-openbao.xml
 
   # === Docker: build + push GHCR ===
   docker:
@@ -151,7 +223,7 @@ jobs:
       attestations: write
     secrets: inherit
 
-  # === GitOps Deploy to Dev: dispatch to stoa-infra → ArgoCD syncs ===
+  # === GitOps Deploy: selected environment, dev for push/default ===
   deploy:
     needs: docker
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
@@ -159,19 +231,27 @@ jobs:
     with:
       component: control-plane-api
       image-tag: ${{ needs.docker.outputs.image-tag }}
-      environment: dev
-      environment-url: https://dev-api.gostoa.dev
-      verify-endpoint: https://dev-api.gostoa.dev/health
+      environment: ${{ github.event.inputs.environment || 'dev' }}
+      environment-url: ${{ github.event.inputs.environment == 'prod' && 'https://api.gostoa.dev' || 'https://dev-api.gostoa.dev' }}
+      # A2: dev-api.gostoa.dev has no DNS record -> the poll always burned
+      # 30s + verify-timeout before a warning. No verify in dev until a real
+      # dev URL exists (empty string skips the step in the reusable workflow).
+      verify-endpoint: ${{ github.event.inputs.environment == 'prod' && 'https://api.gostoa.dev/health' || '' }}
     secrets: inherit
 
   # === Smoke Test: health checks after deploy (Tier 1) ===
   smoke-test:
     needs: deploy
-    if: needs.deploy.result == 'success'
+    # A main push deploys dev. Running this job records SKIP / NON VÉRIFIÉ
+    # when SMOKE_BASE_DOMAIN_DEV is unset. It does not probe prod (CAB-2362).
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.deploy.result == 'success' && vars.GITOPS_DEPLOY_ENABLED == 'true'
     uses: ./.github/workflows/reusable-health-smoke.yml
     with:
       component: control-plane-api
-      environment: dev
+      environment: ${{ github.event.inputs.environment || 'dev' }}
+    secrets:
+      cf-access-client-id: ${{ secrets.CF_ACCESS_E2E_CLIENT_ID }}
+      cf-access-client-secret: ${{ secrets.CF_ACCESS_E2E_CLIENT_SECRET }}
     permissions:
       contents: read
 
@@ -182,7 +262,7 @@ jobs:
     uses: ./.github/workflows/reusable-notify.yml
     with:
       component: Control Plane API
-      environment: dev
+      environment: ${{ github.event.inputs.environment || 'dev' }}
       ci-result: ${{ needs.ci.outputs.test-result }}
       deploy-result: ${{ needs.deploy.result }}
       smoke-result: ${{ needs.smoke-test.result }}

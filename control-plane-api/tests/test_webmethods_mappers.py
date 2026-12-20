@@ -1,5 +1,4 @@
 """Tests for webMethods mappers (CAB-1388)."""
-import pytest
 
 from src.adapters.webmethods.mappers import (
     _map_policy_config,
@@ -9,7 +8,6 @@ from src.adapters.webmethods.mappers import (
     map_config_to_webmethods,
     map_policy_to_webmethods,
 )
-
 
 # ── map_policy_to_webmethods ──
 
@@ -99,6 +97,21 @@ class TestMapPolicyConfig:
         result = _map_policy_config("throttlingPolicy", config)
         assert result["maxRequestCount"] == 200
         assert result["intervalInSeconds"] == 120
+
+    def test_throttling_policy_legacy_keys(self) -> None:
+        config = {"max_requests": 300, "window_seconds": 120}
+        result = _map_policy_config("throttlingPolicy", config)
+        assert result == {"maxRequestCount": 300, "intervalInSeconds": 120}
+
+    def test_throttling_policy_camel_case_keys_win(self) -> None:
+        config = {
+            "maxRequests": 200,
+            "intervalSeconds": 90,
+            "max_requests": 300,
+            "window_seconds": 120,
+        }
+        result = _map_policy_config("throttlingPolicy", config)
+        assert result == {"maxRequestCount": 200, "intervalInSeconds": 90}
 
     def test_log_invocation_policy_defaults(self):
         result = _map_policy_config("logInvocationPolicy", {})

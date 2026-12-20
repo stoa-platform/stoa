@@ -35,9 +35,41 @@ func (s *policySyncer) hasOIDC() bool { return s.oidcAdapter != nil }
 // is responsible for updating Prometheus counters and sending the ack —
 // policySyncer is pure dispatch + per-policy logging.
 func (s *policySyncer) SyncPolicies(ctx context.Context, adminURL string, policies []PendingPolicy) []SyncedPolicyResult {
+	if envoy, ok := s.adapter.(*adapters.EnvoyAdapter); ok {
+		return syncEnvoyPolicies(ctx, envoy, policies)
+	}
 	results := make([]SyncedPolicyResult, 0, len(policies))
 	for _, p := range policies {
 		results = append(results, s.syncOne(ctx, adminURL, p))
+	}
+	return results
+}
+
+func syncEnvoyPolicies(ctx context.Context, envoy *adapters.EnvoyAdapter, policies []PendingPolicy) []SyncedPolicyResult {
+	active := []adapters.PolicyAction{}
+	var err error
+	for _, p := range policies {
+		if p.Applicable == nil {
+			err = &adapters.PolicyError{Code: "invalid"}
+			break
+		}
+		if p.Enabled && *p.Applicable {
+			active = append(active, adapters.PolicyAction{ID: p.ID, Type: p.PolicyType, Config: p.Config, Scope: p.Scope, Targets: p.APICatalogIDs, TenantID: p.TenantID})
+		}
+	}
+	if err == nil {
+		err = envoy.ReconcilePolicies(ctx, active)
+	}
+	results := make([]SyncedPolicyResult, 0, len(policies))
+	for _, p := range policies {
+		result := SyncedPolicyResult{PolicyID: p.ID, Status: "removed"}
+		if err != nil {
+			result.Status = "failed"
+			result.Error = adapters.SafePolicyError(err).Error()
+		} else if p.Enabled && *p.Applicable {
+			result.Status = "applied"
+		}
+		results = append(results, result)
 	}
 	return results
 }
@@ -56,24 +88,29 @@ func (s *policySyncer) syncOne(ctx context.Context, adminURL string, p PendingPo
 
 	if err != nil {
 		result.Status = "failed"
-		result.Error = err.Error()
+		result.Error = adapters.SafePolicyError(err).Error()
 		// Log reads naturally whether we attempted apply or remove.
 		verb := "apply"
 		if !p.Enabled {
 			verb = "remove"
 		}
-		log.Printf("sync: %s policy %s failed: %v", verb, p.Name, err)
+		log.Printf("sync: %s policy failed: %s", verb, result.Error)
 		return result
 	}
 
 	result.Status = successStatus
-	log.Printf("sync: %s policy %s (%s)", successStatus, p.Name, p.PolicyType)
+	log.Printf("sync: %s policy", successStatus)
 	return result
 }
 
 // apply routes an enabled PendingPolicy through the typed OIDC handlers
 // (if the adapter supports OIDC) or the generic ApplyPolicy entry.
 func (s *policySyncer) apply(ctx context.Context, adminURL string, p PendingPolicy) error {
+	policy, err := adapters.PreparePolicy(s.adapter, adapters.PolicyAction{Type: p.PolicyType, Config: p.Config})
+	if err != nil {
+		return err
+	}
+	p.PolicyType, p.Config = policy.Type, policy.Config
 	switch {
 	case p.PolicyType == "oidc_auth_server" && s.hasOIDC():
 		return s.applyAuthServer(ctx, adminURL, p)
@@ -91,7 +128,7 @@ func (s *policySyncer) apply(ctx context.Context, adminURL string, p PendingPoli
 
 // remove routes a disabled PendingPolicy. Only oidc_auth_server has a
 // dedicated Delete on OIDCAdapter (DeleteStrategy / DeleteScope don't
-// exist on the interface — see REWRITE-BUGS.md C.1). All other types
+// exist on the interface — see docs/connect-known-issues.md C.1). All other types
 // fall through to the adapter's generic RemovePolicy, which is expected
 // to handle or no-op based on the policyType hint.
 func (s *policySyncer) remove(ctx context.Context, adminURL string, p PendingPolicy) error {
@@ -154,7 +191,7 @@ func getStringSliceConfig(config map[string]interface{}, key string) []string {
 	case []string:
 		return val
 	case []interface{}:
-		var result []string
+		result := make([]string, 0, len(val))
 		for _, item := range val {
 			if s, ok := item.(string); ok {
 				result = append(result, s)

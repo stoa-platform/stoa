@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src.models.subscription import SubscriptionStatus
@@ -129,7 +130,7 @@ class TestCreateSubscription:
         mock_plan_repo.get_by_id = AsyncMock(return_value=mock_plan)
 
         mock_portal_app_repo = MagicMock()
-        mock_portal_app = MagicMock()
+        mock_portal_app = MagicMock(tenant_id="acme", owner_id="viewer-user-id")
         mock_portal_app.keycloak_client_id = "kc-client-app-1"
         mock_portal_app_repo.get_by_id = AsyncMock(return_value=mock_portal_app)
 
@@ -140,19 +141,19 @@ class TestCreateSubscription:
             patch(EMIT_CREATED_PATH, new=AsyncMock()),
             patch(EMIT_APPROVED_PATH, new=AsyncMock()),
             patch(PROVISION_PATH, new=AsyncMock()),
+            TestClient(app_with_tenant_admin) as client,
         ):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.post(
-                    "/v1/subscriptions",
-                    json={
-                        "application_id": "00000000-0000-4000-8000-000000000001",
-                        "application_name": "Test App",
-                        "api_id": "api-1",
-                        "api_name": "Test API",
-                        "api_version": "1.0",
-                        "tenant_id": "acme",
-                    },
-                )
+            resp = client.post(
+                "/v1/subscriptions",
+                json={
+                    "application_id": "00000000-0000-4000-8000-000000000001",
+                    "application_name": "Test App",
+                    "api_id": "api-1",
+                    "api_name": "Test API",
+                    "api_version": "1.0",
+                    "tenant_id": "acme",
+                },
+            )
 
         assert resp.status_code == 201
         data = resp.json()
@@ -165,19 +166,23 @@ class TestCreateSubscription:
         mock_sub_repo = MagicMock()
         mock_sub_repo.get_by_application_and_api = AsyncMock(return_value=existing)
 
-        with patch(SUB_REPO_PATH, return_value=mock_sub_repo):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.post(
-                    "/v1/subscriptions",
-                    json={
-                        "application_id": "00000000-0000-4000-8000-000000000001",
-                        "application_name": "Test App",
-                        "api_id": "api-1",
-                        "api_name": "Test API",
-                        "api_version": "1.0",
-                        "tenant_id": "acme",
-                    },
-                )
+        app = MagicMock(tenant_id="acme", owner_id="viewer-user-id")
+        with (
+            patch(SUB_REPO_PATH, return_value=mock_sub_repo),
+            patch(PORTAL_APP_REPO_PATH, return_value=MagicMock(get_by_id=AsyncMock(return_value=app))),
+            TestClient(app_with_tenant_admin) as client,
+        ):
+            resp = client.post(
+                "/v1/subscriptions",
+                json={
+                    "application_id": "00000000-0000-4000-8000-000000000001",
+                    "application_name": "Test App",
+                    "api_id": "api-1",
+                    "api_name": "Test API",
+                    "api_version": "1.0",
+                    "tenant_id": "acme",
+                },
+            )
 
         assert resp.status_code == 409
         assert "already exists" in resp.json()["detail"]
@@ -190,7 +195,7 @@ class TestCreateSubscription:
         mock_sub_repo.update_status = AsyncMock(return_value=sub)
 
         mock_portal_app_repo = MagicMock()
-        mock_portal_app = MagicMock()
+        mock_portal_app = MagicMock(tenant_id="acme", owner_id="viewer-user-id")
         mock_portal_app.keycloak_client_id = "kc-client-app-1"
         mock_portal_app_repo.get_by_id = AsyncMock(return_value=mock_portal_app)
 
@@ -200,20 +205,20 @@ class TestCreateSubscription:
             patch(EMIT_CREATED_PATH, new=AsyncMock()),
             patch(EMIT_APPROVED_PATH, new=AsyncMock()),
             patch(PROVISION_PATH, new=AsyncMock()),
+            TestClient(app_with_tenant_admin) as client,
         ):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.post(
-                    "/v1/subscriptions",
-                    json={
-                        "application_id": "00000000-0000-4000-8000-000000000001",
-                        "application_name": "Test App",
-                        "api_id": "api-1",
-                        "api_name": "Test API",
-                        "api_version": "1.0",
-                        "tenant_id": "acme",
-                        "plan_id": None,
-                    },
-                )
+            resp = client.post(
+                "/v1/subscriptions",
+                json={
+                    "application_id": "00000000-0000-4000-8000-000000000001",
+                    "application_name": "Test App",
+                    "api_id": "api-1",
+                    "api_name": "Test API",
+                    "api_version": "1.0",
+                    "tenant_id": "acme",
+                    "plan_id": None,
+                },
+            )
 
         assert resp.status_code == 201
 
@@ -815,17 +820,17 @@ class TestReactivateSubscription:
 
 
 class TestValidateApiKey:
-    """POST /v1/subscriptions/validate-key (no auth required)"""
+    """POST /v1/subscriptions/validate-key with gateway identity."""
 
-    def _get_no_auth_client(self, app, mock_db_session):
-        """Create a client with only db override (no auth override)."""
+    @pytest.fixture(autouse=True)
+    def gateway_identity(self, app, mock_db_session, gateway_key_headers, monkeypatch):
         from src.database import get_db
 
         async def override_get_db():
             yield mock_db_session
 
-        app.dependency_overrides[get_db] = override_get_db
-        return app
+        monkeypatch.setitem(app.dependency_overrides, get_db, override_get_db)
+        self.headers = gateway_key_headers
 
     def test_validate_key_success(self, app, mock_db_session):
         sub = _mock_subscription(status=SubscriptionStatus.ACTIVE, expires_at=None)
@@ -834,7 +839,6 @@ class TestValidateApiKey:
         mock_sub_repo.get_by_api_key_hash = AsyncMock(return_value=sub)
         mock_sub_repo.get_by_previous_key_hash = AsyncMock(return_value=None)
 
-        self._get_no_auth_client(app, mock_db_session)
         with (
             patch(SUB_REPO_PATH, return_value=mock_sub_repo),
             patch(API_KEY_SVC_PATH) as MockKey,
@@ -842,6 +846,7 @@ class TestValidateApiKey:
             MockKey.validate_format.return_value = True
             MockKey.hash_key.return_value = "hash123"
             with TestClient(app) as client:
+                client.headers.update(self.headers)
                 resp = client.post("/v1/subscriptions/validate-key?api_key=stoa_sk_validkey123")
 
         assert resp.status_code == 200
@@ -849,10 +854,10 @@ class TestValidateApiKey:
         assert data["valid"] is True
 
     def test_validate_key_401_invalid_format(self, app, mock_db_session):
-        self._get_no_auth_client(app, mock_db_session)
         with patch(API_KEY_SVC_PATH) as MockKey:
             MockKey.validate_format.return_value = False
             with TestClient(app) as client:
+                client.headers.update(self.headers)
                 resp = client.post("/v1/subscriptions/validate-key?api_key=badformat")
 
         assert resp.status_code == 401
@@ -863,7 +868,6 @@ class TestValidateApiKey:
         mock_sub_repo.get_by_api_key_hash = AsyncMock(return_value=None)
         mock_sub_repo.get_by_previous_key_hash = AsyncMock(return_value=None)
 
-        self._get_no_auth_client(app, mock_db_session)
         with (
             patch(SUB_REPO_PATH, return_value=mock_sub_repo),
             patch(API_KEY_SVC_PATH) as MockKey,
@@ -871,9 +875,11 @@ class TestValidateApiKey:
             MockKey.validate_format.return_value = True
             MockKey.hash_key.return_value = "hash-not-found"
             with TestClient(app) as client:
+                client.headers.update(self.headers)
                 resp = client.post("/v1/subscriptions/validate-key?api_key=stoa_sk_validkey123")
 
         assert resp.status_code == 401
+        assert resp.json()["detail"] == "API key not found"
 
     def test_validate_key_403_not_active(self, app, mock_db_session):
         sub = _mock_subscription(status=SubscriptionStatus.REVOKED)
@@ -881,7 +887,6 @@ class TestValidateApiKey:
         mock_sub_repo.get_by_api_key_hash = AsyncMock(return_value=sub)
         mock_sub_repo.get_by_previous_key_hash = AsyncMock(return_value=None)
 
-        self._get_no_auth_client(app, mock_db_session)
         with (
             patch(SUB_REPO_PATH, return_value=mock_sub_repo),
             patch(API_KEY_SVC_PATH) as MockKey,
@@ -889,6 +894,7 @@ class TestValidateApiKey:
             MockKey.validate_format.return_value = True
             MockKey.hash_key.return_value = "hash123"
             with TestClient(app) as client:
+                client.headers.update(self.headers)
                 resp = client.post("/v1/subscriptions/validate-key?api_key=stoa_sk_validkey123")
 
         assert resp.status_code == 403
@@ -902,7 +908,6 @@ class TestValidateApiKey:
         mock_sub_repo.get_by_api_key_hash = AsyncMock(return_value=None)
         mock_sub_repo.get_by_previous_key_hash = AsyncMock(return_value=sub)
 
-        self._get_no_auth_client(app, mock_db_session)
         with (
             patch(SUB_REPO_PATH, return_value=mock_sub_repo),
             patch(API_KEY_SVC_PATH) as MockKey,
@@ -910,6 +915,7 @@ class TestValidateApiKey:
             MockKey.validate_format.return_value = True
             MockKey.hash_key.return_value = "old-hash"
             with TestClient(app) as client:
+                client.headers.update(self.headers)
                 resp = client.post("/v1/subscriptions/validate-key?api_key=stoa_sk_oldkey123")
 
         assert resp.status_code == 200
@@ -941,12 +947,12 @@ class TestRejectSubscription:
         with (
             patch(SUB_REPO_PATH, return_value=mock_repo),
             patch(EMIT_REJECTED_PATH, new=AsyncMock()),
+            TestClient(app_with_tenant_admin) as client,
         ):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.post(
-                    f"/v1/subscriptions/{sub.id}/reject",
-                    json={"reason": "Not suitable for this API"},
-                )
+            resp = client.post(
+                f"/v1/subscriptions/{sub.id}/reject",
+                json={"reason": "Not suitable for this API"},
+            )
 
         assert resp.status_code == 200
         data = resp.json()
@@ -961,12 +967,11 @@ class TestRejectSubscription:
         mock_repo = MagicMock()
         mock_repo.get_by_id = AsyncMock(return_value=sub)
 
-        with patch(SUB_REPO_PATH, return_value=mock_repo):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.post(
-                    f"/v1/subscriptions/{sub.id}/reject",
-                    json={"reason": "Some reason"},
-                )
+        with patch(SUB_REPO_PATH, return_value=mock_repo), TestClient(app_with_tenant_admin) as client:
+            resp = client.post(
+                f"/v1/subscriptions/{sub.id}/reject",
+                json={"reason": "Some reason"},
+            )
 
         assert resp.status_code == 400
         assert "active" in resp.json()["detail"].lower()
@@ -988,12 +993,12 @@ class TestRejectSubscription:
         with (
             patch(SUB_REPO_PATH, return_value=mock_repo),
             patch(EMIT_REJECTED_PATH, new=AsyncMock()) as mock_emit,
+            TestClient(app_with_tenant_admin) as client,
         ):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.post(
-                    f"/v1/subscriptions/{sub.id}/reject",
-                    json={"reason": "ToS violation"},
-                )
+            resp = client.post(
+                f"/v1/subscriptions/{sub.id}/reject",
+                json={"reason": "ToS violation"},
+            )
 
         assert resp.status_code == 200
         # Verify update_status called with REJECTED + reason + actor
@@ -1025,15 +1030,15 @@ class TestBulkSubscriptionAction:
             patch(SUB_REPO_PATH, return_value=mock_repo),
             patch(EMIT_APPROVED_PATH, new=AsyncMock()),
             patch(PROVISION_PATH, new=AsyncMock()),
+            TestClient(app_with_tenant_admin) as client,
         ):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.post(
-                    "/v1/subscriptions/bulk",
-                    json={
-                        "ids": [str(sub1.id), str(sub2.id)],
-                        "action": "approve",
-                    },
-                )
+            resp = client.post(
+                "/v1/subscriptions/bulk",
+                json={
+                    "ids": [str(sub1.id), str(sub2.id)],
+                    "action": "approve",
+                },
+            )
 
         assert resp.status_code == 200
         data = resp.json()
@@ -1054,16 +1059,16 @@ class TestBulkSubscriptionAction:
         with (
             patch(SUB_REPO_PATH, return_value=mock_repo),
             patch(EMIT_REJECTED_PATH, new=AsyncMock()),
+            TestClient(app_with_tenant_admin) as client,
         ):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.post(
-                    "/v1/subscriptions/bulk",
-                    json={
-                        "ids": [str(sub1.id), str(sub2.id)],
-                        "action": "reject",
-                        "reason": "Batch cleanup",
-                    },
-                )
+            resp = client.post(
+                "/v1/subscriptions/bulk",
+                json={
+                    "ids": [str(sub1.id), str(sub2.id)],
+                    "action": "reject",
+                    "reason": "Batch cleanup",
+                },
+            )
 
         assert resp.status_code == 200
         data = resp.json()
@@ -1095,15 +1100,15 @@ class TestBulkSubscriptionAction:
             patch(SUB_REPO_PATH, return_value=mock_repo),
             patch(EMIT_APPROVED_PATH, new=AsyncMock()),
             patch(PROVISION_PATH, new=AsyncMock()),
+            TestClient(app_with_tenant_admin) as client,
         ):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.post(
-                    "/v1/subscriptions/bulk",
-                    json={
-                        "ids": [str(sub1.id), str(missing_id)],
-                        "action": "approve",
-                    },
-                )
+            resp = client.post(
+                "/v1/subscriptions/bulk",
+                json={
+                    "ids": [str(sub1.id), str(missing_id)],
+                    "action": "approve",
+                },
+            )
 
         assert resp.status_code == 200
         data = resp.json()
@@ -1130,9 +1135,8 @@ class TestSubscriptionStats:
             }
         )
 
-        with patch(SUB_REPO_PATH, return_value=mock_repo):
-            with TestClient(app_with_tenant_admin) as client:
-                resp = client.get("/v1/subscriptions/tenant/acme/stats")
+        with patch(SUB_REPO_PATH, return_value=mock_repo), TestClient(app_with_tenant_admin) as client:
+            resp = client.get("/v1/subscriptions/tenant/acme/stats")
 
         assert resp.status_code == 200
         data = resp.json()
@@ -1204,7 +1208,7 @@ class TestSubscriptionsEnvironmentFilter:
 class TestValidateSubscriptionOAuth:
     """POST /v1/subscriptions/validate-subscription."""
 
-    def test_validate_success(self, app_with_tenant_admin, mock_db_session):
+    def test_validate_success(self, app_with_tenant_admin, gateway_key_headers):
         """Returns valid subscription info for active subscription."""
         sub = _mock_subscription(oauth_client_id="kc-client-123", api_id="api-weather")
         mock_sub_repo = MagicMock()
@@ -1213,6 +1217,7 @@ class TestValidateSubscriptionOAuth:
         with patch(SUB_REPO_PATH, return_value=mock_sub_repo), TestClient(app_with_tenant_admin) as client:
             resp = client.post(
                 "/v1/subscriptions/validate-subscription",
+                headers=gateway_key_headers,
                 json={"oauth_client_id": "kc-client-123", "api_id": "api-weather"},
             )
 
@@ -1222,7 +1227,7 @@ class TestValidateSubscriptionOAuth:
         assert data["subscription_id"] == str(sub.id)
         assert data["api_id"] == "api-weather"
 
-    def test_validate_not_found(self, app_with_tenant_admin, mock_db_session):
+    def test_validate_not_found(self, app_with_tenant_admin, gateway_key_headers):
         """Returns 404 when no active subscription exists."""
         mock_sub_repo = MagicMock()
         mock_sub_repo.get_by_oauth_client_and_api = AsyncMock(return_value=None)
@@ -1230,13 +1235,14 @@ class TestValidateSubscriptionOAuth:
         with patch(SUB_REPO_PATH, return_value=mock_sub_repo), TestClient(app_with_tenant_admin) as client:
             resp = client.post(
                 "/v1/subscriptions/validate-subscription",
+                headers=gateway_key_headers,
                 json={"oauth_client_id": "unknown-client", "api_id": "api-weather"},
             )
 
         assert resp.status_code == 404
         assert "No active subscription" in resp.json()["detail"]
 
-    def test_validate_expired(self, app_with_tenant_admin, mock_db_session):
+    def test_validate_expired(self, app_with_tenant_admin, gateway_key_headers):
         """Returns 403 when subscription is expired."""
         sub = _mock_subscription(
             oauth_client_id="kc-client-123",
@@ -1249,6 +1255,7 @@ class TestValidateSubscriptionOAuth:
         with patch(SUB_REPO_PATH, return_value=mock_sub_repo), TestClient(app_with_tenant_admin) as client:
             resp = client.post(
                 "/v1/subscriptions/validate-subscription",
+                headers=gateway_key_headers,
                 json={"oauth_client_id": "kc-client-123", "api_id": "api-weather"},
             )
 

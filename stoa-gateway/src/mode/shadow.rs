@@ -460,7 +460,7 @@ impl ShadowService {
         let normalized: String = path
             .split('/')
             .map(|segment| {
-                if segment.parse::<i64>().is_ok() {
+                if segment.parse::<i64>().is_ok() || segment.parse::<u64>().is_ok() {
                     "{id}".to_string()
                 } else if uuid::Uuid::parse_str(segment).is_ok() {
                     "{uuid}".to_string()
@@ -497,10 +497,9 @@ impl ShadowService {
         latencies.sort();
 
         let avg_latency = latencies.iter().sum::<u64>() / latencies.len() as u64;
-        let p95_latency = latencies
-            .get((latencies.len() as f64 * 0.95) as usize)
-            .copied()
-            .unwrap_or(0);
+        // Nearest-rank p95 uses the zero-based index ceil(0.95 * n) - 1.
+        let index = latencies.len() - 1 - latencies.len() / 20;
+        let p95_latency = latencies[index];
 
         // Calculate error rate
         let errors = transactions
@@ -578,7 +577,10 @@ impl ShadowService {
                 })
             }
             serde_json::Value::Array(arr) => {
-                let items = arr.first().map(|v| self.infer_schema(v));
+                let items = arr
+                    .first()
+                    .map(|v| self.infer_schema(v))
+                    .unwrap_or_else(|| serde_json::json!({}));
                 serde_json::json!({
                     "type": "array",
                     "items": items
@@ -586,7 +588,7 @@ impl ShadowService {
             }
             serde_json::Value::String(_) => serde_json::json!({"type": "string"}),
             serde_json::Value::Number(n) => {
-                if n.is_i64() {
+                if n.is_i64() || n.is_u64() {
                     serde_json::json!({"type": "integer"})
                 } else {
                     serde_json::json!({"type": "number"})
@@ -789,7 +791,12 @@ impl ShadowService {
                 operation_id: self.generate_operation_id(&p.method, &p.path_pattern),
                 description: format!("{} {} endpoint", p.method, p.path_pattern),
                 request_schema: p.request_schema.clone(),
-                response_schema: p.response_schemas.get(&200).cloned(),
+                response_schema: p
+                    .response_schemas
+                    .iter()
+                    .filter(|(status, _)| (200..=299).contains(*status))
+                    .min_by_key(|(status, _)| **status)
+                    .map(|(_, schema)| schema.clone()),
                 scopes: vec!["stoa:read".to_string()], // Default scope
             })
             .collect();
@@ -1137,11 +1144,21 @@ mod tests {
     }
 
     #[test]
+    fn regression_shadow_u64_schema() {
+        let service = make_service(100);
+        let integer = service.infer_schema(&serde_json::json!(u64::MAX));
+        let fraction = service.infer_schema(&serde_json::json!(1.5));
+
+        assert_eq!(integer["type"], "integer");
+        assert_eq!(fraction["type"], "number");
+    }
+
+    #[test]
     fn test_infer_schema_empty_array() {
         let service = make_service(100);
         let schema = service.infer_schema(&serde_json::json!([]));
         assert_eq!(schema["type"], "array");
-        assert!(schema["items"].is_null());
+        assert_eq!(schema["items"], serde_json::json!({}));
     }
 
     #[test]
@@ -1342,6 +1359,20 @@ mod tests {
         assert_eq!(patterns["GET /api/v1/users/{id}"].sample_count, 3);
     }
 
+    #[tokio::test]
+    async fn regression_shadow_groups_unsigned_ids() {
+        let service = make_service(100);
+        let txs = [
+            make_tx("tx-1", "GET", "/users/-1", 200, 10),
+            make_tx("tx-2", "GET", "/users/9223372036854775808", 200, 20),
+            make_tx("tx-3", "GET", "/users/18446744073709551615", 200, 30),
+        ];
+
+        let patterns = service.analyze_patterns(&txs).await;
+        assert_eq!(patterns.len(), 1);
+        assert_eq!(patterns["GET /users/{id}"].sample_count, 3);
+    }
+
     // === Generate UAC tests ===
 
     #[tokio::test]
@@ -1381,6 +1412,83 @@ mod tests {
         // Check it's stored
         let status = service.status().await;
         assert_eq!(status.uacs_generated, 1);
+    }
+
+    #[tokio::test]
+    async fn regression_shadow_empty_array_items() {
+        let service = make_service(1);
+        let mut tx = make_tx("tx-1", "POST", "/items", 200, 10);
+        tx.request.body = Some(serde_json::json!([]));
+        tx.response.body = Some(serde_json::json!({"rows": [], "ids": [42]}));
+        service.capture(tx).await;
+
+        let uac = service
+            .generate_uac("Items", "https://items.example.com")
+            .await
+            .unwrap();
+        let endpoint = &uac.endpoints[0];
+        let request = endpoint.request_schema.as_ref().unwrap();
+        let response = endpoint.response_schema.as_ref().unwrap();
+        let empty_array = serde_json::json!({"type": "array", "items": {}});
+        assert_eq!(request, &empty_array);
+        assert_eq!(response["properties"]["rows"], empty_array);
+        assert_eq!(response["properties"]["ids"]["items"]["type"], "integer");
+    }
+
+    #[tokio::test]
+    async fn regression_shadow_uac_preserves_201_response_schema() {
+        let service = make_service(3);
+        let mut empty = make_tx("tx-1", "POST", "/items", 200, 10);
+        empty.response.body = None;
+        service.capture(empty).await;
+        service
+            .capture(make_tx("tx-2", "POST", "/items", 202, 10))
+            .await;
+        let mut created = make_tx("tx-3", "POST", "/items", 201, 10);
+        created.response.body = Some(serde_json::json!({"id": 42}));
+        service.capture(created).await;
+
+        let uac = service
+            .generate_uac("Items", "https://items.example.com")
+            .await
+            .unwrap();
+        let schema = uac.endpoints[0].response_schema.as_ref().unwrap();
+        assert_eq!(schema["properties"]["id"]["type"], "integer");
+    }
+
+    #[tokio::test]
+    async fn regression_shadow_uac_prefers_200_response_schema() {
+        let service = make_service(2);
+        let mut created = make_tx("tx-1", "POST", "/items", 201, 10);
+        created.response.body = Some(serde_json::json!({"id": 42}));
+        service.capture(created).await;
+        service
+            .capture(make_tx("tx-2", "POST", "/items", 200, 10))
+            .await;
+
+        let uac = service
+            .generate_uac("Items", "https://items.example.com")
+            .await
+            .unwrap();
+        let schema = uac.endpoints[0].response_schema.as_ref().unwrap();
+        assert_eq!(schema["properties"]["ok"]["type"], "boolean");
+    }
+
+    #[tokio::test]
+    async fn regression_shadow_uac_ignores_error_response_schema() {
+        let service = make_service(2);
+        service
+            .capture(make_tx("tx-1", "POST", "/items", 400, 10))
+            .await;
+        service
+            .capture(make_tx("tx-2", "POST", "/items", 500, 10))
+            .await;
+
+        let uac = service
+            .generate_uac("Items", "https://items.example.com")
+            .await
+            .unwrap();
+        assert!(uac.endpoints[0].response_schema.is_none());
     }
 
     // === Export YAML test ===
@@ -1864,6 +1972,22 @@ mod tests {
         assert!(pattern.avg_latency_ms > 90 && pattern.avg_latency_ms < 120);
         // P95 should be near 190 (95th percentile of 10..200)
         assert!(pattern.p95_latency_ms >= 180);
+    }
+
+    #[test]
+    fn regression_shadow_p95_nearest_rank() {
+        let svc = make_service(100);
+        let txs: Vec<_> = (1..=100)
+            .map(|i| make_tx(&format!("tx-{i}"), "GET", "/api/fast", 200, i * 10))
+            .collect();
+        let tx_refs: Vec<_> = txs.iter().collect();
+
+        for (n, expected) in [(1, 10), (20, 190), (21, 200), (40, 380), (100, 950)] {
+            let pattern = svc
+                .build_endpoint_pattern("GET /api/fast", &tx_refs[..n])
+                .expect("pattern should be Some");
+            assert_eq!(pattern.p95_latency_ms, expected, "n = {n}");
+        }
     }
 
     #[test]

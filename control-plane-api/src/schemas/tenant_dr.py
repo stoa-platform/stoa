@@ -7,6 +7,9 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.schemas.contract import ContractPolicy
+from src.schemas.mcp_connector import ConnectorDisplayURL
+
 # ============ Export Schemas ============
 
 
@@ -50,6 +53,7 @@ class ExportedContract(BaseModel):
     sunset_at: datetime | None = None
     deprecation_reason: str | None = None
     grace_period_days: int | None = None
+    policies: list[ContractPolicy] | None = None
     bindings: list[dict] = Field(default_factory=list)
     created_at: datetime | None = None
 
@@ -155,7 +159,7 @@ class ExportedExternalMcpServer(BaseModel):
 
     id: UUID
     name: str
-    base_url: str
+    base_url: ConnectorDisplayURL
     description: str | None = None
     enabled: bool = True
     tools: list[dict] = Field(default_factory=list)

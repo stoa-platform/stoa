@@ -22,7 +22,13 @@ use crate::guardrails::policy::{GuardrailPolicyStore, TenantGuardrailPolicy};
 use crate::mcp::session::SessionManager;
 use crate::mcp::tools::dynamic_tool::{schema_from_value, DynamicTool};
 use crate::mcp::tools::{ToolAnnotations, ToolRegistry};
+use crate::proxy::credentials::CredentialStore;
 use crate::skills::resolver::{SkillResolver, SkillScope, StoredSkill};
+
+/// Missing metadata cannot imply membership of Kubernetes' default namespace.
+fn tenant_namespace(namespace: Option<&str>) -> Option<&str> {
+    namespace.filter(|value| !value.is_empty() && *value == value.trim())
+}
 
 /// CRD Watcher for dynamic tool + skill + guardrail policy registration
 pub struct CrdWatcher {
@@ -31,6 +37,8 @@ pub struct CrdWatcher {
     skill_resolver: Arc<SkillResolver>,
     session_manager: Arc<SessionManager>,
     guardrail_policy_store: Arc<GuardrailPolicyStore>,
+    /// Backend credential store attached to tools registered from Tool CRDs.
+    credential_store: Option<Arc<CredentialStore>>,
 }
 
 impl CrdWatcher {
@@ -48,7 +56,15 @@ impl CrdWatcher {
             skill_resolver,
             session_manager,
             guardrail_policy_store,
+            credential_store: None,
         }
+    }
+
+    /// Attach the backend credential store so CRD tools authenticate upstream
+    /// with the credential stored under `DynamicTool::credential_key`.
+    pub fn with_credential_store(mut self, store: Arc<CredentialStore>) -> Self {
+        self.credential_store = Some(store);
+        self
     }
 
     /// Start watching CRDs (runs forever in background)
@@ -200,7 +216,10 @@ impl CrdWatcher {
 
     /// Handle Skill CRD apply — upsert into resolver (sync, no .await needed)
     fn handle_skill_apply(&self, skill: &Skill) {
-        let namespace = skill.metadata.namespace.as_deref().unwrap_or("default");
+        let Some(namespace) = tenant_namespace(skill.metadata.namespace.as_deref()) else {
+            warn!("Ignoring tenant-scoped CRD without namespace");
+            return;
+        };
         let meta_name = skill.metadata.name.as_deref().unwrap_or("unknown");
         let key = format!("{}/{}", namespace, meta_name);
 
@@ -245,7 +264,10 @@ impl CrdWatcher {
 
     /// Handle Skill CRD delete — remove from resolver (sync)
     fn handle_skill_delete(&self, skill: &Skill) {
-        let namespace = skill.metadata.namespace.as_deref().unwrap_or("default");
+        let Some(namespace) = tenant_namespace(skill.metadata.namespace.as_deref()) else {
+            warn!("Ignoring tenant-scoped CRD without namespace");
+            return;
+        };
         let meta_name = skill.metadata.name.as_deref().unwrap_or("unknown");
         let key = format!("{}/{}", namespace, meta_name);
 
@@ -258,7 +280,10 @@ impl CrdWatcher {
 
     /// Handle Tool CRD apply (create/update)
     async fn handle_tool_apply(&self, tool: &Tool) {
-        let namespace = tool.metadata.namespace.as_deref().unwrap_or("default");
+        let Some(namespace) = tenant_namespace(tool.metadata.namespace.as_deref()) else {
+            warn!("Ignoring tenant-scoped CRD without namespace");
+            return;
+        };
         let name = tool.metadata.name.as_deref().unwrap_or("unknown");
 
         // Generate tool name: {namespace}_{name}
@@ -282,7 +307,8 @@ impl CrdWatcher {
             &tool.spec.method,
             input_schema,
             namespace,
-        );
+        )
+        .with_credential_store(self.credential_store.clone());
 
         // Apply output schema if present
         if let Some(ref output) = tool.spec.output_schema {
@@ -321,7 +347,10 @@ impl CrdWatcher {
 
     /// Handle Tool CRD delete
     fn handle_tool_delete(&self, tool: &Tool) {
-        let namespace = tool.metadata.namespace.as_deref().unwrap_or("default");
+        let Some(namespace) = tenant_namespace(tool.metadata.namespace.as_deref()) else {
+            warn!("Ignoring tenant-scoped CRD without namespace");
+            return;
+        };
         let name = tool.metadata.name.as_deref().unwrap_or("unknown");
 
         let tool_name = format!("{}_{}", namespace, to_snake_case(name));
@@ -354,7 +383,10 @@ impl CrdWatcher {
 
     /// Handle ToolSet CRD apply — connect to upstream MCP server and register federated tools
     async fn handle_toolset_apply(&self, toolset: &ToolSet) {
-        let namespace = toolset.metadata.namespace.as_deref().unwrap_or("default");
+        let Some(namespace) = tenant_namespace(toolset.metadata.namespace.as_deref()) else {
+            warn!("Ignoring tenant-scoped CRD without namespace");
+            return;
+        };
         let name = toolset.metadata.name.as_deref().unwrap_or("unknown");
         let prefix = toolset.spec.prefix.as_deref().unwrap_or("");
 
@@ -497,7 +529,10 @@ impl CrdWatcher {
 
     /// Handle ToolSet CRD delete — unregister all tools with matching prefix
     fn handle_toolset_delete(&self, toolset: &ToolSet) {
-        let namespace = toolset.metadata.namespace.as_deref().unwrap_or("default");
+        let Some(namespace) = tenant_namespace(toolset.metadata.namespace.as_deref()) else {
+            warn!("Ignoring tenant-scoped CRD without namespace");
+            return;
+        };
         let name = toolset.metadata.name.as_deref().unwrap_or("unknown");
         let prefix = toolset.spec.prefix.as_deref().unwrap_or("");
 
@@ -580,7 +615,10 @@ impl CrdWatcher {
     /// Handle GuardrailPolicy CRD apply — upsert into policy store.
     fn handle_guardrail_policy_apply(&self, crd: &GuardrailPolicy) {
         // Namespace = tenant_id (K8s namespace isolation model)
-        let tenant_id = crd.metadata.namespace.as_deref().unwrap_or("default");
+        let Some(tenant_id) = tenant_namespace(crd.metadata.namespace.as_deref()) else {
+            warn!("Ignoring tenant-scoped CRD without namespace");
+            return;
+        };
         let name = crd.metadata.name.as_deref().unwrap_or("unknown");
 
         let policy = TenantGuardrailPolicy {
@@ -605,7 +643,10 @@ impl CrdWatcher {
 
     /// Handle GuardrailPolicy CRD delete — remove from policy store.
     fn handle_guardrail_policy_delete(&self, crd: &GuardrailPolicy) {
-        let tenant_id = crd.metadata.namespace.as_deref().unwrap_or("default");
+        let Some(tenant_id) = tenant_namespace(crd.metadata.namespace.as_deref()) else {
+            warn!("Ignoring tenant-scoped CRD without namespace");
+            return;
+        };
         let name = crd.metadata.name.as_deref().unwrap_or("unknown");
 
         let removed = self.guardrail_policy_store.remove(tenant_id);
@@ -665,5 +706,145 @@ mod tests {
         assert_eq!(to_snake_case("weather-api"), "weather_api");
         assert_eq!(to_snake_case("weatherApi"), "weather_api");
         assert_eq!(to_snake_case("simple"), "simple");
+    }
+
+    #[tokio::test]
+    async fn regression_tenant_policies_load_with_published_features() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::guardrails::{GuardrailsConfig, PromptGuardAction};
+
+        // Exercise the real watcher/store boundary without Kubernetes credentials or I/O.
+        let requests = Arc::new(AtomicUsize::new(0));
+        let observed_requests = requests.clone();
+        let service = tower::service_fn(move |_: axum::http::Request<kube::client::Body>| {
+            observed_requests.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(Err::<axum::http::Response<kube::client::Body>, _>(
+                std::io::Error::other("network requests are forbidden in this test"),
+            ))
+        });
+        let store = Arc::new(GuardrailPolicyStore::new());
+        let watcher = CrdWatcher::new(
+            Client::new(service, "unused"),
+            Arc::new(ToolRegistry::new()),
+            Arc::new(SkillResolver::new(300)),
+            Arc::new(SessionManager::default()),
+            store.clone(),
+        );
+        let global = GuardrailsConfig {
+            pii_enabled: false,
+            pii_redact: false,
+            injection_enabled: false,
+            content_filter_enabled: false,
+            prompt_guard_enabled: false,
+            prompt_guard_action: PromptGuardAction::Block,
+        };
+        let mut policy = GuardrailPolicy::new(
+            "fixture-policy",
+            super::super::crds::GuardrailPolicySpec {
+                pii_enabled: Some(true),
+                pii_redact: None,
+                injection_enabled: None,
+                content_filter_enabled: None,
+                token_budget_limit: Some(10),
+                extra_blocked_patterns: vec![],
+                allowed_tools: Some(vec!["allowed_tool".into()]),
+            },
+        );
+        policy.metadata.namespace = Some("fixture-tenant".into());
+
+        assert_eq!(store.count(), 0);
+        watcher
+            .watch_guardrail_policies(futures::stream::iter([
+                Ok(Event::Init),
+                Ok(Event::InitApply(policy.clone())),
+                Ok(Event::InitDone),
+            ]))
+            .await
+            .expect("initial policy synchronization succeeds");
+        assert_eq!(store.count(), 1);
+        assert!(store.resolve("fixture-tenant", &global).pii_enabled);
+        assert!(!store.resolve("other-fixture", &global).pii_enabled);
+        assert_eq!(store.token_budget_limit("fixture-tenant", 100), 10);
+        assert!(store.is_tool_allowed("fixture-tenant", "allowed_tool"));
+        assert!(!store.is_tool_allowed("fixture-tenant", "blocked_tool"));
+        assert!(store.is_tool_allowed("other-fixture", "blocked_tool"));
+
+        policy.spec.pii_enabled = Some(false);
+        policy.spec.token_budget_limit = Some(20);
+        watcher
+            .watch_guardrail_policies(futures::stream::iter([Ok(Event::Apply(policy.clone()))]))
+            .await
+            .expect("policy update succeeds");
+        assert_eq!(store.count(), 1);
+        assert!(!store.resolve("fixture-tenant", &global).pii_enabled);
+        assert_eq!(store.token_budget_limit("fixture-tenant", 100), 20);
+
+        watcher
+            .watch_guardrail_policies(futures::stream::iter([Ok(Event::Delete(policy.clone()))]))
+            .await
+            .expect("policy deletion succeeds");
+        assert_eq!(store.count(), 0);
+        assert_eq!(store.token_budget_limit("fixture-tenant", 100), 100);
+        assert!(store.is_tool_allowed("fixture-tenant", "blocked_tool"));
+
+        policy.metadata.namespace = None;
+        watcher
+            .watch_guardrail_policies(futures::stream::iter([Ok(Event::Apply(policy))]))
+            .await
+            .expect("unscoped policy event is handled");
+        assert_eq!(store.count(), 0);
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn crd_tools_authenticate_upstream_with_backend_credentials() {
+        use crate::mcp::tools::dynamic_tool::tests::{
+            api_key_for, api_key_store, api_keys_received, orders_upstream,
+        };
+
+        // The credential key carries the CRD namespace as tenant.
+        let key = "mcp-tool:t1:t1_orders";
+        let upstream = orders_upstream().await;
+        let service = tower::service_fn(|_: axum::http::Request<kube::client::Body>| {
+            std::future::ready(Err::<axum::http::Response<kube::client::Body>, _>(
+                std::io::Error::other("network requests are forbidden in this test"),
+            ))
+        });
+        let registry = Arc::new(ToolRegistry::new());
+        let watcher = CrdWatcher::new(
+            Client::new(service, "unused"),
+            registry.clone(),
+            Arc::new(SkillResolver::new(300)),
+            Arc::new(SessionManager::default()),
+            Arc::new(GuardrailPolicyStore::new()),
+        )
+        .with_credential_store(api_key_store(&[key], &upstream.uri()));
+        let spec = serde_json::json!({
+            "displayName": "Orders", "description": "Orders", "method": "GET",
+            "endpoint": format!("{}/orders", upstream.uri()), "inputSchema": {}
+        });
+        let mut crd = Tool::new("orders", serde_json::from_value(spec).unwrap());
+        crd.metadata.namespace = Some("t1".into());
+        watcher.handle_tool_apply(&crd).await;
+
+        let tool = registry.get("t1_orders").unwrap();
+        let keys = api_keys_received(tool.as_ref(), "t1", &upstream).await;
+        assert_eq!(keys, [api_key_for(key)]);
+    }
+}
+
+#[cfg(test)]
+mod tenant_namespace_tests {
+    use super::tenant_namespace;
+
+    #[test]
+    fn regression_namespace_never_defaults_for_any_watcher() {
+        for missing in [None, Some(""), Some(" "), Some(" tenant-a")] {
+            assert_eq!(tenant_namespace(missing), None);
+        }
+        assert_eq!(tenant_namespace(Some("tenant-a")), Some("tenant-a"));
+        // An explicitly named real tenant remains valid, including "default".
+        assert_eq!(tenant_namespace(Some("default")), Some("default"));
     }
 }

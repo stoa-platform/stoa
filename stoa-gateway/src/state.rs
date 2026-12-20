@@ -14,7 +14,8 @@ use crate::auth::oidc::{OidcProvider, OidcProviderConfig};
 use crate::auth::subscription::SubscriptionValidator;
 use crate::cache::{PromptCache, PromptCacheConfig, SemanticCache, SemanticCacheConfig};
 use crate::config::{Config, Environment};
-use crate::control_plane::{OidcConfig, ToolPermissionService, ToolProxyClient};
+use crate::control_plane::PolicyTrustStore;
+use crate::control_plane::{ClientCredential, OidcConfig, ToolPermissionService, ToolProxyClient};
 use crate::diagnostics::DiagnosticEngine;
 use crate::events::polling::EventBuffer;
 use crate::federation::FederationCache;
@@ -27,6 +28,7 @@ use crate::mcp::tools::ToolRegistry;
 use crate::memory::MemoryMonitor;
 use crate::metering::{KafkaConfig, MeteringProducer, MeteringProducerConfig};
 use crate::observability::SnapshotStore;
+use crate::policy::source_rights::SourceRightsContext;
 use crate::policy::{PolicyDecision, PolicyEngine, PolicyEngineConfig, PolicyInput};
 #[cfg(feature = "pingora")]
 use crate::proxy::pingora_pool::PingoraPool;
@@ -51,6 +53,7 @@ use crate::uac::{Action, ContractRegistry};
 #[derive(Clone)]
 pub struct AppState {
     pub config: Config,
+    pub(crate) decision_journal: Option<Arc<crate::audit::decision_journal::DecisionJournal>>,
     /// Timestamp when the gateway process started (for uptime tracking)
     pub start_time: Instant,
     pub tool_registry: Arc<ToolRegistry>,
@@ -62,7 +65,8 @@ pub struct AppState {
     /// OAuth2 subscription validator — validates JWT azp claim against active subscriptions
     pub subscription_validator: Arc<SubscriptionValidator>,
     pub uac_enforcer: Arc<UacEnforcer>,
-    pub control_plane: Arc<ToolProxyClient>,
+    pub(crate) source_rights_trust: Option<Arc<PolicyTrustStore>>,
+    pub control_plane: Option<Arc<ToolProxyClient>>,
     pub route_registry: Arc<RouteRegistry>,
     pub policy_registry: Arc<PolicyRegistry>,
     /// JWT validator for user token authentication (None if Keycloak not configured)
@@ -147,6 +151,16 @@ pub struct AppState {
     /// Tenant tool permission cache — checks if tools are allowed per tenant.
     /// Fetches from CP-API and denies unless a fresh explicit allow exists.
     pub tool_permissions: Option<Arc<ToolPermissionService>>,
+    /// Dedicated local RS256 + DPoP auth for the autonomous agent-roles PoC.
+    /// Strictly separated from OIDC `jwt_validator`. None unless `STOA_POC_AGENTS_ENABLED=true`.
+    pub local_agent_auth: Option<Arc<crate::auth::local_agent_token::LocalAgentAuth>>,
+    /// Signed local agent-role policy store with durable anti-rollback floor (`0600`)
+    /// and 15-minute maximum validity.
+    pub role_policy_store: Option<Arc<crate::control_plane::role_policy::RolePolicyStore>>,
+    /// Outbound address policy attached to PoC dynamic tools and OAuth2 token fetches.
+    pub outbound_policy: Arc<crate::proxy::outbound_policy::OutboundAddressPolicy>,
+    /// Unified atomic admission controller for PoC revocation (`chain_id`) and 2-level budgets.
+    pub poc_admission: Arc<crate::auth::poc_admission::PocAdmissionController>,
     /// Error snapshot store for 5xx response capture (CAB-1645).
     pub snapshot_store: Arc<SnapshotStore>,
     /// Memory budget monitor for backpressure (CAB-1829).
@@ -163,6 +177,31 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(config: Config) -> Self {
+        let memory_monitor = MemoryMonitor::with_watermarks(
+            config.memory_limit_mb,
+            config.memory_backpressure_high_ratio,
+            config.memory_backpressure_low_ratio,
+        );
+        Self::with_memory_monitor(config, memory_monitor)
+    }
+
+    pub fn with_memory_monitor(config: Config, memory_monitor: MemoryMonitor) -> Self {
+        Self::try_with_memory_monitor(config, memory_monitor)
+            .expect("Invalid decision signing configuration")
+    }
+
+    pub fn try_with_memory_monitor(
+        config: Config,
+        memory_monitor: MemoryMonitor,
+    ) -> Result<Self, &'static str> {
+        let policy_trust = config
+            .policy_trust_jwks_file
+            .as_deref()
+            .map(PolicyTrustStore::open);
+        let decision_journal = crate::audit::decision_journal::DecisionJournal::from_config(
+            &config,
+            policy_trust.as_deref(),
+        )?;
         let tool_registry = Arc::new(ToolRegistry::new());
         let session_manager = Arc::new(SessionManager::new(config.mcp_session_ttl_minutes));
         let rate_limiter = Arc::new(RateLimiter::new(&config));
@@ -170,38 +209,6 @@ impl AppState {
 
         let policy_engine = Arc::new(resolve_policy_engine(&config));
         let uac_enforcer = Arc::new(UacEnforcer::new(policy_engine));
-
-        let cp_url = config
-            .control_plane_url
-            .as_deref()
-            .unwrap_or("http://localhost:8000");
-
-        // Build OIDC config if Keycloak credentials are provided
-        // Use internal URL for token endpoint (service-to-service), fall back to external URL
-        let oidc = match (
-            &config.keycloak_url,
-            &config.keycloak_client_id,
-            &config.keycloak_client_secret,
-        ) {
-            (Some(url), Some(client_id), Some(client_secret)) => {
-                let realm = config.keycloak_realm.as_deref().unwrap_or("stoa");
-                let token_base = config
-                    .keycloak_internal_url
-                    .as_deref()
-                    .unwrap_or(url.as_str());
-                let token_url = format!(
-                    "{}/realms/{}/protocol/openid-connect/token",
-                    token_base.trim_end_matches('/'),
-                    realm
-                );
-                Some(OidcConfig {
-                    token_url,
-                    client_id: client_id.clone(),
-                    client_secret: client_secret.clone(),
-                })
-            }
-            _ => None,
-        };
 
         // Initialize per-upstream circuit breaker registry (CAB-362, wired in CAB-1542 Phase 2)
         let cb_config = CircuitBreakerConfig {
@@ -213,17 +220,71 @@ impl AppState {
         let circuit_breakers = Arc::new(CircuitBreakerRegistry::new(cb_config));
         tracing::info!("Per-upstream circuit breaker registry initialized");
 
-        let mut tool_proxy = ToolProxyClient::new(cp_url, oidc);
-        // Pass API key for internal tool discovery (CAB-1817: sidecars use X-Gateway-Key)
-        if let Some(ref key) = config.control_plane_api_key {
-            tool_proxy = tool_proxy.with_api_key(key.clone());
-        }
-        let control_plane = Arc::new(tool_proxy.with_circuit_breakers(circuit_breakers.clone()));
+        let control_plane_url = config.normalized_control_plane_url();
+        let keycloak_url = config
+            .keycloak_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty());
+        let keycloak_internal_url = config
+            .keycloak_internal_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty());
+
+        let control_plane = control_plane_url.map(|cp_url| {
+            // Build OIDC config if Keycloak credentials are provided.
+            // Use internal URL for token endpoint (service-to-service), fall back to external URL.
+            // A signing key (private_key_jwt) takes precedence over a client secret.
+            let credential = match (
+                &config.keycloak_client_key_path,
+                &config.keycloak_client_secret,
+            ) {
+                (Some(key_path), _) => Some(ClientCredential::PrivateKeyJwt {
+                    key_path: key_path.into(),
+                    key_id: config.keycloak_client_key_id.clone(),
+                }),
+                (None, Some(client_secret)) => {
+                    tracing::warn!(
+                        "Service client uses a client secret; set STOA_KEYCLOAK_CLIENT_KEY_PATH \
+                         for private_key_jwt (required to read tenant tool permissions)"
+                    );
+                    Some(ClientCredential::Secret(client_secret.clone()))
+                }
+                (None, None) => None,
+            };
+            let oidc = match (keycloak_url, &config.keycloak_client_id, credential) {
+                (Some(url), Some(client_id), Some(credential)) => {
+                    let realm = config.keycloak_realm.as_deref().unwrap_or("stoa");
+                    let token_base = keycloak_internal_url.unwrap_or(url);
+                    let token_url = format!(
+                        "{}/realms/{}/protocol/openid-connect/token",
+                        token_base.trim_end_matches('/'),
+                        realm
+                    );
+                    let mut oidc = OidcConfig::new(token_url, client_id.clone(), credential);
+                    oidc.max_token_ttl =
+                        std::time::Duration::from_secs(config.service_token_max_ttl_secs);
+                    Some(oidc)
+                }
+                _ => None,
+            };
+
+            // Passed through unmodified: a blank override is refused at signing
+            // time instead of silently falling back to the transport URL.
+            let mut tool_proxy = ToolProxyClient::new(cp_url, oidc)
+                .with_client_assertion_audience(config.keycloak_client_assertion_audience.clone());
+            // Pass API key for internal tool discovery (CAB-1817: sidecars use X-Gateway-Key)
+            if let Some(ref key) = config.control_plane_api_key {
+                tool_proxy = tool_proxy.with_api_key(key.clone());
+            }
+            Arc::new(tool_proxy.with_circuit_breakers(circuit_breakers.clone()))
+        });
         let route_registry = Arc::new(RouteRegistry::new());
         let policy_registry = Arc::new(PolicyRegistry::new());
 
         // Build JWT validator if Keycloak is configured (for user token validation)
-        let jwt_validator = if let Some(url) = &config.keycloak_url {
+        let jwt_validator = if let Some(url) = keycloak_url {
             let realm = config.keycloak_realm.as_deref().unwrap_or("stoa");
             let issuer_url = format!("{}/realms/{}", url.trim_end_matches('/'), realm);
             let client_id = config
@@ -234,23 +295,25 @@ impl AppState {
             let oidc_config = OidcProviderConfig {
                 issuer_url,
                 audience: client_id.to_string(),
-                internal_base_url: config.keycloak_internal_url.clone(),
+                internal_base_url: keycloak_internal_url.map(str::to_string),
                 ..OidcProviderConfig::default()
             };
             let oidc_provider = Arc::new(OidcProvider::new(oidc_config));
-            // Disable audience validation: user tokens come from various clients
-            // (control-plane-ui, Claude.ai DCR, etc.) and won't have the gateway
-            // client_id in their aud claim unless a Keycloak audience mapper is added.
-            // Issuer + RS256 signature validation is sufficient.
+            // A signature and issuer do not identify the intended resource.
+            // Configure the Keycloak audience mapper before deploying this gate.
             let jwt_config = JwtValidatorConfig {
-                validate_audience: false,
+                allow_legacy_tenant_claim: config.allow_legacy_tenant_claim,
                 ..JwtValidatorConfig::default()
             };
             let validator = JwtValidator::with_config(oidc_provider, jwt_config);
             tracing::info!("JWT validator initialized for user token authentication");
             Some(Arc::new(validator))
         } else {
-            tracing::warn!("Keycloak not configured — JWT user auth disabled");
+            if config.environment == Environment::Dev && control_plane_url.is_none() {
+                tracing::debug!("Keycloak not configured — JWT user auth disabled");
+            } else {
+                tracing::warn!("Keycloak not configured — JWT user auth disabled");
+            }
             None
         };
 
@@ -312,11 +375,11 @@ impl AppState {
             tracing::info!(
                 rate_per_minute = config.quota_default_rate_per_minute,
                 daily_limit = config.quota_default_daily_limit,
-                "Consumer quota enforcement enabled"
+                "Generic consumer quota enforcement enabled"
             );
         } else {
             tracing::info!(
-                "Consumer quota enforcement disabled (STOA_QUOTA_ENFORCEMENT_ENABLED=false)"
+                "Generic consumer quota enforcement disabled (STOA_QUOTA_ENFORCEMENT_ENABLED=false)"
             );
         }
 
@@ -342,8 +405,11 @@ impl AppState {
         // Initialize event buffer for polling fallback (CAB-1179)
         let event_buffer = Arc::new(EventBuffer::new());
 
-        // Initialize UAC contract registry (CAB-1299)
-        let contract_registry = Arc::new(ContractRegistry::new());
+        let contract_state_path = config
+            .contract_state_path
+            .clone()
+            .or_else(|| config.standalone.then(|| "contracts.json".into()));
+        let contract_registry = Arc::new(ContractRegistry::with_state_path(contract_state_path));
 
         // Initialize classification enforcer (CAB-1299) — soft mode
         let classification_enforcer = if config.classification_enforcement_enabled {
@@ -438,21 +504,31 @@ impl AppState {
 
         // Initialize budget cache (CAB-1456)
         let budget_cache = if config.budget_enforcement_enabled {
-            let billing_url = config
+            match config
                 .billing_api_url
                 .clone()
                 .or_else(|| config.control_plane_url.clone())
-                .unwrap_or_else(|| "http://localhost:8000".to_string());
-            let cache = Arc::new(BudgetCache::new(BudgetCacheConfig {
-                billing_api_url: billing_url.clone(),
-                cache_ttl_secs: config.budget_cache_ttl_secs,
-            }));
-            tracing::info!(
-                billing_api_url = %billing_url,
-                cache_ttl_secs = config.budget_cache_ttl_secs,
-                "Budget enforcement enabled"
-            );
-            Some(cache)
+            {
+                Some(billing_url) => {
+                    let cache = Arc::new(BudgetCache::new(BudgetCacheConfig {
+                        billing_api_url: billing_url.clone(),
+                        cache_ttl_secs: config.budget_cache_ttl_secs,
+                        gateway_key: config.control_plane_api_key.clone(),
+                    }));
+                    tracing::info!(
+                        billing_api_url = %billing_url,
+                        cache_ttl_secs = config.budget_cache_ttl_secs,
+                        "Budget enforcement enabled"
+                    );
+                    Some(cache)
+                }
+                None => {
+                    tracing::warn!(
+                        "Budget enforcement skipped: neither STOA_BILLING_API_URL nor STOA_CONTROL_PLANE_URL is set"
+                    );
+                    None
+                }
+            }
         } else {
             tracing::info!("Budget enforcement disabled (STOA_BUDGET_ENFORCEMENT_ENABLED=false)");
             None
@@ -470,10 +546,13 @@ impl AppState {
             .unwrap_or_default();
 
         // OAuth2 subscription validator — reuses shared HTTP client (Council adj #6)
-        let subscription_validator = Arc::new(SubscriptionValidator::new(
+        let mut subscription_validator = SubscriptionValidator::new(
             config.control_plane_url.clone().unwrap_or_default(),
             http_client.clone(),
-        ));
+        );
+        if let Some(key) = &config.control_plane_api_key {
+            subscription_validator = subscription_validator.with_api_key(key.clone());
+        }
 
         // Keycloak admin token cache: 4-min TTL, max 64 entries (CAB-1542)
         let admin_token_cache = moka::sync::Cache::builder()
@@ -544,14 +623,6 @@ impl AppState {
             None
         };
 
-        // Initialize memory monitor (CAB-1829)
-        let memory_monitor = MemoryMonitor::new(config.memory_limit_mb);
-        tracing::info!(
-            limit_mb = config.memory_limit_mb,
-            threshold_mb = memory_monitor.threshold_bytes() / (1024 * 1024),
-            "Memory budget monitor initialized"
-        );
-
         // Initialize error snapshot store (CAB-1645)
         let snapshot_store = if config.snapshot_enabled {
             let store = SnapshotStore::new(config.snapshot_max_count, config.snapshot_max_age_secs);
@@ -567,15 +638,111 @@ impl AppState {
             Arc::new(SnapshotStore::disabled())
         };
 
-        // Initialize tenant tool permission service
-        let tool_permissions = config.control_plane_url.as_ref().map(|cp_url| {
-            tracing::info!("Tenant tool permission cache enabled (60s TTL)");
-            Arc::new(ToolPermissionService::new(
-                http_client.clone(),
-                cp_url,
-                Duration::from_secs(60),
+        // Tenant tool permissions require a valid signed policy and a pinned trust set.
+        // Supports either a Control Plane HTTP endpoint or a local directory of signed
+        // `<tenant_id>.jws` artifacts for autonomous mode.
+        let source_rights_trust = config
+            .source_rights_jwks_file
+            .as_deref()
+            .map(PolicyTrustStore::open);
+        let tool_permissions = if let Some(dir) = config
+            .policy_local_artifacts_dir
+            .as_deref()
+            .filter(|_| config.poc_agents_enabled)
+        {
+            tracing::info!(
+                artifacts_dir = %dir,
+                "Tenant tool permission cache enabled (local signed artifacts, 60s TTL)"
+            );
+            Some(Arc::new(
+                ToolPermissionService::new(http_client.clone(), "", Duration::from_secs(60))
+                    .with_local_artifacts_dir(dir)
+                    .with_policy_identity(&config.policy_expected_issuer, &config.policy_audience)
+                    .with_trust_store(policy_trust.clone()),
             ))
-        });
+        } else {
+            control_plane_url
+                .zip(control_plane.as_ref())
+                .map(|(cp_url, cp)| {
+                    tracing::info!("Tenant tool permission cache enabled (60s TTL)");
+                    Arc::new(
+                        ToolPermissionService::new(
+                            http_client.clone(),
+                            cp_url,
+                            Duration::from_secs(60),
+                        )
+                        .with_auth(cp.clone())
+                        .with_policy_identity(
+                            &config.policy_expected_issuer,
+                            &config.policy_audience,
+                        )
+                        .with_trust_store(policy_trust.clone()),
+                    )
+                })
+        };
+
+        if tool_permissions.is_some()
+            && config.serves_mcp_tools()
+            && !config.has_mcp_tool_server_ids()
+        {
+            tracing::warn!(
+                reason = crate::control_plane::tool_permissions::PermissionDenyReason::ServerIdNotConfigured.as_str(),
+                "Set STOA_MCP_SERVER_ID or STOA_MCP_TOOL_SERVER_IDS to authorize signed tool permissions"
+            );
+        }
+
+        // Dedicated local RS256 + DPoP auth for autonomous agent-roles PoC (separated from OIDC).
+        let local_agent_auth = if config.poc_agents_enabled {
+            let auth = crate::auth::local_agent_token::LocalAgentAuth::new()
+                .expect("Failed to generate ephemeral local RS256 keypair for PoC");
+            tracing::info!(
+                kid = %auth.kid(),
+                "Dedicated local RS256 agent auth initialized (boot-ephemeral key)"
+            );
+            Some(Arc::new(auth))
+        } else {
+            None
+        };
+
+        let role_policy_store = if config.poc_agents_enabled {
+            config.poc_role_artifacts_dir.as_ref().map(|roles_dir| {
+                let floor_dir = config
+                    .poc_role_floor_dir
+                    .clone()
+                    .unwrap_or_else(|| format!("{roles_dir}/.floors"));
+                tracing::info!(
+                    roles_dir = %roles_dir,
+                    floor_dir = %floor_dir,
+                    "Signed local agent-role policy store enabled"
+                );
+                Arc::new(
+                    crate::control_plane::role_policy::RolePolicyStore::new(
+                        roles_dir,
+                        floor_dir,
+                        &config.policy_expected_issuer,
+                        &config.policy_audience,
+                        policy_trust,
+                    )
+                    .with_allowed_tenants(config.policy_boot_tenants.iter().cloned()),
+                )
+            })
+        } else {
+            None
+        };
+
+        let outbound_policy = Arc::new(crate::proxy::outbound_policy::OutboundAddressPolicy::new(
+            config.poc_outbound_allowed_origins.iter(),
+        ));
+
+        let poc_admission = Arc::new(crate::auth::poc_admission::PocAdmissionController::new(
+            crate::auth::poc_admission::PocAdmissionConfig {
+                max_revoked_chains: config.poc_max_revoked_chains,
+                default_chain_budget: config.poc_chain_budget,
+                default_caller_budget: config.poc_caller_budget,
+                max_admission_entries: config.poc_max_admission_entries,
+                caller_budget_window_secs: config.poc_caller_budget_window_secs,
+            },
+        ));
 
         // Initialize A2A agent registry (CAB-1754)
         let a2a_registry = if config.a2a_enabled {
@@ -592,7 +759,8 @@ impl AppState {
 
         let start_time = Instant::now();
 
-        Self {
+        Ok(Self {
+            decision_journal,
             config,
             start_time,
             tool_registry,
@@ -600,8 +768,9 @@ impl AppState {
             pending_requests: Arc::new(PendingRequestTracker::new()),
             rate_limiter,
             api_key_validator,
-            subscription_validator,
+            subscription_validator: Arc::new(subscription_validator),
             uac_enforcer,
+            source_rights_trust,
             control_plane,
             route_registry,
             policy_registry,
@@ -639,6 +808,10 @@ impl AppState {
             hegemon,
             a2a_registry,
             tool_permissions,
+            local_agent_auth,
+            role_policy_store,
+            outbound_policy,
+            poc_admission,
             snapshot_store,
             memory_monitor,
             ebpf_client: std::env::var("STOA_EBPF_DAEMON_URL")
@@ -650,16 +823,56 @@ impl AppState {
                 tracing::info!("Pingora connection pool initialized (shared cross-worker)");
                 Some(Arc::new(pool))
             },
-        }
+        })
     }
 
     pub fn policy_ready(&self) -> bool {
+        let policy = self.uac_enforcer.policy_engine();
         !is_regulated_profile(self.config.environment)
-            || self.uac_enforcer.policy_engine().is_enabled()
+            || (policy.is_enabled() && policy.is_loaded())
+    }
+
+    /// True when running in dev mode without a Control Plane or startup policy tenants.
+    ///
+    /// Scoped dev-only exception allowing local standalone runs without a Control Plane;
+    /// staging/prod and any configuration with a Control Plane URL or startup policy
+    /// tenants keep ADR-070 fail-closed readiness gating.
+    pub fn is_standalone_dev(&self) -> bool {
+        self.config.environment == Environment::Dev
+            && self
+                .config
+                .control_plane_url
+                .as_deref()
+                .is_none_or(|url| url.trim().is_empty())
+            && self.config.policy_boot_tenants.is_empty()
     }
 
     /// Start background tasks
     pub fn start_background_tasks(&self) {
+        if self.config.allows_explicit_local_dev_access() {
+            tracing::warn!(
+                mode = "explicit_local_dev",
+                local_tenant = crate::auth::tenant::LOCAL_DEV_TENANT,
+                "Local unauthenticated MCP tool access is enabled with a restricted local identity; restricted to explicit local dev without Keycloak and without a Control Plane. Set STOA_KEYCLOAK_URL or STOA_CONTROL_PLANE_URL to make JWT authentication mandatory again."
+            );
+        }
+
+        match &self.tool_permissions {
+            Some(permissions) if !self.config.policy_boot_tenants.is_empty() => {
+                permissions.spawn_policy_refresher(self.config.policy_boot_tenants.clone());
+            }
+            None if self.is_standalone_dev() => {
+                tracing::info!(
+                    mode = "local_dev",
+                    "Control Plane not configured; running in local dev mode without Control Plane tool policies. Set STOA_CONTROL_PLANE_URL and STOA_POLICY_BOOT_TENANTS for Control Plane tool policies, and STOA_KEYCLOAK_URL for JWT user authentication."
+                );
+            }
+            _ => tracing::error!(
+                reason = "startup_policy_inputs_missing",
+                "No Control Plane URL or no startup policy tenants; readiness stays failed"
+            ),
+        }
+
         // Start memory budget polling (CAB-1829)
         self.memory_monitor.start_polling();
 
@@ -677,9 +890,9 @@ impl AppState {
         // Start rate limiter cleanup
         self.rate_limiter.clone().start_cleanup_task();
 
-        // Start consumer rate limiter cleanup (CAB-1121 P4)
+        // Contract quota windows need cleanup even when generic quotas are disabled.
+        self.consumer_rate_limiter.clone().start_cleanup_task();
         if self.config.quota_enforcement_enabled {
-            self.consumer_rate_limiter.clone().start_cleanup_task();
             self.quota_manager.clone().start_reset_task();
         }
 
@@ -697,7 +910,10 @@ impl AppState {
         }
 
         // Start route reload watch loop (CAB-1828)
-        if self.config.route_reload_enabled {
+        if !self.config.standalone
+            && self.config.route_reload_enabled
+            && self.config.normalized_control_plane_url().is_some()
+        {
             let reload_state = self.clone();
             let interval_secs = self.config.route_reload_interval_secs;
             tokio::spawn(async move {
@@ -828,6 +1044,8 @@ pub struct UacEnforcer {
 /// Caller identity context for UAC policy evaluation.
 #[derive(Debug, Clone)]
 pub struct PolicyCallerCtx {
+    /// Trusted registry ownership; None is an explicitly global tool.
+    pub resource_tenant_id: Option<String>,
     pub user_id: Option<String>,
     pub user_email: Option<String>,
     pub scopes: Vec<String>,
@@ -851,6 +1069,7 @@ impl UacEnforcer {
         // New code should use check_with_context() for proper policy evaluation
         self.check_with_context(
             PolicyCallerCtx {
+                resource_tenant_id: None,
                 user_id: None,
                 user_email: None,
                 scopes: vec!["stoa:read".to_string()],
@@ -873,7 +1092,18 @@ impl UacEnforcer {
         tool_name: &str,
         action: Action,
     ) -> Result<(), String> {
-        let input = PolicyInput::new(
+        self.check_with_source_rights(caller, tenant_id, tool_name, action, None)
+    }
+
+    pub(crate) fn check_with_source_rights(
+        &self,
+        caller: PolicyCallerCtx,
+        tenant_id: &str,
+        tool_name: &str,
+        action: Action,
+        source_rights: Option<SourceRightsContext>,
+    ) -> Result<(), String> {
+        let mut input = PolicyInput::new(
             caller.user_id,
             caller.user_email,
             tenant_id.to_string(),
@@ -882,6 +1112,9 @@ impl UacEnforcer {
             caller.scopes,
             caller.roles,
         );
+
+        input.resource_tenant_id = caller.resource_tenant_id;
+        input.source_rights = source_rights;
 
         match self.policy_engine.evaluate(&input) {
             PolicyDecision::Allow => Ok(()),
@@ -894,7 +1127,50 @@ impl UacEnforcer {
 mod tests {
     use super::*;
     use crate::config::Environment;
+    use serde_json::Value;
     use std::io::Write;
+
+    async fn mock_validation(server: &wiremock::MockServer, route: &str, body: Value) -> AppState {
+        use wiremock::matchers::{body_json, header, method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/subscriptions/{route}")))
+            .and(header("X-Gateway-Key", "gateway-service"))
+            .and(body_json(body))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "valid": true, "tenant_id": "demo", "subscription_id": "sub",
+                "oauth_client_id": "consumer", "api_id": "orders", "expires_at": null
+            })))
+            .expect(1)
+            .mount(server)
+            .await;
+        AppState::new(Config {
+            standalone: false,
+            control_plane_url: Some(server.uri()),
+            control_plane_api_key: Some("gateway-service".into()),
+            ..Config::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn regression_validate_key_sends_gateway_key() {
+        let server = wiremock::MockServer::start().await;
+        let consumer_key = "consumer-key";
+        let body = serde_json::json!({"api_key": consumer_key});
+        let state = mock_validation(&server, "validate-key", body).await;
+        let validator = state.api_key_validator;
+        validator.validate("consumer-key").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn regression_validate_subscription_sends_gateway_key() {
+        let server = wiremock::MockServer::start().await;
+        let body = serde_json::json!({"oauth_client_id": "consumer", "api_id": "orders"});
+        let state = mock_validation(&server, "validate-subscription", body).await;
+        let validator = state.subscription_validator;
+        validator.validate("consumer", "orders").await.unwrap();
+    }
 
     fn make_disabled_enforcer() -> UacEnforcer {
         let engine = PolicyEngine::new(PolicyEngineConfig {
@@ -946,6 +1222,7 @@ mod tests {
     fn regression_gateway_allows_policy_disabled_only_in_dev_profile() {
         let dev_engine = AppState::new(config_with_policy(Environment::Dev, false));
         assert!(!dev_engine.uac_enforcer.policy_engine().is_enabled());
+        assert!(dev_engine.policy_ready());
 
         let prod_result = std::panic::catch_unwind(|| {
             AppState::new(config_with_policy(Environment::Prod, false));
@@ -973,10 +1250,31 @@ mod tests {
     }
 
     #[test]
+    fn enabled_enforcer_uses_registry_owner() {
+        let enforcer = make_enabled_enforcer();
+        for (owner, allowed) in [(Some("acme"), true), (Some("beta"), false), (None, true)] {
+            let result = enforcer.check_with_context(
+                PolicyCallerCtx {
+                    resource_tenant_id: owner.map(str::to_string),
+                    user_id: Some("user-1".into()),
+                    user_email: None,
+                    scopes: vec!["stoa:read".into()],
+                    roles: vec![],
+                },
+                "acme",
+                "example_tool",
+                Action::Read,
+            );
+            assert_eq!(result.is_ok(), allowed);
+        }
+    }
+
+    #[test]
     fn disabled_engine_allows_read() {
         let enforcer = make_disabled_enforcer();
         let result = enforcer.check_with_context(
             PolicyCallerCtx {
+                resource_tenant_id: None,
                 user_id: Some("user-1".into()),
                 user_email: None,
                 scopes: vec!["stoa:read".into()],
@@ -994,6 +1292,7 @@ mod tests {
         let enforcer = make_disabled_enforcer();
         let result = enforcer.check_with_context(
             PolicyCallerCtx {
+                resource_tenant_id: None,
                 user_id: Some("admin".into()),
                 user_email: Some("admin@test.com".into()),
                 scopes: vec!["stoa:admin".into()],
@@ -1011,6 +1310,7 @@ mod tests {
         let enforcer = make_disabled_enforcer();
         let result = enforcer.check_with_context(
             PolicyCallerCtx {
+                resource_tenant_id: None,
                 user_id: None,
                 user_email: None,
                 scopes: vec![],
@@ -1040,5 +1340,206 @@ mod tests {
         // so elapsed should be small (well under 1 second)
         assert!(elapsed.as_secs() < 1);
         assert!(state.start_time >= before);
+    }
+
+    #[tokio::test]
+    async fn dev_without_control_plane_skips_cp_client_and_startup_policy_error() {
+        use crate::control_plane::tool_proxy::tests::LogBuffer;
+
+        let state = AppState::new(Config {
+            environment: Environment::Dev,
+            control_plane_url: None,
+            policy_boot_tenants: Vec::new(),
+            budget_enforcement_enabled: true,
+            billing_api_url: None,
+            quota_enforcement_enabled: false,
+            ..Config::default()
+        });
+        assert!(state.control_plane.is_none());
+        assert!(state.tool_permissions.is_none());
+        assert!(state.budget_cache.is_none());
+        assert!(state.is_standalone_dev());
+
+        let logs = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        state.start_background_tasks();
+        let captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+
+        assert!(
+            !captured.contains("startup_policy_inputs_missing"),
+            "unexpected startup policy error in dev without CP: {captured}"
+        );
+        assert!(captured.contains("STOA_CONTROL_PLANE_URL"), "{captured}");
+        assert!(captured.contains("STOA_POLICY_BOOT_TENANTS"), "{captured}");
+        assert!(captured.contains("STOA_KEYCLOAK_URL"), "{captured}");
+    }
+
+    #[tokio::test]
+    async fn dev_with_control_plane_and_no_policy_boot_tenants_logs_startup_policy_error() {
+        use crate::control_plane::tool_proxy::tests::LogBuffer;
+
+        let state = AppState::new(Config {
+            environment: Environment::Dev,
+            control_plane_url: Some("http://127.0.0.1:1".to_string()),
+            policy_boot_tenants: Vec::new(),
+            quota_enforcement_enabled: false,
+            ..Config::default()
+        });
+        assert!(state.control_plane.is_some());
+        assert!(state.tool_permissions.is_some());
+        assert!(!state.is_standalone_dev());
+
+        let logs = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        state.start_background_tasks();
+        let captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+
+        assert!(
+            captured.contains("startup_policy_inputs_missing"),
+            "expected startup_policy_inputs_missing error: {captured}"
+        );
+    }
+
+    #[tokio::test]
+    async fn regression_route_reload_watch_requires_non_blank_control_plane_url() {
+        use crate::control_plane::tool_proxy::tests::LogBuffer;
+
+        for (url, should_start) in [("", false), ("  ", false), ("http://127.0.0.1:1", true)] {
+            let state = AppState::new(Config {
+                standalone: false,
+                route_reload_enabled: true,
+                control_plane_url: Some(url.to_string()),
+                ..Config::default()
+            });
+            let logs = LogBuffer::default();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(logs.clone())
+                .with_ansi(false)
+                .finish();
+            tracing::subscriber::with_default(subscriber, || state.start_background_tasks());
+
+            let captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+            assert_eq!(
+                captured.contains("Route reload watch loop started"),
+                should_start,
+                "unexpected route reload startup for control-plane URL {url:?}: {captured}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn regulated_profiles_without_control_plane_log_startup_policy_error() {
+        use crate::control_plane::tool_proxy::tests::LogBuffer;
+
+        let mut policy_file = tempfile::NamedTempFile::new().expect("temp policy file");
+        write!(
+            policy_file,
+            "{}",
+            PolicyEngineConfig::default().default_policy
+        )
+        .expect("write policy");
+        let policy_path = policy_file.path().display().to_string();
+
+        for environment in [Environment::Staging, Environment::Prod] {
+            let state = AppState::new(Config {
+                environment,
+                policy_enabled: true,
+                policy_path: Some(policy_path.clone()),
+                control_plane_url: None,
+                policy_boot_tenants: Vec::new(),
+                quota_enforcement_enabled: false,
+                ..Config::default()
+            });
+            assert!(state.control_plane.is_none(), "{environment:?}");
+            assert!(!state.is_standalone_dev(), "{environment:?}");
+
+            let logs = LogBuffer::default();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(logs.clone())
+                .with_ansi(false)
+                .finish();
+            let _guard = tracing::subscriber::set_default(subscriber);
+            state.start_background_tasks();
+            let captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+
+            assert!(
+                captured.contains("startup_policy_inputs_missing"),
+                "expected startup_policy_inputs_missing in {environment:?}: {captured}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_local_dev_emits_single_startup_warn_and_implicit_dev_does_not() {
+        use crate::control_plane::tool_proxy::tests::LogBuffer;
+
+        // Implicit dev: standalone readiness still works, no explicit-local-dev WARN.
+        let implicit = AppState::new(Config {
+            quota_enforcement_enabled: false,
+            ..Config::default()
+        });
+        assert!(implicit.is_standalone_dev());
+        assert!(!implicit.config.allows_explicit_local_dev_access());
+
+        let logs = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .finish();
+        {
+            let _guard = tracing::subscriber::set_default(subscriber);
+            implicit.start_background_tasks();
+        }
+        let implicit_captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+        assert!(
+            !implicit_captured.contains("explicit_local_dev"),
+            "implicit dev must not emit explicit_local_dev warning: {implicit_captured}"
+        );
+
+        // Explicit dev with whitespace URLs: treated as unset, emits one WARN.
+        let explicit = AppState::new(Config {
+            environment: Environment::Dev,
+            environment_explicit: true,
+            keycloak_url: Some("  ".to_string()),
+            control_plane_url: Some("".to_string()),
+            quota_enforcement_enabled: false,
+            ..Config::default()
+        });
+        assert!(explicit.jwt_validator.is_none());
+        assert!(explicit.control_plane.is_none());
+        assert!(explicit.config.allows_explicit_local_dev_access());
+
+        let logs = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .finish();
+        {
+            let _guard = tracing::subscriber::set_default(subscriber);
+            explicit.start_background_tasks();
+        }
+        let explicit_captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+        assert_eq!(
+            explicit_captured.matches("explicit_local_dev").count(),
+            1,
+            "expected a single explicit_local_dev WARN: {explicit_captured}"
+        );
+        assert!(explicit_captured.contains("WARN"), "{explicit_captured}");
+        assert!(
+            explicit_captured.contains("STOA_KEYCLOAK_URL"),
+            "{explicit_captured}"
+        );
+        assert!(
+            explicit_captured.contains("STOA_CONTROL_PLANE_URL"),
+            "{explicit_captured}"
+        );
     }
 }

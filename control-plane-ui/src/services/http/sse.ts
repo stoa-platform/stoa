@@ -81,10 +81,10 @@ export function openEventStream(
       handlers.onMessage({ data: msg.data, event: msg.event, id: msg.id });
     },
     onerror: (err) => {
-      handlers.onError?.(err);
       if (err instanceof FatalError) {
         throw err;
       }
+      handlers.onError?.(err);
       // Return undefined to let the lib retry with its default backoff.
     },
   }).catch((err) => {

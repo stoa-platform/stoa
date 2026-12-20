@@ -30,13 +30,18 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: stoa-platform/stoa-quickstart
+          # Pinned to the merge commit of stoa-quickstart#9 (2026-12-16).
+          # Keep in sync with DX_QUICKSTART_SHA in
+          # .github/scripts/run-dx-benchmark.sh, which refuses any other commit.
+          ref: 356dcea0a21b4dac0db312f36efdc82a4c9e2651
           path: stoa-quickstart
+          persist-credentials: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Set up Python
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
 
@@ -44,24 +49,28 @@ jobs:
         id: benchmark
         working-directory: stoa-quickstart
         run: |
-          chmod +x benchmark.sh
-          set +e
-          ./benchmark.sh --ci | tee benchmark-output.txt
-          benchmark_status=${PIPESTATUS[0]}
-          set -e
+          # Warm start: median of 3 runs vs the unchanged < 30s target (see the wrapper header).
+          # The wrapper prints metric lines only on stdout; the full benchmark output
+          # (docker diagnostics included) goes to stderr, i.e. this step log only.
+          # The summary and the artifact are built from stdout alone.
+          benchmark_status=0
+          bash "$GITHUB_WORKSPACE/.github/scripts/run-dx-benchmark.sh" . --ci >benchmark-output.txt || benchmark_status=$?
 
-          # Extract results for summary
           {
             echo "## DX Benchmark Results"
             echo ""
-            cat benchmark-output.txt
+            if [[ -s benchmark-output.txt ]]; then
+              cat benchmark-output.txt
+            else
+              echo "No metrics: the benchmark did not run. See the step log."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
           exit "$benchmark_status"
 
       - name: Upload Benchmark Results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: benchmark-results-${{ github.sha }}
           path: stoa-quickstart/benchmark-output.txt

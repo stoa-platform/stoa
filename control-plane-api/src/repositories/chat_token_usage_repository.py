@@ -96,8 +96,10 @@ class ChatTokenUsageRepository:
         }
 
     async def get_usage_stats(self, tenant_id: str, *, days: int = 30, group_by_source: bool = False) -> dict[str, Any]:
-        """Aggregate token usage statistics over a period."""
-        start_date = (datetime.now(UTC) - timedelta(days=days)).date()
+        """Aggregate token usage over the last `days` UTC calendar days, including today."""
+        today = datetime.now(UTC).date()
+        start_date = today - timedelta(days=days - 1)
+        usage_window = ChatTokenUsage.period_date.between(start_date, today)
 
         # Totals
         totals_stmt = select(
@@ -107,13 +109,12 @@ class ChatTokenUsageRepository:
             func.coalesce(func.sum(ChatTokenUsage.request_count), 0),
         ).where(
             ChatTokenUsage.tenant_id == tenant_id,
-            ChatTokenUsage.period_date >= start_date,
+            usage_window,
         )
         totals_result = await self.session.execute(totals_stmt)
         total_tokens, total_input, total_output, total_requests = totals_result.one()
 
         # Today
-        today = datetime.now(UTC).date()
         today_stmt = select(func.coalesce(func.sum(ChatTokenUsage.total_tokens), 0)).where(
             ChatTokenUsage.tenant_id == tenant_id,
             ChatTokenUsage.period_date == today,
@@ -129,7 +130,7 @@ class ChatTokenUsageRepository:
             )
             .where(
                 ChatTokenUsage.tenant_id == tenant_id,
-                ChatTokenUsage.period_date >= start_date,
+                usage_window,
             )
             .group_by(ChatTokenUsage.user_id)
             .order_by(func.sum(ChatTokenUsage.total_tokens).desc())
@@ -149,7 +150,7 @@ class ChatTokenUsageRepository:
                 )
                 .where(
                     ChatTokenUsage.tenant_id == tenant_id,
-                    ChatTokenUsage.period_date >= start_date,
+                    usage_window,
                 )
                 .group_by(ChatTokenUsage.period_date, ChatTokenUsage.source)
                 .order_by(ChatTokenUsage.period_date)
@@ -168,7 +169,7 @@ class ChatTokenUsageRepository:
                 )
                 .where(
                     ChatTokenUsage.tenant_id == tenant_id,
-                    ChatTokenUsage.period_date >= start_date,
+                    usage_window,
                 )
                 .group_by(ChatTokenUsage.period_date)
                 .order_by(ChatTokenUsage.period_date)

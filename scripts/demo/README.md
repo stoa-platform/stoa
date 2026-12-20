@@ -18,17 +18,17 @@ Scripts for the "ESB is Dead, AI Agents Are Here" live demo (24 fev 2026).
 | `check-health.sh` | Verify all Docker Compose services are healthy | ~5s |
 | `test-opensearch.sh` | Verify OpenSearch pipeline end-to-end | ~15s |
 | `opensearch-live-demo.sh` | 2-min presenter-friendly error correlation demo | ~90s |
-| `reset-demo.sh` | Idempotent harness — invokes cp-api demo reset (CAB-2149 contract) | ~10s |
+| `reset-demo.sh` | Idempotent harness — invokes cp-api demo reset (demo reset contract) | ~10s |
 | `pre-demo-check.sh` | Binary preflight gate (health + seed + audience claim + tenant count) | ~5s |
-| `demo-dry-run.sh` | Cold full-path dry-run; emits timestamped artifacts under `docs/audits/demo-dryrun-<UTC>/` | ~20s |
+| `demo-dry-run.sh` | Cold full-path dry-run; emits timestamped artifacts under `${STOA_AUDIT_ARCHIVE_DIR:-tmp}/demo-dryrun-<UTC>/` | ~20s |
 
-## Demo Harness Runbook (CAB-2148)
+## Demo Harness Runbook
 
 Invocation sequence for a cold demo rehearsal:
 
 ```bash
 export STOA_API_URL="https://api.gostoa.dev"
-export STOA_GATEWAY_URL="https://mcp.gostoa.dev"
+export STOA_GATEWAY_URL="https://mcp.example.com"
 export STOA_API_TOKEN="..."         # demo-admin bearer
 export STOA_DEMO_MIN_TENANTS=4      # optional, default 4
 
@@ -48,9 +48,9 @@ Exit-code contract (binary, no warning state):
 | `pre-demo-check.sh` | every check passed (any FAIL = exit 1) |
 | `demo-dry-run.sh` | reset (unless `--skip-reset`) AND preflight passed; artifacts written |
 
-Artifact archive (`demo-dry-run.sh` only): `docs/audits/demo-dryrun-<UTC>/` contains `summary.md`, `metadata.json`, and per-step logs. Commit the archive as evidence per the repo audit rule.
+Artifact archive (`demo-dry-run.sh` only): `${STOA_AUDIT_ARCHIVE_DIR:-tmp}/demo-dryrun-<UTC>/` contains `summary.md`, `metadata.json`, and per-step logs. Store the archive in the private audit archive outside the public repository.
 
-**Contract dependency**: `reset-demo.sh` and the seed-state probe in `pre-demo-check.sh` assume the cp-api endpoints delivered by CAB-2149 (`POST /api/v1/demo/reset`, `GET /api/v1/demo/status`). Until CAB-2149 merges, the scripts will fail fast with a non-zero exit and a diagnostic on stderr — that is the intended behavior.
+**Contract dependency**: `reset-demo.sh` and the seed-state probe in `pre-demo-check.sh` assume the cp-api demo reset endpoints (`POST /api/v1/demo/reset`, `GET /api/v1/demo/status`). Until those endpoints merge, the scripts will fail fast with a non-zero exit and a diagnostic on stderr — that is the intended behavior.
 
 ## Quick Start
 
@@ -85,17 +85,43 @@ make demo-federation-live   # Run 2-min federation demo
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `OPENSEARCH_URL` | `https://localhost:9200` | OpenSearch endpoint |
-| `OPENSEARCH_AUTH` | `admin:$OPENSEARCH_ADMIN_PASSWORD` | OpenSearch credentials (prod: from Infisical) |
+| `OPENSEARCH_AUTH` | `admin:$OPENSEARCH_ADMIN_PASSWORD` | OpenSearch credentials (prod: from OpenBao) |
 | `GRAFANA_URL` | `http://localhost:3001` | Grafana endpoint |
 | `CONTROL_PLANE_URL` | `http://localhost:8000` | Control Plane API |
-| `KEYCLOAK_URL` | `http://localhost:8080` | Keycloak endpoint |
+| `KEYCLOAK_URL` | `http://localhost:8080` (`seed-all.sh` and Python seeders; no default for `setup-rpo-keycloak-users.sh`) | Keycloak endpoint |
 | `ANORAK_PASSWORD` | _(required)_ | Admin password for API seeding |
 | `ERROR_COUNT` | `50` | Number of error snapshots to seed |
 | `TRAFFIC_DURATION` | `60` | Traffic generator duration (seconds) |
+
+## Keycloak Demo Users (`setup-rpo-keycloak-users.sh`)
+
+Creates the three Ready Player One demo users with their realm roles. The script has **no default target**: `KEYCLOAK_URL` must be set explicitly to a development Keycloak base URL, otherwise it exits with an error before any network call. It also requires `KEYCLOAK_BOOTSTRAP_ENV=dev`, a dedicated `KEYCLOAK_REALM`, `KC_ADMIN_PASSWORD` and the three user passwords (`PARZIVAL_PASSWORD`, `SORRENTO_PASSWORD`, `HALLIDAY_PASSWORD`). Every user is created with a temporary password and must set a new one at first login.
+
+## Python Demo Seeders
+
+`seed-rpo-demo.py` and `scenario-manager.py` default to the local development
+stack: `CONTROL_PLANE_URL=http://localhost:8000` and
+`KEYCLOAK_URL=http://localhost:8080`. Set both variables explicitly to use another
+development stack. `ADMIN_PASSWORD` enables Keycloak user creation;
+`ADMIN_USERNAME` defaults to `admin` and `KEYCLOAK_REALM` defaults to `stoa`.
+
+```bash
+# Seed the local Ready Player One demo
+python3 scripts/demo/seed-rpo-demo.py
+
+# Preview or provision a local scenario (requires httpx and pyyaml)
+python3 scripts/demo/scenario-manager.py setup --scenario=citadelle --dry-run
+python3 scripts/demo/scenario-manager.py setup --scenario=citadelle
+```
+
+Both Python seeders create users with temporary passwords and the
+`UPDATE_PASSWORD` required action, matching the shell seeder. Each newly created
+user must choose a new password at first login. Existing users are not updated
+or assigned a new password by these changes.
 
 ## Known Issues
 
 - **OpenSearch cold start**: First boot takes 30-60s. Use `check-health.sh --wait`.
 - **Self-signed certs**: OpenSearch uses self-signed TLS. Scripts use `-k` (insecure) flag.
-- **Default password**: OpenSearch admin password for local dev defaults to `admin:admin` after security init. Production password is in Infisical (`prod/opensearch/ADMIN_PASSWORD`).
+- **Default password**: OpenSearch admin password for local dev defaults to `admin:admin` after security init. Production password is in OpenBao: `scripts/lib/stoa-secret.sh opensearch ADMIN_PASSWORD`.
 - **Grafana datasource**: Provisioned automatically via `deploy/docker-compose/config/grafana/provisioning/`.

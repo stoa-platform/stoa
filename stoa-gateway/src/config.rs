@@ -6,6 +6,7 @@
 //! - Backward compatible with existing envy-based env vars
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -53,7 +54,27 @@ pub struct Config {
     #[serde(default = "default_host")]
     pub host: String,
 
+    /// Signed-policy server ID for a gateway serving a single MCP catalog.
+    /// Env: STOA_MCP_SERVER_ID.
+    #[serde(default)]
+    pub mcp_server_id: Option<String>,
+
+    /// Signed-policy server IDs keyed by exact canonical tool names.
+    /// Env: STOA_MCP_TOOL_SERVER_IDS (JSON object). Unmapped tools are denied.
+    #[serde(default, deserialize_with = "self::deserializers::string_map")]
+    pub mcp_tool_server_ids: BTreeMap<String, String>,
+
     // === Authentication ===
+    /// Temporary compatibility with signed legacy `tenant` claims only.
+    #[serde(default)]
+    pub allow_legacy_tenant_claim: bool,
+
+    /// Require caller authentication or `public: true` for published REST routes.
+    /// Defaults to true. Set `STOA_REST_DEFAULT_DENY=false` to restore legacy
+    /// access for published REST routes without a contract or explicit authentication.
+    #[serde(default = "default_true")]
+    pub rest_default_deny: bool,
+
     #[serde(default)]
     pub jwt_secret: Option<String>,
 
@@ -85,6 +106,57 @@ pub struct Config {
     #[serde(default)]
     pub keycloak_internal_url: Option<String>,
 
+    /// Relay the caller's validated JWT to the control-plane API on calls made
+    /// by the control-plane-backed tools. Default: false. The Kafka bridge
+    /// tools also need it enabled, as they only run with a caller token in
+    /// the tool context. Dynamic tools (Tool CRDs, catalog APIs, UAC
+    /// contracts) are not affected by this setting: they never send the
+    /// caller token and authenticate upstream with the
+    /// `mcp-tool:{tenant}:{tool}` backend credential, bound to an allowed
+    /// origin and used for callers of the owning tenant only unless it sets
+    /// `shared_with_tenants`.
+    /// Env: STOA_MCP_FORWARD_USER_TOKEN
+    #[serde(default)]
+    pub mcp_forward_user_token: bool,
+
+    /// Resource audience that MCP access tokens must carry. No default: when
+    /// unset, MCP entrypoints reject authenticated requests, and the gateway
+    /// refuses to start with `environment: prod`. Env: STOA_MCP_AUDIENCE.
+    #[serde(default)]
+    pub mcp_audience: Option<String>,
+    /// Optional Envoy authorization listener; no implicit audience.
+    pub ext_authz_grpc_addr: Option<std::net::SocketAddr>,
+    pub ext_authz_audience: Option<String>,
+    /// All scopes are required. Environment accepts a JSON array or CSV.
+    #[serde(default, deserialize_with = "self::deserializers::string_list")]
+    pub ext_authz_required_scopes: Vec<String>,
+
+    /// Path to the PEM private key (RSA) used for `private_key_jwt`
+    /// authentication of the gateway service client. Mount it from a
+    /// Kubernetes Secret; the content is never logged.
+    /// Env: STOA_KEYCLOAK_CLIENT_KEY_PATH
+    #[serde(default)]
+    pub keycloak_client_key_path: Option<String>,
+
+    /// Optional `kid` header of the client assertion, matching the key
+    /// registered for the service client. Env: STOA_KEYCLOAK_CLIENT_KEY_ID
+    #[serde(default)]
+    pub keycloak_client_key_id: Option<String>,
+
+    /// Optional `aud` claim for `private_key_jwt` client assertions, for when
+    /// Keycloak expects its public token endpoint while token requests travel
+    /// to the internal one. Unset keeps the token request URL as audience.
+    /// Blank values are rejected at validation and signing time.
+    /// Env: STOA_KEYCLOAK_CLIENT_ASSERTION_AUDIENCE
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keycloak_client_assertion_audience: Option<String>,
+
+    /// Upper bound, in seconds, for caching service access tokens, whatever
+    /// `expires_in` the token endpoint returns. Default: 300.
+    /// Env: STOA_SERVICE_TOKEN_MAX_TTL_SECS
+    #[serde(default = "default_service_token_max_ttl_secs")]
+    pub service_token_max_ttl_secs: u64,
+
     // === Gateway ===
     /// Public-facing URL of this gateway (for OAuth discovery endpoints).
     /// Env: STOA_GATEWAY_EXTERNAL_URL. Default: http://localhost:8080
@@ -95,8 +167,33 @@ pub struct Config {
     #[serde(default)]
     pub control_plane_url: Option<String>,
 
+    /// Disable control plane pull operations. Env: STOA_STANDALONE.
+    #[serde(default)]
+    pub standalone: bool,
+
+    /// Optional contract snapshot path. Env: STOA_CONTRACT_STATE_PATH.
+    #[serde(default)]
+    pub contract_state_path: Option<PathBuf>,
+
     #[serde(default)]
     pub control_plane_api_key: Option<String>,
+
+    /// Append-only MCP decision journal directory (STOA_DECISIONS_DIR).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions_dir: Option<PathBuf>,
+
+    /// Ed25519 PKCS#8 DER file for journal signing (STOA_DECISIONS_SIGNING_KEY_FILE).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions_signing_key_file: Option<PathBuf>,
+
+    /// Dedicated journal verification keys (STOA_DECISIONS_TRUST_JWKS_FILE).
+    /// Configure all three signing options together or omit them for unsigned writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions_trust_jwks_file: Option<String>,
+
+    /// Journal key ID in STOA_DECISIONS_TRUST_JWKS_FILE (STOA_DECISIONS_SIGNING_KID).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions_signing_kid: Option<String>,
 
     // === Audit spool ===
     /// Directory for durable gateway audit WAL segments.
@@ -120,6 +217,17 @@ pub struct Config {
     pub audit_spool_high_water_pct: u8,
 
     // === Admin API ===
+    /// None enforces strong administrative JWTs in prod; false is an explicit override.
+    /// Env: STOA_ADMIN_REQUIRE_STRONG_AUTH
+    #[serde(default)]
+    pub admin_require_strong_auth: Option<bool>,
+    /// Exact issuer-assigned ACR (opaque identifier, not a numeric threshold).
+    #[serde(default = "default_admin_required_acr")]
+    pub admin_required_acr: String,
+    /// Accepted second-factor AMR methods, when the issuer supplies AMR.
+    #[serde(default = "default_admin_accepted_amr")]
+    pub admin_accepted_amr: Vec<String>,
+
     /// Bearer token for the admin API (Control Plane → gateway calls).
     /// Env: STOA_ADMIN_API_TOKEN. If not set, admin API returns 403.
     #[serde(default)]
@@ -212,9 +320,37 @@ pub struct Config {
     #[serde(default = "default_policy_enabled")]
     pub policy_enabled: bool,
 
+    /// Tenants whose tool policy is loaded at startup and refreshed in the background;
+    /// `/ready` fails until a fresh policy has loaded (ADR-070 §4). CSV or JSON array.
+    /// Env: STOA_POLICY_BOOT_TENANTS
+    #[serde(default, deserialize_with = "self::deserializers::string_list")]
+    pub policy_boot_tenants: Vec<String>,
+
+    /// Pinned JWKS file of Control Plane public keys trusted for signed
+    /// tool-policy artifacts (Ed25519 `OKP`, `alg=EdDSA`, at most two: current
+    /// plus backup). Mount from a Kubernetes Secret and restrict write access
+    /// exactly as for the signing private key: whoever edits it picks the trusted
+    /// signer. Missing or refused: calls are denied. Env: STOA_POLICY_TRUST_JWKS_FILE
+    #[serde(default)]
+    pub policy_trust_jwks_file: Option<String>,
+
+    /// STOA_SOURCE_RIGHTS_JWKS_FILE enables MCP evidence with a dedicated Ed25519 JWKS.
+    #[serde(default)]
+    pub source_rights_jwks_file: Option<String>,
+
+    /// Exact `iss` claim required on signed tool-policy artifacts.
+    /// Env: STOA_POLICY_EXPECTED_ISSUER (default: stoa-control-plane)
+    #[serde(default = "default_policy_expected_issuer")]
+    pub policy_expected_issuer: String,
+
+    /// Exact `aud` claim required on signed tool-policy artifacts.
+    /// Env: STOA_POLICY_AUDIENCE (default: stoa-gateway)
+    #[serde(default = "default_policy_audience")]
+    pub policy_audience: String,
+
     // === Observability ===
-    /// Informational log level (tracing itself is driven by `RUST_LOG`).
-    /// Env: STOA_LOG_LEVEL (values: trace | debug | info | warn | error)
+    /// Fallback tracing filter level. A valid `RUST_LOG` filter takes precedence.
+    /// Env: `STOA_LOG_LEVEL` (values: trace | debug | info | warn | error, default: info).
     #[serde(default = "default_log_level")]
     pub log_level: Option<LogLevel>,
 
@@ -298,6 +434,11 @@ pub struct Config {
     /// Env: STOA_ENVIRONMENT
     #[serde(default = "default_environment")]
     pub environment: Environment,
+
+    /// True only when `environment` was explicitly configured (via `STOA_ENVIRONMENT`
+    /// or a loaded config file). Skipped by serde so casual env/YAML keys cannot set it.
+    #[serde(skip)]
+    pub environment_explicit: bool,
 
     /// Enable auto-registration with Control Plane on startup
     /// Env: STOA_AUTO_REGISTER
@@ -764,6 +905,7 @@ pub struct Config {
     /// Skip API key validation against Control Plane (local dogfood mode).
     /// When true, the LLM proxy accepts any API key without CP subscription check.
     /// NEVER enable in production — use only for local `stoa-dogfood.sh` testing.
+    /// Startup is refused when `environment=prod` and this flag is set.
     /// Env: STOA_LLM_PROXY_SKIP_VALIDATION
     #[serde(default)]
     pub llm_proxy_skip_validation: bool,
@@ -871,10 +1013,51 @@ pub struct Config {
     pub tcp_rate_limit_per_ip: Option<f64>,
 
     // === Memory Budget (CAB-1829) ===
-    /// Process memory limit in MB. Backpressure (503) activates at 80% of this limit.
+    /// Requested process memory budget in MiB, capped by a finite cgroup limit.
+    /// When omitted, the runtime uses the cgroup limit or falls back to 512 MiB.
     /// Env: STOA_MEMORY_LIMIT_MB
     #[serde(default = "default_memory_limit_mb")]
     pub memory_limit_mb: u64,
+
+    /// Whether the loader found an explicit memory budget in YAML or the environment.
+    #[serde(skip)]
+    pub memory_limit_explicit: bool,
+
+    /// Fraction of the effective memory limit at which backpressure activates (default 0.80).
+    /// Env: STOA_MEMORY_BACKPRESSURE_HIGH_RATIO
+    #[serde(default = "default_memory_backpressure_high_ratio")]
+    pub memory_backpressure_high_ratio: f64,
+
+    /// Fraction of the effective memory limit below which backpressure is released
+    /// (default 0.70). Must be `<= memory_backpressure_high_ratio`; the gap
+    /// prevents flapping when usage hovers around a single threshold.
+    /// Env: STOA_MEMORY_BACKPRESSURE_LOW_RATIO
+    #[serde(default = "default_memory_backpressure_low_ratio")]
+    pub memory_backpressure_low_ratio: f64,
+
+    /// Seconds of continuous backpressure before liveness fails. 0 disables this check.
+    /// Env: STOA_BACKPRESSURE_LIVENESS_FAIL_AFTER_SECS
+    #[serde(default = "default_backpressure_liveness_fail_after_secs")]
+    pub backpressure_liveness_fail_after_secs: u64,
+
+    // === HTTP server connection limits ===
+    /// Close client connections with no in-flight request and no traffic for
+    /// this many seconds (keep-alive and never-used connections). 0 = disabled.
+    /// Env: STOA_HTTP_IDLE_TIMEOUT_SECS
+    #[serde(default = "default_http_idle_timeout_secs")]
+    pub http_idle_timeout_secs: u64,
+
+    /// Close HTTP/1 connections that do not finish sending a request head
+    /// within this many seconds after its first byte. 0 = disabled.
+    /// Env: STOA_HTTP_HEADER_READ_TIMEOUT_SECS
+    #[serde(default = "default_http_header_read_timeout_secs")]
+    pub http_header_read_timeout_secs: u64,
+
+    /// Maximum concurrent client connections; extra connections are closed at
+    /// accept. 0 = unlimited.
+    /// Env: STOA_HTTP_MAX_CONNECTIONS
+    #[serde(default = "default_http_max_connections")]
+    pub http_max_connections: usize,
 
     // === Error Snapshots (CAB-1645) ===
     /// Enable opt-in error snapshot capture for 5xx responses.
@@ -902,6 +1085,90 @@ pub struct Config {
     /// Env: STOA_SNAPSHOT_EXTRA_PII_PATTERNS (comma-separated or JSON array)
     #[serde(default, deserialize_with = "self::deserializers::string_list")]
     pub snapshot_extra_pii_patterns: Vec<String>,
+
+    // === Autonomous Agent Roles PoC ===
+    /// Omit `/admin/*` routes from the main HTTP router (e.g. isolated agent networks).
+    /// Env: STOA_ADMIN_ROUTES_DISABLED (default: false)
+    #[serde(default)]
+    pub admin_routes_disabled: bool,
+
+    /// Optional local directory containing signed `<tenant_id>.jws` tool-policy artifacts
+    /// for autonomous mode without a Control Plane HTTP endpoint.
+    /// Requires `poc_agents_enabled=true`.
+    /// Env: STOA_POLICY_LOCAL_ARTIFACTS_DIR
+    #[serde(default)]
+    pub policy_local_artifacts_dir: Option<String>,
+
+    /// Enable the autonomous local RS256 + DPoP agent-roles PoC endpoints (`/mcp/poc/*`).
+    /// Refused at startup when `environment: prod`.
+    /// Env: STOA_POC_AGENTS_ENABLED (default: false)
+    #[serde(default)]
+    pub poc_agents_enabled: bool,
+
+    /// Shared secret required on `POST /mcp/poc/bootstrap` (`X-Stoa-Poc-Bootstrap-Secret`)
+    /// so only the designated parent container can mint an initial `depth=0` token.
+    /// Env: STOA_POC_BOOTSTRAP_SECRET
+    #[serde(default)]
+    pub poc_bootstrap_secret: Option<String>,
+
+    /// Local directory containing UAC contract fixtures (`.json`/`.yaml`) loaded at boot
+    /// when `poc_agents_enabled` is true.
+    /// Env: STOA_POC_UAC_CONTRACTS_DIR
+    #[serde(default)]
+    pub poc_uac_contracts_dir: Option<String>,
+
+    /// Local JSON file containing backend credentials seeded into `CredentialStore` at boot
+    /// when `poc_agents_enabled` is true.
+    /// Env: STOA_POC_CREDENTIALS_FILE
+    #[serde(default)]
+    pub poc_credentials_file: Option<String>,
+
+    /// Public base URL used to validate DPoP `htu` claims on `/mcp/poc/*` endpoints
+    /// (e.g. `http://stoa-gateway:8080`).
+    /// Env: STOA_POC_PUBLIC_BASE_URL
+    #[serde(default)]
+    pub poc_public_base_url: Option<String>,
+
+    /// Directory containing signed `<tenant_id>.roles.jws` role policy artifacts.
+    /// Env: STOA_POC_ROLE_ARTIFACTS_DIR
+    #[serde(default)]
+    pub poc_role_artifacts_dir: Option<String>,
+
+    /// Directory where anti-rollback version floor files (`0600`, atomic write) are persisted.
+    /// Env: STOA_POC_ROLE_FLOOR_DIR
+    #[serde(default)]
+    pub poc_role_floor_dir: Option<String>,
+
+    /// Exact normalized origins (`scheme://host:port`) permitted to resolve to private/internal
+    /// addresses in the PoC outbound address policy (used only for isolated local mock fixtures).
+    /// Env: STOA_POC_OUTBOUND_ALLOWED_ORIGINS (CSV or JSON array)
+    #[serde(default, deserialize_with = "self::deserializers::string_list")]
+    pub poc_outbound_allowed_origins: Vec<String>,
+
+    /// Maximum number of entries in the bounded PoC `chain_id` revocation table (fail-closed when full).
+    /// Env: STOA_POC_MAX_REVOKED_CHAINS (default: 10000)
+    #[serde(default = "default_poc_max_revoked_chains")]
+    pub poc_max_revoked_chains: usize,
+
+    /// Default per-chain call budget for the PoC atomic admission controller.
+    /// Env: STOA_POC_CHAIN_BUDGET (default: 50)
+    #[serde(default = "default_poc_chain_budget")]
+    pub poc_chain_budget: u64,
+
+    /// Default per-caller call budget for the PoC atomic admission controller.
+    /// Env: STOA_POC_CALLER_BUDGET (default: 100)
+    #[serde(default = "default_poc_caller_budget")]
+    pub poc_caller_budget: u64,
+
+    /// Maximum number of entries in each PoC admission table for active chains and root callers.
+    /// Env: STOA_POC_MAX_ADMISSION_ENTRIES (default: 10000)
+    #[serde(default = "default_poc_max_admission_entries")]
+    pub poc_max_admission_entries: usize,
+
+    /// Fixed root caller budget window from the first successful debit.
+    /// Env: STOA_POC_CALLER_BUDGET_WINDOW_SECS (default: 900)
+    #[serde(default = "default_poc_caller_budget_window_secs")]
+    pub poc_caller_budget_window_secs: u32,
 }
 
 impl fmt::Debug for Config {
@@ -921,6 +1188,19 @@ impl fmt::Debug for Config {
             .field("jwt_secret", &r(&self.jwt_secret))
             .field("jwt_issuer", &self.jwt_issuer)
             .field("keycloak_url", &self.keycloak_url)
+            .field("mcp_audience", &self.mcp_audience)
+            .field("mcp_server_id", &self.mcp_server_id)
+            .field("keycloak_client_key_path", &self.keycloak_client_key_path)
+            .field("keycloak_client_key_id", &self.keycloak_client_key_id)
+            .field(
+                "keycloak_client_assertion_audience",
+                &self.keycloak_client_assertion_audience,
+            )
+            .field(
+                "service_token_max_ttl_secs",
+                &self.service_token_max_ttl_secs,
+            )
+            .field("mcp_forward_user_token", &self.mcp_forward_user_token)
             .field("keycloak_realm", &self.keycloak_realm)
             .field("keycloak_client_id", &self.keycloak_client_id)
             .field("keycloak_client_secret", &r(&self.keycloak_client_secret))
@@ -928,6 +1208,8 @@ impl fmt::Debug for Config {
             .field("keycloak_internal_url", &self.keycloak_internal_url)
             .field("gateway_external_url", &self.gateway_external_url)
             .field("control_plane_url", &self.control_plane_url)
+            .field("standalone", &self.standalone)
+            .field("contract_state_path", &self.contract_state_path)
             .field("control_plane_api_key", &r(&self.control_plane_api_key))
             .field("audit_spool_dir", &self.audit_spool_dir)
             .field(
@@ -962,6 +1244,15 @@ impl fmt::Debug for Config {
             .field("ws_proxy_rate_limit_burst", &self.ws_proxy_rate_limit_burst)
             .field("policy_path", &self.policy_path)
             .field("policy_enabled", &self.policy_enabled)
+            .field("policy_boot_tenants", &self.policy_boot_tenants)
+            .field(
+                "decisions_trust_jwks_file",
+                &r(&self.decisions_trust_jwks_file),
+            )
+            .field("policy_trust_jwks_file", &r(&self.policy_trust_jwks_file))
+            .field("source_rights_jwks_file", &r(&self.source_rights_jwks_file))
+            .field("policy_expected_issuer", &self.policy_expected_issuer)
+            .field("policy_audience", &self.policy_audience)
             .field("log_level", &self.log_level)
             .field("log_format", &self.log_format)
             .field("otel_endpoint", &self.otel_endpoint)
@@ -978,6 +1269,7 @@ impl fmt::Debug for Config {
             .field("shadow_min_samples", &self.shadow_min_samples)
             .field("shadow_gitlab_project", &self.shadow_gitlab_project)
             .field("environment", &self.environment)
+            .field("environment_explicit", &self.environment_explicit)
             .field("auto_register", &self.auto_register)
             .field("advertise_url", &self.advertise_url)
             .field("heartbeat_interval_secs", &self.heartbeat_interval_secs)
@@ -1120,6 +1412,24 @@ impl fmt::Debug for Config {
             .field("ip_blocklist_file", &self.ip_blocklist_file)
             .field("tcp_rate_limit_per_ip", &self.tcp_rate_limit_per_ip)
             .field("memory_limit_mb", &self.memory_limit_mb)
+            .field(
+                "memory_backpressure_high_ratio",
+                &self.memory_backpressure_high_ratio,
+            )
+            .field(
+                "memory_backpressure_low_ratio",
+                &self.memory_backpressure_low_ratio,
+            )
+            .field(
+                "backpressure_liveness_fail_after_secs",
+                &self.backpressure_liveness_fail_after_secs,
+            )
+            .field("http_idle_timeout_secs", &self.http_idle_timeout_secs)
+            .field(
+                "http_header_read_timeout_secs",
+                &self.http_header_read_timeout_secs,
+            )
+            .field("http_max_connections", &self.http_max_connections)
             .field("snapshot_enabled", &self.snapshot_enabled)
             .field("snapshot_max_count", &self.snapshot_max_count)
             .field("snapshot_max_age_secs", &self.snapshot_max_age_secs)
@@ -1127,6 +1437,30 @@ impl fmt::Debug for Config {
             .field(
                 "snapshot_extra_pii_patterns",
                 &self.snapshot_extra_pii_patterns,
+            )
+            .field("admin_routes_disabled", &self.admin_routes_disabled)
+            .field(
+                "policy_local_artifacts_dir",
+                &self.policy_local_artifacts_dir,
+            )
+            .field("poc_agents_enabled", &self.poc_agents_enabled)
+            .field("poc_bootstrap_secret", &r(&self.poc_bootstrap_secret))
+            .field("poc_uac_contracts_dir", &self.poc_uac_contracts_dir)
+            .field("poc_credentials_file", &r(&self.poc_credentials_file))
+            .field("poc_public_base_url", &self.poc_public_base_url)
+            .field("poc_role_artifacts_dir", &self.poc_role_artifacts_dir)
+            .field("poc_role_floor_dir", &self.poc_role_floor_dir)
+            .field(
+                "poc_outbound_allowed_origins",
+                &self.poc_outbound_allowed_origins,
+            )
+            .field("poc_max_revoked_chains", &self.poc_max_revoked_chains)
+            .field("poc_chain_budget", &self.poc_chain_budget)
+            .field("poc_caller_budget", &self.poc_caller_budget)
+            .field("poc_max_admission_entries", &self.poc_max_admission_entries)
+            .field(
+                "poc_caller_budget_window_secs",
+                &self.poc_caller_budget_window_secs,
             )
             .finish()
     }

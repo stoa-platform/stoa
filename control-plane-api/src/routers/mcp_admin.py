@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import User, get_current_user
+from ..auth.rbac import resolve_effective_tenant
 from ..database import get_db
 from ..models.mcp_subscription import (
     MCPServer,
@@ -93,7 +94,7 @@ async def list_pending_approvals(
     # Tenant admins can only see their own tenant
     effective_tenant_id = tenant_id
     if "cpi-admin" not in user.roles:
-        effective_tenant_id = user.tenant_id
+        effective_tenant_id = resolve_effective_tenant(user)
 
     repo = MCPSubscriptionRepository(db)
     subscriptions, total = await repo.list_pending(
@@ -118,7 +119,11 @@ async def list_pending_approvals(
     )
 
 
-@admin_subscriptions_router.get("/tenant/{tenant_id}", response_model=MCPSubscriptionListResponse)
+@admin_subscriptions_router.get(
+    "/tenant/{tenant_id}",
+    response_model=MCPSubscriptionListResponse,
+    operation_id="admin_mcp_list_tenant_subscriptions",
+)
 async def list_tenant_subscriptions(
     tenant_id: str,
     status: MCPSubscriptionStatusEnum | None = None,
@@ -156,7 +161,11 @@ async def list_tenant_subscriptions(
     )
 
 
-@admin_subscriptions_router.post("/{subscription_id}/approve", response_model=MCPSubscriptionWithKeyResponse)
+@admin_subscriptions_router.post(
+    "/{subscription_id}/approve",
+    response_model=MCPSubscriptionWithKeyResponse,
+    operation_id="admin_mcp_approve_subscription",
+)
 async def approve_subscription(
     subscription_id: UUID,
     request: MCPSubscriptionApprove = MCPSubscriptionApprove(),
@@ -238,7 +247,9 @@ async def approve_subscription(
     )
 
 
-@admin_subscriptions_router.post("/{subscription_id}/revoke", response_model=MCPSubscriptionResponse)
+@admin_subscriptions_router.post(
+    "/{subscription_id}/revoke", response_model=MCPSubscriptionResponse, operation_id="admin_mcp_revoke_subscription"
+)
 async def revoke_subscription(
     subscription_id: UUID,
     request: MCPSubscriptionRevoke,
@@ -279,7 +290,9 @@ async def revoke_subscription(
     return _convert_subscription_to_response(subscription)
 
 
-@admin_subscriptions_router.post("/{subscription_id}/suspend", response_model=MCPSubscriptionResponse)
+@admin_subscriptions_router.post(
+    "/{subscription_id}/suspend", response_model=MCPSubscriptionResponse, operation_id="admin_mcp_suspend_subscription"
+)
 async def suspend_subscription(
     subscription_id: UUID,
     user: User = Depends(get_current_user),
@@ -319,7 +332,11 @@ async def suspend_subscription(
     return _convert_subscription_to_response(subscription)
 
 
-@admin_subscriptions_router.post("/{subscription_id}/reactivate", response_model=MCPSubscriptionResponse)
+@admin_subscriptions_router.post(
+    "/{subscription_id}/reactivate",
+    response_model=MCPSubscriptionResponse,
+    operation_id="admin_mcp_reactivate_subscription",
+)
 async def reactivate_subscription(
     subscription_id: UUID,
     user: User = Depends(get_current_user),
@@ -357,7 +374,9 @@ async def reactivate_subscription(
     return _convert_subscription_to_response(subscription)
 
 
-@admin_subscriptions_router.get("/stats", response_model=MCPSubscriptionStatsResponse)
+@admin_subscriptions_router.get(
+    "/stats", response_model=MCPSubscriptionStatsResponse, operation_id="admin_mcp_get_subscription_stats"
+)
 async def get_subscription_stats(
     tenant_id: str | None = None,
     user: User = Depends(get_current_user),
@@ -371,7 +390,7 @@ async def get_subscription_stats(
     # Tenant admins can only see their own tenant
     effective_tenant_id = tenant_id
     if "cpi-admin" not in user.roles:
-        effective_tenant_id = user.tenant_id
+        effective_tenant_id = resolve_effective_tenant(user)
 
     sub_repo = MCPSubscriptionRepository(db)
     server_repo = MCPServerRepository(db)

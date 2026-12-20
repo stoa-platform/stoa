@@ -6,6 +6,8 @@ Welcome to the STOA Platform documentation. STOA is a multi-tenant API managemen
 
 | Document | Description |
 |----------|-------------|
+| [Platform Overview](./platform.md) | Full STOA platform architecture, quickstart, and deployment guide |
+| [Agent Roles Preview](../examples/agent-roles/README.md) | Local key-free coding agent demo (`make demo`, preview) |
 | [Getting Started](./getting-started.md) | Quick start guide for new users |
 | [Installation](./installation.md) | Detailed installation instructions |
 | [Configuration](./configuration.md) | Configuration reference |
@@ -28,8 +30,13 @@ Welcome to the STOA Platform documentation. STOA is a multi-tenant API managemen
 
 ### Gateway
 
+- **[Gateway Deployment Modes](./architecture/gateway-deployment-modes.md)** - Standalone, sidecar and external agent: what is implemented today
 - **[Gateway Auto-Registration](./guides/gateway-auto-registration.md)** - Zero-config gateway deployment (ADR-028)
 - **[WebMethods Sidecar Integration](./integrations/webmethods-sidecar-integration.md)** - STOA sidecar with WebMethods
+
+### Tenant and Federation Foundations
+
+- **[Phase 0 contributor index](./architecture/tenant-federation-foundations.md)** - Accepted tenant model, glossary cautions, existing API pointers and explicit non-goals
 
 ### Architecture Decisions (ADRs)
 
@@ -60,13 +67,15 @@ Operational runbooks organized by severity:
 
 - **[IBM webMethods Gateway API](./ibm/webmethods-gateway-api.md)** - Gateway integration
 - **[WebMethods + STOA Sidecar](./integrations/webmethods-sidecar-integration.md)** - Policy enforcement via sidecar
+- **[Sidecar Usage Patterns](./integrations/sidecar-usage-patterns.md)** - Companion usage next to gateways, applications and meshes, with current limits
+- **[webMethods-to-Camel Migration Walkthrough](./guides/webmethods-to-camel-migration-walkthrough.md)** - Synthetic, offline generation, differential and campaign demo
 
 ## Getting Help
 
-- **Issues**: [GitHub Issues](https://github.com/PotoMitan/stoa/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/PotoMitan/stoa/discussions)
+- **Issues**: [GitHub Issues](https://github.com/stoa-platform/stoa/issues)
+- **Discussions**: [GitHub Discussions](https://github.com/stoa-platform/stoa/discussions)
 - **Security**: See [SECURITY.md](../SECURITY.md) for reporting vulnerabilities
 
 ## Contributing
 
-See [CONTRIBUTING.md](../CONTRIBUTING.md) for contribution guidelines.
+See [CONTRIBUTING.md](../CONTRIBUTING.md) for contribution guidelines and the [Contributor Getting Started](./contributing/getting-started.md) guide for a first local setup and pull request.

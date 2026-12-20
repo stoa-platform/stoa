@@ -20,16 +20,8 @@ on:
       - '.github/workflows/reusable-gitops-deploy.yml'
       - '.github/actions/**'
 
-  pull_request:
-    branches:
-      - main
-    paths:
-      - 'control-plane-ui/**'
-      - 'shared/**'
-      - '.github/workflows/control-plane-ui-ci.yml'
-      - '.github/workflows/reusable-node-ci.yml'
-      - '.github/actions/**'
-
+  # PR runs are driven by ci-gate.yml: called via workflow_call.
+  workflow_call:
   workflow_dispatch:
     inputs:
       environment:
@@ -41,15 +33,12 @@ on:
           - dev
           - prod
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 permissions:
   contents: read
-  id-token: write
-  checks: write
-  attestations: write
+
+concurrency:
+  group: control-plane-ui-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # === CI: lint + test + build ===
@@ -61,10 +50,18 @@ jobs:
       run-coverage: true
       run-build: true
       upload-artifact: true
-      runner: self-hosted
+      # `ubuntu-latest` et non `self-hosted` : le dépôt n'a AUCUN runner
+      # auto-hébergé enregistré (0 au 2026-07-30), donc ce job restait en file
+      # indéfiniment — mesuré 38 min sans démarrer, seul run en attente du
+      # dépôt. Conséquence : tout changement front atteignait `main` SANS
+      # aucune validation CI. Un contrôle qui ne peut pas s'exécuter n'est pas
+      # un garde-fou, c'est un voyant éteint qu'on croit allumé.
+      # reusable-node-ci ne fait que lint/format/i18n/test/build Node : il n'a
+      # besoin d'aucune ressource locale. Si des runners sont réenregistrés un
+      # jour, repasser ce paramètre suffit — l'entrée `runner` est prévue pour.
+      runner: ubuntu-latest
     permissions:
       contents: read
-      checks: write
 
   # === Docker: build + push GHCR (with Vite env vars) ===
   docker:
@@ -110,11 +107,18 @@ jobs:
   # === Smoke Test: health checks after deploy (Tier 1) ===
   smoke-test:
     needs: deploy
-    if: needs.deploy.result == 'success'
+    # CAB-2362: the smoke targets the environment the deploy job actually
+    # deployed (environment: dev above), never prod. Without a public dev
+    # domain (SMOKE_BASE_DOMAIN_DEV) the reusable workflow skips the probes
+    # with a visible warning. Keep this in sync with deploy.with.environment.
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.deploy.result == 'success' && vars.GITOPS_DEPLOY_ENABLED == 'true'
     uses: ./.github/workflows/reusable-health-smoke.yml
     with:
       component: control-plane-ui
       environment: dev
+    secrets:
+      cf-access-client-id: ${{ secrets.CF_ACCESS_E2E_CLIENT_ID }}
+      cf-access-client-secret: ${{ secrets.CF_ACCESS_E2E_CLIENT_SECRET }}
     permissions:
       contents: read
 

@@ -2,13 +2,13 @@
 
 **Status: DRAFT. DO NOT APPLY TO PRODUCTION UNTIL SIGN-OFF.**
 
-This migration is the concrete artefact for [CAB-2226](https://linear.app/hlfh-workspace/issue/CAB-2226) — joint sign-off of ADR-068 (audit immutability + hash chain) and ADR-069 (GDPR ↔ DORA reconciliation via pseudonymization).
+This migration is the concrete artefact for the historical tracking issue — joint sign-off of ADR-068 (audit immutability + hash chain) and ADR-069 (GDPR ↔ DORA reconciliation via pseudonymization).
 
 ## Why this file exists
 
-The audit of 2026-05-11 (`docs/audits/2026-05-11-uac-subscription-mcp/AUDIT-RESULTS.md`) found that `audit_events` is declared "immutable" in the model docstring but is mutated by `erase_user_pii()` (`control-plane-api/src/services/audit_service.py:420-461`). This breaks DORA Art.11 (5-year integrity) silently while satisfying GDPR Art.17.
+The audit of 2026-05-11 (`2026-05-11-uac-subscription-mcp/AUDIT-RESULTS.md`, archived privately) found that `audit_events` is declared "immutable" in the model docstring but is mutated by `erase_user_pii()` (`control-plane-api/src/services/audit_service.py:420-461`). This breaks DORA Art.11 (5-year integrity) silently while satisfying GDPR Art.17.
 
-ADR-068 + ADR-069 (drafts in `docs/audits/2026-05-11-uac-subscription-mcp/adrs-drafts/`) reconcile the conflict by:
+ADR-068 + ADR-069 (drafts archived privately under `2026-05-11-uac-subscription-mcp/adrs-drafts/`) reconcile the conflict by:
 
 1. Forbidding UPDATE / DELETE on `audit_events` via a PostgreSQL trigger.
 2. Routing GDPR erasure requests through a separate `pseudonymized_audit_erasures` table.
@@ -39,9 +39,9 @@ This migration **creates the schema**. It does **not** rewrite application code 
 - **Add SQLAlchemy models for the new tables.** Comes with the code PR.
 - **Drop `row_hash` on downgrade.** Preserved for safety; explicit drop under a separate procedure if needed.
 
-## Sign-off pre-requisites (CAB-2226)
+## Sign-off pre-requisites
 
-This migration is **non-mergeable** until all of the following are recorded on CAB-2226:
+This migration is **non-mergeable** until all of the following are recorded on the tracking ticket:
 
 - [ ] **Security** sign-off: SQL-level review of the immutability trigger and trigger exception path.
 - [ ] **Compliance** sign-off: pseudonymization model satisfies DORA Art.11 retention vs GDPR Art.17 erasure.
@@ -60,12 +60,37 @@ When sign-off is complete, deployment must follow this order:
 
 PR A must be MERGED and DEPLOYED to a given environment before PR B is applied there. Otherwise the trigger will reject in-flight erasure UPDATEs and break tenant-facing functionality.
 
+## Break-glass rollback and re-upgrade
+
+Downgrade to revision 106 removes only the two immutability triggers and their
+trigger function. It intentionally retains `pseudonymized_audit_erasures`, both
+GIN indexes, `_audit_is_redacted`, `audit_events_redacted`, `pgcrypto`,
+`audit_chain_heads`, and `audit_events.row_hash`. Erasure evidence, redacted reads,
+and chain heads must survive together; rollback is not a schema cleanup.
+The Alembic revision changes, but these objects remain available to deployed
+readers and writers. Re-upgrade reuses retained tables and indexes, replaces the
+view/helper, and restores both triggers without deleting stored records.
+
+Before an authorized rollback, pause audit writes, take a verified backup, record
+the operator and reason, and capture erasure counts and chain heads. Downgrade
+through later revisions in their normal dependency order. Verify retained erasure
+records and redacted reads before resuming service. Immutability is disabled while
+rolled back: do not update/delete source audit rows or use this interval for a
+retention purge. Re-upgrade under the same write pause, verify both triggers reject
+UPDATE/DELETE and chain heads are unchanged, then resume writes. Record the result
+outside the affected audit tables. This does not relax the production sign-off
+requirements above.
+
+Never drop retained privacy or chain objects as part of rollback. Any eventual
+cleanup needs a separate DPO/Compliance-approved procedure with verified data
+preservation and application dependency review.
+
 ## How to test this migration locally (after sign-off, NOT before)
 
 ```bash
 cd control-plane-api
-# Bring up a disposable Postgres
-docker run -d --name stoa-audit-test -e POSTGRES_PASSWORD=test -p 5433:5432 postgres:16
+# Start a digest-pinned disposable Postgres 16 instance named stoa-audit-test.
+# Use local password test and map host port 5433 to container port 5432.
 # Apply existing migrations to head
 DATABASE_URL=postgresql+asyncpg://postgres:test@localhost:5433/postgres \
   alembic upgrade 106_drop_api_catalog_full_unique
@@ -81,8 +106,8 @@ DATABASE_URL=postgresql+asyncpg://postgres:test@localhost:5433/postgres \
 
 ## Companion documents
 
-- **Audit**: `docs/audits/2026-05-11-uac-subscription-mcp/AUDIT-RESULTS.md` (Axe C, controls 5/6/7/10/11)
+- **Audit**: `2026-05-11-uac-subscription-mcp/AUDIT-RESULTS.md` (Axe C, controls 5/6/7/10/11; archived privately)
 - **Plan**: `docs/plans/2026-05-11-uac-subscription-mcp-corrective.md` §5.4 (P0-4)
 - **Decision record**: `docs/decisions/2026-05-11-uac-subscription-mcp-corrective.md` C5 + §3.3 Q4 + Q5
-- **ADR-068 draft**: `docs/audits/2026-05-11-uac-subscription-mcp/adrs-drafts/adr-068-audit-log-actor-resource-doctrine.md`
-- **ADR-069 draft**: `docs/audits/2026-05-11-uac-subscription-mcp/adrs-drafts/adr-069-gdpr-dora-audit-reconciliation.md`
+- **ADR-068 draft**: `2026-05-11-uac-subscription-mcp/adrs-drafts/adr-068-audit-log-actor-resource-doctrine.md` (archived privately)
+- **ADR-069 draft**: `2026-05-11-uac-subscription-mcp/adrs-drafts/adr-069-gdpr-dora-audit-reconciliation.md` (archived privately)

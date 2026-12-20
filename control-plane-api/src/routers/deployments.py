@@ -1,9 +1,10 @@
 """Deployments router — API deployment management (CAB-1353)"""
 
 import logging
+from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import Permission, User, get_current_user, require_permission, require_tenant_access
@@ -36,6 +37,11 @@ def _demo_mode_enabled(request: Request | None) -> bool:
     if request is None:
         return False
     return settings.STOA_DISABLE_AUTH and request.headers.get("X-Demo-Mode", "").lower() == "true"
+
+
+def _deprecation_headers(tenant_id: str, api_id: str) -> dict[str, str]:
+    successor = f"/v1/tenants/{quote(tenant_id, safe='')}/apis/{quote(api_id, safe='')}/lifecycle/deployments"
+    return {"Deprecation": "true", "Link": f'<{successor}>; rel="successor-version"'}
 
 
 @router.get("", response_model=DeploymentListResponse)
@@ -85,12 +91,13 @@ async def get_deployment(
     return DeploymentResponse.model_validate(deployment)
 
 
-@router.post("", response_model=DeploymentResponse, status_code=201)
+@router.post("", response_model=DeploymentResponse, status_code=201, deprecated=True)
 @require_permission(Permission.APIS_DEPLOY)
 @require_tenant_access
 async def create_deployment(
     tenant_id: str,
     request: DeploymentCreate,
+    response: Response = None,  # type: ignore[assignment]
     http_request: Request = None,  # type: ignore[assignment]
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -131,7 +138,7 @@ async def create_deployment(
             gateway_id=request.gateway_id,
         )
     except LifecycleDeploymentPathError as e:
-        raise HTTPException(status_code=409, detail=str(e))
+        raise HTTPException(409, str(e), headers=_deprecation_headers(tenant_id, request.api_id)) from e
     await db.commit()
 
     if _demo_mode_enabled(http_request) and request.gateway_id:
@@ -155,16 +162,19 @@ async def create_deployment(
         except Exception as e:
             logger.warning("Failed to update deployment flag in git for %s: %s", request.api_id, e)
 
+    if response is not None:
+        response.headers.update(_deprecation_headers(tenant_id, request.api_id))
     return DeploymentResponse.model_validate(deployment)
 
 
-@router.post("/{deployment_id}/rollback", response_model=DeploymentResponse, status_code=201)
+@router.post("/{deployment_id}/rollback", response_model=DeploymentResponse, status_code=201, deprecated=True)
 @require_permission(Permission.APIS_DEPLOY)
 @require_tenant_access
 async def rollback_deployment(
     tenant_id: str,
     deployment_id: UUID,
     request: RollbackCreate,
+    response: Response = None,  # type: ignore[assignment]
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -179,10 +189,12 @@ async def rollback_deployment(
             user_id=user.id,
         )
     except LifecycleDeploymentPathError as e:
-        raise HTTPException(status_code=409, detail=str(e))
+        raise HTTPException(status_code=409, detail=str(e), headers={"Deprecation": "true"}) from e
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        raise HTTPException(status_code=404, detail=str(e), headers={"Deprecation": "true"}) from e
     await db.commit()
+    if response is not None:
+        response.headers.update(_deprecation_headers(tenant_id, rollback.api_id))
     return DeploymentResponse.model_validate(rollback)
 
 

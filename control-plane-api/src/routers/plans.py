@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import User, get_current_user
+from ..auth.rbac import decide_tenant_access, require_role
 from ..database import get_db
 from ..models.plan import Plan, PlanStatus
 from ..repositories.plan import PlanRepository
@@ -26,9 +27,8 @@ router = APIRouter(prefix="/v1/plans", tags=["Plans"])
 
 def _has_tenant_access(user: User, tenant_id: str) -> bool:
     """Check if user has access to a tenant."""
-    if "cpi-admin" in user.roles:
-        return True
-    return user.tenant_id == tenant_id
+    decide_tenant_access(user, tenant_id, mode="resource")
+    return True
 
 
 # ============== CRUD Endpoints ==============
@@ -38,7 +38,7 @@ def _has_tenant_access(user: User, tenant_id: str) -> bool:
 async def create_plan(
     tenant_id: str,
     request: PlanCreate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_role(["cpi-admin", "tenant-admin", "devops"])),
     db: AsyncSession = Depends(get_db),
 ):
     """Create a new subscription plan for a tenant."""
@@ -74,9 +74,9 @@ async def create_plan(
 
     try:
         plan = await repo.create(plan)
-        logger.info(f"Created plan {plan.id} slug={request.slug} tenant={tenant_id} by={user.email}")
+        logger.info("Created plan %s slug=%s tenant=%s by=%s", plan.id, request.slug, tenant_id, user.id)
     except Exception as e:
-        logger.error(f"Failed to create plan: {e}")
+        logger.error("Failed to create plan: %s", type(e).__name__)
         raise HTTPException(status_code=500, detail="Failed to create plan")
 
     return PlanResponse.model_validate(plan)
@@ -162,7 +162,7 @@ async def update_plan(
     tenant_id: str,
     plan_id: UUID,
     request: PlanUpdate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_role(["cpi-admin", "tenant-admin", "devops"])),
     db: AsyncSession = Depends(get_db),
 ):
     """Update plan details."""
@@ -187,7 +187,7 @@ async def update_plan(
 
     plan = await repo.update(plan)
 
-    logger.info(f"Updated plan {plan_id} by {user.email}")
+    logger.info("Updated plan %s by %s", plan_id, user.id)
 
     return PlanResponse.model_validate(plan)
 
@@ -196,7 +196,7 @@ async def update_plan(
 async def delete_plan(
     tenant_id: str,
     plan_id: UUID,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_role(["cpi-admin", "tenant-admin", "devops"])),
     db: AsyncSession = Depends(get_db),
 ):
     """Delete a plan."""
@@ -214,4 +214,4 @@ async def delete_plan(
 
     await repo.delete(plan)
 
-    logger.info(f"Deleted plan {plan_id} by {user.email}")
+    logger.info("Deleted plan %s by %s", plan_id, user.id)

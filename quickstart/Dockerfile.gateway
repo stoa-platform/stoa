@@ -1,0 +1,47 @@
+# STOA Gateway for the quickstart. Default features only.
+#
+# The image published to GHCR is built with FEATURES=kafka,pingora.
+# That Pingora proxy closes the connection when it forwards the
+# quickstart request. This image leaves both features off and proxies
+# with the default HTTP client.
+#
+# Opt-level 1 keeps the first compile shorter than a full release build.
+# The binary is still stripped.
+
+# Match the gateway's musl toolchain so the runtime needs no shared libraries.
+FROM rust:1.100-alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS builder
+
+RUN apk add --no-cache musl-dev g++ make cmake perl pkgconf linux-headers git
+
+WORKDIR /app
+# rust-toolchain.toml stays out of the image: channel "stable" would change the compiler.
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY src ./src
+COPY policies ./policies
+COPY benches ./benches
+COPY build.rs ./
+COPY proto ./proto
+
+ENV CARGO_PROFILE_RELEASE_OPT_LEVEL=1 \
+    CARGO_PROFILE_RELEASE_LTO=off \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+    CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
+
+RUN cargo build --release --locked \
+    && strip target/release/stoa-gateway \
+    && ! readelf -l target/release/stoa-gateway | grep -q 'Requesting program interpreter' \
+    && ! readelf -d target/release/stoa-gateway | grep -q NEEDED
+
+FROM gcr.io/distroless/static-debian13@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a
+
+COPY LICENSE NOTICE /usr/share/licenses/stoa/
+
+WORKDIR /app
+COPY --from=builder /app/target/release/stoa-gateway /app/stoa-gateway
+
+USER 1000:1000
+EXPOSE 8080
+ENV STOA_HOST=0.0.0.0 \
+    STOA_PORT=8080
+ENTRYPOINT ["/app/stoa-gateway"]

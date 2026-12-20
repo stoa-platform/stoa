@@ -17,6 +17,7 @@ pub struct ProxyTool {
     schema: ToolSchema,
     required_action: Action,
     cp: Arc<ToolProxyClient>,
+    tenant_id: Option<String>,
 }
 
 impl ProxyTool {
@@ -33,7 +34,13 @@ impl ProxyTool {
             schema,
             required_action,
             cp,
+            tenant_id: None,
         }
+    }
+
+    pub fn with_tenant(mut self, tenant_id: &str) -> Self {
+        self.tenant_id = Some(tenant_id.to_string());
+        self
     }
 }
 
@@ -55,7 +62,19 @@ impl Tool for ProxyTool {
         self.required_action
     }
 
+    fn tenant_id(&self) -> Option<&str> {
+        self.tenant_id.as_deref()
+    }
+
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
+        if self
+            .tenant_id()
+            .is_some_and(|id| id != ctx.tenant_id.as_str())
+        {
+            let name = self.name();
+            tracing::warn!(tool = name, caller = %ctx.tenant_id, "Tenant mismatch");
+            return Err(ToolError::NotFound(format!("Tool '{name}' not found")));
+        }
         // Prevent circular proxy: CP-API → gateway → ProxyTool → CP-API → gateway → ...
         // When the request comes from CP-API (X-Stoa-Source: control-plane), the ProxyTool
         // must NOT call CP-API again. This tool has no direct backend, so return an error
@@ -126,6 +145,9 @@ mod tests {
             roles: vec![],
             scopes: vec![],
             raw_token: None,
+            admin_authorization: Err("Admin action not permitted"),
+            sub_account_id: None,
+            master_account_id: None,
             skill_instructions: None,
             progress_token: None,
             consumer_id: "test-consumer".to_string(),

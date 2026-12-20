@@ -1,8 +1,7 @@
-# CAB-2071 phase 3: dedicated builder for the tls-cert-monitor ops image.
-# Tiny alpine image (openssl + curl + coreutils) consumed by the
-# tls-cert-monitor CronJob in stoa-infra (k8s/security/tls-cert-monitor-cronjob.yaml).
-# Kept separate from docker-publish.yml because this is not a release artifact
-# and has no Release Please coupling.
+# Build the Alpine tools image for the tls-cert-monitor CronJob.
+# Pull requests and non-main runs only build and scan. On main, both Trivy
+# gates must pass before publishing the loaded image to GHCR. Cosign and
+# the SLSA and SPDX attestations use the digest returned by the push.
 
 name: Build tls-cert-monitor
 
@@ -21,48 +20,354 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 env:
   REGISTRY: ghcr.io
   IMAGE: ghcr.io/${{ github.repository_owner }}/tls-cert-monitor
+  SCAN_TAG: stoa/tls-cert-monitor:scan
+  SARIF_FILE: trivy-tls-cert-monitor.sarif
+  SARIF_CATEGORY: trivy-tls-cert-monitor
 
 jobs:
-  build:
-    name: Build & push
+  # ==========================================================================
+  # Pull requests and non-main runs: build and scan only.
+  # ==========================================================================
+  scan:
+    name: Build & scan (no push)
+    if: github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write  # upload-sarif
+      actions: read  # upload-sarif reads workflow run metadata
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
+      # Cache the Trivy DB at the action's default cache-dir (not ~/.cache/trivy).
+      # A daily key lets later jobs reuse today's database; skip-db-update then
+      # avoids a fresh registry pull on every subsequent step (HTTP 429).
+      # Do not grant actions: write. Restore still works with
+      # actions: read; a job may save the cache when the default token allows it.
+      - name: Set Trivy DB cache date
+        id: trivy-date
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Trivy DB
+        id: trivy-db
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ github.workspace }}/.cache/trivy
+          key: ${{ runner.os }}-trivy-db-${{ steps.trivy-date.outputs.date }}
+          restore-keys: |
+            ${{ runner.os }}-trivy-db-
+
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Stage project license and notice
+        run: python3 -B scripts/ci/release_legal.py --dest scripts/security
+
+      - name: Build image for scanning
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./scripts/security
+          file: ./scripts/security/Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: ${{ env.SCAN_TAG }}
+          cache-from: type=gha,scope=tls-cert-monitor
+          cache-to: type=gha,mode=max,scope=tls-cert-monitor
+
+      - name: Run Trivy (SARIF)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
+        env:
+          # Never suppress findings through the repository's .trivyignore.
+          TRIVY_IGNOREFILE: /dev/null
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: ${{ steps.trivy-db.outputs.cache-hit }}
+          # Never skip the Java DB on the first step: a restored daily cache
+          # may only contain the vulnerability DB.
+        with:
+          version: 'v0.69.3'
+          image-ref: ${{ env.SCAN_TAG }}
+          format: 'sarif'
+          output: ${{ env.SARIF_FILE }}
+          severity: 'CRITICAL,HIGH,MEDIUM,LOW'
+          vuln-type: 'os,library'
+          ignore-unfixed: false
+          exit-code: '0'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
+
+      - name: Upload to GitHub Security
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          sarif_file: ${{ env.SARIF_FILE }}
+          category: ${{ env.SARIF_CATEGORY }}
+
+      # Block fixable HIGH/CRITICAL findings and every CRITICAL finding.
+      - name: Run Trivy (fail on fixable HIGH+)
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
+        env:
+          TRIVY_IGNOREFILE: /dev/null
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: 'true'
+          TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
+        with:
+          version: 'v0.69.3'
+          image-ref: ${{ env.SCAN_TAG }}
+          format: 'table'
+          severity: 'CRITICAL,HIGH'
+          vuln-type: 'os,library'
+          ignore-unfixed: true
+          exit-code: '1'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
+
+      - name: Run Trivy (fail on any CRITICAL)
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
+        env:
+          TRIVY_IGNOREFILE: /dev/null
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: 'true'
+          TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
+        with:
+          version: 'v0.69.3'
+          image-ref: ${{ env.SCAN_TAG }}
+          format: 'table'
+          severity: 'CRITICAL'
+          vuln-type: 'os,library'
+          ignore-unfixed: false
+          exit-code: '1'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
+
+  # ==========================================================================
+  # main: build, scan, push, then sign and attest the published digest.
+  # ==========================================================================
+  publish:
+    name: Build, scan, push, sign & attest
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      # Fail if the local image is missing instead of scanning a registry tag.
+      TRIVY_IMAGE_SRC: docker
+    permissions:
+      contents: read
+      packages: write  # GHCR push, signature and attestation upload
+      id-token: write  # keyless Cosign and build provenance (OIDC)
+      attestations: write  # actions/attest-build-provenance
+      security-events: write  # upload-sarif
+      actions: read  # upload-sarif reads workflow run metadata
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # Cache the Trivy DB at the action's default cache-dir (not ~/.cache/trivy).
+      # A daily key lets later jobs reuse today's database; skip-db-update then
+      # avoids a fresh registry pull on every subsequent step (HTTP 429).
+      # Do not grant actions: write. Restore still works with
+      # actions: read; a job may save the cache when the default token allows it.
+      - name: Set Trivy DB cache date
+        id: trivy-date
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Trivy DB
+        id: trivy-db
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ github.workspace }}/.cache/trivy
+          key: ${{ runner.os }}-trivy-db-${{ steps.trivy-date.outputs.date }}
+          restore-keys: |
+            ${{ runner.os }}-trivy-db-
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=sha,format=long,prefix=sha-
+
+      - name: Stage project license and notice
+        run: python3 -B scripts/ci/release_legal.py --dest scripts/security
+
+      - name: Build image for scanning
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./scripts/security
+          file: ./scripts/security/Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # Single-platform manifest: provenance and SBOM are produced below as
+          # signed attestations, not as BuildKit attestation manifests.
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=tls-cert-monitor
+          cache-to: type=gha,mode=max,scope=tls-cert-monitor
+
+      - name: Record the loaded image ID
+        id: loaded
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          image_id=$(docker image inspect --format '{{.Id}}' "$IMAGE_TAGS")
+          echo "image_id=$image_id" >> "$GITHUB_OUTPUT"
+
+      - name: Run Trivy (SARIF)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
+        env:
+          # Never suppress findings through the repository's .trivyignore.
+          TRIVY_IGNOREFILE: /dev/null
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: ${{ steps.trivy-db.outputs.cache-hit }}
+          # Never skip the Java DB on the first step: a restored daily cache
+          # may only contain the vulnerability DB.
+        with:
+          version: 'v0.69.3'
+          image-ref: ${{ steps.meta.outputs.tags }}
+          format: 'sarif'
+          output: ${{ env.SARIF_FILE }}
+          severity: 'CRITICAL,HIGH,MEDIUM,LOW'
+          vuln-type: 'os,library'
+          ignore-unfixed: false
+          exit-code: '0'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
+
+      - name: Upload to GitHub Security
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          sarif_file: ${{ env.SARIF_FILE }}
+          category: ${{ env.SARIF_CATEGORY }}
+
+      # Block fixable HIGH/CRITICAL findings and every CRITICAL finding.
+      - name: Run Trivy (fail on fixable HIGH+)
+        if: ${{ !cancelled() && steps.loaded.outcome == 'success' }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
+        env:
+          TRIVY_IGNOREFILE: /dev/null
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: 'true'
+          TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
+        with:
+          version: 'v0.69.3'
+          image-ref: ${{ steps.meta.outputs.tags }}
+          format: 'table'
+          severity: 'CRITICAL,HIGH'
+          vuln-type: 'os,library'
+          ignore-unfixed: true
+          exit-code: '1'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
+
+      - name: Run Trivy (fail on any CRITICAL)
+        if: ${{ !cancelled() && steps.loaded.outcome == 'success' }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # master
+        env:
+          TRIVY_IGNOREFILE: /dev/null
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: 'true'
+          TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
+        with:
+          version: 'v0.69.3'
+          image-ref: ${{ steps.meta.outputs.tags }}
+          format: 'table'
+          severity: 'CRITICAL'
+          vuln-type: 'os,library'
+          ignore-unfixed: false
+          exit-code: '1'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
 
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
-        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Metadata
-        id: meta
-        uses: docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf # v6.0.0
-        with:
-          images: ${{ env.IMAGE }}
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=sha,prefix=sha-
+      - name: Verify the tag still points to the scanned image
+        id: verify
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+          SCANNED_ID: ${{ steps.loaded.outputs.image_id }}
+        run: |
+          test "$(docker image inspect --format '{{.Id}}' "$IMAGE_TAGS")" = "$SCANNED_ID"
 
-      - name: Build (and push on main)
-        uses: docker/build-push-action@bcafcacb16a39f128d818304e6c9c0c18556b85f # v7.1.0
+      - name: Push the scanned image
+        id: push
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: python3 -B scripts/ci/push_loaded_image.py
+
+      - name: Validate published image digest
+        id: image
+        env:
+          IMAGE_NAME: ${{ env.IMAGE }}
+          IMAGE_DIGEST: ${{ steps.push.outputs.digest }}
+        run: python3 -B scripts/ci/publish_image_ref.py
+
+      - name: Sign image with Cosign (keyless)
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.ref }}
+        run: cosign sign --yes "$IMAGE_REF"
+
+      - name: Generate SLSA provenance (attestation)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          context: ./scripts/security
-          file: ./scripts/security/Dockerfile
-          platforms: linux/amd64
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=tls-cert-monitor
-          cache-to: type=gha,mode=max,scope=tls-cert-monitor
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Generate SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+          format: spdx-json
+          output-file: sbom-tls-cert-monitor.spdx.json
+          upload-artifact: false
+
+      - name: Sign SBOM attestation
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.ref }}
+        run: |
+          cosign attest --yes --predicate sbom-tls-cert-monitor.spdx.json \
+            --type spdxjson \
+            "$IMAGE_REF"
+
+      - name: Output image info
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.ref }}
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          {
+            echo "### tls-cert-monitor image published"
+            echo ""
+            echo "**Image:** \`$IMAGE_REF\`"
+            echo "**Tags:**"
+            echo '```'
+            echo "$IMAGE_TAGS"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

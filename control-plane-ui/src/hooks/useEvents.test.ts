@@ -116,7 +116,8 @@ describe('useEvents', () => {
       streams[0].handlers.onMessage({ data: 'invalid-json' } as SseEvent);
     });
 
-    expect(consoleSpy).toHaveBeenCalledWith('Failed to parse event:', expect.any(Error));
+    // CAB-3098: diagnostics carry a fixed message only, never the parser error.
+    expect(consoleSpy.mock.calls).toEqual([['Failed to parse event']]);
     consoleSpy.mockRestore();
   });
 

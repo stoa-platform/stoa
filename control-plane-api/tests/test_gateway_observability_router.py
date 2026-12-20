@@ -12,10 +12,9 @@ from typing import get_args
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
-from fastapi import Depends
-from fastapi.testclient import TestClient
 import pytest
-
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 _GUARDRAILS_ENV = {
     "STOA_GUARDRAILS_PII_ENABLED": "true",
@@ -277,8 +276,19 @@ class TestGatewayObservabilityRouter:
 
     # ============== GET /metrics/guardrails/events ==============
 
-    def test_guardrails_events_accepts_range_filter(self, app_with_tenant_admin, mock_db_session):
-        """Guardrails events accepts Live Calls-aligned range and maps it to OpenSearch."""
+    def test_regression_cab_2763_guardrails_events_openapi_schema(self, app: FastAPI) -> None:
+        schema = app.openapi()
+        operation = schema["paths"]["/v1/admin/gateways/metrics/guardrails/events"]["get"]
+        response_schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+        assert response_schema == {"$ref": "#/components/schemas/GuardrailsEventsResponse"}
+
+        schemas = schema["components"]["schemas"]
+        assert schemas["GuardrailsEventsResponse"]["properties"]["events"]["items"] == {
+            "$ref": "#/components/schemas/GuardrailEvent"
+        }
+
+    def test_guardrails_events_returns_payload_and_applies_range_filter(self, app_with_tenant_admin: FastAPI) -> None:
+        """Guardrails events maps OpenSearch hits and applies the requested range and tenant filters."""
         mock_client = MagicMock()
         mock_client.search = AsyncMock(
             return_value={
@@ -299,14 +309,26 @@ class TestGatewayObservabilityRouter:
             }
         )
 
-        with patch("src.opensearch.opensearch_integration.get_opensearch_client", AsyncMock(return_value=mock_client)):
-            with TestClient(app_with_tenant_admin) as client:
-                response = client.get("/v1/admin/gateways/metrics/guardrails/events?range=6h&limit=5")
+        with (
+            patch("src.opensearch.opensearch_integration.get_opensearch_client", AsyncMock(return_value=mock_client)),
+            TestClient(app_with_tenant_admin) as client,
+        ):
+            response = client.get("/v1/admin/gateways/metrics/guardrails/events?range=6h&limit=5")
 
         assert response.status_code == 200
-        data = response.json()
-        assert data["total"] == 1
-        assert data["events"][0]["trace_id"] == "trace-1"
+        assert response.json() == {
+            "events": [
+                {
+                    "timestamp": "2026-05-10T00:00:00Z",
+                    "trace_id": "trace-1",
+                    "span_id": "span-1",
+                    "tool": "tool-a",
+                    "action": "blocked",
+                    "reason": "injection",
+                }
+            ],
+            "total": 1,
+        }
 
         body = mock_client.search.await_args.kwargs["body"]
         assert body["size"] == 5
@@ -336,8 +358,9 @@ class TestGatewayObservabilityRouter:
 
     # ============== GET /health-summary ==============
 
-    def test_get_health_summary_success(self, app_with_cpi_admin, mock_db_session):
-        """GET /health-summary returns gateway status counts."""
+    def test_get_health_summary_success(self, app_with_cpi_admin: FastAPI, mock_db_session) -> None:
+        """GET /health-summary returns the documented counts and health percentage."""
+        path = "/v1/admin/gateways/health-summary"
         mock_summary = {
             "online": 3,
             "offline": 1,
@@ -351,17 +374,34 @@ class TestGatewayObservabilityRouter:
             MockSvc.return_value.get_health_summary = AsyncMock(return_value=mock_summary)
 
             with TestClient(app_with_cpi_admin) as client:
-                response = client.get("/v1/admin/gateways/health-summary")
+                response = client.get(path)
 
         assert response.status_code == 200
-        data = response.json()
-        assert data["total_gateways"] == 4
-        assert data["health_percentage"] == 75.0
+        assert response.json() == mock_summary
+        MockSvc.return_value.get_health_summary.assert_awaited_once_with(tenant_id=None)
+
+        schema = app_with_cpi_admin.openapi()
+        response_schema = schema["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+        assert response_schema == {"$ref": "#/components/schemas/GatewayHealthSummaryResponse"}
+
+        summary = schema["components"]["schemas"]["GatewayHealthSummaryResponse"]
+        assert set(summary["required"]) == set(mock_summary)
+        assert {key: prop["type"] for key, prop in summary["properties"].items()} == {
+            "online": "integer",
+            "offline": "integer",
+            "degraded": "integer",
+            "maintenance": "integer",
+            "total_gateways": "integer",
+            "health_percentage": "number",
+        }
 
     # ============== GET /{gateway_id}/metrics ==============
 
-    def test_get_gateway_metrics_success(self, app_with_cpi_admin, mock_db_session):
-        """GET /{gateway_id}/metrics returns per-gateway metrics."""
+    @pytest.mark.parametrize("last_health_check", ["2026-02-18T10:00:00+00:00", None])
+    def test_get_gateway_metrics_success(
+        self, app_with_cpi_admin, mock_db_session, last_health_check: str | None
+    ) -> None:
+        """GET /{gateway_id}/metrics preserves the full per-gateway payload."""
         gw_id = uuid4()
         mock_gw_metrics = {
             "gateway_id": str(gw_id),
@@ -369,9 +409,33 @@ class TestGatewayObservabilityRouter:
             "display_name": "Kong DB-less",
             "gateway_type": "kong",
             "status": "online",
-            "last_health_check": "2026-02-18T10:00:00",
-            "sync": {"synced": 5, "total_deployments": 5, "sync_percentage": 100.0},
-            "recent_errors": [],
+            "last_health_check": last_health_check,
+            "sync": {
+                "pending": 1,
+                "syncing": 0,
+                "synced": 5,
+                "drifted": 0,
+                "error": 2,
+                "deleting": 0,
+                "total_deployments": 8,
+                "sync_percentage": 62.5,
+            },
+            "recent_errors": [
+                {
+                    "deployment_id": str(uuid4()),
+                    "api_catalog_id": str(uuid4()),
+                    "error": "Connection timed out",
+                    "attempts": 3,
+                    "last_attempt": "2026-02-18T09:00:00+00:00",
+                },
+                {
+                    "deployment_id": str(uuid4()),
+                    "api_catalog_id": str(uuid4()),
+                    "error": None,
+                    "attempts": 0,
+                    "last_attempt": None,
+                },
+            ],
         }
 
         with patch("src.routers.gateway_observability.GatewayMetricsService") as MockSvc:
@@ -381,9 +445,7 @@ class TestGatewayObservabilityRouter:
                 response = client.get(f"/v1/admin/gateways/{gw_id}/metrics")
 
         assert response.status_code == 200
-        data = response.json()
-        assert data["name"] == "kong-standalone"
-        assert data["status"] == "online"
+        assert response.json() == mock_gw_metrics
 
     def test_get_gateway_metrics_404(self, app_with_cpi_admin, mock_db_session):
         """GET /{gateway_id}/metrics returns 404 when gateway not found."""
@@ -396,7 +458,7 @@ class TestGatewayObservabilityRouter:
                 response = client.get(f"/v1/admin/gateways/{gw_id}/metrics")
 
         assert response.status_code == 404
-        assert "not found" in response.json()["detail"].lower()
+        assert response.json() == {"detail": "Gateway instance not found"}
 
     def test_get_gateway_metrics_invalid_uuid(self, app_with_cpi_admin, mock_db_session):
         """GET /{gateway_id}/metrics returns 422 for invalid UUID."""

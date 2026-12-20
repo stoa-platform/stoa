@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/olekukonko/tablewriter"
@@ -61,11 +63,28 @@ func runStatus(agentURL string) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("status failed (%d)", resp.StatusCode)
+	}
+	if !renderAgentFields(resp.Body, "status", "version", "commit", "gateway_id", "discovered_apis") {
+		return fmt.Errorf("status returned an invalid response (%d)", resp.StatusCode)
+	}
+	return nil
+}
 
-	var health map[string]interface{}
-	if err := json.Unmarshal(body, &health); err != nil {
-		return fmt.Errorf("invalid response: %s", string(body))
+var agentTextFields = map[string]*regexp.Regexp{
+	"status":     regexp.MustCompile(`^(ok|healthy|degraded|unhealthy|error|success|failed|partial|completed|triggered|running|pending|synced)$`),
+	"version":    regexp.MustCompile(`^(dev|v?[0-9]+(\.[0-9]+){1,3}([-+][a-zA-Z0-9.-]+)?)$`),
+	"commit":     regexp.MustCompile(`^(none|[a-fA-F0-9]{7,40})$`),
+	"gateway_id": regexp.MustCompile(`^(unregistered|[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12})$`),
+}
+
+// Only display recognized agent values and unsigned counts.
+func renderAgentFields(body io.Reader, keys ...string) bool {
+	data, err := io.ReadAll(body)
+	var fields map[string]json.RawMessage
+	if err != nil || json.Unmarshal(data, &fields) != nil {
+		return false
 	}
 
 	table := tablewriter.NewWriter(os.Stdout)
@@ -73,14 +92,30 @@ func runStatus(agentURL string) error {
 	table.SetBorder(false)
 	table.SetColumnSeparator("")
 
-	for _, key := range []string{"status", "version", "commit", "gateway_id", "discovered_apis"} {
-		if v, ok := health[key]; ok {
-			table.Append([]string{key, fmt.Sprintf("%v", v)})
+	for _, key := range keys {
+		raw, ok := fields[key]
+		if !ok {
+			continue
 		}
+		var value string
+		if pattern := agentTextFields[key]; pattern != nil {
+			if json.Unmarshal(raw, &value) != nil || !pattern.MatchString(value) {
+				continue
+			}
+		} else {
+			count, err := strconv.ParseUint(string(raw), 10, 64)
+			if err != nil {
+				continue
+			}
+			value = strconv.FormatUint(count, 10)
+		}
+		table.Append([]string{key, value})
 	}
-
+	if table.NumLines() == 0 {
+		return false
+	}
 	table.Render()
-	return nil
+	return true
 }
 
 // --- stoactl connect discover ---
@@ -200,29 +235,11 @@ func runSync(agentURL string) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, _ := io.ReadAll(resp.Body)
-
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("sync failed (%d): %s", resp.StatusCode, string(body))
+		return fmt.Errorf("sync failed (%d)", resp.StatusCode)
 	}
-
-	var result map[string]interface{}
-	if err := json.Unmarshal(body, &result); err != nil {
-		fmt.Printf("Sync triggered: %s\n", string(body))
-		return nil
+	if !renderAgentFields(resp.Body, "status", "policies_applied", "policies_removed", "policies_failed") {
+		fmt.Printf("Sync triggered (%d)\n", resp.StatusCode)
 	}
-
-	table := tablewriter.NewWriter(os.Stdout)
-	table.SetHeader([]string{"Field", "Value"})
-	table.SetBorder(false)
-	table.SetColumnSeparator("")
-
-	for _, key := range []string{"status", "policies_applied", "policies_removed", "policies_failed"} {
-		if v, ok := result[key]; ok {
-			table.Append([]string{key, fmt.Sprintf("%v", v)})
-		}
-	}
-
-	table.Render()
 	return nil
 }

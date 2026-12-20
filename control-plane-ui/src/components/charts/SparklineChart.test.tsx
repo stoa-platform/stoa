@@ -97,7 +97,7 @@ describe('SparklineChart', () => {
     const { container } = render(<SparklineChart data={data} color="#3b82f6" />);
     const gradient = container.querySelector('linearGradient');
     expect(gradient).toBeInTheDocument();
-    expect(gradient).toHaveAttribute('id', 'sparkline-3b82f6');
+    expect(gradient?.id).toMatch(/^sparkline-.+/);
   });
 
   it('handles all zero values', () => {

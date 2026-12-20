@@ -2,9 +2,12 @@
  * Tests for ErrorBoundary component
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
+import { captureErrorBoundary } from '../../services/errorTracking';
 import { ErrorBoundary } from './ErrorBoundary';
+
+vi.mock('../../services/errorTracking', () => ({ captureErrorBoundary: vi.fn() }));
 
 // Mock ErrorFallback (uses react-router-dom useNavigate)
 vi.mock('./ErrorFallback', () => ({
@@ -26,8 +29,12 @@ function ThrowingComponent({ shouldThrow }: { shouldThrow: boolean }) {
 
 describe('ErrorBoundary', () => {
   beforeEach(() => {
-    // Suppress console.error from React error boundary
+    vi.clearAllMocks();
     vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('should render children when no error', () => {
@@ -61,7 +68,7 @@ describe('ErrorBoundary', () => {
     expect(screen.getByText('Custom error UI')).toBeInTheDocument();
   });
 
-  it('should call onError callback when error occurs', () => {
+  it('reports the error to both callbacks without logging boundary diagnostics', () => {
     const onError = vi.fn();
 
     render(
@@ -75,6 +82,11 @@ describe('ErrorBoundary', () => {
       expect.objectContaining({ message: 'Test component error' }),
       expect.objectContaining({ componentStack: expect.any(String) })
     );
+    expect(captureErrorBoundary).toHaveBeenCalledExactlyOnceWith(...onError.mock.calls[0]);
+
+    // React may emit its own diagnostics for the throwing child.
+    const messages = vi.mocked(console.error).mock.calls.map(([message]) => message);
+    expect(messages).not.toContainEqual(expect.stringMatching(/^\[ErrorBoundary\]/));
   });
 
   it('should reset error state when resetError is called', () => {

@@ -7,7 +7,7 @@
  * Reference: Linear CAB-247
  */
 
-import { useState } from 'react';
+import { useRef, useState, type KeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -40,7 +40,8 @@ import { StatCardWithIconSkeleton, ServerCardSkeletonGrid } from '../../componen
 import type { MCPSubscription } from '../../types';
 
 type StatusFilter = 'all' | 'active' | 'expired' | 'revoked' | 'pending' | 'suspended';
-type TabType = 'servers' | 'tools' | 'apis';
+const tabOrder = ['servers', 'tools', 'apis'] as const;
+type TabType = (typeof tabOrder)[number];
 
 const statusConfig: Record<
   string,
@@ -100,6 +101,7 @@ export function MySubscriptions() {
 
   // 5 useState total (was 11)
   const [activeTab, setActiveTab] = useState<TabType>('servers');
+  const tabRefs = useRef<Partial<Record<TabType, HTMLButtonElement | null>>>({});
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeModal, setActiveModal] = useState<ModalState>(null);
@@ -157,6 +159,45 @@ export function MySubscriptions() {
   });
 
   const revokeMutation = useRevokeSubscription();
+
+  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, tab: TabType) {
+    const index = tabOrder.indexOf(tab);
+    const count = tabOrder.length;
+    let nextIndex: number;
+    switch (event.key) {
+      case 'ArrowRight':
+        nextIndex = (index + 1) % count;
+        break;
+      case 'ArrowLeft':
+        nextIndex = (index + count - 1) % count;
+        break;
+      case 'Home':
+        nextIndex = 0;
+        break;
+      case 'End':
+        nextIndex = count - 1;
+        break;
+      default:
+        return;
+    }
+
+    event.preventDefault();
+    const nextTab = tabOrder[nextIndex];
+    setActiveTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  }
+
+  function getTabProps(tab: TabType) {
+    return {
+      ref: (button: HTMLButtonElement | null) => {
+        tabRefs.current[tab] = button;
+      },
+      'aria-selected': activeTab === tab,
+      tabIndex: activeTab === tab ? 0 : -1,
+      onClick: () => setActiveTab(tab),
+      onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => handleTabKeyDown(event, tab),
+    };
+  }
 
   const handleRevokeSubscription = (subscriptionId: string) => {
     setRevokeState((prev) => ({ ...prev, confirmId: subscriptionId }));
@@ -333,9 +374,8 @@ export function MySubscriptions() {
       <div className="border-b border-neutral-200 dark:border-neutral-700">
         <div className="flex gap-8" role="tablist" aria-label="Subscription tabs">
           <button
-            onClick={() => setActiveTab('servers')}
+            {...getTabProps('servers')}
             role="tab"
-            aria-selected={activeTab === 'servers'}
             data-testid="subscriptions-tab-servers"
             className={`pb-4 px-1 border-b-2 font-medium text-sm transition-colors ${
               activeTab === 'servers'
@@ -354,9 +394,8 @@ export function MySubscriptions() {
             </span>
           </button>
           <button
-            onClick={() => setActiveTab('tools')}
+            {...getTabProps('tools')}
             role="tab"
-            aria-selected={activeTab === 'tools'}
             data-testid="subscriptions-tab-tools"
             className={`pb-4 px-1 border-b-2 font-medium text-sm transition-colors ${
               activeTab === 'tools'
@@ -375,9 +414,8 @@ export function MySubscriptions() {
             </span>
           </button>
           <button
-            onClick={() => setActiveTab('apis')}
+            {...getTabProps('apis')}
             role="tab"
-            aria-selected={activeTab === 'apis'}
             data-testid="subscriptions-tab-apis"
             className={`pb-4 px-1 border-b-2 font-medium text-sm transition-colors ${
               activeTab === 'apis'
@@ -401,8 +439,11 @@ export function MySubscriptions() {
       {/* Filters */}
       <div className="flex flex-col sm:flex-row gap-4">
         <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-neutral-400 dark:text-neutral-500" />
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted" />
           <input
+            aria-label={
+              activeTab === 'servers' ? 'Search by server name...' : 'Search by tool name...'
+            }
             type="text"
             placeholder={
               activeTab === 'servers' ? 'Search by server name...' : 'Search by tool name...'
@@ -415,6 +456,7 @@ export function MySubscriptions() {
         <div className="flex items-center gap-2">
           <Filter className="h-4 w-4 text-neutral-500 dark:text-neutral-400" />
           <select
+            aria-label="Status"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
             className="px-3 py-2 border border-neutral-300 dark:border-neutral-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 dark:bg-neutral-800 dark:text-white"
@@ -450,7 +492,7 @@ export function MySubscriptions() {
           {!serverSubsLoading && !serverSubsError && filteredServerSubs.length === 0 && (
             <div className="bg-white dark:bg-neutral-800 rounded-lg border border-neutral-200 dark:border-neutral-700 p-12 text-center">
               <div className="inline-flex p-4 bg-neutral-100 dark:bg-neutral-700 rounded-full mb-4">
-                <Server className="h-8 w-8 text-neutral-400 dark:text-neutral-500" />
+                <Server className="h-8 w-8 text-muted" />
               </div>
               <h2 className="text-xl font-semibold text-neutral-900 dark:text-white mb-2">
                 No Server Subscriptions
@@ -567,7 +609,7 @@ export function MySubscriptions() {
           {!toolSubsLoading && !toolSubsError && filteredToolSubs.length === 0 && (
             <div className="bg-white dark:bg-neutral-800 rounded-lg border border-neutral-200 dark:border-neutral-700 p-12 text-center">
               <div className="inline-flex p-4 bg-neutral-100 dark:bg-neutral-700 rounded-full mb-4">
-                <Wrench className="h-8 w-8 text-neutral-400 dark:text-neutral-500" />
+                <Wrench className="h-8 w-8 text-muted" />
               </div>
               <h2 className="text-xl font-semibold text-neutral-900 dark:text-white mb-2">
                 No Tool Subscriptions
@@ -703,7 +745,7 @@ export function MySubscriptions() {
                         </td>
                         <td className="px-4 py-3 text-sm text-neutral-600 dark:text-neutral-300">
                           {sub.api_name}
-                          <span className="text-xs text-neutral-400 ml-1">v{sub.api_version}</span>
+                          <span className="text-xs text-muted ml-1">v{sub.api_version}</span>
                         </td>
                         <td className="px-4 py-3 text-sm text-neutral-500">
                           {sub.plan_name || '—'}

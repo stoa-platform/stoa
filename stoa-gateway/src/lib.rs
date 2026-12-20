@@ -6,6 +6,7 @@ pub mod a2a;
 pub mod access_log;
 pub mod audit;
 pub mod auth;
+pub mod authz;
 pub mod cache;
 pub mod config;
 pub mod control_plane;
@@ -43,6 +44,7 @@ pub mod rate_limit;
 pub mod resilience;
 pub mod routes;
 pub mod security_headers;
+pub mod server;
 pub mod shadow;
 pub mod skills;
 pub mod soap;
@@ -60,6 +62,7 @@ use axum::{
 };
 use tracing::warn;
 
+use auth::sender_constraint::sender_constraint_middleware;
 use events::polling::poll_events;
 use handlers::admin;
 use mcp::{
@@ -74,6 +77,14 @@ use mcp::{
 };
 use proxy::{api_proxy_handler, dynamic_proxy, llm_proxy_handler};
 use state::AppState;
+
+/// Match the infrastructure routes shared by all gateway modes.
+fn is_infrastructure_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/health" | "/health/live" | "/health/ready" | "/ready" | "/metrics"
+    )
+}
 
 /// Build the Axum router with all routes.
 ///
@@ -91,19 +102,29 @@ pub fn build_router(state: AppState) -> Router {
     // Build TCP filter early (before state is moved into with_state)
     let tcp_filter = std::sync::Arc::new(tcp_filter::TcpFilter::from_config(&state.config));
 
-    // GW-1 P2-test-1: single source of truth for the `/admin/*` wiring.
-    // See `src/handlers/admin/router.rs` — the same factory is reused by
-    // the test harness so unit tests exercise every production route.
-    let admin_router = admin::build_admin_router(state.clone());
-
-    // Common routes for all modes: health, metrics, admin
-    let base = Router::new()
+    // Common routes for all modes: health, metrics, and optional admin
+    let mut base = Router::new()
         .route("/health", get(health))
         .route("/health/ready", get(ready))
-        .route("/health/live", get(health))
+        .route("/health/live", get(live))
         .route("/ready", get(ready))
-        .route("/metrics", get(prometheus_metrics))
-        .nest("/admin", admin_router);
+        .route("/metrics", get(prometheus_metrics));
+
+    if !state.config.admin_routes_disabled {
+        // GW-1 P2-test-1: single source of truth for the `/admin/*` wiring.
+        // See `src/handlers/admin/router.rs` — the same factory is reused by
+        // the test harness so unit tests exercise every production route.
+        let admin_router = admin::build_admin_router(state.clone());
+        base = base.nest("/admin", admin_router);
+    }
+
+    if state.config.poc_agents_enabled {
+        base = base
+            .route("/mcp/poc/bootstrap", post(mcp::poc::handle_poc_bootstrap))
+            .route("/mcp/poc/delegate", post(mcp::poc::handle_poc_delegate))
+            .route("/mcp/poc/revoke", post(mcp::poc::handle_poc_revoke))
+            .route("/mcp/poc", post(mcp::poc::handle_poc_mcp));
+    }
 
     // Build mTLS layers only when mTLS is enabled (CAB-864, CAB-1359 perf).
     // When disabled, skip the middleware entirely — avoids 2 async fn calls per request.
@@ -120,12 +141,14 @@ pub fn build_router(state: AppState) -> Router {
         None
     };
     let mtls_binding_layer = if mtls_enabled {
+        let jwt_validator_s3 = state.jwt_validator.clone();
         let mtls_config_s3 = state.config.mtls.clone();
         let mtls_stats_s3 = state.mtls_stats.clone();
         Some(axum::middleware::from_fn(move |request, next| {
             let config = mtls_config_s3.clone();
             let stats = mtls_stats_s3.clone();
-            auth::mtls::mtls_binding_middleware(config, stats, request, next)
+            let validator = jwt_validator_s3.clone();
+            auth::mtls::mtls_binding_middleware(validator, config, stats, request, next)
         }))
     } else {
         None
@@ -137,7 +160,7 @@ pub fn build_router(state: AppState) -> Router {
             // CAB-2121: MCP REST routes behind JWT gate. Build as a sub-router
             // so the auth layer applies only to protected endpoints; public
             // discovery (/mcp, /mcp/capabilities, /mcp/health) stays anon.
-            let protected_mcp = Router::new()
+            let mcp_routes = Router::new()
                 // MCP Tools (JSON-RPC style)
                 .route("/mcp/tools/list", post(mcp_tools_list))
                 .route("/mcp/tools/call", post(mcp_tools_call))
@@ -155,11 +178,7 @@ pub fn build_router(state: AppState) -> Router {
                 .route("/mcp/v1/tools", get(mcp_rest_tools_list))
                 .route("/mcp/v1/tools/invoke", post(mcp_rest_tools_invoke))
                 // MCP Event Polling Fallback (CAB-1179)
-                .route("/mcp/events", get(poll_events))
-                .layer(axum::middleware::from_fn_with_state(
-                    state.clone(),
-                    auth::middleware::mcp_jwt_required,
-                ));
+                .route("/mcp/events", get(poll_events));
 
             // Full MCP protocol: OAuth discovery, MCP tools, SSE transport
             let edge_base = base
@@ -192,7 +211,7 @@ pub fn build_router(state: AppState) -> Router {
                 .route("/mcp/capabilities", get(mcp_capabilities))
                 .route("/mcp/health", get(mcp_health))
                 // MCP SSE Transport (Streamable HTTP) — auth handled in-handler
-                // via PUBLIC_METHODS allowlist (see mcp/sse.rs)
+                // with stateless anonymous negotiation (see mcp/sse.rs)
                 .route(
                     "/mcp/sse",
                     get(handle_sse_get)
@@ -201,18 +220,11 @@ pub fn build_router(state: AppState) -> Router {
                 )
                 // MCP WebSocket Transport (CAB-1345: bidirectional)
                 .route("/mcp/ws", get(handle_ws_upgrade))
-                // Merge the protected MCP sub-router (JWT-gated — CAB-2121)
-                .merge(protected_mcp)
                 // LLM API Proxy (CAB-1568: STOA Dogfood) — before fallback
                 .route("/v1/messages", post(llm_proxy_handler))
                 .route("/v1/messages/count_tokens", post(llm_proxy_handler))
                 // OpenAI-compatible LLM proxy (Mistral, OpenAI, vLLM, etc.)
                 .route("/v1/chat/completions", post(llm_proxy_handler))
-                // API Proxy — internal dogfooding (CAB-1722)
-                // Routes /proxy/<backend>/... to upstream with credential injection.
-                // Separate from /mcp/* and /apis/* (dynamic proxy routes).
-                // Uses catch-all since axum doesn't allow {param}/{*rest}.
-                .route("/proxy/*path", axum::routing::any(api_proxy_handler))
                 // `/admin/api-proxy/backends` lives inside `admin_router` (see above)
                 // so it inherits the admin_auth middleware — GW-1 P0-2.
                 // CAB-1713/1714: HEGEMON dispatch endpoints
@@ -260,54 +272,83 @@ pub fn build_router(state: AppState) -> Router {
                 )
                 // A2A (Agent-to-Agent) Protocol — Google A2A spec (CAB-1754)
                 .route("/.well-known/agent.json", get(a2a::discovery::agent_card))
-                .route("/a2a", post(a2a::handlers::a2a_handler))
                 .route("/a2a/agents", get(a2a::discovery::list_agents))
                 // WebSocket Proxy (CAB-1758): bidirectional relay with governance
                 .route("/ws/:route_id", get(ws::proxy::ws_proxy_upgrade))
                 // SOAP Proxy (CAB-1762): passthrough with auth + fault detection
                 .route("/soap/:route_id", post(soap::proxy::soap_proxy))
                 // Dynamic proxy fallback — must be LAST
-                .fallback(dynamic_proxy)
-                // Security profile enforcement: per-subscription DPoP/mTLS (CAB-1744)
-                .layer(axum::middleware::from_fn(
-                    auth::profile_enforcement::profile_enforcement_middleware,
-                ))
-                // Quota enforcement: runs after auth, before handlers (CAB-1121 P4)
-                .layer(axum::middleware::from_fn_with_state(
+                .fallback(dynamic_proxy);
+
+            let edge_policies = |routes: Router<AppState>, authenticated: bool| {
+                let sender = |routes: Router<AppState>| {
+                    if state.config.sender_constraint.enabled {
+                        let sc_config = state.config.sender_constraint.clone();
+                        routes.layer(axum::middleware::from_fn(move |request, next| {
+                            let config = sc_config.clone();
+                            sender_constraint_middleware(config, request, next)
+                        }))
+                    } else {
+                        routes
+                    }
+                };
+                let edge_base = routes
+                    .layer(axum::middleware::from_fn(
+                        auth::profile_enforcement::profile_enforcement_middleware,
+                    ))
+                    .layer(axum::middleware::from_fn_with_state(
+                        state.clone(),
+                        quota::quota_middleware,
+                    ))
+                    .layer(axum::middleware::from_fn_with_state(
+                        state.clone(),
+                        supervision::supervision_middleware,
+                    ));
+                let edge_base = if authenticated {
+                    sender(edge_base)
+                } else {
+                    edge_base
+                };
+                let edge_with_mtls = if let (Some(binding), Some(extraction)) =
+                    (mtls_binding_layer.clone(), mtls_extraction_layer.clone())
+                {
+                    edge_base.layer(binding).layer(extraction)
+                } else {
+                    edge_base
+                };
+                if authenticated {
+                    edge_with_mtls
+                } else {
+                    sender(edge_with_mtls)
+                }
+            };
+            let protected_mcp =
+                edge_policies(mcp_routes, true).layer(axum::middleware::from_fn_with_state(
                     state.clone(),
-                    quota::quota_middleware,
-                ))
-                // HEGEMON Supervision: runs after quota, before mTLS (CAB-1636)
-                .layer(axum::middleware::from_fn_with_state(
-                    state.clone(),
-                    supervision::supervision_middleware,
+                    auth::middleware::mcp_jwt_required,
                 ));
-
-            // mTLS layers: only added when enabled (CAB-1359 perf — skip 2 async calls/req when off)
-            let edge_with_mtls = if let (Some(binding), Some(extraction)) =
-                (mtls_binding_layer, mtls_extraction_layer)
-            {
-                edge_base
-                    // mTLS Stage 3: binding verification (RFC 8705 — cert ↔ JWT cnf)
-                    .layer(binding)
-                    // mTLS Stage 1: extraction (cert info from X-SSL-* headers)
-                    .layer(extraction)
-            } else {
-                edge_base
-            };
-
-            // Sender-constraint layer: unified mTLS + DPoP pipeline (CAB-1607)
-            let edge_final = if state.config.sender_constraint.enabled {
-                let sc_config = state.config.sender_constraint.clone();
-                edge_with_mtls.layer(axum::middleware::from_fn(move |request, next| {
-                    let config = sc_config.clone();
-                    auth::sender_constraint::sender_constraint_middleware(config, request, next)
-                }))
-            } else {
-                edge_with_mtls
-            };
-
-            edge_final.with_state(state)
+            let protected_a2a = edge_policies(
+                Router::new().route("/a2a", post(a2a::handlers::a2a_handler)),
+                true,
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                auth::middleware::jwt_required,
+            ));
+            let proxy_routes =
+                Router::new().route("/proxy/*path", axum::routing::any(api_proxy_handler));
+            let proxy_auth = axum::middleware::from_fn_with_state(
+                state.clone(),
+                auth::middleware::api_proxy_jwt_required,
+            );
+            // Identity bootstrap precedes the edge policies whatever
+            // api_proxy.require_auth says; see api_proxy_jwt_required.
+            let protected_proxy = edge_policies(proxy_routes, true).layer(proxy_auth);
+            edge_policies(edge_base, false)
+                .merge(protected_mcp)
+                .merge(protected_a2a)
+                .merge(protected_proxy)
+                .with_state(state)
         }
         GatewayMode::Sidecar => {
             // Sidecar: policy enforcement, ext_authz style
@@ -475,7 +516,7 @@ pub fn build_router(state: AppState) -> Router {
     // Also triggers auto-RCA on 5xx responses (CAB-1542 Phase 3).
     // Applied AFTER all routes are registered so every route (MCP, proxy, admin) gets metrics.
     let with_metrics = mode_router.layer(axum::middleware::from_fn_with_state(
-        metrics_state,
+        metrics_state.clone(),
         http_metrics_middleware,
     ));
 
@@ -495,7 +536,10 @@ pub fn build_router(state: AppState) -> Router {
     // Access log: structured JSON for every request (shipped to OpenSearch via Fluent Bit).
     // Runs after auth so tenant_id/consumer_id are available from extensions.
     let with_access_log = if access_log_enabled {
-        with_trace_ctx.layer(axum::middleware::from_fn(access_log::access_log_middleware))
+        with_trace_ctx.layer(axum::middleware::from_fn_with_state(
+            metrics_state,
+            access_log::access_log_middleware,
+        ))
     } else {
         with_trace_ctx
     };
@@ -534,7 +578,7 @@ async fn http_metrics_middleware(
 ) -> axum::response::Response {
     // Skip metrics recording for infrastructure endpoints
     let raw_path = request.uri().path();
-    if raw_path.starts_with("/health") || raw_path.starts_with("/ready") || raw_path == "/metrics" {
+    if is_infrastructure_path(raw_path) {
         return next.run(request).await;
     }
 
@@ -561,6 +605,18 @@ async fn http_metrics_middleware(
         .unwrap_or("unknown")
         .to_string();
     let start = std::time::Instant::now();
+
+    let identity = match request
+        .extensions()
+        .get::<telemetry::VerifiedTelemetryIdentity>()
+    {
+        Some(identity) => Some(identity.clone()),
+        None => telemetry::verified_request_identity(&state, request.headers()).await,
+    };
+    let telemetry_tenant = identity
+        .as_ref()
+        .map(|identity| identity.tenant_id.as_str())
+        .unwrap_or("__platform__");
 
     // CAB-1645: Buffer request body + headers for snapshot capture (only when enabled).
     // When disabled, this block is a no-op boolean check — zero overhead.
@@ -613,6 +669,7 @@ async fn http_metrics_middleware(
         let request_span = tracing::span!(
             tracing::Level::INFO,
             "http.request",
+            "stoa.tenant_id" = %telemetry_tenant,
             otel.kind = "server",
             "stoa.deployment_mode" = %deployment_mode,
             http.method = %method,
@@ -769,12 +826,50 @@ async fn health() -> &'static str {
     "OK"
 }
 
+async fn live(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> impl axum::response::IntoResponse {
+    use axum::http::StatusCode;
+
+    if state
+        .memory_monitor
+        .liveness_failed(state.config.backpressure_liveness_fail_after_secs)
+    {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NOT LIVE: sustained memory backpressure",
+        );
+    }
+    (StatusCode::OK, "OK")
+}
+
 async fn ready(
     axum::extract::State(state): axum::extract::State<AppState>,
 ) -> axum::response::Response {
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
 
+    if state.memory_monitor.under_pressure() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NOT READY: memory backpressure",
+        )
+            .into_response();
+    }
+
+    if state.config.ext_authz_grpc_addr.is_some()
+        && state
+            .config
+            .ext_authz_audience
+            .as_deref()
+            .is_none_or(|a| a.trim().is_empty())
+    {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NOT READY: ext_authz audience missing",
+        )
+            .into_response();
+    }
     if !state.policy_ready() {
         warn!("Policy engine is not ready");
         return (
@@ -785,7 +880,13 @@ async fn ready(
     }
 
     // Check Control Plane connectivity (non-blocking, short timeout)
-    if let Some(cp_url) = &state.config.control_plane_url {
+    if let Some(cp_url) = state
+        .config
+        .control_plane_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+    {
         let health_url = format!("{}/health", cp_url);
         match state.http_client.get(&health_url).send().await {
             Ok(resp) if resp.status().is_success() => {}
@@ -808,18 +909,35 @@ async fn ready(
         }
     }
 
-    // Tool-permission unavailability is fail-closed on the DATA PLANE
-    // (`is_tool_allowed` denies); it does NOT gate pod readiness. Coupling it
-    // to `/ready` took the whole gateway out of rotation when the gateway
-    // could not authenticate to CP's tenant tool-permissions endpoint
-    // (CAB-2227 incident 2026-05-19 — endpoint requires a user JWT the
-    // gateway does not hold). Re-couple once the gateway authenticates
-    // properly (Option 1 follow-up). Still surfaced via admin `/health`.
+    // Readiness is gated on a real startup policy load (ADR-070 §1, §4). Missing
+    // inputs (no permission service, no startup tenants) fail closed whenever a
+    // Control Plane URL or startup tenants are configured, and in staging/prod.
+    // Standalone dev runs without a Control Plane are the sole scoped exception.
+    let policy_failure = match &state.tool_permissions {
+        None if state.is_standalone_dev() => None,
+        None => Some("permission_service_missing"),
+        Some(_) if state.config.policy_boot_tenants.is_empty() => Some("boot_tenants_missing"),
+        Some(_) if state.config.serves_mcp_tools() && !state.config.has_mcp_tool_server_ids() => {
+            Some(
+                control_plane::tool_permissions::PermissionDenyReason::ServerIdNotConfigured
+                    .as_str(),
+            )
+        }
+        Some(perm_svc) => perm_svc.policy_readiness_failure_for(&state.config.policy_boot_tenants),
+    };
+    if let Some(reason) = policy_failure {
+        warn!(reason = %reason, "Tool policy unavailable; not ready");
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NOT READY: tool policy unavailable",
+        )
+            .into_response();
+    }
     if let Some(ref perm_svc) = state.tool_permissions {
         if let Some(reason) = perm_svc.readiness_failure_reason() {
             warn!(
                 reason = %reason,
-                "Tool permission state degraded — data-plane fail-closed; not gating readiness"
+                "Tool permission state degraded — data-plane fail-closed"
             );
         }
     }
@@ -844,7 +962,8 @@ async fn ready(
 
 // === Memory Backpressure Middleware (CAB-1829) ===
 
-/// Rejects requests with 503 + Retry-After when memory is under pressure.
+/// Rejects requests with 503 + Retry-After + `Connection: close` when memory
+/// is under pressure, and counts them in `gateway_backpressure_rejections_total`.
 /// Health and metrics endpoints are exempt to keep probes and scraping alive.
 async fn memory_backpressure_middleware(
     monitor: memory::MemoryMonitor,
@@ -852,25 +971,39 @@ async fn memory_backpressure_middleware(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     // Always allow health/metrics so K8s probes and Prometheus scraping work
-    let path = request.uri().path();
-    if path.starts_with("/health") || path.starts_with("/ready") || path == "/metrics" {
+    if is_infrastructure_path(request.uri().path()) {
         return next.run(request).await;
     }
 
     if monitor.under_pressure() {
+        // Counted here: this layer sits outside http_metrics_middleware.
+        memory::BACKPRESSURE_REJECTIONS_TOTAL.inc();
         return memory::backpressure_response();
     }
 
     next.run(request).await
 }
 
-async fn prometheus_metrics() -> String {
-    use prometheus::Encoder;
+async fn prometheus_metrics(axum::extract::State(state): axum::extract::State<AppState>) -> String {
+    use prometheus::{core::Collector, Encoder, IntGauge};
     // Sync OTel spans counter before scrape (CAB-1831)
     metrics::sync_otel_spans_gauge();
     let encoder = prometheus::TextEncoder::new();
-    let metric_families = prometheus::gather();
+    let mut metric_families = prometheus::gather();
+    // Export independently of the optional policy families, including in standalone mode.
+    let configured = IntGauge::new(
+        "stoa_tool_permission_service_configured",
+        "Whether the gateway has a tool permission service (1 if configured, 0 otherwise)",
+    )
+    .expect("Failed to create tool permission service gauge");
+    configured.set(i64::from(state.tool_permissions.is_some()));
+    metric_families.extend(configured.collect());
+    if let Some(permissions) = &state.tool_permissions {
+        metric_families
+            .extend(permissions.collect_policy_metrics(&state.config.policy_boot_tenants));
+    }
     let mut buffer = Vec::new();
+    metrics::canonicalize_tenant_labels(&mut metric_families);
     encoder.encode(&metric_families, &mut buffer).unwrap();
     String::from_utf8(buffer).unwrap()
 }
@@ -883,6 +1016,243 @@ mod tests {
     use tower::ServiceExt;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn backpressure_app(monitor: memory::MemoryMonitor) -> Router {
+        Router::new()
+            .route("/work", axum::routing::get(|| async { "ok" }))
+            .route("/health", axum::routing::get(|| async { "ok" }))
+            .layer(axum::middleware::from_fn(move |request, next| {
+                memory_backpressure_middleware(monitor.clone(), request, next)
+            }))
+    }
+
+    #[tokio::test]
+    async fn regression_only_exact_infrastructure_paths_are_exempt() {
+        let mut config = config::Config {
+            control_plane_url: None,
+            ..config::Config::default()
+        };
+        config.mtls.enabled = true;
+        config.mtls.required_routes = vec!["/*".into()];
+        let state = AppState::new(config);
+        let monitor = state.memory_monitor.clone();
+        let app = build_router(state);
+        let get = |uri: &'static str| {
+            app.clone()
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        };
+
+        let variants = [
+            "/health-check",
+            "/ready2",
+            "/metrics.json",
+            "/health/live/detail",
+            "/ready/status",
+            "/metrics/prometheus",
+            "/health/",
+            "/health/ready/",
+            "/ready/",
+            "/metrics/",
+            "/health%2flive",
+            "/health/%72eady",
+            "/Health",
+            "/health/Live",
+            "/READY",
+            "/health//ready",
+            "//ready",
+        ];
+        for uri in [
+            "/health",
+            "/health/live",
+            "/health/ready",
+            "/ready",
+            "/metrics",
+            "/ready?check=1",
+        ] {
+            assert_eq!(get(uri).await.unwrap().status(), StatusCode::OK, "{uri}");
+        }
+        for uri in variants {
+            assert_eq!(
+                get(uri).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED,
+                "{uri}"
+            );
+        }
+
+        monitor.observe(monitor.threshold_bytes());
+        for uri in ["/health", "/health/live", "/metrics"] {
+            assert_eq!(get(uri).await.unwrap().status(), StatusCode::OK, "{uri}");
+        }
+        for uri in variants {
+            let response = get(uri).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+            assert!(
+                response
+                    .headers()
+                    .contains_key(axum::http::header::RETRY_AFTER),
+                "{uri}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn memory_pressure_probes_respect_grace_and_recovery() {
+        use std::time::Duration;
+
+        for grace in [300, 0] {
+            let mut config = config::Config {
+                backpressure_liveness_fail_after_secs: grace,
+                control_plane_url: None,
+                ..config::Config::default()
+            };
+            config.mtls.enabled = true;
+            config.mtls.trusted_proxies = vec!["192.0.2.0/24".to_string()];
+            config.sender_constraint.enabled = true;
+            let state = AppState::new(config);
+            let monitor = state.memory_monitor.clone();
+            let app = build_router(state);
+
+            let probe = |uri: &'static str| {
+                app.clone()
+                    .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            };
+            assert_eq!(
+                probe("/health/ready").await.unwrap().status(),
+                StatusCode::OK
+            );
+
+            monitor.observe(monitor.threshold_bytes());
+            for uri in ["/ready", "/health/ready"] {
+                let response = probe(uri).await.unwrap();
+                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(
+                    &axum::body::to_bytes(response.into_body(), 1024)
+                        .await
+                        .unwrap()[..],
+                    b"NOT READY: memory backpressure"
+                );
+            }
+
+            tokio::time::advance(Duration::from_secs(299)).await;
+            monitor.observe(monitor.release_bytes()); // The hysteresis band keeps the timer running.
+            assert_eq!(
+                probe("/health/live").await.unwrap().status(),
+                StatusCode::OK
+            );
+
+            tokio::time::advance(Duration::from_secs(1)).await;
+            let response = probe("/health/live").await.unwrap();
+            if grace > 0 {
+                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(
+                    &axum::body::to_bytes(response.into_body(), 1024)
+                        .await
+                        .unwrap()[..],
+                    b"NOT LIVE: sustained memory backpressure"
+                );
+            } else {
+                assert_eq!(response.status(), StatusCode::OK);
+            }
+            assert_eq!(probe("/health").await.unwrap().status(), StatusCode::OK);
+
+            monitor.observe(monitor.release_bytes() - 1);
+            assert_eq!(
+                probe("/health/ready").await.unwrap().status(),
+                StatusCode::OK
+            );
+            assert_eq!(
+                probe("/health/live").await.unwrap().status(),
+                StatusCode::OK
+            );
+            monitor.observe(monitor.threshold_bytes());
+            assert_eq!(
+                probe("/health/live").await.unwrap().status(),
+                StatusCode::OK
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_backpressure_rejections_counter_increments() {
+        let monitor = memory::MemoryMonitor::new(100);
+        monitor.observe(90 * 1024 * 1024);
+        assert!(monitor.under_pressure());
+        let app = backpressure_app(monitor.clone());
+
+        let before = memory::BACKPRESSURE_REJECTIONS_TOTAL.get();
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri("/work").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            resp.headers().get(axum::http::header::CONNECTION).unwrap(),
+            "close"
+        );
+        assert!(memory::BACKPRESSURE_REJECTIONS_TOTAL.get() > before);
+
+        // Exempt probes are served and not counted as rejections.
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // Once released, requests pass again.
+        monitor.observe(10 * 1024 * 1024);
+        let resp = app
+            .oneshot(Request::builder().uri("/work").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn regression_backpressure_503_closes_connection_end_to_end() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let monitor = memory::MemoryMonitor::new(100);
+        monitor.observe(90 * 1024 * 1024);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(server::serve(
+            listener,
+            backpressure_app(monitor),
+            server::ServerLimits::default(),
+            async move {
+                let _ = stop_rx.await;
+            },
+        ));
+
+        // Keep-alive request: the server must still close the socket after the 503.
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(b"GET /work HTTP/1.1\r\nHost: t\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            stream.read_to_end(&mut out),
+        )
+        .await
+        .expect("server closes the connection after the 503")
+        .unwrap();
+        let text = String::from_utf8_lossy(&out).to_ascii_lowercase();
+        assert!(text.starts_with("http/1.1 503"), "{text}");
+        assert!(text.contains("connection: close"), "{text}");
+
+        let _ = stop_tx.send(());
+        server.await.unwrap().unwrap();
+    }
 
     fn sidecar_app() -> Router {
         let config = config::Config {
@@ -937,6 +1307,129 @@ mod tests {
         assert_eq!(mcp.status(), StatusCode::NOT_FOUND);
     }
 
+    #[tokio::test]
+    async fn sidecar_route_surface_preserves_operational_routes_and_method_gates() {
+        let app = sidecar_app();
+        for (method, path, expected) in [
+            ("GET", "/health", StatusCode::OK),
+            ("HEAD", "/health", StatusCode::OK),
+            ("GET", "/health/live", StatusCode::OK),
+            ("GET", "/ready", StatusCode::OK),
+            ("GET", "/health/ready", StatusCode::OK),
+            ("GET", "/metrics", StatusCode::OK),
+            ("GET", "/admin/health", StatusCode::SERVICE_UNAVAILABLE),
+            ("GET", "/authz", StatusCode::METHOD_NOT_ALLOWED),
+            ("POST", "/health", StatusCode::METHOD_NOT_ALLOWED),
+            ("POST", "/authz", StatusCode::UNSUPPORTED_MEDIA_TYPE),
+            ("GET", "/mcp", StatusCode::NOT_FOUND),
+            ("POST", "/mcp", StatusCode::NOT_FOUND),
+            ("POST", "/mcp/tools/call", StatusCode::NOT_FOUND),
+            ("GET", "/mcp/sse", StatusCode::NOT_FOUND),
+            ("GET", "/oauth/authorize", StatusCode::NOT_FOUND),
+            ("GET", "/v1/messages", StatusCode::NOT_FOUND),
+            ("GET", "/unknown", StatusCode::NOT_FOUND),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{method} {path}");
+        }
+    }
+
+    async fn sidecar_authz(app: Router, body: serde_json::Value) -> axum::response::Response {
+        app.oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/authz")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn sidecar_router_authorization_decisions() {
+        // The upstream gateway supplies pre-validated identity; no JWT service is used here.
+        let cases = [
+            (
+                serde_json::json!({"id": "proof-user"}),
+                serde_json::json!("proof-tenant"),
+                StatusCode::OK,
+            ),
+            (
+                serde_json::json!({"id": "proof-user"}),
+                serde_json::Value::Null,
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                serde_json::Value::Null,
+                serde_json::json!("proof-tenant"),
+                StatusCode::UNAUTHORIZED,
+            ),
+        ];
+        let app = sidecar_app();
+        for (user, tenant_id, expected) in cases {
+            let response = sidecar_authz(
+                app.clone(),
+                serde_json::json!({
+                    "method": "GET", "path": "/proof", "user": user, "tenant_id": tenant_id
+                }),
+            )
+            .await;
+            assert_eq!(response.status(), expected);
+            // The production router currently selects StatusCode, so it returns no JSON.
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            assert!(body.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn sidecar_router_enforces_optional_consumer_quota() {
+        for enabled in [false, true] {
+            let state = AppState::new(config::Config {
+                gateway_mode: mode::GatewayMode::Sidecar,
+                quota_enforcement_enabled: enabled,
+                ..config::Config::default()
+            });
+            state.consumer_rate_limiter.set_plan_quota(
+                "proof-tenant:proof-user",
+                quota::PlanQuota {
+                    rate_limit_per_minute: 1,
+                    ..quota::PlanQuota::default()
+                },
+            );
+            let app = build_router(state);
+            let body = serde_json::json!({
+                "method": "GET", "path": "/proof", "tenant_id": "proof-tenant",
+                "user": {"id": "proof-user"}
+            });
+            assert_eq!(
+                sidecar_authz(app.clone(), body.clone()).await.status(),
+                StatusCode::OK
+            );
+            assert_eq!(
+                sidecar_authz(app, body).await.status(),
+                if enabled {
+                    StatusCode::TOO_MANY_REQUESTS
+                } else {
+                    StatusCode::OK
+                }
+            );
+        }
+    }
+
     // regression for CAB-2227
     #[tokio::test]
     async fn regression_gateway_readiness_fails_when_policy_not_loaded_in_regulated_profile() {
@@ -952,38 +1445,247 @@ mod tests {
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
-    // regression for CAB-2227
-    // Incident 2026-05-19: tool-permission unavailability must NOT 503 the
-    // `/ready` probe — coupling it took the whole gateway out of rotation
-    // when the gateway could not authenticate to CP's tenant
-    // tool-permissions endpoint. The data plane still fail-closed-denies;
-    // pod readiness stays OK. (Supersedes the prior test that asserted 503.)
     #[tokio::test]
-    async fn regression_gateway_readiness_not_gated_by_tool_permission_state() {
+    async fn regression_tool_policy_metrics_without_permission_service() {
+        let state = AppState::new(config::Config {
+            control_plane_url: None,
+            quota_enforcement_enabled: false,
+            ..config::Config::default()
+        });
+        assert!(state.tool_permissions.is_none());
+        let body = prometheus_metrics(axum::extract::State(state)).await;
+        assert!(body
+            .lines()
+            .any(|line| line == "stoa_tool_permission_service_configured 0"));
+        assert!(!body.contains("stoa_tool_policy_readiness"));
+        assert!(!body.contains("stoa_tool_policy_refresh_failures_total"));
+    }
+
+    #[tokio::test]
+    async fn tool_policy_metrics_are_exposed_on_metrics_endpoint() {
+        let mut state = AppState::new(config::Config {
+            control_plane_url: None,
+            quota_enforcement_enabled: false,
+            ..config::Config::default()
+        });
+        state.tool_permissions = Some(std::sync::Arc::new(
+            control_plane::tool_permissions::ToolPermissionService::new(
+                state.http_client.clone(),
+                "",
+                std::time::Duration::from_secs(60),
+            ),
+        ));
+        let response = build_router(state)
+            .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = std::str::from_utf8(&body).unwrap();
+        assert!(body
+            .lines()
+            .any(|line| line == "stoa_tool_permission_service_configured 1"));
+        assert!(body.lines().any(|line| {
+            line == r#"stoa_tool_policy_readiness{reason="trust_set_not_loaded"} 1"#
+        }));
+        assert!(body.lines().any(|line| {
+            line == r#"stoa_tool_policy_refresh_failures_total{reason="trust_set_not_loaded"} 0"#
+        }));
+    }
+
+    #[tokio::test]
+    async fn regression_gateway_readiness_fails_until_startup_policy_loaded() {
+        use control_plane::tool_permissions::tests::{
+            authenticated_service, ok_tool_policy, serve_policy_once,
+        };
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/health"))
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)
             .await;
-        Mock::given(method("GET"))
-            .and(path("/v1/tenants/tenant1/tool-permissions"))
-            .respond_with(ResponseTemplate::new(503))
-            .mount(&server)
-            .await;
-
+        serve_policy_once(&server, ResponseTemplate::new(503)).await;
+        serve_policy_once(&server, ok_tool_policy()).await;
+        serve_policy_once(&server, ok_tool_policy()).await;
         let config = config::Config {
             control_plane_url: Some(server.uri()),
+            policy_boot_tenants: vec!["tenant1".into(), "tenant2".into()],
+            mcp_server_id: Some("srv1".into()),
             quota_enforcement_enabled: false,
             ..config::Config::default()
         };
-        let state = AppState::new(config);
-        let permissions = state.tool_permissions.as_ref().unwrap();
-        // Data-plane fail-closed still holds: unavailable permission state denies.
-        assert!(!permissions.is_tool_allowed("tenant1", "any_tool").await);
-        // ...but the pod stays ready — readiness is not gated on it.
-        let response = ready(axum::extract::State(state)).await;
+        let mut state = AppState::new(config);
+        let permissions = std::sync::Arc::new(
+            authenticated_service(&server, std::time::Duration::from_secs(60)).await,
+        );
+        state.tool_permissions = Some(permissions.clone());
 
+        // First load fails: not ready, and the data plane denies.
+        assert!(permissions.load_policy("tenant1").await.is_err());
+        let response = ready(axum::extract::State(state.clone())).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // A successful retry covers only the first configured tenant.
+        assert_eq!(permissions.load_policy("tenant1").await, Ok(()));
+        let response = ready(axum::extract::State(state.clone())).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        assert_eq!(permissions.load_policy("tenant2").await, Ok(()));
+        let response = ready(axum::extract::State(state.clone())).await;
         assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            permissions
+                .is_tool_allowed("tenant1", Some("srv1"), "ok_tool")
+                .await
+        );
+
+        state.config.mcp_server_id = None;
+        let response = ready(axum::extract::State(state.clone())).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        state.config.mcp_server_id = Some("srv1".into());
+
+        // No startup tenants: a loaded policy does not bypass the gate.
+        state.config.policy_boot_tenants.clear();
+        let response = ready(axum::extract::State(state)).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    // Missing or refused signer trust keeps readiness failed even after the startup policy loads.
+    #[tokio::test]
+    async fn regression_gateway_readiness_fails_while_trust_set_not_loaded() {
+        use control_plane::tool_permissions::tests::{
+            authenticated_service, ok_tool_policy, serve_policy_once, VALID_JWKS,
+        };
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/health"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        serve_policy_once(&server, ok_tool_policy()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let trust_path = dir.path().join("trust.json");
+        let trust = control_plane::policy_trust::PolicyTrustStore::open(&trust_path);
+        let mut state = AppState::new(config::Config {
+            control_plane_url: Some(server.uri()),
+            policy_boot_tenants: vec!["tenant1".into()],
+            mcp_server_id: Some("srv1".into()),
+            quota_enforcement_enabled: false,
+            ..config::Config::default()
+        });
+        let permissions = authenticated_service(&server, std::time::Duration::from_secs(60))
+            .await
+            .with_trust_store(Some(trust.clone()));
+        state.tool_permissions = Some(std::sync::Arc::new(permissions.clone()));
+        let readiness = || ready(axum::extract::State(state.clone()));
+
+        // Missing and then refused trust prevent loading a startup policy.
+        assert!(permissions.load_policy("tenant1").await.is_err());
+        assert_eq!(readiness().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        std::fs::write(&trust_path, "not json").unwrap();
+        assert!(trust.reload().is_err());
+        assert_eq!(readiness().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // A valid set recovers; refusing it again fails readiness despite the cached policy.
+        std::fs::write(&trust_path, VALID_JWKS).unwrap();
+        assert_eq!(trust.reload(), Ok(1));
+        assert_eq!(permissions.load_policy("tenant1").await, Ok(()));
+        assert_eq!(readiness().await.status(), StatusCode::OK);
+        std::fs::write(&trust_path, r#"{"keys":[]}"#).unwrap();
+        assert!(trust.reload().is_err());
+        assert_eq!(readiness().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    // Unset, empty, whitespace-only or empty-array tenants, or no Control Plane URL: never ready.
+    #[tokio::test]
+    async fn regression_gateway_readiness_fails_without_startup_policy_inputs() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/health"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        for value in [
+            serde_json::json!({ "control_plane_url": server.uri() }),
+            serde_json::json!({ "control_plane_url": server.uri(), "policy_boot_tenants": "" }),
+            serde_json::json!({ "control_plane_url": server.uri(), "policy_boot_tenants": "  " }),
+            serde_json::json!({ "control_plane_url": server.uri(), "policy_boot_tenants": "[]" }),
+            serde_json::json!({ "policy_boot_tenants": "tenant1" }),
+        ] {
+            let state = AppState::new(serde_json::from_value(value.clone()).unwrap());
+            let status = ready(axum::extract::State(state)).await.status();
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{value}");
+        }
+    }
+
+    #[tokio::test]
+    async fn ready_succeeds_in_dev_without_control_plane() {
+        let state = AppState::new(config::Config {
+            environment: config::Environment::Dev,
+            control_plane_url: None,
+            policy_boot_tenants: Vec::new(),
+            quota_enforcement_enabled: false,
+            ..config::Config::default()
+        });
+        assert!(state.control_plane.is_none());
+        assert!(state.tool_permissions.is_none());
+
+        let app = build_router(state);
+        for uri in ["/ready", "/health/ready"] {
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            assert_eq!(&body[..], b"READY", "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn ready_fails_closed_in_regulated_profiles_without_control_plane() {
+        use std::io::Write;
+        let mut policy_file = tempfile::NamedTempFile::new().expect("temp policy file");
+        write!(
+            policy_file,
+            "{}",
+            policy::PolicyEngineConfig::default().default_policy
+        )
+        .expect("write policy");
+        let policy_path = policy_file.path().display().to_string();
+
+        for environment in [config::Environment::Staging, config::Environment::Prod] {
+            let state = AppState::new(config::Config {
+                environment,
+                policy_enabled: true,
+                policy_path: Some(policy_path.clone()),
+                control_plane_url: None,
+                policy_boot_tenants: Vec::new(),
+                quota_enforcement_enabled: false,
+                ..config::Config::default()
+            });
+            assert!(state.policy_ready(), "{environment:?}");
+            assert!(state.control_plane.is_none(), "{environment:?}");
+
+            let response = ready(axum::extract::State(state)).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{environment:?}"
+            );
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            assert_eq!(
+                &body[..],
+                b"NOT READY: tool policy unavailable",
+                "{environment:?}"
+            );
+        }
     }
 }

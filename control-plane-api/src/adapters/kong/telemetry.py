@@ -142,6 +142,8 @@ def normalize_kong_log(entry: dict) -> dict:
     response = entry.get("response", {})
     latencies = entry.get("latencies", {})
     service = entry.get("service", {})
+    if not isinstance(service, dict):
+        service = {}
     return {
         "timestamp": entry.get("started_at", ""),
         "gateway_type": "kong",

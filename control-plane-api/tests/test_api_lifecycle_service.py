@@ -273,6 +273,32 @@ async def test_validate_draft_openapi3_transitions_to_ready_and_audits_success()
 
 
 @pytest.mark.asyncio
+async def test_regression_cab_2903_counts_only_http_operations() -> None:
+    service, _, _ = _service()
+    spec = {
+        "openapi": "3.0.3",
+        "info": {"title": "Payments API", "version": "1.0.0"},
+        "paths": {
+            "/payments": {"post": {"responses": {"201": {"description": "Payment created"}}}},
+            "/payments/{payment_id}": {
+                "parameters": [{"name": "payment_id", "in": "path", "required": True, "schema": {"type": "string"}}],
+                "x-resource": "payment",
+                "get": {"responses": {"200": {"description": "Payment found"}}},
+                "delete": {"responses": {"204": {"description": "Payment deleted"}}},
+            },
+        },
+    }
+    await service.create_draft(_command(openapi_spec=spec), _actor())
+
+    outcome = await service.validate_draft(ValidateApiDraftCommand(tenant_id="acme", api_id="payments-api"), _actor())
+
+    assert outcome.status == "ready"
+    assert outcome.validation.valid is True
+    assert outcome.validation.path_count == 2
+    assert outcome.validation.operation_count == 3
+
+
+@pytest.mark.asyncio
 async def test_validate_draft_swagger2_transitions_to_ready() -> None:
     service, _, _ = _service()
     await service.create_draft(_command(name="Pets API", display_name="Pets API", openapi_spec=SWAGGER_SPEC), _actor())

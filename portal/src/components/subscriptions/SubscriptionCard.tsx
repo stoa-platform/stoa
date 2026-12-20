@@ -147,7 +147,7 @@ export const SubscriptionCard = memo(function SubscriptionCard({
             >
               {subscription.api?.name || subscription.apiId}
             </Link>
-            <ExternalLink className="h-4 w-4 text-neutral-400 dark:text-neutral-500 flex-shrink-0" />
+            <ExternalLink className="h-4 w-4 text-muted flex-shrink-0" />
           </div>
           {subscription.api?.version && (
             <p className="text-sm text-neutral-500 dark:text-neutral-400">
@@ -199,13 +199,13 @@ export const SubscriptionCard = memo(function SubscriptionCard({
             <span className="text-2xl font-bold text-neutral-900 dark:text-white">
               {subscription.usage.callsToday?.toLocaleString() || 0}
             </span>
-            {subscription.usage.dailyLimit && (
+            {subscription.usage.dailyLimit > 0 && (
               <span className="text-sm text-neutral-500 dark:text-neutral-400">
                 / {subscription.usage.dailyLimit.toLocaleString()} limit
               </span>
             )}
           </div>
-          {subscription.usage.dailyLimit && (
+          {subscription.usage.dailyLimit > 0 && (
             <div className="mt-2">
               <div className="h-2 bg-neutral-200 dark:bg-neutral-600 rounded-full overflow-hidden">
                 <div

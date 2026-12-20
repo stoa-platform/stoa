@@ -326,22 +326,21 @@ fn parse_rpc_method(line: &str, documentation: Option<String>) -> Option<ProtoMe
         line
     };
 
-    let parts: Vec<&str> = line.split_whitespace().collect();
-    if parts.len() < 4 || parts[0] != "rpc" {
+    let signature = line
+        .strip_prefix("rpc")?
+        .strip_prefix(char::is_whitespace)?;
+    let (method_name, types) = signature.split_at(signature.find('(')?);
+    let method_name = method_name.trim();
+    if method_name.is_empty() || method_name.contains(char::is_whitespace) {
         return None;
     }
 
-    let method_name = parts[1].to_string();
-
-    // Find input type between first ( and )
-    let full = parts[2..].join(" ");
-    let (input_section, rest) = split_at_keyword(&full, "returns")?;
-
+    let (input_section, rest) = split_at_keyword(types, "returns")?;
     let (client_streaming, input_type) = parse_type_section(&input_section);
     let (server_streaming, output_type) = parse_type_section(&rest);
 
     Some(ProtoMethod {
-        name: method_name,
+        name: method_name.to_string(),
         input_type,
         output_type,
         client_streaming,
@@ -352,11 +351,15 @@ fn parse_rpc_method(line: &str, documentation: Option<String>) -> Option<ProtoMe
 
 /// Split a string at the "returns" keyword.
 fn split_at_keyword(s: &str, keyword: &str) -> Option<(String, String)> {
-    let lower = s.to_lowercase();
-    let pos = lower.find(keyword)?;
-    let before = s[..pos].trim().to_string();
-    let after = s[pos + keyword.len()..].trim().to_string();
-    Some((before, after))
+    if keyword.is_empty() || !keyword.is_ascii() {
+        return None;
+    }
+    let (input, rest) = s.split_at(s.find(')')? + 1);
+    let (prefix, output) = rest.trim_start().split_at_checked(keyword.len())?;
+    if !prefix.eq_ignore_ascii_case(keyword) {
+        return None;
+    }
+    Some((input.trim().to_string(), output.trim().to_string()))
 }
 
 /// Parse a type section like "(stream MyMessage)" into (is_streaming, type_name).
@@ -367,7 +370,10 @@ fn parse_type_section(s: &str) -> (bool, String) {
         .trim_end_matches(')')
         .trim();
 
-    if let Some(rest) = s.strip_prefix("stream") {
+    if let Some(rest) = s
+        .strip_prefix("stream")
+        .and_then(|rest| rest.strip_prefix(char::is_whitespace))
+    {
         (true, rest.trim().to_string())
     } else {
         (false, s.to_string())
@@ -487,6 +493,7 @@ fn parse_field(line: &str) -> Option<ProtoField> {
         return None;
     }
 
+    let line = line.replacen('=', " = ", 1);
     let parts: Vec<&str> = line.split_whitespace().collect();
     if parts.len() < 4 {
         return None;
@@ -639,6 +646,81 @@ message HealthCheckResponse {
     }
 
     #[test]
+    fn regression_split_at_keyword_unicode_case_expansion() {
+        assert_eq!(
+            split_at_keyword("(İReq) returns (Resp)", "returns"),
+            Some(("(İReq)".to_string(), "(Resp)".to_string()))
+        );
+    }
+
+    #[test]
+    fn regression_returns_in_request_type() {
+        for (line, streaming) in [
+            ("rpc List(ReturnsRequest) returns (Reply);", false),
+            (
+                "rpc Watch(stream ReturnsRequest) returns (stream Reply);",
+                true,
+            ),
+        ] {
+            let method = parse_rpc_method(line, None).expect("should parse");
+            assert_eq!(method.input_type, "ReturnsRequest");
+            assert_eq!(method.output_type, "Reply");
+            assert_eq!(method.client_streaming, streaming);
+            assert_eq!(method.server_streaming, streaming);
+        }
+    }
+
+    #[test]
+    fn regression_parse_compact_unary_rpc() {
+        let proto_content = r#"
+syntax = "proto3";
+package example;
+service Greeter {
+    rpc SayHello(HelloRequest) returns (HelloReply);
+}
+"#;
+        let proto = parse_proto(proto_content).expect("should parse");
+        let service = &proto.services[0];
+        let method = &service.methods[0];
+        assert_eq!(method.name, "SayHello");
+        assert_eq!(method.input_type, "HelloRequest");
+        assert_eq!(method.output_type, "HelloReply");
+        assert!(!method.client_streaming);
+        assert!(!method.server_streaming);
+        assert_eq!(
+            method.grpc_path(&proto.package, &service.name),
+            "/example.Greeter/SayHello"
+        );
+    }
+
+    #[test]
+    fn regression_stream_prefix_type_names() {
+        let method = parse_rpc_method("rpc Read(streamRequest) returns (streamReply);", None)
+            .expect("should parse");
+        assert_eq!(method.input_type, "streamRequest");
+        assert_eq!(method.output_type, "streamReply");
+        assert!(!method.client_streaming);
+        assert!(!method.server_streaming);
+    }
+
+    #[test]
+    fn regression_parse_compact_streaming_rpc() {
+        let proto_content = r#"
+syntax = "proto3";
+service Messenger {
+    rpc Chat(stream Request) returns (stream Reply);
+}
+"#;
+        let proto = parse_proto(proto_content).expect("should parse");
+        let method = &proto.services[0].methods[0];
+        assert_eq!(method.name, "Chat");
+        assert_eq!(method.input_type, "Request");
+        assert_eq!(method.output_type, "Reply");
+        assert!(method.client_streaming);
+        assert!(method.server_streaming);
+    }
+
+    #[test]
     fn test_parse_server_streaming_method() {
         let proto = parse_proto(SAMPLE_PROTO).expect("should parse");
         let watch = &proto.services[0].methods[1];
@@ -751,6 +833,20 @@ message HealthCheckResponse {
             optional: false,
         };
         assert!(!message.is_scalar());
+    }
+
+    #[test]
+    fn regression_proto_field_spacing() {
+        for line in [
+            "string id=1;",
+            "string id =1;",
+            "string id= 1;",
+            "string id = 1;",
+        ] {
+            let field = parse_field(line).expect(line);
+            assert_eq!(field.name, "id", "{line}");
+            assert_eq!(field.number, 1, "{line}");
+        }
     }
 
     #[test]

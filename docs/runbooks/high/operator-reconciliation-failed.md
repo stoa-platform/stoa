@@ -86,13 +86,22 @@ kubectl get events -n stoa-system --sort-by='.lastTimestamp' | grep -i operator 
 The operator authenticates to the CP API using `X-Operator-Key` header.
 
 ```bash
-# 1. Check the operator's env for the API key
-kubectl get deploy stoa-operator -n stoa-system -o jsonpath='{.spec.template.spec.containers[0].env}' | jq .
+# 1. Check for the configured key without printing it.
+kubectl exec -n stoa-system deploy/stoa-operator -- python -c '
+import httpx
+from src.config import settings
+if not settings.CP_API_KEY:
+    raise SystemExit("Operator key is missing")
 
-# 2. Verify the key works
-OPERATOR_KEY=$(kubectl get secret stoa-operator-secret -n stoa-system -o jsonpath='{.data.OPERATOR_API_KEY}' | base64 -d)
-kubectl exec -n stoa-system deploy/stoa-operator -- \
-  curl -s -H "X-Operator-Key: $OPERATOR_KEY" http://control-plane-api.stoa-system.svc:8000/health
+# 2. Verify the key against a protected read-only endpoint.
+response = httpx.get(
+    settings.CP_API_URL.rstrip("/") + "/v1/admin/gateways",
+    params={"page_size": 1},
+    headers={"X-Operator-Key": settings.CP_API_KEY},
+)
+print(response.status_code)
+response.raise_for_status()
+'
 
 # 3. If key is wrong, update the secret
 kubectl patch secret stoa-operator-secret -n stoa-system \
@@ -112,8 +121,13 @@ kubectl get pods -n stoa-system -l app=control-plane-api
 kubectl get endpoints control-plane-api -n stoa-system
 
 # 3. Test connectivity from operator pod
-kubectl exec -n stoa-system deploy/stoa-operator -- \
-  curl -s http://control-plane-api.stoa-system.svc:8000/health
+kubectl exec -n stoa-system deploy/stoa-operator -- python -c '
+import httpx
+from src.config import settings
+response = httpx.get(settings.CP_API_URL.rstrip("/") + "/health")
+print(response.status_code)
+response.raise_for_status()
+'
 
 # 4. If CP API is down, resolve CP API issue first (see gateway-down.md)
 ```
@@ -230,13 +244,13 @@ curl -s http://localhost:8000/metrics | grep stoa_resources_managed
 2. **Check reconciliation error rate** — `rate(stoa_reconciliations_total{status="error"}[5m])` should be 0
 3. **Review drift metrics** — sustained drift indicates config divergence
 4. **Keep CRDs in sync** — apply CRDs before deploying operator updates
-5. **Operator image versioning** — use tagged versions (`ghcr.io/stoa-platform/stoa-operator:0.3.0`), not `latest` in production
+5. **Operator image versioning** — use tagged versions (`ghcr.io/stoa-platform/stoa-operator:0.3.0@sha256:8038e1efc0a9425b895ba619a21fde18247ee9d87ae26167bf62c39ec2fcbe41`), not `latest` in production
 
 ### Deployment Info
 
 | Cluster | Image | Status |
 |---------|-------|--------|
-| OVH Prod | `ghcr.io/stoa-platform/stoa-operator:0.3.0` | Running |
+| OVH Prod | `ghcr.io/stoa-platform/stoa-operator:0.3.0@sha256:8038e1efc0a9425b895ba619a21fde18247ee9d87ae26167bf62c39ec2fcbe41` | Running |
 
 ---
 

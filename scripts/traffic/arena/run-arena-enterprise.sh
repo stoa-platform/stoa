@@ -52,7 +52,7 @@ log_json() {
 # fetch a fresh token via client_credentials grant (CAB-1558).
 # ---------------------------------------------------------------------------
 if [ -z "$ARENA_JWT" ] && [ -n "$OIDC_CLIENT_SECRET" ] && [ -n "$OIDC_TOKEN_URL" ]; then
-  log_json "\"Fetching JWT via client_credentials (client: ${OIDC_CLIENT_ID})\""
+  log_json "\"Fetching JWT via client_credentials\""
   TOKEN_RESPONSE=$(curl -s --max-time 10 \
     -d "grant_type=client_credentials" \
     -d "client_id=${OIDC_CLIENT_ID}" \
@@ -63,10 +63,9 @@ if [ -z "$ARENA_JWT" ] && [ -n "$OIDC_CLIENT_SECRET" ] && [ -n "$OIDC_TOKEN_URL"
 
   if [ -n "$FETCHED_TOKEN" ]; then
     ARENA_JWT="$FETCHED_TOKEN"
-    log_json "\"JWT acquired successfully (${#ARENA_JWT} chars)\""
+    log_json "\"JWT acquired successfully\""
   else
-    ERROR_MSG=$(echo "$TOKEN_RESPONSE" | head -c 200 | tr '"' "'")
-    log_json "\"WARNING: JWT fetch failed — auth scenarios will use unauthenticated mode: ${ERROR_MSG}\""
+    log_json "\"WARNING: JWT fetch failed — auth scenarios will use unauthenticated mode\""
   fi
 fi
 
@@ -206,9 +205,8 @@ else
     METRIC_LINES=$(wc -l < "$METRICS_FILE" | tr -d ' ')
     log_json "\"Pushed $METRIC_LINES enterprise metric lines to $PUSH_URL (HTTP $HTTP_CODE)\""
   else
-    RESP_BODY=$(cat "$RESPONSE_FILE" 2>/dev/null | head -c 500 | tr '"' "'")
     METRIC_SIZE=$(wc -c < "$METRICS_FILE" | tr -d ' ')
-    log_json "\"WARNING: Pushgateway returned HTTP $HTTP_CODE (payload ${METRIC_SIZE} bytes): $RESP_BODY\""
+    log_json "\"WARNING: Pushgateway returned HTTP $HTTP_CODE (payload ${METRIC_SIZE} bytes)\""
   fi
 fi
 

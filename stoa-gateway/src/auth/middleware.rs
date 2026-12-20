@@ -21,7 +21,7 @@ use tracing::{debug, instrument, warn};
 
 use super::claims::Claims;
 use super::jwt::{JwtError, JwtValidator, ValidatedToken};
-use super::subscription::SubscriptionValidator;
+use super::subscription::{SubscriptionInfo, SubscriptionValidator};
 use crate::state::AppState;
 
 // =============================================================================
@@ -171,7 +171,16 @@ impl IntoResponse for AuthError {
             StatusCode::UNAUTHORIZED
         };
 
-        (status, Json(self)).into_response()
+        let mut response = (status, Json(self)).into_response();
+        if status == StatusCode::UNAUTHORIZED {
+            response.headers_mut().insert(
+                axum::http::header::WWW_AUTHENTICATE,
+                axum::http::HeaderValue::from_static(
+                    r#"Bearer resource_metadata="/.well-known/oauth-protected-resource""#,
+                ),
+            );
+        }
+        response
     }
 }
 
@@ -202,6 +211,9 @@ pub async fn auth_middleware(
                 .map_err(|e| AuthError::unauthorized(&e.to_string()))?;
 
             let claims = auth_state.validator.validate(token).await.map_err(|e| {
+                if matches!(e, JwtError::TenantRequired) {
+                    return super::tenant::tenant_required();
+                }
                 warn!(error = %e, "JWT validation failed");
                 match e {
                     JwtError::Expired => AuthError::unauthorized("Token expired"),
@@ -249,13 +261,13 @@ pub async fn require_auth(
     auth_middleware(State(state), request, next).await
 }
 
-/// Require JWT authentication on MCP REST routes (CAB-2121).
+/// Require JWT authentication on MCP REST routes.
 ///
 /// Runs on `State<AppState>` so it can read `Option<Arc<JwtValidator>>` directly.
 /// Returns 401 with `WWW-Authenticate: Bearer …` when the caller is anonymous or
-/// presents an invalid token. When `state.jwt_validator` is `None` (dev/test
-/// configurations without Keycloak), the middleware is a passthrough. Production
-/// always has `keycloak_url` set so `jwt_validator` is `Some`.
+/// presents an invalid token. When `state.jwt_validator` is `None`, requests are
+/// denied with 401 unless explicit local dev access is enabled and no
+/// `Authorization` header was presented.
 #[instrument(name = "auth.mcp_jwt_required", skip_all, fields(otel.kind = "internal"))]
 pub async fn mcp_jwt_required(
     State(state): State<AppState>,
@@ -265,8 +277,14 @@ pub async fn mcp_jwt_required(
     let validator = match &state.jwt_validator {
         Some(v) => v.clone(),
         None => {
-            warn!("JWT validator not configured — /mcp/* auth gate bypassed");
-            return next.run(request).await;
+            if state.config.allows_explicit_local_dev_access()
+                && !request.headers().contains_key(AUTHORIZATION)
+            {
+                debug!("Explicit local dev mode — allowing unauthenticated /mcp/* request");
+                return next.run(request).await;
+            }
+            warn!("JWT validator not configured — /mcp/* request denied");
+            return mcp_jwt_unavailable_response();
         }
     };
 
@@ -295,15 +313,27 @@ pub async fn mcp_jwt_required(
         }
     };
 
-    let claims = match validator.validate(token).await {
+    let claims = match validator
+        .validate_mcp(
+            token,
+            state.config.mcp_audience.as_deref().unwrap_or_default(),
+        )
+        .await
+    {
         Ok(c) => c,
         Err(e) => {
+            if matches!(e, JwtError::TenantRequired) {
+                return super::tenant::tenant_required().into_response();
+            }
             warn!(error = %e, "JWT validation failed on /mcp/* route");
             let msg = match e {
                 JwtError::Expired => "Token expired",
                 JwtError::InvalidIssuer { .. } => "Invalid issuer",
                 JwtError::InvalidAudience { .. } => "Invalid audience",
                 JwtError::InvalidSignature => "Invalid signature",
+                JwtError::MissingClaim(ref claim) if claim == "sub" => {
+                    "A subject claim is required"
+                }
                 _ => "Invalid token",
             };
             return mcp_auth_challenge(
@@ -325,7 +355,61 @@ pub async fn mcp_jwt_required(
     next.run(request).await
 }
 
-/// Build the 401 response for `mcp_jwt_required` with a uniform body shape.
+/// Require a validated JWT, including when no validator is configured.
+/// Uses the same token validation and authenticated user context as MCP.
+pub async fn jwt_required(
+    State(state): State<AppState>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    if state.jwt_validator.is_none() {
+        warn!("JWT validator not configured — protected route denied");
+        return mcp_auth_challenge("Bearer", "JWT authentication unavailable");
+    }
+    mcp_jwt_required(State(state), request, next).await
+}
+
+/// Only an explicit require_auth=false permits anonymous API proxy requests.
+pub async fn api_proxy_jwt_required(
+    State(state): State<AppState>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    // With require_auth=false, a request carrying Authorization still gets its
+    // identity validated here, upstream of the edge policies; only a request
+    // without Authorization continues anonymously (public backends only).
+    let has_authorization = request
+        .headers()
+        .contains_key(axum::http::header::AUTHORIZATION);
+    if state.config.api_proxy.require_auth || has_authorization {
+        jwt_required(State(state), request, next).await
+    } else {
+        next.run(request).await
+    }
+}
+
+/// Build a 401 response for MCP REST routes when JWT validation is unavailable.
+fn mcp_jwt_unavailable_response() -> Response {
+    let mut response = (
+        StatusCode::UNAUTHORIZED,
+        Json(crate::mcp::handlers::ToolsCallResponse {
+            content: vec![crate::mcp::handlers::ToolContent::Text {
+                text: "JWT authentication is unavailable".to_string(),
+            }],
+            is_error: Some(true),
+        }),
+    )
+        .into_response();
+    response.headers_mut().insert(
+        axum::http::header::WWW_AUTHENTICATE,
+        axum::http::HeaderValue::from_static(
+            r#"Bearer resource_metadata="/.well-known/oauth-protected-resource""#,
+        ),
+    );
+    response
+}
+
+/// Build a JWT 401 response with a uniform body shape.
 fn mcp_auth_challenge(www_authenticate: &'static str, message: &str) -> Response {
     let body = AuthError::unauthorized(message);
     let mut response = (StatusCode::UNAUTHORIZED, Json(body)).into_response();
@@ -359,6 +443,17 @@ pub async fn optional_auth(
 pub struct SubscriptionState {
     /// Subscription validator (cache + CP API client)
     pub validator: Arc<SubscriptionValidator>,
+}
+
+fn require_subscription_owner(
+    user: &AuthenticatedUser,
+    info: &SubscriptionInfo,
+) -> Result<(), AuthError> {
+    let tenant = super::tenant::require_tenant(&user.claims)?;
+    if !info.valid || info.tenant_id != tenant {
+        return Err(AuthError::forbidden("Subscription tenant mismatch"));
+    }
+    Ok(())
 }
 
 /// Subscription validation middleware.
@@ -409,6 +504,7 @@ pub async fn subscription_middleware(
     // Validate subscription
     match sub_state.validator.validate(&azp, &api_id).await {
         Ok(info) => {
+            require_subscription_owner(&user, &info)?;
             debug!(
                 oauth_client_id = %azp,
                 api_id = %api_id,
@@ -506,6 +602,8 @@ mod tests {
 
     fn sample_claims() -> Claims {
         Claims {
+            acr: None,
+            amr: None,
             sub: "user-123".to_string(),
             exp: chrono::Utc::now().timestamp() + 3600,
             iat: chrono::Utc::now().timestamp(),
@@ -518,6 +616,7 @@ mod tests {
             name: Some("John Doe".to_string()),
             given_name: Some("John".to_string()),
             family_name: Some("Doe".to_string()),
+            legacy_tenant: None,
             tenant: Some("acme".to_string()),
             realm_access: Some(RealmAccess {
                 roles: vec!["tenant-admin".to_string()],
@@ -526,6 +625,7 @@ mod tests {
             sid: None,
             typ: None,
             scope: Some("openid profile email stoa:write".to_string()),
+            scp: None,
             cnf: None,
             sub_account_id: None,
             master_account_id: None,
@@ -602,5 +702,27 @@ mod tests {
         };
         let cloned = state.clone();
         assert_eq!(cloned.validator.cache_size(), 0);
+    }
+    #[test]
+    fn regression_cached_subscription_must_match_the_signed_tenant() {
+        let mut user =
+            AuthenticatedUser::from_token(ValidatedToken::new("synthetic".into(), sample_claims()));
+        let mut info = SubscriptionInfo {
+            valid: true,
+            subscription_id: "sub".into(),
+            tenant_id: "acme".into(),
+            api_id: "api".into(),
+            oauth_client_id: "shared-client".into(),
+            rate_limit: None,
+            security_profile: "oauth2_public".into(),
+        };
+        assert!(require_subscription_owner(&user, &info).is_ok());
+        for owner in ["other", "", " acme"] {
+            info.tenant_id = owner.into();
+            assert!(require_subscription_owner(&user, &info).is_err());
+        }
+        info.tenant_id = "acme".into();
+        user.claims.tenant = None;
+        assert!(require_subscription_owner(&user, &info).is_err());
     }
 }

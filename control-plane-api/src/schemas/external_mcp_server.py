@@ -5,9 +5,27 @@ Reference: External MCP Server Registration Plan
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr
+
+from .mcp_connector import ConnectorDisplayURL
+
+CONNECTION_TEST_FAILED = "Connector connection test failed."
+TOOL_DISCOVERY_FAILED = "Failed to discover tools."
+
+
+def _mask_connector_error(value: str | None) -> str | None:
+    """Pass through known diagnostics and redact any legacy upstream error."""
+    if not value:
+        return None
+    if value in {CONNECTION_TEST_FAILED, TOOL_DISCOVERY_FAILED}:
+        return value
+    return "Connector operation failed."
+
+
+ConnectorDisplayError = Annotated[str | None, AfterValidator(_mask_connector_error)]
 
 # ============== Enums ==============
 
@@ -41,21 +59,38 @@ class HealthStatusEnum(StrEnum):
 # ============== Credential Schemas ==============
 
 
-class OAuth2Credentials(BaseModel):
+class _ConnectorInput(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+
+class OAuth2Credentials(_ConnectorInput):
     """OAuth2 credential configuration."""
 
-    client_id: str = Field(..., description="OAuth2 client ID")
-    client_secret: str = Field(..., description="OAuth2 client secret")
-    token_url: str = Field(..., description="OAuth2 token endpoint URL")
-    scope: str | None = Field(None, description="OAuth2 scopes")
+    client_id: SecretStr = Field(..., description="OAuth2 client ID")
+    client_secret: SecretStr = Field(..., description="OAuth2 client secret")
+    token_url: SecretStr = Field(..., description="OAuth2 token endpoint URL")
+    scope: SecretStr | None = Field(None, description="OAuth2 scopes")
 
 
-class CredentialsInput(BaseModel):
+class CredentialsInput(_ConnectorInput):
     """Credentials input for server registration."""
 
-    api_key: str | None = Field(None, description="API key for api_key auth")
-    bearer_token: str | None = Field(None, description="Bearer token for bearer_token auth")
+    api_key: SecretStr | None = Field(None, description="API key for api_key auth")
+    bearer_token: SecretStr | None = Field(None, description="Bearer token for bearer_token auth")
     oauth2: OAuth2Credentials | None = Field(None, description="OAuth2 configuration")
+
+    def for_vault(self) -> dict[str, str | dict[str, str]]:
+        """Unwrap only for the credential store, omitting unset fields."""
+        payload: dict[str, str | dict[str, str]] = {}
+        if self.api_key is not None:
+            payload["api_key"] = self.api_key.get_secret_value()
+        if self.bearer_token is not None:
+            payload["bearer_token"] = self.bearer_token.get_secret_value()
+        if self.oauth2 is not None:
+            payload["oauth2"] = {
+                key: value.get_secret_value() for key, value in self.oauth2.model_dump(exclude_none=True).items()
+            }
+        return payload
 
 
 # ============== Tool Schemas ==============
@@ -85,14 +120,14 @@ class ExternalMCPServerToolUpdate(BaseModel):
 # ============== Server Schemas ==============
 
 
-class ExternalMCPServerCreate(BaseModel):
+class ExternalMCPServerCreate(_ConnectorInput):
     """Schema for creating a new external MCP server."""
 
     name: str = Field(..., min_length=1, max_length=255, description="Unique server name (slug)")
     display_name: str = Field(..., min_length=1, max_length=255, description="Display name")
     description: str | None = Field(None, description="Server description")
     icon: str | None = Field(None, max_length=500, description="URL to server icon")
-    base_url: str = Field(..., description="Base URL of the MCP server")
+    base_url: str = Field(..., repr=False, description="Base URL of the MCP server")
     transport: TransportTypeEnum = Field(TransportTypeEnum.SSE, description="Transport protocol")
     auth_type: AuthTypeEnum = Field(AuthTypeEnum.NONE, description="Authentication type")
     credentials: CredentialsInput | None = Field(None, description="Credentials (stored securely)")
@@ -118,13 +153,13 @@ class ExternalMCPServerCreate(BaseModel):
     )
 
 
-class ExternalMCPServerUpdate(BaseModel):
+class ExternalMCPServerUpdate(_ConnectorInput):
     """Schema for updating an external MCP server."""
 
     display_name: str | None = Field(None, min_length=1, max_length=255)
     description: str | None = None
     icon: str | None = Field(None, max_length=500)
-    base_url: str | None = None
+    base_url: str | None = Field(None, repr=False)
     transport: TransportTypeEnum | None = None
     auth_type: AuthTypeEnum | None = None
     credentials: CredentialsInput | None = Field(None, description="New credentials (updates securely)")
@@ -142,16 +177,17 @@ class ExternalMCPServerResponse(BaseModel):
     display_name: str
     description: str | None = None
     icon: str | None = None
-    base_url: str
+    base_url: ConnectorDisplayURL
     transport: TransportTypeEnum
     auth_type: AuthTypeEnum
+    has_credentials: bool = Field(False, description="Whether backend credentials are configured")
     tool_prefix: str | None = None
     enabled: bool = True
     is_platform: bool = False
     health_status: HealthStatusEnum = HealthStatusEnum.UNKNOWN
     last_health_check: datetime | None = None
     last_sync_at: datetime | None = None
-    sync_error: str | None = None
+    sync_error: ConnectorDisplayError = None
     tenant_id: str | None = None
     environment: str | None = "dev"
     gateway_instance_id: UUID | None = None
@@ -171,7 +207,7 @@ class TenantMCPServerResponse(BaseModel):
     display_name: str
     description: str | None = None
     icon: str | None = None
-    base_url: str
+    base_url: ConnectorDisplayURL
     transport: TransportTypeEnum
     auth_type: AuthTypeEnum
     has_credentials: bool = False
@@ -181,7 +217,7 @@ class TenantMCPServerResponse(BaseModel):
     health_status: HealthStatusEnum = HealthStatusEnum.UNKNOWN
     last_health_check: datetime | None = None
     last_sync_at: datetime | None = None
-    sync_error: str | None = None
+    sync_error: ConnectorDisplayError = None
     environment: str | None = "dev"
     gateway_instance_id: UUID | None = None
     tools_count: int = 0
@@ -206,13 +242,13 @@ class TenantMCPServerListResponse(BaseModel):
     page_size: int
 
 
-class TenantMCPServerCreate(BaseModel):
+class TenantMCPServerCreate(_ConnectorInput):
     """Schema for tenant self-service MCP server registration."""
 
     display_name: str = Field(..., min_length=1, max_length=255, description="Display name")
     description: str | None = Field(None, description="Server description")
     icon: str | None = Field(None, max_length=500, description="URL to server icon")
-    base_url: str = Field(..., description="Base URL of the MCP server")
+    base_url: str = Field(..., repr=False, description="Base URL of the MCP server")
     transport: TransportTypeEnum = Field(TransportTypeEnum.SSE, description="Transport protocol")
     auth_type: AuthTypeEnum = Field(AuthTypeEnum.NONE, description="Authentication type")
     credentials: CredentialsInput | None = Field(None, description="Credentials (stored securely)")
@@ -236,13 +272,13 @@ class TenantMCPServerCreate(BaseModel):
     )
 
 
-class TenantMCPServerUpdate(BaseModel):
+class TenantMCPServerUpdate(_ConnectorInput):
     """Schema for updating a tenant-scoped MCP server."""
 
     display_name: str | None = Field(None, min_length=1, max_length=255)
     description: str | None = None
     icon: str | None = Field(None, max_length=500)
-    base_url: str | None = None
+    base_url: str | None = Field(None, repr=False)
     transport: TransportTypeEnum | None = None
     auth_type: AuthTypeEnum | None = None
     credentials: CredentialsInput | None = Field(None, description="New credentials (stored securely)")

@@ -47,7 +47,7 @@ export function useDeployEvents({
           id: `${deploymentId}-${event.payload.seq}`,
           deployment_id: deploymentId,
           tenant_id: event.tenant_id,
-          seq: (event.payload.seq as number) || existing.logs.length,
+          seq: (event.payload.seq as number | undefined) ?? existing.logs.length,
           level: (event.payload.level as DeploymentLog['level']) || 'info',
           step: event.payload.step as string | undefined,
           message: (event.payload.message as string) || '',

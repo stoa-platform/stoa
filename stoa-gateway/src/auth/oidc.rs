@@ -277,6 +277,13 @@ impl OidcProvider {
         &self.config.audience
     }
 
+    #[cfg(test)]
+    pub(super) async fn cache_test_jwks(&self, jwks: Jwks) {
+        self.jwks_cache
+            .insert(self.config.issuer_url.clone(), Arc::new(jwks))
+            .await;
+    }
+
     /// Fetch OIDC configuration (with caching).
     #[instrument(name = "auth.oidc.discovery", skip_all, fields(otel.kind = "client", cache_hit))]
     pub async fn get_config(&self) -> Result<Arc<OidcConfig>, OidcError> {
@@ -310,14 +317,10 @@ impl OidcProvider {
             .await
             .map_err(|e| OidcError::ConfigFetchError(e.to_string()))?;
 
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            error!(status = %status, body = %body, "Failed to fetch OIDC config");
-            return Err(OidcError::ConfigFetchError(format!(
-                "HTTP {}: {}",
-                status, body
-            )));
+        let status = response.status();
+        if !status.is_success() {
+            error!(status = %status, "Failed to fetch OIDC config");
+            return Err(OidcError::ConfigFetchError(format!("HTTP {status}")));
         }
 
         let config: OidcConfig = response
@@ -348,7 +351,16 @@ impl OidcProvider {
     /// Fetch JWKS (with caching).
     #[instrument(name = "auth.oidc.jwks_fetch", skip_all, fields(otel.kind = "client", cache_hit))]
     pub async fn get_jwks(&self) -> Result<Arc<Jwks>, OidcError> {
-        // First, get the OIDC config to find JWKS URI
+        // Consult issuer-scoped keys before discovery: metadata may expire first.
+        // Moka enforces the original TTL; an outage never extends key validity.
+        let cache_key = self.config.issuer_url.clone();
+        if let Some(jwks) = self.jwks_cache.get(&cache_key).await {
+            tracing::Span::current().record("cache_hit", true);
+            debug!("JWKS cache hit");
+            return Ok(jwks);
+        }
+        tracing::Span::current().record("cache_hit", false);
+
         let oidc_config = self.get_config().await?;
         // Rewrite JWKS URI host to internal URL when configured.
         // The discovery doc from internal Keycloak returns the external host in jwks_uri;
@@ -357,14 +369,6 @@ impl OidcProvider {
             Some(internal) => rewrite_base(&oidc_config.jwks_uri, internal),
             None => oidc_config.jwks_uri.clone(),
         };
-
-        // Try cache first
-        if let Some(jwks) = self.jwks_cache.get(&jwks_uri).await {
-            tracing::Span::current().record("cache_hit", true);
-            debug!("JWKS cache hit");
-            return Ok(jwks);
-        }
-        tracing::Span::current().record("cache_hit", false);
 
         info!(url = %jwks_uri, "Fetching JWKS");
 
@@ -375,14 +379,10 @@ impl OidcProvider {
             .await
             .map_err(|e| OidcError::JwksFetchError(e.to_string()))?;
 
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            error!(status = %status, body = %body, "Failed to fetch JWKS");
-            return Err(OidcError::JwksFetchError(format!(
-                "HTTP {}: {}",
-                status, body
-            )));
+        let status = response.status();
+        if !status.is_success() {
+            error!(status = %status, "Failed to fetch JWKS");
+            return Err(OidcError::JwksFetchError(format!("HTTP {status}")));
         }
 
         let jwks: Jwks = response
@@ -393,7 +393,7 @@ impl OidcProvider {
         info!(key_count = jwks.keys.len(), "JWKS fetched and cached");
 
         let jwks = Arc::new(jwks);
-        self.jwks_cache.insert(jwks_uri.clone(), jwks.clone()).await;
+        self.jwks_cache.insert(cache_key, jwks.clone()).await;
 
         Ok(jwks)
     }
@@ -437,6 +437,178 @@ impl OidcProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    include!("../../tests/fixtures/signing.rs");
+
+    async fn degraded_mode_fixture(
+        ttl: Duration,
+    ) -> (Arc<OidcProvider>, wiremock::MockServer, String) {
+        let server = wiremock::MockServer::start().await;
+        let provider = Arc::new(OidcProvider::new(OidcProviderConfig {
+            issuer_url: server.uri(),
+            jwks_cache_ttl: ttl,
+            http_timeout: Duration::from_secs(1),
+            ..OidcProviderConfig::default()
+        }));
+        serve_identity(&server).await;
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+        header.kid = Some("test-key".into());
+        let token = jsonwebtoken::encode(
+            &header,
+            &serde_json::json!({
+                "sub": "user", "tenant_id": "tenant-a", "iss": server.uri(),
+                "aud": "stoa-mcp", "iat": chrono::Utc::now().timestamp(),
+                "exp": chrono::Utc::now().timestamp() + 300
+            }),
+            &jsonwebtoken::EncodingKey::from_rsa_pem(TEST_PEM.as_bytes()).unwrap(),
+        )
+        .unwrap();
+        (provider, server, token)
+    }
+
+    async fn serve_identity(server: &wiremock::MockServer) {
+        use wiremock::{matchers::path, Mock, ResponseTemplate};
+        Mock::given(path("/.well-known/openid-configuration"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "issuer": server.uri(), "authorization_endpoint": server.uri(),
+                "token_endpoint": server.uri(), "jwks_uri": format!("{}/jwks", server.uri())
+            })))
+            .mount(server)
+            .await;
+        Mock::given(path("/jwks"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "keys": [{"kty":"RSA", "kid":"test-key", "use":"sig", "alg":"RS256",
+                          "n":TEST_N, "e":"AQAB"}]
+            })))
+            .mount(server)
+            .await;
+    }
+
+    const FAILURE_BODY: &str = "synthetic-upstream-response";
+
+    async fn identity_down(server: &wiremock::MockServer) {
+        server.reset().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(503).set_body_string(FAILURE_BODY))
+            .mount(server)
+            .await;
+    }
+
+    async fn assert_failure_omits_body<T: std::fmt::Debug>(
+        fetch: impl std::future::Future<Output = Result<T, OidcError>>,
+        operation: &str,
+    ) -> OidcError {
+        use crate::control_plane::tool_proxy::tests::LogBuffer;
+
+        // Keep callsite registration independent of parallel tests without a subscriber.
+        let _quiet = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+        let logs = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(logs.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let err = fetch.await.unwrap_err();
+
+        let bytes = logs.0.lock();
+        let traces = String::from_utf8_lossy(&bytes);
+        assert!(traces.contains(operation));
+        assert!(traces.contains("status=503"));
+        assert!(!traces.contains(FAILURE_BODY));
+        let message = err.to_string();
+        assert!(message.contains(operation));
+        assert!(message.contains("HTTP 503"));
+        assert!(!message.contains(FAILURE_BODY));
+        err
+    }
+
+    #[tokio::test]
+    async fn regression_oidc_discovery_failure_omits_response_body() {
+        let (provider, server, _) = degraded_mode_fixture(Duration::from_secs(300)).await;
+        identity_down(&server).await;
+        let err =
+            assert_failure_omits_body(provider.get_config(), "Failed to fetch OIDC config").await;
+        assert!(matches!(err, OidcError::ConfigFetchError(_)));
+    }
+
+    #[tokio::test]
+    async fn regression_jwks_failure_omits_response_body() {
+        let (provider, server, _) = degraded_mode_fixture(Duration::from_secs(300)).await;
+        provider.get_config().await.expect("cache discovery");
+        identity_down(&server).await;
+        let err = assert_failure_omits_body(provider.get_jwks(), "Failed to fetch JWKS").await;
+        assert!(matches!(err, OidcError::JwksFetchError(_)));
+    }
+
+    #[tokio::test]
+    async fn regression_degraded_mode_valid_keys_survive_discovery_outage() {
+        let (provider, server, token) = degraded_mode_fixture(Duration::from_secs(300)).await;
+        let validator = super::super::jwt::JwtValidator::new(provider.clone());
+        validator
+            .validate(&token)
+            .await
+            .expect("valid signed token");
+        identity_down(&server).await;
+        // Discovery can expire before JWKS because it was fetched first.
+        provider.oidc_config_cache.invalidate_all();
+        validator
+            .validate(&token)
+            .await
+            .expect("valid signed token");
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        let (signed, signature) = token.rsplit_once('.').unwrap();
+        let replacement = if signature.starts_with('A') { "B" } else { "A" };
+        let invalid = format!("{signed}.{replacement}{}", &signature[1..]);
+        assert!(matches!(
+            validator.validate(&invalid).await,
+            Err(super::super::jwt::JwtError::InvalidSignature)
+        ));
+        assert!(matches!(
+            provider.get_key("unknown").await,
+            Err(OidcError::KeyNotFound { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn regression_degraded_mode_expired_keys_deny_during_outage() {
+        let (provider, server, token) = degraded_mode_fixture(Duration::from_secs(1)).await;
+        let validator = super::super::jwt::JwtValidator::new(provider);
+        validator
+            .validate(&token)
+            .await
+            .expect("valid signed token");
+        identity_down(&server).await;
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        for _ in 0..2 {
+            assert!(matches!(
+                validator.validate(&token).await,
+                Err(super::super::jwt::JwtError::OidcError(_))
+            ));
+        }
+        assert!(!server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn regression_degraded_mode_recovers_after_provider_returns() {
+        let (provider, server, token) = degraded_mode_fixture(Duration::from_secs(1)).await;
+        let validator = super::super::jwt::JwtValidator::new(provider);
+        validator
+            .validate(&token)
+            .await
+            .expect("valid signed token");
+        identity_down(&server).await;
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert!(validator.validate(&token).await.is_err());
+        server.reset().await;
+        serve_identity(&server).await;
+        validator
+            .validate(&token)
+            .await
+            .expect("valid signed token");
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
 
     #[test]
     fn test_jwk_is_rsa() {

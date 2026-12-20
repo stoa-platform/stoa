@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiProxyConfig {
-    /// Master switch: enable the `/apis/{backend}/*` proxy router.
+    /// Master switch: enable the `/proxy/{backend}/*` proxy router.
     /// Env: STOA_API_PROXY__ENABLED
     #[serde(default)]
     pub enabled: bool,
@@ -72,10 +72,41 @@ pub struct ProxyBackendConfig {
     #[serde(default)]
     pub fallback_direct: bool,
 
-    /// Allowed path prefixes (empty = allow all paths).
+    /// Access requirement: any one of these exact `scope` values is enough.
+    /// Empty lists on a non-public backend mean the request is refused.
+    #[serde(default, deserialize_with = "super::deserializers::string_list")]
+    pub required_scopes: Vec<String>,
+
+    /// Access requirement: any one of these exact realm roles is enough.
+    #[serde(default, deserialize_with = "super::deserializers::string_list")]
+    pub required_roles: Vec<String>,
+
+    /// Explicitly public backend: the only case served without an identity.
+    #[serde(default)]
+    pub public: bool,
+
+    /// Non-empty segment prefixes must start with `/`; trailing slashes are ignored.
+    /// Empty list, empty prefix, or root prefix impose no prefix restriction.
     /// Security: prevents proxy abuse by restricting accessible paths.
     #[serde(default)]
     pub allowed_paths: Vec<String>,
+}
+
+impl ProxyBackendConfig {
+    /// Load-time consistency of the access settings. A public backend serves
+    /// callers without identity, so it must not carry a service credential
+    /// (`auth_type: none`) and must not declare required scopes or roles.
+    pub fn access_conflict(&self) -> Option<&'static str> {
+        if !self.public {
+            None
+        } else if !self.auth_type.eq_ignore_ascii_case("none") {
+            Some("public backend requires auth_type none (no service credential)")
+        } else if !self.required_scopes.is_empty() || !self.required_roles.is_empty() {
+            Some("public backend cannot declare required_scopes or required_roles")
+        } else {
+            None
+        }
+    }
 }
 
 fn default_api_proxy_require_auth() -> bool {

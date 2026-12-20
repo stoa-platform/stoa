@@ -14,5 +14,6 @@
 //! 4. SSE handler proceeds or returns 403
 
 pub mod opa;
+pub(crate) mod source_rights;
 
 pub use opa::{PolicyDecision, PolicyEngine, PolicyEngineConfig, PolicyInput};

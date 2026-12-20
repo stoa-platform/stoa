@@ -2,7 +2,8 @@ name: Regression Guard
 
 on:
   pull_request:
-    types: [opened, synchronize]
+    types: [opened, synchronize, edited]
+  merge_group:
 
 permissions:
   contents: read
@@ -23,8 +24,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
+
+          # File de merge : la garde a déjà été évaluée sur la PR.
+          if [ "$EVENT_NAME" = "merge_group" ]; then
+            echo "merge_group — check already enforced on the pull request"
+            echo "is_fix=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           # --- Label bypass: skip-regression ---
           LABELS=$(gh pr view "$PR_NUMBER" --json labels -q '.labels[].name' 2>/dev/null || echo "")
@@ -35,8 +45,14 @@ jobs:
           fi
 
           # Detect if this PR is a bug fix
-          PR_TITLE="${{ github.event.pull_request.title }}"
-          PR_BODY=$(gh pr view "$PR_NUMBER" --json body -q '.body' 2>/dev/null || echo "")
+          if ! PR_TITLE=$(gh pr view "$PR_NUMBER" --json title -q '.title'); then
+            echo "::error::Failed to read PR title via gh pr view (PR #${PR_NUMBER})"
+            exit 1
+          fi
+          if ! PR_BODY=$(gh pr view "$PR_NUMBER" --json body -q '.body'); then
+            echo "::error::Failed to read PR body via gh pr view (PR #${PR_NUMBER})"
+            exit 1
+          fi
 
           IS_FIX="false"
 
@@ -63,7 +79,7 @@ jobs:
           echo "is_fix=true" >> "$GITHUB_OUTPUT"
 
           # --- Docs-only bypass: fix() PRs that only touch docs/config ---
-          CODE_CHANGES=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" 2>/dev/null \
+          CODE_CHANGES=$(git diff --name-only "origin/${BASE_REF}...HEAD" 2>/dev/null \
             | grep -vE '\.(md|yml|yaml|json|toml)$' \
             | grep -vE '^\.claude/' \
             | grep -vE '^\.github/' \
@@ -75,7 +91,7 @@ jobs:
           fi
 
           # Get changed files in this PR
-          CHANGED_FILES=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" 2>/dev/null || git diff --name-only HEAD~1)
+          CHANGED_FILES=$(git diff --name-only "origin/${BASE_REF}...HEAD" 2>/dev/null || git diff --name-only HEAD~1)
 
           # Check if any regression test was added/modified
           HAS_REGRESSION="false"
@@ -99,7 +115,7 @@ jobs:
 
           # Rust regression tests (inline, detected via diff content)
           if echo "$CHANGED_FILES" | grep -qE '\.rs$'; then
-            RUST_MATCHES=$(git diff "origin/${{ github.base_ref }}...HEAD" -- '*.rs' 2>/dev/null | grep -cE '^\+.*fn regression_' || true)
+            RUST_MATCHES=$(git diff "origin/${BASE_REF}...HEAD" -- '*.rs' 2>/dev/null | grep -cE '^\+.*fn regression_' || true)
             if [ "${RUST_MATCHES:-0}" -gt 0 ]; then
               HAS_REGRESSION="true"
               echo "Found Rust regression test"
@@ -110,7 +126,7 @@ jobs:
           # either a new test func explicitly named TestRegression*, or a
           # comment of the form `// regression for CAB-XXXX` next to a test.
           if echo "$CHANGED_FILES" | grep -qE '_test\.go$'; then
-            GO_MATCHES=$(git diff "origin/${{ github.base_ref }}...HEAD" -- '*_test.go' 2>/dev/null \
+            GO_MATCHES=$(git diff "origin/${BASE_REF}...HEAD" -- '*_test.go' 2>/dev/null \
               | grep -cE '^\+.*(func TestRegression|// [Rr]egression for CAB-|// [Rr]egression test for CAB-)' || true)
             if [ "${GO_MATCHES:-0}" -gt 0 ]; then
               HAS_REGRESSION="true"
@@ -120,7 +136,7 @@ jobs:
 
           # E2E regression-tagged scenarios
           if echo "$CHANGED_FILES" | grep -qE '\.feature$'; then
-            E2E_MATCHES=$(git diff "origin/${{ github.base_ref }}...HEAD" -- '*.feature' 2>/dev/null | grep -cE '^\+.*@regression' || true)
+            E2E_MATCHES=$(git diff "origin/${BASE_REF}...HEAD" -- '*.feature' 2>/dev/null | grep -cE '^\+.*@regression' || true)
             if [ "${E2E_MATCHES:-0}" -gt 0 ]; then
               HAS_REGRESSION="true"
               echo "Found E2E regression scenario"

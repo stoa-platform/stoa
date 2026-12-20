@@ -9,12 +9,14 @@ import type {
   MarketplaceStats,
 } from '../types';
 
+const MAX_CATALOG_PAGES = 50;
+
 function apiToMarketplaceItem(api: API): MarketplaceItem {
   return {
     id: `api-${api.id}`,
     type: 'api',
     name: api.name,
-    displayName: api.name,
+    displayName: api.displayName || api.name,
     description: api.description || '',
     category: api.category || 'uncategorized',
     tags: api.tags || [],
@@ -53,7 +55,8 @@ function applyFilters(items: MarketplaceItem[], filters: MarketplaceFilters): Ma
         item.name.toLowerCase().includes(q) ||
         item.displayName.toLowerCase().includes(q) ||
         item.description.toLowerCase().includes(q) ||
-        item.tags.some((t) => t.toLowerCase().includes(q))
+        item.tags.some((t) => t.toLowerCase().includes(q)) ||
+        item.mcpServer?.tools?.some((tool) => tool.name.toLowerCase().includes(q))
     );
   }
 
@@ -63,6 +66,10 @@ function applyFilters(items: MarketplaceItem[], filters: MarketplaceFilters): Ma
 
   if (filters.category) {
     filtered = filtered.filter((item) => item.category === filters.category);
+  }
+
+  if (filters.audience) {
+    filtered = filtered.filter((item) => item.api?.audience === filters.audience);
   }
 
   if (filters.status) {
@@ -101,17 +108,39 @@ function extractCategories(items: MarketplaceItem[]): MarketplaceCategory[] {
     .sort((a, b) => b.count - a.count);
 }
 
+function logMarketplaceError(context: string, error: unknown): void {
+  const status =
+    typeof error === 'object' && error !== null
+      ? ((error as { response?: { status?: unknown }; status?: unknown }).response?.status ??
+        (error as { status?: unknown }).status)
+      : undefined;
+  if (typeof status === 'number') {
+    console.error(context, status);
+  } else {
+    console.error(context);
+  }
+}
+
 export const marketplaceService = {
   getItems: async (
     filters?: MarketplaceFilters
   ): Promise<{ items: MarketplaceItem[]; total: number; stats: MarketplaceStats }> => {
     try {
+      const catalogPageSize = 100;
       const [apisResult, servers] = await Promise.all([
-        apiCatalogService.listAPIs({ page: 1, pageSize: 100 }),
+        apiCatalogService.listAPIs({ page: 1, pageSize: catalogPageSize }),
         mcpServersService.getServers(),
       ]);
 
       const apiItems = apisResult.items.map(apiToMarketplaceItem);
+      const lastPage =
+        apiItems.length === 0 ? 1 : Math.min(apisResult.totalPages, MAX_CATALOG_PAGES);
+      for (let page = 2; page <= lastPage; page++) {
+        const result = await apiCatalogService.listAPIs({ page, pageSize: catalogPageSize });
+        if (result.items.length === 0) break;
+        apiItems.push(...result.items.map(apiToMarketplaceItem));
+      }
+
       const serverItems = servers.map(mcpServerToMarketplaceItem);
       const allItems = [...apiItems, ...serverItems];
 
@@ -142,12 +171,8 @@ export const marketplaceService = {
 
       return { items: paginated, total: filtered.length, stats };
     } catch (error) {
-      console.error('Failed to fetch marketplace items:', error);
-      return {
-        items: [],
-        total: 0,
-        stats: { totalAPIs: 0, totalMCPServers: 0, totalItems: 0, categories: [] },
-      };
+      logMarketplaceError('Failed to fetch marketplace items', error);
+      throw error;
     }
   },
 
@@ -169,7 +194,7 @@ export const marketplaceService = {
 
       return [...apiItems, ...serverItems];
     } catch (error) {
-      console.error('Failed to fetch featured items:', error);
+      logMarketplaceError('Failed to fetch featured items', error);
       return [];
     }
   },

@@ -38,15 +38,34 @@ export function useEvents({ tenantId, eventTypes, onEvent, enabled = true }: Use
   const handleEvent = useCallback(
     (event: SseEvent) => {
       try {
-        const parsed: unknown = JSON.parse(event.data);
+        let parsed: unknown = JSON.parse(event.data);
+        if (
+          event.event === 'deploy-progress' &&
+          parsed !== null &&
+          typeof parsed === 'object' &&
+          !('type' in parsed) &&
+          'tenant_id' in parsed &&
+          parsed.tenant_id === tenantId &&
+          'deployment_id' in parsed &&
+          typeof parsed.deployment_id === 'string' &&
+          'seq' in parsed &&
+          typeof parsed.seq === 'number'
+        ) {
+          parsed = {
+            type: event.event,
+            id: event.id || `${parsed.deployment_id}-${parsed.seq}`,
+            tenant_id: tenantId,
+            timestamp: new Date().toISOString(),
+            payload: parsed,
+          };
+        }
+
         // P2-8: minimal type guard. We only vouch for `type: string`; the
         // caller's `onEvent` is invoked only for whitelisted event types,
         // so an unknown payload shape can't propagate past this boundary.
         if (!isValidEvent(parsed)) {
           if (import.meta.env.DEV) {
-            // P2-9: gate residual diagnostic behind DEV to avoid leaking
-            // parser state to end-user browser consoles in prod.
-            console.warn('SSE: dropped event with unexpected shape', parsed);
+            console.warn('SSE: dropped event with unexpected shape');
           }
           return;
         }
@@ -80,12 +99,12 @@ export function useEvents({ tenantId, eventTypes, onEvent, enabled = true }: Use
           default:
             // Unknown event type — drop silently (or log in DEV).
             if (import.meta.env.DEV) {
-              console.warn('SSE: dropped unknown event type', parsed.type);
+              console.warn('SSE: dropped unknown event type');
             }
         }
-      } catch (error) {
+      } catch {
         // P2-9: parse failure is diagnostic only, silence in prod.
-        if (import.meta.env.DEV) console.error('Failed to parse event:', error);
+        if (import.meta.env.DEV) console.error('Failed to parse event');
       }
     },
     [queryClient, tenantId, onEvent]

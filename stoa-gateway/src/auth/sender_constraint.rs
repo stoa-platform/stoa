@@ -41,14 +41,13 @@ fn is_bypass_path(path: &str) -> bool {
         "/mcp/ws",
         "/mcp/tools/",
         "/mcp/v1/",
-        "/health",
-        "/ready",
-        "/metrics",
         "/admin/",
     ];
     const BYPASS_EXACT: &[&str] = &["/mcp", "/mcp/capabilities", "/mcp/health"];
 
-    BYPASS_PREFIXES.iter().any(|p| path.starts_with(p)) || BYPASS_EXACT.contains(&path)
+    crate::is_infrastructure_path(path)
+        || BYPASS_PREFIXES.iter().any(|p| path.starts_with(p))
+        || BYPASS_EXACT.contains(&path)
 }
 
 // =============================================================================
@@ -158,7 +157,11 @@ pub async fn sender_constraint_middleware(
         return Ok(next.run(request).await);
     };
 
-    let tenant = user.tenant_id.as_deref().unwrap_or("unknown");
+    let tenant =
+        super::tenant::require_tenant(&user.claims).map_err(|_| SenderConstraintError {
+            error: "TENANT_REQUIRED".to_string(),
+            detail: "tenant_required".to_string(),
+        })?;
     let cnf = user.claims.cnf.as_ref();
 
     // Check DPoP binding
@@ -324,6 +327,8 @@ mod tests {
 
     fn sample_claims(cnf: Option<CnfClaim>) -> Claims {
         Claims {
+            acr: None,
+            amr: None,
             sub: "user-123".to_string(),
             exp: Utc::now().timestamp() + 3600,
             iat: Utc::now().timestamp(),
@@ -336,6 +341,7 @@ mod tests {
             name: Some("John Doe".to_string()),
             given_name: Some("John".to_string()),
             family_name: Some("Doe".to_string()),
+            legacy_tenant: None,
             tenant: Some("acme".to_string()),
             realm_access: Some(RealmAccess {
                 roles: vec!["tenant-admin".to_string()],
@@ -344,6 +350,7 @@ mod tests {
             sid: None,
             typ: None,
             scope: Some("openid stoa:write".to_string()),
+            scp: None,
             cnf,
             sub_account_id: None,
             master_account_id: None,
@@ -595,6 +602,58 @@ mod tests {
             .unwrap();
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn regression_only_exact_infrastructure_paths_skip_sender_constraint() {
+        let app =
+            Router::new()
+                .fallback(|| async { StatusCode::OK })
+                .layer(axum::middleware::from_fn(|req, next| {
+                    sender_constraint_middleware(enabled_config(true, false), req, next)
+                }));
+        let get = |uri: &'static str| {
+            let request = Request::get(uri)
+                .extension(make_user(None))
+                .body(Body::empty())
+                .unwrap();
+            app.clone().oneshot(request)
+        };
+
+        for uri in [
+            "/health",
+            "/health/live",
+            "/health/ready",
+            "/ready",
+            "/metrics",
+        ] {
+            assert_eq!(get(uri).await.unwrap().status(), StatusCode::OK, "{uri}");
+        }
+        for uri in [
+            "/healthz",
+            "/health-x/api",
+            "/readyz",
+            "/metrics2",
+            "/Healthz",
+            "/HEALTH-x/api",
+            "/ReadyZ",
+            "/Metrics2",
+            "/health%7A",
+            "/health%2Dx/api",
+            "/ready%7a",
+            "/metrics%32",
+            "/health/Live",
+            "/health%2Flive",
+            "/health/%72eady",
+            "/%72eady",
+            "/%6Detrics",
+        ] {
+            assert_eq!(
+                get(uri).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED,
+                "{uri}"
+            );
+        }
     }
 
     #[tokio::test]

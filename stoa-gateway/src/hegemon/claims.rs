@@ -114,7 +114,7 @@ struct ErrorResponse {
 // ClaimTracker
 // =============================================================================
 
-/// Stale timeout: claims without heartbeat for 2 hours are considered stale.
+/// Claims become stale after more than two hours without a heartbeat.
 const STALE_TIMEOUT_SECS: u64 = 2 * 60 * 60; // 2 hours
 
 /// In-memory claim tracker for MEGA phase coordination.
@@ -277,7 +277,7 @@ fn claim_key(mega_id: &str, phase_id: u32) -> String {
 }
 
 fn is_stale(entry: &ClaimEntry, now: Instant) -> bool {
-    now.duration_since(entry.last_heartbeat).as_secs() > STALE_TIMEOUT_SECS
+    now.duration_since(entry.last_heartbeat) > std::time::Duration::from_secs(STALE_TIMEOUT_SECS)
 }
 
 fn to_summary(entry: &ClaimEntry, now: Instant) -> ClaimSummary {
@@ -728,6 +728,22 @@ mod tests {
             completed: false,
         };
         assert!(is_stale(&old_entry, now));
+    }
+
+    #[test]
+    fn regression_claim_stale_subsecond_boundary() {
+        use std::time::Duration;
+
+        let tracker = ClaimTracker::new();
+        tracker.reserve("example", 1, "owner", "host").unwrap();
+        let claims = tracker.claims.read();
+        let entry = &claims[&claim_key("example", 1)];
+        let boundary = entry.last_heartbeat + Duration::from_secs(STALE_TIMEOUT_SECS);
+        let millisecond = Duration::from_millis(1);
+
+        assert!(!is_stale(entry, boundary - millisecond));
+        assert!(!is_stale(entry, boundary));
+        assert!(is_stale(entry, boundary + millisecond));
     }
 
     #[test]

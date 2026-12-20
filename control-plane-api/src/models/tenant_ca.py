@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
 
 from src.database import Base
+from src.tenant_id import MAX_TENANT_ID_LENGTH
 
 
 class TenantCA(Base):
@@ -20,7 +21,7 @@ class TenantCA(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid_mod.uuid4)
     tenant_id = Column(
-        String(64),
+        String(MAX_TENANT_ID_LENGTH),
         ForeignKey("tenants.id", ondelete="CASCADE"),
         nullable=False,
         unique=True,

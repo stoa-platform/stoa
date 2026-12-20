@@ -13,7 +13,6 @@ description = "Allowlist for false positives"
 paths = [
   '''scripts/e2e/.*''',
   '''.*\.example''',
-  '''tests/.*''',
   # Docker compose main files (env var defaults for local dev only)
   '''deploy/docker-compose/docker-compose\.yml''',
   '''deploy/docker-compose/docker-compose\..*\.yml''',
@@ -51,7 +50,7 @@ paths = [
   '''control-plane-ui/src/lib/__tests__/crypto\.test\.ts''',
   # UI component test fixtures — mock PEM keys for certificate wizard tests
   '''control-plane-ui/src/components/__tests__/CertificateGenerationWizard\.test\.tsx''',
-  # Gateway secrets detection plugin — inline test fixtures with fake secrets (CAB-1936)
+  # Gateway secrets detection plugin — inline test fixtures with fake secrets
   '''stoa-gateway/src/plugin/builtin/secrets_detection\.rs''',
   # Vault local dev init script — env var defaults for quickstart (not real secrets)
   '''deploy/local/vault/init-vault-local\.sh''',
@@ -64,28 +63,20 @@ paths = [
   # Ops scripts (vault credential verification, infra fixes, VPS inventory)
   '''scripts/ops/.*''',
   '''scripts/verify-vault-db-credentials\.sh''',
-  '''scripts/cab-964-infra-fix\.sh''',
-  # Demo scripts (smoke tests, live demos with dev credentials)
-  '''scripts/demo/.*''',
-  # Traffic scripts (arena benchmarks with VPS IPs)
-  '''scripts/traffic/.*''',
-  # Helm chart templates (use {{ .Values }} not real secrets)
-  '''charts/.*''',
+  '''scripts/cab-[0-9]+-infra-fix\.sh''',
   # Internal documentation (curl examples with default creds, IPs, JWT examples)
   '''docs/ibm/.*''',
   '''docs/runbooks/.*''',
   '''docs/guides/.*''',
   '''docs/MCP-CLAUDEAI-INTEGRATION\.md''',
   '''docs/PORTAL\.md''',
-  # Audit HTML reports (contain shell password patterns in Playwright traces)
-  '''docs/audits/.*''',
   # Demo POC scripts (one-off demo with dev creds)
-  '''demo/.*''',
+  '''^demo/[^/]+$''',
   # State files (contain IP references in text, not actual secrets)
   '''memory\.md''',
   '''plan\.md''',
   # Root README (historical example URLs)
-  '''README\.md''',
+  '''^README\.md$''',
 ]
 
 regexes = [
@@ -112,13 +103,15 @@ commits = [
   "4e9b396296cc68dbff36a3f90b95014d4365bdd1",  # Historical ansible playbook db_password comment
   "ef2e357f4fab1ec2011cb0583d8d1f78604546fa",  # Historical ansible playbook db_password comment (dup)
   "64b5c3c76c34e746d43ff76ba6ba97ab9245b849",  # E2E deploy script curl-auth-header false positive (test key "not-a-real-key")
-  # Historical files deleted in OpSec purge (CAB-2057) — commits remain in git history
+  # Historical files deleted in OpSec purge — commits remain in git history
   "7ece421e32d821291575e7068e848f66b73cc218",  # ansible/roles/webmethods/README.md default password (file deleted)
   "b7d4d189d0c6e30cadea16eab28cf207ced38045",  # docs/ibm/webmethods-gateway-api.md curl-auth-user examples (file deleted)
   "24565ac9cf1d3c8e704dd4c21ca69deb2482d194",  # README.md historical example URL with auth header
   "502e1488",                                     # deploy/vps/webmethods/README.md infrastructure IPs (file deleted)
   # memory-archive.md introduced then deleted in same branch (CLAUDE.md refacto) — financial-data = internal API cost logs (€0.05-0.12 Council S3 runs), not secrets
   "a2c47bd775d96300db43459abcf4f0869dc1d04e",     # refactor: nuke .claude/rules/ (memory-archive.md added here)
+  # OPERATOR.md financial-data false positive on wording later rephrased
+  "98be6fcc9f7572453a8ef4c8e6515c81b5e16111",
 ]
 
 # Rules to modify or disable
@@ -151,7 +144,6 @@ allowlist = { regexes = [
   '''example''',
 ], paths = [
   '''.github/workflows/.*''',
-  '''tests/.*''',
   '''.claude/hooks/.*''',
   '''deploy/secrets/.*\.template''',
   '''deploy/docker-compose/.*''',
@@ -159,7 +151,7 @@ allowlist = { regexes = [
   '''deploy/demo-tenants/.*''',
   '''deploy/observability/.*\.sh''',
   '''scripts/setup-.*''',
-  '''scripts/validate-.*''',
+  '''^scripts/validate-.*''',
 ]}
 
 # Plaintext password in YAML comments (leaks real passwords as documentation)
@@ -176,7 +168,6 @@ allowlist = { regexes = [
   '''Set via''',
 ], paths = [
   '''.claude/hooks/.*''',
-  '''tests/.*''',
 ]}
 
 # bcrypt hashes (often leaked in OpenSearch, htpasswd configs)
@@ -185,12 +176,11 @@ id = "bcrypt-hash"
 description = "Bcrypt hash committed to repository"
 regex = '''\$2[aby]?\$[0-9]+\$[./A-Za-z0-9]{53}'''
 allowlist = { paths = [
-  '''tests/.*''',
   '''stoa-gateway/src/.*\.rs''',  # test fixtures in #[cfg(test)]
 ]}
 
 # ============================================
-# OpSec rules — infrastructure & business intelligence (CAB-2057)
+# OpSec rules — infrastructure & business intelligence
 # ============================================
 
 # STOA VPS infrastructure IPs (OVH, Contabo, Hetzner ranges)
@@ -211,12 +201,12 @@ id = "shell-password-default"
 description = "Shell variable with hardcoded password default"
 regex = '''(?i)(?:PASSWORD|SECRET|TOKEN).*:-[A-Za-z0-9!@#$%^&*_\-]{6,}'''
 allowlist = { paths = [
-  '''tests/.*''',
   '''\.claude/rules/.*\.md''',
-  # Local dev scripts — default values for local Keycloak/gateway (not real secrets)
-  '''scripts/traffic/.*''',
-  '''scripts/demo/.*''',
+  # Local deployment defaults for Keycloak and the gateway
   '''deploy/local/.*''',
+], commits = [
+  # Only the commit that added GH_TOKEN:-$GITHUB_TOKEN. The next commit removed it.
+  "88a2c8c3b8e7f8dee95d8ea09e5ea68f310a8281",
 ]}
 
 # Hardcoded client secrets in scripts
@@ -225,12 +215,8 @@ id = "hardcoded-client-secret"
 description = "Hardcoded OIDC client secret"
 regex = '''(?i)client_secret[=:]["']?[a-z][\w-]{8,}["']?'''
 allowlist = { paths = [
-  '''tests/.*''',
   '''\.claude/rules/.*\.md''',
   '''deploy/demo-federation/keycloak/.*\.json''',
-  # Local dev scripts — dev-only client secrets for local Keycloak
-  '''scripts/traffic/.*''',
-  '''scripts/demo/.*''',
   # API source — client_secret field references in routers/services (not hardcoded values)
   '''control-plane-api/src/routers/.*''',
   '''control-plane-api/src/services/.*''',

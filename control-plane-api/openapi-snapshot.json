@@ -435,6 +435,61 @@
         "title": "APIListItem",
         "type": "object"
       },
+      "APIOpenAPISpecResponse": {
+        "properties": {
+          "format": {
+            "default": "unknown",
+            "enum": [
+              "openapi",
+              "swagger",
+              "unknown"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "git_commit_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Commit Sha"
+          },
+          "git_path": {
+            "title": "Git Path",
+            "type": "string"
+          },
+          "is_authoritative": {
+            "default": false,
+            "title": "Is Authoritative",
+            "type": "boolean"
+          },
+          "source": {
+            "enum": [
+              "git",
+              "db_cache",
+              "generated_fallback"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "spec": {
+            "additionalProperties": true,
+            "title": "Spec",
+            "type": "object"
+          }
+        },
+        "required": [
+          "spec",
+          "source",
+          "git_path"
+        ],
+        "title": "APIOpenAPISpecResponse",
+        "type": "object"
+      },
       "APIResponse": {
         "properties": {
           "audience": {
@@ -1493,6 +1548,1104 @@
         "title": "AdminLogQueryResponse",
         "type": "object"
       },
+      "ApiLifecycleCreateDraftRequest": {
+        "properties": {
+          "backend_url": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Backend Url",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "display_name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Display Name",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "openapi_spec": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Openapi Spec"
+          },
+          "owner_team": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Team"
+          },
+          "spec_reference": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec Reference"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
+          "version": {
+            "default": "1.0.0",
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "display_name",
+          "backend_url"
+        ],
+        "title": "ApiLifecycleCreateDraftRequest",
+        "type": "object"
+      },
+      "ApiLifecycleDeployRequest": {
+        "properties": {
+          "environment": {
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Environment",
+            "type": "string"
+          },
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          },
+          "gateway_instance_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gateway Instance Id"
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "title": "ApiLifecycleDeployRequest",
+        "type": "object"
+      },
+      "ApiLifecycleDeployResponse": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "api_id": {
+            "title": "Api Id",
+            "type": "string"
+          },
+          "deployment_id": {
+            "format": "uuid",
+            "title": "Deployment Id",
+            "type": "string"
+          },
+          "deployment_status": {
+            "title": "Deployment Status",
+            "type": "string"
+          },
+          "environment": {
+            "title": "Environment",
+            "type": "string"
+          },
+          "gateway_instance_id": {
+            "format": "uuid",
+            "title": "Gateway Instance Id",
+            "type": "string"
+          },
+          "lifecycle": {
+            "$ref": "#/components/schemas/ApiLifecycleStateResponse"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "api_id",
+          "environment",
+          "gateway_instance_id",
+          "deployment_id",
+          "deployment_status",
+          "action",
+          "lifecycle"
+        ],
+        "title": "ApiLifecycleDeployResponse",
+        "type": "object"
+      },
+      "ApiLifecycleGatewayDeploymentResponse": {
+        "properties": {
+          "desired_generation": {
+            "title": "Desired Generation",
+            "type": "integer"
+          },
+          "environment": {
+            "title": "Environment",
+            "type": "string"
+          },
+          "gateway_instance_id": {
+            "format": "uuid",
+            "title": "Gateway Instance Id",
+            "type": "string"
+          },
+          "gateway_name": {
+            "title": "Gateway Name",
+            "type": "string"
+          },
+          "gateway_resource_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gateway Resource Id"
+          },
+          "gateway_type": {
+            "title": "Gateway Type",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "last_sync_attempt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sync Attempt"
+          },
+          "last_sync_success": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sync Success"
+          },
+          "policy_sync_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Sync Error"
+          },
+          "policy_sync_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Sync Status"
+          },
+          "public_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Public Url"
+          },
+          "sync_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sync Error"
+          },
+          "sync_status": {
+            "title": "Sync Status",
+            "type": "string"
+          },
+          "sync_steps": {
+            "items": {
+              "$ref": "#/components/schemas/ApiLifecycleSyncStepResponse"
+            },
+            "title": "Sync Steps",
+            "type": "array"
+          },
+          "synced_generation": {
+            "title": "Synced Generation",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "environment",
+          "gateway_instance_id",
+          "gateway_name",
+          "gateway_type",
+          "sync_status",
+          "desired_generation",
+          "synced_generation"
+        ],
+        "title": "ApiLifecycleGatewayDeploymentResponse",
+        "type": "object"
+      },
+      "ApiLifecyclePortalPublicationResponse": {
+        "properties": {
+          "deployment_id": {
+            "format": "uuid",
+            "title": "Deployment Id",
+            "type": "string"
+          },
+          "environment": {
+            "title": "Environment",
+            "type": "string"
+          },
+          "gateway_instance_id": {
+            "format": "uuid",
+            "title": "Gateway Instance Id",
+            "type": "string"
+          },
+          "publication_status": {
+            "title": "Publication Status",
+            "type": "string"
+          },
+          "published_at": {
+            "format": "date-time",
+            "title": "Published At",
+            "type": "string"
+          },
+          "result": {
+            "title": "Result",
+            "type": "string"
+          },
+          "spec_hash": {
+            "title": "Spec Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment",
+          "gateway_instance_id",
+          "deployment_id",
+          "publication_status",
+          "result",
+          "spec_hash",
+          "published_at"
+        ],
+        "title": "ApiLifecyclePortalPublicationResponse",
+        "type": "object"
+      },
+      "ApiLifecyclePortalResponse": {
+        "properties": {
+          "last_deployment_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Deployment Id"
+          },
+          "last_environment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Environment"
+          },
+          "last_gateway_instance_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Gateway Instance Id"
+          },
+          "last_published_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Published At"
+          },
+          "last_result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Result"
+          },
+          "publications": {
+            "items": {
+              "$ref": "#/components/schemas/ApiLifecyclePortalPublicationResponse"
+            },
+            "title": "Publications",
+            "type": "array"
+          },
+          "published": {
+            "title": "Published",
+            "type": "boolean"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "published",
+          "status"
+        ],
+        "title": "ApiLifecyclePortalResponse",
+        "type": "object"
+      },
+      "ApiLifecyclePromoteRequest": {
+        "properties": {
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          },
+          "source_environment": {
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Source Environment",
+            "type": "string"
+          },
+          "source_gateway_instance_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Gateway Instance Id"
+          },
+          "target_environment": {
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Target Environment",
+            "type": "string"
+          },
+          "target_gateway_instance_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Gateway Instance Id"
+          }
+        },
+        "required": [
+          "source_environment",
+          "target_environment"
+        ],
+        "title": "ApiLifecyclePromoteRequest",
+        "type": "object"
+      },
+      "ApiLifecyclePromotionRequestResponse": {
+        "properties": {
+          "api_id": {
+            "title": "Api Id",
+            "type": "string"
+          },
+          "deployment_status": {
+            "title": "Deployment Status",
+            "type": "string"
+          },
+          "lifecycle": {
+            "$ref": "#/components/schemas/ApiLifecycleStateResponse"
+          },
+          "promotion_id": {
+            "format": "uuid",
+            "title": "Promotion Id",
+            "type": "string"
+          },
+          "promotion_status": {
+            "title": "Promotion Status",
+            "type": "string"
+          },
+          "result": {
+            "title": "Result",
+            "type": "string"
+          },
+          "source_environment": {
+            "title": "Source Environment",
+            "type": "string"
+          },
+          "source_gateway_instance_id": {
+            "format": "uuid",
+            "title": "Source Gateway Instance Id",
+            "type": "string"
+          },
+          "target_deployment_id": {
+            "format": "uuid",
+            "title": "Target Deployment Id",
+            "type": "string"
+          },
+          "target_environment": {
+            "title": "Target Environment",
+            "type": "string"
+          },
+          "target_gateway_instance_id": {
+            "format": "uuid",
+            "title": "Target Gateway Instance Id",
+            "type": "string"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "api_id",
+          "promotion_id",
+          "source_environment",
+          "target_environment",
+          "source_gateway_instance_id",
+          "target_gateway_instance_id",
+          "target_deployment_id",
+          "promotion_status",
+          "deployment_status",
+          "result",
+          "lifecycle"
+        ],
+        "title": "ApiLifecyclePromotionRequestResponse",
+        "type": "object"
+      },
+      "ApiLifecyclePromotionResponse": {
+        "properties": {
+          "approved_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved By"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "requested_by": {
+            "title": "Requested By",
+            "type": "string"
+          },
+          "source_deployment_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Deployment Id"
+          },
+          "source_environment": {
+            "title": "Source Environment",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "target_deployment_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Deployment Id"
+          },
+          "target_environment": {
+            "title": "Target Environment",
+            "type": "string"
+          },
+          "target_gateway_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Target Gateway Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "source_environment",
+          "target_environment",
+          "status",
+          "message",
+          "requested_by"
+        ],
+        "title": "ApiLifecyclePromotionResponse",
+        "type": "object"
+      },
+      "ApiLifecyclePublishRequest": {
+        "properties": {
+          "environment": {
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Environment",
+            "type": "string"
+          },
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          },
+          "gateway_instance_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gateway Instance Id"
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "title": "ApiLifecyclePublishRequest",
+        "type": "object"
+      },
+      "ApiLifecyclePublishResponse": {
+        "properties": {
+          "api_id": {
+            "title": "Api Id",
+            "type": "string"
+          },
+          "deployment_id": {
+            "format": "uuid",
+            "title": "Deployment Id",
+            "type": "string"
+          },
+          "environment": {
+            "title": "Environment",
+            "type": "string"
+          },
+          "gateway_instance_id": {
+            "format": "uuid",
+            "title": "Gateway Instance Id",
+            "type": "string"
+          },
+          "lifecycle": {
+            "$ref": "#/components/schemas/ApiLifecycleStateResponse"
+          },
+          "portal_published": {
+            "title": "Portal Published",
+            "type": "boolean"
+          },
+          "publication_status": {
+            "title": "Publication Status",
+            "type": "string"
+          },
+          "result": {
+            "title": "Result",
+            "type": "string"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "api_id",
+          "environment",
+          "gateway_instance_id",
+          "deployment_id",
+          "publication_status",
+          "portal_published",
+          "result",
+          "lifecycle"
+        ],
+        "title": "ApiLifecyclePublishResponse",
+        "type": "object"
+      },
+      "ApiLifecycleSpecResponse": {
+        "properties": {
+          "fallback_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fallback Reason"
+          },
+          "git_commit_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Commit Sha"
+          },
+          "git_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Path"
+          },
+          "has_openapi_spec": {
+            "title": "Has Openapi Spec",
+            "type": "boolean"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "has_openapi_spec"
+        ],
+        "title": "ApiLifecycleSpecResponse",
+        "type": "object"
+      },
+      "ApiLifecycleStateResponse": {
+        "properties": {
+          "api_id": {
+            "title": "Api Id",
+            "type": "string"
+          },
+          "api_name": {
+            "title": "Api Name",
+            "type": "string"
+          },
+          "backend_url": {
+            "title": "Backend Url",
+            "type": "string"
+          },
+          "catalog_id": {
+            "format": "uuid",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "catalog_status": {
+            "title": "Catalog Status",
+            "type": "string"
+          },
+          "deployments": {
+            "items": {
+              "$ref": "#/components/schemas/ApiLifecycleGatewayDeploymentResponse"
+            },
+            "title": "Deployments",
+            "type": "array"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "lifecycle_phase": {
+            "title": "Lifecycle Phase",
+            "type": "string"
+          },
+          "portal": {
+            "$ref": "#/components/schemas/ApiLifecyclePortalResponse"
+          },
+          "portal_published": {
+            "title": "Portal Published",
+            "type": "boolean"
+          },
+          "promotions": {
+            "items": {
+              "$ref": "#/components/schemas/ApiLifecyclePromotionResponse"
+            },
+            "title": "Promotions",
+            "type": "array"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/ApiLifecycleSpecResponse"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "catalog_id",
+          "tenant_id",
+          "api_id",
+          "api_name",
+          "display_name",
+          "version",
+          "description",
+          "backend_url",
+          "catalog_status",
+          "lifecycle_phase",
+          "portal_published",
+          "tags",
+          "spec",
+          "deployments",
+          "promotions",
+          "portal"
+        ],
+        "title": "ApiLifecycleStateResponse",
+        "type": "object"
+      },
+      "ApiLifecycleSyncStepResponse": {
+        "properties": {
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "status"
+        ],
+        "title": "ApiLifecycleSyncStepResponse",
+        "type": "object"
+      },
+      "ApiLifecycleValidateDraftRequest": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "ApiLifecycleValidateDraftRequest",
+        "type": "object"
+      },
+      "ApiLifecycleValidateDraftResponse": {
+        "properties": {
+          "api_id": {
+            "title": "Api Id",
+            "type": "string"
+          },
+          "lifecycle": {
+            "$ref": "#/components/schemas/ApiLifecycleStateResponse"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "validation": {
+            "$ref": "#/components/schemas/ApiLifecycleValidationResultResponse"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "api_id",
+          "status",
+          "validation",
+          "lifecycle"
+        ],
+        "title": "ApiLifecycleValidateDraftResponse",
+        "type": "object"
+      },
+      "ApiLifecycleValidationResultResponse": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "operation_count": {
+            "default": 0,
+            "title": "Operation Count",
+            "type": "integer"
+          },
+          "path_count": {
+            "default": 0,
+            "title": "Path Count",
+            "type": "integer"
+          },
+          "spec_format": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec Format"
+          },
+          "spec_source": {
+            "title": "Spec Source",
+            "type": "string"
+          },
+          "spec_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec Version"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "valid": {
+            "title": "Valid",
+            "type": "boolean"
+          },
+          "validated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Validated At"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "valid",
+          "code",
+          "message",
+          "spec_source"
+        ],
+        "title": "ApiLifecycleValidationResultResponse",
+        "type": "object"
+      },
       "ApplicationCreate": {
         "properties": {
           "api_subscriptions": {
@@ -2275,6 +3428,76 @@
         "title": "AudienceUpdateResponse",
         "type": "object"
       },
+      "AuditActionCount": {
+        "description": "Distinct audit action count.",
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action",
+          "count"
+        ],
+        "title": "AuditActionCount",
+        "type": "object"
+      },
+      "AuditActionsResponse": {
+        "description": "Response for audit action filter endpoint.",
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/AuditActionCount"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning"
+          },
+          "window_end": {
+            "format": "date-time",
+            "title": "Window End",
+            "type": "string"
+          },
+          "window_start": {
+            "format": "date-time",
+            "title": "Window Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "actions",
+          "window_start",
+          "window_end"
+        ],
+        "title": "AuditActionsResponse",
+        "type": "object"
+      },
       "AuditEntry": {
         "description": "An audit log entry.",
         "properties": {
@@ -2474,6 +3697,85 @@
           "created_at"
         ],
         "title": "AuditResponse",
+        "type": "object"
+      },
+      "AuditStatsResponse": {
+        "description": "Response for audit statistics endpoint.",
+        "properties": {
+          "by_action": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Action",
+            "type": "object"
+          },
+          "by_status": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Status",
+            "type": "object"
+          },
+          "failed_count": {
+            "title": "Failed Count",
+            "type": "integer"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "success_count": {
+            "title": "Success Count",
+            "type": "integer"
+          },
+          "total_events": {
+            "title": "Total Events",
+            "type": "integer"
+          },
+          "unique_actors": {
+            "title": "Unique Actors",
+            "type": "integer"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning"
+          },
+          "window_end": {
+            "format": "date-time",
+            "title": "Window End",
+            "type": "string"
+          },
+          "window_start": {
+            "format": "date-time",
+            "title": "Window Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "total_events",
+          "success_count",
+          "failed_count",
+          "unique_actors",
+          "by_action",
+          "by_status",
+          "window_start",
+          "window_end"
+        ],
+        "title": "AuditStatsResponse",
         "type": "object"
       },
       "AuthTypeEnum": {
@@ -5438,6 +6740,20 @@
             "description": "URL to OpenAPI spec",
             "title": "Openapi Spec Url"
           },
+          "policies": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ContractPolicy"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policies"
+          },
           "version": {
             "default": "1.0.0",
             "description": "Contract version",
@@ -5576,6 +6892,26 @@
         "title": "ContractListResponse",
         "type": "object"
       },
+      "ContractPolicy": {
+        "description": "Policy attached to a contract for the gateway.",
+        "properties": {
+          "config": {
+            "additionalProperties": true,
+            "title": "Config",
+            "type": "object"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "config"
+        ],
+        "title": "ContractPolicy",
+        "type": "object"
+      },
       "ContractResponse": {
         "description": "Contract information response.",
         "example": {
@@ -5691,6 +7027,20 @@
             ],
             "title": "Openapi Spec Url"
           },
+          "policies": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ContractPolicy"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policies"
+          },
           "replacement_contract_id": {
             "anyOf": [
               {
@@ -5791,6 +7141,20 @@
               }
             ],
             "title": "Openapi Spec Url"
+          },
+          "policies": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ContractPolicy"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policies"
           },
           "status": {
             "anyOf": [
@@ -9549,6 +10913,20 @@
             ],
             "title": "Openapi Spec Url"
           },
+          "policies": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ContractPolicy"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policies"
+          },
           "status": {
             "title": "Status",
             "type": "string"
@@ -10261,6 +11639,12 @@
             ],
             "title": "Gateway Instance Id"
           },
+          "has_credentials": {
+            "default": false,
+            "description": "Whether backend credentials are configured",
+            "title": "Has Credentials",
+            "type": "boolean"
+          },
           "health_status": {
             "$ref": "#/components/schemas/HealthStatusEnum",
             "default": "unknown"
@@ -10587,6 +11971,12 @@
               }
             ],
             "title": "Gateway Instance Id"
+          },
+          "has_credentials": {
+            "default": false,
+            "description": "Whether backend credentials are configured",
+            "title": "Has Credentials",
+            "type": "boolean"
           },
           "health_status": {
             "$ref": "#/components/schemas/HealthStatusEnum",
@@ -11827,6 +13217,44 @@
         "title": "GatewayHealthResponse",
         "type": "object"
       },
+      "GatewayHealthSummaryResponse": {
+        "properties": {
+          "degraded": {
+            "title": "Degraded",
+            "type": "integer"
+          },
+          "health_percentage": {
+            "title": "Health Percentage",
+            "type": "number"
+          },
+          "maintenance": {
+            "title": "Maintenance",
+            "type": "integer"
+          },
+          "offline": {
+            "title": "Offline",
+            "type": "integer"
+          },
+          "online": {
+            "title": "Online",
+            "type": "integer"
+          },
+          "total_gateways": {
+            "title": "Total Gateways",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "online",
+          "offline",
+          "degraded",
+          "maintenance",
+          "total_gateways",
+          "health_percentage"
+        ],
+        "title": "GatewayHealthSummaryResponse",
+        "type": "object"
+      },
       "GatewayInstanceCreate": {
         "description": "Schema for creating a new gateway instance.",
         "properties": {
@@ -12001,6 +13429,113 @@
           "base_url"
         ],
         "title": "GatewayInstanceCreate",
+        "type": "object"
+      },
+      "GatewayInstanceMetricsResponse": {
+        "properties": {
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "gateway_id": {
+            "format": "uuid",
+            "title": "Gateway Id",
+            "type": "string"
+          },
+          "gateway_type": {
+            "title": "Gateway Type",
+            "type": "string"
+          },
+          "last_health_check": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Health Check"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "recent_errors": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayInstanceRecentError"
+            },
+            "title": "Recent Errors",
+            "type": "array"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "sync": {
+            "$ref": "#/components/schemas/GatewayInstanceSyncSummary"
+          }
+        },
+        "required": [
+          "gateway_id",
+          "name",
+          "display_name",
+          "gateway_type",
+          "status",
+          "last_health_check",
+          "sync",
+          "recent_errors"
+        ],
+        "title": "GatewayInstanceMetricsResponse",
+        "type": "object"
+      },
+      "GatewayInstanceRecentError": {
+        "properties": {
+          "api_catalog_id": {
+            "format": "uuid",
+            "title": "Api Catalog Id",
+            "type": "string"
+          },
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "deployment_id": {
+            "format": "uuid",
+            "title": "Deployment Id",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "last_attempt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Attempt"
+          }
+        },
+        "required": [
+          "deployment_id",
+          "api_catalog_id",
+          "error",
+          "attempts",
+          "last_attempt"
+        ],
+        "title": "GatewayInstanceRecentError",
         "type": "object"
       },
       "GatewayInstanceResponse": {
@@ -12329,6 +13864,54 @@
         "title": "GatewayInstanceResponse",
         "type": "object"
       },
+      "GatewayInstanceSyncSummary": {
+        "properties": {
+          "deleting": {
+            "title": "Deleting",
+            "type": "integer"
+          },
+          "drifted": {
+            "title": "Drifted",
+            "type": "integer"
+          },
+          "error": {
+            "title": "Error",
+            "type": "integer"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          },
+          "sync_percentage": {
+            "title": "Sync Percentage",
+            "type": "number"
+          },
+          "synced": {
+            "title": "Synced",
+            "type": "integer"
+          },
+          "syncing": {
+            "title": "Syncing",
+            "type": "integer"
+          },
+          "total_deployments": {
+            "title": "Total Deployments",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pending",
+          "syncing",
+          "synced",
+          "drifted",
+          "error",
+          "deleting",
+          "total_deployments",
+          "sync_percentage"
+        ],
+        "title": "GatewayInstanceSyncSummary",
+        "type": "object"
+      },
       "GatewayInstanceUpdate": {
         "description": "Schema for updating a gateway instance.",
         "properties": {
@@ -12570,6 +14153,875 @@
           "total_gateways"
         ],
         "title": "GatewayModeStats",
+        "type": "object"
+      },
+      "GatewayOverviewApi": {
+        "description": "API deployment as interpreted for the Gateway Detail page.",
+        "properties": {
+          "api_catalog_id": {
+            "format": "uuid",
+            "title": "Api Catalog Id",
+            "type": "string"
+          },
+          "api_id": {
+            "title": "Api Id",
+            "type": "string"
+          },
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "last_sync_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sync At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "policies_count": {
+            "title": "Policies Count",
+            "type": "integer"
+          },
+          "routes_count": {
+            "title": "Routes Count",
+            "type": "integer"
+          },
+          "routes_preview": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayOverviewRoutePreview"
+            },
+            "title": "Routes Preview",
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/GatewayOverviewApiSource"
+          },
+          "sync_status": {
+            "$ref": "#/components/schemas/GatewayOverviewSyncStatus"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "api_id",
+          "api_catalog_id",
+          "name",
+          "version",
+          "source",
+          "routes_count",
+          "policies_count",
+          "sync_status"
+        ],
+        "title": "GatewayOverviewApi",
+        "type": "object"
+      },
+      "GatewayOverviewApiSource": {
+        "description": "Per-API source metadata.",
+        "properties": {
+          "git_commit_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Commit Sha"
+          },
+          "git_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Path"
+          },
+          "spec_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec Hash"
+          }
+        },
+        "title": "GatewayOverviewApiSource",
+        "type": "object"
+      },
+      "GatewayOverviewDataQuality": {
+        "description": "Freshness and partial-data metadata.",
+        "properties": {
+          "heartbeat_stale_after_seconds": {
+            "title": "Heartbeat Stale After Seconds",
+            "type": "integer"
+          },
+          "metrics_status": {
+            "$ref": "#/components/schemas/GatewayOverviewMetricsStatus"
+          },
+          "metrics_window_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metrics Window Seconds"
+          },
+          "runtime_freshness": {
+            "$ref": "#/components/schemas/GatewayOverviewRuntimeFreshness"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayOverviewWarning"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "runtime_freshness",
+          "heartbeat_stale_after_seconds",
+          "metrics_status"
+        ],
+        "title": "GatewayOverviewDataQuality",
+        "type": "object"
+      },
+      "GatewayOverviewDataQualitySeverity": {
+        "description": "Data-quality warning severity.",
+        "enum": [
+          "info",
+          "warning",
+          "error"
+        ],
+        "title": "GatewayOverviewDataQualitySeverity",
+        "type": "string"
+      },
+      "GatewayOverviewGateway": {
+        "description": "Basic gateway identity for the overview page.",
+        "properties": {
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "environment": {
+            "title": "Environment",
+            "type": "string"
+          },
+          "gateway_type": {
+            "title": "Gateway Type",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "display_name",
+          "gateway_type",
+          "environment",
+          "status"
+        ],
+        "title": "GatewayOverviewGateway",
+        "type": "object"
+      },
+      "GatewayOverviewMetricsStatus": {
+        "description": "Gateway overview metrics status.",
+        "enum": [
+          "available",
+          "partial",
+          "unavailable"
+        ],
+        "title": "GatewayOverviewMetricsStatus",
+        "type": "string"
+      },
+      "GatewayOverviewPolicy": {
+        "description": "Effective enabled policy visible on a gateway.",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "priority": {
+            "title": "Priority",
+            "type": "integer"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "source_binding": {
+            "$ref": "#/components/schemas/GatewayOverviewPolicyBindingSource"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "sync_status": {
+            "$ref": "#/components/schemas/GatewayOverviewSyncStatus"
+          },
+          "target": {
+            "$ref": "#/components/schemas/GatewayOverviewPolicyTarget"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "type",
+          "scope",
+          "target",
+          "enabled",
+          "priority",
+          "summary",
+          "sync_status",
+          "source_binding"
+        ],
+        "title": "GatewayOverviewPolicy",
+        "type": "object"
+      },
+      "GatewayOverviewPolicyBindingSource": {
+        "description": "Source binding used to resolve an effective policy.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          }
+        },
+        "required": [
+          "id",
+          "scope"
+        ],
+        "title": "GatewayOverviewPolicyBindingSource",
+        "type": "object"
+      },
+      "GatewayOverviewPolicyTarget": {
+        "description": "Effective policy target.",
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "GatewayOverviewPolicyTarget",
+        "type": "object"
+      },
+      "GatewayOverviewResolvedConfig": {
+        "description": "Expected Control Plane configuration, without runtime data.",
+        "properties": {
+          "apis": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayOverviewApi"
+            },
+            "title": "Apis",
+            "type": "array"
+          },
+          "policies": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayOverviewPolicy"
+            },
+            "title": "Policies",
+            "type": "array"
+          }
+        },
+        "title": "GatewayOverviewResolvedConfig",
+        "type": "object"
+      },
+      "GatewayOverviewResponse": {
+        "description": "Gateway Detail overview read-model.",
+        "properties": {
+          "data_quality": {
+            "$ref": "#/components/schemas/GatewayOverviewDataQuality"
+          },
+          "gateway": {
+            "$ref": "#/components/schemas/GatewayOverviewGateway"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "resolved_config": {
+            "$ref": "#/components/schemas/GatewayOverviewResolvedConfig"
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/GatewayOverviewRuntime"
+          },
+          "schema_version": {
+            "default": "1.0",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/GatewayOverviewSource"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/GatewayOverviewSummary"
+          },
+          "sync": {
+            "$ref": "#/components/schemas/GatewayOverviewSync"
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/GatewayOverviewVisibility"
+          }
+        },
+        "required": [
+          "generated_at",
+          "gateway",
+          "visibility",
+          "source",
+          "summary",
+          "resolved_config",
+          "sync",
+          "runtime",
+          "data_quality"
+        ],
+        "title": "GatewayOverviewResponse",
+        "type": "object"
+      },
+      "GatewayOverviewRoutePreview": {
+        "description": "Compact route preview row for the UI.",
+        "properties": {
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "method": {
+            "title": "Method",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "method",
+          "path"
+        ],
+        "title": "GatewayOverviewRoutePreview",
+        "type": "object"
+      },
+      "GatewayOverviewRuntime": {
+        "description": "Observed dataplane runtime state.",
+        "properties": {
+          "error_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Rate"
+          },
+          "heartbeat_age_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heartbeat Age Seconds"
+          },
+          "last_heartbeat_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Heartbeat At"
+          },
+          "mcp_tools_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mcp Tools Count"
+          },
+          "memory_usage_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory Usage Bytes"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          },
+          "reported_policies_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Policies Count"
+          },
+          "reported_routes_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Routes Count"
+          },
+          "requests_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requests Total"
+          },
+          "status": {
+            "$ref": "#/components/schemas/GatewayOverviewRuntimeStatus"
+          },
+          "uptime_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uptime Seconds"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "GatewayOverviewRuntime",
+        "type": "object"
+      },
+      "GatewayOverviewRuntimeFreshness": {
+        "description": "Freshness of runtime data.",
+        "enum": [
+          "fresh",
+          "stale",
+          "missing"
+        ],
+        "title": "GatewayOverviewRuntimeFreshness",
+        "type": "string"
+      },
+      "GatewayOverviewRuntimeStatus": {
+        "description": "Gateway overview runtime status.",
+        "enum": [
+          "healthy",
+          "degraded",
+          "stale",
+          "offline",
+          "unknown"
+        ],
+        "title": "GatewayOverviewRuntimeStatus",
+        "type": "string"
+      },
+      "GatewayOverviewSource": {
+        "description": "Top-level source metadata for the overview read-model.",
+        "properties": {
+          "control_plane_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Control Plane Revision"
+          },
+          "last_loaded_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Loaded At"
+          }
+        },
+        "title": "GatewayOverviewSource",
+        "type": "object"
+      },
+      "GatewayOverviewSummary": {
+        "description": "Top-level values used by Gateway Detail summary cards.",
+        "properties": {
+          "apis_count": {
+            "title": "Apis Count",
+            "type": "integer"
+          },
+          "effective_policies_count": {
+            "title": "Effective Policies Count",
+            "type": "integer"
+          },
+          "expected_routes_count": {
+            "title": "Expected Routes Count",
+            "type": "integer"
+          },
+          "failed_policies_count": {
+            "title": "Failed Policies Count",
+            "type": "integer"
+          },
+          "metrics_status": {
+            "$ref": "#/components/schemas/GatewayOverviewMetricsStatus"
+          },
+          "reported_policies_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Policies Count"
+          },
+          "reported_routes_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Routes Count"
+          },
+          "runtime_status": {
+            "$ref": "#/components/schemas/GatewayOverviewRuntimeStatus"
+          },
+          "sync_status": {
+            "$ref": "#/components/schemas/GatewayOverviewSyncStatus"
+          }
+        },
+        "required": [
+          "sync_status",
+          "runtime_status",
+          "metrics_status",
+          "apis_count",
+          "expected_routes_count",
+          "effective_policies_count",
+          "failed_policies_count"
+        ],
+        "title": "GatewayOverviewSummary",
+        "type": "object"
+      },
+      "GatewayOverviewSync": {
+        "description": "Gateway reconciliation state, without runtime metrics.",
+        "properties": {
+          "applied_generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applied Generation"
+          },
+          "desired_generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Desired Generation"
+          },
+          "drift": {
+            "title": "Drift",
+            "type": "boolean"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "last_reconciled_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Reconciled At"
+          },
+          "status": {
+            "$ref": "#/components/schemas/GatewayOverviewSyncStatus"
+          },
+          "steps": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Steps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "drift"
+        ],
+        "title": "GatewayOverviewSync",
+        "type": "object"
+      },
+      "GatewayOverviewSyncStatus": {
+        "description": "Gateway overview sync status.",
+        "enum": [
+          "in_sync",
+          "pending",
+          "drift",
+          "failed",
+          "unknown"
+        ],
+        "title": "GatewayOverviewSyncStatus",
+        "type": "string"
+      },
+      "GatewayOverviewVisibility": {
+        "description": "RBAC visibility metadata for the response.",
+        "properties": {
+          "filtered": {
+            "title": "Filtered",
+            "type": "boolean"
+          },
+          "rbac_scope": {
+            "title": "Rbac Scope",
+            "type": "string"
+          },
+          "tenant_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant Id"
+          }
+        },
+        "required": [
+          "rbac_scope",
+          "filtered"
+        ],
+        "title": "GatewayOverviewVisibility",
+        "type": "object"
+      },
+      "GatewayOverviewWarning": {
+        "description": "Stable data-quality warning returned by the overview endpoint.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/GatewayOverviewDataQualitySeverity"
+          }
+        },
+        "required": [
+          "code",
+          "severity",
+          "message"
+        ],
+        "title": "GatewayOverviewWarning",
         "type": "object"
       },
       "GatewayPolicyCreate": {
@@ -13016,6 +15468,11 @@
             "title": "Path Prefix",
             "type": "string"
           },
+          "require_auth": {
+            "default": true,
+            "title": "Require Auth",
+            "type": "boolean"
+          },
           "spec_hash": {
             "default": "",
             "title": "Spec Hash",
@@ -13409,6 +15866,120 @@
           "health_pct"
         ],
         "title": "GovernanceMatrixSummary",
+        "type": "object"
+      },
+      "GuardrailEvent": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "span_id": {
+            "title": "Span Id",
+            "type": "string"
+          },
+          "timestamp": {
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "timestamp",
+          "trace_id",
+          "span_id",
+          "tool",
+          "action",
+          "reason"
+        ],
+        "title": "GuardrailEvent",
+        "type": "object"
+      },
+      "GuardrailsConfigResponse": {
+        "description": "Effective guardrails runtime/config state per PR-3A contract.",
+        "properties": {
+          "content_filter_enabled": {
+            "title": "Content Filter Enabled",
+            "type": "boolean"
+          },
+          "injection_detection_enabled": {
+            "title": "Injection Detection Enabled",
+            "type": "boolean"
+          },
+          "opa_policy_enabled": {
+            "title": "Opa Policy Enabled",
+            "type": "boolean"
+          },
+          "pii_enabled": {
+            "title": "Pii Enabled",
+            "type": "boolean"
+          },
+          "prompt_guard_enabled": {
+            "title": "Prompt Guard Enabled",
+            "type": "boolean"
+          },
+          "rate_limit_enabled": {
+            "title": "Rate Limit Enabled",
+            "type": "boolean"
+          },
+          "source": {
+            "enum": [
+              "env",
+              "runtime",
+              "config-service"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pii_enabled",
+          "injection_detection_enabled",
+          "prompt_guard_enabled",
+          "content_filter_enabled",
+          "rate_limit_enabled",
+          "opa_policy_enabled",
+          "source",
+          "updated_at"
+        ],
+        "title": "GuardrailsConfigResponse",
+        "type": "object"
+      },
+      "GuardrailsEventsResponse": {
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/GuardrailEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "events",
+          "total"
+        ],
+        "title": "GuardrailsEventsResponse",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -18105,13 +20676,13 @@
       "PiiErasureResponse": {
         "description": "Response for GDPR Article 17 PII erasure (CAB-1794).",
         "properties": {
-          "os_records_deleted": {
-            "title": "Os Records Deleted",
-            "type": "integer"
-          },
           "erasure_id": {
             "title": "Erasure Id",
             "type": "string"
+          },
+          "os_records_deleted": {
+            "title": "Os Records Deleted",
+            "type": "integer"
           },
           "scope_actor_ids": {
             "items": {
@@ -19207,6 +21778,166 @@
           "page_size"
         ],
         "title": "PortalMCPServersResponse",
+        "type": "object"
+      },
+      "PortalPlanListResponse": {
+        "description": "Paginated public plans for a provider in the Portal.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PortalPlanResponse"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "title": "Page Size",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "total_pages": {
+            "title": "Total Pages",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "page",
+          "page_size",
+          "total_pages"
+        ],
+        "title": "PortalPlanListResponse",
+        "type": "object"
+      },
+      "PortalPlanResponse": {
+        "description": "Public plan details for subscription selection in the Portal.",
+        "properties": {
+          "burst_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Burst Limit"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "daily_request_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daily Request Limit"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "monthly_request_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Request Limit"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "rate_limit_per_minute": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Limit Per Minute"
+          },
+          "rate_limit_per_second": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Limit Per Second"
+          },
+          "requires_approval": {
+            "title": "Requires Approval",
+            "type": "boolean"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PlanStatusEnum"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "description",
+          "tenant_id",
+          "rate_limit_per_second",
+          "rate_limit_per_minute",
+          "daily_request_limit",
+          "monthly_request_limit",
+          "burst_limit",
+          "requires_approval",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "PortalPlanResponse",
         "type": "object"
       },
       "PromoteRequest": {
@@ -23998,6 +26729,22 @@
             "title": "Application Name",
             "type": "string"
           },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "oauth_client_id": {
+            "title": "Oauth Client Id",
+            "type": "string"
+          },
           "plan_id": {
             "anyOf": [
               {
@@ -24045,6 +26792,7 @@
         "required": [
           "valid",
           "subscription_id",
+          "oauth_client_id",
           "application_id",
           "application_name",
           "subscriber_id",
@@ -26013,57 +28761,6 @@
         "title": "TenantMCPServerUpdate",
         "type": "object"
       },
-      "TenantProvisionRequest": {
-        "properties": {
-          "description": {
-            "default": "",
-            "title": "Description",
-            "type": "string"
-          },
-          "display_name": {
-            "title": "Display Name",
-            "type": "string"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "owner_email": {
-            "title": "Owner Email",
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "display_name",
-          "owner_email"
-        ],
-        "title": "TenantProvisionRequest",
-        "type": "object"
-      },
-      "TenantProvisionResponse": {
-        "properties": {
-          "provisioning_status": {
-            "default": "provisioning",
-            "title": "Provisioning Status",
-            "type": "string"
-          },
-          "realm_name": {
-            "title": "Realm Name",
-            "type": "string"
-          },
-          "tenant_id": {
-            "title": "Tenant Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "tenant_id",
-          "realm_name"
-        ],
-        "title": "TenantProvisionResponse",
-        "type": "object"
-      },
       "TenantProvisioningStatusResponse": {
         "properties": {
           "kc_group_id": {
@@ -26199,7 +28896,6 @@
         "description": "Request body for creating/updating a tool permission.",
         "properties": {
           "allowed": {
-            "default": true,
             "title": "Allowed",
             "type": "boolean"
           },
@@ -26217,7 +28913,8 @@
         },
         "required": [
           "mcp_server_id",
-          "tool_name"
+          "tool_name",
+          "allowed"
         ],
         "title": "TenantToolPermissionCreate",
         "type": "object"
@@ -31245,7 +33942,7 @@
     "/v1/admin/argocd/status": {
       "get": {
         "description": "Get aggregated platform status for all ArgoCD applications. cpi-admin only.",
-        "operationId": "get_platform_status",
+        "operationId": "admin_argocd_get_platform_status",
         "responses": {
           "200": {
             "content": {
@@ -31649,7 +34346,7 @@
     "/v1/admin/catalog/sync/status": {
       "get": {
         "description": "Get the status of the last catalog sync operation.\n\nReturns information about the most recent sync including:\n- Sync type (full/tenant/api)\n- Status (running/success/failed)\n- Items synced count\n- Duration\n- Any errors encountered\n\nRequires: cpi-admin or tenant-admin role",
-        "operationId": "get_sync_status",
+        "operationId": "admin_catalog_get_sync_status",
         "responses": {
           "200": {
             "content": {
@@ -31676,7 +34373,7 @@
     "/v1/admin/catalog/sync/tenant/{tenant_id}": {
       "post": {
         "description": "Trigger catalog synchronization for a specific tenant.\n\nRequires: cpi-admin or tenant-admin role",
-        "operationId": "trigger_tenant_sync",
+        "operationId": "admin_catalog_trigger_tenant_sync",
         "parameters": [
           {
             "in": "path",
@@ -31791,7 +34488,7 @@
     "/v1/admin/deployments": {
       "get": {
         "description": "List all gateway deployments.",
-        "operationId": "list_deployments",
+        "operationId": "admin_list_deployments",
         "parameters": [
           {
             "description": "Filter by sync status",
@@ -32186,7 +34883,7 @@
       },
       "get": {
         "description": "Get deployment details with gateway info.",
-        "operationId": "get_deployment",
+        "operationId": "admin_get_deployment",
         "parameters": [
           {
             "in": "path",
@@ -32571,7 +35268,7 @@
     "/v1/admin/external-mcp-servers": {
       "get": {
         "description": "List all external MCP servers.\n\nCPI admins see all servers.\nTenant admins see platform-wide servers and their tenant's servers.\nSupports environment filtering for multi-dataplane deployments.",
-        "operationId": "list_servers",
+        "operationId": "admin_external_mcp_list_servers",
         "parameters": [
           {
             "description": "Filter to enabled servers only",
@@ -32661,7 +35358,7 @@
       },
       "post": {
         "description": "Create a new external MCP server.\n\nCredentials are stored securely in Vault.",
-        "operationId": "create_server",
+        "operationId": "admin_external_mcp_create_server",
         "requestBody": {
           "content": {
             "application/json": {
@@ -32708,7 +35405,7 @@
     "/v1/admin/external-mcp-servers/{server_id}": {
       "delete": {
         "description": "Delete an external MCP server and its credentials.",
-        "operationId": "delete_server",
+        "operationId": "admin_external_mcp_delete_server",
         "parameters": [
           {
             "in": "path",
@@ -32748,7 +35445,7 @@
       },
       "get": {
         "description": "Get external MCP server details with tools.",
-        "operationId": "get_server",
+        "operationId": "admin_external_mcp_get_server",
         "parameters": [
           {
             "in": "path",
@@ -33240,6 +35937,33 @@
         ]
       }
     },
+    "/v1/admin/gateways/guardrails/config": {
+      "get": {
+        "description": "Effective Guardrails config state for /observability/security.",
+        "operationId": "get_guardrails_config",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuardrailsConfigResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Guardrails Config",
+        "tags": [
+          "Gateway Observability"
+        ]
+      }
+    },
     "/v1/admin/gateways/health-summary": {
       "get": {
         "description": "Gateway health status counts.\n\ncpi-admin sees all gateways; tenant-admin sees only own tenant's gateways.",
@@ -33248,7 +35972,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayHealthSummaryResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -33320,7 +36046,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/GuardrailsEventsResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -33763,7 +36491,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayInstanceMetricsResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -33787,6 +36517,55 @@
         "summary": "Get Gateway Metrics",
         "tags": [
           "Gateway Observability"
+        ]
+      }
+    },
+    "/v1/admin/gateways/{gateway_id}/overview": {
+      "get": {
+        "description": "Get the read-only Control Plane overview for a gateway detail page.",
+        "operationId": "get_gateway_overview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "gateway_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Gateway Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayOverviewResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Gateway Overview",
+        "tags": [
+          "Gateways"
         ]
       }
     },
@@ -34907,7 +37686,7 @@
     "/v1/admin/mcp/subscriptions/stats": {
       "get": {
         "description": "Get MCP subscription statistics.",
-        "operationId": "get_subscription_stats",
+        "operationId": "admin_mcp_get_subscription_stats",
         "parameters": [
           {
             "in": "query",
@@ -34962,7 +37741,7 @@
     "/v1/admin/mcp/subscriptions/tenant/{tenant_id}": {
       "get": {
         "description": "List all MCP subscriptions for a tenant.\n\nUsed by tenant admins to view and manage their tenant's subscriptions.",
-        "operationId": "list_tenant_subscriptions",
+        "operationId": "admin_mcp_list_tenant_subscriptions",
         "parameters": [
           {
             "in": "path",
@@ -35049,7 +37828,7 @@
     "/v1/admin/mcp/subscriptions/{subscription_id}/approve": {
       "post": {
         "description": "Approve a pending MCP subscription.\n\nGenerates an API key and activates the subscription.\nReturns the API key (shown only once!).",
-        "operationId": "approve_subscription",
+        "operationId": "admin_mcp_approve_subscription",
         "parameters": [
           {
             "in": "path",
@@ -35108,7 +37887,7 @@
     "/v1/admin/mcp/subscriptions/{subscription_id}/reactivate": {
       "post": {
         "description": "Reactivate a suspended MCP subscription.",
-        "operationId": "reactivate_subscription",
+        "operationId": "admin_mcp_reactivate_subscription",
         "parameters": [
           {
             "in": "path",
@@ -35157,7 +37936,7 @@
     "/v1/admin/mcp/subscriptions/{subscription_id}/revoke": {
       "post": {
         "description": "Revoke an MCP subscription.\n\nPermanently revokes a subscription. The API key will no longer work.",
-        "operationId": "revoke_subscription",
+        "operationId": "admin_mcp_revoke_subscription",
         "parameters": [
           {
             "in": "path",
@@ -35216,7 +37995,7 @@
     "/v1/admin/mcp/subscriptions/{subscription_id}/suspend": {
       "post": {
         "description": "Temporarily suspend an MCP subscription.\n\nCan be reactivated later.",
-        "operationId": "suspend_subscription",
+        "operationId": "admin_mcp_suspend_subscription",
         "parameters": [
           {
             "in": "path",
@@ -37100,6 +39879,54 @@
         ]
       }
     },
+    "/v1/audit/{tenant_id}/actions": {
+      "get": {
+        "description": "Return the top 100 distinct actions for a tenant over the last 30 days.\n\nData sources: PostgreSQL (primary) -> OpenSearch -> explicit demo fallback.",
+        "operationId": "get_audit_actions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditActionsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Audit Actions",
+        "tags": [
+          "Audit"
+        ]
+      }
+    },
     "/v1/audit/{tenant_id}/export/csv": {
       "get": {
         "description": "Export audit log entries as CSV.\n\nReturns a CSV file with all audit entries for the tenant.\nData source: PostgreSQL (primary) -> demo data fallback.",
@@ -37442,6 +40269,164 @@
           }
         ],
         "summary": "Get Security Events",
+        "tags": [
+          "Audit"
+        ]
+      }
+    },
+    "/v1/audit/{tenant_id}/stats": {
+      "get": {
+        "description": "Return filtered audit aggregates for a tenant.\n\nData sources: PostgreSQL (primary) -> OpenSearch -> explicit demo fallback.",
+        "operationId": "get_audit_stats",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Start date (ISO 8601)",
+            "in": "query",
+            "name": "start_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Start date (ISO 8601)",
+              "title": "Start Date"
+            }
+          },
+          {
+            "description": "End date (ISO 8601)",
+            "in": "query",
+            "name": "end_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "End date (ISO 8601)",
+              "title": "End Date"
+            }
+          },
+          {
+            "description": "Filter by action",
+            "in": "query",
+            "name": "action",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by action",
+              "title": "Action"
+            }
+          },
+          {
+            "description": "Filter by status",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by status",
+              "title": "Status"
+            }
+          },
+          {
+            "description": "Filter by resource type",
+            "in": "query",
+            "name": "resource_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by resource type",
+              "title": "Resource Type"
+            }
+          },
+          {
+            "description": "Search in path/resource",
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Search in path/resource",
+              "title": "Search"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditStatsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Audit Stats",
         "tags": [
           "Audit"
         ]
@@ -39975,7 +42960,7 @@
     },
     "/v1/internal/catalog/apis/expanded": {
       "get": {
-        "description": "Expand published APIs into per-operation MCP tool descriptors.\n\nInternal endpoint \u2014 same auth model and gateway scoping as ``/apis``.\nConsumed by ``stoa-gateway`` when ``STOA_TOOL_EXPANSION_MODE=per-op``\n(canonical kebab-case; ``per_operation`` still accepted as a deprecated\nalias for one release, see CAB-2113 PR3).\n\nFalls back to a single coarse tool per API when ``openapi_spec`` is missing\nso switching the gateway flag is safe even on a partially-specced catalog.",
+        "description": "Expand published APIs into per-operation MCP tool descriptors.\n\nInternal endpoint \u2014 same auth model and gateway scoping as ``/apis``.\nConsumed by ``stoa-gateway`` when ``STOA_TOOL_EXPANSION_MODE=per-op``.\n\nFalls back to a single coarse tool per API when ``openapi_spec`` is missing\nso switching the gateway flag is safe even on a partially-specced catalog.",
         "operationId": "internal_list_apis_expanded",
         "parameters": [
           {
@@ -40114,7 +43099,7 @@
     "/v1/internal/gateways/register": {
       "post": {
         "description": "Gateway self-registration endpoint.\n\nCalled by STOA gateways at startup. Creates or updates the gateway instance\nrecord based on the deterministic name derived from hostname + mode + environment.\n\nReturns the assigned gateway ID for subsequent heartbeat calls.",
-        "operationId": "register_gateway",
+        "operationId": "internal_register_gateway",
         "parameters": [
           {
             "in": "header",
@@ -41502,7 +44487,7 @@
     "/v1/mcp/subscriptions": {
       "get": {
         "description": "List all MCP server subscriptions for the current user.",
-        "operationId": "list_my_subscriptions",
+        "operationId": "mcp_list_my_subscriptions",
         "parameters": [
           {
             "description": "Filter by subscription status",
@@ -41590,7 +44575,7 @@
       },
       "post": {
         "description": "Create a subscription to an MCP server. Returns an API key (shown only once!).",
-        "operationId": "create_subscription",
+        "operationId": "mcp_create_subscription",
         "requestBody": {
           "content": {
             "application/json": {
@@ -41652,7 +44637,7 @@
     "/v1/mcp/subscriptions/{subscription_id}": {
       "delete": {
         "description": "Cancel a pending or active subscription. This is a subscriber action.",
-        "operationId": "cancel_subscription",
+        "operationId": "mcp_cancel_subscription",
         "parameters": [
           {
             "in": "path",
@@ -41707,7 +44692,7 @@
       },
       "get": {
         "description": "Get detailed information about a specific subscription including tool access.",
-        "operationId": "get_subscription",
+        "operationId": "mcp_get_subscription",
         "parameters": [
           {
             "in": "path",
@@ -41768,7 +44753,7 @@
     "/v1/mcp/subscriptions/{subscription_id}/rotate-key": {
       "post": {
         "description": "Rotate the API key for a subscription. The old key remains valid during a grace period.",
-        "operationId": "rotate_api_key",
+        "operationId": "mcp_rotate_api_key",
         "parameters": [
           {
             "in": "path",
@@ -44166,6 +47151,77 @@
         ]
       }
     },
+    "/v1/portal/plans/{tenant_id}": {
+      "get": {
+        "description": "List active subscription plans for a provider tenant visible in Portal.\n\nThe admin plans endpoint remains tenant-scoped. Portal users can browse\ncross-tenant APIs, so they also need read-only access to the active plans\nfor tenants that expose at least one visible Portal API.",
+        "operationId": "list_portal_plans",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Page Size",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalPlanListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Portal Plans",
+        "tags": [
+          "Portal"
+        ]
+      }
+    },
     "/v1/proxy-backends": {
       "get": {
         "description": "List all registered proxy backends.",
@@ -45610,7 +48666,7 @@
     "/v1/service-accounts/{account_id}/regenerate-secret": {
       "post": {
         "description": "Generate a new client secret. The old secret will be invalidated immediately.",
-        "operationId": "regenerate_secret",
+        "operationId": "service_account_regenerate_secret",
         "parameters": [
           {
             "in": "path",
@@ -47379,53 +50435,6 @@
         ]
       }
     },
-    "/v1/tenants/provision": {
-      "post": {
-        "description": "Provision a new tenant with Keycloak realm (CAB-1547).\n\nIdempotent: returns existing tenant if already provisioned.\nCreates DB record + Keycloak realm synchronously.\nCPI Admin only.",
-        "operationId": "provision_tenant_endpoint",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TenantProvisionRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TenantProvisionResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Provision Tenant Endpoint",
-        "tags": [
-          "Tenants"
-        ]
-      }
-    },
     "/v1/tenants/{tenant_id}": {
       "delete": {
         "description": "Delete tenant (CPI Admin only).\n\nTriggers async deprovisioning saga: disables policies, deletes KC group,\nemits namespace cleanup event, archives tenant.",
@@ -47738,6 +50747,82 @@
         "summary": "Create Api",
         "tags": [
           "APIs"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/apis/lifecycle/drafts": {
+      "post": {
+        "description": "Create an API draft through the canonical lifecycle service.",
+        "operationId": "create_api_draft",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Target environment",
+            "in": "query",
+            "name": "environment",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Target environment",
+              "title": "Environment"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiLifecycleCreateDraftRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiLifecycleStateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Api Draft",
+        "tags": [
+          "API Lifecycle"
         ]
       }
     },
@@ -48340,6 +51425,395 @@
         ]
       }
     },
+    "/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle": {
+      "get": {
+        "description": "Get the aggregate lifecycle state calculated from catalog, gateway, and promotion state.",
+        "operationId": "get_api_lifecycle_state",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "api_id",
+            "required": true,
+            "schema": {
+              "title": "Api Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiLifecycleStateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Api Lifecycle State",
+        "tags": [
+          "API Lifecycle"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle/deployments": {
+      "post": {
+        "description": "Request a runtime deployment by creating/updating GatewayDeployment.",
+        "operationId": "deploy_api_to_lifecycle_gateway",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "api_id",
+            "required": true,
+            "schema": {
+              "title": "Api Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiLifecycleDeployRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiLifecycleDeployResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Deploy Api To Lifecycle Gateway",
+        "tags": [
+          "API Lifecycle"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle/promotions": {
+      "post": {
+        "description": "Request a controlled cross-environment API promotion.",
+        "operationId": "promote_api_through_lifecycle",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "api_id",
+            "required": true,
+            "schema": {
+              "title": "Api Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiLifecyclePromoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiLifecyclePromotionRequestResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Promote Api Through Lifecycle",
+        "tags": [
+          "API Lifecycle"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle/publications": {
+      "post": {
+        "description": "Publish a synced GatewayDeployment to the STOA portal catalog.",
+        "operationId": "publish_api_to_lifecycle_portal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "api_id",
+            "required": true,
+            "schema": {
+              "title": "Api Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiLifecyclePublishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiLifecyclePublishResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Publish Api To Lifecycle Portal",
+        "tags": [
+          "API Lifecycle"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle/validate": {
+      "post": {
+        "description": "Validate a draft API and transition its catalog status to ready.",
+        "operationId": "validate_api_draft",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "api_id",
+            "required": true,
+            "schema": {
+              "title": "Api Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ApiLifecycleValidateDraftRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Request"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiLifecycleValidateDraftResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Validate Api Draft",
+        "tags": [
+          "API Lifecycle"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/apis/{api_id}/openapi": {
+      "get": {
+        "description": "Return the API description document, preferring Git over DB cache.\n\nGit is the configuration source of truth. ``api_catalog.openapi_spec`` is\ntreated only as a compatibility cache for legacy rows and never overrides a\nreadable ``tenants/{tenant}/apis/{api}/openapi.yaml`` file.",
+        "operationId": "get_api_openapi_spec",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "api_id",
+            "required": true,
+            "schema": {
+              "title": "Api Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIOpenAPISpecResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Api Openapi Spec",
+        "tags": [
+          "APIs"
+        ]
+      }
+    },
     "/v1/tenants/{tenant_id}/apis/{api_id}/versions": {
       "get": {
         "description": "List version history for a specific API.\n\nGit history unavailable \u2014 returns empty list pending GitHub migration (CAB-1890).",
@@ -48418,7 +51892,7 @@
     "/v1/tenants/{tenant_id}/applications": {
       "get": {
         "description": "List all applications for a tenant (paginated).",
-        "operationId": "list_applications",
+        "operationId": "tenant_list_applications",
         "parameters": [
           {
             "in": "path",
@@ -48487,7 +51961,7 @@
       },
       "post": {
         "description": "Create a new application (Keycloak client).",
-        "operationId": "create_application",
+        "operationId": "tenant_create_application",
         "parameters": [
           {
             "in": "path",
@@ -48545,7 +52019,7 @@
     "/v1/tenants/{tenant_id}/applications/{app_id}": {
       "delete": {
         "description": "Delete application.",
-        "operationId": "delete_application",
+        "operationId": "tenant_delete_application",
         "parameters": [
           {
             "in": "path",
@@ -48593,7 +52067,7 @@
       },
       "get": {
         "description": "Get application by ID.",
-        "operationId": "get_application",
+        "operationId": "tenant_get_application",
         "parameters": [
           {
             "in": "path",
@@ -48648,7 +52122,7 @@
       },
       "put": {
         "description": "Update application.",
-        "operationId": "update_application",
+        "operationId": "tenant_update_application",
         "parameters": [
           {
             "in": "path",
@@ -48715,7 +52189,7 @@
     "/v1/tenants/{tenant_id}/applications/{app_id}/regenerate-secret": {
       "post": {
         "description": "Regenerate application client secret.",
-        "operationId": "regenerate_secret",
+        "operationId": "tenant_regenerate_secret",
         "parameters": [
           {
             "in": "path",
@@ -50669,7 +54143,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/usage": {
       "get": {
-        "operationId": "get_usage",
+        "operationId": "chat_get_usage",
         "parameters": [
           {
             "in": "path",
@@ -50887,7 +54361,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/usage/tenant": {
       "get": {
-        "operationId": "get_tenant_usage",
+        "operationId": "chat_get_tenant_usage",
         "parameters": [
           {
             "in": "path",
@@ -51310,7 +54784,7 @@
     "/v1/tenants/{tenant_id}/contracts/{contract_id}/bindings": {
       "get": {
         "description": "List all protocol bindings for a contract.\n\nReturns all 5 protocols (REST, MCP, GraphQL, gRPC, Kafka) with their status.\nUsed by the Protocol Switcher UI component.",
-        "operationId": "list_bindings",
+        "operationId": "list_contract_bindings",
         "parameters": [
           {
             "in": "path",
@@ -54874,7 +58348,7 @@
       },
       "post": {
         "description": "Create an LLM budget for a tenant (one per tenant).",
-        "operationId": "create_budget",
+        "operationId": "llm_create_budget",
         "parameters": [
           {
             "in": "path",
@@ -57352,9 +60826,88 @@
         ]
       }
     },
+    "/v1/tenants/{tenant_id}/tool-permissions/artifact": {
+      "get": {
+        "description": "Return compact JWS bytes; revalidate SQL and signing before every 304.\n\nThe bounded local cache only stabilizes issuance dates for unchanged policies.\nExpiry, content changes and explicit reissue start a fresh validity window.",
+        "operationId": "get_policy_artifact",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Issue fresh control-plane timestamps",
+            "in": "query",
+            "name": "reissue",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Issue fresh control-plane timestamps",
+              "title": "Reissue",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "header",
+            "name": "if-none-match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-None-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/jose": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "304": {
+            "description": "The complete signed artifact is unchanged"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read a complete signed tool policy",
+        "tags": [
+          "Tenant Tool Permissions"
+        ]
+      }
+    },
     "/v1/tenants/{tenant_id}/tool-permissions/{permission_id}": {
       "delete": {
-        "description": "Delete a tool permission (reverts to default-allow). Requires stoa:write.",
+        "description": "Delete a tool permission (reverts to default-deny). Requires stoa:write.",
         "operationId": "delete_permission",
         "parameters": [
           {

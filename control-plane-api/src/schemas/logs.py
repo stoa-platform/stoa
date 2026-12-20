@@ -1,6 +1,7 @@
 """
 Schemas for Self-Service Logs API (CAB-793)
 """
+
 from datetime import datetime
 from enum import StrEnum
 
@@ -23,22 +24,14 @@ class LogLevel(StrEnum):
 class LogQueryParams(BaseModel):
     """Query parameters for log search."""
 
-    start_time: datetime | None = Field(
-        default=None, description="Start of time range (defaults to 1 hour ago)"
-    )
-    end_time: datetime | None = Field(
-        default=None, description="End of time range (defaults to now)"
-    )
-    tool_id: str | None = Field(
-        default=None, description="Filter by specific tool/API ID"
-    )
+    start_time: datetime | None = Field(default=None, description="Start of time range (defaults to 1 hour ago)")
+    end_time: datetime | None = Field(default=None, description="End of time range (defaults to now)")
+    tool_id: str | None = Field(default=None, description="Filter by specific tool/API ID")
     status: LogStatus = Field(default=LogStatus.ALL, description="Filter by status")
     level: LogLevel | None = Field(default=None, description="Filter by log level")
-    search: str | None = Field(
-        default=None, max_length=200, description="Free text search in log messages"
-    )
+    search: str | None = Field(default=None, max_length=200, description="Free text search in log messages")
     limit: int = Field(default=50, ge=1, le=100, description="Number of results (max 100)")
-    offset: int = Field(default=0, ge=0, description="Offset for pagination")
+    offset: int = Field(default=0, ge=0, le=10_000, description="Offset for pagination")
 
     model_config = ConfigDict(use_enum_values=True)
 

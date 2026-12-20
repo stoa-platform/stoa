@@ -23,7 +23,7 @@ const TENANT_ADMIN_PASSWORD = (() => {
   return v;
 })();
 const VIEWER_USER = process.env.AECH_USER || 'aech';
-const VIEWER_PASSWORD = process.env.AECH_PASSWORD || 'Aech@2026!';
+const VIEWER_PASSWORD = process.env.AECH_PASSWORD || '***LOCAL_PASSWORD_REMOVED***';
 const TENANT_ID = 'high-five';
 
 async function login(page: any, user: string, password: string) {

@@ -7,7 +7,11 @@
 //! Output target: `access_log` — can be filtered by Fluent Bit for shipping
 //! to OpenSearch's `stoa-logs-*` index.
 
-use axum::{extract::Request, middleware::Next, response::Response};
+use axum::{
+    extract::{Request, State},
+    middleware::Next,
+    response::Response,
+};
 use std::time::Instant;
 
 use crate::diagnostics::latency::{new_shared_tracker, to_server_timing, Stage};
@@ -28,17 +32,9 @@ pub struct CapturedTraceId(pub String);
 #[derive(Clone, Debug)]
 pub struct CapturedSpanId(pub String);
 
-/// Paths to skip from access logging (noisy health/metrics endpoints).
-const SKIP_PATHS: &[&str] = &[
-    "/health",
-    "/health/ready",
-    "/health/live",
-    "/ready",
-    "/metrics",
-];
-
 const SERVICE_NAME: &str = "stoa-gateway";
 const SERVICE_VERSION: &str = env!("CARGO_PKG_VERSION");
+const REQUEST_ID_HEADER: &str = "x-stoa-request-id";
 
 fn resolve_trace_id(response: &Response) -> String {
     response
@@ -70,13 +66,29 @@ fn resolve_span_id(response: &Response) -> String {
 ///
 /// Extracts tenant_id and consumer_id from request extensions (set by auth
 /// middleware) when available.
-pub async fn access_log_middleware(mut request: Request, next: Next) -> Response {
+pub async fn access_log_middleware(
+    State(state): State<crate::state::AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let path = request.uri().path().to_string();
 
     // Skip noisy endpoints
-    if SKIP_PATHS.iter().any(|p| path.starts_with(p)) {
+    if crate::is_infrastructure_path(&path) {
         return next.run(request).await;
     }
+
+    let request_id = request
+        .headers()
+        .get(REQUEST_ID_HEADER)
+        .filter(|value| (1..=64).contains(&value.len()))
+        .and_then(|value| value.to_str().ok())
+        .filter(|id| {
+            id.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+        .map(str::to_owned)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
     let method = request.method().to_string();
     let user_agent = request
@@ -86,18 +98,16 @@ pub async fn access_log_middleware(mut request: Request, next: Next) -> Response
         .unwrap_or("-")
         .to_string();
 
-    // Extract tenant_id and consumer_id from extensions (set by auth middleware)
-    let tenant_id = request
-        .extensions()
-        .get::<TenantId>()
-        .map(|t| t.0.clone())
-        .unwrap_or_default();
-
-    let consumer_id = request
-        .extensions()
-        .get::<ConsumerId>()
-        .map(|c| c.0.clone())
-        .unwrap_or_default();
+    // Validate independently of middleware order. A client cannot inject an
+    // extension or select the tenant through X-Tenant-ID or a log message.
+    let identity = crate::telemetry::verified_request_identity(&state, request.headers()).await;
+    let (tenant_id, user_id, consumer_id) = match identity {
+        Some(identity) => {
+            request.extensions_mut().insert(identity.clone());
+            (identity.tenant_id, identity.user_id, identity.consumer_id)
+        }
+        None => ("__platform__".to_string(), String::new(), String::new()),
+    };
 
     // Inject a shared LatencyTracker for downstream middlewares to record per-layer timings.
     // Each middleware calls begin_stage()/end_stage() on this tracker via request extensions.
@@ -138,8 +148,11 @@ pub async fn access_log_middleware(mut request: Request, next: Next) -> Response
         status = status,
         duration_ms = format!("{:.2}", duration_ms),
         tenant_id = %tenant_id,
+        verified_tenant_id = %tenant_id,
+        user_id = %user_id,
         consumer_id = %consumer_id,
         user_agent = %user_agent,
+        request_id = %request_id,
         trace_id = %trace_id,
         span_id = %span_id,
         "service.name" = %SERVICE_NAME,
@@ -149,6 +162,13 @@ pub async fn access_log_middleware(mut request: Request, next: Next) -> Response
         "request completed"
     );
 
+    // The id is validated ASCII or a UUID, so the conversion cannot fail;
+    // drop any backend value either way so at most one header is returned.
+    let headers = response.headers_mut();
+    headers.remove(REQUEST_ID_HEADER);
+    if let Ok(value) = axum::http::HeaderValue::from_str(&request_id) {
+        headers.insert(REQUEST_ID_HEADER, value);
+    }
     response
 }
 
@@ -165,6 +185,176 @@ mod tests {
     use super::*;
     use axum::{body::Body, http::StatusCode, routing::get, Router};
     use tower::ServiceExt;
+
+    async fn send_request(path: &str, incoming: Option<&str>) -> Response {
+        let app = Router::new()
+            .route(
+                "/error",
+                get(|| async {
+                    Response::builder()
+                        .status(StatusCode::BAD_GATEWAY)
+                        .header("x-stoa-request-id", "backend-1")
+                        .header("x-stoa-request-id", "backend-2")
+                        .body(Body::empty())
+                        .expect("backend response")
+                }),
+            )
+            .fallback(|| async { "OK" })
+            .layer(axum::middleware::from_fn_with_state(
+                crate::state::AppState::new(crate::config::Config::default()),
+                access_log_middleware,
+            ));
+        let mut req = Request::builder().uri(path);
+        if let Some(id) = incoming {
+            req = req.header("x-stoa-request-id", id);
+        }
+        app.oneshot(req.body(Body::empty()).expect("request"))
+            .await
+            .expect("response")
+    }
+
+    fn response_id(response: &Response) -> &str {
+        let mut ids = response.headers().get_all("x-stoa-request-id").iter();
+        let id = ids.next().expect("request ID");
+        assert!(ids.next().is_none(), "multiple request IDs");
+        id.to_str().expect("ASCII")
+    }
+
+    fn assert_uuid_v4(id: &str) {
+        let uuid = uuid::Uuid::parse_str(id).expect("UUID");
+        assert_eq!(uuid.get_version(), Some(uuid::Version::Random));
+        assert_eq!(uuid.get_variant(), uuid::Variant::RFC4122);
+    }
+
+    #[tokio::test]
+    async fn response_carries_generated_request_id() {
+        let first = send_request("/api", None).await;
+        let second = send_request("/api", None).await;
+        assert_uuid_v4(response_id(&first));
+        assert_ne!(response_id(&first), response_id(&second));
+    }
+
+    #[tokio::test]
+    async fn valid_incoming_request_id_is_echoed() {
+        for id in ["a", "AbC.012_-xyz", &"Z".repeat(64)] {
+            let response = send_request("/api", Some(id)).await;
+            assert_eq!(response_id(&response), id);
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_incoming_request_id_is_replaced() {
+        for id in ["", "a b", "a/b", "é", &"Z".repeat(65)] {
+            let response = send_request("/api", Some(id)).await;
+            assert_uuid_v4(response_id(&response));
+        }
+    }
+
+    #[tokio::test]
+    async fn backend_request_id_header_is_overwritten() {
+        let response = send_request("/error", Some("client-id")).await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(response_id(&response), "client-id");
+    }
+
+    #[tokio::test]
+    async fn access_log_event_contains_request_id() {
+        use crate::control_plane::tool_proxy::tests::LogBuffer;
+
+        // Keep two dispatchers alive so tracing checks both when a parallel test
+        // registers the access log callsite first on a thread without a subscriber.
+        let _quiet = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+        let logs = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(logs.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let response = send_request("/api", None).await;
+        let event = serde_json::Deserializer::from_slice(&logs.0.lock())
+            .into_iter::<serde_json::Value>()
+            .map(|event| event.expect("JSON log"))
+            .find(|event| event["target"] == "access_log")
+            .expect("access log event");
+        assert_eq!(event["fields"]["request_id"], response_id(&response));
+    }
+
+    #[tokio::test]
+    async fn skipped_paths_have_no_request_id_header() {
+        for path in [
+            "/health",
+            "/health/ready",
+            "/health/live",
+            "/ready",
+            "/metrics",
+        ] {
+            let response = send_request(path, Some("client-id")).await;
+            assert!(!response.headers().contains_key("x-stoa-request-id"));
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_infrastructure_path_variants_keep_request_id() {
+        for path in [
+            "/healthz",
+            "/health-x/api",
+            "/readyz",
+            "/metrics2",
+            "/health%2Flive",
+        ] {
+            let response = send_request(path, Some("client-id")).await;
+            assert_eq!(
+                response
+                    .headers()
+                    .get(REQUEST_ID_HEADER)
+                    .and_then(|id| id.to_str().ok()),
+                Some("client-id"),
+                "{path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_demo_smoke_request_id_matches_access_log() {
+        use crate::control_plane::tool_proxy::tests::LogBuffer;
+
+        let path = "/apis/demo-httpbin/get";
+        let app = Router::new().route(path, get(|| async { "ok" })).layer(
+            axum::middleware::from_fn_with_state(
+                crate::state::AppState::new(crate::config::Config::default()),
+                access_log_middleware,
+            ),
+        );
+        let _quiet = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+        let logs = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(logs.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let req = Request::builder().uri(path).body(Body::empty()).unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let id = resp.headers()["x-stoa-request-id"].to_str().unwrap();
+            assert!(!id.is_empty());
+            ids.push(id.to_owned());
+        }
+        assert_ne!(ids[0], ids[1]);
+
+        let captured = String::from_utf8(logs.0.lock().clone()).unwrap();
+        let events: Vec<serde_json::Value> = captured
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|event| event["target"] == "access_log")
+            .collect();
+        assert_eq!(events.len(), ids.len());
+        for (event, id) in events.iter().zip(ids) {
+            assert_eq!(event["fields"]["request_id"], id);
+        }
+    }
 
     #[test]
     fn regression_access_log_prefers_captured_trace_id_extension() {
@@ -236,7 +426,10 @@ mod tests {
     async fn test_access_log_skips_health() {
         let app = Router::new()
             .route("/health", get(|| async { "OK" }))
-            .layer(axum::middleware::from_fn(access_log_middleware));
+            .layer(axum::middleware::from_fn_with_state(
+                crate::state::AppState::new(crate::config::Config::default()),
+                access_log_middleware,
+            ));
 
         let req = Request::builder()
             .uri("/health")
@@ -250,7 +443,10 @@ mod tests {
     async fn test_access_log_passes_through() {
         let app = Router::new()
             .route("/mcp/tools/list", get(|| async { "tools" }))
-            .layer(axum::middleware::from_fn(access_log_middleware));
+            .layer(axum::middleware::from_fn_with_state(
+                crate::state::AppState::new(crate::config::Config::default()),
+                access_log_middleware,
+            ));
 
         let req = Request::builder()
             .uri("/mcp/tools/list")
@@ -283,7 +479,10 @@ mod tests {
 
         let app = Router::new()
             .route("/api/v1/tools", get(|| async { "ok" }))
-            .layer(middleware::from_fn(access_log_middleware))
+            .layer(middleware::from_fn_with_state(
+                crate::state::AppState::new(crate::config::Config::default()),
+                access_log_middleware,
+            ))
             .layer(middleware::from_fn(inner_with_trace_id));
 
         let req = Request::builder()
@@ -312,7 +511,10 @@ mod tests {
 
         let app = Router::new()
             .route("/api/v1/tools", get(|| async { "ok" }))
-            .layer(middleware::from_fn(access_log_middleware))
+            .layer(middleware::from_fn_with_state(
+                crate::state::AppState::new(crate::config::Config::default()),
+                access_log_middleware,
+            ))
             .layer(middleware::from_fn(inner_with_x_trace));
 
         let req = Request::builder()
@@ -327,7 +529,10 @@ mod tests {
     async fn test_access_log_skips_metrics() {
         let app = Router::new()
             .route("/metrics", get(|| async { "prom" }))
-            .layer(axum::middleware::from_fn(access_log_middleware));
+            .layer(axum::middleware::from_fn_with_state(
+                crate::state::AppState::new(crate::config::Config::default()),
+                access_log_middleware,
+            ));
 
         let req = Request::builder()
             .uri("/metrics")

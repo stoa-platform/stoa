@@ -20,6 +20,17 @@ def test_explicit_tenant_routes_to_gitops() -> None:
     assert is_gitops_create_eligible(enabled=True, tenant_id="demo-gitops", eligible_tenants=["demo-gitops"]) is True
 
 
+def test_padded_allowlist_entry_matches_tenant() -> None:
+    assert (
+        is_gitops_create_eligible(
+            enabled=True,
+            tenant_id="demo-gitops",
+            eligible_tenants=["  demo-gitops  "],
+        )
+        is True
+    )
+
+
 def test_wildcard_routes_all_tenants_to_gitops() -> None:
     assert is_gitops_create_eligible(enabled=True, tenant_id="__all__", eligible_tenants=["*"]) is True
     assert is_gitops_create_eligible(enabled=True, tenant_id="banking-demo", eligible_tenants=["*"]) is True

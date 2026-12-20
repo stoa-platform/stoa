@@ -13,19 +13,21 @@ on:
       - main
     paths:
       - 'charts/**'
+      - 'stoa-gateway/Dockerfile'
+      - '.github/workflows/reusable-docker-ghcr.yml'
+      - '.github/workflows/stoa-gateway-ci.yml'
+      - 'scripts/ci/tests/test_regression_gateway_chart_capabilities.py'
       - '.github/workflows/helm-lint.yml'
 
-  pull_request:
-    branches:
-      - main
-    paths:
-      - 'charts/**'
-      - '.github/workflows/helm-lint.yml'
-
+  # PR runs are driven by ci-gate.yml: called via workflow_call.
+  workflow_call:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: helm-lint-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -40,7 +42,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Set up Helm
-        uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2 # v5.0.0
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.14.0
 
@@ -50,14 +52,54 @@ jobs:
       - name: Template stoa-platform chart (dry-run)
         run: helm template stoa-platform charts/stoa-platform > /dev/null
 
+      - name: Set up Python for tenant claim contracts
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.11'
+
+      - name: Verify tenant claim in exports and rendered bootstrap
+        run: |
+          python3 -m pip install --require-hashes -r .github/workflows/requirements/pyyaml.txt
+          python3 -B -m unittest discover -s scripts/security -p test_regression_cab_2262_tenant_claim.py -v
+
+      - name: Verify gateway image supports chart capabilities
+        run: python3 -B -m unittest discover -s scripts/ci/tests -p test_regression_gateway_chart_capabilities.py -v
+
+      - name: Verify companion colocation and authorization wiring
+        run: python3 -B -m unittest discover -s scripts/tests -p test_companion_helm.py -v
+
+      - name: Verify rendered companion security context
+        run: |
+          python3 -B -m unittest discover -s scripts/security -p test_companion_security_context.py -v
+          python3 -B -m unittest discover -s tests -p test_regression_companion_security_context.py -v
+
+      - name: Verify shared environment and identity parameters
+        run: python3 -B -m unittest discover -s charts/stoa-platform/tests -p test_shared_parameters.py -v
+
+      - name: Verify External Secrets sync alerts
+        run: python3 -B -m unittest discover -s charts/stoa-platform/tests -p test_external_secrets_alerts.py -v
+
       - name: Lint stoa-observability chart
         run: helm lint charts/stoa-observability
 
       - name: Template stoa-observability chart (dry-run)
         run: helm template stoa-observability charts/stoa-observability > /dev/null
 
+      # Umbrella dependencies are the sibling charts (file://), built locally.
+      - name: Build stoa-stack umbrella dependencies
+        run: helm dependency build charts/stoa-stack
+
+      - name: Lint stoa-stack umbrella chart
+        run: helm lint charts/stoa-stack
+
+      - name: Template stoa-stack umbrella chart (dry-run)
+        run: helm template stoa-stack charts/stoa-stack > /dev/null
+
+      - name: Verify shared parameters stay coherent across dependent charts
+        run: python3 -B -m unittest discover -s charts/stoa-stack/tests -p 'test_*.py' -v
+
   # Notify stoa-infra when Helm charts change on main
-  # Requires STOA_INFRA_DISPATCH_TOKEN secret (PAT with repo scope on PotoMitan/stoa-infra)
+  # Requires STOA_INFRA_DISPATCH_TOKEN secret (PAT with repo scope on caboulicam/stoa-infra)
   notify-infra:
     name: Notify stoa-infra
     runs-on: ubuntu-latest
@@ -71,6 +113,6 @@ jobs:
         uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
         with:
           token: ${{ secrets.STOA_INFRA_DISPATCH_TOKEN }}
-          repository: PotoMitan/stoa-infra
+          repository: caboulicam/stoa-infra
           event-type: helm-chart-updated
           client-payload: '{"source": "stoa", "ref": "${{ github.sha }}"}'

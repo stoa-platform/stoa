@@ -1,3 +1,4 @@
+import { Modal, ModalTitle } from '@stoa/shared/components/Modal';
 /**
  * API Detail Page
  *
@@ -6,7 +7,7 @@
  */
 
 import { useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useNavigate, useParams, Link } from 'react-router-dom';
 import {
   ArrowLeft,
   BookOpen,
@@ -35,6 +36,7 @@ import {
 } from '../../components/consumers/SubscribeWithPlanModal';
 import { config } from '../../config';
 import { ChatCompletionsEnrichment } from '../../components/apis/ChatCompletionsEnrichment';
+import { OpenAPISummary } from '../../components/apis/OpenAPISummary';
 import {
   CHAT_COMPLETIONS_API_NAME,
   PLANS as CHAT_COMPLETIONS_PLANS,
@@ -66,9 +68,12 @@ const methodColors: Record<string, string> = {
 
 export function APIDetail() {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const [showRaw, setShowRaw] = useState(false);
   const [activeTab, setActiveTab] = useState<TabType>('overview');
   const [expandedEndpoints, setExpandedEndpoints] = useState<Set<string>>(new Set());
   const [copiedSpec, setCopiedSpec] = useState(false);
+  const [copySpecFailed, setCopySpecFailed] = useState(false);
   const [isSubscribeModalOpen, setIsSubscribeModalOpen] = useState(false);
   const [subscribeError, setSubscribeError] = useState<string | null>(null);
   const [subscriptionResult, setSubscriptionResult] = useState<SubscribeToAPIResponse | null>(null);
@@ -152,10 +157,20 @@ export function APIDetail() {
   };
 
   const copyOpenAPISpec = async () => {
-    if (openApiSpec) {
+    if (!openApiSpec) return;
+
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard unavailable');
+      }
       await navigator.clipboard.writeText(JSON.stringify(openApiSpec, null, 2));
+      setCopySpecFailed(false);
       setCopiedSpec(true);
       setTimeout(() => setCopiedSpec(false), 2000);
+    } catch {
+      setCopiedSpec(false);
+      setCopySpecFailed(true);
+      setShowRaw(true);
     }
   };
 
@@ -322,7 +337,7 @@ export function APIDetail() {
                     className={`inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium rounded ${
                       deployed
                         ? 'bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400'
-                        : 'bg-neutral-100 dark:bg-neutral-700 text-neutral-400 dark:text-neutral-500'
+                        : 'bg-neutral-100 dark:bg-neutral-700 text-muted'
                     }`}
                   >
                     {deployed ? (
@@ -439,9 +454,9 @@ export function APIDetail() {
                           {endpoint.summary}
                         </span>
                         {isExpanded ? (
-                          <ChevronDown className="h-4 w-4 text-neutral-400 dark:text-neutral-500" />
+                          <ChevronDown className="h-4 w-4 text-muted" />
                         ) : (
-                          <ChevronRight className="h-4 w-4 text-neutral-400 dark:text-neutral-500" />
+                          <ChevronRight className="h-4 w-4 text-muted" />
                         )}
                       </div>
                     </button>
@@ -492,9 +507,7 @@ export function APIDetail() {
                                             Yes
                                           </span>
                                         ) : (
-                                          <span className="text-neutral-400 dark:text-neutral-500">
-                                            No
-                                          </span>
+                                          <span className="text-muted">No</span>
                                         )}
                                       </td>
                                       <td className="px-3 py-2 text-neutral-600 dark:text-neutral-300">
@@ -548,7 +561,7 @@ export function APIDetail() {
                 <p className="text-neutral-500 dark:text-neutral-400">
                   No endpoint information available
                 </p>
-                <p className="text-sm text-neutral-400 dark:text-neutral-500 mt-1">
+                <p className="text-sm text-muted mt-1">
                   Check the OpenAPI spec tab for full API documentation
                 </p>
               </div>
@@ -565,10 +578,17 @@ export function APIDetail() {
               </div>
             ) : openApiSpec ? (
               <div>
-                <div className="flex items-center justify-between mb-4">
+                <div className="flex flex-wrap items-center gap-2 mb-4">
                   <h3 className="text-lg font-semibold text-neutral-900 dark:text-white">
                     OpenAPI Specification
                   </h3>
+                  <button
+                    type="button"
+                    className="ml-auto rounded-md border border-neutral-300 px-3 py-1.5 text-sm font-medium dark:border-neutral-600 dark:text-white"
+                    onClick={() => setShowRaw(!showRaw)}
+                  >
+                    {showRaw ? 'Examples' : 'Raw OpenAPI'}
+                  </button>
                   <button
                     onClick={copyOpenAPISpec}
                     className="inline-flex items-center gap-2 px-3 py-1.5 text-sm text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg transition-colors"
@@ -586,9 +606,27 @@ export function APIDetail() {
                     )}
                   </button>
                 </div>
-                <pre className="bg-neutral-900 text-neutral-100 p-4 rounded-lg overflow-auto max-h-[600px] text-sm">
-                  <code>{JSON.stringify(openApiSpec, null, 2)}</code>
-                </pre>
+                {showRaw && copySpecFailed && (
+                  <p role="alert" className="mb-4 text-sm text-red-600 dark:text-red-400">
+                    Could not copy the OpenAPI specification. Try again or copy the text below
+                    manually.
+                  </p>
+                )}
+                {showRaw ? (
+                  <pre className="bg-neutral-900 text-neutral-100 p-4 rounded-lg overflow-auto max-h-[600px] text-sm">
+                    <code>{JSON.stringify(openApiSpec, null, 2)}</code>
+                  </pre>
+                ) : (
+                  <OpenAPISummary
+                    spec={openApiSpec}
+                    methodColors={methodColors}
+                    onTryIt={
+                      config.features.enableAPITesting
+                        ? (request) => navigate(`/apis/${api.id}/test`, { state: { request } })
+                        : undefined
+                    }
+                  />
+                )}
               </div>
             ) : (
               <div className="text-center py-12">
@@ -635,16 +673,14 @@ export function APIDetail() {
 
       {/* Subscription Success Modal */}
       {subscriptionResult && (
-        <div className="fixed inset-0 z-50 overflow-y-auto">
+        <Modal
+          onClose={() => setSubscriptionResult(null)}
+          className="fixed inset-0 z-50 overflow-y-auto"
+        >
           <div
+            aria-hidden="true"
             className="fixed inset-0 bg-black/50 transition-opacity"
-            role="button"
-            tabIndex={-1}
-            aria-label="Close modal"
             onClick={() => setSubscriptionResult(null)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') setSubscriptionResult(null);
-            }}
           />
           <div className="flex min-h-full items-center justify-center p-4">
             <div className="relative bg-white dark:bg-neutral-800 rounded-xl shadow-xl max-w-md w-full p-6">
@@ -662,11 +698,14 @@ export function APIDetail() {
                     <Check className="h-6 w-6 text-green-600 dark:text-green-400" />
                   )}
                 </div>
-                <h2 className="text-xl font-semibold text-neutral-900 dark:text-white">
+                <ModalTitle
+                  as="h2"
+                  className="text-xl font-semibold text-neutral-900 dark:text-white"
+                >
                   {subscriptionResult.provisioningStatus === 'failed'
                     ? 'Subscription Created (Provisioning Issue)'
                     : 'Subscription Created!'}
-                </h2>
+                </ModalTitle>
                 <p className="text-sm text-neutral-500 dark:text-neutral-400 mt-1">
                   {subscriptionResult.subscription.status === 'pending'
                     ? 'Your subscription is pending approval from the API provider.'
@@ -728,6 +767,7 @@ export function APIDetail() {
               </div>
 
               <button
+                type="button"
                 onClick={() => setSubscriptionResult(null)}
                 className="w-full px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors"
               >
@@ -735,7 +775,7 @@ export function APIDetail() {
               </button>
             </div>
           </div>
-        </div>
+        </Modal>
       )}
     </div>
   );

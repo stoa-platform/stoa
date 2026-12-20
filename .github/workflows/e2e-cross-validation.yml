@@ -7,19 +7,10 @@
 
 name: E2E Cross-Validation
 
+# Déclenchement manuel uniquement : aucun runner self-hosted n'est enregistré
+# pour ce dépôt. Le cron et le push restaient en file sans jamais démarrer.
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '0 7 * * *' # Daily 07:00 UTC
-  push:
-    branches:
-      - main
-    paths:
-      - 'e2e/tests/cross-validation*'
-      - 'e2e/fixtures/cross-validation*'
-      - 'e2e/fixtures/data-seeder*'
-      - 'e2e/fixtures/aria-helpers*'
-      - '.github/workflows/e2e-cross-validation.yml'
 
 concurrency:
   group: ${{ github.workflow }}
@@ -37,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '20'
 
@@ -76,7 +67,7 @@ jobs:
 
       - name: Upload HTML report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cross-validation-report-${{ github.run_id }}
           path: e2e/reports/
@@ -84,7 +75,7 @@ jobs:
 
       - name: Upload test results
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cross-validation-results-${{ github.run_id }}
           path: e2e/test-results/

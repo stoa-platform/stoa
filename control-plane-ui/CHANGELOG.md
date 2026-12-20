@@ -1,5 +1,148 @@
 # Changelog
 
+## [1.15.1](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.15.0...control-plane-ui-v1.15.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* address review findings (CAB-2559) ([70041b7](https://github.com/stoa-platform/stoa/commit/70041b732e64d9981ba63c6ebad100eb38a6f09c))
+* **console:** align STOA Link copy and regression checks (CAB-2559) ([308a8cb](https://github.com/stoa-platform/stoa/commit/308a8cb673651f0f7ce041ad77a3e875bb0e9ca3))
+* **portal:** link agent (CAB-2559) ([db54c4a](https://github.com/stoa-platform/stoa/commit/db54c4abf344ef35621c364a75607f34f5b33835))
+* **portal:** link agent (CAB-2559) ([ba81a4a](https://github.com/stoa-platform/stoa/commit/ba81a4ad585b0ee6cac2f7587fa5cca64bbc9b34))
+* **portal:** link agent (CAB-2559) ([f1fb3fe](https://github.com/stoa-platform/stoa/commit/f1fb3feaf524fb6bac36f50f56e80b6c2153fcc0))
+* **portal:** link agent (CAB-2559) ([ea2751c](https://github.com/stoa-platform/stoa/commit/ea2751cccb59ef975fd51f78cf9bfecf5da190e6))
+
+## [1.15.0](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.14.3...control-plane-ui-v1.15.0) (2026-12-15)
+
+
+### Features
+
+* manage gateway auto-deploy assignments from API details (CAB-2953) ([#3630](https://github.com/stoa-platform/stoa/issues/3630)) ([84b0658](https://github.com/stoa-platform/stoa/commit/84b0658a9aacaae8cb4503cab92be35aa4825e66))
+
+
+### Bug Fixes
+
+* **control-plane:** apply ticket acceptance criteria (CAB-2762) ([c082241](https://github.com/stoa-platform/stoa/commit/c082241dc4b611464e1ce743ab87eaae4ebabcfa))
+* **control-plane:** apply ticket acceptance criteria (CAB-2762) ([a1d194b](https://github.com/stoa-platform/stoa/commit/a1d194b705c36bebf800dd6d60b961bbf73ddd33))
+
+## [1.14.3](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.14.2...control-plane-ui-v1.14.3) (2026-12-14)
+
+
+### Bug Fixes
+
+* **control-plane-ui:** name the snapshot details toggle (CAB-3017) ([#3625](https://github.com/stoa-platform/stoa/issues/3625)) ([da7c5ee](https://github.com/stoa-platform/stoa/commit/da7c5ee7b454b9d2f7f239fee7e5611c28a6d4fd))
+* **portal:** control plane admin settings save (CAB-3014) ([#3624](https://github.com/stoa-platform/stoa/issues/3624)) ([eb5bcfc](https://github.com/stoa-platform/stoa/commit/eb5bcfc8900f1cad297cbbf3b559b264437c679d))
+
+## [1.14.2](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.14.1...control-plane-ui-v1.14.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **portal:** control plane (CAB-2878) ([#3617](https://github.com/stoa-platform/stoa/issues/3617)) ([d00e527](https://github.com/stoa-platform/stoa/commit/d00e527b32abc15071d9d63ff4ca79f9fa99ad30))
+* **portal:** control plane expose (CAB-2886) ([#3616](https://github.com/stoa-platform/stoa/issues/3616)) ([f93b2f0](https://github.com/stoa-platform/stoa/commit/f93b2f0159994686a3703830fa9ef3797a908bce))
+* **portal:** control plane expose (CAB-3018) ([#3619](https://github.com/stoa-platform/stoa/issues/3619)) ([dfaebb0](https://github.com/stoa-platform/stoa/commit/dfaebb025c2e15722a480609cf27af92b02f2124))
+
+## [1.14.1](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.14.0...control-plane-ui-v1.14.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **portal:** control plane backend api (CAB-3013) ([#3615](https://github.com/stoa-platform/stoa/issues/3615)) ([2881e4b](https://github.com/stoa-platform/stoa/commit/2881e4b3f5c9811b5d0f249fe8f118cf9387cbe8))
+* **portal:** control plane expose (CAB-3016) ([#3611](https://github.com/stoa-platform/stoa/issues/3611)) ([24119df](https://github.com/stoa-platform/stoa/commit/24119dfd62f9f0d0c798658bfa90ccea5c4d708b))
+* **portal:** control plane layout search (CAB-3015) ([#3612](https://github.com/stoa-platform/stoa/issues/3612)) ([344f864](https://github.com/stoa-platform/stoa/commit/344f8641b57dc1ee1ed38f57a2a4373ced13d187))
+
+## [1.14.0](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.9...control-plane-ui-v1.14.0) (2026-12-08)
+
+
+### Features
+
+* **control-plane:** deployment endpoints path (CAB-2975) ([#3552](https://github.com/stoa-platform/stoa/issues/3552)) ([a97bd9c](https://github.com/stoa-platform/stoa/commit/a97bd9cf19a3515eb70e5c3aec4988365e5bd03f))
+
+## [1.13.9](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.8...control-plane-ui-v1.13.9) (2026-12-04)
+
+
+### Bug Fixes
+
+* **portal:** show server api fails (CAB-2954) ([#3546](https://github.com/stoa-platform/stoa/issues/3546)) ([9a9ed30](https://github.com/stoa-platform/stoa/commit/9a9ed30b8edd296a82c2dd1ab16bbf821bba12c3))
+
+## [1.13.8](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.7...control-plane-ui-v1.13.8) (2026-12-03)
+
+
+### Bug Fixes
+
+* **control-plane-ui:** add accessible label to API deployments refresh button (CAB-2866) ([#3451](https://github.com/stoa-platform/stoa/issues/3451)) ([c27b8b4](https://github.com/stoa-platform/stoa/commit/c27b8b4a1bd2442dacbf6b951c644531ba66eed2))
+* **control-plane-ui:** hide tenants empty state when loading fails (CAB-2865) ([#3455](https://github.com/stoa-platform/stoa/issues/3455)) ([b78ab04](https://github.com/stoa-platform/stoa/commit/b78ab0475fbd167d3fefbce823708719c2b0e25e))
+
+## [1.13.7](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.6...control-plane-ui-v1.13.7) (2026-12-03)
+
+
+### Bug Fixes
+
+* **portal:** control plane (CAB-2833) ([#3417](https://github.com/stoa-platform/stoa/issues/3417)) ([b21098c](https://github.com/stoa-platform/stoa/commit/b21098cdf52f10e8fc43982586bce2455ebe3695))
+
+## [1.13.6](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.5...control-plane-ui-v1.13.6) (2026-12-02)
+
+
+### Bug Fixes
+
+* **control-plane:** apply ticket acceptance criteria (CAB-2763) ([#3345](https://github.com/stoa-platform/stoa/issues/3345)) ([ebe60dd](https://github.com/stoa-platform/stoa/commit/ebe60dd2a0e986e3be7ce301a486c281fcefbf90))
+* **control-plane:** apply ticket acceptance criteria (CAB-2764) ([#3343](https://github.com/stoa-platform/stoa/issues/3343)) ([54c4713](https://github.com/stoa-platform/stoa/commit/54c471369aba0c0bdd0c7b1165887f2ced792a31))
+
+## [1.13.5](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.4...control-plane-ui-v1.13.5) (2026-12-02)
+
+
+### Bug Fixes
+
+* **portal:** control plane redirect (CAB-2760) ([#3331](https://github.com/stoa-platform/stoa/issues/3331)) ([3e9b1b9](https://github.com/stoa-platform/stoa/commit/3e9b1b90bf5efa905f4fe5f14c2f77f6d035d849))
+
+## [1.13.4](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.3...control-plane-ui-v1.13.4) (2026-12-02)
+
+
+### Bug Fixes
+
+* **portal:** control plane mcp links (CAB-2757) ([#3326](https://github.com/stoa-platform/stoa/issues/3326)) ([5a8c004](https://github.com/stoa-platform/stoa/commit/5a8c004903e0691715b477a865489833ffd22680))
+
+## [1.13.3](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.2...control-plane-ui-v1.13.3) (2026-12-01)
+
+
+### Bug Fixes
+
+* **control-plane:** hide backend credentials in the connector admin (CAB-2395) ([#3299](https://github.com/stoa-platform/stoa/issues/3299)) ([e10360c](https://github.com/stoa-platform/stoa/commit/e10360c5a29edf43864a89abff4057ca91151da1))
+* **deps:** bump cross-spawn to 7.1.2 in control-plane-ui (CAB-2727) ([#3297](https://github.com/stoa-platform/stoa/issues/3297)) ([7388875](https://github.com/stoa-platform/stoa/commit/7388875be9f734afaeb032dff62b0855fb7255a9))
+* **portal:** control plane restore tests after refactor (CAB-2746) ([#3318](https://github.com/stoa-platform/stoa/issues/3318)) ([a8a6860](https://github.com/stoa-platform/stoa/commit/a8a6860d69316752088a9b27f1e259f7a0f874fd))
+* **portal:** control plane type deployment status schema (CAB-2748) ([#3315](https://github.com/stoa-platform/stoa/issues/3315)) ([8e48c3b](https://github.com/stoa-platform/stoa/commit/8e48c3b19080bb1185bce5089807ab4534a3620a))
+
+## [1.13.2](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.1...control-plane-ui-v1.13.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* **images:** rebuild portal, control-plane-ui and tls-cert-monitor on patched Alpine ([#3273](https://github.com/stoa-platform/stoa/issues/3273)) ([26be7ea](https://github.com/stoa-platform/stoa/commit/26be7ea725446e04dbd6d48ab5a65fd85323f2e7))
+
+## [1.13.1](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.13.0...control-plane-ui-v1.13.1) (2026-11-23)
+
+
+### Bug Fixes
+
+* inject the release tag version into component images ([#3216](https://github.com/stoa-platform/stoa/issues/3216)) ([4e91528](https://github.com/stoa-platform/stoa/commit/4e91528d49285907d8a3d1d6ee73d6905b107c25))
+
+## [1.13.0](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.12.0...control-plane-ui-v1.13.0) (2026-11-22)
+
+
+### Features
+
+* **migration:** generate Camel XML from synthetic constant-map flows ([#3096](https://github.com/stoa-platform/stoa/issues/3096)) ([1c99a76](https://github.com/stoa-platform/stoa/commit/1c99a76d0345356ce16d0b20aade2c61e1fc8c21))
+* **ui:** improve console and portal accessibility ([d356976](https://github.com/stoa-platform/stoa/commit/d356976a79aa6e59fe1b691e1ffbe9db6afa66ec))
+
+### Bug Fixes
+
+* **api:** isolate Swagger and ReDoc CSP from the API ([#3148](https://github.com/stoa-platform/stoa/issues/3148)) ([93ed7df](https://github.com/stoa-platform/stoa/commit/93ed7df1bcb6144ee058eb3c0965aa51437da653))
+* **console:** explain invitation-only signup access ([#3059](https://github.com/stoa-platform/stoa/issues/3059)) ([f9c05ef](https://github.com/stoa-platform/stoa/commit/f9c05ef22fa0f04c9f961176a00af1ce25f52629))
+* **security:** upgrade follow-redirects to 1.16.2, undici to 7.30.1, and brace-expansion to 1.1.21 and 5.0.12 ([#2995](https://github.com/stoa-platform/stoa/issues/2995)) ([de01fb2](https://github.com/stoa-platform/stoa/commit/de01fb28dffbf96b9bfba2fd1a3801534dc6204b))
+* **security:** upgrade @babel/core to 7.29.6 and postcss-selector-parser to 6.1.5 ([#2998](https://github.com/stoa-platform/stoa/issues/2998)) ([9e6fe9b](https://github.com/stoa-platform/stoa/commit/9e6fe9b817f6ebc60457487f81f6c8e569a0b0d7))
+* **ui:** fix dialog errors, contrast, and accessible labels ([9bc9dca](https://github.com/stoa-platform/stoa/commit/9bc9dcae4f048bc11e698db3a6d08f4121734014))
+* **ui:** keep Field label association with explicit control ids ([6d248bb](https://github.com/stoa-platform/stoa/commit/6d248bbb4a055be5c116946165217779c0af5c72))
+
 ## [1.12.0](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.11.0...control-plane-ui-v1.12.0) (2026-05-13)
 
 

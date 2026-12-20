@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { RowAction } from '@stoa/shared/components/RowAction';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { apiService } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -78,8 +79,9 @@ function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return '—';
   if (ms < 60_000) return `${Math.round(ms / 1000)}s`;
   if (ms < 3_600_000) return `${Math.round(ms / 60_000)}m`;
-  const h = Math.floor(ms / 3_600_000);
-  const m = Math.round((ms % 3_600_000) / 60_000);
+  const totalMinutes = Math.round(ms / 60_000);
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
   return `${h}h ${m}m`;
 }
 
@@ -174,7 +176,7 @@ function isRecentlyActive(iso: string | null): boolean {
 }
 
 function WorkerCard({ worker }: { worker: WorkerStats }) {
-  const [isActive] = useState(() => isRecentlyActive(worker.last_activity));
+  const isActive = isRecentlyActive(worker.last_activity);
 
   return (
     <div className="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
@@ -250,9 +252,9 @@ function SessionRow({ trace }: { trace: TraceSummary }) {
         onClick={() => setExpanded(!expanded)}
       >
         <td className="px-4 py-3">
-          <button className="text-gray-400">
+          <span className="text-gray-400">
             {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-          </button>
+          </span>
         </td>
         <td className="px-4 py-3">
           {isSuccess ? (
@@ -262,7 +264,13 @@ function SessionRow({ trace }: { trace: TraceSummary }) {
           )}
         </td>
         <td className="px-4 py-3 font-medium text-gray-900 dark:text-white">
-          {trace.api_name || '—'}
+          <RowAction
+            aria-label={`Session ${trace.api_name || trace.id}`}
+            onActivate={() => setExpanded(!expanded)}
+            aria-expanded={expanded}
+          >
+            {trace.api_name || '—'}
+          </RowAction>
         </td>
         <td className="px-4 py-3 text-sm text-gray-500 dark:text-gray-400">
           {trace.trigger_source || trace.trigger_type}
@@ -441,23 +449,26 @@ export function HegemonDashboard() {
   const [sessions, setSessions] = useState<TraceSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [days, setDays] = useState(7);
+  const latestRequest = useRef(0);
 
   const fetchData = useCallback(async () => {
+    const requestId = ++latestRequest.current;
     setLoading(true);
     // P1-1: allSettled, update per-slice; on rejection keep prior state.
     const [statsResult, tracesResult] = await Promise.allSettled([
       apiService.getAiSessionStats(days),
       apiService.getTraces(50, 'hegemon'),
     ]);
+    if (requestId !== latestRequest.current) return;
     if (statsResult.status === 'fulfilled') {
       setStats(statsResult.value);
     } else {
-      console.error('Failed to fetch hegemon AI session stats:', statsResult.reason);
+      console.error('Failed to fetch hegemon AI session stats');
     }
     if (tracesResult.status === 'fulfilled') {
       setSessions(tracesResult.value.traces);
     } else {
-      console.error('Failed to fetch hegemon traces:', tracesResult.reason);
+      console.error('Failed to fetch hegemon traces');
     }
     setLoading(false);
   }, [days]);
@@ -484,6 +495,7 @@ export function HegemonDashboard() {
         </div>
         <div className="flex items-center gap-3">
           <select
+            aria-label="Period in days"
             value={days}
             onChange={(e) => setDays(Number(e.target.value))}
             className="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm dark:border-gray-600 dark:bg-gray-800 dark:text-white"
@@ -502,8 +514,8 @@ export function HegemonDashboard() {
                 a.download = `hegemon-sessions-${days}d.csv`;
                 a.click();
                 URL.revokeObjectURL(url);
-              } catch (err) {
-                console.error('CSV export failed:', err);
+              } catch {
+                console.error('CSV export failed');
               }
             }}
             className="inline-flex items-center gap-2 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"

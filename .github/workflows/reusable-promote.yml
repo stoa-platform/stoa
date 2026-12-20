@@ -38,8 +38,14 @@ on:
 env:
   IMAGE_TAG: ghcr.io/stoa-platform/${{ inputs.image-name }}:${{ inputs.source-env }}-${{ inputs.sha }}
 
+# Each job declares what it needs; nothing else is granted.
+permissions:
+  contents: read
+
 jobs:
   promote:
+    # Kill-switch: see reusable-gitops-deploy.yml (GITOPS_DEPLOY_ENABLED, default off)
+    if: vars.GITOPS_DEPLOY_ENABLED == 'true'
     name: Promote ${{ inputs.component }} to prod
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -63,7 +69,7 @@ jobs:
         uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
         with:
           token: ${{ secrets.STOA_INFRA_DISPATCH_TOKEN }}
-          repository: PotoMitan/stoa-infra
+          repository: caboulicam/stoa-infra
           event-type: image-updated
           client-payload: >-
             {

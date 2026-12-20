@@ -63,15 +63,18 @@ export function SignupPage() {
       } catch (err: unknown) {
         setFormState('error');
         if (err && typeof err === 'object' && 'response' in err) {
-          const axiosErr = err as { response?: { status: number; data?: { detail?: string } } };
+          const axiosErr = err as { response?: { status: number; data?: { detail?: unknown } } };
+          const detail = axiosErr.response?.data?.detail;
           if (axiosErr.response?.status === 409) {
             setErrorMessage(
               'An organization with this name already exists. Please choose a different name.'
             );
           } else if (axiosErr.response?.status === 429) {
             setErrorMessage('Too many signup attempts. Please try again in a few minutes.');
-          } else if (axiosErr.response?.data?.detail) {
-            setErrorMessage(axiosErr.response.data.detail);
+          } else if (typeof detail === 'string' && detail) {
+            setErrorMessage(detail);
+          } else if (Array.isArray(detail) && typeof detail[0]?.msg === 'string') {
+            setErrorMessage(detail[0].msg);
           } else {
             setErrorMessage('Something went wrong. Please try again.');
           }
@@ -165,7 +168,7 @@ export function SignupPage() {
               aria-label="Organization name"
             />
             {slug && (
-              <p className="mt-1 text-xs text-neutral-400 dark:text-neutral-500">
+              <p className="mt-1 text-xs text-muted">
                 Slug: <span className="font-mono">{slug}</span>
               </p>
             )}
@@ -253,7 +256,7 @@ export function SignupPage() {
             </div>
           </div>
 
-          {/* Invite Code (optional) */}
+          {/* Invite Code */}
           <div>
             <label
               htmlFor="inviteCode"
@@ -267,7 +270,7 @@ export function SignupPage() {
               maxLength={64}
               value={inviteCode}
               onChange={(e) => setInviteCode(e.target.value)}
-              placeholder="Optional"
+              placeholder="Enter your invitation code"
               className="w-full px-3 py-2 border border-neutral-300 dark:border-neutral-600 rounded-lg bg-white dark:bg-neutral-700 text-neutral-900 dark:text-white placeholder-neutral-400 dark:placeholder-neutral-500 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none"
               aria-label="Invite code"
             />
@@ -305,7 +308,7 @@ export function SignupPage() {
         </p>
 
         {/* ToS */}
-        <p className="text-xs text-neutral-400 dark:text-neutral-500 text-center mt-3">
+        <p className="text-xs text-muted text-center mt-3">
           By creating an organization, you agree to our{' '}
           <a
             href={`${config.services.docs.url}/legal/terms`}

@@ -117,7 +117,7 @@ function StatsCard({
         <div>
           <p className="text-sm font-medium text-neutral-500 dark:text-neutral-400">{title}</p>
           <p className="text-2xl font-bold text-neutral-900 dark:text-white">{value}</p>
-          {subtitle && <p className="text-xs text-neutral-400 dark:text-neutral-500">{subtitle}</p>}
+          {subtitle && <p className="text-xs text-muted">{subtitle}</p>}
         </div>
       </div>
     </div>
@@ -167,8 +167,8 @@ function ReplayCommand({ snapshotId }: { snapshotId: string }) {
       setCommand(result.curl_command);
       setWarning(result.warning || null);
       setVisible(true);
-    } catch (error) {
-      console.error('Failed to generate replay command:', error);
+    } catch {
+      console.error('Failed to generate replay command');
     } finally {
       setLoading(false);
     }
@@ -208,7 +208,9 @@ function ReplayCommand({ snapshotId }: { snapshotId: string }) {
             </div>
           )}
           <button
+            type="button"
             onClick={copyToClipboard}
+            aria-label={copied ? 'Copied cURL command' : 'Copy cURL command'}
             className="absolute top-2 right-2 text-neutral-400 hover:text-white"
           >
             {copied ? <Check className="h-4 w-4 text-green-400" /> : <Copy className="h-4 w-4" />}
@@ -257,8 +259,17 @@ function SnapshotRow({
         onClick={onToggle}
       >
         {/* Expand icon */}
-        <button className="text-neutral-400">
-          {isExpanded ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />}
+        <button
+          type="button"
+          aria-expanded={isExpanded}
+          aria-label="Snapshot details"
+          className="text-muted"
+        >
+          {isExpanded ? (
+            <ChevronDown className="h-5 w-5" aria-hidden="true" />
+          ) : (
+            <ChevronRight className="h-5 w-5" aria-hidden="true" />
+          )}
         </button>
 
         {/* Trigger badge */}
@@ -311,7 +322,7 @@ function SnapshotRow({
         />
 
         {/* Timestamp */}
-        <span className="text-xs text-neutral-400 dark:text-neutral-500 w-24 text-right">
+        <span className="text-xs text-muted w-24 text-right">
           {formatDateTime(snapshot.timestamp)}
         </span>
       </div>
@@ -568,17 +579,17 @@ export function ErrorSnapshots() {
         setSnapshots(snapshotsResult.value.items);
         setTotal(snapshotsResult.value.total);
       } else {
-        console.error('Failed to load error snapshots:', snapshotsResult.reason);
+        console.error('Failed to load error snapshots');
       }
       if (statsResult.status === 'fulfilled') {
         setStats(statsResult.value);
       } else {
-        console.error('Failed to load error snapshot stats:', statsResult.reason);
+        console.error('Failed to load error snapshot stats');
       }
       if (!availableFilters && filtersResult.status === 'fulfilled') {
         setAvailableFilters(filtersResult.value);
       } else if (filtersResult.status === 'rejected') {
-        console.error('Failed to load error snapshot filters:', filtersResult.reason);
+        console.error('Failed to load error snapshot filters');
       }
     } finally {
       setLoading(false);
@@ -600,8 +611,8 @@ export function ErrorSnapshots() {
     try {
       await errorSnapshotsService.updateResolution(snapshotId, status);
       loadData();
-    } catch (error) {
-      console.error('Failed to update resolution:', error);
+    } catch {
+      console.error('Failed to update resolution');
     }
   };
 
@@ -690,8 +701,9 @@ export function ErrorSnapshots() {
         <div className="flex flex-wrap gap-4">
           {/* Search */}
           <form onSubmit={handleSearch} className="relative flex-1 min-w-64">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-neutral-400" />
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted" />
             <input
+              aria-label="Search by path..."
               type="text"
               placeholder="Search by path..."
               value={searchQuery}
@@ -702,6 +714,7 @@ export function ErrorSnapshots() {
 
           {/* Trigger filter */}
           <select
+            aria-label="Trigger"
             value={filters.trigger || ''}
             onChange={(e) =>
               setFilters((f) => ({
@@ -721,6 +734,7 @@ export function ErrorSnapshots() {
 
           {/* Source filter */}
           <select
+            aria-label="Source"
             value={filters.source || ''}
             onChange={(e) =>
               setFilters((f) => ({
@@ -740,6 +754,7 @@ export function ErrorSnapshots() {
 
           {/* Resolution status filter */}
           <select
+            aria-label="Resolution status"
             value={filters.resolution_status || ''}
             onChange={(e) =>
               setFilters((f) => ({

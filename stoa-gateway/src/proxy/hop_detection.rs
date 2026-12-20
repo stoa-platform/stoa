@@ -38,8 +38,20 @@ pub fn parse_via_headers(headers: &HeaderMap) -> HopChain {
 
     for value in headers.get_all("via") {
         let Ok(s) = value.to_str() else { continue };
-        // Each Via header can contain multiple comma-separated entries
-        for entry in s.split(',') {
+        // Commas separate hops only outside comments, which can nest.
+        let mut depth = 0usize;
+        let mut escaped = false;
+        for entry in s.split(|ch| {
+            match ch {
+                _ if escaped => escaped = false,
+                '\\' if depth > 0 => escaped = true,
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                ',' => return depth == 0,
+                _ => {}
+            }
+            false
+        }) {
             if let Some(hop) = parse_single_via(entry.trim()) {
                 hops.push(hop);
             }
@@ -74,7 +86,7 @@ fn parse_single_via(entry: &str) -> Option<HopInfo> {
     // Split into protocol and pseudonym
     let mut parts = main_part.splitn(2, char::is_whitespace);
     let protocol_raw = parts.next()?.trim();
-    let pseudonym = parts.next().unwrap_or("unknown").trim().to_string();
+    let pseudonym = parts.next()?.trim().to_string();
 
     // Protocol may include name: "HTTP/1.1" or just version: "1.1"
     let protocol = if let Some((_name, version)) = protocol_raw.split_once('/') {
@@ -105,7 +117,8 @@ pub fn detect_intermediaries(headers: &HeaderMap) -> Vec<String> {
     if let Some(xff) = headers.get("x-forwarded-for") {
         if let Ok(s) = xff.to_str() {
             // Multiple IPs = multiple intermediaries
-            let ips: Vec<&str> = s.split(',').map(|ip| ip.trim()).collect();
+            let mut ips: Vec<&str> = s.split(',').map(str::trim).collect();
+            ips.retain(|ip| !ip.is_empty());
             if ips.len() > 1 {
                 // All but the last are intermediaries (last is the original client)
                 for ip in &ips[..ips.len() - 1] {
@@ -142,6 +155,9 @@ pub fn build_via_value() -> &'static str {
 }
 
 #[cfg(test)]
+mod via_regressions;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
@@ -169,6 +185,47 @@ mod tests {
         assert_eq!(chain.hops[1].protocol, "2.0");
         assert_eq!(chain.hops[1].pseudonym, "cdn-edge");
         assert_eq!(chain.detected_intermediaries, vec!["proxy-a", "cdn-edge"]);
+    }
+
+    #[test]
+    fn regression_via_comma_in_comment() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "via",
+            HeaderValue::from_static("1.1 edge (Paris, France), 2.0 origin"),
+        );
+
+        let chain = parse_via_headers(&headers);
+        assert_eq!(chain.total_hops, 2);
+        assert_eq!(chain.hops[0].pseudonym, "edge");
+        assert_eq!(chain.hops[0].comment.as_deref(), Some("Paris, France"));
+        assert_eq!(chain.hops[1].pseudonym, "origin");
+    }
+
+    #[test]
+    fn test_via_nested_comment_with_escaped_parenthesis() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "via",
+            HeaderValue::from_static(r"1.1 edge (a (b) \), c), 2.0 origin"),
+        );
+
+        let chain = parse_via_headers(&headers);
+        assert_eq!(chain.detected_intermediaries, ["edge", "origin"]);
+        assert_eq!(chain.hops[0].comment.as_deref(), Some(r"a (b) \), c"));
+    }
+
+    #[test]
+    fn regression_xff_empty_fields() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("192.0.2.1, ,"));
+        assert!(detect_intermediaries(&headers).is_empty());
+
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("192.0.2.1,192.0.2.2"),
+        );
+        assert_eq!(detect_intermediaries(&headers).len(), 1);
     }
 
     #[test]

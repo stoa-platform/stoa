@@ -1,3 +1,4 @@
+import { RowAction } from '@stoa/shared/components/RowAction';
 /**
  * API Deployments Dashboard — Top-level aggregated view (CAB-1888)
  *
@@ -176,9 +177,14 @@ export function ApiDeploymentsDashboard() {
 
     if (requestId !== latestLoadRef.current) return;
 
+    let reloadingPage = false;
     if (deploymentsResult.status === 'fulfilled') {
-      setDeployments(deploymentsResult.value.items);
-      setTotal(deploymentsResult.value.total);
+      const { items, total } = deploymentsResult.value;
+      const lastPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
+      setDeployments(items);
+      setTotal(total);
+      reloadingPage = currentPage > lastPage;
+      if (reloadingPage) setCurrentPage(lastPage);
     } else {
       console.error('Failed to load API deployments:', deploymentsResult.reason);
     }
@@ -195,7 +201,7 @@ export function ApiDeploymentsDashboard() {
     } else {
       setError(null);
     }
-    setLoading(false);
+    setLoading(reloadingPage);
   }, [currentPage, statusFilter, envFilter]);
 
   useEffect(() => {
@@ -261,9 +267,10 @@ export function ApiDeploymentsDashboard() {
         <div className="flex items-center gap-2">
           <button
             onClick={loadData}
+            aria-label="Refresh deployments"
             className="p-2 rounded-lg border border-neutral-300 dark:border-neutral-600 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-700"
           >
-            <RefreshCw className="h-4 w-4" />
+            <RefreshCw className="h-4 w-4" aria-hidden="true" />
           </button>
           <button
             onClick={() => setShowDeployDialog(true)}
@@ -291,6 +298,7 @@ export function ApiDeploymentsDashboard() {
       {/* Filters */}
       <div className="flex items-center gap-3">
         <select
+          aria-label="Environment"
           value={envFilter}
           onChange={(e) => {
             const nextEnv = e.target.value as EnvironmentFilter;
@@ -307,6 +315,7 @@ export function ApiDeploymentsDashboard() {
           ))}
         </select>
         <select
+          aria-label="Status"
           value={statusFilter}
           onChange={(e) => {
             setStatusFilter(e.target.value);
@@ -389,7 +398,12 @@ export function ApiDeploymentsDashboard() {
                       className="hover:bg-neutral-50 dark:hover:bg-neutral-800/30 cursor-pointer"
                     >
                       <td className="px-4 py-3 text-neutral-900 dark:text-white font-medium">
-                        {(d.desired_state?.api_name as string) || d.api_catalog_id?.slice(0, 8)}
+                        <RowAction
+                          aria-label={`View deployment ${(d.desired_state?.api_name as string) || d.api_catalog_id?.slice(0, 8) || '—'}`}
+                          onActivate={() => setSelectedDeployment(d)}
+                        >
+                          {(d.desired_state?.api_name as string) || d.api_catalog_id?.slice(0, 8)}
+                        </RowAction>
                       </td>
                       <td className="px-4 py-3 text-neutral-600 dark:text-neutral-300">
                         {d.gateway_name || d.gateway_instance_id?.slice(0, 8)}

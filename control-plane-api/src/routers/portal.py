@@ -15,17 +15,20 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import String, bindparam, func, or_, select, text
+from sqlalchemy import Select, String, bindparam, func, or_, select, text
 from sqlalchemy.dialects.postgresql import ARRAY as PgARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.dependencies import User, get_current_user
+from ..auth.gateway_key import require_gateway_key
 from ..database import get_db as get_async_db
+from ..models.gateway_deployment import DeploymentSyncStatus, GatewayDeployment
+from ..models.gateway_instance import GatewayInstance
 from ..models.mcp_subscription import MCPServer, MCPServerCategory, MCPServerStatus, MCPServerTool
 from ..models.plan import PlanStatus
-from ..repositories.catalog import CatalogRepository, escape_like, get_allowed_audiences
+from ..repositories.catalog import CatalogRepository, escape_like, get_allowed_audiences, portal_status
 from ..repositories.plan import PlanRepository
-from ..schemas.plan import PlanListResponse, PlanResponse
+from ..schemas.plan import PortalPlanListResponse, PortalPlanResponse
 from ..schemas.portal import APIListItem, MCPServerListItem
 from ..services.mcp_tool_expander import expand_api
 
@@ -61,7 +64,7 @@ def _count_endpoints(openapi_spec: dict | None) -> int:
     for methods in paths.values():
         if isinstance(methods, dict):
             count += sum(
-                1 for m in methods if m.lower() in ("get", "post", "put", "delete", "patch", "head", "options")
+                1 for m in methods if m.lower() in ("get", "post", "put", "delete", "patch", "head", "options", "trace")
             )
     return count
 
@@ -120,12 +123,13 @@ class PortalAPIsResponse(BaseModel):
 
 
 # ============================================================================
-# Internal Router (for Rust Gateway API Bridge — no JWT auth required)
+# Internal Router (for Rust Gateway API Bridge — X-Gateway-Key, no JWT)
 # ============================================================================
 
 internal_router = APIRouter(
     prefix="/v1/internal/catalog",
     tags=["Internal - Gateway API Bridge"],
+    dependencies=[Depends(require_gateway_key)],
 )
 
 
@@ -212,9 +216,7 @@ async def internal_list_apis_expanded(
     """Expand published APIs into per-operation MCP tool descriptors.
 
     Internal endpoint — same auth model and gateway scoping as ``/apis``.
-    Consumed by ``stoa-gateway`` when ``STOA_TOOL_EXPANSION_MODE=per-op``
-    (canonical kebab-case; ``per_operation`` still accepted as a deprecated
-    alias for one release, see CAB-2113 PR3).
+    Consumed by ``stoa-gateway`` when ``STOA_TOOL_EXPANSION_MODE=per-op``.
 
     Falls back to a single coarse tool per API when ``openapi_spec`` is missing
     so switching the gateway flag is safe even on a partially-specced catalog.
@@ -291,7 +293,7 @@ class PortalMCPServersResponse(BaseModel):
 # ============================================================================
 
 
-@router.get("/plans/{tenant_id}", response_model=PlanListResponse)
+@router.get("/plans/{tenant_id}", response_model=PortalPlanListResponse)
 async def list_portal_plans(
     tenant_id: str,
     user: User = Depends(get_current_user),
@@ -324,8 +326,8 @@ async def list_portal_plans(
             page_size=page_size,
         )
 
-        return PlanListResponse(
-            items=[PlanResponse.model_validate(p) for p in plans],
+        return PortalPlanListResponse(
+            items=[PortalPlanResponse.model_validate(p) for p in plans],
             total=total,
             page=page,
             page_size=page_size,
@@ -336,6 +338,20 @@ async def list_portal_plans(
     except Exception as e:
         logger.error(f"Failed to list Portal plans for tenant {tenant_id}: {e}")
         raise HTTPException(status_code=500, detail="Failed to list plans")
+
+
+def _deployed_environments_query(api_ids: list[UUID]) -> Select[tuple[UUID, str]]:
+    return (
+        select(GatewayDeployment.api_catalog_id, GatewayInstance.environment)
+        .join(GatewayInstance, GatewayDeployment.gateway_instance_id == GatewayInstance.id)
+        .where(
+            GatewayDeployment.api_catalog_id.in_(api_ids),
+            GatewayDeployment.sync_status.in_(
+                [DeploymentSyncStatus.SYNCED, DeploymentSyncStatus.DRIFTED, DeploymentSyncStatus.PENDING]
+            ),
+        )
+        .distinct()
+    )
 
 
 @router.get("/apis", response_model=PortalAPIsResponse)
@@ -387,32 +403,10 @@ async def list_portal_apis(
         )
 
         # Batch-fetch deployed environments for all APIs on this page
-        from sqlalchemy import select as sa_select
-
-        from src.models.gateway_deployment import DeploymentSyncStatus, GatewayDeployment
-        from src.models.gateway_instance import GatewayInstance
-
         api_ids = [api.id for api in apis]
         deploy_envs: dict[str, list[str]] = {}
         if api_ids:
-            rows = await db.execute(
-                sa_select(
-                    GatewayDeployment.api_catalog_id,
-                    GatewayInstance.environment,
-                )
-                .join(GatewayInstance, GatewayDeployment.gateway_instance_id == GatewayInstance.id)
-                .where(
-                    GatewayDeployment.api_catalog_id.in_(api_ids),
-                    GatewayDeployment.sync_status.in_(
-                        [
-                            DeploymentSyncStatus.SYNCED,
-                            DeploymentSyncStatus.DRIFTED,
-                            DeploymentSyncStatus.PENDING,
-                        ]
-                    ),
-                )
-                .distinct()
-            )
+            rows = await db.execute(_deployed_environments_query(api_ids))
             for row in rows.all():
                 deploy_envs.setdefault(str(row.api_catalog_id), []).append(row.environment)
 
@@ -426,7 +420,7 @@ async def list_portal_apis(
                     description=(api.api_metadata or {}).get("description", ""),
                     tenant_id=api.tenant_id,
                     tenant_name=api.tenant_id,
-                    status=api.status or "draft",
+                    status=portal_status(api),
                     category=api.category,
                     tags=api.tags or [],
                     is_promoted=api.portal_published,
@@ -479,6 +473,7 @@ async def get_portal_api(
         if (api.audience or "public") not in allowed:
             raise HTTPException(status_code=404, detail=f"API {api_id} not found")
 
+        rows = await db.execute(_deployed_environments_query([api.id]))
         metadata = api.api_metadata or {}
         return PortalAPIResponse(
             id=api.api_id,
@@ -488,11 +483,11 @@ async def get_portal_api(
             description=metadata.get("description", ""),
             tenant_id=api.tenant_id,
             tenant_name=api.tenant_id,
-            status=api.status or "draft",
+            status=portal_status(api),
             backend_url=metadata.get("backend_url"),
             category=api.category,
             tags=api.tags or [],
-            deployments=metadata.get("deployments", {}),
+            deployments={row.environment: True for row in rows.all()},
             is_promoted=api.portal_published,
             audience=api.audience or "public",
         )

@@ -79,9 +79,7 @@ function KPICard({
         <div>
           <p className="text-sm text-neutral-500 dark:text-neutral-400">{label}</p>
           <p className="text-2xl font-bold text-neutral-900 dark:text-white mt-1">{value}</p>
-          {subtitle && (
-            <p className="text-xs text-neutral-400 dark:text-neutral-500 mt-0.5">{subtitle}</p>
-          )}
+          {subtitle && <p className="text-xs text-muted mt-0.5">{subtitle}</p>}
         </div>
         <div className={`p-2 rounded-lg ${iconBg}`}>
           <Icon className={`w-5 h-5 ${iconColor}`} />
@@ -111,7 +109,7 @@ function BackendRow({ row }: { row: BackendTrafficRow }) {
             <span className="text-sm font-medium text-neutral-900 dark:text-white">
               {backend.display_name || backend.name}
             </span>
-            <p className="text-xs text-neutral-400 dark:text-neutral-500">{backend.base_url}</p>
+            <p className="text-xs text-muted">{backend.base_url}</p>
           </div>
         </div>
       </td>
@@ -139,7 +137,7 @@ function BackendRow({ row }: { row: BackendTrafficRow }) {
             On
           </span>
         ) : (
-          <span className="inline-flex items-center gap-1 text-xs text-neutral-400 dark:text-neutral-500">
+          <span className="inline-flex items-center gap-1 text-xs text-muted">
             <ShieldOff className="w-3.5 h-3.5" />
             Off
           </span>
@@ -208,11 +206,13 @@ export function ApiTrafficDashboard() {
   const activeCount = rows.filter((r) => r.backend.status === 'active').length;
   const healthyCount = rows.filter((r) => r.health?.healthy).length;
   const cbEnabledCount = rows.filter((r) => r.backend.circuit_breaker_enabled).length;
+  const latencies = rows.flatMap((r) =>
+    r.health?.latency_ms != null ? [r.health.latency_ms] : []
+  );
   const avgLatency =
-    rows.length > 0
-      ? rows.reduce((sum, r) => sum + (r.health?.latency_ms ?? 0), 0) /
-          rows.filter((r) => r.health?.latency_ms != null).length || 0
-      : 0;
+    latencies.length > 0
+      ? latencies.reduce((sum, latency) => sum + latency, 0) / latencies.length
+      : null;
 
   const grafanaUrl = `${config.services.grafana.url}/d/stoa-dogfooding`;
   const tenantFilter = user?.tenant_id ? `&var-tenant=${user.tenant_id}` : '';
@@ -228,7 +228,7 @@ export function ApiTrafficDashboard() {
           </p>
         </div>
         <div className="flex items-center gap-3">
-          <span className="text-xs text-neutral-400 dark:text-neutral-500">
+          <span className="text-xs text-muted">
             Last refresh: {lastRefresh.toLocaleTimeString()}
           </span>
           <button
@@ -279,7 +279,7 @@ export function ApiTrafficDashboard() {
           />
           <KPICard
             label="Avg Latency"
-            value={formatLatency(avgLatency || null)}
+            value={formatLatency(avgLatency)}
             subtitle="Health check round-trip"
             icon={Clock}
             iconBg="bg-purple-100 dark:bg-purple-900/30"

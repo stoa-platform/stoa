@@ -30,7 +30,7 @@ class EmailService:
         Returns True if sent successfully, False otherwise.
         """
         if not self.enabled:
-            logger.info(f"Email notifications disabled. Would send to {to_email}: {subject}")
+            logger.info("Email delivery disabled")
             return True
 
         try:
@@ -54,11 +54,11 @@ class EmailService:
                     server.login(self.smtp_user, self.smtp_password)
                 server.sendmail(self.smtp_from, to_email, msg.as_string())
 
-            logger.info(f"Email sent successfully to {to_email}: {subject}")
+            logger.info("Email delivery succeeded")
             return True
 
         except Exception as e:
-            logger.error(f"Failed to send email to {to_email}: {e}")
+            logger.error("Email delivery failed: %s", type(e).__name__)
             return False
 
     async def send_key_rotation_notification(
@@ -123,7 +123,7 @@ class EmailService:
             <div class="info">
                 <strong>⏰ Grace Period:</strong><br>
                 Your old API key will remain valid for <strong>{grace_period_hours} hours</strong>
-                until <strong>{old_key_expires_at.strftime('%Y-%m-%d %H:%M:%S')} UTC</strong>.<br><br>
+                until <strong>{old_key_expires_at.strftime("%Y-%m-%d %H:%M:%S")} UTC</strong>.<br><br>
                 Please update your applications with the new key before the grace period expires.
             </div>
 
@@ -167,7 +167,7 @@ YOUR NEW API KEY:
 IMPORTANT: This is the only time you will see this key. Please save it securely now!
 
 GRACE PERIOD:
-Your old API key will remain valid for {grace_period_hours} hours until {old_key_expires_at.strftime('%Y-%m-%d %H:%M:%S')} UTC.
+Your old API key will remain valid for {grace_period_hours} hours until {old_key_expires_at.strftime("%Y-%m-%d %H:%M:%S")} UTC.
 Please update your applications with the new key before the grace period expires.
 
 Next Steps:

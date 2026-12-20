@@ -5,18 +5,27 @@
 //! - tasks/get — Retrieve task status and history
 //! - tasks/cancel — Cancel a running task
 
-use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
+use axum::{
+    extract::{Extension, State},
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
+    Json,
+};
 use serde_json::json;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::mcp::tools::{ToolContent, ToolContext};
+use crate::auth::middleware::AuthenticatedUser;
+use crate::auth::mtls::{fingerprints_match, ClientCertInfo};
+use crate::mcp::handlers::request_tool_context;
+use crate::mcp::tools::ToolContent;
 use crate::state::AppState;
 
+use super::registry::RegistryError;
 use super::types::{
     Artifact, JsonRpcRequest, JsonRpcResponse, Message, MessageRole, Part, Task, TaskCancelParams,
-    TaskGetParams, TaskSendParams, TaskState, TaskStatus, ToolInvocation, AGENT_UNAVAILABLE,
-    INVALID_PARAMS, METHOD_NOT_FOUND, TASK_NOT_CANCELABLE, TASK_NOT_FOUND,
+    TaskGetParams, TaskOwner, TaskSendParams, TaskState, TaskStatus, ToolInvocation,
+    AGENT_UNAVAILABLE, INVALID_PARAMS, METHOD_NOT_FOUND, TASK_NOT_CANCELABLE, TASK_NOT_FOUND,
 };
 
 /// POST /a2a — JSON-RPC 2.0 dispatcher
@@ -25,6 +34,9 @@ use super::types::{
 /// Applies STOA governance (auth, rate limit, audit) via middleware layers.
 pub async fn a2a_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
+    user: Option<Extension<AuthenticatedUser>>,
+    cert: Option<Extension<ClientCertInfo>>,
     Json(request): Json<JsonRpcRequest>,
 ) -> impl IntoResponse {
     let Some(ref registry) = state.a2a_registry else {
@@ -41,21 +53,91 @@ pub async fn a2a_handler(
 
     info!(method = %request.method, id = %request.id, "A2A JSON-RPC request");
 
-    let response = match request.method.as_str() {
-        "tasks/send" => handle_tasks_send(&state, registry, &request).await,
-        "tasks/get" => handle_tasks_get(registry, &request).await,
-        "tasks/cancel" => handle_tasks_cancel(registry, &request).await,
+    // Tasks belong to the validated identity, never to a request field.
+    // The owner is the identity validated by the route's JWT layer (tenant
+    // claim and subject), never the raw bearer: a renewed token for the same
+    // identity keeps its tasks.
+    let identity = match user {
+        Some(Extension(user)) => task_owner(&state, &user.claims, cert.as_deref()),
+        None => Err(crate::auth::middleware::AuthError::unauthorized(
+            "Authentication required",
+        )),
+    };
+    let owner = match identity {
+        Ok(owner) => owner,
+        Err(e) => {
+            let status = match e.error.as_str() {
+                "forbidden" => StatusCode::FORBIDDEN,
+                _ => StatusCode::UNAUTHORIZED,
+            };
+            let error = JsonRpcResponse::error(request.id, -32001, e.message);
+            return (status, Json(error)).into_response();
+        }
+    };
+
+    let (status, response) = match request.method.as_str() {
+        "tasks/send" => {
+            handle_tasks_send_with_headers(&state, registry, &request, &headers, &owner).await
+        }
+        "tasks/get" => (
+            StatusCode::OK,
+            handle_tasks_get(registry, &request, &owner).await,
+        ),
+        "tasks/cancel" => (
+            StatusCode::OK,
+            handle_tasks_cancel(registry, &request, &owner).await,
+        ),
         other => {
             warn!(method = other, "Unknown A2A method");
-            JsonRpcResponse::error(
-                request.id,
-                METHOD_NOT_FOUND,
-                format!("Method not found: {other}"),
+            (
+                StatusCode::OK,
+                JsonRpcResponse::error(
+                    request.id,
+                    METHOD_NOT_FOUND,
+                    format!("Method not found: {other}"),
+                ),
             )
         }
     };
 
-    Json(response).into_response()
+    (status, Json(response)).into_response()
+}
+
+/// Task owner from validated claims only; client tenant headers are ignored.
+/// Federation claims follow `request_identity`. No DPoP proof verifier is
+/// wired, so a `cnf.jkt` token is refused; a `cnf.x5t#S256` token needs the
+/// client certificate extracted by the mTLS layer, and must match it.
+fn task_owner(
+    state: &AppState,
+    claims: &crate::auth::claims::Claims,
+    cert: Option<&ClientCertInfo>,
+) -> Result<TaskOwner, crate::auth::middleware::AuthError> {
+    use crate::auth::middleware::AuthError;
+    if claims.sub.trim().is_empty() {
+        return Err(AuthError::unauthorized("A subject claim is required"));
+    }
+    let tenant = crate::auth::tenant::require_tenant(claims)?;
+    if let Some(cnf) = &claims.cnf {
+        let bound_to_cert = match (&cnf.jkt, &cnf.x5t_s256, cert) {
+            (None, None, _) => true,
+            (None, Some(x5t), Some(cert)) => {
+                fingerprints_match(&cert.fingerprint, x5t).unwrap_or(false)
+            }
+            _ => false,
+        };
+        if !bound_to_cert {
+            return Err(AuthError::unauthorized(
+                "Sender-constrained tokens unsupported on this transport",
+            ));
+        }
+    }
+    crate::auth::tenant::check_federation_claims(state, claims)?;
+    Ok(TaskOwner {
+        tenant_id: tenant.to_string(),
+        subject: claims.sub.clone(),
+        sub_account_id: claims.sub_account_id.clone(),
+        master_account_id: claims.master_account_id.clone(),
+    })
 }
 
 /// Extract a ToolInvocation from a message's Data parts, if present.
@@ -73,34 +155,91 @@ fn extract_tool_invocation(message: &Message) -> Option<ToolInvocation> {
 }
 
 /// Handle tasks/send — create or continue a task, with MCP tool bridge
+#[cfg(test)]
 async fn handle_tasks_send(
     state: &AppState,
     registry: &super::registry::AgentRegistry,
     request: &JsonRpcRequest,
 ) -> JsonRpcResponse {
+    handle_tasks_send_with_headers(state, registry, request, &HeaderMap::new(), &test_owner())
+        .await
+        .1
+}
+
+#[cfg(test)]
+fn test_owner() -> TaskOwner {
+    TaskOwner {
+        tenant_id: "tenant-a".to_string(),
+        subject: "user-a".to_string(),
+        sub_account_id: None,
+        master_account_id: None,
+    }
+}
+
+/// JSON-RPC error for a failed task write; a taken id is a caller error.
+fn store_error(request: &JsonRpcRequest, e: RegistryError) -> JsonRpcResponse {
+    match e {
+        RegistryError::TaskIdUnavailable => JsonRpcResponse::error(
+            request.id.clone(),
+            INVALID_PARAMS,
+            "Task id is not available",
+        ),
+        e => JsonRpcResponse::error(
+            request.id.clone(),
+            AGENT_UNAVAILABLE,
+            format!("Failed to store task: {e}"),
+        ),
+    }
+}
+
+async fn handle_tasks_send_with_headers(
+    state: &AppState,
+    registry: &super::registry::AgentRegistry,
+    request: &JsonRpcRequest,
+    headers: &HeaderMap,
+    owner: &TaskOwner,
+) -> (StatusCode, JsonRpcResponse) {
     let params: TaskSendParams = match serde_json::from_value(request.params.clone()) {
         Ok(p) => p,
         Err(e) => {
-            return JsonRpcResponse::error(
-                request.id.clone(),
-                INVALID_PARAMS,
-                format!("Invalid params: {e}"),
+            return (
+                StatusCode::OK,
+                JsonRpcResponse::error(
+                    request.id.clone(),
+                    INVALID_PARAMS,
+                    format!("Invalid params: {e}"),
+                ),
             );
         }
     };
 
     // Check for MCP tool invocation in message data parts
     if let Some(invocation) = extract_tool_invocation(&params.message) {
-        return handle_tool_bridge(state, registry, &params, &invocation, request).await;
+        return handle_tool_bridge(
+            state,
+            registry,
+            &params,
+            &invocation,
+            request,
+            headers,
+            owner,
+        )
+        .await;
     }
 
-    // Check if this is a continuation of an existing task
-    if let Ok(Some(_)) = registry.get_task(&params.id) {
-        return handle_continuation(registry, &params, request).await;
+    // Check if this is a continuation of a task owned by the caller
+    if let Ok(Some(existing)) = registry.get_owned_task(&params.id, owner) {
+        return (
+            StatusCode::OK,
+            handle_continuation(registry, existing, &params, request).await,
+        );
     }
 
     // Create a new task
-    handle_new_task(registry, &params, request).await
+    (
+        StatusCode::OK,
+        handle_new_task(registry, &params, request, owner).await,
+    )
 }
 
 /// Handle MCP tool bridge: route A2A task to an MCP tool
@@ -110,63 +249,35 @@ async fn handle_tool_bridge(
     params: &TaskSendParams,
     invocation: &ToolInvocation,
     request: &JsonRpcRequest,
-) -> JsonRpcResponse {
+    headers: &HeaderMap,
+    owner: &TaskOwner,
+) -> (StatusCode, JsonRpcResponse) {
+    let (ctx, tool) = match request_tool_context(state, headers, &invocation.tool).await {
+        Ok(authorized) => authorized,
+        Err((status, message)) => {
+            return (
+                status,
+                JsonRpcResponse::error(request.id.clone(), -32001, message),
+            );
+        }
+    };
     let task_id = if params.id.is_empty() {
         Uuid::new_v4().to_string()
     } else {
         params.id.clone()
     };
+    // Refuse before execution an id held by another owner.
+    let taken = registry
+        .get_task(&task_id)
+        .map(|t| t.is_some_and(|t| t.owner.as_ref() != Some(owner)));
+    if !matches!(taken, Ok(false)) {
+        return (
+            StatusCode::OK,
+            store_error(request, RegistryError::TaskIdUnavailable),
+        );
+    }
 
-    let tool = match state.tool_registry.get(&invocation.tool) {
-        Some(t) => t,
-        None => {
-            let available: Vec<String> = state
-                .tool_registry
-                .list(None)
-                .iter()
-                .map(|d| d.name.clone())
-                .collect();
-            return create_failed_task_response(
-                registry,
-                &task_id,
-                params,
-                request,
-                &format!(
-                    "Tool '{}' not found. Available: {}",
-                    invocation.tool,
-                    available.join(", ")
-                ),
-            );
-        }
-    };
-
-    let ctx = ToolContext {
-        tenant_id: params
-            .metadata
-            .get("tenantId")
-            .and_then(|v| v.as_str())
-            .unwrap_or("a2a-default")
-            .to_string(),
-        user_id: Some(
-            params
-                .metadata
-                .get("agentId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("a2a-agent")
-                .to_string(),
-        ),
-        user_email: None,
-        request_id: format!("a2a-{task_id}"),
-        roles: vec!["agent".to_string()],
-        scopes: vec!["stoa:read".to_string(), "stoa:execute".to_string()],
-        raw_token: None,
-        consumer_id: "a2a-bridge".to_string(),
-        from_control_plane: false,
-        progress_token: None,
-        skill_instructions: None,
-    };
-
-    match tool.execute(invocation.arguments.clone(), &ctx).await {
+    let response = match tool.execute(invocation.arguments.clone(), &ctx).await {
         Ok(result) => {
             let parts: Vec<Part> = result
                 .content
@@ -206,14 +317,11 @@ async fn handle_tool_bridge(
                     metadata: Default::default(),
                 }],
                 metadata: params.metadata.clone(),
+                owner: Some(owner.clone()),
             };
 
             if let Err(e) = registry.store_task(task.clone()) {
-                return JsonRpcResponse::error(
-                    request.id.clone(),
-                    AGENT_UNAVAILABLE,
-                    format!("Failed to store task: {e}"),
-                );
+                return (StatusCode::OK, store_error(request, e));
             }
 
             info!(task_id = %task_id, tool = %invocation.tool, "A2A→MCP tool bridge completed");
@@ -227,28 +335,20 @@ async fn handle_tool_bridge(
             &task_id,
             params,
             request,
+            owner,
             &format!("Tool execution failed: {e}"),
         ),
-    }
+    };
+    (StatusCode::OK, response)
 }
 
 /// Handle continuation of an existing task
 async fn handle_continuation(
     registry: &super::registry::AgentRegistry,
+    mut existing: Task,
     params: &TaskSendParams,
     request: &JsonRpcRequest,
 ) -> JsonRpcResponse {
-    let mut existing = match registry.get_task(&params.id) {
-        Ok(Some(t)) => t,
-        _ => {
-            return JsonRpcResponse::error(
-                request.id.clone(),
-                TASK_NOT_FOUND,
-                format!("Task not found: {}", params.id),
-            );
-        }
-    };
-
     existing.history.push(params.message.clone());
     existing.status = TaskStatus {
         state: TaskState::Working,
@@ -279,11 +379,7 @@ async fn handle_continuation(
     };
 
     if let Err(e) = registry.store_task(existing.clone()) {
-        return JsonRpcResponse::error(
-            request.id.clone(),
-            AGENT_UNAVAILABLE,
-            format!("Failed to update task: {e}"),
-        );
+        return store_error(request, e);
     }
 
     info!(task_id = %existing.id, "A2A task continued");
@@ -298,6 +394,7 @@ async fn handle_new_task(
     registry: &super::registry::AgentRegistry,
     params: &TaskSendParams,
     request: &JsonRpcRequest,
+    owner: &TaskOwner,
 ) -> JsonRpcResponse {
     let task_id = if params.id.is_empty() {
         Uuid::new_v4().to_string()
@@ -335,14 +432,11 @@ async fn handle_new_task(
             metadata: Default::default(),
         }],
         metadata: params.metadata.clone(),
+        owner: Some(owner.clone()),
     };
 
     if let Err(e) = registry.store_task(task.clone()) {
-        return JsonRpcResponse::error(
-            request.id.clone(),
-            AGENT_UNAVAILABLE,
-            format!("Failed to store task: {e}"),
-        );
+        return store_error(request, e);
     }
 
     info!(task_id = %task_id, "A2A task created and completed");
@@ -358,6 +452,7 @@ fn create_failed_task_response(
     task_id: &str,
     params: &TaskSendParams,
     request: &JsonRpcRequest,
+    owner: &TaskOwner,
     error_message: &str,
 ) -> JsonRpcResponse {
     let error_msg = Message {
@@ -379,9 +474,12 @@ fn create_failed_task_response(
         history: vec![params.message.clone(), error_msg],
         artifacts: vec![],
         metadata: params.metadata.clone(),
+        owner: Some(owner.clone()),
     };
 
-    let _ = registry.store_task(task.clone());
+    if let Err(e @ RegistryError::TaskIdUnavailable) = registry.store_task(task.clone()) {
+        return store_error(request, e);
+    }
 
     JsonRpcResponse::success(
         request.id.clone(),
@@ -393,6 +491,7 @@ fn create_failed_task_response(
 async fn handle_tasks_get(
     registry: &super::registry::AgentRegistry,
     request: &JsonRpcRequest,
+    owner: &TaskOwner,
 ) -> JsonRpcResponse {
     let params: TaskGetParams = match serde_json::from_value(request.params.clone()) {
         Ok(p) => p,
@@ -405,7 +504,7 @@ async fn handle_tasks_get(
         }
     };
 
-    match registry.get_task(&params.id) {
+    match registry.get_owned_task(&params.id, owner) {
         Ok(Some(mut task)) => {
             // Optionally truncate history
             if let Some(max_len) = params.history_length {
@@ -436,6 +535,7 @@ async fn handle_tasks_get(
 async fn handle_tasks_cancel(
     registry: &super::registry::AgentRegistry,
     request: &JsonRpcRequest,
+    owner: &TaskOwner,
 ) -> JsonRpcResponse {
     let params: TaskCancelParams = match serde_json::from_value(request.params.clone()) {
         Ok(p) => p,
@@ -448,7 +548,7 @@ async fn handle_tasks_cancel(
         }
     };
 
-    match registry.get_task(&params.id) {
+    match registry.get_owned_task(&params.id, owner) {
         Ok(None) => {
             return JsonRpcResponse::error(
                 request.id.clone(),
@@ -469,7 +569,7 @@ async fn handle_tasks_cancel(
     match registry.cancel_task(&params.id) {
         Ok(true) => {
             info!(task_id = %params.id, "A2A task canceled");
-            let task = registry.get_task(&params.id).ok().flatten();
+            let task = registry.get_owned_task(&params.id, owner).ok().flatten();
             JsonRpcResponse::success(
                 request.id.clone(),
                 serde_json::to_value(&task)
@@ -514,7 +614,8 @@ fn create_gateway_response(task: &Task) -> Message {
             text: format!(
                 "STOA Gateway processed your request: \"{}\". Governance policies applied.",
                 if last_user_text.len() > 200 {
-                    format!("{}...", &last_user_text[..200])
+                    let end = last_user_text.floor_char_boundary(200);
+                    format!("{}...", &last_user_text[..end])
                 } else {
                     last_user_text
                 }
@@ -628,7 +729,7 @@ mod tests {
         handle_tasks_send(&state, registry, &send_req).await;
 
         let get_req = get_request("task-1");
-        let resp = handle_tasks_get(registry, &get_req).await;
+        let resp = handle_tasks_get(registry, &get_req, &test_owner()).await;
         assert!(resp.error.is_none());
         assert_eq!(resp.result.unwrap()["id"], "task-1");
     }
@@ -637,7 +738,7 @@ mod tests {
     async fn test_tasks_get_not_found() {
         let registry = make_registry();
         let req = get_request("nonexistent");
-        let resp = handle_tasks_get(&registry, &req).await;
+        let resp = handle_tasks_get(&registry, &req, &test_owner()).await;
         assert!(resp.error.is_some());
         assert_eq!(resp.error.unwrap().code, TASK_NOT_FOUND);
     }
@@ -656,7 +757,7 @@ mod tests {
             params: json!({"id": "task-1", "historyLength": 1}),
             id: json!(2),
         };
-        let resp = handle_tasks_get(registry, &req).await;
+        let resp = handle_tasks_get(registry, &req, &test_owner()).await;
         let result = resp.result.unwrap();
         assert!(result["history"].as_array().unwrap().len() <= 1);
     }
@@ -676,11 +777,12 @@ mod tests {
             history: vec![],
             artifacts: vec![],
             metadata: HashMap::new(),
+            owner: Some(test_owner()),
         };
         registry.store_task(task).unwrap();
 
         let req = cancel_request("task-1");
-        let resp = handle_tasks_cancel(&registry, &req).await;
+        let resp = handle_tasks_cancel(&registry, &req, &test_owner()).await;
         assert!(resp.error.is_none());
 
         let result = resp.result.unwrap();
@@ -696,7 +798,7 @@ mod tests {
         handle_tasks_send(&state, registry, &send_req).await;
 
         let req = cancel_request("task-1");
-        let resp = handle_tasks_cancel(registry, &req).await;
+        let resp = handle_tasks_cancel(registry, &req, &test_owner()).await;
         assert!(resp.error.is_some());
         assert_eq!(resp.error.unwrap().code, TASK_NOT_CANCELABLE);
     }
@@ -705,7 +807,7 @@ mod tests {
     async fn test_tasks_cancel_not_found() {
         let registry = make_registry();
         let req = cancel_request("nonexistent");
-        let resp = handle_tasks_cancel(&registry, &req).await;
+        let resp = handle_tasks_cancel(&registry, &req, &test_owner()).await;
         assert!(resp.error.is_some());
         assert_eq!(resp.error.unwrap().code, TASK_NOT_FOUND);
     }
@@ -742,8 +844,7 @@ mod tests {
         assert_eq!(resp.error.unwrap().code, -32600);
     }
 
-    #[test]
-    fn test_create_gateway_response() {
+    fn assert_gateway_preview(input: &str, expected: &str) {
         let task = Task {
             id: "t1".to_string(),
             context_id: None,
@@ -755,20 +856,44 @@ mod tests {
             history: vec![Message {
                 role: MessageRole::User,
                 parts: vec![Part::Text {
-                    text: "What can you do?".to_string(),
+                    text: input.to_string(),
                 }],
                 metadata: Default::default(),
             }],
             artifacts: vec![],
             metadata: Default::default(),
+            owner: None,
         };
 
         let response = create_gateway_response(&task);
         assert_eq!(response.role, MessageRole::Agent);
         match &response.parts[0] {
-            Part::Text { text } => assert!(text.contains("What can you do?")),
+            Part::Text { text } => assert!(text.contains(&format!("\"{expected}\""))),
             _ => panic!("Expected text part"),
         }
+    }
+
+    #[test]
+    fn test_create_gateway_response() {
+        assert_gateway_preview("What can you do?", "What can you do?");
+    }
+
+    #[test]
+    fn regression_a2a_preview_utf8_boundary() {
+        let prefix = "a".repeat(199);
+        assert_gateway_preview(&format!("{prefix}é"), &format!("{prefix}..."));
+    }
+
+    #[test]
+    fn regression_a2a_preview_exact_limit() {
+        let input = "é".repeat(100);
+        assert_gateway_preview(&input, &input);
+    }
+
+    #[test]
+    fn regression_a2a_preview_ascii_overflow() {
+        let prefix = "a".repeat(200);
+        assert_gateway_preview(&format!("{prefix}b"), &format!("{prefix}..."));
     }
 
     #[tokio::test]
@@ -791,13 +916,9 @@ mod tests {
             id: json!(1),
         };
         let resp = handle_tasks_send(&state, registry, &req).await;
-        assert!(resp.error.is_none()); // Returns success with failed task status
-        let result = resp.result.unwrap();
-        assert_eq!(result["status"]["state"], "failed");
-        assert!(result["status"]["message"]["parts"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("not found"));
+        assert_eq!(resp.error.as_ref().unwrap().code, -32001);
+        assert!(resp.result.is_none());
+        assert!(registry.get_task("tool-task-1").unwrap().is_none());
     }
 
     #[test]
@@ -861,5 +982,89 @@ mod tests {
         assert_eq!(auth_required, "authrequired");
         let rejected: serde_json::Value = serde_json::to_value(TaskState::Rejected).unwrap();
         assert_eq!(rejected, "rejected");
+    }
+
+    #[test]
+    fn regression_task_owner_separates_federated_sub_accounts() {
+        let state = AppState::new(Config {
+            federation_enabled: true,
+            ..Config::default()
+        });
+        let owner = |sub_account: &str| {
+            let claims: crate::auth::claims::Claims = serde_json::from_value(serde_json::json!({
+                "sub": "user-a", "exp": 9999999999u64, "iat": 1, "iss": "https://issuer.test",
+                "tenant_id": "tenant-a", "sub_account_id": sub_account, "master_account_id": "m-1"
+            }))
+            .unwrap();
+            task_owner(&state, &claims, None).unwrap()
+        };
+        assert_ne!(owner("sub-1"), owner("sub-2"));
+        assert_eq!(owner("sub-1").sub_account_id.as_deref(), Some("sub-1"));
+    }
+
+    #[test]
+    fn regression_task_owner_separates_federated_masters() {
+        let state = AppState::new(Config {
+            federation_enabled: true,
+            ..Config::default()
+        });
+        let owner = |master: &str| {
+            let claims: crate::auth::claims::Claims = serde_json::from_value(serde_json::json!({
+                "sub": "user-a", "exp": 9999999999u64, "iat": 1, "iss": "https://issuer.test",
+                "tenant_id": "tenant-a", "sub_account_id": "sub-1", "master_account_id": master
+            }))
+            .unwrap();
+            task_owner(&state, &claims, None).unwrap()
+        };
+        assert_ne!(owner("m-1"), owner("m-2"));
+    }
+
+    fn other_owner() -> TaskOwner {
+        TaskOwner {
+            tenant_id: "tenant-a".to_string(),
+            subject: "user-b".to_string(),
+            sub_account_id: None,
+            master_account_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_tasks_get_hides_other_owner_task() {
+        let state = make_state();
+        let registry = state.a2a_registry.as_ref().unwrap();
+        handle_tasks_send(&state, registry, &send_request("task-1", "secret")).await;
+
+        let foreign = handle_tasks_get(registry, &get_request("task-1"), &other_owner()).await;
+        let absent = handle_tasks_get(registry, &get_request("task-x"), &other_owner()).await;
+        assert!(foreign.result.is_none());
+        assert_eq!(foreign.error.as_ref().unwrap().code, TASK_NOT_FOUND);
+        assert_eq!(absent.error.as_ref().unwrap().code, TASK_NOT_FOUND);
+        assert_eq!(
+            foreign.error.unwrap().message,
+            absent.error.unwrap().message.replace("task-x", "task-1")
+        );
+    }
+
+    #[tokio::test]
+    async fn regression_tasks_send_does_not_continue_or_overwrite_other_owner_task() {
+        let state = make_state();
+        let registry = state.a2a_registry.as_ref().unwrap();
+        handle_tasks_send(&state, registry, &send_request("task-1", "first")).await;
+        let before = registry.get_task("task-1").unwrap().unwrap();
+
+        let req = send_request("task-1", "intrusion");
+        let (_, resp) = handle_tasks_send_with_headers(
+            &state,
+            registry,
+            &req,
+            &HeaderMap::new(),
+            &other_owner(),
+        )
+        .await;
+        assert!(resp.result.is_none());
+        assert_eq!(resp.error.unwrap().code, INVALID_PARAMS);
+        let after = registry.get_task("task-1").unwrap().unwrap();
+        assert_eq!(after.owner, Some(test_owner()));
+        assert_eq!(after.history.len(), before.history.len());
     }
 }

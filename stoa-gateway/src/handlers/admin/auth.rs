@@ -14,13 +14,28 @@ use tracing::warn;
 
 use crate::state::AppState;
 
+/// Pointer-sized middleware error. axum 0.7 does not implement `IntoResponse`
+/// for `Box<Response>`, which `from_fn` requires, so the boxed response sits
+/// inside a newtype.
+pub struct BoxedResponse(Box<Response>);
+
+impl IntoResponse for BoxedResponse {
+    fn into_response(self) -> Response {
+        *self.0
+    }
+}
+
 /// Bearer token authentication for admin API.
 ///
 /// Validates the `Authorization: Bearer <token>` header against
 /// `config.admin_api_token`. If no token is configured, returns 503
 /// (admin API disabled -- no token configured).
 ///
-/// Comparison is performed in constant time via `subtle::ConstantTimeEq`
+/// In production, when strong authentication is enabled, an enabled admin API
+/// requires an OIDC JWT with role, scope, tenant and assurance. A configured
+/// admin_api_token remains the explicit enablement switch in both modes.
+///
+/// Comparison in the compatibility mode is performed in constant time via `subtle::ConstantTimeEq`
 /// (GW-1 P0-1): prevents byte-by-byte timing-leak brute-force of the
 /// admin token. The length pre-check is a deliberate early-exit that
 /// leaks only the token length, which is not secret-derived.
@@ -28,18 +43,48 @@ pub async fn admin_auth(
     State(state): State<AppState>,
     request: Request<Body>,
     next: Next,
-) -> Result<Response, Response> {
+) -> Result<Response, BoxedResponse> {
     let expected = match state.config.admin_api_token.as_deref() {
         Some(token) if !token.is_empty() => token,
         _ => {
             warn!("Admin API request rejected: no admin_api_token configured");
-            return Err((
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Admin API disabled - no admin_api_token configured",
-            )
-                .into_response());
+            return Err(BoxedResponse(Box::new(
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Admin API disabled - no admin_api_token configured",
+                )
+                    .into_response(),
+            )));
         }
     };
+
+    if crate::auth::strong_auth::enabled(&state.config) {
+        let raw_token = request
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "));
+        if let (Some(validator), Some(token)) = (state.jwt_validator.as_ref(), raw_token) {
+            if let Ok(claims) = validator.validate(token).await {
+                if crate::auth::strong_auth::validate_privileged_claims(&state.config, &claims)
+                    .is_ok()
+                {
+                    return Ok(next.run(request).await);
+                }
+            }
+        }
+        return Err(BoxedResponse(Box::new(
+            (
+                StatusCode::UNAUTHORIZED,
+                [(
+                    "WWW-Authenticate",
+                    "Bearer error=\"insufficient_user_authentication\"",
+                )],
+                "Administrative JWT with strong authentication required",
+            )
+                .into_response(),
+        )));
+    }
 
     let auth_header = request
         .headers()
@@ -59,7 +104,9 @@ pub async fn admin_auth(
         Ok(next.run(request).await)
     } else {
         warn!("Admin API request rejected: invalid bearer token");
-        Err(StatusCode::UNAUTHORIZED.into_response())
+        Err(BoxedResponse(Box::new(
+            StatusCode::UNAUTHORIZED.into_response(),
+        )))
     }
 }
 
@@ -80,7 +127,7 @@ pub async fn admin_rate_limit(
     State(state): State<AppState>,
     request: Request<Body>,
     next: Next,
-) -> Result<Response, Response> {
+) -> Result<Response, BoxedResponse> {
     let peer_ip = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -105,7 +152,7 @@ pub async fn admin_rate_limit(
                     response.headers_mut().insert(name, val);
                 }
             }
-            return Err(response);
+            return Err(BoxedResponse(Box::new(response)));
         }
     }
 
@@ -121,6 +168,43 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::handlers::admin::test_helpers::{build_admin_router, create_test_state};
+
+    #[tokio::test]
+    async fn regression_privileged_prod_disabled_without_enablement() {
+        let mut state = create_test_state(None);
+        state.config.environment = crate::config::Environment::Prod;
+        let response = build_admin_router(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn regression_privileged_shared_token_rejected_in_prod() {
+        let mut state = create_test_state(Some("synthetic-shared-token"));
+        state.config.environment = crate::config::Environment::Prod;
+        let response = build_admin_router(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .header("Authorization", "Bearer synthetic-shared-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(response.headers()["WWW-Authenticate"]
+            .to_str()
+            .unwrap()
+            .contains("insufficient_user_authentication"));
+    }
 
     #[tokio::test]
     async fn test_admin_auth_valid_token() {

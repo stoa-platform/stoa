@@ -26,9 +26,14 @@ export function useAPIs(params?: ListAPIsParams) {
  */
 export function useAPI(id: string | undefined) {
   const { activeEnvironment } = usePortalEnvironment();
-  return useQuery<API | null>({
+  return useQuery<API>({
     queryKey: [activeEnvironment, 'api', id],
-    queryFn: () => apiCatalogService.getAPI(id!),
+    queryFn: async () => {
+      if (!id) throw new Error('API ID is required');
+      const api = await apiCatalogService.getAPI(id);
+      if (api === null) throw new Error('Failed to fetch API');
+      return api;
+    },
     enabled: !!id,
     staleTime: 60 * 1000, // 1 minute
   });

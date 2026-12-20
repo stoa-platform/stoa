@@ -15,8 +15,7 @@
 // Runtime config injected by container entrypoint (19-envsubst-custom.sh).
 const rt = (typeof window !== 'undefined' &&
   (window as unknown as Record<string, unknown>).__STOA_RUNTIME__) as
-  | Record<string, string>
-  | undefined;
+  Record<string, string> | undefined;
 
 /** Read a config value: runtime (container env) > build-time (Vite) > fallback */
 const env = (key: string, fallback: string): string =>
@@ -36,7 +35,7 @@ export const config = {
   // Application metadata
   app: {
     title: import.meta.env.VITE_APP_TITLE || 'STOA Developer Portal',
-    version: import.meta.env.VITE_APP_VERSION || '1.0.0',
+    version: (import.meta.env.VITE_APP_VERSION || '').trim() || '0.0.0-dev',
     environment: ENVIRONMENT,
     isDev: IS_DEV,
     baseDomain: BASE_DOMAIN,
@@ -76,7 +75,7 @@ export const config = {
   },
 
   // Portal Mode (production vs non-production)
-  portalMode: (import.meta.env.VITE_PORTAL_MODE as 'production' | 'non-production') || 'production',
+  portalMode: env('VITE_PORTAL_MODE', 'production') as 'production' | 'non-production',
 
   // Feature Flags
   features: {
@@ -98,6 +97,7 @@ export const config = {
 
   // API Testing Configuration
   testing: {
+    gatewayBaseUrl: env('VITE_TEST_GATEWAY_URL', ''),
     // Available environments for this portal instance
     availableEnvironments: (import.meta.env.VITE_AVAILABLE_ENVIRONMENTS || 'prod').split(','),
     // Require confirmation before testing (for production portal)

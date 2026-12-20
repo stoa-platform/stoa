@@ -174,7 +174,7 @@ def _validate_openapi_spec(spec_str: str) -> None:
             status_code=400,
             detail="Invalid OpenAPI spec: missing 'openapi' or 'swagger' version field",
         )
-    if not str(version).startswith("3") and not str(version).startswith("2"):
+    if not str(version).startswith(("3.", "2.")):
         raise HTTPException(
             status_code=400,
             detail=f"Unsupported OpenAPI version: {version}. Supported: 2.x and 3.x",

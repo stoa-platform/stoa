@@ -2,10 +2,13 @@
 Consumer Logs Service (CAB-793)
 Orchestrates Loki queries + PII masking for self-service logs.
 """
+
 import csv
 import io
 import time
 from datetime import UTC, datetime, timedelta
+
+from fastapi import HTTPException
 
 from ..core.pii import PIIMasker
 from ..schemas.logs import (
@@ -18,6 +21,25 @@ from ..services.loki_client import LokiClient, loki_client as default_loki_clien
 
 MAX_TIME_RANGE_HOURS = 24
 DEFAULT_LOOKBACK_HOURS = 1
+MAX_PAGINATION_WINDOW = 10_000
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.utcoffset() is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _normalize_time_range(start_time: datetime | None, end_time: datetime) -> tuple[datetime, datetime]:
+    end = _as_utc(end_time)
+    start = _as_utc(start_time) if start_time is not None else end - timedelta(hours=DEFAULT_LOOKBACK_HOURS)
+    if start > end:
+        raise HTTPException(status_code=422, detail="start_time must be before or equal to end_time")
+
+    max_range = timedelta(hours=MAX_TIME_RANGE_HOURS)
+    if end - start > max_range:
+        start = end - max_range
+    return start, end
 
 
 class ConsumerLogsService:
@@ -39,13 +61,10 @@ class ConsumerLogsService:
     ) -> LogQueryResponse:
         t0 = time.monotonic()
 
-        now = datetime.now(UTC)
-        end_time = params.end_time or now
-        start_time = params.start_time or (now - timedelta(hours=DEFAULT_LOOKBACK_HOURS))
+        start_time, end_time = _normalize_time_range(params.start_time, params.end_time or datetime.now(UTC))
 
-        # Enforce max time range
-        if (end_time - start_time) > timedelta(hours=MAX_TIME_RANGE_HOURS):
-            start_time = end_time - timedelta(hours=MAX_TIME_RANGE_HOURS)
+        if params.offset + params.limit > MAX_PAGINATION_WINDOW:
+            raise HTTPException(status_code=422, detail=f"offset + limit must not exceed {MAX_PAGINATION_WINDOW}")
 
         status_filter = None
         if params.status and params.status != LogStatus.ALL:
@@ -58,25 +77,24 @@ class ConsumerLogsService:
             status=status_filter,
             from_date=start_time,
             to_date=end_time,
-            limit=params.limit + 1,
+            limit=min(params.offset + params.limit + 1, MAX_PAGINATION_WINDOW + 1),
             search=params.search,
             level=params.level,
         )
 
+        total = len(raw_logs)
+        raw_logs = raw_logs[params.offset :]
         has_more = len(raw_logs) > params.limit
         if has_more:
             raw_logs = raw_logs[: params.limit]
 
-        masked_logs = [
-            LogEntryResponse(**self._mask_entry(entry))
-            for entry in raw_logs
-        ]
+        masked_logs = [LogEntryResponse(**self._mask_entry(entry)) for entry in raw_logs]
 
         query_time_ms = (time.monotonic() - t0) * 1000
 
         return LogQueryResponse(
             logs=masked_logs,
-            total=len(masked_logs) + params.offset + (1 if has_more else 0),
+            total=total,
             limit=params.limit,
             offset=params.offset,
             has_more=has_more,
@@ -94,8 +112,7 @@ class ConsumerLogsService:
         tool_id: str | None = None,
         status: str | None = None,
     ) -> str:
-        if (end_time - start_time) > timedelta(hours=MAX_TIME_RANGE_HOURS):
-            start_time = end_time - timedelta(hours=MAX_TIME_RANGE_HOURS)
+        start_time, end_time = _normalize_time_range(start_time, end_time)
 
         raw_logs = await self._loki.get_recent_calls(
             user_id=user_id,
@@ -104,27 +121,36 @@ class ConsumerLogsService:
             status=status,
             from_date=start_time,
             to_date=end_time,
-            limit=10000,
+            limit=MAX_PAGINATION_WINDOW,
         )
 
         output = io.StringIO()
         writer = csv.writer(output)
-        writer.writerow([
-            "timestamp", "request_id", "tool_id", "tool_name",
-            "status", "latency_ms", "error_message",
-        ])
+        writer.writerow(
+            [
+                "timestamp",
+                "request_id",
+                "tool_id",
+                "tool_name",
+                "status",
+                "latency_ms",
+                "error_message",
+            ]
+        )
 
         for entry in raw_logs:
             masked = self._mask_entry(entry)
-            writer.writerow([
-                masked.get("timestamp", ""),
-                masked.get("id", ""),
-                masked.get("tool_id", ""),
-                masked.get("tool_name", ""),
-                masked.get("status", ""),
-                masked.get("latency_ms", ""),
-                masked.get("error_message", ""),
-            ])
+            writer.writerow(
+                [
+                    masked.get("timestamp", ""),
+                    masked.get("request_id", ""),
+                    masked.get("tool_id", ""),
+                    masked.get("tool_name", ""),
+                    masked.get("status", ""),
+                    masked.get("duration_ms", ""),
+                    masked.get("error_message", ""),
+                ]
+            )
 
         return output.getvalue()
 

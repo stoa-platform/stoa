@@ -176,7 +176,10 @@ def test_main_gh_failure_exits_1(monkeypatch, capsys):
     monkeypatch.setenv("GH_TOKEN", "xx")
     code = main(["--issue-number", "1"])
     assert code == 1
-    assert "boom" in capsys.readouterr().err
+    assert (
+        capsys.readouterr().err
+        == "error: operation=gh_pr_list error_type=CalledProcessError status=4\n"
+    )
 
 
 def test_main_warns_without_token(monkeypatch, capsys):

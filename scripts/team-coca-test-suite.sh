@@ -343,7 +343,6 @@ test_cumulative_threshold_check() {
         return 0
     else
         test_fail "100K+ transfer did not trigger 2FA requirement"
-        echo "  Response: $response"
         return 1
     fi
 }

@@ -17,6 +17,8 @@ pub mod proxy_tool;
 pub mod stoa_tools;
 pub mod validation;
 
+use super::elicitation::HumanApproval;
+use crate::resilience::CircuitBreaker;
 use crate::uac::Action;
 
 // ============================================
@@ -184,7 +186,7 @@ impl ToolResult {
 }
 
 /// Context provided to tool during execution
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ToolContext {
     pub tenant_id: String,
     pub user_id: Option<String>,
@@ -195,6 +197,11 @@ pub struct ToolContext {
     pub scopes: Vec<String>,
     /// Raw JWT token for forwarding to downstream services (Control Plane)
     pub raw_token: Option<String>,
+    /// Result of validating the caller's privileged claims.
+    pub admin_authorization: Result<(), &'static str>,
+    /// Federation identity from validated claims.
+    pub sub_account_id: Option<String>,
+    pub master_account_id: Option<String>,
     /// Merged skill instructions from CSS cascade resolution (CAB-1365).
     /// Concatenated instructions from all matching skills, ordered by specificity.
     pub skill_instructions: Option<String>,
@@ -208,6 +215,27 @@ pub struct ToolContext {
     /// True when the request originates from CP-API (X-Stoa-Source: control-plane).
     /// Prevents circular proxy: ProxyTool → CP-API → gateway → ProxyTool (infinite loop).
     pub from_control_plane: bool,
+}
+
+impl std::fmt::Debug for ToolContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolContext")
+            .field("tenant_id", &self.tenant_id)
+            .field("user_id", &self.user_id)
+            .field("user_email", &self.user_email)
+            .field("request_id", &self.request_id)
+            .field("roles", &self.roles)
+            .field("scopes", &self.scopes)
+            .field("raw_token", &self.raw_token.as_ref().map(|_| "[REDACTED]"))
+            .field("admin_authorization", &self.admin_authorization)
+            .field("sub_account_id", &self.sub_account_id)
+            .field("master_account_id", &self.master_account_id)
+            .field("skill_instructions", &self.skill_instructions)
+            .field("progress_token", &self.progress_token)
+            .field("consumer_id", &self.consumer_id)
+            .field("from_control_plane", &self.from_control_plane)
+            .finish()
+    }
 }
 
 /// The Tool trait - implement this for each MCP tool
@@ -239,6 +267,27 @@ pub trait Tool: Send + Sync {
         None
     }
 
+    /// Aliases share the registered name. Shared tools isolate each caller's failures.
+    fn circuit_breaker_key(&self, ctx: &ToolContext) -> String {
+        match self.tenant_id() {
+            Some(_) => format!("tool:{}", self.name()),
+            None => format!("tool:{}:{}", self.name(), ctx.tenant_id),
+        }
+    }
+
+    fn requires_human_approval(&self) -> bool {
+        false
+    }
+
+    async fn execute_with_approval(
+        &self,
+        args: Value,
+        ctx: &ToolContext,
+        _approval: Option<HumanApproval>,
+    ) -> Result<ToolResult, ToolError> {
+        self.execute(args, ctx).await
+    }
+
     /// Execute the tool with given arguments
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError>;
 
@@ -267,6 +316,10 @@ pub enum ToolError {
     #[error("Execution failed: {0}")]
     ExecutionFailed(String),
 
+    /// Transport failure, timeout or HTTP 5xx. Keep the same masked wire format.
+    #[error("Execution failed: {0}")]
+    UpstreamUnavailable(String),
+
     #[error("Permission denied: {0}")]
     PermissionDenied(String),
 
@@ -275,6 +328,15 @@ pub enum ToolError {
 
     #[error("Internal error: {0}")]
     Internal(String),
+}
+
+pub(crate) fn record_tool_result(breaker: &CircuitBreaker, result: &Result<ToolResult, ToolError>) {
+    match result {
+        Ok(_) => breaker.record_success(),
+        Err(ToolError::UpstreamUnavailable(_)) => breaker.record_failure(),
+        // Client and validation errors provide no evidence of upstream health.
+        Err(_) => {}
+    }
 }
 
 /// Registry of available tools with per-tenant staleness tracking (CAB-1317)
@@ -363,6 +425,12 @@ impl ToolRegistry {
         None
     }
 
+    /// Resolve aliases first, then apply the same ownership rule as tools/list.
+    pub fn get_for_tenant(&self, name: &str, tenant_id: &str) -> Option<Arc<dyn Tool>> {
+        self.get(name)
+            .filter(|tool| tool.tenant_id().is_none_or(|owner| owner == tenant_id))
+    }
+
     /// List all tools, optionally filtered by tenant.
     ///
     /// When `tenant_id` is Some, returns:
@@ -382,6 +450,18 @@ impl ToolRegistry {
                     Some(t) => t == tid, // Tenant tool: must match
                 },
             })
+            .collect()
+    }
+
+    /// Snapshot the tools visible to a tenant so callers can inspect their execution policies.
+    pub(super) fn list_tools(&self, tenant_id: Option<&str>) -> Vec<Arc<dyn Tool>> {
+        self.tools
+            .read()
+            .values()
+            .filter(|tool| {
+                tenant_id.is_none_or(|tenant| tool.tenant_id().is_none_or(|owner| owner == tenant))
+            })
+            .cloned()
             .collect()
     }
 
@@ -580,9 +660,10 @@ impl Tool for StoaCreateApiTool {
         let resp = req
             .send()
             .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("CP API request failed: {}", e)))?;
+            .map_err(|_| ToolError::ExecutionFailed("CP API request failed".into()))?;
 
-        if resp.status().is_success() {
+        let status = resp.status();
+        if status.is_success() {
             let body: Value = resp.json().await.unwrap_or_else(
                 |_| serde_json::json!({"status": "created", "name": name, "version": version}),
             );
@@ -591,11 +672,8 @@ impl Tool for StoaCreateApiTool {
                     .unwrap_or_else(|_| format!("API '{}' v{} created", name, version)),
             ))
         } else {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
             Err(ToolError::ExecutionFailed(format!(
-                "CP API returned {}: {}",
-                status, body
+                "CP API returned {status}"
             )))
         }
     }
@@ -604,6 +682,84 @@ impl Tool for StoaCreateApiTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use wiremock::matchers::{body_json, method, path};
+    use wiremock::{Mock, MockBuilder, MockServer, Request, ResponseTemplate};
+
+    fn create_api_args() -> Value {
+        json!({"name": "billing", "version": "v1", "openapi_spec": "{}"})
+    }
+
+    fn create_api_post() -> MockBuilder {
+        Mock::given(method("POST"))
+            .and(path("/url-marker/v1/tenants/acme/apis"))
+            .and(body_json(create_api_args()))
+    }
+
+    async fn execute_create_api(mock: Mock) -> Result<ToolResult, ToolError> {
+        let server = MockServer::start().await;
+        mock.expect(1).mount(&server).await;
+        let tool = StoaCreateApiTool::new(
+            reqwest::Client::new(),
+            format!("{}/url-marker", server.uri()),
+        );
+        tool.execute(create_api_args(), &test_context()).await
+    }
+
+    async fn assert_create_api_failure(mock: Mock, expected: &str) {
+        let result = execute_create_api(mock).await;
+        let breaker = CircuitBreaker::new("create-api", Default::default());
+        record_tool_result(&breaker, &result);
+        let stats = breaker.stats();
+        assert_eq!((stats.success_count, stats.failure_count), (0, 0));
+
+        let Err(ToolError::ExecutionFailed(message)) = result else {
+            panic!("Expected ExecutionFailed, got {result:?}");
+        };
+        assert_eq!(message, expected);
+        assert!(!message.contains("body-marker"));
+        assert!(!message.contains("url-marker"));
+    }
+
+    #[tokio::test]
+    async fn regression_create_api_http_failures_keep_only_status() {
+        for (status, expected) in [
+            (403, "CP API returned 403 Forbidden"),
+            (503, "CP API returned 503 Service Unavailable"),
+        ] {
+            let response = ResponseTemplate::new(status).set_body_string("body-marker");
+            assert_create_api_failure(create_api_post().respond_with(response), expected).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_create_api_transport_failure_omits_url() {
+        let mock = create_api_post().respond_with_err(|_: &Request| {
+            std::io::Error::from(std::io::ErrorKind::ConnectionReset)
+        });
+        assert_create_api_failure(mock, "CP API request failed").await;
+    }
+
+    #[tokio::test]
+    async fn test_create_api_success_and_fallback() {
+        let created = json!({"id": "api-1", "name": "billing"});
+        for (response, expected) in [
+            (ResponseTemplate::new(201).set_body_json(&created), created),
+            (
+                ResponseTemplate::new(204),
+                json!({"status": "created", "name": "billing", "version": "v1"}),
+            ),
+        ] {
+            let result = execute_create_api(create_api_post().respond_with(response))
+                .await
+                .unwrap();
+            assert_eq!(result.is_error, None);
+            let [ToolContent::Text { text }] = result.content.as_slice() else {
+                panic!("Expected a single text result");
+            };
+            assert_eq!(text, &serde_json::to_string_pretty(&expected).unwrap());
+        }
+    }
 
     #[test]
     fn test_tool_registry() {
@@ -985,5 +1141,36 @@ mod tests {
         let registry = ToolRegistry::new();
         // No tool, no alias → None
         assert!(registry.get("ghost_tool").is_none());
+    }
+
+    fn test_context() -> ToolContext {
+        ToolContext {
+            tenant_id: "acme".to_string(),
+            user_id: Some("agent-1".to_string()),
+            user_email: None,
+            request_id: "req-1".to_string(),
+            roles: vec!["reader".to_string()],
+            scopes: vec![],
+            raw_token: None,
+            admin_authorization: Err("Admin action not permitted"),
+            sub_account_id: None,
+            master_account_id: None,
+            skill_instructions: None,
+            progress_token: None,
+            consumer_id: "agent-1".to_string(),
+            from_control_plane: false,
+        }
+    }
+
+    #[test]
+    fn test_tool_context_debug_redacts_raw_token() {
+        let secret = "eyJhbGciOiJSUzI1NiJ9.super-secret-payload.signature";
+        let ctx = ToolContext {
+            raw_token: Some(secret.to_string()),
+            ..test_context()
+        };
+        let rendered = format!("{ctx:?}");
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains(secret));
     }
 }

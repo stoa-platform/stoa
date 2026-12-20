@@ -91,7 +91,7 @@ def _error_source(path: str, code: int) -> str | None:
     # 400/404/405/409/422 = the endpoint rejected the request
     # 500 = the endpoint crashed
     for prefix, source in _ERROR_SOURCE_PATTERNS:
-        if path.startswith(prefix):
+        if path == prefix or path.startswith((prefix + "/", prefix + "?")):
             return source
 
     # Fallback for unrecognized paths
@@ -107,6 +107,16 @@ def _status_from_code(code: int) -> str:
     if code >= 400:
         return "error"
     return "success"
+
+
+def _status_error_filter() -> dict:
+    """Match errors while counting 504 separately as a timeout."""
+    return {
+        "bool": {
+            "filter": [{"range": {"response.status_code": {"gte": 400}}}],
+            "must_not": [{"term": {"response.status_code": 504}}],
+        }
+    }
 
 
 def _extract_api_name(path: str) -> str:
@@ -598,13 +608,12 @@ class MonitoringService:
         returns no results.
         """
         try:
-            # Try as traceId first
-            trace_filters: list[dict] = [{"term": {"traceId": trace_id}}]
-            # CAB-2030: Tenant isolation
+            tenant_filters: list[dict] = []
             if tenant_id:
-                trace_filters.append({"term": {"resource.attributes.tenant@id": tenant_id}})
+                tenant_filters.append({"term": {"resource.attributes.tenant@id": tenant_id}})
+            # Try as traceId first
             body = {
-                "query": {"bool": {"filter": trace_filters}},
+                "query": {"bool": {"filter": [{"term": {"traceId": trace_id}}, *tenant_filters]}},
                 "sort": [{"startTime": {"order": "asc"}}],
                 "size": 200,
             }
@@ -614,7 +623,7 @@ class MonitoringService:
             # If no hits, the ID might be a spanId — resolve to traceId
             if not hits:
                 span_body = {
-                    "query": {"term": {"spanId": trace_id}},
+                    "query": {"bool": {"filter": [{"term": {"spanId": trace_id}}, *tenant_filters]}},
                     "size": 1,
                     "_source": ["traceId"],
                 }
@@ -623,7 +632,7 @@ class MonitoringService:
                 if not span_hits:
                     return None
                 real_trace_id = span_hits[0]["_source"]["traceId"]
-                body["query"] = {"bool": {"filter": [{"term": {"traceId": real_trace_id}}]}}
+                body["query"] = {"bool": {"filter": [{"term": {"traceId": real_trace_id}}, *tenant_filters]}}
                 resp = await self.client.search(index="otel-v1-apm-span-*", body=body)
                 hits = resp.get("hits", {}).get("hits", [])
                 trace_id = real_trace_id
@@ -1018,7 +1027,7 @@ class MonitoringService:
                 if status == "timeout":
                     filters.append({"term": {"response.status_code": 504}})
                 elif status == "error":
-                    filters.append({"range": {"response.status_code": {"gte": 400, "lt": 504}}})
+                    filters.append(_status_error_filter())
                 elif status == "success":
                     filters.append({"range": {"response.status_code": {"lt": 400}}})
 
@@ -1082,16 +1091,7 @@ class MonitoringService:
                 "query": {"bool": {"filter": stat_filters}},
                 "aggs": {
                     "success_count": {"filter": {"range": {"response.status_code": {"lt": 400}}}},
-                    "error_count": {
-                        "filter": {
-                            "bool": {
-                                "filter": [
-                                    {"range": {"response.status_code": {"gte": 400}}},
-                                    {"range": {"response.status_code": {"lt": 504}}},
-                                ]
-                            }
-                        }
-                    },
+                    "error_count": {"filter": _status_error_filter()},
                     "timeout_count": {"filter": {"term": {"response.status_code": 504}}},
                     "latency_stats": {"stats": {"field": "response.latency_ms"}},
                     "latency_percentiles": {
@@ -1103,7 +1103,7 @@ class MonitoringService:
                     "by_api": {
                         "terms": {"field": "request.path", "size": 20},
                         "aggs": {
-                            "avg_latency": {"avg": {"field": "response.latency_ms"}},
+                            "latency_stats": {"stats": {"field": "response.latency_ms"}},
                             "errors": {"filter": {"range": {"response.status_code": {"gte": 400}}}},
                         },
                     },
@@ -1121,12 +1121,17 @@ class MonitoringService:
             by_api: dict = {}
             for bucket in aggs["by_api"]["buckets"]:
                 name = _extract_api_name(bucket["key"])
-                entry = by_api.get(name, {"total": 0, "success": 0, "errors": 0, "avg_latency_ms": 0})
+                entry = by_api.setdefault(name, {"total": 0, "errors": 0, "latency_sum": 0, "latency_count": 0})
                 entry["total"] += bucket["doc_count"]
                 entry["errors"] += bucket["errors"]["doc_count"]
+                entry["latency_sum"] += bucket["latency_stats"]["sum"]
+                entry["latency_count"] += bucket["latency_stats"]["count"]
+
+            for entry in by_api.values():
+                latency_sum = entry.pop("latency_sum")
+                count = entry.pop("latency_count")
                 entry["success"] = entry["total"] - entry["errors"]
-                entry["avg_latency_ms"] = round(bucket["avg_latency"]["value"] or 0, 1)
-                by_api[name] = entry
+                entry["avg_latency_ms"] = round(latency_sum / count, 1) if count else 0
 
             # Build by_status_code dict
             by_status_code: dict = {}
@@ -1139,8 +1144,8 @@ class MonitoringService:
                 error_count=aggs["error_count"]["doc_count"],
                 timeout_count=aggs["timeout_count"]["doc_count"],
                 avg_latency_ms=round(aggs["latency_stats"]["avg"] or 0, 2),
-                p95_latency_ms=round(percentiles.get("95.0", 0), 2),
-                p99_latency_ms=round(percentiles.get("99.0", 0), 2),
+                p95_latency_ms=round(percentiles.get("95.0") or 0, 2),
+                p99_latency_ms=round(percentiles.get("99.0") or 0, 2),
                 requests_per_minute=round(total / max(time_range_minutes, 1), 2),
                 by_api=by_api,
                 by_status_code=by_status_code,

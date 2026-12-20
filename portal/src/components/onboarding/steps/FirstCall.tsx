@@ -1,9 +1,9 @@
 /**
- * Step 4: First Call — credentials + curl example (CAB-1306)
+ * Step 4: First Call — credentials + curl example
  */
 
 import { Copy, Check, ExternalLink } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { config } from '../../../config';
 import type { Application, API } from '../../../types';
@@ -19,6 +19,13 @@ interface FirstCallProps {
 export function FirstCall({ app, selectedApi, useCase, onFinish }: FirstCallProps) {
   const { t } = useTranslation('onboarding');
   const [copied, setCopied] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState(false);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(null), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
 
   const apiBaseUrl = config.api.baseUrl;
   const mcpBaseUrl = config.mcp.baseUrl;
@@ -42,9 +49,17 @@ export function FirstCall({ app, selectedApi, useCase, onFinish }: FirstCallProp
     : '';
 
   const handleCopy = async (text: string, id: string) => {
-    await navigator.clipboard.writeText(text);
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(text);
+    } catch {
+      setCopied(null);
+      setCopyError(true);
+      return;
+    }
+
+    setCopyError(false);
     setCopied(id);
-    setTimeout(() => setCopied(null), 2000);
   };
 
   return (
@@ -86,7 +101,7 @@ export function FirstCall({ app, selectedApi, useCase, onFinish }: FirstCallProp
                   </code>
                   <button
                     onClick={() => handleCopy(app.client_secret!, 'secret')}
-                    className="text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300"
+                    className="text-muted hover:text-neutral-600 dark:hover:text-neutral-300"
                     title={t('firstCall.copySecret')}
                   >
                     {copied === 'secret' ? (
@@ -105,6 +120,16 @@ export function FirstCall({ app, selectedApi, useCase, onFinish }: FirstCallProp
             </p>
           )}
         </div>
+      )}
+
+      {copyError && (
+        <p
+          role="alert"
+          data-testid="first-call-copy-error"
+          className="text-sm text-red-600 dark:text-red-400"
+        >
+          {t('common:common.error')}
+        </p>
       )}
 
       {/* curl example */}

@@ -1,11 +1,60 @@
 """Tests for gateway deployments router — /v1/admin/deployments"""
 
+import sqlite3
+from contextlib import closing
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
+
+from fastapi.testclient import TestClient
+from sqlalchemy.dialects import sqlite
+from sqlalchemy.sql import Select
 
 SVC_PATH = "src.routers.gateway_deployments.GatewayDeploymentService"
 ORCH_PATH = "src.routers.gateway_deployments.DeploymentOrchestrationService"
 REPO_PATH = "src.routers.gateway_deployments.GatewayDeploymentRepository"
+
+
+def _assert_catalog_entries(
+    client: TestClient,
+    session: AsyncMock,
+    entries: list[tuple[str, str, str | None]],
+    expected_names: list[str],
+) -> None:
+    def execute(statement: Select) -> SimpleNamespace:
+        query = str(statement.compile(dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}))
+        with closing(sqlite3.connect(":memory:")) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.execute("CREATE TABLE api_catalog (id, api_name, tenant_id, version, status, deleted_at)")
+            connection.executemany(
+                "INSERT INTO api_catalog VALUES (?, ?, ?, ?, ?, ?)",
+                [(str(uuid4()), name, "acme", "1.0.0", status, deleted_at) for name, status, deleted_at in entries],
+            )
+            rows = [SimpleNamespace(**row) for row in connection.execute(query)]
+        return SimpleNamespace(all=lambda: rows)
+
+    session.execute.side_effect = execute
+    response = client.get("/v1/admin/deployments/catalog-entries")
+    assert response.status_code == 200
+    assert [entry["api_name"] for entry in response.json()] == expected_names
+
+
+class TestCatalogEntries:
+    def test_catalog_entries_include_ready_api(
+        self, client_as_cpi_admin: TestClient, mock_db_session: AsyncMock
+    ) -> None:
+        _assert_catalog_entries(client_as_cpi_admin, mock_db_session, [("validated", "ready", None)], ["validated"])
+
+    def test_catalog_entries_exclude_draft_and_archived(
+        self, client_as_cpi_admin: TestClient, mock_db_session: AsyncMock
+    ) -> None:
+        entries = [("unvalidated", "draft", None), ("retired", "archived", None)]
+        _assert_catalog_entries(client_as_cpi_admin, mock_db_session, entries, [])
+
+    def test_catalog_entries_keep_legacy_active(
+        self, client_as_cpi_admin: TestClient, mock_db_session: AsyncMock
+    ) -> None:
+        _assert_catalog_entries(client_as_cpi_admin, mock_db_session, [("legacy", "active", None)], ["legacy"])
 
 
 def _mock_deployment(**overrides):

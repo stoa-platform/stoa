@@ -221,6 +221,23 @@ describe.each<PersonaRole>(['cpi-admin', 'tenant-admin', 'devops', 'viewer'])(
       });
     }
 
+    if (role === 'tenant-admin') {
+      it('shows Disabled and offers Enable after the detail refetches', async () => {
+        const user = userEvent.setup();
+        renderDetail();
+
+        const disable = await screen.findByRole('button', { name: 'Disable', exact: true });
+        expect(screen.getByText('Active')).toBeInTheDocument();
+
+        mockGetBackendApi.mockResolvedValue(mockBackendApi({ status: 'disabled' }));
+        await user.click(disable);
+
+        expect(await screen.findByText('Disabled')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Enable', exact: true })).toBeEnabled();
+        expect(mockGetBackendApi).toHaveBeenCalledTimes(2);
+      });
+    }
+
     // Only cpi-admin and tenant-admin have apis:delete
     if (role === 'cpi-admin' || role === 'tenant-admin') {
       it('shows delete button', async () => {

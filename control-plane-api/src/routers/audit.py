@@ -277,8 +277,12 @@ def _filter_demo_audit_entries(
     if resource_type:
         entries = [e for e in entries if e["resource_type"] == resource_type]
     if start_date:
+        if start_date.tzinfo is None:
+            start_date = start_date.replace(tzinfo=UTC)
         entries = [e for e in entries if datetime.fromisoformat(e["timestamp"]) >= start_date]
     if end_date:
+        if end_date.tzinfo is None:
+            end_date = end_date.replace(tzinfo=UTC)
         entries = [e for e in entries if datetime.fromisoformat(e["timestamp"]) <= end_date]
     if search:
         needle = search.lower()
@@ -635,11 +639,7 @@ async def export_audit_csv(
     # Fallback to demo data only when explicitly enabled.
     if not rows and _audit_demo_fallback_enabled():
         _init_demo_data()
-        rows = [e for e in _demo_audit_entries if e["tenant_id"] == tenant_id]
-        if start_date:
-            rows = [e for e in rows if datetime.fromisoformat(e["timestamp"]) >= start_date]
-        if end_date:
-            rows = [e for e in rows if datetime.fromisoformat(e["timestamp"]) <= end_date]
+        rows = _filter_demo_audit_entries(tenant_id, start_date=start_date, end_date=end_date)[:limit]
 
     # Generate CSV
     output = io.StringIO()
@@ -726,11 +726,7 @@ async def export_audit_json(
     # Fallback to demo data only when explicitly enabled.
     if not rows and _audit_demo_fallback_enabled():
         _init_demo_data()
-        rows = [e for e in _demo_audit_entries if e["tenant_id"] == tenant_id]
-        if start_date:
-            rows = [e for e in rows if datetime.fromisoformat(e["timestamp"]) >= start_date]
-        if end_date:
-            rows = [e for e in rows if datetime.fromisoformat(e["timestamp"]) <= end_date]
+        rows = _filter_demo_audit_entries(tenant_id, start_date=start_date, end_date=end_date)[:limit]
 
     export_data = {
         "tenant_id": tenant_id,

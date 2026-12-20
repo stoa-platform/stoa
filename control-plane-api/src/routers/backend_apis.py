@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import User, get_current_user
+from ..auth.rbac import decide_tenant_access
 from ..database import get_db
 from ..models.backend_api import BackendApi, BackendApiStatus
 from ..models.saas_api_key import SaasApiKey, SaasApiKeyStatus
@@ -34,9 +35,11 @@ keys_router = APIRouter(prefix="/v1/tenants/{tenant_id}/saas-keys", tags=["SaaS 
 
 def _has_tenant_access(user: User, tenant_id: str) -> bool:
     """Check if user has access to a tenant."""
-    if "cpi-admin" in user.roles:
-        return True
-    return user.tenant_id == tenant_id
+    try:
+        decide_tenant_access(user, tenant_id, mode="resource")
+    except HTTPException:
+        return False
+    return True
 
 
 def _require_write_access(user: User, tenant_id: str) -> None:
@@ -124,7 +127,11 @@ async def list_backend_apis(
         raise HTTPException(status_code=403, detail="Access denied to this tenant")
 
     repo = BackendApiRepository(db)
-    status_filter = BackendApiStatus(status) if status else None
+    try:
+        status_filter = BackendApiStatus(status) if status else None
+    except ValueError as exc:
+        allowed = ", ".join(BackendApiStatus)
+        raise HTTPException(status_code=422, detail=f"Invalid status. Expected one of {allowed}.") from exc
     items, total = await repo.list_by_tenant(tenant_id, status=status_filter, page=page, page_size=page_size)
 
     return BackendApiListResponse(

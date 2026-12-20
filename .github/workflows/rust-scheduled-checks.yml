@@ -1,6 +1,6 @@
 # =============================================================================
-# Scheduled Rust checks: cargo audit + bench compile
-# Runs daily — not needed on every PR (audit = advisory, bench = compile-only)
+# Scheduled Rust checks: coverage + cargo audit + bench compile
+# Runs daily — instrumented coverage is kept off the PR/merge queue path.
 # =============================================================================
 
 name: Rust Scheduled Checks
@@ -17,6 +17,13 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  coverage:
+    name: Gateway coverage
+    uses: ./.github/workflows/reusable-rust-ci.yml
+    with:
+      component: stoa-gateway
+      cargo-features: '--features kafka,pingora,phases'
+
   audit:
     name: Security Audit
     runs-on: ubuntu-latest
@@ -27,7 +34,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - name: Cache cargo-audit binary
         id: cache-audit
-        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.cargo/bin/cargo-audit
           key: cargo-audit-${{ runner.os }}-v0.22

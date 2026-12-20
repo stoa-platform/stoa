@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from src.services.catalog_api_definition import (
+    _parse_target_entry,
+    environment_matches,
     extract_deployment_targets,
     extract_target_gateway_names,
     normalize_api_definition,
@@ -102,3 +104,82 @@ def test_boolean_deployments_are_environment_markers_not_gateway_names() -> None
 
     assert [(t.instance, t.environment) for t in targets] == [(None, "dev")]
     assert extract_target_gateway_names(api) == []
+
+
+def test_extract_targets_from_gateways_name_map() -> None:
+    api = {
+        "name": "payments",
+        "gateways": {
+            "gw-a": {"environment": "prod"},
+            "gw-b": True,
+            "gw-c": False,
+            "gw-d": None,
+        },
+    }
+
+    targets = extract_deployment_targets(api)
+
+    assert [(t.instance, t.environment, t.activated) for t in targets] == [
+        ("gw-a", "production", True),
+        ("gw-b", None, True),
+    ]
+    assert extract_target_gateway_names(api) == ["gw-a", "gw-b"]
+
+
+def test_deployments_env_with_plain_list() -> None:
+    api = {"name": "payments", "deployments": {"stage": ["gw-s"]}}
+
+    targets = extract_deployment_targets(api)
+
+    assert [(t.instance, t.environment, t.activated) for t in targets] == [("gw-s", "staging", True)]
+    assert [t.source for t in targets] == ["deployments"]
+
+
+def test_entries_with_enabled_or_deployed_false_are_dropped() -> None:
+    api = {
+        "name": "payments",
+        "gateways": [
+            {"instance": "gw-disabled", "enabled": False},
+            {"instance": "gw-undeployed", "deployed": False},
+            {"instance": "gw-on", "enabled": True, "environment": "dev"},
+        ],
+    }
+
+    targets = extract_deployment_targets(api)
+
+    assert [(t.instance, t.environment, t.activated) for t in targets] == [("gw-on", "dev", True)]
+
+    for entry in (
+        {"instance": "gw-disabled", "enabled": False},
+        {"instance": "gw-undeployed", "deployed": False},
+    ):
+        assert _parse_target_entry(entry, default_environment="dev", source="gateways") == []
+
+    kept = _parse_target_entry({"instance": "gw-on", "deployed": True}, default_environment="dev", source="gateways")
+    assert [(t.instance, t.environment, t.activated) for t in kept] == [("gw-on", "dev", True)]
+
+
+def test_duplicate_targets_are_deduped() -> None:
+    api = {
+        "name": "payments",
+        "gateways": [{"instance": "gw-a", "environment": "dev"}],
+        "deployments": {"dev": ["gw-a"], "prod": ["gw-a"]},
+    }
+
+    targets = extract_deployment_targets(api)
+
+    assert [(t.instance, t.environment, t.activated) for t in targets] == [
+        ("gw-a", "dev", True),
+        ("gw-a", "production", True),
+    ]
+    # The first declaration wins, so the dev target keeps its ``gateways`` source.
+    assert [t.source for t in targets] == ["gateways", "deployments"]
+    assert extract_target_gateway_names(api) == ["gw-a"]
+
+
+def test_environment_matches_aliases_and_none_target() -> None:
+    assert environment_matches("prod", "production") is True
+    assert environment_matches("stage", "staging") is True
+    assert environment_matches("anything", None) is True
+    assert environment_matches(None, None) is True
+    assert environment_matches("dev", "staging") is False

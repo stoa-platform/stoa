@@ -200,6 +200,32 @@ def test_unknown_tool() -> None:
     assert "Unknown tool" in resp["result"]["content"][0]["text"]
 
 
+def test_unknown_rpc_method_returns_method_not_found() -> None:
+    conn = _fixture_db()
+    req = {"jsonrpc": "2.0", "id": "unknown-method-request", "method": "unknown/method"}
+
+    resp = srv.handle_request(conn, req)
+
+    assert resp is not None
+    assert resp["error"]["code"] == -32601
+    assert resp["id"] == req["id"]
+
+
+def test_tool_call_rejects_non_object_arguments() -> None:
+    conn = _fixture_db()
+    req = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "list_components", "arguments": ["service"]},
+    }
+    resp = srv.handle_request(conn, req)
+    assert resp is not None
+    result = resp["result"]
+    assert result["isError"] is True
+    assert "'arguments' must be an object" in result["content"][0]["text"]
+
+
 def test_parse_error_yields_rpc_error(monkeypatch) -> None:
     conn = _fixture_db()
     monkeypatch.setattr(sys, "stdin", io.StringIO("{ not json\n"))
@@ -208,6 +234,22 @@ def test_parse_error_yields_rpc_error(monkeypatch) -> None:
     srv.serve_stdio(conn)
     out = json.loads(buf.getvalue().strip())
     assert out["error"]["code"] == -32700
+
+
+def test_stdio_recovers_after_malformed_json(monkeypatch) -> None:
+    """Regression for CAB-2929: a malformed line must not end the stdio session."""
+    conn = _fixture_db()
+    stdin_lines = "{ not json\n" + json.dumps({"jsonrpc": "2.0", "id": 42, "method": "ping"}) + "\n"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin_lines))
+    buf = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", buf)
+    srv.serve_stdio(conn)
+    responses = [json.loads(line) for line in buf.getvalue().splitlines() if line.strip()]
+    assert len(responses) == 2
+    parse_error, ping = responses
+    assert parse_error["error"]["code"] == srv.RPC_PARSE_ERROR
+    assert parse_error["id"] is None
+    assert ping == {"jsonrpc": "2.0", "id": 42, "result": {}}
 
 
 def test_notification_no_response() -> None:

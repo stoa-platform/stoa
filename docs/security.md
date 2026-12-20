@@ -14,7 +14,7 @@ The STOA Platform runs 9 automated security checks on every push to `main`/`deve
 
 | # | Job | Tool | Scope | Fail Criteria |
 |---|-----|------|-------|---------------|
-| 1 | `verify-signatures` | git verify-commit | All commits | Warning only |
+| 1 | `verify-signatures` | GitHub commit verification (API) | All commits | Unverified automation commit; unverified human commit when `SIGNED_COMMITS_MODE=enforce` (warning otherwise) |
 | 2 | `sast-rust` | Clippy (strict) | stoa-gateway | Any warning or denied lint |
 | 3 | `sast-python` | Bandit | control-plane-api | Medium+ severity |
 | 4 | `sast-javascript` | ESLint Security | control-plane-ui, portal | Error-level findings |
@@ -40,6 +40,11 @@ SBOM artifacts are retained for 90 days and downloadable from the GitHub Actions
 - Python dependencies: `pip-audit`
 - Rust dependencies: `cargo-audit`
 - JavaScript dependencies: `npm audit`
+- Dated dependency reviews are recorded in `scripts/ci/tracked-advisories.json`.
+- The Monday Advisory Tracking job checks public advisory and release metadata.
+- Fixes, withdrawals and overdue reviews request review through one deduplicated issue.
+- The watcher is non-blocking; disabled runs and feed errors appear in its summary.
+- Feed errors in three consecutive weekly summaries require review.
 
 ### Container Security
 - Container images are scanned with Trivy before deployment

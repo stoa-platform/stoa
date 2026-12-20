@@ -11,11 +11,10 @@ Covers `STOA_TOOL_EXPANSION_MODE` — the CAB-2113 Phase 0 runtime overlay that 
 
 ## 1. What the flag does
 
-| Value | Canonical | Gateway behaviour |
-|-------|-----------|-------------------|
-| `coarse` (default) | kebab | One `{action, params}` tool per API. Consumes `GET /v1/internal/catalog/apis`. Legacy behaviour. |
-| `per-op` | kebab | One MCP tool per OpenAPI operation. Consumes `GET /v1/internal/catalog/apis/expanded`. Input schema is the per-op params + requestBody; path params substituted server-side by `DynamicTool`. |
-| `per_operation` | **deprecated alias** | Same as `per-op`. Accepted for one release to bridge the pre-2026-04-19 doc drift. Emit a warning in your own tooling and migrate to `per-op`. |
+| Value | Gateway behaviour |
+|-------|-------------------|
+| `coarse` (default) | One `{action, params}` tool per API. Consumes `GET /v1/internal/catalog/apis`. Legacy behaviour. |
+| `per-op` | One MCP tool per OpenAPI operation. Consumes `GET /v1/internal/catalog/apis/expanded`. The input schema includes the operation parameters and request body. `DynamicTool` substitutes path parameters server-side. |
 
 Flipping is safe in both directions: the change takes effect at the next refresh tick (≤60s, see `API_TOOL_REFRESH_INTERVAL` in `api_bridge.rs`). Existing `tools/list` results for the previous mode stop being served; in-flight calls finish on whatever tool was registered when the call started.
 
@@ -110,7 +109,7 @@ No hard alert wired today. Phase 0.5 harness (CAB-2116) will exercise the metric
 
 - CAB-2113 Phase 0 PR1 (#2415) — CP-API `/apis/expanded` endpoint
 - CAB-2113 Phase 0 PR2 (#2420) — gateway consumer + `ExpansionMode` enum + `DynamicTool` path-pattern substitution
-- CAB-2113 Phase 0 PR3 (this runbook) — observability + docstring drift fix + `per_operation` serde alias
+- CAB-2113 Phase 0 PR3 (this runbook) — observability and catalog documentation
 - CAB-2116 — Phase 0.5 LLM tool-selection benchmark (gate before catalog CRDs)
 - CAB-2117 — `stoactl --tenant` vs `--namespace` separation (surfaced during Phase 0 investigation)
 - ADR-024 — Gateway 4-mode architecture (edge-mcp, sidecar, proxy, shadow)

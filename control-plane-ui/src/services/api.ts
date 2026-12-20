@@ -56,13 +56,10 @@ import type {
   AggregatedMetrics,
   GuardrailsConfigResponse,
   GuardrailsTimeRange,
-  DeploymentStatusSummary,
   GatewayDeployment,
-  GatewayGuardrailsResponse,
   GatewayHealthSummary,
   GatewayInstance,
   GatewayInstanceCreate,
-  GatewayInstanceMetrics,
   GatewayInstanceUpdate,
   GatewayModeStats,
   GatewayOverviewResponse,
@@ -529,6 +526,7 @@ class ApiService {
     return deploymentsClient.get(tenantId, deploymentId);
   }
 
+  /** @deprecated Use deployLifecycleApi instead. */
   async createDeployment(tenantId: string, request: DeploymentCreate): Promise<Deployment> {
     return deploymentsClient.create(tenantId, request);
   }
@@ -773,7 +771,7 @@ class ApiService {
   }
 
   // Gateway Deployments
-  async getDeploymentStatusSummary(): Promise<DeploymentStatusSummary> {
+  async getDeploymentStatusSummary(): Promise<Schemas['DeploymentStatusSummary']> {
     return gatewayDeploymentsClient.getStatusSummary();
   }
 
@@ -888,7 +886,7 @@ class ApiService {
   async getGuardrailsEvents(
     limit = 20,
     range?: GuardrailsTimeRange
-  ): Promise<GatewayGuardrailsResponse> {
+  ): Promise<Schemas['GuardrailsEventsResponse']> {
     return gatewaysClient.getGuardrailsEvents(limit, range);
   }
 
@@ -896,7 +894,7 @@ class ApiService {
     return gatewaysClient.getHealthSummary();
   }
 
-  async getGatewayInstanceMetrics(id: string): Promise<GatewayInstanceMetrics> {
+  async getGatewayInstanceMetrics(id: string): Promise<Schemas['GatewayInstanceMetricsResponse']> {
     return gatewaysClient.getInstanceMetrics(id);
   }
 

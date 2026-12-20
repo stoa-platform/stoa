@@ -19,15 +19,8 @@ on:
       - '.github/workflows/reusable-gitops-deploy.yml'
       - '.github/actions/**'
 
-  pull_request:
-    branches:
-      - main
-    paths:
-      - 'stoa-gateway/**'
-      - '.github/workflows/stoa-gateway-ci.yml'
-      - '.github/workflows/reusable-rust-ci.yml'
-      - '.github/actions/**'
-
+  # PR runs are driven by ci-gate.yml: called via workflow_call.
+  workflow_call:
   workflow_dispatch:
     inputs:
       environment:
@@ -39,15 +32,12 @@ on:
           - dev
           - prod
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 permissions:
   contents: read
-  id-token: write
-  checks: write
-  attestations: write
+
+concurrency:
+  group: stoa-gateway-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # === CI: fmt + clippy + test + coverage (single job, sccache) ===
@@ -55,14 +45,58 @@ jobs:
     uses: ./.github/workflows/reusable-rust-ci.yml
     with:
       component: stoa-gateway
-      cargo-features: '--features kafka,pingora'
-      runner: self-hosted
+      cargo-features: '--features kafka,pingora,k8s,phases'
+      # GitHub-hosted runners for every event, including the merge queue,
+      # pushes to main, and pull requests. reusable-rust-ci installs system
+      # dependencies on hosted runners and enables the hosted sccache path,
+      # with a fallback when sccache is unavailable.
+      runner: ubuntu-latest
     permissions:
       contents: read
 
+  # Validate the companion image without registry credentials or publication.
+  companion-image:
+    name: Build companion image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Stage project license and notice
+        run: python3 -B scripts/ci/release_legal.py --dest stoa-gateway
+
+      - name: Build light companion image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: stoa-gateway
+          platforms: linux/amd64
+          push: false
+          build-args: |
+            FEATURES=
+            NO_DEFAULT_FEATURES=true
+            CACHEBUST=${{ github.sha }}
+
   # === Docker: build + push GHCR (AMD64 only) ===
   # Note: does NOT depend on ci — flaky integration tests must not block deploy.
-  # CI still runs in parallel for visibility. Clippy/fmt gate PR merges via required checks.
+  # CI still runs in parallel for visibility.
+  # ATTENTION — la phrase qui figurait ici (« Clippy/fmt gate PR merges via
+  # required checks ») était FAUSSE, vérifié le 2026-07-30. Les checks
+  # réellement requis sur `main` sont : License Compliance, SBOM Generation,
+  # Verify Signed Commits, Regression Test Guard. Ni clippy, ni fmt, ni aucun
+  # CI Rust n'y figure. Ce job ne gardait donc rien — et il ne s'exécutait
+  # même pas, faute de runner (corrigé ci-dessus).
+  # Une garantie écrite mais inexistante est pire qu'une absence de garantie :
+  # elle dispense de vérifier. Corriger la phrase AVANT de décider s'il faut
+  # ajouter ce check aux required — c'est une décision de politique de merge,
+  # qui appartient aux mainteneurs du dépôt.
   docker:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/reusable-docker-ghcr.yml
@@ -73,7 +107,7 @@ jobs:
       platforms: linux/amd64
       build-args: |
         CACHEBUST=${{ github.sha }}
-        FEATURES=kafka,pingora
+        FEATURES=kafka,pingora,k8s
     permissions:
       contents: read
       id-token: write
@@ -101,11 +135,14 @@ jobs:
   # === Smoke Test: health checks after deploy (Tier 1) ===
   smoke-test:
     needs: deploy
-    if: needs.deploy.result == 'success'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.deploy.result == 'success' && vars.GITOPS_DEPLOY_ENABLED == 'true'
     uses: ./.github/workflows/reusable-health-smoke.yml
     with:
       component: stoa-gateway
       environment: dev
+    secrets:
+      cf-access-client-id: ${{ secrets.CF_ACCESS_E2E_CLIENT_ID }}
+      cf-access-client-secret: ${{ secrets.CF_ACCESS_E2E_CLIENT_SECRET }}
     permissions:
       contents: read
 

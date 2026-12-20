@@ -97,9 +97,7 @@ class TestOpenAPIContract:
         removed = snapshot_paths - live_paths
 
         assert not added and not removed, (
-            f"API paths changed. Update the snapshot.\n"
-            f"  Added: {sorted(added)[:10]}\n"
-            f"  Removed: {sorted(removed)[:10]}"
+            f"API paths changed. Update the snapshot.\n  Added: {sorted(added)[:10]}\n  Removed: {sorted(removed)[:10]}"
         )
 
     @pytest.mark.skip(
@@ -123,6 +121,142 @@ class TestOpenAPIContract:
             f"  Added: {sorted(added)[:10]}\n"
             f"  Removed: {sorted(removed)[:10]}"
         )
+
+    def test_regression_cab_2766_tenant_api_operations_in_snapshot(self) -> None:
+        snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        live = self._get_live_schema()
+        path = "/v1/tenants/{tenant_id}/apis/{api_id}/openapi"
+        schema = "APIOpenAPISpecResponse"
+
+        assert snapshot["paths"][path]["get"] == live["paths"][path]["get"]
+        assert snapshot["components"]["schemas"][schema] == live["components"]["schemas"][schema]
+
+    def test_regression_cab_2766_portal_plans_in_snapshot(self) -> None:
+        """CAB-3032: keep the portal plans GET and its response model in sync with FastAPI."""
+        snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        live = self._get_live_schema()
+        path = "/v1/portal/plans/{tenant_id}"
+        schema = "PlanListResponse"
+
+        assert snapshot["paths"][path]["get"] == live["paths"][path]["get"]
+        assert snapshot["components"]["schemas"][schema] == live["components"]["schemas"][schema]
+
+    def test_regression_cab_2766_audit_reports_in_snapshot(self) -> None:
+        """Keep the audit reporting operations and response schemas in sync with FastAPI (CAB-3034)."""
+        snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        live = self._get_live_schema()
+
+        for path in ("/v1/audit/{tenant_id}/stats", "/v1/audit/{tenant_id}/actions"):
+            assert snapshot["paths"][path]["get"] == live["paths"][path]["get"]
+
+        for schema in ("AuditActionCount", "AuditActionsResponse", "AuditStatsResponse"):
+            assert snapshot["components"]["schemas"][schema] == live["components"]["schemas"][schema]
+
+    def test_regression_cab_2766_lifecycle_state_drafts_validation_in_snapshot(self) -> None:
+        """Verify the CAB-3036 lifecycle operations as part of the CAB-2766 snapshot checks."""
+        snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        live = self._get_live_schema()
+
+        for path, method in (
+            ("/v1/tenants/{tenant_id}/apis/lifecycle/drafts", "post"),
+            ("/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle", "get"),
+            ("/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle/validate", "post"),
+        ):
+            assert set(snapshot["paths"][path]) == {method}, path
+            assert set(live["paths"][path]) == {method}, path
+            assert snapshot["paths"][path][method] == live["paths"][path][method], path
+
+        for name in (
+            "ApiLifecycleCreateDraftRequest",
+            "ApiLifecycleGatewayDeploymentResponse",
+            "ApiLifecyclePortalPublicationResponse",
+            "ApiLifecyclePortalResponse",
+            "ApiLifecyclePromotionResponse",
+            "ApiLifecycleSpecResponse",
+            "ApiLifecycleStateResponse",
+            "ApiLifecycleSyncStepResponse",
+            "ApiLifecycleValidateDraftRequest",
+            "ApiLifecycleValidateDraftResponse",
+            "ApiLifecycleValidationResultResponse",
+        ):
+            assert snapshot["components"]["schemas"][name] == live["components"]["schemas"][name], name
+
+    def test_regression_cab_2766_lifecycle_delivery_in_snapshot(self) -> None:
+        """Compare lifecycle delivery operations and models with FastAPI (CAB-3037)."""
+        snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        live = self._get_live_schema()
+        prefix = "/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle"
+
+        for action in ("deployments", "promotions", "publications"):
+            path = f"{prefix}/{action}"
+            assert set(snapshot["paths"][path]) == {"post"}, path
+            assert set(live["paths"][path]) == {"post"}, path
+            assert snapshot["paths"][path]["post"] == live["paths"][path]["post"], path
+
+        for name in (
+            "ApiLifecycleDeployRequest",
+            "ApiLifecycleDeployResponse",
+            "ApiLifecyclePromoteRequest",
+            "ApiLifecyclePromotionRequestResponse",
+            "ApiLifecyclePublishRequest",
+            "ApiLifecyclePublishResponse",
+        ):
+            assert snapshot["components"]["schemas"][name] == live["components"]["schemas"][name], name
+
+    def test_regression_cab_2766_internal_audit_excluded_from_public_contract(self) -> None:
+        """Keep internal audit emission and its request model out of the public snapshot."""
+        snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        assert isinstance(snapshot, dict)
+        paths = snapshot["paths"]
+        components = snapshot["components"]
+        assert isinstance(paths, dict)
+        assert isinstance(components, dict)
+        schemas = components["schemas"]
+        assert isinstance(schemas, dict)
+
+        assert "/v1/internal/audit/emit" not in paths, "The public snapshot includes /v1/internal/audit/emit"
+        assert "AuditEmitRequest" not in schemas, "The public snapshot includes AuditEmitRequest"
+
+    def test_regression_cab_2766_tool_permissions_artifact_in_snapshot(self) -> None:
+        snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        live = self._get_live_schema()
+        path = "/v1/tenants/{tenant_id}/tool-permissions/artifact"
+
+        assert snapshot["paths"][path]["get"] == live["paths"][path]["get"]
+
+    def test_regression_cab_2766_gateway_guardrails_and_overview_in_snapshot(self) -> None:
+        snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        live = self._get_live_schema()
+
+        for path in ("/v1/admin/gateways/guardrails/config", "/v1/admin/gateways/{gateway_id}/overview"):
+            assert set(snapshot["paths"][path]) == {"get"}
+            assert snapshot["paths"][path]["get"] == live["paths"][path]["get"], path
+
+        for name in (
+            "GuardrailsConfigResponse",
+            "GatewayOverviewApi",
+            "GatewayOverviewApiSource",
+            "GatewayOverviewDataQuality",
+            "GatewayOverviewDataQualitySeverity",
+            "GatewayOverviewGateway",
+            "GatewayOverviewMetricsStatus",
+            "GatewayOverviewPolicy",
+            "GatewayOverviewPolicyBindingSource",
+            "GatewayOverviewPolicyTarget",
+            "GatewayOverviewResolvedConfig",
+            "GatewayOverviewResponse",
+            "GatewayOverviewRoutePreview",
+            "GatewayOverviewRuntime",
+            "GatewayOverviewRuntimeFreshness",
+            "GatewayOverviewRuntimeStatus",
+            "GatewayOverviewSource",
+            "GatewayOverviewSummary",
+            "GatewayOverviewSync",
+            "GatewayOverviewSyncStatus",
+            "GatewayOverviewVisibility",
+            "GatewayOverviewWarning",
+        ):
+            assert snapshot["components"]["schemas"][name] == live["components"]["schemas"][name], name
 
     # Pydantic internal schemas that vary across versions (e.g. 2.5 vs 2.12)
     PYDANTIC_INTERNAL_SCHEMAS = {"ValidationError", "HTTPValidationError"}
@@ -182,7 +316,7 @@ class TestOpenAPIContract:
             props = set(schemas[schema_name].get("properties", {}).keys())
             for field in required_fields:
                 assert field in props, (
-                    f"Required field '{field}' missing from schema '{schema_name}'. " f"Available: {sorted(props)[:15]}"
+                    f"Required field '{field}' missing from schema '{schema_name}'. Available: {sorted(props)[:15]}"
                 )
 
     def test_openapi_schema_field_types_stable(self):
@@ -254,9 +388,9 @@ class TestCAB2159BackendGaps:
         to ``AdminApplicationResponse`` so only one class owns the short name.
         """
         schemas = self._get_schemas()
-        assert (
-            "ApplicationResponse" in schemas
-        ), "ApplicationResponse missing — portal class must own the canonical name"
+        assert "ApplicationResponse" in schemas, (
+            "ApplicationResponse missing — portal class must own the canonical name"
+        )
         assert "AdminApplicationResponse" in schemas, (
             "AdminApplicationResponse missing — admin router class must be renamed "
             "to free the canonical name for portal"
@@ -264,8 +398,7 @@ class TestCAB2159BackendGaps:
         # Namespaced aliases must NOT leak — they are the symptom of the collision
         namespaced = [k for k in schemas if k.startswith("src__routers__") and "ApplicationResponse" in k]
         assert not namespaced, (
-            f"Namespaced ApplicationResponse variants still present: {namespaced}. "
-            "Both class names must be distinct."
+            f"Namespaced ApplicationResponse variants still present: {namespaced}. Both class names must be distinct."
         )
 
     # ---------------------------------------------------------------------
@@ -293,7 +426,7 @@ class TestCAB2159BackendGaps:
 
         for field in ("gateway_type", "mode", "status", "source"):
             assert _has_enum(props.get(field, {})), (
-                f"GatewayInstanceResponse.{field} must be Literal[...] not plain str. " f"Current: {props.get(field)}"
+                f"GatewayInstanceResponse.{field} must be Literal[...] not plain str. Current: {props.get(field)}"
             )
 
     # ---------------------------------------------------------------------
@@ -306,7 +439,7 @@ class TestCAB2159BackendGaps:
         props = ar.get("properties", {})
         for field in ("created_at", "updated_at", "audience"):
             assert field in props, (
-                f"APIResponse.{field} missing — UI consumes all three " f"(see control-plane-ui/rewrite-bugs.md BUG-4)"
+                f"APIResponse.{field} missing — UI consumes all three (see control-plane-ui/rewrite-bugs.md BUG-4)"
             )
 
     def test_bug4_api_response_audience_is_enum(self):

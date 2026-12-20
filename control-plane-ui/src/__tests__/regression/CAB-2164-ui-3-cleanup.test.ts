@@ -18,9 +18,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import type { Schemas } from '@stoa/shared/api-types';
 import type {
   AggregatedMetrics,
-  GatewayGuardrailsEvent,
   GatewayHealthSummary,
   GatewayInstance,
   GatewayInstanceCreate,
@@ -40,14 +40,14 @@ function readRepoFile(relative: string): string {
 describe('regression/CAB-2164', () => {
   describe('P2-11 — REWRITE-BUGS.md + BACKEND-GAPS-CAB-2159.md present', () => {
     it('REWRITE-BUGS.md documents zombies + UI-3 findings', () => {
-      const source = readRepoFile('control-plane-ui/REWRITE-BUGS.md');
+      const source = readRepoFile('docs/internal/control-plane-ui/REWRITE-BUGS.md');
       expect(source).toMatch(/§A — Zombies preserved/);
       expect(source).toMatch(/§B — UI-3 findings digest/);
       expect(source).toMatch(/CAB-2164/);
     });
 
     it('BACKEND-GAPS-CAB-2159.md carries BUG-6..9 (UI-3-discovered gaps)', () => {
-      const source = readRepoFile('control-plane-ui/BACKEND-GAPS-CAB-2159.md');
+      const source = readRepoFile('docs/internal/control-plane-ui/BACKEND-GAPS-CAB-2159.md');
       expect(source).toMatch(/BUG-6/);
       expect(source).toMatch(/BUG-7/);
       expect(source).toMatch(/BUG-8/);
@@ -97,13 +97,13 @@ describe('regression/CAB-2164', () => {
       expectTypeOf<AggregatedMetrics>().toHaveProperty('rate_limiting');
     });
 
-    it('GatewayGuardrailsEvent carries the consumer-observed shape', () => {
-      expectTypeOf<GatewayGuardrailsEvent>().toHaveProperty('timestamp');
-      expectTypeOf<GatewayGuardrailsEvent>().toHaveProperty('trace_id');
-      expectTypeOf<GatewayGuardrailsEvent>().toHaveProperty('span_id');
-      expectTypeOf<GatewayGuardrailsEvent>().toHaveProperty('tool');
-      expectTypeOf<GatewayGuardrailsEvent>().toHaveProperty('action');
-      expectTypeOf<GatewayGuardrailsEvent>().toHaveProperty('reason');
+    it('GuardrailEvent carries the consumer-observed shape', () => {
+      expectTypeOf<Schemas['GuardrailEvent']>().toHaveProperty('timestamp');
+      expectTypeOf<Schemas['GuardrailEvent']>().toHaveProperty('trace_id');
+      expectTypeOf<Schemas['GuardrailEvent']>().toHaveProperty('span_id');
+      expectTypeOf<Schemas['GuardrailEvent']>().toHaveProperty('tool');
+      expectTypeOf<Schemas['GuardrailEvent']>().toHaveProperty('action');
+      expectTypeOf<Schemas['GuardrailEvent']>().toHaveProperty('reason');
     });
 
     it('GatewayHealthSummary + GatewayModeStats are exposed from types/index', () => {

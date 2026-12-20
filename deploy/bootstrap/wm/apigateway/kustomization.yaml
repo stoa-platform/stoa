@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: wm
+resources:
+  - rbac.yaml
+  - service.yaml
+  # Deux Deployments d'une réplique, et non un Deployment de deux : le CronJob
+  # de rotation doit cibler UNE réplique, or les noms de pods d'un Deployment
+  # sont aléatoires. Le label `rotation` donne cette prise.
+  - deployment-a.yaml
+  - deployment-b.yaml
+  - cronjob-a.yaml
+  - cronjob-b.yaml

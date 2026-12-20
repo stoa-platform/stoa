@@ -3,7 +3,7 @@
 // types fell through to the default passthrough, sending raw STOA config
 // to webMethods which rejected with 400. Field names below are committed
 // under WM-10.15-HYPOTHESIS and must be validated in staging before the
-// BDF demo — ticket CAB-2161.
+// client A demo — ticket CAB-2161.
 package adapters
 
 import (
@@ -80,23 +80,26 @@ func TestMapPolicyConfig_IpFilterPolicy(t *testing.T) {
 func TestMapPolicyConfig_IpFilterPolicy_DenyMode(t *testing.T) {
 	result := mapPolicyConfig("ipFilterPolicy", map[string]interface{}{
 		"mode":    "deny",
-		"ip_list": []interface{}{"1.2.3.4"},
+		"ip_list": []interface{}{"203.0.113.4"},
 	})
 	if result["ipFilterMode"] != "DENY" {
 		t.Errorf("ipFilterMode: got %v, want DENY", result["ipFilterMode"])
 	}
+	list, ok := result["ipList"].([]interface{})
+	if !ok || len(list) != 1 {
+		t.Fatalf("ipList: got %v", result["ipList"])
+	}
+	if list[0] != "203.0.113.4" {
+		t.Errorf("ipList contents: got %v", list)
+	}
 }
 
-// TestMapPolicyConfig_UnknownTypePassthrough — baseline: types that are
-// neither in the mapping nor in the switch fall through unchanged. Proves
-// the jwt/ipFilter cases didn't break the fallback contract used by
-// custom gateway-specific policies.
-func TestMapPolicyConfig_UnknownTypePassthrough(t *testing.T) {
-	in := map[string]interface{}{"custom": "value", "n": 42}
-	result := mapPolicyConfig("someCustomType", in)
-	if result["custom"] != "value" || result["n"] != 42 {
-		t.Errorf("passthrough broken: %v", result)
-	}
+// TestMapPolicyConfig_UnknownTypeRefused: intentional contract change;
+// custom types must fail locally instead of passing arbitrary configuration.
+func TestMapPolicyConfig_UnknownTypeRefused(t *testing.T) {
+	w, calls, _ := contractWM(t, false, 201)
+	err := w.ApplyPolicy(context.Background(), "http://synthetic.invalid", "api", PolicyAction{Type: "someCustomType", Config: map[string]interface{}{"custom": "value", "n": 42}})
+	requireContractRefusal(t, err, *calls, "invalid")
 }
 
 // TestApplyPolicy_JwtEndToEnd — full path: ApplyPolicy(type=jwt) resolves

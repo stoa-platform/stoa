@@ -1,8 +1,16 @@
 # STOA Platform Helm Values
 # =========================
 
+# Shared parameters for a standalone install. Component keys left empty
+# inherit these values; a non-empty component key overrides them.
+# stoa-stack sets global.observability, and then global.environment wins
+# over the component key so sibling charts share one value.
+global:
+  # Environment label for workloads and ServiceMonitors: dev | staging | prod
+  environment: dev
+
 # ==============================================================================
-# Global STOA settings (CAB-1863: Zero-Config Bootstrap)
+# Global STOA settings (zero-config bootstrap)
 # ==============================================================================
 stoa:
   # Base domain — used to derive service URLs
@@ -15,10 +23,22 @@ stoa:
   # Bootstrap job (CAB-1864) — runs once on helm install
   bootstrap:
     enabled: false
+    pullPolicy: IfNotPresent
     # Keycloak admin credentials (required when enabled)
     keycloak:
       adminUser: 'admin'
-      adminPassword: ''
+      existingSecret: ''
+      passwordKey: 'admin-password'
+    # Create the privileged CLI service account only after the first human admin.
+    adminServiceAccount:
+      enabled: false
+    # One-time first administrator request, created on site as bootstrap.json.
+    firstAdmin:
+      enabled: false
+      existingSecret: ''
+      image: 'python:3.11.10-alpine@sha256:65c34f59d896f939f204e64c2f098db4a4c235be425bd8f0804fd389b1e5fd80'
+      # Empty: the in-namespace Keycloak service over HTTP. Set an https:// URL to verify TLS.
+      keycloakUrl: ''
     # Default tenant created during bootstrap
     defaultTenant:
       name: 'default'
@@ -28,10 +48,11 @@ stoa:
 # See ADR-024: https://docs.gostoa.dev/architecture/adr/adr-024-gateway-unified-modes
 # Currently runs Python mcp-gateway. Will migrate to Rust stoa-gateway Q4 2026.
 gateway:
-  # Current production image (Python mcp-gateway)
+  # Retired Python gateway image (unused by current templates)
   image:
-    repository: ghcr.io/hlfh/mcp-gateway
-    tag: latest
+    # Retired image: configure an immutable reference before reuse.
+    repository: ""
+    digest: ""
     pullPolicy: IfNotPresent
 
   # Future: runtime mode selection (not active yet, prepared for Rust gateway)
@@ -68,17 +89,45 @@ stoaGateway:
   enabled: true
   image:
     repository: ghcr.io/stoa-platform/stoa-gateway
-    tag: latest
-    pullPolicy: Always
+    digest: sha256:0ea4741d3b83c4de5f5f221a42969e4afbee17ed1d66d40fb92500d77dce991e
+    pullPolicy: IfNotPresent
   replicas: 2
   serviceAccount: default
 
-  # Control Plane (Python FastAPI backend)
-  controlPlaneUrl: 'http://stoa-control-plane-api.stoa-system.svc.cluster.local:80'
+  # Control Plane (Python FastAPI backend). The in-cluster Service listens on port 8000.
+  controlPlaneUrl: 'http://stoa-control-plane-api.stoa-system.svc.cluster.local:8000'
+
+  # Tenants whose tool policy is loaded at startup and refreshed in the background.
+  # When non-empty, rendered as the STOA_POLICY_BOOT_TENANTS env var (comma-separated).
+  # The gateway fails /ready closed until a fresh policy has loaded for every listed
+  # tenant, and stays not-ready while a Control Plane URL is set but this list is
+  # empty (ADR-070 §4). Empty by default so rendered manifests are unchanged.
+  # policyBootTenants:
+  #   - tenant-a
+  #   - tenant-b
+  policyBootTenants: []
+
+  # Periodic route refresh from the Control Plane (gateway runtime defaults).
+  routing:
+    reloadEnabled: false
+    reloadIntervalSecs: 30
+
+  # Upstream definitions, including any auth_token, come from an existing Secret.
+  federation:
+    enabled: false
+    cacheTtlSecs: 300
+    cacheMaxEntries: 10000
+    upstreamsSecretRef: {} # name and key of a JSON array of upstream definitions
+
+  # Backend fields use the gateway's snake_case names. No credentials here.
+  apiProxy:
+    enabled: false
+    requireAuth: true
+    backends: {}
 
   # Keycloak OIDC
   keycloakUrl: ''
-  keycloakRealm: stoa
+  keycloakRealm: '' # empty inherits keycloak.realm
   keycloakClientId: stoa-mcp-gateway
 
   # Secret containing CONTROL_PLANE_API_KEY, JWT_SECRET, KEYCLOAK_CLIENT_SECRET, ADMIN_API_TOKEN
@@ -119,12 +168,12 @@ stoaGateway:
   mode: edge-mcp
   # Auto-register with Control Plane (ADR-028)
   autoRegister: true
-  # Environment identifier
-  environment: dev
-  # Cluster name for multi-cluster observability labels (CAB-1426)
+  # Environment identifier; empty inherits global.environment
+  environment: ''
+  # Cluster name for multi-cluster observability labels
   clusterName: default
 
-  # OPA Policy Engine (Phase 1: CAB-1109)
+  # OPA Policy Engine (phase 1)
   policies:
     enabled: true
     path: '/etc/stoa/policies/default.rego'
@@ -208,19 +257,23 @@ stoaSidecar:
   # /authz + health/ready/metrics/admin, no MCP routes.
   image:
     repository: ghcr.io/stoa-platform/stoa-gateway
-    tag: latest
-    pullPolicy: Always
+    digest: sha256:0ea4741d3b83c4de5f5f221a42969e4afbee17ed1d66d40fb92500d77dce991e
+    pullPolicy: IfNotPresent
 
   replicas: 2
   serviceAccount: default
-  environment: dev # dev | staging | prod
+  environment: '' # empty inherits global.environment
 
-  # Control Plane connection (for auto-registration)
-  controlPlaneUrl: 'http://stoa-control-plane-api.stoa-system.svc.cluster.local:80'
+  # Control Plane connection (for auto-registration). The in-cluster Service listens on port 8000.
+  controlPlaneUrl: 'http://stoa-control-plane-api.stoa-system.svc.cluster.local:8000'
+
+  # Tenants whose tool policy is loaded at startup; same semantics as
+  # stoaGateway.policyBootTenants (rendered as STOA_POLICY_BOOT_TENANTS when non-empty).
+  policyBootTenants: []
 
   # Keycloak OIDC (for token validation)
   keycloakUrl: ''
-  keycloakRealm: stoa
+  keycloakRealm: '' # empty inherits keycloak.realm
   keycloakClientId: stoa-sidecar
 
   # Secret containing credentials
@@ -249,12 +302,20 @@ stoaSidecar:
     type: ClusterIP
     port: 80
 
+  # Optional Nginx/OpenResty example; requires an existing htpasswd Secret.
+  nginxExample:
+    enabled: false
+    authSecret: ""
+    tenantId: ""
+    backendUrl: "http://example-backend:8080"
+
   # Main gateway container (third-party gateway running alongside)
   mainGateway:
     enabled: true
     image:
-      repository: softwareag/webmethods-api-gateway
-      tag: '10.15'
+      # Supply a repository and digest from your authenticated registry.
+      repository: ""
+      digest: ""
       pullPolicy: IfNotPresent
     port: 9072
     env:
@@ -294,8 +355,10 @@ gatewaySync:
   # CronJob schedule (default: every 6 hours)
   schedule: '0 */6 * * *'
 
+  pullPolicy: IfNotPresent
+
   # Image for the sync job
-  image: curlimages/curl:8.5.0
+  image: curlimages/curl:8.5.0@sha256:08e466006f0860e54fc299378de998935333e0e130a15f6f98482e9f8dab3058
 
   # Backend API URL (Control-Plane-API)
   backendUrl: 'http://stoa-control-plane-api.stoa-system.svc.cluster.local:80'
@@ -314,13 +377,20 @@ gatewaySync:
   serviceAccount: 'default'
 
 # Vault Monitoring & Credentials Integrity (CAB-1042)
-# NOTE: Vault itself is deployed via stoa-infra (hashicorp/vault Helm chart).
-# These resources add monitoring and credentials verification to the stoa-platform chart.
+# For an in-cluster secrets server reached through the Vault API: OpenBao
+# (openbao/openbao chart, the default per ADR-075) or HashiCorp Vault
+# (hashicorp/vault chart). OpenBao keeps the vault_ metric prefix, so the
+# alerts below apply to both. These resources add monitoring and credentials
+# verification to the stoa-platform chart.
 vault:
-  # Vault namespace (where hashicorp/vault is deployed)
-  namespace: vault
+  # Namespace where the secrets server runs
+  namespace: openbao
 
   monitoring:
+    # app.kubernetes.io/name label of the server's Service (and job label of
+    # its targets): "openbao" for openbao/openbao, "vault" for hashicorp/vault
+    appName: openbao
+
     # ServiceMonitor for Vault metrics scraping
     serviceMonitor:
       enabled: false
@@ -339,10 +409,24 @@ vault:
   credentialsCheck:
     enabled: false
     schedule: '0 */6 * * *'
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
     serviceAccount: default
     # K8s secret synced from Vault by External Secrets Operator
     secretName: postgresql-credentials
+
+# External Secrets Operator monitoring
+# Alerts when ExternalSecrets or their SecretStore fail to sync (for example
+# when the secrets store is unavailable). Needs the ESO controller metrics to be
+# scraped by Prometheus.
+externalSecrets:
+  monitoring:
+    # Namespace of the PrometheusRule; empty uses the release namespace
+    namespace: ''
+    prometheusRule:
+      enabled: false
+      notReadyFor: 15m
+      syncErrorsFor: 30m
+      storeNotReadyFor: 10m
 
 # ==============================================================================
 # Keycloak (CAB-1961, CAB-1956, CAB-1958)
@@ -353,7 +437,13 @@ vault:
 # Clustering (JGroups DNS_PING) is configured in stoa-infra when replicas > 1.
 keycloak:
   namespace: stoa-system
-  # Keycloak Operator realm management (CAB-1958)
+  # Realm provisioned by the bootstrap jobs and validated by the gateway/sidecar.
+  realm: stoa
+  # In-cluster admin endpoint for the bootstrap jobs. Empty: the in-namespace
+  # identity service over HTTP. stoa.bootstrap.firstAdmin.keycloakUrl overrides
+  # it for the first-admin job only.
+  internalUrl: ''
+  # Keycloak Operator realm management
   # When enabled, bootstrap-job is skipped — realm is managed by
   # KeycloakRealmImport CR in stoa-infra charts/keycloak/.
   operator:
@@ -391,7 +481,8 @@ prometheus:
     enabled: false
     image:
       repository: quay.io/oauth2-proxy/oauth2-proxy
-      tag: v7.6.0
+      # oauth2-proxy v7.6.0
+      digest: sha256:dcb6ff8dd21bf3058f6a22c6fa385fa5b897a9cd3914c88a2cc2bb0a85f8065d
       pullPolicy: IfNotPresent
     provider: 'keycloak-oidc'
     clientId: 'stoa-observability'
@@ -416,13 +507,14 @@ prometheus:
 # This ServiceMonitor enables Prometheus autodiscovery (kube-prometheus-stack).
 # Deployed as a standalone k8s manifest — Service: stoa-control-plane-api
 controlPlaneApi:
+  signupMode: invite
   serviceMonitor:
     enabled: true
     interval: 15s
     scrapeTimeout: 10s
-  # Cluster name for multi-cluster observability labels (CAB-1426)
+  # Cluster name for multi-cluster observability labels
   clusterName: default
-  environment: dev
+  environment: '' # empty inherits global.environment
   # HPA — target: stoa-control-plane-api Deployment (standalone k8s manifest)
   autoscaling:
     enabled: false
@@ -488,7 +580,8 @@ alertmanager:
   enabled: false
   image:
     repository: prom/alertmanager
-    tag: v0.27.0
+    # Alertmanager v0.27.0
+    digest: sha256:e13b6ed5cb929eeaee733479dce55e10eb3bc2e9c4586c705a4e8da41e5eacf5
     pullPolicy: IfNotPresent
   existingSecret: 'stoa-alertmanager-secrets'
   externalUrl: 'https://alertmanager.gostoa.dev'
@@ -524,36 +617,6 @@ alertmanager:
       memory: 64Mi
 
 # ==============================================================================
-# Infisical Secret Sync — Init Container Pattern (CAB-1342 Phase 1)
-# ==============================================================================
-# Fetches secrets from Infisical (vault.gostoa.dev) at pod startup via init
-# container. Secrets are written to a shared emptyDir (Memory-backed) and
-# read by the main container at /secrets/<SECRET_KEY>.
-#
-# Prerequisites:
-#   1. Create a K8s Secret with the Infisical Machine Identity access token:
-#      kubectl create secret generic infisical-machine-identity-token \
-#        --from-literal=token=<YOUR_TOKEN> -n stoa-system
-#   2. Set infisical.projectId to your Infisical workspace ID
-#   3. Set infisical.environment to match your cluster (dev/staging/prod)
-#
-# The init container uses curl + python3 (available in python:3.11-slim)
-# to avoid requiring the Infisical CLI in the image.
-infisical:
-  enabled: false
-  url: 'https://vault.gostoa.dev/api'
-  projectId: ''
-  environment: 'prod'
-  # Default secret path used when including the init container
-  defaultSecretPath: '/'
-  # Name of the K8s Secret containing the Infisical access token
-  # The secret must have a key named "token"
-  tokenSecretName: 'infisical-machine-identity-token'
-  image:
-    repository: python
-    tag: '3.11-slim'
-
-# ==============================================================================
 # Multi-Staging Pattern — Namespace-per-Stage (CAB-1342 Phase 2)
 # ==============================================================================
 # Creates isolated namespaces (e.g., stoa-system-staging-1, stoa-system-staging-2)
@@ -583,3 +646,46 @@ staging:
     targetRevision: main
     chartPath: 'charts/stoa-platform'
     project: 'default'
+
+# Opt-in isolation for workloads deployed by this chart (gateway and companion).
+# All unlisted ingress/egress is denied. Requires a NetworkPolicy-capable CNI.
+# Match these selectors and destination POD ports to your deployment before enabling.
+# Control plane, UI, portal and identity workloads are managed by separate charts.
+networkPolicy:
+  enabled: false
+  ingressNamespace: ingress-nginx
+  ingressPodLabels:
+    app.kubernetes.io/component: controller
+  monitoringNamespace: stoa-monitoring
+  prometheusPodLabels:
+    app.kubernetes.io/name: prometheus
+  controlPlaneNamespace: stoa-system
+  controlPlanePodLabels:
+    app: stoa-control-plane-api
+  controlPlanePort: 8000
+  otelPodLabels:
+    app.kubernetes.io/name: alloy
+  otelPort: 4317
+  # Explicit NetworkPolicy egress rules for upstream APIs, OIDC, Kafka, the K8s
+  # API watcher and secret providers when configured. Supply destination peers
+  # (podSelector + namespaceSelector, or ipBlock CIDRs) AND ports; no broad allow.
+  # These rules also cover custom controlPlaneUrl/otelEndpoint destinations.
+  # Example:
+  # - to:
+  #   - namespaceSelector:
+  #       matchLabels:
+  #         kubernetes.io/metadata.name: upstream
+  #     podSelector:
+  #       matchLabels:
+  #         app: backend
+  #   ports:
+  #   - port: 443
+  #     protocol: TCP
+  gatewayEgress: []
+  sidecarEgress: []
+  # The companion's localhost:8081 authorization endpoint needs no network allow;
+  # only the main gateway port is exposed. Its upstream APIs need sidecarEgress.
+
+# Pull policy for the Helm connection-test Pod.
+testConnection:
+  pullPolicy: IfNotPresent

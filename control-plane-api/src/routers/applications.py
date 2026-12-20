@@ -130,7 +130,7 @@ async def _get_tenant_client(app_id: str, tenant_id: str) -> dict:
     return client
 
 
-@router.get("", response_model=PaginatedResponse[AdminApplicationResponse])
+@router.get("", response_model=PaginatedResponse[AdminApplicationResponse], operation_id="tenant_list_applications")
 @require_tenant_access
 async def list_applications(
     tenant_id: str,
@@ -147,7 +147,7 @@ async def list_applications(
     return PaginatedResponse(items=items[start:end], total=total, page=page, page_size=page_size)
 
 
-@router.get("/{app_id}", response_model=AdminApplicationResponse)
+@router.get("/{app_id}", response_model=AdminApplicationResponse, operation_id="tenant_get_application")
 @require_tenant_access
 async def get_application(tenant_id: str, app_id: str, user: User = Depends(get_current_user)):
     """Get application by ID."""
@@ -155,7 +155,7 @@ async def get_application(tenant_id: str, app_id: str, user: User = Depends(get_
     return _kc_client_to_response(client, tenant_id)
 
 
-@router.post("", response_model=AdminApplicationResponse, status_code=201)
+@router.post("", response_model=AdminApplicationResponse, status_code=201, operation_id="tenant_create_application")
 @require_permission(Permission.APPS_CREATE)
 @require_tenant_access
 async def create_application(
@@ -204,7 +204,7 @@ async def create_application(
     return _kc_client_to_response(client, tenant_id)
 
 
-@router.put("/{app_id}", response_model=AdminApplicationResponse)
+@router.put("/{app_id}", response_model=AdminApplicationResponse, operation_id="tenant_update_application")
 @require_permission(Permission.APPS_UPDATE)
 @require_tenant_access
 async def update_application(
@@ -228,7 +228,7 @@ async def update_application(
     return _kc_client_to_response(updated, tenant_id)
 
 
-@router.delete("/{app_id}", status_code=204)
+@router.delete("/{app_id}", status_code=204, operation_id="tenant_delete_application")
 @require_permission(Permission.APPS_DELETE)
 @require_tenant_access
 async def delete_application(tenant_id: str, app_id: str, user: User = Depends(get_current_user)):
@@ -237,7 +237,9 @@ async def delete_application(tenant_id: str, app_id: str, user: User = Depends(g
     await keycloak_service.delete_client(app_id)
 
 
-@router.post("/{app_id}/regenerate-secret", response_model=ApplicationCredentials)
+@router.post(
+    "/{app_id}/regenerate-secret", response_model=ApplicationCredentials, operation_id="tenant_regenerate_secret"
+)
 @require_permission(Permission.APPS_UPDATE)
 @require_tenant_access
 async def regenerate_secret(tenant_id: str, app_id: str, user: User = Depends(get_current_user)):

@@ -78,11 +78,13 @@ function endpointValue(gw: GatewayInstance, canonicalKey: string): string | null
 function isInternalUrl(value: string): boolean {
   if (!/^https?:\/\//i.test(value)) return true;
   try {
-    const host = new URL(value).hostname.toLowerCase();
+    const host = new URL(value).hostname.toLowerCase().replace(/\.$/, '');
     return (
       host === 'localhost' ||
       host === '127.0.0.1' ||
       host === '0.0.0.0' ||
+      host === '[::1]' ||
+      host === '[::]' ||
       host.endsWith('.svc') ||
       host.includes('.svc.cluster.local') ||
       host.endsWith('.cluster.local')

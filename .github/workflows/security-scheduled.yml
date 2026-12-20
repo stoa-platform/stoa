@@ -7,45 +7,141 @@ on:
 
 permissions:
   contents: read
-  security-events: write
-  issues: write
 
 jobs:
+  advisory-fix-watch:
+    name: Advisory Tracking
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: advisory-fix-watch
+      cancel-in-progress: false
+    steps:
+      - name: Record disabled watcher
+        if: vars.DISABLE_L2_SCHEDULED == 'true'
+        run: echo 'Advisory tracking skipped (DISABLE_L2_SCHEDULED=true).' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        if: vars.DISABLE_L2_SCHEDULED != 'true'
+      - name: Test advisory tracking
+        if: vars.DISABLE_L2_SCHEDULED != 'true'
+        run: python3 -B -m unittest scripts.ci.tests.test_advisory_fix_watch -v
+      - name: Check advisory tracking
+        if: vars.DISABLE_L2_SCHEDULED != 'true'
+        id: watch
+        continue-on-error: true
+        run: python3 -B scripts/ci/advisory_fix_watch.py --register scripts/ci/tracked-advisories.json
+      - name: Request dependency review
+        if: steps.watch.outcome == 'failure'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const title = 'Advisory tracking: review requested';
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const body = `Scheduled dependency tracking needs review. See the Advisory Tracking job summary for status and review dates. [View run](${run})`;
+            const repo = context.repo;
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              ...repo, labels: 'dependencies', state: 'open', per_page: 100
+            });
+            const existing = issues.find(issue => !issue.pull_request && issue.title === title);
+            if (existing) {
+              await github.rest.issues.createComment({...repo, issue_number: existing.number, body});
+            } else {
+              await github.rest.issues.create({...repo, title, body, labels: ['dependencies', 'ci-failure']});
+            }
+
   trivy-images:
-    name: Trivy Container Scan (All Images)
+    name: Trivy Container Scan (${{ matrix.image_name }})
     if: vars.DISABLE_L2_SCHEDULED != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write  # upload-sarif
     strategy:
       matrix:
-        image:
-          - ghcr.io/stoa-platform/control-plane-api
-          - ghcr.io/stoa-platform/control-plane-ui
-          - ghcr.io/stoa-platform/stoa-portal
-          - ghcr.io/stoa-platform/stoa-gateway
+        # Anonymous GHCR GETs verified 2026-11-01: header/body SHA-256 and digest GET agree.
+        include:
+          - image_name: control-plane-api
+            image_ref: 'ghcr.io/stoa-platform/control-plane-api@sha256:6100c45b0416dc916d80c145509a1abd007253e6d57239dfbab0e96ea7c840f0'
+          - image_name: control-plane-ui
+            image_ref: 'ghcr.io/stoa-platform/control-plane-ui@sha256:5ad502335c09dfd75b9a1711fd2e51a4fedbed25de7c451c361b930f822f87b8'
+          - image_name: stoa-portal
+            image_ref: ''
+            unresolved_repository: ghcr.io/stoa-platform/stoa-portal
+            # Anonymous GHCR access denied; keep this target pending package/digest proof.
+          - image_name: stoa-gateway
+            image_ref: 'ghcr.io/stoa-platform/stoa-gateway@sha256:0ea4741d3b83c4de5f5f221a42969e4afbee17ed1d66d40fb92500d77dce991e'
       fail-fast: false
     steps:
-      - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@master
+      - name: Require verified immutable scan reference
+        env:
+          IMAGE_NAME: ${{ matrix.image_name }}
+          IMAGE_REF: ${{ matrix.image_ref }}
+        run: |
+          if [[ ! "$IMAGE_REF" =~ ^ghcr\.io/stoa-platform/[a-z0-9._-]+@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::${IMAGE_NAME}: no anonymously verified digest. Preserve this entry until its published image is proven."
+            exit 1
+          fi
+
+      # Cache the Trivy DB at the action's default cache-dir (not ~/.cache/trivy).
+      # A daily key lets later jobs reuse today's database; skip-db-update then
+      # avoids a fresh registry pull on every subsequent step (HTTP 429, CAB-2895).
+      # Do not grant actions: write (CAB-2331). Restore still works with
+      # actions: read; a job may save the cache when the default token allows it.
+      - name: Set Trivy DB cache date
+        id: trivy-date
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Trivy DB
+        id: trivy-db
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
-          image-ref: '${{ matrix.image }}:latest'
+          path: ${{ github.workspace }}/.cache/trivy
+          key: ${{ runner.os }}-trivy-db-${{ steps.trivy-date.outputs.date }}
+          restore-keys: |
+            ${{ runner.os }}-trivy-db-
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: ${{ steps.trivy-db.outputs.cache-hit }}
+          # Never skip the Java DB on the first step: a restored daily cache
+          # may only contain the vulnerability DB (CAB-2895).
+        with:
+          version: 'v0.69.3'
+          image-ref: '${{ matrix.image_ref }}'
           format: 'table'
           severity: 'CRITICAL,HIGH'
           ignore-unfixed: true
           exit-code: '0'
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
 
       - name: Run Trivy (SARIF for GitHub Security)
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
+          TRIVY_JAVA_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-java-db:1,ghcr.io/aquasecurity/trivy-java-db:1
+          TRIVY_SKIP_DB_UPDATE: 'true'
+          TRIVY_SKIP_JAVA_DB_UPDATE: 'true'
         with:
-          image-ref: '${{ matrix.image }}:latest'
+          version: 'v0.69.3'
+          image-ref: '${{ matrix.image_ref }}'
           format: 'sarif'
           output: 'trivy-results.sarif'
           severity: 'CRITICAL,HIGH'
           ignore-unfixed: true
-        continue-on-error: true
+          cache: 'false'
+          cache-dir: ${{ github.workspace }}/.cache/trivy
 
       - name: Upload Trivy results to GitHub Security
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: 'trivy-results.sarif'
         continue-on-error: true
@@ -55,13 +151,16 @@ jobs:
     if: vars.DISABLE_L2_SCHEDULED != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write  # github-script creates an issue on findings
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
 
       - name: Run Gitleaks (full history)
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -70,7 +169,7 @@ jobs:
 
       - name: Create issue on findings
         if: failure()
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const title = `Gitleaks: Secrets detected in full history scan (${new Date().toISOString().split('T')[0]})`;
@@ -89,21 +188,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.11'
 
       - name: Python audit
         run: |
-          pip install pip-audit
+          pip install --require-hashes -r .github/workflows/requirements/pip-audit.txt
           cd control-plane-api && pip-audit -r requirements.txt --desc 2>&1 || true
         continue-on-error: true
 
       - name: Set up Node
-        uses: actions/setup-node@v6.4.0
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '20'
 

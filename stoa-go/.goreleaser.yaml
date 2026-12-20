@@ -53,6 +53,7 @@ archives:
           - zip
     files:
       - LICENSE*
+      - NOTICE*
       - README*
 
   - id: stoa-connect
@@ -63,6 +64,7 @@ archives:
     name_template: "stoa-connect_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - LICENSE*
+      - NOTICE*
       - README*
 
 checksum:
@@ -70,7 +72,7 @@ checksum:
   algorithm: sha256
 
 snapshot:
-  version_template: "{{ incpatch .Version }}-next"
+  version_template: '{{ with index .Env "RELEASE_VERSION" }}{{ . }}{{ else }}{{ incpatch .Version }}-next{{ end }}'
 
 changelog:
   sort: asc
@@ -100,21 +102,22 @@ dockers:
       - stoactl
     image_templates:
       - "ghcr.io/stoa-platform/stoactl:{{ .Tag }}"
-      - "ghcr.io/stoa-platform/stoactl:v{{ .Major }}"
-      - "ghcr.io/stoa-platform/stoactl:v{{ .Major }}.{{ .Minor }}"
-      - "ghcr.io/stoa-platform/stoactl:latest"
+      - "ghcr.io/stoa-platform/stoactl:sha-{{ .FullCommit }}"
+    extra_files:
+      - LICENSE
+      - NOTICE
     dockerfile: Dockerfile
     build_flag_templates:
       - "--label=org.opencontainers.image.created={{.Date}}"
       - "--label=org.opencontainers.image.title={{.ProjectName}}"
       - "--label=org.opencontainers.image.revision={{.FullCommit}}"
       - "--label=org.opencontainers.image.version={{.Version}}"
-      - "--label=org.opencontainers.image.source=https://github.com/stoa-platform/stoactl"
+      - "--label=org.opencontainers.image.source=https://github.com/stoa-platform/stoa"
 
 release:
   github:
     owner: stoa-platform
-    name: stoactl
+    name: stoa
   draft: false
   prerelease: auto
   name_template: "v{{.Version}}"
@@ -134,6 +137,4 @@ release:
     Download from the assets below or use Homebrew.
 
     **Docker:**
-    ```bash
-    docker run ghcr.io/stoa-platform/stoactl:{{.Tag}} version
-    ```
+    Use the immutable SHA-256 digest shown for this release in GHCR.

@@ -4,7 +4,7 @@
 
 services:
   stoa-gateway:
-    image: ghcr.io/stoa-platform/stoa-gateway:latest
+    image: ghcr.io/stoa-platform/stoa-gateway@sha256:0ea4741d3b83c4de5f5f221a42969e4afbee17ed1d66d40fb92500d77dce991e
     container_name: staging-stoa-gateway
     restart: unless-stopped
     network_mode: host
@@ -17,6 +17,8 @@ services:
       - STOA_LOG_FORMAT=json
       - STOA_CONTROL_PLANE_URL=https://api.gostoa.dev
       - STOA_CONTROL_PLANE_API_KEY=stoa-gateway-api-key-ovh-prod-2026
+      - STOA_MCP_SERVER_ID
+      - STOA_MCP_TOOL_SERVER_IDS
       - STOA_AUTO_REGISTER=true
       - STOA_INSTANCE_NAME=stoa-gateway-staging
       - STOA_ADVERTISE_URL=https://staging-gw-vps.gostoa.dev

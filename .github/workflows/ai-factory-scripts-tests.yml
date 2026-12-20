@@ -19,9 +19,19 @@ on:
   pull_request:
     paths:
       - 'scripts/ci/**'
+      - 'control-plane-api/requirements*.txt'
+      - 'control-plane-api/requirements-lock.in'
+      - 'control-plane-api/requirements-bench.in'
+      - '.github/workflows/requirements/**'
       - '.github/actions/**'
       - '.github/workflows/claude-issue-to-pr.yml'
+      - '.github/workflows/linear-reopen-on-close.yml'
       - '.github/workflows/ai-factory-scripts-tests.yml'
+      - '.github/workflows/reusable-python-ci.yml'
+      - '.github/workflows/control-plane-api-ci.yml'
+      - '.github/workflows/mcp-sdk-smoke.yml'
+      - '.github/workflows/reusable-gitops-deploy.yml'
+      - '.github/workflows/reusable-health-smoke.yml'
       - '.yamllint'
 
 permissions:
@@ -81,7 +91,8 @@ jobs:
           fail=0
           for f in \
             .github/workflows/claude-issue-to-pr.yml \
-            .github/workflows/ai-factory-scripts-tests.yml; do
+            .github/workflows/ai-factory-scripts-tests.yml \
+            .github/workflows/linear-reopen-on-close.yml; do
             if [ ! -f "${f}" ]; then
               echo "::warning::Skipping missing file ${f}"
               continue
@@ -108,6 +119,7 @@ jobs:
             .github/actions/
             .github/workflows/claude-issue-to-pr.yml
             .github/workflows/ai-factory-scripts-tests.yml
+            .github/workflows/linear-reopen-on-close.yml
             .yamllint
           config_file: .yamllint
           strict: false
@@ -118,16 +130,17 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
         with:
           python-version: '3.11'
       - name: Install test dependencies
         run: |
-          python -m pip install --upgrade pip
-          if [ -f scripts/ci/requirements.txt ]; then
-            pip install -r scripts/ci/requirements.txt
-          fi
-          pip install pytest pytest-cov
+          python -m pip install --require-hashes -r .github/workflows/requirements/pip.txt
+          pip install --require-hashes -r .github/workflows/requirements/factory.txt
+      - name: Install Trivy for scan regression tests
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514  # v0.2.6
+        with:
+          version: 'v0.69.3'
       - name: Run pytest
         # scripts/ci/tests/ covers both Python helpers and bash
         # helpers (bash via pytest+subprocess per Phase 2a K1).

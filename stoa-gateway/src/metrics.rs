@@ -6,10 +6,14 @@
 //! - SSE connection duration
 //! - Rate limit and session gauges
 
+use std::collections::HashSet;
+
 use once_cell::sync::Lazy;
+use parking_lot::Mutex;
 use prometheus::{
-    register_counter_vec, register_gauge, register_gauge_vec, register_histogram_vec, CounterVec,
-    Gauge, GaugeVec, HistogramVec,
+    core::Collector, proto::MetricFamily, register_counter_vec, register_gauge, register_gauge_vec,
+    register_histogram_vec, register_int_counter, CounterVec, Gauge, GaugeVec, HistogramVec,
+    IntCounter, IntCounterVec, IntGaugeVec, Opts,
 };
 
 // === HTTP Metrics (all requests) ===
@@ -57,6 +61,56 @@ pub static MCP_TOOL_CALLS_TOTAL: Lazy<CounterVec> = Lazy::new(|| {
     )
     .expect("Failed to create stoa_mcp_tools_calls_total metric")
 });
+
+// === Tool Policy Metrics ===
+
+const TOOL_POLICY_READINESS_REASONS: [&str; 4] = [
+    "ok",
+    "policy_not_loaded",
+    "policy_stale",
+    "trust_set_not_loaded",
+];
+
+pub(crate) fn new_tool_policy_refresh_failures() -> IntCounterVec {
+    use crate::control_plane::tool_permissions::PermissionDenyReason;
+
+    let failures = IntCounterVec::new(
+        Opts::new(
+            "stoa_tool_policy_refresh_failures_total",
+            "Failed tool policy loads and refreshes (including on-demand refreshes) by cause",
+        ),
+        &["reason"],
+    )
+    .expect("Failed to create tool policy refresh failure counter");
+    for reason in PermissionDenyReason::ALL {
+        failures.with_label_values(&[reason.as_str()]);
+    }
+    failures
+}
+
+pub(crate) fn collect_tool_policy_metrics(
+    readiness_failure: Option<&str>,
+    refresh_failures: &IntCounterVec,
+) -> Vec<MetricFamily> {
+    let readiness = IntGaugeVec::new(
+        Opts::new(
+            "stoa_tool_policy_readiness",
+            "Current gateway tool policy readiness reason (1 for the active reason)",
+        ),
+        &["reason"],
+    )
+    .expect("Failed to create tool policy readiness gauge");
+    let active = readiness_failure.unwrap_or("ok");
+    for reason in TOOL_POLICY_READINESS_REASONS {
+        readiness
+            .with_label_values(&[reason])
+            .set(i64::from(reason == active));
+    }
+
+    let mut families = readiness.collect();
+    families.extend(refresh_failures.collect());
+    families
+}
 
 // === SSE Metrics ===
 
@@ -699,6 +753,15 @@ pub fn track_sse_disconnect(tenant: &str, duration_secs: f64) {
 
 // === WebSocket Metrics (CAB-1345) ===
 
+/// Audit count of ignored client identity header values, including duplicates.
+pub(crate) static MCP_WS_IGNORED_IDENTITY_HEADERS_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
+    register_int_counter!(
+        "stoa_mcp_ws_ignored_identity_headers_total",
+        "Client identity header values ignored during MCP WebSocket authentication"
+    )
+    .expect("Failed to create stoa_mcp_ws_ignored_identity_headers_total metric")
+});
+
 pub static MCP_WS_CONNECTIONS_ACTIVE: Lazy<Gauge> = Lazy::new(|| {
     register_gauge!(
         "stoa_mcp_ws_connections_active",
@@ -1321,10 +1384,78 @@ pub fn record_api_proxy_circuit_open(backend: &str) {
     API_PROXY_CIRCUIT_OPEN.with_label_values(&[backend]).inc();
 }
 
+/// Add canonical ownership to exported metrics while retaining legacy labels.
+/// Unattributed/platform aggregates remain unlabeled and admin-only. Runtime
+/// metrics must not gain a tenant dimension just because they share a registry.
+pub fn canonicalize_tenant_labels(families: &mut [prometheus::proto::MetricFamily]) {
+    for family in families {
+        for metric in family.mut_metric() {
+            if metric
+                .get_label()
+                .iter()
+                .any(|label| label.get_name() == "tenant_id")
+            {
+                continue;
+            }
+            let Some(tenant) = metric
+                .get_label()
+                .iter()
+                .find(|label| label.get_name() == "tenant" && !label.get_value().is_empty())
+                .map(|label| label.get_value().to_string())
+            else {
+                continue;
+            };
+            let mut label = prometheus::proto::LabelPair::default();
+            label.set_name("tenant_id".to_string());
+            label.set_value(tenant);
+            let mut labels = metric.get_label().to_vec();
+            labels.push(label);
+            metric.set_label(labels);
+        }
+    }
+}
+
 // === HTTP metrics helpers ===
+
+const MAX_HTTP_METRIC_SERIES: usize = 4096;
+const HTTP_METRIC_OVERFLOW: &str = "__overflow__";
+static HTTP_METRIC_SERIES: Lazy<Mutex<HttpMetricSeries>> = Lazy::new(Mutex::default);
+
+#[derive(Default)]
+struct HttpMetricSeries {
+    admitted: HashSet<(String, String, u16)>,
+}
+
+impl HttpMetricSeries {
+    fn labels<'a>(
+        &mut self,
+        method: &'a str,
+        route: &'a str,
+        status: u16,
+        limit: usize,
+    ) -> (&'a str, &'a str) {
+        if method.len() <= 32 && route.len() <= 256 {
+            let key = (method.to_owned(), route.to_owned(), status);
+            // Prometheus retains children for the lifetime of the process.
+            // Keep serving admitted labels once the budget fills.
+            if self.admitted.len() < limit {
+                self.admitted.insert(key);
+                return (method, route);
+            }
+            if self.admitted.contains(&key) {
+                return (method, route);
+            }
+        }
+        (HTTP_METRIC_OVERFLOW, HTTP_METRIC_OVERFLOW)
+    }
+}
 
 /// Record an HTTP request with method, normalized route, status, and duration.
 pub fn record_http_request(method: &str, http_route: &str, status: u16, duration_secs: f64) {
+    let (method, http_route) =
+        HTTP_METRIC_SERIES
+            .lock()
+            .labels(method, http_route, status, MAX_HTTP_METRIC_SERIES);
     let status_str = status.to_string();
     HTTP_REQUESTS_TOTAL
         .with_label_values(&[method, http_route, &status_str])
@@ -1406,6 +1537,7 @@ pub fn init_all_metrics() {
     Lazy::force(&MCP_SSE_CONNECTION_DURATION);
     Lazy::force(&MCP_SSE_CONNECTIONS_ACTIVE);
     Lazy::force(&MCP_SESSIONS_ACTIVE);
+    Lazy::force(&MCP_WS_IGNORED_IDENTITY_HEADERS_TOTAL);
     Lazy::force(&RATE_LIMIT_HITS);
     Lazy::force(&RATE_LIMIT_BUCKETS);
     Lazy::force(&CIRCUIT_BREAKER_STATE);
@@ -1435,6 +1567,11 @@ pub fn init_all_metrics() {
     Lazy::force(&MTLS_CERTS_EXPIRING_SOON);
     Lazy::force(&FEDERATION_REQUESTS_TOTAL);
     Lazy::force(&crate::memory::MEMORY_USAGE_BYTES);
+    Lazy::force(&crate::memory::MEMORY_LIMIT_BYTES);
+    Lazy::force(&crate::memory::BACKPRESSURE_ACTIVE);
+    Lazy::force(&crate::memory::BACKPRESSURE_REJECTIONS_TOTAL);
+    Lazy::force(&crate::memory::OPEN_FDS);
+    crate::server::init_metrics();
     Lazy::force(&DPOP_VALIDATIONS_TOTAL);
     Lazy::force(&SENDER_CONSTRAINT_CHECKS_TOTAL);
     Lazy::force(&SUPERVISION_DECISIONS_TOTAL);
@@ -1454,16 +1591,15 @@ pub fn init_all_metrics() {
 }
 
 fn init_guardrails_full_metric_series() {
+    init_guardrails_metric_series(&GUARDRAILS_EVALUATIONS_TOTAL, &GUARDRAILS_DECISIONS_TOTAL);
+}
+
+fn init_guardrails_metric_series(evaluations: &CounterVec, decisions: &CounterVec) {
     for (deployment_mode, surface) in GUARDRAILS_FULL_ZERO_INIT_SURFACES {
         for guardrail in GUARDRAILS_FULL_GUARDRAILS {
-            GUARDRAILS_EVALUATIONS_TOTAL.with_label_values(&[deployment_mode, surface, guardrail]);
+            evaluations.with_label_values(&[deployment_mode, surface, guardrail]);
             for decision in GUARDRAILS_FULL_DECISIONS {
-                GUARDRAILS_DECISIONS_TOTAL.with_label_values(&[
-                    deployment_mode,
-                    surface,
-                    guardrail,
-                    decision,
-                ]);
+                decisions.with_label_values(&[deployment_mode, surface, guardrail, decision]);
             }
         }
     }
@@ -1471,7 +1607,6 @@ fn init_guardrails_full_metric_series() {
 
 /// Get the total number of MCP tool calls across all labels.
 pub fn get_requests_total() -> u64 {
-    use prometheus::core::Collector;
     let families = MCP_TOOL_CALLS_TOTAL.collect();
     let mut total = 0u64;
     for family in &families {
@@ -1485,7 +1620,6 @@ pub fn get_requests_total() -> u64 {
 /// Get the error rate (errors / total) across all MCP tool calls.
 /// Returns 0.0 if no requests have been processed yet.
 pub fn get_error_rate() -> f64 {
-    use prometheus::core::Collector;
     let families = MCP_TOOL_CALLS_TOTAL.collect();
     let mut total = 0.0_f64;
     let mut errors = 0.0_f64;
@@ -1511,6 +1645,46 @@ pub fn get_error_rate() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_policy_refresh_failures_start_at_zero_for_each_reason() {
+        use crate::control_plane::tool_permissions::PermissionDenyReason;
+
+        let families = new_tool_policy_refresh_failures().collect();
+        let samples = families[0].get_metric();
+        assert_eq!(samples.len(), PermissionDenyReason::ALL.len());
+        for reason in PermissionDenyReason::ALL {
+            assert!(samples.iter().any(|sample| {
+                let labels = sample.get_label();
+                labels.len() == 1
+                    && labels[0].get_name() == "reason"
+                    && labels[0].get_value() == reason.as_str()
+                    && sample.get_counter().get_value() == 0.0
+            }));
+        }
+    }
+
+    #[test]
+    fn tool_policy_readiness_exports_one_active_reason() {
+        let failures = new_tool_policy_refresh_failures();
+        for active in TOOL_POLICY_READINESS_REASONS {
+            let failure = (active != "ok").then_some(active);
+            let families = collect_tool_policy_metrics(failure, &failures);
+            let samples = families[0].get_metric();
+            assert_eq!(samples.len(), TOOL_POLICY_READINESS_REASONS.len());
+            for sample in samples {
+                let labels = sample.get_label();
+                assert_eq!(labels.len(), 1);
+                assert_eq!(labels[0].get_name(), "reason");
+                let expected = if labels[0].get_value() == active {
+                    1.0
+                } else {
+                    0.0
+                };
+                assert_eq!(sample.get_gauge().get_value(), expected);
+            }
+        }
+    }
 
     #[test]
     fn test_record_tool_call() {
@@ -1681,8 +1855,29 @@ mod tests {
 
     #[test]
     fn spec_ac10_guardrails_full_metrics_zero_initialize_bounded_series() {
-        init_all_metrics();
-        let body = encode_metrics();
+        // A fresh registry proves initial zeros independently of concurrent tool calls.
+        let registry = prometheus::Registry::new();
+        let evaluations = CounterVec::new(
+            prometheus::Opts::new("stoa_guardrails_evaluations_total", "Test evaluations"),
+            &["deployment_mode", "surface", "guardrail"],
+        )
+        .unwrap();
+        let decisions = CounterVec::new(
+            prometheus::Opts::new("stoa_guardrails_decisions_total", "Test decisions"),
+            &["deployment_mode", "surface", "guardrail", "decision"],
+        )
+        .unwrap();
+        registry.register(Box::new(evaluations.clone())).unwrap();
+        registry.register(Box::new(decisions.clone())).unwrap();
+        init_guardrails_metric_series(&evaluations, &decisions);
+        let mut encoded = Vec::new();
+        prometheus::Encoder::encode(
+            &prometheus::TextEncoder::new(),
+            &registry.gather(),
+            &mut encoded,
+        )
+        .unwrap();
+        let body = String::from_utf8(encoded).unwrap();
 
         for (deployment_mode, surface) in GUARDRAILS_FULL_ZERO_INIT_SURFACES {
             for guardrail in GUARDRAILS_FULL_GUARDRAILS {
@@ -1852,6 +2047,21 @@ mod tests {
     }
 
     #[test]
+    fn test_http_metric_series_retains_existing_labels_and_groups_overflow() {
+        let mut series = HttpMetricSeries::default();
+        let overflow = (HTTP_METRIC_OVERFLOW, HTTP_METRIC_OVERFLOW);
+        assert_eq!(series.labels("GET", "/first", 200, 2), ("GET", "/first"));
+        assert_eq!(series.labels("GET", &"/".repeat(257), 200, 2), overflow);
+        assert_eq!(series.labels(&"X".repeat(33), "/first", 200, 2), overflow);
+        assert_eq!(series.labels("GET", "/first", 404, 2), ("GET", "/first"));
+        assert_eq!(series.labels("GET", "/new", 200, 2), overflow);
+        assert_eq!(series.labels("OTHER", "/first", 200, 2), overflow);
+        assert_eq!(series.labels("GET", "/first", 503, 2), overflow);
+        assert_eq!(series.labels("GET", "/first", 200, 2), ("GET", "/first"));
+        assert_eq!(series.admitted.len(), 2);
+    }
+
+    #[test]
     fn test_normalize_path_static() {
         assert_eq!(normalize_path("/health"), "/health");
         assert_eq!(normalize_path("/mcp/tools/list"), "/mcp/tools/list");
@@ -1915,6 +2125,27 @@ mod tests {
     fn test_init_all_metrics_no_panic() {
         // Should not panic — forces all Lazy statics to initialize
         init_all_metrics();
+    }
+
+    #[test]
+    fn canonical_tenant_labels_preserve_legacy_without_labeling_runtime() {
+        let mut legacy = prometheus::proto::Metric::default();
+        let mut tenant = prometheus::proto::LabelPair::default();
+        tenant.set_name("tenant".to_string());
+        tenant.set_value("tenant-a".to_string());
+        legacy.set_label(vec![tenant]);
+        let mut family = prometheus::proto::MetricFamily::default();
+        family.set_metric(vec![legacy, prometheus::proto::Metric::default()]);
+        let mut families = vec![family];
+        canonicalize_tenant_labels(&mut families);
+        canonicalize_tenant_labels(&mut families);
+        let metrics = families[0].get_metric();
+        assert_eq!(metrics[0].get_label().len(), 2);
+        assert!(metrics[0]
+            .get_label()
+            .iter()
+            .any(|l| l.get_name() == "tenant_id" && l.get_value() == "tenant-a"));
+        assert!(metrics[1].get_label().is_empty());
     }
 
     fn encode_metrics() -> String {

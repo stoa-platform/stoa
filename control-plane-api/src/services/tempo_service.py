@@ -95,9 +95,10 @@ def _extract_service_name(span: dict) -> str:
 def _map_trace_to_summary(trace: dict) -> APITransactionSummary:
     """Map a Tempo search result trace to APITransactionSummary."""
     root = trace.get("rootServiceName", "unknown")
-    root_trace_name = trace.get("rootTraceName", "")
+    name = trace.get("rootTraceName")
+    root_trace_name = name if isinstance(name, str) else ""
     trace_id = trace.get("traceID", "")
-    duration_ms = _ns_to_ms(trace.get("durationMs", 0) * 1_000_000)  # durationMs is already ms
+    duration_ms = max(0, int(trace.get("durationMs") or 0))
     start_time = trace.get("startTimeUnixNano", 0)
     span_count = trace.get("spanSets", [{}])[0].get("matchCount", 0) if trace.get("spanSets") else 0
 
@@ -128,12 +129,24 @@ def _map_trace_to_summary(trace: dict) -> APITransactionSummary:
         status_text="",
         error_source=None,
         started_at=_ns_to_iso(start_time) if start_time else "",
-        total_duration_ms=int(trace.get("durationMs", duration_ms)),
+        total_duration_ms=duration_ms,
         spans_count=span_count or int(trace.get("spanCount", 1)),
     )
 
 
-def _map_spans(trace_data: dict) -> tuple[list[TransactionSpan], dict]:
+def _trace_matches_tenant(raw_spans: list[dict], tenant_id: str) -> bool:
+    # A trace with conflicting tenant attributes cannot be returned as a whole.
+    tenants = {
+        attr.get("value", {}).get("stringValue")
+        for span in raw_spans
+        for source in (span, span["_resource"])
+        for attr in source.get("attributes", [])
+        if attr.get("key") in {"tenant.id", "stoa.tenant_id"}
+    }
+    return tenants == {tenant_id}
+
+
+def _map_spans(trace_data: dict, tenant_id: str | None = None) -> tuple[list[TransactionSpan], dict]:
     """Map Tempo trace spans to TransactionSpan list. Returns (spans, root_span_info)."""
     batches = trace_data.get("batches", [])
     raw_spans: list[dict] = []
@@ -144,7 +157,7 @@ def _map_spans(trace_data: dict) -> tuple[list[TransactionSpan], dict]:
                 span["_resource"] = resource
                 raw_spans.append(span)
 
-    if not raw_spans:
+    if not raw_spans or (tenant_id is not None and not _trace_matches_tenant(raw_spans, tenant_id)):
         return [], {}
 
     # Sort by startTimeUnixNano
@@ -157,8 +170,8 @@ def _map_spans(trace_data: dict) -> tuple[list[TransactionSpan], dict]:
     for span in raw_spans:
         span_start = int(span.get("startTimeUnixNano", 0))
         span_end = int(span.get("endTimeUnixNano", span_start))
-        duration_ms = max(int((span_end - span_start) / 1_000_000), 0)
-        offset_ms = max(int((span_start - first_start) / 1_000_000), 0)
+        duration_ms = max((span_end - span_start) / 1_000_000, 0.0)
+        offset_ms = max((span_start - first_start) / 1_000_000, 0.0)
 
         # Extract service name from resource
         service = "unknown"
@@ -181,7 +194,7 @@ def _map_spans(trace_data: dict) -> tuple[list[TransactionSpan], dict]:
             if key.startswith("http."):
                 # Flatten http attributes
                 short_key = key.replace("http.", "")
-                metadata[short_key] = val.get("stringValue") or val.get("intValue") or val.get("boolValue")
+                metadata[short_key] = val.get("stringValue", val.get("intValue", val.get("boolValue")))
 
         result_spans.append(
             TransactionSpan(
@@ -198,11 +211,12 @@ def _map_spans(trace_data: dict) -> tuple[list[TransactionSpan], dict]:
         if not span.get("parentSpanId"):
             root_info = {
                 "method": metadata.get("method", "GET"),
-                "path": metadata.get("target", metadata.get("url", span_name)),
+                "path": metadata.get("target", metadata.get("url", metadata.get("route", span_name))),
                 "status_code": int(metadata.get("status_code", 200)),
                 "service": service,
             }
 
+    root_info["started_at"] = _ns_to_iso(first_start)
     return result_spans, root_info
 
 
@@ -286,7 +300,7 @@ async def search_traces(
         return None
 
 
-async def get_trace(trace_id: str) -> APITransaction | None:
+async def get_trace(trace_id: str, tenant_id: str | None = None) -> APITransaction | None:
     """Fetch a single trace from Tempo and map to APITransaction with span waterfall."""
     if not settings.TEMPO_ENABLED:
         return None
@@ -304,7 +318,7 @@ async def get_trace(trace_id: str) -> APITransaction | None:
             resp.raise_for_status()
 
         data = resp.json()
-        spans, root_info = _map_spans(data)
+        spans, root_info = _map_spans(data, tenant_id)
 
         if not spans:
             _cb_record_success()
@@ -314,7 +328,7 @@ async def get_trace(trace_id: str) -> APITransaction | None:
         path = root_info.get("path", "")
         status_code = root_info.get("status_code", 200)
         service = root_info.get("service", "unknown")
-        total_ms = spans[-1].start_offset_ms + spans[-1].duration_ms if spans else 0
+        total_ms = max(span.start_offset_ms + span.duration_ms for span in spans)
 
         _cb_record_success()
         return APITransaction(
@@ -326,7 +340,7 @@ async def get_trace(trace_id: str) -> APITransaction | None:
             status_code=status_code,
             status=_status_from_code(status_code),
             status_text="",
-            started_at=spans[0].metadata.get("started_at", "") if spans else "",
+            started_at=root_info["started_at"],
             total_duration_ms=total_ms,
             spans=spans,
         )

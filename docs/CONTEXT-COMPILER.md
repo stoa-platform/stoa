@@ -6,45 +6,43 @@ The Context Compiler is a feedback loop that predicts impact before coding and l
 
 ## Automated Flow
 
+Hooks 1 and 3 ran from agent workflows that are not in this public tree.
+Hook 2 (post-merge learning) ran from a workflow that has been retired: it
+opened pull requests with `GITHUB_TOKEN`, which cannot receive the checks
+required on `main`. The scripts all three hooks called remain under
+`docs/scripts/` for manual use.
+
 ```
-Ticket Linear /go
+Ticket ready
     |
-[Hook 1] context-pack job in claude-linear-dispatch.yml
-    |     -> build-context.sh generates impact analysis
-    |     -> artifact uploaded, impact score passed to Council
-    |     -> CRITICAL (>=31) posts warning on Linear ticket
-    |
-Council validation (Stage 1)
-    |
-Queue -> Contabo Workers implement (with impact context)
+[Hook 1] manual: docs/scripts/build-context.sh
+    |     -> impact analysis for the component
     |
 PR opened
     |
-[Hook 4] (FUTURE) PR impact comment on claude-auto-review.yml
+[Hook 4] (FUTURE) PR impact comment — workflow not in this tree
     |
 Merge to main
     |
-[Hook 2] context-compiler-learn.yml
-    |     -> post-change-learn.sh compares predicted vs actual
+[Hook 2] post-change-learn.sh (manual, no CI workflow)
+    |     -> compares predicted vs actual
     |     -> DB enriched with precision/recall metrics
     |     -> Results committed with [skip ci]
     |
-Friday 18:00 UTC
+Weekly, manual
     |
-[Hook 3] weekly-impact-review job in claude-self-improve.yml
-    |     -> discover-cochanges.sh (50 last commits)
+[Hook 3] docs/scripts/discover-cochanges.sh
     |     -> regenerate-docs.py
     |     -> dashboard.sh snapshot
-    |     -> Results committed with [skip ci]
 ```
 
 ## Hooks
 
 ### Hook 1: Pre-Coding Context Pack
 
-**Workflow**: `.github/workflows/claude-linear-dispatch.yml` — `context-pack` job
+**Workflow**: not published in this repository (removed agent workflow).
 
-**Trigger**: `repository_dispatch` event (`linear-ticket-started`)
+**Trigger**: manual, via `docs/scripts/build-context.sh`
 
 **What it does**:
 1. Extracts component from ticket payload (field `component`, or `[scope]` / `type(scope)` from title)
@@ -62,9 +60,9 @@ Friday 18:00 UTC
 
 ### Hook 2: Post-Merge Learning
 
-**Workflow**: `.github/workflows/context-compiler-learn.yml`
+**Workflow**: none (retired). Run `docs/scripts/post-change-learn.sh` manually after a merge.
 
-**Trigger**: Push to `main` (excluding docs, learning data, and `.claude/` paths)
+**Trigger**: manual
 
 **What it does**:
 1. Extracts `CAB-XXXX` ticket reference from commit message
@@ -73,15 +71,15 @@ Friday 18:00 UTC
 4. Calculates precision, recall, F1-score
 5. Stores results in `change_log` table in `stoa-impact.db`
 6. Generates report in `docs/learning/`
-7. Commits DB + report with `[skip ci]` to avoid infinite loops
+7. Leaves the DB + report as a local change: commit them and open a normal pull request (no bot commit, no `[skip ci]`)
 
 **Metrics tracked**: True Positives, False Positives, False Negatives per change.
 
 ### Hook 3: Weekly Discovery
 
-**Workflow**: `.github/workflows/claude-self-improve.yml` — `weekly-impact-review` job
+**Workflow**: not published in this repository (removed agent workflow).
 
-**Trigger**: Cron Friday 18:00 UTC (same as self-improve)
+**Trigger**: manual, via the scripts listed below
 
 **What it does**:
 1. Runs `discover-cochanges.sh --commits 50` to find component pairs that co-change without contracts
@@ -103,14 +101,11 @@ Friday 18:00 UTC
 
 ## Kill Switch
 
-All hooks respect `DISABLE_CONTEXT_COMPILER=true` (GitHub repo variable). When set:
-- Hook 1: `context-pack` job is skipped entirely (Council still runs)
-- Hook 2: `learn` job is skipped
-- Hook 3: `weekly-impact-review` job is skipped
+There is no kill switch any more: no Context Compiler hook runs in CI, so the former `DISABLE_CONTEXT_COMPILER` repository variable is not read by any workflow and can be deleted. Hooks 1, 2 and 3 are manual scripts in this tree.
 
 ## Database
 
-**Location**: `docs/stoa-impact.db` (SQLite, committed to repo)
+**Location**: `docs/internal/stoa-impact.db` (SQLite, committed to repo)
 
 Key tables:
 - `components` — platform components with repo paths

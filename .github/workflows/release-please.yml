@@ -10,6 +10,12 @@ on:
     # Cadence release PR maintenance every 2 hours instead of running on every push to main.
     - cron: '0 */2 * * *'
   workflow_dispatch:
+    inputs:
+      replay_pending:
+        description: Rebuild and qualify merged pending releases at the tip of main
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -22,6 +28,9 @@ concurrency:
 
 jobs:
   maintain-release-pr:
+    if: >-
+      github.event_name != 'workflow_dispatch' || inputs.replay_pending != true ||
+      github.ref == 'refs/heads/main'
     # Coalesce overlapping release-PR maintenance runs without cancelling
     # downstream candidate/release publication jobs (which run under the
     # per-SHA workflow group and release-creation-${{ github.ref }}).
@@ -52,7 +61,10 @@ jobs:
 
   resolve-candidate:
     needs: maintain-release-pr
-    if: github.event_name == 'push'
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.replay_pending == true &&
+      github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions: &read_candidate
       contents: read
@@ -62,6 +74,7 @@ jobs:
       revision: ${{ steps.resolve.outputs.revision }}
       components: ${{ steps.resolve.outputs.components }}
       tags: ${{ steps.resolve.outputs.tags }}
+      pulls: ${{ steps.resolve.outputs.pulls }}
       attempt: ${{ github.run_attempt }}
     steps:
       - &checkout
@@ -75,10 +88,17 @@ jobs:
         shell: python
         env:
           GH_TOKEN: ${{ github.token }}
+          REPLAY_PENDING: ${{ inputs.replay_pending == true }}
         run: |
           import json, os, re, subprocess
           from pathlib import Path
 
+          # This step also runs at the gate and immediately before creation.
+          event = os.environ["GITHUB_EVENT_NAME"]
+          replay = (event == "workflow_dispatch" and os.environ.get("REPLAY_PENDING") == "true"
+                    and os.environ["GITHUB_REF"] == "refs/heads/main")
+          if event != "push" and not replay:
+              raise SystemExit("Unsupported release event")
           revision = os.environ["GITHUB_SHA"]
           head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
           if not re.fullmatch("[0-9a-f]{40}", revision) or revision != head:
@@ -111,7 +131,7 @@ jobs:
               merge = pr["merge_commit_sha"]
               if pr["base"]["ref"] != "main" or not re.fullmatch("[0-9a-f]{40}", merge or "") or merge == "0" * 40:
                   raise SystemExit(f"Invalid merge for pending PR #{issue['number']}")
-              # Only a later merge can be skipped when retrying the original push.
+              # A push qualifies only its own merge. A replay qualifies ancestors at github.sha.
               if merge != revision:
                   pending = f"pending PR #{issue['number']} at {merge}"
                   try:
@@ -120,19 +140,23 @@ jobs:
                       ], text=True).strip()
                   except subprocess.CalledProcessError:
                       raise SystemExit(f"Cannot compare {pending} with revision {revision}")
-                  if status == "behind":
-                      raise SystemExit(f"Blocking release: {pending} is behind revision {revision}. "
-                                       "Check its original push run and pending label.")
-                  if status != "ahead":
-                      raise SystemExit(f"Cannot order {pending} against revision {revision} (status: {status!r})")
-                  print(f"Skipping {pending} ahead of revision {revision}.")
-                  continue
+                  if replay:
+                      if status not in ("behind", "identical"):
+                          raise SystemExit(f"Cannot replay {pending} at revision {revision} (status: {status!r})")
+                  else:
+                      if status == "behind":
+                          raise SystemExit(f"Blocking release: {pending} is behind revision {revision}. "
+                                           "Check its original push run and pending label.")
+                      if status != "ahead":
+                          raise SystemExit(f"Cannot order {pending} against revision {revision} (status: {status!r})")
+                      print(f"Skipping {pending} ahead of revision {revision}.")
+                      continue
               match = re.fullmatch(r"chore\(main\): release ([a-z-]+) ([0-9]+\.[0-9]+\.[0-9]+)", pr["title"])
               if not match:
                   raise SystemExit(f"Ambiguous release PR #{issue['number']}")
               name, version = match.groups()
               if (name not in allowed or name in components or config["packages"][name]["component"] != name
-                      or versions[name] != version):
+                      or versions.get(name) != version):
                   raise SystemExit(f"Unexpected component or version in PR #{issue['number']}")
               components[name] = version
               pulls.append(issue["number"])
@@ -518,7 +542,7 @@ jobs:
       - *require_token
       # The manifest action scans all pending PRs on main, including later,
       # unqualified merges. Create only the exact refs and drafts authorized above.
-      - name: Create qualified tags and drafts at the tested merge
+      - name: Create qualified tags and drafts at the tested revision
         id: release
         if: steps.preflight.outputs.create == 'true'
         shell: python

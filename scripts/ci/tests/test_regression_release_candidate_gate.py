@@ -83,12 +83,23 @@ def test_ac1_maintenance_and_creation_are_separate():
     assert FLOW[True] == {
         "push": {"branches": ["main"], "paths": [".release-please-manifest.json"]},
         "schedule": [{"cron": "0 */2 * * *"}],
-        "workflow_dispatch": None,
+        "workflow_dispatch": {"inputs": {"replay_pending": {
+            "description": "Rebuild and qualify merged pending releases at the tip of main",
+            "required": False, "default": False, "type": "boolean",
+        }}},
     }
     assert FLOW["concurrency"]["cancel-in-progress"] is False
     assert FLOW["concurrency"]["group"].startswith("release-")
     assert JOBS["resolve-candidate"]["needs"] == "maintain-release-pr"
-    assert JOBS["resolve-candidate"]["if"] == "github.event_name == 'push'"
+    assert JOBS["maintain-release-pr"]["if"] == (
+        "github.event_name != 'workflow_dispatch' || inputs.replay_pending != true || github.ref == 'refs/heads/main'"
+    )
+    assert JOBS["resolve-candidate"]["if"] == (
+        "github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && "
+        "inputs.replay_pending == true && github.ref == 'refs/heads/main')"
+    )
+    assert step("resolve-candidate", "resolve")["env"]["REPLAY_PENDING"] == "${{ inputs.replay_pending == true }}"
+    assert JOBS["resolve-candidate"]["outputs"]["pulls"] == "${{ steps.resolve.outputs.pulls }}"
     actions = [(name, i, s) for name, job in JOBS.items()
                for i, s in enumerate(job.get("steps", []))
                if s.get("uses", "").startswith("googleapis/release-please-action@")]
@@ -138,6 +149,8 @@ def execute(job, key, **values):
     env = dict(GITHUB_REPOSITORY="example/repo", GITHUB_SHA=values.pop("GITHUB_SHA", R), GITHUB_RUN_ID="42",
                GITHUB_RUN_ATTEMPT="2", GITHUB_OUTPUT="out", GITHUB_STEP_SUMMARY="summary",
                RUNNER_TEMP="/runner", **values)
+    env.setdefault("GITHUB_EVENT_NAME", "push")
+    env.setdefault("GITHUB_REF", "refs/heads/main")
     output = Output()
     with patch.dict(os.environ, env, clear=True), patch.dict(sys.modules), patch.object(
         sys, "path", [str(ROOT / "scripts/ci"), *sys.path]
@@ -251,6 +264,67 @@ def test_ac1_reject_unrelated_or_unverified_merge_even_with_a_valid_candidate(st
     with patch.object(Path, "read_text", side_effect=[config, json.dumps(COMPONENTS)]), \
             patch("subprocess.check_output", github), pytest.raises(SystemExit, match=f"pending PR #2.*{R}"):
         execute("resolve-candidate", "resolve")
+
+
+@pytest.mark.parametrize("event,ref,flag", [
+    ("workflow_dispatch", "refs/heads/main", "false"),
+    ("workflow_dispatch", "refs/heads/main", ""),
+    ("workflow_dispatch", "refs/heads/other", "true"),
+    ("workflow_dispatch", "refs/tags/main", "true"),
+    ("schedule", "refs/heads/main", "true"),
+])
+def test_no_resolution_without_explicit_main_replay(event, ref, flag):
+    with patch("subprocess.check_output") as command, pytest.raises(SystemExit, match="Unsupported release event"):
+        execute("resolve-candidate", "resolve", GITHUB_EVENT_NAME=event, GITHUB_REF=ref, REPLAY_PENDING=flag)
+    command.assert_not_called()
+
+
+@pytest.mark.parametrize("job", ["resolve-candidate", "release-gate", "release-please"])
+@pytest.mark.parametrize("case", ["behind", "equal", "identical", "ahead", "diverged", "unknown",
+                                  "duplicate", "version", "missing"])
+def test_dispatch_rechecks_pending_releases_at_head(job, case):
+    versions = {"stoa-gateway": "0.9.64", "control-plane-ui": "1.16.0"}
+    merges = {4149: ("6c3a8cec" * 5, "stoa-gateway"), 4150: ("eda2d31f" * 5, "control-plane-ui")}
+    if case == "duplicate":
+        merges[4150] = (merges[4150][0], "stoa-gateway")
+    head = merges[4150][0] if case == "equal" else R
+    manifest = versions.copy()
+    if case == "version":
+        manifest["control-plane-ui"] = "1.17.0"
+    if case == "missing":
+        del manifest["stoa-gateway"]
+
+    def github(cmd, **kwargs):
+        if cmd[0] == "git":
+            return head
+        if "--paginate" in cmd:
+            return json.dumps([[{"number": n, "pull_request": {}}] for n in merges])
+        if "/compare/" in cmd[2]:
+            merge = cmd[2].split("...")[1].split("?")[0]
+            assert cmd[2].startswith(f"repos/example/repo/compare/{head}...") and merge != head
+            if merge == merges[4150][0] and case in {"identical", "ahead", "diverged", "unknown"}:
+                return case
+            return "behind"
+        merge, name = merges[int(cmd[2].split("/")[-1])]
+        return json.dumps({"merge_commit_sha": merge, "merged_at": "today", "base": {"ref": "main"},
+                           "title": f"chore(main): release {name} {versions[name]}"})
+
+    def resolve():
+        return execute(job, "resolve", GITHUB_EVENT_NAME="workflow_dispatch", REPLAY_PENDING="true", GITHUB_SHA=head)
+
+    config = (ROOT / "release-please-config.json").read_text()
+    with patch.object(Path, "read_text", side_effect=[config, json.dumps(manifest)]), \
+            patch("subprocess.check_output", github):
+        if case in {"duplicate", "version", "missing", "ahead", "diverged", "unknown"}:
+            reason = "Unexpected component or version" if case in {"duplicate", "version", "missing"} else case
+            with pytest.raises(SystemExit, match=reason):
+                resolve()
+            return
+        out = resolve()
+    assert out["present"] == "true" and out["revision"] == head
+    assert json.loads(out["components"]) == versions
+    assert json.loads(out["tags"]) == ["control-plane-ui-v1.16.0", "stoa-gateway-v0.9.64"]
+    assert json.loads(out["pulls"]) == [4149, 4150]
 
 
 def test_ac2_build_selection_and_dependencies():
@@ -377,9 +451,9 @@ def test_smoke_requires_explicit_negative_pass(tmp_path, include_negative):
         assert "Missing mandatory PASS for AT-4b" in result.stdout
 
 
-def verify(case="valid", phase="gate"):
+def verify(case="valid", phase="gate", created=None):
     components = dict(COMPONENTS)
-    if case == "partial":
+    if case in {"partial", "multiple"}:
         components["portal"] = VERSION
     meta, docs = produce(components=components)
     lines = [row.removeprefix("image ").replace(" built ", " ") for row in meta["images"].splitlines()]
@@ -429,6 +503,8 @@ def verify(case="valid", phase="gate"):
         ref = cmd[-2]
         sha = "b" * 40 if case == "tag" else R
         status = 128 if case == "error" else 0
+        if case == "multiple" and phase == "preflight":
+            return subprocess.CompletedProcess(cmd, 2, "")
         if case == "absent" or (phase == "preflight" and (case in {"advanced", "other-merge"} or "portal-v" in ref)):
             return subprocess.CompletedProcess(cmd, 2, "")
         if case == "lightweight":
@@ -457,7 +533,7 @@ def verify(case="valid", phase="gate"):
             attached = resumed and "/10/assets" in cmd[-1]
             return json.dumps([[{"name": name, "id": i} for i, name in enumerate(docs)] if attached else []])
         draft = {"tag_name": TAG, "id": 10, "draft": case != "published", "target_commitish": R}
-        if case == "partial" and phase == "created":
+        if case in {"partial", "multiple"} and phase == "created":
             return json.dumps([[draft], [dict(draft, id=11, tag_name="portal-v" + VERSION)]])
         return json.dumps([[draft] if resumed or phase == "created" else []])
 
@@ -472,7 +548,7 @@ def verify(case="valid", phase="gate"):
                          PENDING=json.dumps([] if case == "changed" else sorted(set(tags) - existing.keys())),
                          OBSERVED_REVISION={"no-revision": "", "stale": "f" * 40}.get(case, R),
                          OBSERVED_IMAGES="\n".join(observations), PREVIOUS=json.dumps(existing),
-                         ACTION=json.dumps(action))
+                         ACTION=json.dumps(action if created is None else created))
     return result, uploads
 
 
@@ -544,6 +620,33 @@ def test_ac4_reject_unexpected_creation_response(change):
             execute("release-please", "release", PLAN=preflight["plan"])
 
 
+def test_replay_creates_and_verifies_both_drafts_at_the_tested_sha():
+    with pytest.raises(SystemExit) as gate:
+        verify("multiple")
+    assert gate.value.code == 0
+    plan = verify("multiple", "preflight")[0]["plan"]
+    tags = {TAG: 10, "portal-v" + VERSION: 11}
+    refs, drafts = [], []
+
+    def api(cmd, input, **kwargs):
+        payload = json.loads(input)
+        if cmd[2].endswith("/git/refs"):
+            assert payload["sha"] == R
+            refs.append(payload["ref"])
+            return "{}"
+        assert cmd[2].endswith("/releases") and payload["target_commitish"] == R and payload["draft"] is True
+        drafts.append(payload["tag_name"])
+        return json.dumps(dict(payload, id=tags[payload["tag_name"]]))
+
+    with patch("subprocess.check_output", api), patch.object(Path, "read_text", return_value=f"## [{VERSION}]\nNotes"):
+        created = execute("release-please", "release", PLAN=plan)
+    assert sorted(refs) == sorted("refs/tags/" + tag for tag in tags)
+    assert sorted(drafts) == sorted(tags)
+    verified, uploads = verify("multiple", "created", created)
+    assert verified["stoa-go--tag_name"] == TAG and verified["portal--tag_name"] == "portal-v" + VERSION
+    assert sorted(uploads) == sorted(["release-candidate.json", "release-candidate.txt"] * 2)
+
+
 def test_regression_cab_3022_only_verified_pulls_are_marked():
     steps = JOBS["release-please"]["steps"]
     mark = step("release-please", "mark")
@@ -552,10 +655,12 @@ def test_regression_cab_3022_only_verified_pulls_are_marked():
     assert mark["env"] == {"GH_TOKEN": "${{ secrets.RELEASE_PLEASE_TOKEN }}",
                            "PULLS": "${{ steps.resolve.outputs.pulls }}"}
     with patch("subprocess.run") as edit:
-        execute("release-please", "mark", PULLS="[1]")
-        edit.assert_called_once_with(["gh", "pr", "edit", "1", "--repo", "example/repo",
-                                     "--add-label", "autorelease: tagged", "--remove-label",
-                                     "autorelease: pending"], check=True)
+        execute("release-please", "mark", PULLS="[4149, 4150]")
+        assert edit.call_count == 2
+        for number in ("4149", "4150"):
+            edit.assert_any_call(["gh", "pr", "edit", number, "--repo", "example/repo",
+                                  "--add-label", "autorelease: tagged", "--remove-label",
+                                  "autorelease: pending"], check=True)
 
 
 @pytest.mark.parametrize("case,reason", [

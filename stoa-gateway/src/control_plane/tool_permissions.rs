@@ -1077,6 +1077,44 @@ pub(crate) mod tests {
         assert!(rules.allows("both-allowed", "alias", "tool"));
     }
 
+    // regression for CAB-2541
+    #[test]
+    fn regression_same_tool_name_rules_are_scoped_per_server() {
+        let state = PermissionState::Fresh {
+            rules: PermissionRules {
+                version: 1,
+                overrides: HashMap::from([
+                    (
+                        "server-a".to_string(),
+                        HashMap::from([("shared_tool".to_string(), true)]),
+                    ),
+                    (
+                        "server-b".to_string(),
+                        HashMap::from([("shared_tool".to_string(), false)]),
+                    ),
+                    (
+                        "server-c".to_string(),
+                        HashMap::from([("other_tool".to_string(), true)]),
+                    ),
+                ]),
+            },
+            fetched_at: Instant::now(),
+        };
+        let denied = Some(PermissionDenyReason::PermissionAbsent);
+
+        assert_eq!(
+            state.deny_reason("server-a", "shared_tool", "shared_tool"),
+            None
+        );
+        for server in ["server-b", "server-c", "server-d"] {
+            assert_eq!(
+                state.deny_reason(server, "shared_tool", "shared_tool"),
+                denied,
+                "{server}"
+            );
+        }
+    }
+
     #[test]
     fn policy_identity_permits_higher_version_for_same_tenant() {
         let next = PolicyIdentity {
@@ -1637,6 +1675,52 @@ pub(crate) mod tests {
 
         assert!(!svc.is_tool_allowed("tenant1", S1, "cached_tool").await);
         assert!(!svc.is_tool_allowed("tenant1", S1, "cached_tool").await);
+    }
+
+    // regression for CAB-2541
+    #[tokio::test]
+    async fn regression_fetched_policy_scopes_same_tool_name_per_server() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path_regex("/v1/tenants/.*/tool-permissions/artifact"))
+            .respond_with(permissions_response(serde_json::json!([
+                {"mcp_server_id": "server-b", "tool_name": "shared_tool", "allowed": false},
+                {"mcp_server_id": "server-a", "tool_name": "shared_tool", "allowed": true},
+                {"mcp_server_id": "server-c", "tool_name": "shared_tool", "allowed": true},
+                {"mcp_server_id": "server-c", "tool_name": "other_tool", "allowed": true}
+            ])))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let svc = authenticated_service(&server, Duration::from_secs(60)).await;
+
+        assert!(
+            svc.is_tool_allowed("tenant1", Some("server-a"), "shared_tool")
+                .await
+        );
+        assert_eq!(
+            svc.check_tool_permission_decision(
+                "tenant1",
+                Some("server-b"),
+                "shared_tool",
+                "shared_tool"
+            )
+            .await,
+            Some(PermissionDenyReason::PermissionAbsent)
+        );
+        assert!(
+            svc.is_tool_allowed("tenant1", Some("server-c"), "shared_tool")
+                .await
+        );
+        assert!(
+            !svc.is_tool_allowed("tenant1", Some("server-a"), "other_tool")
+                .await
+        );
+        assert!(
+            !svc.is_tool_allowed("tenant1", Some("server-d"), "shared_tool")
+                .await
+        );
     }
 
     #[tokio::test]

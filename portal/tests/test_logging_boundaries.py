@@ -27,21 +27,23 @@ SHELL_SCRIPTS = [
 ]
 ALLOWED_LOG_VARIABLES = {"request_method", "status", "request_time", "bytes_sent"}
 MARKER = "example-marker-1"
-SYNTHETIC_INPUT_1 = "example-value-1"
-SYNTHETIC_INPUT_2 = "example-value-2"
+SYNTHETIC_INPUT_ONE = "example-value-1"
+SYNTHETIC_INPUT_TWO = "example-value-2"
 SENSITIVE_VARIABLE = re.compile(
     r"\$\{?[A-Z_]*(PASSWORD|TOKEN|SECRET|_URL|ISSUER|_RESPONSE|_RESULT|_BODY|_RAW)(?![A-Z0-9_])"
 )
 OUTPUT_COMMAND = re.compile(r"^(echo|printf|log|log_\w+|warn|err)\b")
 GATEWAY_ENV = {
     "GATEWAY_URL": "http://gateway.example.invalid",
-    "GATEWAY_PASSWORD": SYNTHETIC_INPUT_1,
+    "GATEWAY_PASSWORD": SYNTHETIC_INPUT_ONE,
 }
 
 
 def _assert_clean(output, *extra):
     found = [
-        value for value in (MARKER, SYNTHETIC_INPUT_1, "example.invalid", *extra) if value in output
+        value
+        for value in (MARKER, SYNTHETIC_INPUT_ONE, "example.invalid", *extra)
+        if value in output
     ]
     assert not found, f"output contains {found}"
 
@@ -119,7 +121,7 @@ def test_regression_cab3104_sync_openapi_reports_step_and_exit_code(tmp_path):
 @pytest.fixture
 def audience_module(monkeypatch):
     requests = pytest.importorskip("requests")
-    env = {"KEYCLOAK_URL": "https://kc.example.invalid", "KEYCLOAK_ADMIN_PASS": SYNTHETIC_INPUT_1}
+    env = {"KEYCLOAK_URL": "https://kc.example.invalid", "KEYCLOAK_ADMIN_PASS": SYNTHETIC_INPUT_ONE}
     env |= {"KEYCLOAK_ADMIN_USER": "example-user-1", "CLIENTS_TO_CONFIGURE": "example-client-1"}
     for name, value in {**env, "DRY_RUN": "false"}.items():
         monkeypatch.setenv(name, value)
@@ -155,7 +157,7 @@ def test_regression_cab3104_keycloak_audience_logs_step_and_status(audience_modu
     module, requests, stream = audience_module
     session = mock.MagicMock()
     session.post.side_effect = [
-        _response(requests, 200, {"access_token": SYNTHETIC_INPUT_2}),
+        _response(requests, 200, {"access_token": SYNTHETIC_INPUT_TWO}),
         _response(requests, 409, {"errorMessage": MARKER}),
     ]
     session.get.side_effect = lambda url, **_: _response(
@@ -164,7 +166,7 @@ def test_regression_cab3104_keycloak_audience_logs_step_and_status(audience_modu
     output = _run_main(module, session, capsys, stream)
     assert "Authenticating with Keycloak admin API: ok" in output
     assert "Creating client mapper: failed (HTTP 409)" in output
-    _assert_clean(output, SYNTHETIC_INPUT_2, "example-user-1")
+    _assert_clean(output, SYNTHETIC_INPUT_TWO, "example-user-1")
 
 
 def test_regression_cab3104_keycloak_auth_failure_hides_url_and_body(audience_module, capsys):

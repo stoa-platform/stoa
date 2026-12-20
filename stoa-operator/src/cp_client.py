@@ -11,6 +11,12 @@ from src.metrics import record_cp_api_call
 
 logger = logging.getLogger(__name__)
 
+# Route templates for the metric endpoint label (CAB-3115).
+_GATEWAY = "/v1/admin/gateways/{gateway_id}"
+_GATEWAY_HEALTH = "/v1/admin/gateways/{gateway_id}/health"
+_DEPLOYMENT = "/v1/admin/deployments/{deployment_id}"
+_DEPLOYMENT_SYNC = "/v1/admin/deployments/{deployment_id}/sync"
+
 
 class ControlPlaneClient:
     """Async HTTP client for the STOA Control Plane API."""
@@ -48,12 +54,19 @@ class ControlPlaneClient:
         self,
         method: str,
         path: str,
+        *,
+        endpoint: str | None = None,
         **kwargs: Any,
     ) -> httpx.Response:
-        """Send an HTTP request and record metrics."""
+        """Send an HTTP request and record metrics.
+
+        ``endpoint`` is the route template used as the metric label, so that
+        resource IDs in ``path`` do not create one series per resource.
+        """
         start = time.monotonic()
         resp = await self.client.request(method, path, **kwargs)
-        record_cp_api_call(method, path, str(resp.status_code), time.monotonic() - start)
+        duration = time.monotonic() - start
+        record_cp_api_call(method, endpoint or path, str(resp.status_code), duration)
         return resp
 
     # --- Gateway Instance methods ---
@@ -64,17 +77,19 @@ class ControlPlaneClient:
         return resp.json()
 
     async def get_gateway(self, gateway_id: str) -> dict[str, Any]:
-        resp = await self._request("GET", f"/v1/admin/gateways/{gateway_id}")
+        resp = await self._request("GET", f"/v1/admin/gateways/{gateway_id}", endpoint=_GATEWAY)
         resp.raise_for_status()
         return resp.json()
 
     async def update_gateway(self, gateway_id: str, data: dict[str, Any]) -> dict[str, Any]:
-        resp = await self._request("PUT", f"/v1/admin/gateways/{gateway_id}", json=data)
+        resp = await self._request(
+            "PUT", f"/v1/admin/gateways/{gateway_id}", endpoint=_GATEWAY, json=data
+        )
         resp.raise_for_status()
         return resp.json()
 
     async def delete_gateway(self, gateway_id: str) -> None:
-        resp = await self._request("DELETE", f"/v1/admin/gateways/{gateway_id}")
+        resp = await self._request("DELETE", f"/v1/admin/gateways/{gateway_id}", endpoint=_GATEWAY)
         if resp.status_code == 404:
             logger.info("Gateway %s already deleted (404), treating as success", gateway_id)
             return
@@ -86,7 +101,9 @@ class ControlPlaneClient:
         return resp.json().get("items", [])
 
     async def health_check_gateway(self, gateway_id: str) -> dict[str, Any]:
-        resp = await self._request("POST", f"/v1/admin/gateways/{gateway_id}/health")
+        resp = await self._request(
+            "POST", f"/v1/admin/gateways/{gateway_id}/health", endpoint=_GATEWAY_HEALTH
+        )
         resp.raise_for_status()
         return resp.json()
 
@@ -112,19 +129,25 @@ class ControlPlaneClient:
         return resp.json()
 
     async def get_deployment(self, deployment_id: str) -> dict[str, Any]:
-        resp = await self._request("GET", f"/v1/admin/deployments/{deployment_id}")
+        resp = await self._request(
+            "GET", f"/v1/admin/deployments/{deployment_id}", endpoint=_DEPLOYMENT
+        )
         resp.raise_for_status()
         return resp.json()
 
     async def delete_deployment(self, deployment_id: str) -> None:
-        resp = await self._request("DELETE", f"/v1/admin/deployments/{deployment_id}")
+        resp = await self._request(
+            "DELETE", f"/v1/admin/deployments/{deployment_id}", endpoint=_DEPLOYMENT
+        )
         if resp.status_code == 404:
             logger.info("Deployment %s already deleted (404), treating as success", deployment_id)
             return
         resp.raise_for_status()
 
     async def force_sync_deployment(self, deployment_id: str) -> dict[str, Any]:
-        resp = await self._request("POST", f"/v1/admin/deployments/{deployment_id}/sync")
+        resp = await self._request(
+            "POST", f"/v1/admin/deployments/{deployment_id}/sync", endpoint=_DEPLOYMENT_SYNC
+        )
         resp.raise_for_status()
         return resp.json()
 

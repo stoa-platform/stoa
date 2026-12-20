@@ -51,18 +51,22 @@ pub async fn route_request(
 ) -> Response {
     if router.is_webmethods_healthy() {
         // Normal mode: proxy to webMethods
+        let method = request.method().clone();
+        let response = router.proxy.forward(request).await;
         tracing::debug!(
-            method = %request.method(),
-            uri = %request.uri(),
-            "routing to webmethods (healthy)"
+            route_id = "webmethods",
+            %method,
+            status = response.status().as_u16(),
+            "webmethods request completed"
         );
-        router.proxy.forward(request).await
+        response
     } else {
         // Failover mode: return 503 (P0)
         // P1: Route to native Rust handler instead
         tracing::warn!(
             method = %request.method(),
-            uri = %request.uri(),
+            route_id = "webmethods",
+            status = 503,
             "webmethods down, returning 503"
         );
         (

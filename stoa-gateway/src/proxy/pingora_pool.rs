@@ -52,11 +52,11 @@ impl PingoraPool {
         headers: HeaderMap,
         body: Option<Bytes>,
     ) -> Response {
-        // Parse URL into host:port for Pingora peer
+        // Keep the request URL and free-form Pingora error context out of diagnostics.
         let peer = match parse_peer(&url) {
             Some(p) => p,
             None => {
-                error!(url = %url, "Failed to parse upstream URL for Pingora pool");
+                error!(%method, status = 502, "Failed to parse upstream URL for Pingora pool");
                 return (StatusCode::BAD_GATEWAY, "Invalid upstream URL").into_response();
             }
         };
@@ -66,19 +66,16 @@ impl PingoraPool {
             Ok(s) => s,
             Err(e) => {
                 error!(
-                    url = %url,
-                    error = %e,
+                    %method,
+                    status = 502,
+                    error = e.reason_str(),
                     "Pingora pool: failed to get HTTP session"
                 );
                 return (StatusCode::BAD_GATEWAY, "Failed to connect to upstream").into_response();
             }
         };
 
-        debug!(
-            url = %url,
-            reused = reused,
-            "Pingora pool: got HTTP session"
-        );
+        debug!(%method, reused, "Pingora pool: got HTTP session");
 
         // Build the request header
         let path = extract_path(&url);
@@ -107,18 +104,24 @@ impl PingoraPool {
 
         // Write request header
         if let Err(e) = session.write_request_header(Box::new(req_header)).await {
-            error!(error = %e, "Pingora: failed to write request header");
+            error!(
+                error = e.reason_str(),
+                "Pingora: failed to write request header"
+            );
             return (StatusCode::BAD_GATEWAY, "Failed to send request").into_response();
         }
 
         // Write body if present
         if let Some(body_bytes) = body {
             if let Err(e) = session.write_request_body(body_bytes, true).await {
-                error!(error = %e, "Pingora: failed to write request body");
+                error!(
+                    error = e.reason_str(),
+                    "Pingora: failed to write request body"
+                );
                 return (StatusCode::BAD_GATEWAY, "Failed to send body").into_response();
             }
         } else if let Err(e) = session.finish_request_body().await {
-            error!(error = %e, "Pingora: failed to finish request");
+            error!(error = e.reason_str(), "Pingora: failed to finish request");
             return (StatusCode::BAD_GATEWAY, "Failed to finish request").into_response();
         }
 
@@ -126,7 +129,10 @@ impl PingoraPool {
         match session.read_response_header().await {
             Ok(_) => {}
             Err(e) => {
-                error!(error = %e, "Pingora: failed to read response header");
+                error!(
+                    error = e.reason_str(),
+                    "Pingora: failed to read response header"
+                );
                 return (StatusCode::BAD_GATEWAY, "Failed to read response").into_response();
             }
         };
@@ -154,7 +160,10 @@ impl PingoraPool {
                 Ok(Some(chunk)) => body_parts.push(chunk),
                 Ok(None) => break,
                 Err(e) => {
-                    error!(error = %e, "Pingora: failed to read response body");
+                    error!(
+                        error = e.reason_str(),
+                        "Pingora: failed to read response body"
+                    );
                     break;
                 }
             }

@@ -72,13 +72,13 @@ pub async fn shadow_route_request(
     request: Request<Body>,
 ) -> Response {
     let method = request.method().clone();
-    let uri = request.uri().clone();
 
     if !router.is_webmethods_healthy() {
         // Failover mode: return 503 (P0 behavior)
         tracing::warn!(
             method = %method,
-            uri = %uri,
+            route_id = "webmethods",
+            status = 503,
             "webmethods down, returning 503"
         );
         router.metrics.record_failover("webmethods", "rust");
@@ -91,16 +91,12 @@ pub async fn shadow_route_request(
 
     // If shadow mode is disabled, just forward to webMethods
     if !router.shadow_enabled {
-        tracing::debug!(
-            method = %method,
-            uri = %uri,
-            "shadow mode disabled, forwarding to webmethods"
-        );
         let start = Instant::now();
         let response = router.proxy.forward(request).await;
         let elapsed = start.elapsed();
 
         let status = response.status().as_u16();
+        tracing::debug!(route_id = "webmethods", %method, status, "shadow mode disabled");
         router
             .metrics
             .record_primary_request("webmethods", elapsed, status);
@@ -118,9 +114,8 @@ pub async fn shadow_route_request(
             if bytes.len() > MAX_BODY_SIZE {
                 tracing::warn!(
                     method = %method,
-                    uri = %uri,
-                    size = bytes.len(),
-                    max = MAX_BODY_SIZE,
+                    route_id = "webmethods",
+                    error = "body_too_large",
                     "request body too large for shadow mode, skipping shadow"
                 );
                 // Just forward without shadow
@@ -135,8 +130,8 @@ pub async fn shadow_route_request(
             }
             bytes
         }
-        Err(e) => {
-            tracing::error!(error = %e, "failed to buffer request body");
+        Err(_) => {
+            tracing::error!(route_id = "webmethods", %method, status = 400, "failed to buffer request body");
             return (StatusCode::BAD_REQUEST, "Failed to read request body").into_response();
         }
     };
@@ -144,7 +139,6 @@ pub async fn shadow_route_request(
     // Clone for shadow request
     let shadow_parts = parts.clone();
     let shadow_body = body_bytes.clone();
-    let shadow_uri = uri.clone();
     let shadow_method = method.clone();
 
     // Spawn shadow call (fire-and-forget)
@@ -163,18 +157,17 @@ pub async fn shadow_route_request(
                 let status = response.status().as_u16();
                 tracing::debug!(
                     method = %shadow_method,
-                    uri = %shadow_uri,
-                    status = status,
-                    latency_ms = elapsed.as_millis(),
+                    route_id = "rust",
+                    status,
                     "shadow request completed"
                 );
                 metrics.record_shadow_request("rust", elapsed, status);
             }
-            Ok(Err(e)) => {
+            Ok(Err(_)) => {
                 tracing::warn!(
                     method = %shadow_method,
-                    uri = %shadow_uri,
-                    error = %e,
+                    route_id = "rust",
+                    status = 500,
                     "shadow request failed"
                 );
                 metrics.record_shadow_request("rust", elapsed, 500);
@@ -182,8 +175,8 @@ pub async fn shadow_route_request(
             Err(_) => {
                 tracing::warn!(
                     method = %shadow_method,
-                    uri = %shadow_uri,
-                    timeout_secs = shadow_timeout.as_secs(),
+                    route_id = "rust",
+                    status = 504,
                     "shadow request timed out"
                 );
                 metrics.record_shadow_request("rust", elapsed, 504);
@@ -200,9 +193,8 @@ pub async fn shadow_route_request(
     let status = response.status().as_u16();
     tracing::debug!(
         method = %method,
-        uri = %uri,
-        status = status,
-        latency_ms = elapsed.as_millis(),
+        route_id = "webmethods",
+        status,
         "primary request completed"
     );
     router
@@ -217,12 +209,9 @@ pub async fn shadow_route_request(
 /// Currently just returns 200 OK with a marker header.
 /// P2 will implement actual MCP protocol handling.
 async fn handle_rust_native(req: Request<Body>) -> Result<Response<Body>, anyhow::Error> {
-    let method = req.method().clone();
-    let uri = req.uri().clone();
-
     tracing::trace!(
-        method = %method,
-        uri = %uri,
+        route_id = "rust",
+        method = %req.method(),
         "handling request with rust native"
     );
 

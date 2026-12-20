@@ -51,10 +51,10 @@ async fn resolve_credential_header(
                 "Authorization".to_string(),
                 format!("Bearer {token}"),
             ))),
-            Err(e) => {
+            Err(_) => {
                 warn!(
                     route_id = %route_id,
-                    error = %e,
+                    error = "token_fetch_failed",
                     "OAuth2 token fetch failed — skipping credential injection"
                 );
                 Ok(None)
@@ -155,6 +155,8 @@ fn record_proxy_status(code: u16) {
 /// 4. If not found: 404
 #[instrument(name = "proxy.dynamic", skip(state, request), fields(
     otel.kind = "client",
+    route_id = tracing::field::Empty,
+    http.method = %request.method(),
     http.status_code = tracing::field::Empty,
     otel.status_code = tracing::field::Empty,
     otel.status_message = tracing::field::Empty,
@@ -221,6 +223,8 @@ pub async fn dynamic_proxy(State(state): State<AppState>, mut request: Request<B
         record_proxy_status(404);
         return (StatusCode::NOT_FOUND, "No matching API route").into_response();
     };
+
+    tracing::Span::current().record("route_id", route.id.as_str());
 
     if !route.activated {
         record_proxy_status(503);
@@ -298,6 +302,8 @@ pub async fn dynamic_proxy(State(state): State<AppState>, mut request: Request<B
     {
         warn!(
             route_id = %route.id,
+            %method,
+            status = 401,
             "Route denied by default because it lacks caller authentication"
         );
         record_proxy_status(401);
@@ -444,6 +450,8 @@ async fn proxy_route(
     if !has_identity && state.credential_store.get(&route.id).is_some() {
         warn!(
             route_id = %route.id,
+            %method,
+            status = 401,
             "Route credential not forwarded: caller has no identity"
         );
         record_proxy_status(401);
@@ -470,14 +478,13 @@ async fn proxy_route(
         if decision.is_allowed() {
             debug!(
                 route_id = %route.id,
-                classification = %classification,
-                policy_version = ?decision.policy_version(),
+                %method,
                 "Classification enforcement: ALLOW (soft mode)"
             );
         } else {
             warn!(
                 route_id = %route.id,
-                classification = %classification,
+                %method,
                 "Classification enforcement: DENY logged (soft mode — not blocking)"
             );
         }
@@ -504,7 +511,8 @@ async fn proxy_route(
             None => {
                 warn!(
                     route_id = %route.id,
-                    route_name = %route.name,
+                    %method,
+                    status = 503,
                     "All upstreams unhealthy (circuit breakers open)"
                 );
                 record_proxy_status(503);
@@ -521,7 +529,8 @@ async fn proxy_route(
         if !cb.allow_request() {
             warn!(
                 route_id = %route.id,
-                route_name = %route.name,
+                %method,
+                status = 503,
                 "Circuit breaker open for upstream"
             );
             record_proxy_status(503);
@@ -576,8 +585,9 @@ async fn proxy_route(
     if !route.trusted_backend && is_blocked_url(&target_url) {
         warn!(
             route_id = %route.id,
-            target_url = %target_url,
-            "SSRF blocked: backend URL resolves to private/internal IP range"
+            %method,
+            status = 403,
+            "Backend destination blocked"
         );
         return (
             StatusCode::FORBIDDEN,
@@ -589,7 +599,6 @@ async fn proxy_route(
     debug!(
         method = %method,
         route_id = %route.id,
-        target_url = %target_url,
         "Dynamic proxy: forwarding request"
     );
 
@@ -712,8 +721,6 @@ async fn proxy_route(
                 warn!(
                     method = %method,
                     route_id = %route.id,
-                    target_url = %target_url,
-                    attempt = attempt,
                     status = response.status().as_u16(),
                     "Retrying transient upstream error"
                 );
@@ -816,6 +823,7 @@ async fn proxy_route(
     // Record HTTP status on the proxy span for Tempo trace filtering
     let status = response.status().as_u16();
     record_proxy_status(status);
+    debug!(route_id = %route.id, %method, status, "Dynamic proxy request completed");
     crate::metrics::record_proxy_request(&route.tenant_id, &route.name, method.as_str(), status);
 
     response
@@ -827,7 +835,7 @@ async fn proxy_route(
 /// Headers (hop-by-hop filtering, credential injection, traceparent, Via)
 /// are handled identically to the reqwest path for consistency.
 #[cfg(feature = "pingora")]
-#[instrument(name = "upstream.call", skip_all, fields(otel.kind = "client", http.method = %method, http.url = %target_url))]
+#[instrument(name = "upstream.call", skip_all, fields(otel.kind = "client", http.method = %method))]
 async fn forward_request_pingora(
     pool: &std::sync::Arc<crate::proxy::pingora_pool::PingoraPool>,
     request: Request<Body>,
@@ -919,8 +927,8 @@ async fn forward_request_pingora(
         match axum::body::to_bytes(request.into_body(), 10 * 1024 * 1024).await {
             Ok(b) if !b.is_empty() => Some(b),
             Ok(_) => None,
-            Err(e) => {
-                error!(error = %e, "Pingora: failed to read request body");
+            Err(_) => {
+                error!(%method, status = 400, "Pingora: failed to read request body");
                 return (StatusCode::BAD_REQUEST, "Failed to read request body").into_response();
             }
         }
@@ -936,7 +944,7 @@ async fn forward_request_pingora(
 ///
 /// When a resolved header tuple is provided, it is injected into the
 /// outgoing request (BYOK credential proxy — CAB-1250, OAuth2 — CAB-1317).
-#[instrument(name = "upstream.call", skip_all, fields(otel.kind = "client", http.method = %method, http.url = %target_url))]
+#[instrument(name = "upstream.call", skip_all, fields(otel.kind = "client", http.method = %method))]
 async fn forward_request(
     request: Request<Body>,
     method: &Method,
@@ -962,7 +970,7 @@ async fn forward_request(
         Method::HEAD => client.head(target_url),
         Method::OPTIONS => client.request(Method::OPTIONS, target_url),
         _ => {
-            warn!(method = %method, "Unsupported HTTP method in dynamic proxy");
+            warn!(%method, status = 405, "Unsupported HTTP method in dynamic proxy");
             return (StatusCode::METHOD_NOT_ALLOWED, "Method not allowed").into_response();
         }
     };
@@ -999,8 +1007,8 @@ async fn forward_request(
         Ok(resp) => convert_response(resp),
         Err(e) => {
             error!(
-                error = %e,
-                target_url = %target_url,
+                %method,
+                status = if e.is_timeout() { 504 } else { 502 },
                 "Failed to forward request to backend"
             );
 
@@ -1094,7 +1102,7 @@ fn is_idempotent(method: &Method) -> bool {
 ///
 /// Rebuilds the outgoing request from saved headers — used when the original
 /// request body has already been consumed by the first attempt.
-#[instrument(name = "upstream.retry", skip_all, fields(otel.kind = "client", http.method = %method, http.url = %target_url))]
+#[instrument(name = "upstream.retry", skip_all, fields(otel.kind = "client", http.method = %method))]
 async fn retry_forward(
     method: &Method,
     target_url: &str,
@@ -1307,7 +1315,12 @@ async fn require_published_route_jwt(
     };
 
     let Some(validator) = state.jwt_validator.clone() else {
-        warn!("jwt_validation policy present but no Keycloak issuer is configured");
+        warn!(
+            route_id = %route.id,
+            method = %request.method(),
+            status = 401,
+            "JWT validation has no configured issuer"
+        );
         return Err(Box::new(bearer_unauthorized(
             "invalid_token",
             "JWT validation is not configured",
@@ -1336,7 +1349,12 @@ async fn require_published_route_jwt(
             ));
         }
         Err(error) => {
-            warn!(error = %error, "JWT validation failed on published route");
+            warn!(
+                route_id = %route.id,
+                method = %request.method(),
+                status = 401,
+                "JWT validation failed on published route"
+            );
             return Err(Box::new(bearer_unauthorized(
                 "invalid_token",
                 jwt_failure_message(&error),
@@ -1660,6 +1678,131 @@ mod tests {
             .mount(&backend)
             .await;
         backend
+    }
+
+    mod logging_gw2 {
+        use super::*;
+        use crate::control_plane::tool_proxy::tests::LogBuffer;
+        use tracing_subscriber::fmt::format::FmtSpan;
+
+        const SUFFIX: &str = "/item-716?sample_key=marker%2F123&sample_key=second456";
+
+        fn capture() -> (LogBuffer, tracing::subscriber::DefaultGuard) {
+            let logs = LogBuffer::default();
+            let subscriber = tracing_subscriber::fmt()
+                .json()
+                .with_max_level(tracing::Level::TRACE)
+                .with_span_events(FmtSpan::NEW | FmtSpan::CLOSE)
+                .with_writer(logs.clone())
+                .finish();
+            (logs, tracing::subscriber::set_default(subscriber))
+        }
+
+        fn diagnostics(logs: LogBuffer) -> String {
+            let text = String::from_utf8(logs.0.lock().clone()).unwrap();
+            for marker in [
+                "http.url",
+                "target_url",
+                "upstream.invalid/",
+                "item-716",
+                "sample_key",
+                "marker",
+                "second456",
+            ] {
+                assert!(!text.contains(marker), "unexpected {marker} in trace");
+            }
+            for line in text
+                .lines()
+                .filter(|line| line.contains("stoa_gateway::proxy::dynamic"))
+            {
+                assert!(!line.contains("upstream.invalid"));
+            }
+            text
+        }
+
+        // Observe the HTTP client's outbound URI when local listeners are restricted.
+        async fn outbound_uri() -> String {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let policy = reqwest::retry::for_host("upstream.invalid").classify_fn(move |attempt| {
+                tx.send(attempt.uri().clone()).unwrap();
+                attempt.success()
+            });
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .resolve_to_addrs("upstream.invalid", &[])
+                .retry(policy)
+                .build()
+                .unwrap();
+            let (logs, _guard) = capture();
+            let target = format!("https://upstream.invalid{SUFFIX}");
+            let response = forward_request(
+                Request::new(Body::empty()),
+                &Method::GET,
+                &target,
+                None,
+                None,
+                UpstreamHttpVersion::H1,
+                Some(&client),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+            assert!(diagnostics(logs).contains("upstream.call"));
+            rx.try_recv().unwrap().path_and_query().unwrap().to_string()
+        }
+
+        async fn check_route(backend: String, expected: StatusCode) -> String {
+            let state = AppState::new(crate::config::Config::default());
+            let mut route = admin_ping_route(backend);
+            route.public = true;
+            let request = Request::builder()
+                .uri(format!("{}{SUFFIX}", route.path_prefix))
+                .body(Body::empty())
+                .unwrap();
+            state.route_registry.upsert(route);
+            let (logs, _guard) = capture();
+            let response = dynamic_proxy(State(state), request).await;
+            assert_eq!(response.status(), expected);
+            let text = diagnostics(logs);
+            assert!(text.lines().any(|line| {
+                let event: serde_json::Value = serde_json::from_str(line).unwrap();
+                let fields = &event["fields"];
+                fields["route_id"] == "admin-ping"
+                    && fields["method"] == "GET"
+                    && fields["status"] == expected.as_u16()
+            }));
+            text
+        }
+
+        #[tokio::test]
+        async fn logging_gw2_preserves_outbound_query() -> std::io::Result<()> {
+            use std::net::{Ipv4Addr, TcpListener};
+            use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+
+            let received = match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) {
+                Ok(listener) => {
+                    let backend = MockServer::builder().listener(listener).start().await;
+                    Mock::given(any())
+                        .respond_with(ResponseTemplate::new(200))
+                        .mount(&backend)
+                        .await;
+                    check_route(backend.uri(), StatusCode::OK).await;
+                    let requests = backend.received_requests().await.unwrap();
+                    assert_eq!(requests.len(), 1);
+                    requests[0].url[url::Position::BeforePath..].to_string()
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => outbound_uri().await,
+                Err(e) => return Err(e),
+            };
+            assert_eq!(received, SUFFIX);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn regression_cab3102_logging_gw2_retries_with_route_context() {
+            // Unsupported scheme gives a deterministic forwarding error.
+            let text = check_route("mock://upstream.invalid".into(), StatusCode::BAD_GATEWAY).await;
+            assert!(text.contains("upstream.retry"));
+        }
     }
 
     #[tokio::test]

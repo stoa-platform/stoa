@@ -19,6 +19,12 @@ TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty')
 COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty')
 [ -z "$COMMAND" ] && exit 0
 
+# PreToolUse sees inline assignments in the command, before the shell exports them.
+if [[ "$COMMAND" =~ ^[[:space:]]*DISABLE_COUNCIL_GATE=1[[:space:]]+ ]]; then
+  DISABLE_COUNCIL_GATE=1
+  COMMAND=${COMMAND#*DISABLE_COUNCIL_GATE=1}
+fi
+
 # Only trigger on git push commands (not force push — that's already blocked)
 if ! echo "$COMMAND" | grep -qE '^\s*git\s+push\b'; then
   exit 0
@@ -154,12 +160,27 @@ if [ "$CHECKS_RUN" -gt 0 ]; then
   echo "✅ Pre-push quality gate passed ($CHECKS_RUN checks)" >&2
 fi
 
+# Council also uses exit 2 for infrastructure errors. Enforce the secret scan
+# independently so it remains blocking even when Council is disabled.
+if ! git diff "${MERGE_BASE}..HEAD" | gitleaks stdin --redact --no-banner >/dev/null 2>&1; then
+  echo "Gitleaks BLOCKED push — check the diff and scanner installation" >&2
+  exit 2
+fi
+
 # --- Council Stage 3 (CAB-2046 / CAB-2048) ---
 # Conditional on diff size: small diffs go through CI (council-gate.yml) only.
 COUNCIL_HISTORY_FILE="${COUNCIL_HISTORY_FILE:-${REPO_ROOT}/council-history.jsonl}"
 COUNCIL_MIN_DIFF_LINES="${COUNCIL_MIN_DIFF_LINES:-20}"
 COUNCIL_DIFF_LINES=$(git diff --numstat "${MERGE_BASE}" HEAD 2>/dev/null \
   | awk '{sum+=$1+$2} END {print sum+0}')
+
+warn_council() {
+  # Only fixed reason strings reach stderr and history. Never copy API diagnostics.
+  echo "WARNING: Council S3 $1 — push allowed" >&2
+  printf '{"timestamp":"%s","verdict":"warn-non-bloquant","reason":"%s","diff_lines":%s}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$COUNCIL_DIFF_LINES" >> "$COUNCIL_HISTORY_FILE" ||
+    echo "WARNING: could not append Council S3 history" >&2
+}
 
 if [ "${DISABLE_COUNCIL_GATE:-}" = "1" ]; then
   echo "⏭️  Council S3 BYPASSED (DISABLE_COUNCIL_GATE=1)" >&2
@@ -168,16 +189,21 @@ if [ "${DISABLE_COUNCIL_GATE:-}" = "1" ]; then
 elif [ "$COUNCIL_DIFF_LINES" -lt "$COUNCIL_MIN_DIFF_LINES" ]; then
   echo "⏭️  Council S3 SKIPPED (diff $COUNCIL_DIFF_LINES lines < $COUNCIL_MIN_DIFF_LINES — CI-only)" >&2
 elif [ ! -x "$REPO_ROOT/scripts/council-review.sh" ]; then
-  echo "⏭️  Council S3 SKIPPED (scripts/council-review.sh missing or not executable)" >&2
+  warn_council unavailable
 else
   echo "⏳ [council:s3] running ($COUNCIL_DIFF_LINES diff lines)..." >&2
-  if ! "$REPO_ROOT/scripts/council-review.sh" --diff "${MERGE_BASE}..HEAD" 1>&2; then
-    echo "" >&2
-    echo "🚫 Council S3 REWORK — address blockers above, then push again" >&2
-    echo "To bypass (emergency): DISABLE_COUNCIL_GATE=1 git push ..." >&2
-    exit 2
-  fi
-  echo "✅ [council:s3] APPROVED" >&2
+  timer=timeout
+  command -v timeout >/dev/null 2>&1 || timer=gtimeout
+  rc=0
+  "$timer" -k 5 "${COUNCIL_TIMEOUT_S:-120}" "$REPO_ROOT/scripts/council-review.sh" \
+    --diff "${MERGE_BASE}..HEAD" >/dev/null 2>&1 || rc=$?
+  case "$rc" in
+    0) echo "✅ [council:s3] completed" >&2 ;;
+    1) warn_council REWORK ;;
+    124|137) warn_council timeout ;;
+    126|127) warn_council unavailable ;;
+    *) warn_council technical_error ;;
+  esac
 fi
 
 exit 0

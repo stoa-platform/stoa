@@ -122,6 +122,28 @@ jobs:
     permissions:
       contents: read
 
+  # A manual prod build does not publish the dev tag used for promotion.
+  promote-to-prod:
+    needs: [docker, deploy, smoke-test]
+    if: >-
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'dev')) &&
+      needs.smoke-test.result == 'success' &&
+      vars.GITOPS_DEPLOY_ENABLED == 'true'
+    uses: ./.github/workflows/reusable-promote.yml
+    with:
+      component: control-plane-ui
+      image-name: control-plane-ui
+      sha: ${{ github.sha }}
+      source-env: dev
+      environment: prod
+      environment-url: https://console.gostoa.dev
+    permissions:
+      contents: read
+      packages: read
+    secrets:
+      STOA_INFRA_DISPATCH_TOKEN: ${{ secrets.STOA_INFRA_DISPATCH_TOKEN }}
+
   # === Notify: Slack ===
   notify:
     needs: [ci, docker, deploy, smoke-test]

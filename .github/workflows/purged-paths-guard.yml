@@ -30,6 +30,17 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Limit commits since the merge base with main
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.user.login != 'dependabot[bot]' &&
+          github.event.pull_request.user.login != 'release-please[bot]' &&
+          !(github.event.pull_request.head.repo.full_name == github.repository &&
+            startsWith(github.head_ref, 'release-please--'))
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: ./scripts/ci/check-pr-commits.sh "$PR_HEAD"
+
       - name: Contrôle des chemins purgés
         env:
           EVENT_NAME: ${{ github.event_name }}

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+table inet stoa_firewall {
+    chain input {
+        type filter hook input priority 0; policy drop;
+        iifname "lo" accept
+        ct state established,related accept
+$INPUT_FLOWS
+    }
+
+    chain output {
+        type filter hook output priority 0; policy drop;
+        oifname "lo" accept
+        ct state established,related accept
+$AGENT_EGRESS_FLOWS
+    }
+}

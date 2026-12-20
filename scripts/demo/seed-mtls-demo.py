@@ -79,7 +79,7 @@ def get_admin_token() -> str | None:
         print(f"  [-] Failed to get admin token: {resp.status_code}")
         return None
     except Exception as e:
-        print(f"  [-] Could not connect to Keycloak: {e}")
+        print("  [-] Keycloak connection", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
         return None
 
 
@@ -116,7 +116,7 @@ def seed_consumers(token: str | None) -> dict:
     cert_files = [f for f in cert_files if "-key" not in f.name]
 
     if not cert_files:
-        print(f"  [-] No client certificates found in {CERTS_DIR}/")
+        print("  [-] No client certificates found")
         print("      Run ./scripts/demo/generate-mtls-certs.sh first")
         sys.exit(1)
 
@@ -131,7 +131,6 @@ def seed_consumers(token: str | None) -> dict:
         headers["Authorization"] = f"Bearer {token}"
 
     url = f"{API_URL}/v1/consumers/{MTLS_TENANT}/bulk"
-    print(f"  [*] Uploading to {url}...")
 
     try:
         resp = httpx.post(
@@ -146,10 +145,9 @@ def seed_consumers(token: str | None) -> dict:
             return result
         else:
             print(f"  [-] Bulk upload failed: {resp.status_code}")
-            print(f"      {resp.text[:500]}")
             return {"total": len(cert_files), "success": 0, "failed": len(cert_files), "results": []}
     except Exception as e:
-        print(f"  [-] Error during bulk upload: {e}")
+        print("  [-] Bulk upload", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
         return {"total": len(cert_files), "success": 0, "failed": len(cert_files), "results": []}
 
 
@@ -172,9 +170,6 @@ def apply_mixed_profile(token: str | None, result: dict) -> dict:
             if ok:
                 revoked += 1
                 item["certificate_status"] = "revoked"
-                print(f"    [+] Revoked: {ext_id} ({consumer_id})")
-            else:
-                print(f"    [-] Failed to revoke: {ext_id}")
 
     print(f"  [*] Mixed profile: {revoked}/{len(REVOKE_EXTERNAL_IDS)} consumers revoked")
     return result
@@ -191,7 +186,7 @@ def revoke_consumer_certificate(token: str | None, consumer_id: str) -> bool:
         resp = httpx.post(url, headers=headers, timeout=10.0)
         return resp.status_code == 200
     except Exception as e:
-        print(f"    [-] Revoke error: {e}")
+        print("    [-] Revoke", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
         return False
 
 
@@ -213,7 +208,7 @@ def save_credentials(result: dict) -> None:
         "credentials": credentials,
     }
     creds_path.write_text(json.dumps(output, indent=2))
-    print(f"  [+] Saved {len(credentials)} credentials to {creds_path}")
+    print(f"  [+] Saved {len(credentials)} credentials")
 
 
 # =============================================================================
@@ -235,7 +230,8 @@ def verify_consumers(token: str | None) -> int:
             timeout=10.0,
         )
         if resp.status_code == 200:
-            return resp.json().get("total", 0)
+            count = resp.json().get("total", 0)
+            return count if isinstance(count, int) else -1
         return -1
     except Exception:
         return -1
@@ -275,7 +271,7 @@ def print_verification_summary(
         (
             "API visibility",
             api_count > 0,
-            f"{api_count} consumers via GET /v1/consumers/{MTLS_TENANT}"
+            f"{api_count} consumers"
             if api_count >= 0
             else "API not reachable (offline mode?)",
         ),
@@ -288,43 +284,12 @@ def print_verification_summary(
             all_ok = False
         print(f"  {status} {name}: {detail}")
 
-    # Demo credentials (first 3)
-    if credentials:
-        print()
-        print("  Demo Credentials (first 3):")
-        print("  " + "-" * 56)
-        for c in credentials[:3]:
-            print(f"    {c['external_id']}")
-            print(f"      client_id:     {c.get('client_id', 'N/A')}")
-            print(f"      client_secret:  {c.get('client_secret', 'N/A')[:20]}...")
-
-    # Verification commands
-    print()
-    print("  Verify manually:")
-    print("  " + "-" * 56)
-    print(f"    # List consumers (API)")
-    print(f"    curl -s {API_URL}/v1/consumers/{MTLS_TENANT}?page_size=5 \\")
-    print(f"      -H \"Authorization: Bearer $ADMIN_TOKEN\" | python3 -m json.tool")
-    print()
-    print(f"    # Check fingerprints")
-    print(f"    head -5 {CERTS_DIR}/fingerprints.csv")
-    print()
-    print(f"    # Verify cert chain")
-    print(f"    openssl verify -CAfile {CERTS_DIR}/stoa-demo-ca.pem {CERTS_DIR}/client-001.pem")
-
     # Next steps
     print()
     print("  Next steps:")
     print("  " + "-" * 56)
     print("    1. source scripts/demo/mtls-demo-commands.sh   # Load demo variables")
     print("    2. Run STEP 1-6 during the demo                # Copy-paste curl commands")
-    print()
-    print("  Console UI:")
-    print("  " + "-" * 56)
-    print(f"    NOTE: No consumer list page in Console UI yet.")
-    print(f"    Consumers are visible via API only (curl or Postman).")
-    print(f"    The Portal has CertificateUploader component (not wired to listing).")
-
     print()
     print("=" * 60)
     if all_ok:
@@ -357,16 +322,12 @@ def main() -> None:
     print("=" * 60)
     print("  STOA mTLS Demo Seed (CAB-864)")
     print("=" * 60)
-    print(f"  API:     {API_URL}")
-    print(f"  KC:      {KEYCLOAK_URL}")
-    print(f"  Tenant:  {MTLS_TENANT}")
-    print(f"  Certs:   {CERTS_DIR}")
     print(f"  Profile: {args.profile}")
     print()
 
     # Check certs exist
     if not CERTS_DIR.exists():
-        print(f"  [-] Certs directory not found: {CERTS_DIR}")
+        print("  [-] Certificate directory missing")
         print("      Run: ./scripts/demo/generate-mtls-certs.sh")
         sys.exit(1)
 
@@ -375,7 +336,7 @@ def main() -> None:
         data = json.loads(creds_path.read_text())
         creds = data.get("credentials", data) if isinstance(data, dict) else data
         count = len(creds)
-        print(f"  [!] Already seeded ({count} credentials in {creds_path})")
+        print(f"  [!] Already seeded ({count} credentials)")
         print("      Use --force to re-seed")
         sys.exit(0)
 
@@ -394,6 +355,7 @@ def main() -> None:
     total = result.get("total", 0)
     success = result.get("success", 0)
     failed = result.get("failed", 0)
+    total, success, failed = (n if isinstance(n, int) else 0 for n in (total, success, failed))
 
     print(f"\n  Result: {success}/{total} consumers created ({failed} failed)")
 

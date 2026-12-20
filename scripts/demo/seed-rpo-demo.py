@@ -132,7 +132,7 @@ def get_keycloak_admin_token() -> str | None:
             print(f"  [-] Failed to get Keycloak admin token: {resp.status_code}")
             return None
     except Exception as e:
-        print(f"  [-] Could not connect to Keycloak: {e}")
+        print("  [-] Keycloak connection", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
         return None
 
 
@@ -176,10 +176,10 @@ def create_keycloak_user(token: str, user: dict) -> bool:
             print(f"      (already exists)")
             return True
         else:
-            print(f"      Error: {resp.status_code} - {resp.text}")
+            print(f"      User creation failed: {resp.status_code}")
             return False
     except Exception as e:
-        print(f"      Error: {e}")
+        print("      User creation", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
         return False
 
 
@@ -212,7 +212,7 @@ def assign_realm_role(token: str, user_id: str, role_name: str) -> bool:
             timeout=10.0,
         )
         if resp.status_code != 200:
-            print(f"      Role '{role_name}' not found")
+            print(f"      Role lookup failed: {resp.status_code}")
             return False
         role = resp.json()
 
@@ -229,7 +229,7 @@ def assign_realm_role(token: str, user_id: str, role_name: str) -> bool:
         )
         return resp.status_code in (200, 204)
     except Exception as e:
-        print(f"      Error assigning role: {e}")
+        print("      Role assignment", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
         return False
 
 
@@ -239,7 +239,6 @@ def seed_keycloak_users(token: str) -> dict[str, bool]:
 
     print("\n=== Creating Keycloak Users ===")
     for user in RPO_USERS:
-        print(f"  [+] Creating user '{user['username']}'...")
         success = create_keycloak_user(token, user)
         results[user["username"]] = success
 
@@ -248,7 +247,6 @@ def seed_keycloak_users(token: str) -> dict[str, bool]:
             user_id = get_user_id(token, user["username"])
             if user_id:
                 for role in user["roles"]:
-                    print(f"      Assigning role '{role}'...")
                     assign_realm_role(token, user_id, role)
 
     return results
@@ -282,7 +280,7 @@ def get_api_token() -> str | None:
             print(f"  [-] Failed to get API token: {resp.status_code}")
             return None
     except Exception as e:
-        print(f"  [-] Could not get API token: {e}")
+        print("  [-] API authentication", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
         return None
 
 
@@ -309,16 +307,14 @@ def seed_tenants(client: httpx.Client) -> dict[str, bool]:
         try:
             resp = client.post("/v1/tenants", json=tenant_payload)
             if resp.status_code in (200, 201):
-                print(f"  [+] Tenant '{tenant['id']}' created")
                 results[tenant["id"]] = True
             elif resp.status_code == 409:
-                print(f"  [=] Tenant '{tenant['id']}' already exists")
                 results[tenant["id"]] = True
             else:
-                print(f"  [-] Tenant '{tenant['id']}' failed: {resp.status_code} - {resp.text[:100]}")
+                print(f"  [-] Tenant creation failed: {resp.status_code}")
                 results[tenant["id"]] = False
         except Exception as e:
-            print(f"  [-] Tenant '{tenant['id']}' error: {e}")
+            print("  [-] Tenant creation", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
             results[tenant["id"]] = False
 
     return results
@@ -340,16 +336,14 @@ def seed_user_assignments(client: httpx.Client) -> dict[str, bool]:
                 },
             )
             if resp.status_code in (200, 201):
-                print(f"  [+] User '{assignment['user_id']}' -> '{assignment['tenant_id']}' ({assignment['role']})")
                 results[key] = True
             elif resp.status_code == 409:
-                print(f"  [=] User '{assignment['user_id']}' already in '{assignment['tenant_id']}'")
                 results[key] = True
             else:
                 print(f"  [-] Assignment failed: {resp.status_code}")
                 results[key] = False
         except Exception as e:
-            print(f"  [-] Assignment error: {e}")
+            print("  [-] Assignment", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
             results[key] = False
 
     return results
@@ -370,29 +364,16 @@ def print_summary(
     print("=" * 70)
 
     print("\nKeycloak Users:")
-    for username, success in keycloak_users.items():
-        status = "[OK]" if success else "[FAIL]"
-        user = next((u for u in RPO_USERS if u["username"] == username), None)
-        if user:
-            print(f"  {status} {username} ({user['firstName']} {user['lastName']}) - {user['email']}")
+    print(f"  {sum(keycloak_users.values())}/{len(keycloak_users)} OK")
 
     print("\nTenants:")
-    for tenant_id, success in tenants.items():
-        status = "[OK]" if success else "[FAIL]"
-        tenant = next((t for t in RPO_TENANTS if t["id"] == tenant_id), None)
-        if tenant:
-            print(f"  {status} {tenant_id} - {tenant['display_name']}")
+    print(f"  {sum(tenants.values())}/{len(tenants)} OK")
 
     print("\nUser Assignments:")
-    for key, success in assignments.items():
-        user_id, tenant_id = key.split("@")
-        status = "[OK]" if success else "[FAIL]"
-        print(f"  {status} {user_id} -> {tenant_id}")
+    print(f"  {sum(assignments.values())}/{len(assignments)} OK")
 
-    print("\n" + "=" * 70)
-    print("ACCESS MATRIX - Ready Player One Demo")
-    print("=" * 70)
-    print("""
+
+DEMO_GUIDE = """
 | User     | Tenant     | Role          | MCP Tools Access                    |
 |----------|------------|---------------|-------------------------------------|
 | parzival | high-five  | tenant-admin  | artifact_search, scoreboard_tracker |
@@ -408,7 +389,7 @@ Demo Flow:
   1. Portal (Parzival): See all tools, can only use High Five tools
   2. Console (Sorrento): Approve/reject cross-tenant subscription requests
   3. Grafana (Halliday): Platform-wide observability
-""")
+"""
 
 
 # =============================================================================
@@ -420,9 +401,6 @@ def main() -> int:
     print("=" * 70)
     print("STOA Platform - Ready Player One Demo Setup")
     print("=" * 70)
-    print(f"\nAPI URL: {API_URL}")
-    print(f"Keycloak: {KEYCLOAK_URL}")
-    print(f"Realm: {KEYCLOAK_REALM}")
 
     # Initialize results
     keycloak_users = {}

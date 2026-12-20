@@ -152,11 +152,11 @@ class MetricStore:
         try:
             resp = requests.put(push_url, data=body, headers={"Content-Type": "text/plain"}, timeout=10)
             if resp.status_code < 300:
-                log.info(f"Pushed {len(self.lines)} metric lines to {push_url}")
+                log.info("Pushed %d metric lines", len(self.lines))
             else:
-                log.warning(f"Pushgateway returned {resp.status_code}: {resp.text[:200]}")
+                log.warning("Pushgateway returned %d", resp.status_code)
         except Exception as e:
-            log.error(f"Failed to push metrics: {e}")
+            log.error("Metric push %s", "timeout" if isinstance(e, requests.exceptions.Timeout) else "failed")
 
 
 # ---------------------------------------------------------------------------
@@ -195,7 +195,7 @@ def warm_up(session, gw, count):
             _, _, success = f.result()
             if success:
                 ok += 1
-    log.info(f"Warm-up: {ok}/{count + pool_size} OK for {gw['name']}")
+    log.info("Warm-up: %d/%d OK", ok, count + pool_size)
 
 
 def percentile(values, pct):
@@ -356,9 +356,9 @@ def run():
     metrics = MetricStore()
     results_summary = []
 
-    for gw in GATEWAYS:
+    for index, gw in enumerate(GATEWAYS, 1):
         name = gw["name"]
-        log.info(f"Benchmarking gateway: {name}")
+        log.info("Benchmarking gateway %d", index)
 
         # Create a keepalive session per gateway (connection pool reused across scenarios)
         session = create_session()
@@ -411,7 +411,7 @@ def run():
             p95 = percentile(result["latencies"], 95) * 1000
             p99 = percentile(result["latencies"], 99) * 1000
             log.info(json.dumps({
-                "gateway": name,
+                "gateway": index,
                 "scenario": scenario,
                 "ok": ok,
                 "fail": fail,
@@ -434,8 +434,8 @@ def run():
         metrics.gauge("gateway_arena_score", {"gateway": name}, score, "Composite arena score 0-100")
         metrics.gauge("gateway_arena_availability", {"gateway": name}, health_ok, "Gateway availability 0-1")
 
-        results_summary.append({"gateway": name, "score": score, "availability": health_ok})
-        log.info(f"Gateway {name}: score={score}, availability={health_ok:.2f}")
+        results_summary.append({"gateway": index, "score": score, "availability": health_ok})
+        log.info(f"Gateway {index}: score={score}, availability={health_ok:.2f}")
 
     # Push to Pushgateway
     metrics.push(PUSHGATEWAY_URL)

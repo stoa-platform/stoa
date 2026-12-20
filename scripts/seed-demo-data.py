@@ -607,10 +607,10 @@ def get_access_token() -> str | None:
         )
         if resp.status_code == 200:
             return resp.json().get("access_token")
-        print(f"  [-] Auth failed: {resp.status_code} \u2014 {resp.text[:120]}")
+        print(f"  [-] Auth failed: {resp.status_code}")
         return None
     except Exception as e:
-        print(f"  [-] Auth error: {e}")
+        print("  [-] Auth", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
         return None
 
 
@@ -629,7 +629,7 @@ def create_client(token: str | None) -> httpx.Client:
 
 def ensure_tenant(client: httpx.Client) -> bool:
     """Create demo tenant if it doesn't exist."""
-    print(f"\n=== Phase 0: Ensuring tenant '{DEMO_TENANT}' exists ===")
+    print("\n=== Phase 0: Ensuring tenant exists ===")
     payload = {
         "name": DEMO_TENANT,
         "display_name": "High Five - The Resistance",
@@ -639,16 +639,14 @@ def ensure_tenant(client: httpx.Client) -> bool:
     try:
         resp = client.post("/v1/tenants", json=payload)
         if resp.status_code in (200, 201):
-            print(f"  [+] Tenant '{DEMO_TENANT}' created")
             return True
         elif resp.status_code == 409:
-            print(f"  [=] Tenant '{DEMO_TENANT}' already exists")
             return True
         else:
-            print(f"  [-] Tenant creation failed: {resp.status_code} — {resp.text[:120]}")
+            print(f"  [-] Tenant creation failed: {resp.status_code}")
             return False
     except Exception as e:
-        print(f"  [-] Tenant creation error: {e}")
+        print("  [-] Tenant creation", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
         return False
 
 
@@ -669,16 +667,14 @@ def seed_apis_via_gitops(client: httpx.Client) -> dict[str, bool]:
         try:
             resp = client.post(f"/v1/tenants/{DEMO_TENANT}/apis", json=payload)
             if resp.status_code in (200, 201):
-                print(f"  [+] API '{name}' created (GitOps)")
                 results[name] = True
             elif resp.status_code == 409:
-                print(f"  [=] API '{name}' already exists (idempotent)")
                 results[name] = True
             else:
-                print(f"  [-] API '{name}' failed: {resp.status_code} — {resp.text[:120]}")
+                print(f"  [-] API creation failed: {resp.status_code}")
                 results[name] = False
         except Exception as e:
-            print(f"  [-] API '{name}' error: {e}")
+            print("  [-] API creation", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
             results[name] = False
     return results
 
@@ -709,18 +705,19 @@ def seed_apis_offline(client: httpx.Client) -> dict[str, bool]:
             seeded = data.get("seeded", 0)
             failed = data.get("failed", 0)
             results_map = data.get("results", {})
-            print(f"  [+] Offline seed: {seeded} seeded, {failed} failed")
+            if isinstance(seeded, int) and isinstance(failed, int):
+                print(f"  [+] Offline seed: {seeded} seeded, {failed} failed")
             return {name: (results_map.get(name, "") == "seeded") for name in results_map}
-        print(f"  [-] Offline seed failed: {resp.status_code} — {resp.text[:200]}")
+        print(f"  [-] Offline seed failed: {resp.status_code}")
         return {api["name"]: False for api in DEMO_APIS}
     except Exception as e:
-        print(f"  [-] Offline seed error: {e}")
+        print("  [-] Offline seed", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
         return {api["name"]: False for api in DEMO_APIS}
 
 
 def seed_apis(client: httpx.Client) -> tuple[dict[str, bool], bool]:
     """Create 3 demo APIs. Returns (results, used_offline_mode)."""
-    print(f"\n=== Phase 1: Creating APIs in tenant '{DEMO_TENANT}' ===")
+    print("\n=== Phase 1: Creating APIs ===")
 
     # Try GitOps first
     results = seed_apis_via_gitops(client)
@@ -744,13 +741,13 @@ def trigger_catalog_sync(client: httpx.Client) -> bool:
     try:
         resp = client.post(f"/v1/admin/catalog/sync/tenant/{DEMO_TENANT}")
         if resp.status_code in (200, 201):
-            data = resp.json()
-            print(f"  [+] Sync triggered: {data.get('message', 'OK')}")
+            resp.json()
+            print("  [+] Sync triggered")
             return True
-        print(f"  [-] Sync trigger failed: {resp.status_code} — {resp.text[:120]}")
+        print(f"  [-] Sync trigger failed: {resp.status_code}")
         return False
     except Exception as e:
-        print(f"  [-] Sync trigger error: {e}")
+        print("  [-] Sync trigger", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
         return False
 
 
@@ -766,10 +763,10 @@ def wait_for_sync(client: httpx.Client, timeout: int = 30) -> bool:
                 status = data.get("status", "")
                 if status in ("success", "completed"):
                     items = data.get("items_synced", "?")
-                    print(f" done ({items} items)")
+                    print(f" done ({items} items)" if isinstance(items, int) else " done")
                     return True
                 if status == "failed":
-                    print(f" FAILED: {data.get('errors', [])}")
+                    print(" FAILED")
                     return False
             elif resp.status_code == 404:
                 print(" (no sync history yet)")
@@ -788,7 +785,7 @@ def verify_portal_apis(client: httpx.Client) -> int:
         resp = client.get("/v1/portal/apis", params={"page_size": 100})
         if resp.status_code == 200:
             data = resp.json()
-            return data.get("total", 0)
+            return count if isinstance(count := data.get("total", 0), int) else -1
     except Exception:
         pass
     return -1
@@ -803,7 +800,7 @@ def seed_plans(client: httpx.Client) -> dict[str, str | None]:
     """Create subscription plans. Returns {slug: plan_id}."""
     results: dict[str, str | None] = {}
 
-    print(f"\n=== Phase 3: Creating Plans in tenant '{DEMO_TENANT}' ===")
+    print("\n=== Phase 3: Creating Plans ===")
     for plan_def in DEMO_PLANS:
         slug = plan_def["slug"]
         try:
@@ -811,10 +808,8 @@ def seed_plans(client: httpx.Client) -> dict[str, str | None]:
             if resp.status_code in (200, 201):
                 data = resp.json()
                 plan_id = data.get("id")
-                print(f"  [+] Plan '{slug}' created (id: {str(plan_id)[:8]}...)")
                 results[slug] = str(plan_id) if plan_id else None
             elif resp.status_code == 409:
-                print(f"  [=] Plan '{slug}' already exists")
                 # Try to fetch it by slug to get the ID
                 try:
                     get_resp = client.get(f"/v1/plans/{DEMO_TENANT}/by-slug/{slug}")
@@ -825,10 +820,10 @@ def seed_plans(client: httpx.Client) -> dict[str, str | None]:
                 except Exception:
                     results[slug] = None
             else:
-                print(f"  [-] Plan '{slug}' failed: {resp.status_code} \u2014 {resp.text[:120]}")
+                print(f"  [-] Plan creation failed: {resp.status_code}")
                 results[slug] = None
         except Exception as e:
-            print(f"  [-] Plan '{slug}' error: {e}")
+            print("  [-] Plan creation", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
             results[slug] = None
 
     return results
@@ -843,7 +838,7 @@ def seed_consumers(client: httpx.Client) -> dict[str, str | None]:
     """Create demo consumers with Keycloak OAuth2 clients. Returns {external_id: consumer_id}."""
     results: dict[str, str | None] = {}
 
-    print(f"\n=== Phase 4: Creating Consumers in tenant '{DEMO_TENANT}' ===")
+    print("\n=== Phase 4: Creating Consumers ===")
     for consumer_def in DEMO_CONSUMERS:
         ext_id = consumer_def["external_id"]
         try:
@@ -851,20 +846,17 @@ def seed_consumers(client: httpx.Client) -> dict[str, str | None]:
             if resp.status_code in (200, 201):
                 data = resp.json()
                 consumer_id = data.get("id")
-                kc_client = data.get("keycloak_client_id", "pending")
-                print(f"  [+] Consumer '{ext_id}' created (id: {str(consumer_id)[:8]}..., kc: {kc_client})")
                 results[ext_id] = str(consumer_id) if consumer_id else None
             elif resp.status_code == 409:
-                print(f"  [=] Consumer '{ext_id}' already exists")
                 results[ext_id] = None
             elif resp.status_code == 503:
-                print(f"  [~] Consumer '{ext_id}' created but Keycloak unavailable (retry later)")
+                print("  [~] Consumer created but Keycloak unavailable")
                 results[ext_id] = None
             else:
-                print(f"  [-] Consumer '{ext_id}' failed: {resp.status_code} \u2014 {resp.text[:120]}")
+                print(f"  [-] Consumer creation failed: {resp.status_code}")
                 results[ext_id] = None
         except Exception as e:
-            print(f"  [-] Consumer '{ext_id}' error: {e}")
+            print("  [-] Consumer creation", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
             results[ext_id] = None
 
     return results
@@ -893,17 +885,14 @@ def seed_applications(client: httpx.Client) -> dict[str, str | None]:
             if resp.status_code in (200, 201):
                 data = resp.json()
                 app_id = data.get("id")
-                client_id = data.get("client_id", "?")
-                print(f"  [+] App '{name}' created (client_id: {client_id})")
                 results[name] = app_id
             elif resp.status_code == 409:
-                print(f"  [=] App '{name}' already exists")
                 results[name] = None
             else:
-                print(f"  [-] App '{name}' failed: {resp.status_code} \u2014 {resp.text[:120]}")
+                print(f"  [-] Application creation failed: {resp.status_code}")
                 results[name] = None
         except Exception as e:
-            print(f"  [-] App '{name}' error: {e}")
+            print("  [-] App creation", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
             results[name] = None
 
     return results
@@ -949,10 +938,6 @@ def seed_subscriptions(
             if resp.status_code in (200, 201):
                 data = resp.json()
                 sub_id = data.get("subscription_id") or data.get("id")
-                api_key = data.get("api_key", "")
-                print(f"  [+] Subscription oasis-mobile -> petstore (sub: {sub_id})")
-                if api_key:
-                    print(f"      API Key: {api_key[:8]}...{api_key[-4:]}")
                 results["oasis-mobile:petstore"] = "created"
 
                 # Auto-approve
@@ -964,13 +949,12 @@ def seed_subscriptions(
                     else:
                         print(f"      [~] Auto-approve: {approve_resp.status_code}")
             elif resp.status_code == 409:
-                print("  [=] Subscription oasis-mobile -> petstore already exists")
                 results["oasis-mobile:petstore"] = "exists"
             else:
                 print(f"  [-] Subscription failed: {resp.status_code}")
                 results["oasis-mobile:petstore"] = "failed"
         except Exception as e:
-            print(f"  [-] Subscription error: {e}")
+            print("  [-] Subscription", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
             results["oasis-mobile:petstore"] = "error"
 
     # Pending subscription: gunter-dashboard -> payments (left pending)
@@ -994,18 +978,15 @@ def seed_subscriptions(
             resp = client.post("/v1/subscriptions", json=sub_payload_pending)
             if resp.status_code in (200, 201):
                 data = resp.json()
-                sub_id = data.get("subscription_id") or data.get("id")
-                print(f"  [+] Subscription gunter-dashboard -> payments (sub: {sub_id})")
                 print("      [~] Left PENDING (for demo approval flow)")
                 results["gunter-dashboard:payments"] = "pending"
             elif resp.status_code == 409:
-                print("  [=] Subscription gunter-dashboard -> payments already exists")
                 results["gunter-dashboard:payments"] = "exists"
             else:
                 print(f"  [-] Subscription failed: {resp.status_code}")
                 results["gunter-dashboard:payments"] = "failed"
         except Exception as e:
-            print(f"  [-] Subscription error: {e}")
+            print("  [-] Subscription", "timeout" if isinstance(e, httpx.TimeoutException) else "failed")
             results["gunter-dashboard:payments"] = "error"
 
     return results
@@ -1082,50 +1063,27 @@ def print_summary(
     print("=" * 70)
 
     print("\nAPIs (portal-published):")
-    for name, ok in apis.items():
-        status = "[OK]" if ok else "[FAIL]"
-        api_def = next((a for a in DEMO_APIS if a["name"] == name), {})
-        version = api_def.get("version", "?")
-        print(f"  {status} {name} v{version}")
+    print(f"  {sum(apis.values())}/{len(apis)} OK")
 
     print(f"\nPortal catalog: {portal_count} APIs visible")
 
     print("\nPlans:")
-    for slug, plan_id in plans.items():
-        plan_def = next((p for p in DEMO_PLANS if p["slug"] == slug), {})
-        rps = plan_def.get("rate_limit_per_second", "?")
-        if plan_id:
-            print(f"  [OK] {slug} ({rps} req/s, id: {plan_id[:8]}...)")
-        else:
-            print(f"  [--] {slug} ({rps} req/s)")
+    print(f"  {sum(map(bool, plans.values()))}/{len(plans)} with IDs")
 
     print("\nConsumers:")
-    for ext_id, consumer_id in consumers.items():
-        if consumer_id:
-            print(f"  [OK] {ext_id} (id: {consumer_id[:8]}...)")
-        else:
-            print(f"  [--] {ext_id}")
+    print(f"  {sum(map(bool, consumers.values()))}/{len(consumers)} with IDs")
 
     print("\nApplications:")
-    for name, app_id in apps.items():
-        app_def = next((a for a in DEMO_APPS if a["name"] == name), {})
-        expected = app_def.get("_status", "?")
-        if app_id:
-            print(f"  [OK] {name} (id: {app_id[:8]}...) \u2014 {expected}")
-        else:
-            print(f"  [--] {name} \u2014 skipped or already exists")
+    print(f"  {sum(map(bool, apps.values()))}/{len(apps)} with IDs")
 
     print("\nSubscriptions:")
-    for key, status in subs.items():
-        print(f"  [{status.upper():^8s}] {key}")
+    print(f"  {sum(s in ('failed', 'error') for s in subs.values())}/{len(subs)} failed")
 
     print("\nMetrics:")
-    print(f"  {metrics.get('ok', 0)} API calls generated for Grafana")
+    print(f"  {metrics.get('ok', 0)} successful calls, {metrics.get('errors', 0)} errors")
 
-    print("\n" + "=" * 70)
-    print("DEMO ACCESS MATRIX")
-    print("=" * 70)
-    print(f"""
+
+DEMO_GUIDE = f"""
 | Persona  | Tenant       | Role          | Demo Path                          |
 |----------|-------------|---------------|------------------------------------|
 | art3mis  | {DEMO_TENANT:<12s}| devops        | Portal: discover, search, test API |
@@ -1137,7 +1095,7 @@ Plans:       standard (10 rps), premium (50 rps, approval required)
 Consumers:   oasis-mobile-app (Petstore), gunter-analytics (Payments)
 Active App:  oasis-mobile (subscribed to petstore, standard plan)
 Pending App: gunter-dashboard (awaiting approval for payments, premium plan)
-""")
+"""
 
 
 # =============================================================================
@@ -1150,14 +1108,9 @@ def main() -> int:
     print("=" * 70)
     print("STOA Platform \u2014 Demo Data Seeder (CAB-1061)")
     print("=" * 70)
-    print(f"\nAPI URL:   {API_URL}")
-    print(f"Keycloak:  {KEYCLOAK_URL}")
-    print(f"Tenant:    {DEMO_TENANT}")
-    print(f"User:      {SEED_USER}")
 
     if not SEED_PASSWORD:
         print("\n[ERROR] ANORAK_PASSWORD environment variable is required.")
-        print("Usage: ANORAK_PASSWORD=<password> python scripts/seed-demo-data.py")
         return 1
 
     # Authenticate
@@ -1166,7 +1119,6 @@ def main() -> int:
     if not token:
         print("[ERROR] Authentication failed. Check credentials.")
         return 1
-    print("  [+] Authenticated as cpi-admin")
 
     client = create_client(token)
 
@@ -1221,14 +1173,12 @@ def main() -> int:
             return 0
         elif all_apis_ok:
             print("[WARNING] APIs created but portal visibility not confirmed.")
-            print("  Try: POST /v1/admin/catalog/sync to refresh portal cache.")
             return 0
         else:
             print("[WARNING] Some operations failed. Check logs above.")
             return 1
 
     except httpx.ConnectError:
-        print(f"\n[ERROR] Could not connect to {API_URL}")
         print("Make sure the Control-Plane API is running.")
         return 1
     finally:

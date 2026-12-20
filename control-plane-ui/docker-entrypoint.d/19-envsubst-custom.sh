@@ -27,10 +27,12 @@ window.__STOA_RUNTIME__ = {
 };
 EOF
 
-# 3. Cache-bust runtime-config.js URL in index.html
+# 3. Cache-bust runtime-config.js, theme-init.js and splash.css URLs in index.html
 #    index.html is served with Cache-Control: no-cache so browsers revalidate on every load.
 #    Replacing __RUNTIME_CFG_V__ with a fresh value on each pod boot forces any browser
 #    holding a stale /runtime-config.js (previously cached with immutable) to fetch the
-#    new URL and get the current config. Uses pod start time so the value changes on rollout.
+#    new URL and get the current config. theme-init.js and splash.css are unhashed and
+#    nginx caches .js and .css files as immutable, so they use the same token. Uses pod
+#    start time so the value changes on rollout.
 RUNTIME_CFG_V="$(date -u +%Y%m%d%H%M%S)"
 sed -i "s|__RUNTIME_CFG_V__|${RUNTIME_CFG_V}|g" /usr/share/nginx/html/index.html

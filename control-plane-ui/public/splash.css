@@ -1,0 +1,77 @@
+/* Splash screen shown until React mounts (removed in src/main.tsx). Loaded as a
+   file because the Content-Security-Policy in nginx.conf.template does not allow
+   inline styles (CAB-3151). */
+#stoa-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #f9fafb;
+  transition: opacity 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.dark #stoa-splash {
+  background: #171717;
+}
+#stoa-splash.hide {
+  opacity: 0;
+  pointer-events: none;
+}
+.stoa-sp-wrap {
+  animation: stoa-breathe 2.5s ease-in-out infinite;
+}
+.stoa-sp-svg {
+  animation: stoa-glow 2.5s ease-in-out infinite;
+}
+.stoa-sp-ring {
+  animation: stoa-ring 2.5s linear infinite;
+  transform-origin: 16px 16px;
+}
+.stoa-sp-d1 {
+  animation: stoa-dot 1.6s ease-in-out 0s infinite;
+}
+.stoa-sp-d2 {
+  animation: stoa-dot 1.6s ease-in-out 0.2s infinite;
+}
+.stoa-sp-d3 {
+  animation: stoa-dot 1.6s ease-in-out 0.4s infinite;
+}
+.stoa-sp-d4 {
+  animation: stoa-dot 1.6s ease-in-out 0.6s infinite;
+}
+@keyframes stoa-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+}
+@keyframes stoa-glow {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 10px rgba(5, 150, 105, 0.2));
+  }
+  50% {
+    filter: drop-shadow(0 0 28px rgba(5, 150, 105, 0.5));
+  }
+}
+@keyframes stoa-ring {
+  from {
+    transform: rotate(0);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes stoa-dot {
+  0%,
+  100% {
+    opacity: 0.4;
+  }
+  50% {
+    opacity: 1;
+  }
+}

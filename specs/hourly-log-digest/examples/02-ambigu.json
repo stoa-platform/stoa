@@ -1,0 +1,109 @@
+{
+  "cases": [
+    {
+      "id": "ambiguous-single-warning",
+      "input": {
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:10:00Z",
+        "extracts": [
+          {
+            "schema_version": 1,
+            "source_id": "synthetic-service-a",
+            "window_start": "2026-12-20T10:00:00Z",
+            "window_end": "2026-12-20T11:00:00Z",
+            "total_count": 800,
+            "warning_count": 1,
+            "error_count": 0,
+            "critical_count": 0
+          }
+        ]
+      },
+      "expected": {
+        "schema_version": 1,
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:10:00Z",
+        "status": "ok",
+        "classification": "ambigu",
+        "score": 10,
+        "flags": [
+          "HAS_WARNINGS"
+        ],
+        "duplicate_count": 0
+      }
+    },
+    {
+      "id": "ambiguous-isolated-error",
+      "input": {
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:10:00Z",
+        "extracts": [
+          {
+            "schema_version": 1,
+            "source_id": "synthetic-service-a",
+            "window_start": "2026-12-20T10:00:00Z",
+            "window_end": "2026-12-20T11:00:00Z",
+            "total_count": 800,
+            "warning_count": 0,
+            "error_count": 1,
+            "critical_count": 0
+          }
+        ]
+      },
+      "expected": {
+        "schema_version": 1,
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:10:00Z",
+        "status": "ok",
+        "classification": "ambigu",
+        "score": 25,
+        "flags": [
+          "HAS_ERRORS"
+        ],
+        "duplicate_count": 0
+      }
+    },
+    {
+      "id": "ambiguous-several-warnings-without-error",
+      "input": {
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:10:00Z",
+        "extracts": [
+          {
+            "schema_version": 1,
+            "source_id": "synthetic-service-a",
+            "window_start": "2026-12-20T10:00:00Z",
+            "window_end": "2026-12-20T11:00:00Z",
+            "total_count": 800,
+            "warning_count": 6,
+            "error_count": 0,
+            "critical_count": 0
+          }
+        ]
+      },
+      "expected": {
+        "schema_version": 1,
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:10:00Z",
+        "status": "ok",
+        "classification": "ambigu",
+        "score": 30,
+        "flags": [
+          "HAS_WARNINGS"
+        ],
+        "duplicate_count": 0
+      }
+    }
+  ]
+}

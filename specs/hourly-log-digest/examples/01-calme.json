@@ -1,0 +1,72 @@
+{
+  "cases": [
+    {
+      "id": "calm-activity-without-warnings",
+      "input": {
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:10:00Z",
+        "extracts": [
+          {
+            "schema_version": 1,
+            "source_id": "synthetic-service-a",
+            "window_start": "2026-12-20T10:00:00Z",
+            "window_end": "2026-12-20T11:00:00Z",
+            "total_count": 1200,
+            "warning_count": 0,
+            "error_count": 0,
+            "critical_count": 0
+          }
+        ]
+      },
+      "expected": {
+        "schema_version": 1,
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:10:00Z",
+        "status": "ok",
+        "classification": "calme",
+        "score": 0,
+        "flags": [],
+        "duplicate_count": 0
+      }
+    },
+    {
+      "id": "calm-empty-extract",
+      "input": {
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:10:00Z",
+        "extracts": [
+          {
+            "schema_version": 1,
+            "source_id": "synthetic-service-a",
+            "window_start": "2026-12-20T10:00:00Z",
+            "window_end": "2026-12-20T11:00:00Z",
+            "total_count": 0,
+            "warning_count": 0,
+            "error_count": 0,
+            "critical_count": 0
+          }
+        ]
+      },
+      "expected": {
+        "schema_version": 1,
+        "source_id": "synthetic-service-a",
+        "window_start": "2026-12-20T10:00:00Z",
+        "window_end": "2026-12-20T11:00:00Z",
+        "evaluated_at": "2026-12-20T11:10:00Z",
+        "status": "ok",
+        "classification": "calme",
+        "score": 0,
+        "flags": [
+          "EMPTY_EXTRACT"
+        ],
+        "duplicate_count": 0
+      }
+    }
+  ]
+}

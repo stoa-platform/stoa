@@ -11,26 +11,12 @@
 import { useState } from 'react';
 import { ArrowRightLeft, Copy, Check, AlertCircle, Loader2, Terminal } from 'lucide-react';
 import { consumersService } from '../../services/consumers';
+import { decodeJwtPayload } from '../../utils/jwt';
 
 interface TokenExchangePanelProps {
   tenantId: string;
   consumerId: string;
   consumerName: string;
-}
-
-interface DecodedClaims {
-  [key: string]: unknown;
-}
-
-function decodeJwtPayload(token: string): DecodedClaims | null {
-  try {
-    const parts = token.split('.');
-    if (parts.length !== 3) return null;
-    const payload = atob(parts[1].replace(/-/g, '+').replace(/_/g, '/'));
-    return JSON.parse(payload);
-  } catch {
-    return null;
-  }
 }
 
 export function TokenExchangePanel({ tenantId, consumerId }: TokenExchangePanelProps) {
@@ -39,7 +25,7 @@ export function TokenExchangePanel({ tenantId, consumerId }: TokenExchangePanelP
   const [scope, setScope] = useState('');
   const [exchangedToken, setExchangedToken] = useState<string | null>(null);
   const [expiresIn, setExpiresIn] = useState<number | null>(null);
-  const [decodedClaims, setDecodedClaims] = useState<DecodedClaims | null>(null);
+  const [decodedClaims, setDecodedClaims] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);

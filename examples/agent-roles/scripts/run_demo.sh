@@ -171,7 +171,7 @@ stage="génération des fixtures de démo"
 [[ "$show_mode" == 0 && "$preview_mode" == 0 ]] || stage="fixture generation"
 STOA_POC_BOOTSTRAP_SECRET="$(step openssl rand -hex 24)"
 if [[ "$preview_mode" == 1 ]]; then
-  mkdir -m 0755 -p "$STOA_POC_RUNTIME_DIR"
+  mkdir -m 0755 "$STOA_POC_RUNTIME_DIR"
   fixture_image="stoa-roles-demo-local/parent:${image_tag}"
   fixture_run=(
     docker
@@ -211,20 +211,20 @@ fi
 stage="vérification des compteurs amont"
 [[ "$show_mode" == 0 && "$preview_mode" == 0 ]] || stage="upstream mock check"
 stats="$(step docker compose exec -T upstream-mock python3 -c 'import sys; sys.stdout.write(open(sys.argv[1], encoding="utf-8").read())' /tmp/upstream_stats.json 2>/dev/null)"
-expected_refunds=2
-if [[ "$preview_mode" == 1 ]]; then
-  expected_refunds=1
-fi
 caller_auth_seen="$(printf '%s\n' "$stats" | step python3 -c '
 import json
 import sys
 
-expected_count = int(sys.argv[1])
+mode = sys.argv[1]
+expected_count = 1 if mode == "--preview" else 2
+# The base /mcp/poc gateway sets skill_instructions to None. The journal
+# demos require a gateway that also injects the signed skill context.
+expected_skill_calls = expected_count if mode in ("--show", "--preview") else 0
 expected = {
     "upstream_calls": expected_count,
     "refund_calls": expected_count,
     "valid_api_key_calls": expected_count,
-    "accepted_skill_context_calls": expected_count,
+    "accepted_skill_context_calls": expected_skill_calls,
     "caller_auth_headers_seen": 0,
     "fail_calls": 0,
     "forbidden_calls": 0,
@@ -234,11 +234,16 @@ expected = {
 try:
     actual = json.load(sys.stdin)
 except ValueError:
-    sys.exit(1)
-if actual != expected or type(actual["caller_auth_headers_seen"]) is not int:
-    sys.exit(1)
+    sys.exit("Invalid upstream counter JSON")
+if not isinstance(actual, dict) or actual.keys() != expected.keys():
+    sys.exit("Unexpected upstream counter schema")
+for key, count in expected.items():
+    if type(actual[key]) is not int:
+        sys.exit(f"Invalid upstream counter type for {key}")
+    if actual[key] != count:
+        sys.exit(f"Upstream counter {key}: expected {count}, got {actual[key]}")
 print(actual["caller_auth_headers_seen"])
-' "$expected_refunds")"
+' "${1:-}")"
 
 if [[ "$preview_mode" == 1 ]]; then
   stage="decision journal export"
@@ -267,7 +272,7 @@ elif [[ "$show_mode" == 1 ]]; then
   stage="show report verification"
   step python3 -B ./scripts/show_demo.py "$runtime_root/trace.json" "$show_export_dir" "$caller_auth_seen"
 else
-  printf '\nAmont        · 2 remboursements simulés authentifiés, 0 en-tête Authorization de l’appelant reçu\n'
+  printf "\nAmont        · 2 remboursements simulés authentifiés, 0 en-tête Authorization de l’appelant reçu\n"
   if [[ -n "${STOA_POC_DECISIONS_EXPORT_DIR:-}" ]]; then
     stage="export du journal de décisions"
     step bash ./scripts/export_decisions.sh "$STOA_POC_DECISIONS_EXPORT_DIR"

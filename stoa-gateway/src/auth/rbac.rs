@@ -190,9 +190,7 @@ impl RbacEnforcer {
         target_tenant: Option<&str>,
     ) -> Result<(), RbacError> {
         debug!(
-            user_id = %user.user_id,
             action = ?action,
-            target_tenant = ?target_tenant,
             "Checking RBAC authorization"
         );
 
@@ -239,12 +237,7 @@ impl RbacEnforcer {
         match &user.tenant_id {
             Some(user_tenant) if user_tenant == target_tenant => Ok(()),
             Some(user_tenant) => {
-                warn!(
-                    user_id = %user.user_id,
-                    user_tenant = %user_tenant,
-                    target_tenant = %target_tenant,
-                    "Tenant access denied"
-                );
+                warn!(outcome = "failure", "Tenant access denied");
                 Err(RbacError::TenantMismatch {
                     user_tenant: user_tenant.clone(),
                     target_tenant: target_tenant.to_string(),
@@ -282,8 +275,6 @@ impl RbacEnforcer {
             Some(role) if role_satisfies(role, required_role) => Ok(()),
             Some(role) => {
                 warn!(
-                    user_id = %user.user_id,
-                    user_role = ?role,
                     required_role = ?required_role,
                     "Insufficient role"
                 );

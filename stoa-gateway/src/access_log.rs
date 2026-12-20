@@ -1,8 +1,7 @@
 //! Structured Access Log Middleware
 //!
 //! Emits structured JSON access logs for every request via `tracing::info!`.
-//! Runs AFTER auth middleware so that tenant_id and consumer_id are available
-//! from request extensions.
+//! Uses verified tenant and client IDs for correlation alongside the request ID.
 //!
 //! Output target: `access_log` — can be filtered by Fluent Bit for shipping
 //! to OpenSearch's `stoa-logs-*` index.
@@ -62,10 +61,16 @@ fn resolve_span_id(response: &Response) -> String {
         .unwrap_or_else(|| "-".to_string())
 }
 
+// Keep the verified client ID unless it would disclose a subject or email address.
+fn log_consumer_id(identity: &crate::telemetry::VerifiedTelemetryIdentity) -> &str {
+    if identity.consumer_id == identity.user_id || identity.consumer_id.contains('@') {
+        ""
+    } else {
+        &identity.consumer_id
+    }
+}
+
 /// Access log middleware — emits structured JSON for each request.
-///
-/// Extracts tenant_id and consumer_id from request extensions (set by auth
-/// middleware) when available.
 pub async fn access_log_middleware(
     State(state): State<crate::state::AppState>,
     mut request: Request,
@@ -91,22 +96,16 @@ pub async fn access_log_middleware(
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
     let method = request.method().to_string();
-    let user_agent = request
-        .headers()
-        .get("user-agent")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("-")
-        .to_string();
 
     // Validate independently of middleware order. A client cannot inject an
     // extension or select the tenant through X-Tenant-ID or a log message.
     let identity = crate::telemetry::verified_request_identity(&state, request.headers()).await;
-    let (tenant_id, user_id, consumer_id) = match identity {
+    let (tenant_id, consumer_id) = match &identity {
         Some(identity) => {
             request.extensions_mut().insert(identity.clone());
-            (identity.tenant_id, identity.user_id, identity.consumer_id)
+            (identity.tenant_id.as_str(), log_consumer_id(identity))
         }
-        None => ("__platform__".to_string(), String::new(), String::new()),
+        None => ("__platform__", ""),
     };
 
     // Inject a shared LatencyTracker for downstream middlewares to record per-layer timings.
@@ -149,9 +148,7 @@ pub async fn access_log_middleware(
         duration_ms = format!("{:.2}", duration_ms),
         tenant_id = %tenant_id,
         verified_tenant_id = %tenant_id,
-        user_id = %user_id,
         consumer_id = %consumer_id,
-        user_agent = %user_agent,
         request_id = %request_id,
         trace_id = %trace_id,
         span_id = %span_id,
@@ -257,6 +254,20 @@ mod tests {
         assert_eq!(response_id(&response), "client-id");
     }
 
+    #[test]
+    fn logging_gw3_consumer_id_preserves_client_but_excludes_subject_and_email() {
+        let mut identity = crate::telemetry::VerifiedTelemetryIdentity {
+            tenant_id: "demo".into(),
+            user_id: "fake-private-subject".into(),
+            consumer_id: "demo-client".into(),
+        };
+        assert_eq!(log_consumer_id(&identity), "demo-client");
+        identity.consumer_id = identity.user_id.clone();
+        assert_eq!(log_consumer_id(&identity), "");
+        identity.consumer_id = "fake-private@example.invalid".into();
+        assert_eq!(log_consumer_id(&identity), "");
+    }
+
     #[tokio::test]
     async fn access_log_event_contains_request_id() {
         use crate::control_plane::tool_proxy::tests::LogBuffer;
@@ -270,13 +281,17 @@ mod tests {
             .with_writer(logs.clone())
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
-        let response = send_request("/api", None).await;
+        let response = send_request("/api?hint=fake-private", None).await;
         let event = serde_json::Deserializer::from_slice(&logs.0.lock())
             .into_iter::<serde_json::Value>()
             .map(|event| event.expect("JSON log"))
             .find(|event| event["target"] == "access_log")
             .expect("access log event");
         assert_eq!(event["fields"]["request_id"], response_id(&response));
+        assert_eq!(event["fields"]["consumer_id"], "");
+        assert!(event["fields"].get("user_id").is_none());
+        assert!(event["fields"].get("user_agent").is_none());
+        assert!(!event.to_string().contains("fake-private"));
     }
 
     #[tokio::test]

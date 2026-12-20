@@ -63,7 +63,7 @@ impl AuthState {
 /// Authenticated user extracted from JWT.
 ///
 /// This is injected into request extensions by the auth middleware.
-/// Custom Debug impl redacts raw_token to prevent cleartext credential logging.
+/// Debug output excludes personal claims and the raw token.
 #[derive(Clone)]
 pub struct AuthenticatedUser {
     /// User ID (from sub claim)
@@ -88,7 +88,7 @@ pub struct AuthenticatedUser {
 impl std::fmt::Debug for AuthenticatedUser {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AuthenticatedUser")
-            .field("user_id", &self.user_id)
+            .field("user_id", &"[REDACTED]")
             .field("username", &"[REDACTED]")
             .field("email", &"[REDACTED]")
             .field("tenant_id", &self.tenant_id)
@@ -214,7 +214,7 @@ pub async fn auth_middleware(
                 if matches!(e, JwtError::TenantRequired) {
                     return super::tenant::tenant_required();
                 }
-                warn!(error = %e, "JWT validation failed");
+                warn!("JWT validation failed");
                 match e {
                     JwtError::Expired => AuthError::unauthorized("Token expired"),
                     JwtError::InvalidIssuer { .. } => AuthError::unauthorized("Invalid issuer"),
@@ -227,11 +227,7 @@ pub async fn auth_middleware(
             let validated = ValidatedToken::new(token.to_string(), claims);
             let user = AuthenticatedUser::from_token(validated);
 
-            debug!(
-                user_id = %user.user_id,
-                tenant = ?user.tenant_id,
-                "User authenticated"
-            );
+            debug!(outcome = "success", "User authenticated");
 
             // Inject user into request extensions
             request.extensions_mut().insert(user);
@@ -325,7 +321,6 @@ pub async fn mcp_jwt_required(
             if matches!(e, JwtError::TenantRequired) {
                 return super::tenant::tenant_required().into_response();
             }
-            warn!(error = %e, "JWT validation failed on /mcp/* route");
             let msg = match e {
                 JwtError::Expired => "Token expired",
                 JwtError::InvalidIssuer { .. } => "Invalid issuer",
@@ -336,6 +331,7 @@ pub async fn mcp_jwt_required(
                 }
                 _ => "Invalid token",
             };
+            warn!(reason = msg, "JWT validation failed on /mcp/* route");
             return mcp_auth_challenge(
                 r#"Bearer error="invalid_token", resource_metadata="/.well-known/oauth-protected-resource""#,
                 msg,
@@ -345,11 +341,7 @@ pub async fn mcp_jwt_required(
 
     let validated = ValidatedToken::new(token.to_string(), claims);
     let user = AuthenticatedUser::from_token(validated);
-    debug!(
-        user_id = %user.user_id,
-        tenant = ?user.tenant_id,
-        "MCP request authenticated",
-    );
+    debug!(outcome = "success", "MCP request authenticated");
     request.extensions_mut().insert(user);
 
     next.run(request).await
@@ -494,8 +486,8 @@ pub async fn subscription_middleware(
         Some(azp) => azp.clone(),
         None => {
             warn!(
-                user_id = %user.user_id,
-                "Missing azp claim in JWT — subscription validation failed"
+                outcome = "failure",
+                "Subscription validation failed because the JWT lacks an azp claim"
             );
             return Err(AuthError::unauthorized("Missing azp claim in JWT"));
         }
@@ -506,19 +498,14 @@ pub async fn subscription_middleware(
         Ok(info) => {
             require_subscription_owner(&user, &info)?;
             debug!(
-                oauth_client_id = %azp,
                 api_id = %api_id,
-                subscription_id = %info.subscription_id,
-                security_profile = %info.security_profile,
                 "Subscription validated"
             );
             request.extensions_mut().insert(info);
         }
         Err(e) => {
             warn!(
-                oauth_client_id = %azp,
                 api_id = %api_id,
-                error = %e,
                 "Subscription validation failed"
             );
             return Err(AuthError::forbidden(&e.to_string()));

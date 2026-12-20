@@ -21,7 +21,6 @@ use axum::{
 use serde::Serialize;
 use tracing::{debug, instrument, warn};
 
-use crate::auth::middleware::AuthenticatedUser;
 use crate::auth::mtls::ClientCertInfo;
 use crate::auth::subscription::SubscriptionInfo;
 use crate::metrics;
@@ -135,7 +134,7 @@ pub async fn profile_enforcement_middleware(
         unknown => {
             // Unknown profile — log but allow (fail-open for forward compatibility)
             warn!(
-                security_profile = unknown,
+                security_profile = "unknown",
                 api_id = %sub_info.api_id,
                 "profile_enforcement: unknown security profile, allowing request"
             );
@@ -148,14 +147,8 @@ pub async fn profile_enforcement_middleware(
 /// Check that DPoP header is present.
 fn enforce_dpop(request: &Request<Body>, profile: &str) -> Result<(), ProfileEnforcementError> {
     if request.headers().get("DPoP").is_none() {
-        let user_id = request
-            .extensions()
-            .get::<AuthenticatedUser>()
-            .map(|u| u.user_id.as_str())
-            .unwrap_or("unknown");
         warn!(
             security_profile = profile,
-            user_id = user_id,
             "profile_enforcement: DPoP proof required but missing"
         );
         metrics::record_profile_enforcement("dpop_missing", profile);
@@ -167,14 +160,8 @@ fn enforce_dpop(request: &Request<Body>, profile: &str) -> Result<(), ProfileEnf
 /// Check that mTLS client certificate info is present in extensions.
 fn enforce_mtls(request: &Request<Body>, profile: &str) -> Result<(), ProfileEnforcementError> {
     if request.extensions().get::<ClientCertInfo>().is_none() {
-        let user_id = request
-            .extensions()
-            .get::<AuthenticatedUser>()
-            .map(|u| u.user_id.as_str())
-            .unwrap_or("unknown");
         warn!(
             security_profile = profile,
-            user_id = user_id,
             "profile_enforcement: mTLS client certificate required but missing"
         );
         metrics::record_profile_enforcement("mtls_missing", profile);
@@ -270,6 +257,37 @@ mod tests {
         Router::new()
             .route("/api/v1/data", get(|| async { "ok" }))
             .layer(axum::middleware::from_fn(profile_enforcement_middleware))
+    }
+
+    #[tokio::test]
+    async fn logging_gw3_profile_decisions_omit_user_and_credentials() {
+        use crate::control_plane::tool_proxy::tests::capture_logs;
+
+        let mut claims = sample_claims();
+        claims.sub = "fake-private-subject".into();
+        claims.preferred_username = Some("fake-private-name".into());
+        claims.email = Some("fake-private@example.invalid".into());
+        let validated = ValidatedToken::new("fake-private test value".into(), claims);
+        assert!(!format!("{validated:?}").contains("fake-private"));
+        let user = AuthenticatedUser::from_token(validated);
+        assert!(!format!("{user:?}").contains("fake-private"));
+
+        for (proof, status, message) in [
+            (true, 200, "fapi_baseline requirements met"),
+            (false, 403, "DPoP proof required but missing"),
+        ] {
+            let mut req = Request::get("/api/v1/data")
+                .extension(user.clone())
+                .extension(make_sub_info("fapi_baseline"));
+            if proof {
+                req = req.header("DPoP", "fake-private test proof");
+            }
+            let work = build_app().oneshot(req.body(Body::empty()).unwrap());
+            let (result, logs) = capture_logs(work).await;
+            assert_eq!(result.unwrap().status(), status);
+            assert!(logs.contains(message));
+            assert!(!logs.contains("fake-private"));
+        }
     }
 
     // ─── No subscription info → pass through ─────────────────────────────

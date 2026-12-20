@@ -1538,6 +1538,8 @@ pub fn init_all_metrics() {
     Lazy::force(&MCP_SSE_CONNECTIONS_ACTIVE);
     Lazy::force(&MCP_SESSIONS_ACTIVE);
     Lazy::force(&MCP_WS_IGNORED_IDENTITY_HEADERS_TOTAL);
+    Lazy::force(&MCP_WS_CONNECTIONS_ACTIVE);
+    Lazy::force(&WS_PROXY_CONNECTIONS_ACTIVE);
     Lazy::force(&RATE_LIMIT_HITS);
     Lazy::force(&RATE_LIMIT_BUCKETS);
     Lazy::force(&CIRCUIT_BREAKER_STATE);
@@ -2125,6 +2127,25 @@ mod tests {
     fn test_init_all_metrics_no_panic() {
         // Should not panic — forces all Lazy statics to initialize
         init_all_metrics();
+    }
+
+    #[test]
+    fn regression_cab3157_websocket_active_gauges_exist_before_traffic() {
+        for _ in 0..2 {
+            init_all_metrics();
+            let body = encode_metrics();
+            // Concurrent WebSocket tests can change the values in the global registry.
+            for name in [
+                "stoa_mcp_ws_connections_active",
+                "stoa_ws_proxy_connections_active",
+            ] {
+                let samples = body
+                    .lines()
+                    .filter(|line| line.split_whitespace().next() == Some(name))
+                    .count();
+                assert_eq!(samples, 1, "expected one sample for {name}");
+            }
+        }
     }
 
     #[test]

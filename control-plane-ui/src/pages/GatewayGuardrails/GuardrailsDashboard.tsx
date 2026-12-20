@@ -285,8 +285,8 @@ export function GuardrailsDashboard() {
       const nextConfig = await apiService.getGuardrailsConfig();
       setConfig(nextConfig);
       setConfigUnavailable(false);
-    } catch (reason) {
-      console.error('Failed to load guardrails config:', reason);
+    } catch {
+      console.error('Failed to load guardrails config');
       setConfig(null);
       setConfigUnavailable(true);
     } finally {
@@ -305,11 +305,7 @@ export function GuardrailsDashboard() {
       setMetrics(metricsResult.value);
       setMetricsUnavailable(false);
     } else {
-      const reason =
-        metricsResult.status === 'rejected'
-          ? metricsResult.reason
-          : 'Guardrails metrics response missing freshness fields';
-      console.error('Failed to load gateway aggregated metrics:', reason);
+      console.error('Failed to load gateway aggregated metrics');
       setMetrics(null);
       setMetricsUnavailable(true);
     }
@@ -317,7 +313,7 @@ export function GuardrailsDashboard() {
     if (eventsResult.status === 'fulfilled') {
       setEvents(eventsResult.value?.events ?? []);
     } else {
-      console.error('Failed to load guardrails events:', eventsResult.reason);
+      console.error('Failed to load guardrails events');
     }
 
     setLoading(false);

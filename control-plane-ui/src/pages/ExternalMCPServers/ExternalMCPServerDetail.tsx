@@ -88,7 +88,7 @@ export function ExternalMCPServerDetail() {
       setServer(data);
       setError(null);
     } catch (err: any) {
-      console.error('Failed to load server:', err);
+      console.error('Failed to load external MCP server');
       setError(err.message || 'Failed to load server');
     } finally {
       setLoading(false);

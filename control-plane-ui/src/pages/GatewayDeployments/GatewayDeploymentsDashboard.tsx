@@ -60,12 +60,12 @@ export function GatewayDeploymentsDashboard() {
         setDeployments(deploymentsResult.value.items);
         setTotal(deploymentsResult.value.total);
       } else {
-        console.error('Failed to load gateway deployments:', deploymentsResult.reason);
+        console.error('Failed to load gateway deployments');
       }
       if (summaryResult.status === 'fulfilled') {
         setSummary(summaryResult.value);
       } else {
-        console.error('Failed to load deployment summary:', summaryResult.reason);
+        console.error('Failed to load deployment summary');
       }
 
       if (deploymentsResult.status === 'rejected' && summaryResult.status === 'rejected') {

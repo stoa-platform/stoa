@@ -399,12 +399,12 @@ function PipelineTracesTab() {
     if (tracesResult.status === 'fulfilled') {
       setTraces(tracesResult.value.traces);
     } else {
-      console.error('Failed to load traces:', tracesResult.reason);
+      console.error('Failed to load traces');
     }
     if (statsResult.status === 'fulfilled') {
       setStats(statsResult.value);
     } else {
-      console.error('Failed to load trace stats:', statsResult.reason);
+      console.error('Failed to load trace stats');
     }
     setLoading(false);
   }, [activeEnvironment]);
@@ -600,8 +600,8 @@ function DeploymentHistoryTab() {
     try {
       const data = await apiService.getApis(tenantId);
       setApis(data);
-    } catch (err: unknown) {
-      console.error('Failed to load APIs:', err);
+    } catch {
+      console.error('Failed to load APIs');
     }
   }
 
@@ -615,7 +615,9 @@ function DeploymentHistoryTab() {
       // Load historical logs for completed deployments
       const deployment = deployments.find((d) => d.id === deploymentId);
       if (deployment && deployment.status !== 'in_progress' && deployment.status !== 'pending') {
-        loadHistoricalLogs(deploymentId).catch(console.error);
+        loadHistoricalLogs(deploymentId).catch(() => {
+          console.error('Failed to load deployment logs');
+        });
       }
     },
     [expandedId, deployments, loadHistoricalLogs]

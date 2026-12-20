@@ -186,12 +186,12 @@ export function ApiDeploymentsDashboard() {
       reloadingPage = currentPage > lastPage;
       if (reloadingPage) setCurrentPage(lastPage);
     } else {
-      console.error('Failed to load API deployments:', deploymentsResult.reason);
+      console.error('Failed to load API deployments');
     }
     if (summaryResult.status === 'fulfilled') {
       setSummary(summaryResult.value);
     } else {
-      console.error('Failed to load deployment summary:', summaryResult.reason);
+      console.error('Failed to load deployment summary');
     }
 
     if (deploymentsResult.status === 'rejected' && summaryResult.status === 'rejected') {

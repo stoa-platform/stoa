@@ -128,7 +128,7 @@ def map_aws_usage_plan_to_policy(plan: dict) -> dict:
         "type": "rate_limit",
         "gateway_type": "aws_apigateway",
         "config": {
-            "max_requests": int(rate_limit * 60),
+            "max_requests": round(rate_limit * 60),
             "window_seconds": 60,
             "burst_limit": burst_limit,
         },

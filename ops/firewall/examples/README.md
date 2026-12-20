@@ -3,8 +3,9 @@
 This directory contains example `nftables` role templates for use with
 `ops/firewall/apply-firewall.sh`.
 
-All templates use RFC 5737 documentation address ranges (`192.0.2.0/24`,
-`198.51.100.0/24`, `203.0.113.0/24`) and `.example.invalid` host placeholders.
+All templates use RFC 5737 documentation address ranges (TEST-NET-1
+192.0.2.0/24, TEST-NET-2 198.51.100.0/24 and TEST-NET-3 203.0.113.0/24) and
+`.example.invalid` host placeholders.
 Replace these values with environment-specific addresses in a local rules file
 before operator review.
 

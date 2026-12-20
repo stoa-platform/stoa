@@ -1,3 +1,6 @@
+// Copyright 2026 STOA Platform Authors
+// SPDX-License-Identifier: Apache-2.0
+
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { ErrorBoundary } from '@stoa/shared/components/ErrorBoundary';
@@ -9,7 +12,7 @@ function SyntheticRenderFailure({ error }: { error?: Error }) {
   return <span data-testid="healthy-child">Healthy child content</span>;
 }
 
-describe('Shared ErrorBoundary operational logging', () => {
+describe('regression/CAB-3097 shared ErrorBoundary operational logging', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.spyOn(console, 'error').mockImplementation(() => {});

@@ -229,6 +229,7 @@ func (w *WebMethodsAdapter) SyncRoutes(ctx context.Context, adminURL string, rou
 		}
 
 		// C.2: structured 409 handling.
+		operation := method
 		if status == http.StatusConflict {
 			if method == http.MethodPost {
 				// Re-list once to locate the conflicting API, then PUT.
@@ -273,19 +274,8 @@ func (w *WebMethodsAdapter) SyncRoutes(ctx context.Context, adminURL string, rou
 					)
 					continue
 				}
-				if retryStatus != http.StatusOK && retryStatus != http.StatusCreated {
-					detail := string(retryBody)
-					if len(detail) > 300 {
-						detail = detail[:300]
-					}
-					trackFailure(&result, &syncErrors,
-						route.DeploymentID, wmName,
-						fmt.Sprintf("webmethods 409→PUT fallback failed (%d): %s", retryStatus, detail),
-						fmt.Sprintf("409→PUT fallback failed (%d): %s", retryStatus, detail),
-					)
-					continue
-				}
-				// Fallback succeeded — rebind status/body and fall through.
+				// Report the final write through the same path as the initial write.
+				operation = "PUT fallback after POST 409"
 				status = retryStatus
 				respBody = retryBody
 			} else {
@@ -300,16 +290,18 @@ func (w *WebMethodsAdapter) SyncRoutes(ctx context.Context, adminURL string, rou
 		}
 
 		if status != http.StatusCreated && status != http.StatusOK {
-			log.Printf("webmethods: sync %s failed (%d): %s", wmName, status, string(respBody))
-			detail := string(respBody)
-			if len(detail) > 300 {
-				detail = detail[:300]
+			message := fmt.Sprintf("api sync %s failed (%d)", operation, status)
+			log.Printf("webmethods: %s: %s", wmName, message)
+			routeMessage := "webmethods " + message
+			// Preserve the known parser category without forwarding diagnostic text.
+			var failure struct {
+				Details string `json:"errorDetails"`
 			}
-			trackFailure(&result, &syncErrors,
-				route.DeploymentID, wmName,
-				fmt.Sprintf("webmethods api sync failed (%d): %s", status, detail),
-				fmt.Sprintf("%d — %s", status, detail),
-			)
+			if status == http.StatusInternalServerError && json.Unmarshal(respBody, &failure) == nil &&
+				strings.HasPrefix(failure.Details, "RefProperty ") {
+				routeMessage += " (RefProperty)"
+			}
+			trackFailure(&result, &syncErrors, route.DeploymentID, wmName, routeMessage, message)
 			continue
 		}
 
@@ -317,7 +309,7 @@ func (w *WebMethodsAdapter) SyncRoutes(ctx context.Context, adminURL string, rou
 		if apiID == "" {
 			apiID = parseCreateResponseID(respBody)
 			if apiID == "" {
-				log.Printf("webmethods: could not parse API ID from POST response for %s, skipping activation verify", wmName)
+				log.Printf("webmethods: POST (%d) for %s returned no API ID, skipping activation verify", status, wmName)
 			}
 		}
 

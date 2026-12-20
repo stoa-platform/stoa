@@ -5,8 +5,10 @@ Each service account inherits the user's RBAC roles and tenant isolation.
 """
 
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from ..auth.dependencies import User, get_current_user
 from ..services.keycloak_service import keycloak_service
@@ -17,10 +19,8 @@ router = APIRouter(prefix="/v1/service-accounts", tags=["Service Accounts"])
 # Schemas
 class ServiceAccountCreate(BaseModel):
     """Request to create a new service account"""
-    name: str = Field(
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)] = Field(
         ...,
-        min_length=1,
-        max_length=50,
         description="Name for the service account (e.g., 'claude-desktop', 'cursor-ide')"
     )
     description: str | None = Field(

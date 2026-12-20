@@ -210,21 +210,22 @@ impl HopDetector {
                 continue;
             };
 
-            // Try to match to an existing hop by name
-            let mut matched = false;
-            for hop in hops.iter_mut() {
-                let hop_lower = hop.name.to_lowercase();
-                if hop_lower.contains(&metric_name.to_lowercase())
-                    || metric_name.to_lowercase().contains(&hop_lower)
-                {
-                    hop.latency_ms = Some(duration_ms);
-                    matched = true;
-                    break;
-                }
-            }
+            // Try to match to an existing hop by name, preferring an exact case-insensitive match
+            let metric_lower = metric_name.to_lowercase();
+            let matched_idx = hops
+                .iter()
+                .position(|hop| hop.name.to_lowercase() == metric_lower)
+                .or_else(|| {
+                    hops.iter().position(|hop| {
+                        let hop_lower = hop.name.to_lowercase();
+                        hop_lower.contains(&metric_lower) || metric_lower.contains(&hop_lower)
+                    })
+                });
 
-            // If no match, add as a new hop with the timing data
-            if !matched {
+            if let Some(idx) = matched_idx {
+                hops[idx].latency_ms = Some(duration_ms);
+            } else {
+                // If no match, add as a new hop with the timing data
                 hops.push(Hop {
                     name: metric_name.to_string(),
                     address: None,
@@ -334,6 +335,55 @@ mod tests {
         let chain = HopDetector::detect(&headers);
         assert_eq!(chain.hops.len(), 1);
         assert_eq!(chain.hops[0].latency_ms, Some(5.2));
+    }
+
+    #[test]
+    fn regression_cab3165_server_timing_prefers_exact_hop_match() {
+        // Exact match later in the chain wins over earlier substring match
+        let chain = HopDetector::detect(&HopHeaders {
+            via: Some("1.1 edge-cache, 1.1 cache".to_string()),
+            server_timing: Some("cache;dur=12".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(chain.hops.len(), 2);
+        assert_eq!(chain.hops[0].name, "edge-cache");
+        assert_eq!(chain.hops[0].latency_ms, None);
+        assert_eq!(chain.hops[1].name, "cache");
+        assert_eq!(chain.hops[1].latency_ms, Some(12.0));
+
+        // Exact match is case-insensitive
+        let chain = HopDetector::detect(&HopHeaders {
+            via: Some("1.1 Edge-Cache, 1.1 Cache".to_string()),
+            server_timing: Some("CACHE;dur=12".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(chain.hops.len(), 2);
+        assert_eq!(chain.hops[0].name, "Edge-Cache");
+        assert_eq!(chain.hops[0].latency_ms, None);
+        assert_eq!(chain.hops[1].name, "Cache");
+        assert_eq!(chain.hops[1].latency_ms, Some(12.0));
+
+        // Exact match earlier in the chain still attaches to exact hop
+        let chain = HopDetector::detect(&HopHeaders {
+            via: Some("1.1 cache, 1.1 edge-cache".to_string()),
+            server_timing: Some("cache;dur=12".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(chain.hops.len(), 2);
+        assert_eq!(chain.hops[0].name, "cache");
+        assert_eq!(chain.hops[0].latency_ms, Some(12.0));
+        assert_eq!(chain.hops[1].name, "edge-cache");
+        assert_eq!(chain.hops[1].latency_ms, None);
+
+        // Falls back to partial substring match when no exact match exists
+        let chain = HopDetector::detect(&HopHeaders {
+            via: Some("1.1 edge-cache".to_string()),
+            server_timing: Some("cache;dur=12".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(chain.hops.len(), 1);
+        assert_eq!(chain.hops[0].name, "edge-cache");
+        assert_eq!(chain.hops[0].latency_ms, Some(12.0));
     }
 
     #[test]

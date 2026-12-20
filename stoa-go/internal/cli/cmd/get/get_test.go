@@ -3,7 +3,21 @@
 package get
 
 import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/stoa-platform/stoa-go/pkg/config"
+	"github.com/stoa-platform/stoa-go/pkg/types"
 )
 
 func TestNewGetCmd_HasAllSubcommands(t *testing.T) {
@@ -20,6 +34,7 @@ func TestNewGetCmd_HasAllSubcommands(t *testing.T) {
 		"environments",
 		"plans",
 		"webhooks",
+		"mcpservers",
 	}
 
 	commands := make(map[string]bool)
@@ -132,5 +147,127 @@ func TestGetWebhooksCmd_Aliases(t *testing.T) {
 	}
 	if !aliases["wh"] {
 		t.Error("webhooks command missing 'wh' alias")
+	}
+}
+
+func TestRegressionCAB3146GetMCPServersCommandRegistration(t *testing.T) {
+	root := NewGetCmd()
+	for _, name := range []string{"mcpservers", "mcpserver", "mcp"} {
+		cmd, _, err := root.Find([]string{name})
+		if err != nil || cmd.Use != "mcpservers" {
+			t.Errorf("get %s did not resolve to mcpservers (err = %v)", name, err)
+		}
+	}
+}
+
+func runGetMCPServers(t *testing.T, serverURL string, args ...string) (string, error) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("STOA_API_KEY", "test-token")
+	cfg := config.Config{CurrentContext: "test"}
+	cfg.SetContext("test", serverURL, "test-tenant")
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The shared output printer writes directly to stdout.
+	out, err := os.CreateTemp(home, "stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	stdout, format := os.Stdout, outputFormat
+	defer func() { os.Stdout, outputFormat = stdout, format }()
+	os.Stdout = out
+	cmd := NewGetCmd()
+	cmd.SilenceUsage = true
+	cmd.SilenceErrors = true
+	cmd.SetArgs(args)
+	cmdErr := cmd.Execute()
+	data, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data), cmdErr
+}
+
+func TestRegressionCAB3146GetMCPServersOutput(t *testing.T) {
+	servers := []types.MCPServerSummary{
+		{ID: "srv-1", Name: "pets", DisplayName: "Pet Store", Category: "platform", Status: "active", ToolCount: 3},
+		{ID: "srv-2", Name: "books", DisplayName: "Books", Category: "catalog", Status: "inactive"},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/admin/mcp/servers" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(types.MCPServerListResponse{Servers: servers, TotalCount: len(servers)})
+	}))
+	defer server.Close()
+
+	t.Run("table", func(t *testing.T) {
+		out, err := runGetMCPServers(t, server.URL, "mcpservers")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "ID NAME DISPLAY NAME CATEGORY STATUS TOOLS srv-1 pets Pet Store platform active 3 srv-2 books Books catalog inactive 0"
+		if got := strings.Join(strings.Fields(out), " "); got != want {
+			t.Errorf("unexpected table:\n%s", out)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		decode func([]byte, any) error
+	}{
+		{"json", []string{"mcpserver", "--output", "json"}, json.Unmarshal},
+		{"yaml", []string{"mcp", "-o", "yaml"}, yaml.Unmarshal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := runGetMCPServers(t, server.URL, tc.args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []types.MCPServerSummary
+			if err := tc.decode([]byte(out), &got); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, servers) {
+				t.Errorf("servers = %+v, want %+v", got, servers)
+			}
+		})
+	}
+}
+
+func TestRegressionCAB3146GetMCPServersEmptyList(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"servers":[],"total_count":0}`)
+	}))
+	defer server.Close()
+	out, err := runGetMCPServers(t, server.URL, "mcpservers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "No MCP servers found.\n" {
+		t.Errorf("unexpected empty list output: %q", out)
+	}
+}
+
+func TestRegressionCAB3146GetMCPServersErrors(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	_, err := runGetMCPServers(t, server.URL, "mcpservers")
+	server.Close()
+	if err == nil || !strings.Contains(err.Error(), "failed to list MCP servers: API error (503): unavailable") {
+		t.Errorf("unexpected HTTP error: %v", err)
+	}
+
+	_, err = runGetMCPServers(t, server.URL, "mcpservers")
+	var requestErr *url.Error
+	if !errors.As(err, &requestErr) || !strings.Contains(err.Error(), "failed to list MCP servers") {
+		t.Errorf("expected a wrapped network error, got %v", err)
 	}
 }

@@ -24,7 +24,6 @@ Environment Variables:
 
 import os
 import sys
-import json
 import logging
 from dataclasses import dataclass
 from typing import Optional
@@ -114,6 +113,14 @@ handler.setFormatter(ColoredFormatter("%(levelname)s %(message)s"))
 logger.addHandler(handler)
 
 
+def describe_request_error(error: RequestException) -> str:
+    """Return the HTTP status or exception type; the exception text holds URL and body."""
+    response = getattr(error, "response", None)
+    if response is not None:
+        return f"HTTP {response.status_code}"
+    return type(error).__name__
+
+
 # =============================================================================
 # Keycloak Client
 # =============================================================================
@@ -150,11 +157,11 @@ class KeycloakAdmin:
                 return False
 
             self.session.headers.update({"Authorization": f"Bearer {self.token}"})
-            logger.success(f"Authenticated as {self.config.admin_user}")
+            logger.success("Authenticating with Keycloak admin API: ok")
             return True
 
         except RequestException as e:
-            logger.error(f"Authentication failed: {e}")
+            logger.error(f"Authenticating with Keycloak admin API: failed ({describe_request_error(e)})")
             return False
 
     def get_client_by_id(self, client_id: str) -> Optional[dict]:
@@ -167,7 +174,7 @@ class KeycloakAdmin:
             clients = response.json()
             return clients[0] if clients else None
         except RequestException as e:
-            logger.error(f"Failed to get client {client_id}: {e}")
+            logger.error(f"Looking up client {client_id}: failed ({describe_request_error(e)})")
             return None
 
     def get_dedicated_scope(self, client_id: str, client_uuid: str) -> Optional[dict]:
@@ -185,7 +192,7 @@ class KeycloakAdmin:
                     return scope
             return None
         except RequestException as e:
-            logger.error(f"Failed to get dedicated scope for {client_id}: {e}")
+            logger.error(f"Reading client scopes for {client_id}: failed ({describe_request_error(e)})")
             return None
 
     def get_scope_mappers(self, scope_id: str) -> list[dict]:
@@ -197,7 +204,7 @@ class KeycloakAdmin:
             response.raise_for_status()
             return response.json()
         except RequestException as e:
-            logger.error(f"Failed to get scope mappers: {e}")
+            logger.error(f"Reading scope mappers: failed ({describe_request_error(e)})")
             return []
 
     def get_client_mappers(self, client_uuid: str) -> list[dict]:
@@ -209,7 +216,7 @@ class KeycloakAdmin:
             response.raise_for_status()
             return response.json()
         except RequestException as e:
-            logger.error(f"Failed to get client mappers: {e}")
+            logger.error(f"Reading client mappers: failed ({describe_request_error(e)})")
             return []
 
     def create_scope_mapper(self, scope_id: str, mapper: dict) -> bool:
@@ -222,9 +229,7 @@ class KeycloakAdmin:
             response.raise_for_status()
             return True
         except RequestException as e:
-            logger.error(f"Failed to create scope mapper: {e}")
-            if hasattr(e, "response") and e.response is not None:
-                logger.error(f"Response: {e.response.text}")
+            logger.error(f"Creating scope mapper: failed ({describe_request_error(e)})")
             return False
 
     def create_client_mapper(self, client_uuid: str, mapper: dict) -> bool:
@@ -237,9 +242,7 @@ class KeycloakAdmin:
             response.raise_for_status()
             return True
         except RequestException as e:
-            logger.error(f"Failed to create client mapper: {e}")
-            if hasattr(e, "response") and e.response is not None:
-                logger.error(f"Response: {e.response.text}")
+            logger.error(f"Creating client mapper: failed ({describe_request_error(e)})")
             return False
 
 
@@ -276,7 +279,7 @@ def configure_audience_mappers(config: Config) -> tuple[int, int, int]:
     }
 
     logger.info(f"Target Resource Server: {config.resource_server_id}")
-    logger.info(f"Mapper configuration:\n{json.dumps(mapper_config, indent=2)}")
+    logger.info(f"Mapper: {mapper_name} (oidc-audience-mapper, access token claim only)")
 
     configured = 0
     skipped = 0
@@ -354,7 +357,7 @@ def print_verification_instructions(config: Config):
 To verify the configuration, obtain a token and decode it:
 
 \033[0;34m# Get a token (example with password grant for testing)\033[0m
-TOKEN=$(curl -s -X POST '{config.keycloak_url}/realms/{config.realm}/protocol/openid-connect/token' \\
+TOKEN=$(curl -s -X POST "$KEYCLOAK_URL/realms/{config.realm}/protocol/openid-connect/token" \\
     -d 'grant_type=password' \\
     -d 'client_id=control-plane-ui' \\
     -d 'username=<user>' \\
@@ -368,7 +371,7 @@ echo $TOKEN | cut -d. -f2 | base64 -d 2>/dev/null | jq '{{aud, azp, iss}}'
 {{
   "aud": "{config.resource_server_id}",    \033[0;32m<-- Should be the API\033[0m
   "azp": "control-plane-ui",               \033[0;32m<-- Should be the client\033[0m
-  "iss": "{config.keycloak_url}/realms/{config.realm}"
+  "iss": "$KEYCLOAK_URL/realms/{config.realm}"
 }}
 """)
 
@@ -381,7 +384,6 @@ def main():
         logger.error(str(e))
         sys.exit(1)
 
-    logger.info(f"Keycloak URL: {config.keycloak_url}")
     logger.info(f"Realm: {config.realm}")
     logger.info(f"Clients to configure: {', '.join(config.clients_to_configure)}")
 

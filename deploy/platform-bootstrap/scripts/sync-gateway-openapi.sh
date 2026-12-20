@@ -60,8 +60,6 @@ TEMP_DIR=$(mktemp -d)
 trap "rm -rf $TEMP_DIR" EXIT
 
 log_step "OpenAPI Contract Sync: ${API_NAME} v${API_VERSION}"
-log_info "Backend: ${BACKEND_URL}"
-log_info "Gateway: ${GATEWAY_URL}"
 [[ "$DRY_RUN" == "true" ]] && log_warn "DRY RUN MODE - No changes will be applied"
 
 # =============================================================================
@@ -73,8 +71,10 @@ log_step "Fetching OpenAPI specification from backend"
 SPEC_FILE="${TEMP_DIR}/openapi.json"
 SPEC_30_FILE="${TEMP_DIR}/openapi-3.0.json"
 
-if ! curl -sf "${BACKEND_URL}/openapi.json" -o "${SPEC_FILE}"; then
-    log_error "Failed to fetch OpenAPI spec from ${BACKEND_URL}/openapi.json"
+SPEC_FETCH_RC=0
+curl -sf "${BACKEND_URL}/openapi.json" -o "${SPEC_FILE}" || SPEC_FETCH_RC=$?
+if [[ "$SPEC_FETCH_RC" -ne 0 ]]; then
+    log_error "Fetching OpenAPI spec (route /openapi.json): failed (curl exit ${SPEC_FETCH_RC})"
     exit 1
 fi
 
@@ -139,8 +139,8 @@ API_ID=$(echo "$API_RESPONSE" | jq -r --arg name "$API_NAME" --arg ver "$API_VER
 
 if [[ -z "$API_ID" || "$API_ID" == "null" ]]; then
     log_error "API '${API_NAME}' v${API_VERSION} not found on Gateway"
-    log_info "Available APIs:"
-    echo "$API_RESPONSE" | jq -r '.apiResponse[]? | "\(.api.apiName) v\(.api.apiVersion) (ID: \(.api.id))"'
+    API_COUNT=$(echo "$API_RESPONSE" | jq '[.apiResponse[]?] | length')
+    log_info "Gateway API catalog lists ${API_COUNT} APIs"
     exit 1
 fi
 
@@ -216,8 +216,7 @@ if echo "$UPDATE_RESPONSE" | jq -e '.apiResponse.api.id' > /dev/null 2>&1; then
     UPDATED_RESOURCES=$(echo "$UPDATE_RESPONSE" | jq '.apiResponse.api.apiDefinition.resources | length // 0')
     log_success "API updated successfully (${UPDATED_RESOURCES} resources)"
 else
-    log_error "Failed to update API"
-    echo "$UPDATE_RESPONSE" | jq . 2>/dev/null || echo "$UPDATE_RESPONSE"
+    log_error "Uploading OpenAPI specification: failed (response has no API id)"
     exit 1
 fi
 
@@ -234,8 +233,7 @@ ACTIVATE_RESPONSE=$(curl -sf -X PUT -u "${GATEWAY_USER}:${GATEWAY_PASSWORD}" \
 if echo "$ACTIVATE_RESPONSE" | jq -e '.apiResponse.api.isActive' | grep -q true; then
     log_success "API reactivated"
 else
-    log_error "Failed to reactivate API"
-    echo "$ACTIVATE_RESPONSE" | jq . 2>/dev/null || echo "$ACTIVATE_RESPONSE"
+    log_error "Reactivating API: failed (response does not report isActive=true)"
     exit 1
 fi
 
@@ -369,7 +367,7 @@ fi
 echo ""
 echo "========================================="
 echo -e "${GREEN}Policies Applied:${NC}"
-echo -e "  - JWT Authentication: ${KEYCLOAK_ISSUER}"
+echo -e "  - JWT Authentication: issuer from KEYCLOAK_ISSUER"
 echo -e "  - Audience: ${API_AUDIENCE}"
 echo -e "  - Backend Passthrough: ${BACKEND_PASSTHROUGH}"
 echo "========================================="

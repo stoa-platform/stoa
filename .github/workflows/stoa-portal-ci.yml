@@ -127,6 +127,7 @@ jobs:
   promote-to-prod:
     needs: [docker, deploy, smoke-test]
     if: >-
+      github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' ||
        (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'dev')) &&
       needs.smoke-test.result == 'success' &&

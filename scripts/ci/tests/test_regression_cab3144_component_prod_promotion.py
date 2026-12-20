@@ -69,7 +69,12 @@ def test_regression_cab3144_job_graph(jobs):
 def test_regression_cab3144_prod_gate(jobs):
     assert PROMOTE["environment"]["name"] == "${{ inputs.environment }}"
     assert " ".join(jobs["promote-to-prod"]["if"].split()) == (
+        "github.ref == 'refs/heads/main' && "
         "(github.event_name == 'push' || "
         "(github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'dev')) && "
         "needs.smoke-test.result == 'success' && vars.GITOPS_DEPLOY_ENABLED == 'true'"
     )
+
+
+def test_regression_cab3144_main_branch_only(jobs):
+    assert jobs["promote-to-prod"]["if"].startswith("github.ref == 'refs/heads/main' &&")

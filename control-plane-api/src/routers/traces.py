@@ -10,6 +10,7 @@ CAB-2028: All read endpoints require JWT auth with tenant isolation.
 import logging
 import os
 import random
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -60,7 +61,7 @@ class AISessionIngestRequest(BaseModel):
     git_branch: str | None = None
     git_author: str | None = None
     total_duration_ms: int | None = None
-    status: str = Field("success", description="success or failed")
+    status: Literal["success", "failed"] = Field("success", description="success or failed")
     steps: list[AISessionStep] = Field(default_factory=list)
     metadata: dict | None = Field(None, description="AI-specific: tokens, cost, model, turns, etc.")
 

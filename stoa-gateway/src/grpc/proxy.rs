@@ -14,6 +14,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
+use std::time::Instant;
 use tracing::{info, warn};
 
 use crate::metrics;
@@ -116,6 +117,7 @@ pub async fn grpc_proxy(
     }
 
     // Send the request
+    let started = Instant::now();
     match req.send().await {
         Ok(response) => {
             let status = response.status();
@@ -131,24 +133,28 @@ pub async fn grpc_proxy(
             let success = status.is_success() && grpc_status == 0;
             metrics::track_grpc_proxy_response(&route_id, success);
 
-            if grpc_status != 0 {
-                let grpc_message = resp_headers
-                    .get("grpc-message")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("Unknown gRPC error");
+            if !success {
                 info!(
+                    operation = "grpc_proxy",
                     route_id = %route_id,
+                    status = status.as_u16(),
                     grpc_status = grpc_status,
-                    grpc_message = %grpc_message,
-                    "gRPC backend returned error"
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "Upstream returned error status"
                 );
             }
 
             // Forward the response body
             let resp_body = match response.bytes().await {
                 Ok(b) => b,
-                Err(e) => {
-                    warn!(error = %e, "Failed to read gRPC response body");
+                Err(_) => {
+                    warn!(
+                        operation = "grpc_proxy",
+                        route_id = %route_id,
+                        status = status.as_u16(),
+                        duration_ms = started.elapsed().as_millis() as u64,
+                        "Upstream response unreadable"
+                    );
                     return grpc_error(
                         StatusCode::BAD_GATEWAY,
                         14,
@@ -179,9 +185,10 @@ pub async fn grpc_proxy(
         }
         Err(e) => {
             warn!(
+                operation = "grpc_proxy",
                 route_id = %route_id,
-                error = %e,
-                "gRPC proxy request failed"
+                duration_ms = started.elapsed().as_millis() as u64,
+                "Upstream request failed"
             );
             metrics::track_grpc_proxy_response(&route_id, false);
             grpc_error(
@@ -296,6 +303,43 @@ mod tests {
                 .unwrap(),
             "application/grpc"
         );
+    }
+
+    #[tokio::test]
+    async fn logging_gw1_grpc_failures_keep_operation_status_duration() {
+        use crate::control_plane::tool_proxy::tests::{assert_timed, capture_logs, closed_url};
+        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let reply = ResponseTemplate::new(200).insert_header("grpc-status", "13");
+        let reply = reply.insert_header("grpc-message", "remote-msg-marker");
+        Mock::given(any()).respond_with(reply).mount(&server).await;
+        let state = AppState::new(crate::config::Config {
+            grpc_proxy_enabled: true,
+            ..Default::default()
+        });
+        for (id, backend_url) in [("up", server.uri()), ("down", closed_url())] {
+            let route = serde_json::json!({"id": id, "name": id, "tenant_id": "acme", "path_prefix": "/",
+                "backend_url": backend_url, "methods": ["POST"], "spec_hash": "1", "activated": true});
+            let route = serde_json::from_value(route).unwrap();
+            state.route_registry.upsert(route);
+        }
+        let token = HeaderValue::from_static("Bearer synthetic");
+        let headers = HeaderMap::from_iter([(axum::http::header::AUTHORIZATION, token)]);
+        let call = |id: &str| {
+            let path = Path((id.to_string(), "pkg.Svc/Call".to_string()));
+            grpc_proxy(State(state.clone()), path, headers.clone(), Body::empty())
+        };
+
+        let ((up, _), logs) = capture_logs(async { (call("up").await, call("down").await) }).await;
+
+        // The wire response keeps the gRPC message; the events do not.
+        assert_eq!(up.headers()["grpc-message"], "remote-msg-marker");
+        assert!(!logs.contains("remote-msg-marker"), "{logs}");
+        let expected = r#"
+        INFO Upstream returned error status operation="grpc_proxy" route_id=up status=200 grpc_status=13
+        WARN Upstream request failed operation="grpc_proxy" route_id=down
+        "#;
+        assert_timed(&logs, expected);
     }
 
     #[test]

@@ -483,8 +483,10 @@ impl ToolProxyClient {
         let url = format!("{}/v1/mcp/tools", self.base_url);
         debug!(url = %url, "Discovering tools (unauthenticated)");
 
+        let (operation, started) = ("discover_tools", Instant::now());
         let resp = self.client.get(&url).send().await.map_err(|e| {
-            warn!(error = %e, "Failed to reach Control Plane");
+            let duration_ms = started.elapsed().as_millis() as u64;
+            warn!(operation, duration_ms, "Control plane request failed");
             e.to_string()
         })?;
 
@@ -520,6 +522,7 @@ impl ToolProxyClient {
             );
             debug!(url = %url, tenant_id, "Discovering UAC-generated tools (internal, API key)");
 
+            let started = Instant::now();
             let resp = self
                 .client
                 .get(&url)
@@ -527,7 +530,7 @@ impl ToolProxyClient {
                 .send()
                 .await
                 .map_err(|e| {
-                    warn!(tenant_id, error = %e, "Failed to discover generated tools (internal)");
+                    log_generated_discovery_failure(tenant_id, started);
                     e.to_string()
                 })?;
 
@@ -564,8 +567,9 @@ impl ToolProxyClient {
             }
         }
 
+        let started = Instant::now();
         let resp = req.send().await.map_err(|e| {
-            warn!(tenant_id, error = %e, "Failed to discover generated tools");
+            log_generated_discovery_failure(tenant_id, started);
             e.to_string()
         })?;
 
@@ -704,6 +708,7 @@ impl ToolProxyClient {
 
         let payload = serde_json::json!({ "name": tool, "arguments": args });
 
+        let (operation, started) = ("call_tool", Instant::now());
         let resp = self
             .client
             .post(&url)
@@ -713,22 +718,39 @@ impl ToolProxyClient {
             .send()
             .await
             .map_err(|e| {
-                error!(tool, error = %e, "Control Plane request failed");
+                let duration_ms = started.elapsed().as_millis() as u64;
+                error!(operation, tool, duration_ms, "Control plane request failed");
                 e.to_string()
             })?;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
-            error!(tool, status, body = %body, "Control Plane returned error");
+            let duration_ms = started.elapsed().as_millis() as u64;
+            error!(
+                operation,
+                tool, status, duration_ms, "Control plane returned error status"
+            );
             return Err(format!("CP error {}: {}", status, body));
         }
 
         resp.json().await.map_err(|e| {
-            error!(tool, error = %e, "Failed to parse Control Plane response");
+            let duration_ms = started.elapsed().as_millis() as u64;
+            error!(
+                operation,
+                tool, duration_ms, "Control plane response unreadable"
+            );
             e.to_string()
         })
     }
+}
+
+fn log_generated_discovery_failure(tenant_id: &str, started: Instant) {
+    let duration_ms = started.elapsed().as_millis() as u64;
+    warn!(
+        operation = "discover_generated_tools",
+        tenant_id, duration_ms, "Control plane request failed"
+    );
 }
 
 #[cfg(test)]
@@ -1643,6 +1665,74 @@ pub(crate) mod tests {
         fn make_writer(&'a self) -> Self::Writer {
             self.clone()
         }
+    }
+
+    /// Run `work` under a local subscriber; return its output and the log, one event per line.
+    pub(crate) async fn capture_logs<T>(work: impl std::future::Future<Output = T>) -> (T, String) {
+        // A parallel test may register the same callsites without a subscriber.
+        let _quiet = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+        let logs = LogBuffer::default();
+        let fmt = tracing_subscriber::fmt().with_ansi(false).without_time();
+        let fmt = fmt.with_target(false).with_max_level(tracing::Level::TRACE);
+        let subscriber = fmt.with_writer(logs.clone()).finish();
+        let output = tracing::instrument::WithSubscriber::with_subscriber(work, subscriber).await;
+        let raw = logs.0.lock().clone();
+        (output, String::from_utf8(raw).unwrap())
+    }
+
+    /// Base URL of a local port with no listener.
+    pub(crate) fn closed_url() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    }
+
+    /// Assert the events ending with an integer `duration_ms`, without it, are exactly `expected`.
+    pub(crate) fn assert_timed(logs: &str, expected: &str) {
+        let timed: Vec<&str> = logs
+            .lines()
+            .filter_map(|line| line.trim().rsplit_once(" duration_ms="))
+            .filter_map(|(event, ms)| ms.parse::<u64>().is_ok().then_some(event))
+            .collect();
+        let expected: Vec<&str> = expected.trim().lines().map(str::trim).collect();
+        assert_eq!(timed, expected, "{logs}");
+    }
+
+    #[tokio::test]
+    async fn logging_gw1_control_plane_failures_keep_operation_status_duration() {
+        let server = MockServer::start().await;
+        for (tool, status) in [("fail", 502), ("garbled", 200)] {
+            let reply = ResponseTemplate::new(status).set_body_string("remote-body-marker");
+            let invoke = path(format!("/v1/mcp/tools/{tool}/invoke"));
+            Mock::given(invoke).respond_with(reply).mount(&server).await;
+        }
+        let up = ToolProxyClient::new(&server.uri(), None);
+        let down = ToolProxyClient::new(&closed_url(), None);
+        let (ctx, args) = (make_tool_context(), serde_json::json!({}));
+
+        let (errors, logs) = capture_logs(async {
+            [
+                up.call_tool("fail", args.clone(), &ctx).await.unwrap_err(),
+                up.call_tool("garbled", args.clone(), &ctx)
+                    .await
+                    .unwrap_err(),
+                down.call_tool("lost", args, &ctx).await.unwrap_err(),
+                down.discover_tools().await.unwrap_err(),
+                down.discover_generated_tools("acme").await.unwrap_err(),
+            ]
+        })
+        .await;
+
+        // The returned error is unchanged; only the technical events lose the body.
+        assert_eq!(errors[0], "CP error 502: remote-body-marker");
+        assert!(!logs.contains("remote-body-marker"), "{logs}");
+        let expected = r#"
+        ERROR Control plane returned error status operation="call_tool" tool="fail" status=502
+        ERROR Control plane response unreadable operation="call_tool" tool="garbled"
+        ERROR Control plane request failed operation="call_tool" tool="lost"
+        WARN Control plane request failed operation="discover_tools"
+        WARN Control plane request failed operation="discover_generated_tools" tenant_id="acme"
+        "#;
+        assert_timed(&logs, expected);
     }
 
     #[tokio::test]

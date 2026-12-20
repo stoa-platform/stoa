@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use reqwest::Client;
@@ -457,12 +458,14 @@ impl Tool for DynamicTool {
         }
 
         // Execute request
-        let mut response = req.send().await.map_err(|e| {
+        let started = Instant::now();
+        let response = req.send().await.map_err(|e| {
             let transport = e.is_timeout() || e.is_connect() || e.is_request() || e.is_body();
             warn!(
+                operation = "dynamic_tool_call",
                 tool = %self.name,
-                error = %e.without_url(),
-                "Dynamic tool HTTP request failed"
+                duration_ms = started.elapsed().as_millis() as u64,
+                "Upstream request failed"
             );
             let message = "Upstream HTTP request failed".to_string();
             if transport {
@@ -475,22 +478,12 @@ impl Tool for DynamicTool {
         let status = response.status();
         if !status.is_success() {
             warn!(
+                operation = "dynamic_tool_call",
                 tool = %self.name,
                 status = status.as_u16(),
-                "Dynamic tool upstream returned non-success status"
+                duration_ms = started.elapsed().as_millis() as u64,
+                "Upstream returned error status"
             );
-            // Keep a bounded diagnostic in debug logs only. A body read failure
-            // must not replace the status already received from the upstream.
-            if tracing::enabled!(tracing::Level::DEBUG) {
-                if let Ok(Some(chunk)) = response.chunk().await {
-                    debug!(
-                        tool = %self.name,
-                        status = status.as_u16(),
-                        body = ?String::from_utf8_lossy(&chunk[..chunk.len().min(512)]),
-                        "Dynamic tool upstream error detail"
-                    );
-                }
-            }
             // Preserve the HTTP-first prefix used by fallback callers without a policy.
             let code = status.as_u16();
             let message = if self.outbound_policy.is_some() {
@@ -505,11 +498,13 @@ impl Tool for DynamicTool {
             });
         }
 
-        let body = response.text().await.map_err(|e| {
+        let body = response.text().await.map_err(|_| {
             warn!(
+                operation = "dynamic_tool_call",
                 tool = %self.name,
-                error = %e.without_url(),
-                "Failed to read dynamic tool response body"
+                status = status.as_u16(),
+                duration_ms = started.elapsed().as_millis() as u64,
+                "Upstream response unreadable"
             );
             ToolError::UpstreamUnavailable("Failed to read upstream response body".to_string())
         })?;
@@ -742,6 +737,33 @@ pub(crate) mod tests {
 
         assert_eq!(tool.required_action(), Action::Delete);
         assert!(tool.output_schema().is_some());
+    }
+
+    #[tokio::test]
+    async fn logging_gw1_dynamic_tool_failures_keep_operation_status_duration() {
+        use crate::control_plane::tool_proxy::tests::{assert_timed, capture_logs, closed_url};
+        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+        let mock = MockServer::start().await;
+        let reply = ResponseTemplate::new(500).set_body_string("remote-body-marker");
+        Mock::given(any()).respond_with(reply).mount(&mock).await;
+        let schema = || schema_from_value(&json!({"type": "object"}));
+        let up = DynamicTool::new("up", "", mock.uri(), "GET", schema(), "acme");
+        let down = DynamicTool::new("down", "", closed_url(), "GET", schema(), "acme");
+        let ctx = ctx_for_tenant("acme");
+
+        let (_, logs) = capture_logs(async {
+            up.execute(json!({}), &ctx).await.unwrap_err();
+            down.execute(json!({}), &ctx).await.unwrap_err();
+        })
+        .await;
+
+        // The upstream body reaches no event, not even at debug level.
+        assert!(!logs.contains("remote-body-marker"), "{logs}");
+        let expected = r#"
+        WARN Upstream returned error status operation="dynamic_tool_call" tool=up status=500
+        WARN Upstream request failed operation="dynamic_tool_call" tool=down
+        "#;
+        assert_timed(&logs, expected);
     }
 
     #[test]

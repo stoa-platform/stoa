@@ -5,8 +5,7 @@
 <h1 align="center">STOA</h1>
 
 <p align="center">
-  <strong>Open-source API and MCP gateway for AI agents</strong><br>
-  Access control, credential brokering, and audit logging between your agents and the APIs they call.
+  <strong>STOA is an open-source API and MCP gateway for AI agents.</strong>
 </p>
 
 <p align="center">
@@ -25,24 +24,20 @@
   <a href="SUPPORT.md">Support</a>
 </p>
 
-## Keep your coding agents, take their API keys away
-
-Coding agents such as **Claude Code, Codex, Vibe, and Gemini CLI** often keep
-plaintext API keys in local config files, with no per-tool limit on what those
-keys can do. STOA sits between the agents and your APIs:
-
-- **Access control** — each agent gets a signed role that limits which tools it
-  can call and with which arguments (for example, refunds capped at 50 EUR).
-- **Credential brokering** — agents never hold the upstream API key; the gateway
-  adds it to allowed calls only.
-- **Audit logging** — allowed and refused calls stay visible, including why a
-  request was allowed or denied.
+You choose which tools each agent can call. STOA adds your API key only to
+approved requests, keeping it out of the agent's configuration. The audit log
+shows why STOA allowed or denied each call.
 
 Signed roles and credential brokering for agent tools are in `preview`.
 
 ## Local demo
 
 Follow the [local demo runbook](docs/runbooks/demo-local.md).
+
+## Contribute
+
+Read the [contributing guide](CONTRIBUTING.md) and pick an
+[open good first issue](https://github.com/stoa-platform/stoa/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22).
 
 ## Go further
 

@@ -3,13 +3,19 @@
 package apply
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/stoa-platform/stoa-go/internal/cli/cmdflags"
 	"github.com/stoa-platform/stoa-go/pkg/client"
@@ -131,6 +137,103 @@ metadata: {}
 	if err == nil {
 		t.Error("applyFile() with missing name should return error")
 	}
+}
+
+func TestRegressionCAB3166ApplyTenantConflictingNames(t *testing.T) {
+	const manifest = `apiVersion: gostoa.dev/v1beta1
+kind: Tenant
+metadata:
+  name: acme
+  labels:
+    env: prod
+spec:
+  display_name: Acme
+  description: Test tenant
+`
+	for _, tc := range []struct {
+		name     string
+		nameLine string
+		dryRun   bool
+		wantErr  bool
+	}{
+		{name: "conflicting", nameLine: "  name: other", wantErr: true},
+		{name: "conflicting dry-run", nameLine: "  name: other", dryRun: true, wantErr: true},
+		{name: "empty", nameLine: `  name: ""`, wantErr: true},
+		{name: "non-string", nameLine: "  name: 42", wantErr: true},
+		{name: "list", nameLine: "  name: [acme]", wantErr: true},
+		{name: "null", nameLine: "  name: null", wantErr: true},
+		{name: "mixed YAML keys", nameLine: "  name: other\n  1: value", wantErr: true},
+		{name: "absent"},
+		{name: "matching", nameLine: "  name: acme"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			originalDryRun := dryRun
+			t.Cleanup(func() { dryRun = originalDryRun })
+			dryRun = tc.dryRun
+
+			path := filepath.Join(t.TempDir(), "tenant.yaml")
+			if err := os.WriteFile(path, []byte(manifest+tc.nameLine), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			var requests atomic.Int32
+			c := newTenantTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/tenants" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				want := map[string]any{
+					"name":         "acme",
+					"display_name": "Acme",
+					"description":  "Test tenant",
+					"labels":       map[string]any{"env": "prod"},
+				}
+				if !reflect.DeepEqual(body, want) {
+					t.Errorf("payload = %v, want %v", body, want)
+				}
+				w.WriteHeader(http.StatusCreated)
+			})
+
+			err := applyFile(c, path)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "spec.name") || !strings.Contains(err.Error(), "metadata.name") {
+					t.Errorf("expected a name conflict error, got %v", err)
+				}
+				if got := requests.Load(); got != 0 {
+					t.Errorf("got %d requests, want 0", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := requests.Load(); got != 1 {
+				t.Errorf("got %d requests, want 1", got)
+			}
+		})
+	}
+}
+
+// Exercise the HTTP client and server without binding a local TCP port.
+func newTenantTestClient(t *testing.T, handler http.HandlerFunc) *client.Client {
+	t.Helper()
+	listener := bufconn.Listen(64 * 1024)
+	server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: handler}}
+	server.Start()
+	t.Cleanup(server.Close)
+
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return listener.DialContext(ctx)
+		},
+	}
+	return client.NewWithConfig(server.URL, "", "")
 }
 
 func TestApplyFile_UnsupportedKind(t *testing.T) {

@@ -72,7 +72,7 @@ def _check(err: str, expected: str) -> None:
     (netbox, (HTML,), "netbox_status error_type=JSONDecodeError status=none"),
     (netbox, ({"netbox-version": "4"}, _http_error(400)), "netbox_import error_type=HTTPError status=400"),
 ])
-def test_batch_and_netbox_exit_1(monkeypatch, capsys, tmp_path, module, items, expected):
+def test_regression_cab_3106_batch_and_netbox_exit_1(monkeypatch, capsys, tmp_path, module, items, expected):
     _urlopen(monkeypatch, module, *items)
     prompt, output = tmp_path / BODY, tmp_path / "result.json"
     if items:
@@ -92,7 +92,7 @@ def test_batch_and_netbox_exit_1(monkeypatch, capsys, tmp_path, module, items, e
     (FileNotFoundError(BODY), "FileNotFoundError status=none"),
     (HTML, "ValueError status=none"),
 ])
-def test_detect_pr(monkeypatch, capsys, response, expected):
+def test_regression_cab_3106_detect_pr(monkeypatch, capsys, response, expected):
     monkeypatch.setattr(detect_pr_for_issue, "_run_gh", lambda args: _give(response))
     monkeypatch.setenv("GH_TOKEN", "synthetic-token")
     assert detect_pr_for_issue.main(["--issue-number", "7"]) == 1
@@ -113,7 +113,7 @@ SYNC = "Linear sync failed operation=linear_sync error_type="
     ((*LABELED[:2], HTML), 1, f"{SYNC}ValueError status=none"),
     ((*LABELED, GQL_ERRORS), 0, "commentCreate failed operation=comment_create error_type=ValueError"),
 ])
-def test_linear_apply_label(monkeypatch, capsys, items, code, expected):
+def test_regression_cab_3106_linear_apply_label(monkeypatch, capsys, items, code, expected):
     _urlopen(monkeypatch, linear_apply_label, *items)
     monkeypatch.setenv("LINEAR_API_KEY", "synthetic-key")
     argv = ["--ticket-id", "CAB-1", "--namespace", "ticket", "--score", "8.5", "--comment-body", "x"]
@@ -130,7 +130,7 @@ def test_linear_apply_label(monkeypatch, capsys, items, code, expected):
     ("[]" + " " * 64, [], 2, "read_execution_file error_type=SizeLimitExceeded status=refused"),
     ("", ["--fallback-comment", "."], 0, "read_fallback_comment error_type=IsADirectoryError"),
 ])
-def test_parse_council_report(monkeypatch, capsys, tmp_path, content, extra, code, expected):
+def test_regression_cab_3106_parse_council_report(monkeypatch, capsys, tmp_path, content, extra, code, expected):
     path = tmp_path / BODY
     if content is None:
         path.mkdir()
@@ -157,7 +157,7 @@ printf '%s' "$FAKE_BODY" > "$out"; printf '%s' "$FAKE_STATUS"
     ("anthropic_call sys usr out.json", "", "7", 1, "error_type=transport status=000"),
     ("TICKET=CAB-1; fetch_linear_ticket", "", "7", 0, "error_type=transport status=000"),
 ])
-def test_council_review(tmp_path, call, status, rc, code, expected):
+def test_regression_cab_3106_council_review(tmp_path, call, status, rc, code, expected):
     (tmp_path / "bin").mkdir()
     for name, text in (("curl", FAKE_CURL), ("fake-timeout", 'shift; exec "$@"')):
         (tmp_path / "bin" / name).write_text(f"#!/bin/sh\n{text}\n")

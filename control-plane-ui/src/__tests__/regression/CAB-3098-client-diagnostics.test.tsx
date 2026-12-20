@@ -4,14 +4,14 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { config } from '../config';
-import * as auth from '../contexts/AuthContext';
-import { useEvents } from '../hooks/useEvents';
-import { UsageDashboard } from '../pages/AITools/UsageDashboard';
-import { APIMonitoring } from '../pages/APIMonitoring';
-import { ErrorSnapshots } from '../pages/ErrorSnapshots';
-import { createAuthMock, renderWithProviders } from '../test/helpers';
-import { server } from '../test/mocks/server';
+import { config } from '@/config';
+import * as auth from '@/contexts/AuthContext';
+import { useEvents } from '@/hooks/useEvents';
+import { UsageDashboard } from '@/pages/AITools/UsageDashboard';
+import { APIMonitoring } from '@/pages/APIMonitoring';
+import { ErrorSnapshots } from '@/pages/ErrorSnapshots';
+import { createAuthMock, renderWithProviders } from '@/test/helpers';
+import { server } from '@/test/mocks/server';
 
 const base = `${config.api.baseUrl}/v1`;
 

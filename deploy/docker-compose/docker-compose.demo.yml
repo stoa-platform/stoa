@@ -325,6 +325,7 @@ services:
       STOA_POLICY_EXPECTED_ISSUER: stoa-control-plane
       STOA_POLICY_AUDIENCE: stoa-gateway
       STOA_CONTRACT_STATE_PATH: /run/stoa-uac-contracts.json
+      STOA_POC_OUTBOUND_ALLOWED_ORIGINS: "http://mock-backend:9090"
     volumes:
       - demo-policy-gateway:/run/stoa-policy:ro
       - &demo-uac-snapshot {type: bind, source: ./.demo-runtime/uac-contracts.json, target: /run/stoa-uac-contracts.json, read_only: true, bind: {create_host_path: false}}

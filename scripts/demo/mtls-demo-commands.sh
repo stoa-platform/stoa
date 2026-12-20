@@ -73,7 +73,7 @@ if [ "${1:-}" = "--validate" ]; then
     echo "Cannot continue without prerequisites. $FAILURES check(s) failed."
     exit $FAILURES
   fi
-  echo -e "$PASS (client_id=${CONSUMER_CLIENT_ID:0:8}..., fingerprint=${CORRECT_FINGERPRINT:0:16}...)"
+  echo -e "$PASS"
 
   # CHECK 2: Get token
   echo -n "  [2/6] Token acquisition (client_credentials grant)... "
@@ -85,10 +85,9 @@ if [ "${1:-}" = "--validate" ]; then
   if [ -z "$TOKEN" ]; then
     echo -e "$FAIL"
     echo "        Could not get token from $AUTH_URL"
-    echo "        Response: ${TOKEN_RESPONSE:0:200}"
     FAILURES=$((FAILURES + 1))
   else
-    echo -e "$PASS (${#TOKEN} chars)"
+    echo -e "$PASS"
   fi
 
   # CHECK 3: cnf.x5t#S256 in JWT
@@ -104,7 +103,7 @@ cnf = claims.get('cnf', {})
 print(cnf.get('x5t#S256', ''))
 " 2>/dev/null || echo "")
     if [ -n "$CNF_CLAIM" ]; then
-      echo -e "$PASS (x5t#S256=${CNF_CLAIM:0:16}...)"
+      echo -e "$PASS"
     else
       echo -e "$FAIL"
       echo "        Token missing cnf.x5t#S256 claim (Keycloak mapper not configured?)"
@@ -202,8 +201,9 @@ echo "================================================================"
 echo ""
 echo "  Gateway:     $GATEWAY_URL"
 echo "  Auth:        $AUTH_URL"
-echo "  Client ID:   ${CONSUMER_CLIENT_ID:-NOT SET}"
-echo "  Fingerprint: ${CORRECT_FINGERPRINT:0:16}..."
+echo "  Credentials: $([ -n "${CONSUMER_CLIENT_SECRET:-}" ] && echo loaded || echo "NOT SET")"
+echo "  Fingerprint: $([ -n "${CORRECT_FINGERPRINT:-}" ] && echo loaded || echo "NOT SET")"
+echo "  Commands reference shell variables: source this file before pasting."
 echo ""
 echo "  Copy-paste each section below during the demo."
 echo "================================================================"
@@ -236,10 +236,10 @@ echo "
 # Get cert-bound token
 TOKEN=\$(curl -s -X POST \"$AUTH_URL/realms/stoa/protocol/openid-connect/token\" \\
   -d \"grant_type=client_credentials\" \\
-  -d \"client_id=$CONSUMER_CLIENT_ID\" \\
-  -d \"client_secret=$CONSUMER_CLIENT_SECRET\" \\
+  -d \"client_id=\$CONSUMER_CLIENT_ID\" \\
+  -d \"client_secret=\$CONSUMER_CLIENT_SECRET\" \\
   | python3 -c \"import sys,json; print(json.load(sys.stdin)['access_token'])\")
-echo \"Token acquired (first 50 chars): \${TOKEN:0:50}...\"
+echo \"Token acquired: \$([ -n \"\$TOKEN\" ] && echo yes || echo no)\"
 "
 
 # =============================================================================
@@ -286,7 +286,7 @@ curl -s -w \"\\nHTTP %{http_code}\\n\" \\
   -H \"Content-Type: application/json\" \\
   -H \"Authorization: Bearer \$TOKEN\" \\
   -H \"X-SSL-Client-Verify: SUCCESS\" \\
-  -H \"X-SSL-Client-Fingerprint: $CORRECT_FINGERPRINT\" \\
+  -H \"X-SSL-Client-Fingerprint: \$CORRECT_FINGERPRINT\" \\
   -H \"X-SSL-Client-S-DN: CN=api-consumer-001,OU=tenant-acme,O=Acme Corp,C=FR\" \\
   -H \"X-SSL-Client-I-DN: CN=STOA Demo CA,O=STOA Platform,C=FR\" \\
   -d '{\"tool\": \"petstore\", \"arguments\": {\"action\": \"list-pets\"}}'
@@ -309,7 +309,7 @@ curl -s -w \"\\nHTTP %{http_code}\\n\" \\
   -H \"Content-Type: application/json\" \\
   -H \"Authorization: Bearer \$TOKEN\" \\
   -H \"X-SSL-Client-Verify: SUCCESS\" \\
-  -H \"X-SSL-Client-Fingerprint: $WRONG_FINGERPRINT\" \\
+  -H \"X-SSL-Client-Fingerprint: \$WRONG_FINGERPRINT\" \\
   -H \"X-SSL-Client-S-DN: CN=attacker,OU=evil-corp,O=Evil Inc,C=XX\" \\
   -H \"X-SSL-Client-I-DN: CN=STOA Demo CA,O=STOA Platform,C=FR\" \\
   -d '{\"tool\": \"petstore\", \"arguments\": {\"action\": \"list-pets\"}}'

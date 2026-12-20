@@ -78,9 +78,10 @@ EOF
   if [ "$status" -eq 1 ]; then
     log_json "\"CUJ ${cuj_name}: PASS (${duration_ms}ms)\""
   else
-    local stderr_excerpt
-    stderr_excerpt=$(head -c 200 "$WORK_DIR/${cuj_name}_stderr.txt" 2>/dev/null | tr '"' "'" || echo "no details")
-    log_json "\"CUJ ${cuj_name}: FAIL (${duration_ms}ms, code=${http_code}, err=${stderr_excerpt})\""
+    # Only the first reason token (e.g. token_failed) is logged, never response text.
+    local reason
+    reason=$(head -n 1 "$WORK_DIR/${cuj_name}_stderr.txt" 2>/dev/null | cut -d: -f1 | tr -cd 'a-z_' | head -c 40 || true)
+    log_json "\"CUJ ${cuj_name}: FAIL (${duration_ms}ms, code=${http_code}, err=${reason:-none})\""
   fi
 }
 
@@ -134,7 +135,7 @@ cuj_auth_flow() {
   access_token=$(echo "$token_response" | jq -r '.access_token // empty')
 
   if [ -z "$access_token" ]; then
-    echo "token_failed: $(echo "$token_response" | head -c 200)" >&2
+    echo "token_failed" >&2
     echo "0"
     return 1
   fi
@@ -151,7 +152,7 @@ cuj_auth_flow() {
   active=$(echo "$introspect_response" | jq -r '.active // empty')
 
   if [ "$active" != "true" ]; then
-    echo "introspect_failed: $(echo "$introspect_response" | head -c 200)" >&2
+    echo "introspect_failed" >&2
     echo "0"
     return 1
   fi
@@ -267,8 +268,7 @@ else
     METRIC_LINES=$(wc -l < "$METRICS_FILE" | tr -d ' ')
     log_json "\"Pushed ${METRIC_LINES} metric lines to Pushgateway (HTTP ${HTTP_CODE})\""
   else
-    RESP_BODY=$(head -c 500 "$WORK_DIR/push_response.txt" 2>/dev/null | tr '"' "'" || echo "")
-    log_json "\"WARNING: Pushgateway returned HTTP ${HTTP_CODE}: ${RESP_BODY}\""
+    log_json "\"WARNING: Pushgateway returned HTTP ${HTTP_CODE}\""
   fi
 fi
 

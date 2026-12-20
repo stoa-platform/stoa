@@ -10,7 +10,7 @@
 #   POST ${STOA_API_URL}/api/v1/demo/reset
 #     Authorization: Bearer ${STOA_API_TOKEN}
 #   -> 200 {"status": "reset_complete", "tenants": N, "duration_ms": M}
-#   -> any other status = non-zero exit + stderr diagnostic
+#   -> any other status = non-zero exit + stderr HTTP code (body not printed)
 #
 # Usage: ./reset-demo.sh [--timeout SECONDS]
 # Env:
@@ -57,8 +57,6 @@ if [ -z "$HTTP_CODE" ]; then
 fi
 
 if [ "$HTTP_CODE" != "200" ]; then
-    log "response body:"
-    cat "$TMP_BODY" >&2 || true
     fail "unexpected HTTP ${HTTP_CODE}"
 fi
 
@@ -66,10 +64,8 @@ STATUS="$(grep -o '"status"[[:space:]]*:[[:space:]]*"[^"]*"' "$TMP_BODY" \
     | head -n1 | sed 's/.*"\([^"]*\)"$/\1/' || true)"
 
 if [ "$STATUS" != "reset_complete" ]; then
-    log "response body:"
-    cat "$TMP_BODY" >&2 || true
-    fail "server returned status='${STATUS:-<missing>}', expected 'reset_complete'"
+    fail "HTTP 200 without status reset_complete"
 fi
 
-log "reset complete ($(cat "$TMP_BODY"))"
+log "reset complete (HTTP ${HTTP_CODE})"
 exit 0

@@ -7,7 +7,7 @@
 #
 # Usage:
 #   ./scripts/demo/smoke-test-production.sh              # Run all checks
-#   ./scripts/demo/smoke-test-production.sh --verbose     # Show response bodies
+#   ./scripts/demo/smoke-test-production.sh --verbose     # Show HTTP codes of failed checks
 #   KUBECONFIG=~/.kube/config-stoa-ovh ./scripts/demo/smoke-test-production.sh
 # =============================================================================
 
@@ -19,7 +19,7 @@ for arg in "$@"; do
     --verbose|-v) VERBOSE=true ;;
     --help|-h)
       echo "Usage: $0 [--verbose]"
-      echo "  --verbose  Show response bodies for debugging"
+      echo "  --verbose  Show HTTP codes of failed checks (never response bodies)"
       exit 0
       ;;
   esac
@@ -48,8 +48,8 @@ check() {
     return 0
   else
     echo -e "  ${RED}FAIL${NC}  $label (expected: $expected)"
-    if [ "$VERBOSE" = true ]; then
-      echo "        Response: $result"
+    if [ "$VERBOSE" = true ] && [[ "$result" =~ ^[0-9]{3}$ ]]; then
+      echo "        HTTP $result"
     fi
     FAIL=$((FAIL + 1))
     return 1

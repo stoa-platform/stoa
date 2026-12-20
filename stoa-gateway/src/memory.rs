@@ -587,6 +587,43 @@ mod tests {
         assert!(m.observe(80 * MB), "reactivates at high watermark");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn liveness_stays_healthy_without_pressure() {
+        let m = MemoryMonitor::new(100);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(!m.liveness_failed(1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn liveness_zero_grace_disables_probe() {
+        let m = MemoryMonitor::new(100);
+        assert!(m.observe(80 * MIB));
+        tokio::time::advance(Duration::from_secs(3)).await;
+        assert!(!m.liveness_failed(0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn regression_cab3122_liveness_grace_boundary() {
+        let m = MemoryMonitor::new(100);
+        assert!(m.observe(80 * MIB));
+
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(!m.liveness_failed(3));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(m.liveness_failed(3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn liveness_recovers_when_pressure_is_released() {
+        let m = MemoryMonitor::new(100);
+        assert!(m.observe(80 * MIB));
+        tokio::time::advance(Duration::from_secs(3)).await;
+        assert!(m.liveness_failed(3));
+
+        assert!(!m.observe(70 * MIB - 1));
+        assert!(!m.liveness_failed(3));
+    }
+
     #[test]
     fn hysteresis_custom_watermarks_and_clamp() {
         const MB: u64 = 1024 * 1024;

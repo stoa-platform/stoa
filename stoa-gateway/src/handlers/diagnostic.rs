@@ -66,6 +66,7 @@ pub async fn diagnostic_handler(State(state): State<AppState>) -> Json<Diagnosti
 
     // Aggregate error summary from diagnostic engine
     let summary = state.diagnostic_engine.summary();
+    let recent_errors = summary.values().sum();
     let mut error_summary: Vec<ErrorCategorySummary> = summary
         .into_iter()
         .map(|(cat, count)| ErrorCategorySummary {
@@ -74,8 +75,6 @@ pub async fn diagnostic_handler(State(state): State<AppState>) -> Json<Diagnosti
         })
         .collect();
     error_summary.sort_by_key(|s| std::cmp::Reverse(s.count));
-
-    let recent_errors = state.diagnostic_engine.recent_reports(1).len();
 
     Json(DiagnosticResponse {
         circuit_breakers: cb_stats,
@@ -177,6 +176,31 @@ mod tests {
         assert_eq!(diag.routes_active, 0);
         assert!(diag.last_error.is_none());
         assert!(diag.error_summary.is_empty());
+    }
+
+    #[tokio::test]
+    async fn regression_cab3173_recent_errors_counts_all_buffered_reports() {
+        use crate::diagnostics::engine::DiagnosticInput;
+
+        let state = AppState::new(Config::default());
+        let Json(empty) = diagnostic_handler(State(state.clone())).await;
+        assert_eq!(empty.recent_errors, 0);
+
+        for (i, status_code) in [401, 401, 502].into_iter().enumerate() {
+            state.diagnostic_engine.diagnose(DiagnosticInput {
+                request_id: format!("req-{i}"),
+                method: "GET".into(),
+                path: "/test".into(),
+                status_code,
+                error_message: None,
+                hop_headers: Default::default(),
+                timing: Default::default(),
+                timestamp: "2026-02-24T12:00:00Z".into(),
+            });
+        }
+
+        let Json(diag) = diagnostic_handler(State(state)).await;
+        assert_eq!(diag.recent_errors, 3);
     }
 
     #[tokio::test]

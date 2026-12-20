@@ -212,7 +212,7 @@ Not without changing the script. The threshold is hard-coded in `aggregate_score
 Read the per-axis `blockers` and `warnings` in the run output. If they're spurious, tune the prompt (`scripts/council-prompts/<axis>.md`) and re-run with `COUNCIL_FORCE_DEDUP=1`. If you still disagree, override at the PR level with a human review — S3 is a gate, not an oracle.
 
 **Q: Can I run S3 locally before pushing?**
-Yes — that's the intended flow for the pre-push hook extension. Today you can invoke `scripts/council-review.sh` manually on any branch.
+Yes. The local pre-push hook warns on S3 REWORK, errors, unavailability or timeout and logs `warn-non-bloquant` in `council-history.jsonl`. Gitleaks, OpSec and component checks still block the push.
 
 ## References
 

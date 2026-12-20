@@ -23,12 +23,14 @@ FILES = (
 ).split()
 SENTINEL = "SYNTH-SENTINEL-7Q"
 SEED = "Qx7ZsyntheticSeedValue0123456789"
+ADMIN_SENTINEL = "synth-admin-pass"
+JWT_SENTINEL = "aa.bb.cc"
 VPS = {"VPS_N8N_IP": "192.0.2.11", "VPS_KONG_IP": "192.0.2.12"}
 VPS |= {"VPS_GRAVITEE_IP": "192.0.2.13", "VPS_WEBMETHODS_IP": "192.0.2.14"}
-KC = {"KC_ADMIN_PASSWORD": "synth-admin-pass", **VPS}
+KC = {"KC_ADMIN_PASSWORD": ADMIN_SENTINEL, **VPS}
 API = {"STOA_API_URL": "http://api.synthetic.invalid", "STOA_API_TOKEN": "synthetic"}
 SMOKE = {"FEDERATION_SECRET_GAMMA": "x", "DEMO_PASSWORD": "x", "AUTH_TOKEN": "", "KUBECONFIG": "/"}
-FORBIDDEN = (SENTINEL, SEED[:4], *VPS.values(), "synth-admin-pass", "synth-client", "aa.bb.cc")
+FORBIDDEN = (SENTINEL, SEED[:4], *VPS.values(), ADMIN_SENTINEL, "synth-client", JWT_SENTINEL)
 
 FAKE_CURL = r"""#!/usr/bin/env python3
 import json, os, sys
@@ -80,7 +82,7 @@ def check(run, script, *args, rc, want, **kwargs):
 
 
 @pytest.mark.parametrize("script", FILES)
-def test_scripts_parse_and_drop_previews(script):
+def test_regression_cab_3105_scripts_parse_and_drop_previews(script):
     assert subprocess.run(["bash", "-n", str(SCRIPTS / script)]).returncode == 0
     text = (SCRIPTS / script).read_text()
     assert not re.search(r"\$\{\w+:0:\d+\}", text), "value preview"
@@ -88,7 +90,7 @@ def test_scripts_parse_and_drop_previews(script):
     assert not re.search(r"(RESP|BODY|response).*\|\s*head -c|head -c \d+ \"\$WORK_DIR/push", text)
 
 
-def test_reset_demo_reports_code_not_body(run):
+def test_regression_cab_3105_reset_demo_reports_code_not_body(run):
     body = f'{{"detail":"{SENTINEL}"}}'
     check(run, "demo/reset-demo.sh", rc=1, want="unexpected HTTP 500", code=500, body=body, **API)
     body = f'{{"status":"{SENTINEL}"}}'
@@ -97,28 +99,29 @@ def test_reset_demo_reports_code_not_body(run):
     check(run, "demo/reset-demo.sh", rc=0, want="reset complete (HTTP 200)", body=body, **API)
 
 
-def test_rotate_secrets_hides_values(run):
+def test_regression_cab_3105_rotate_secrets_hides_values(run):
     s, kc, body = "ops/rotate-secrets.sh", ("keycloak-admin", "--dry-run"), f'{{"x":"{SENTINEL}"}}'
     check(run, s, *kc, rc=1, want="New password: generated", body=body, **KC)
     ids = f'[{{"id":"{SENTINEL}"}}]'
-    users = [["/token", 200, '{"access_token":"aa.bb.cc"}'], ["/users?", 200, ids]]
+    token = json.dumps({"access_token": JWT_SENTINEL})
+    users = [["/token", 200, token], ["/users?", 200, ids]]
     check(run, s, *kc, rc=0, want="Admin user: found", routes=users, **KC)
     check(run, s, "all-vps", "--no-vault", rc=0, want="${VPS_KONG_IP}", **KC)
 
 
-def test_arena_enterprise_token_failure_hides_body_and_client(run):
+def test_regression_cab_3105_arena_enterprise_token_failure_hides_body_and_client(run):
     env = {"OIDC_CLIENT_ID": "synth-client", "OIDC_CLIENT_SECRET": "s", "OIDC_TOKEN_URL": "u"}
     script, body = "traffic/arena/run-arena-enterprise.sh", f'{{"error":"{SENTINEL}"}}'
     check(run, script, rc=1, want="JWT fetch failed", body=body, **env)
 
 
-def test_smoke_verbose_shows_code_never_body(run):
+def test_regression_cab_3105_smoke_verbose_shows_code_never_body(run):
     script = "demo/smoke-test-production.sh"
     check(run, script, "--verbose", rc=1, want="FAIL\x1b[0m  CP API health", body=SENTINEL, **SMOKE)
     check(run, script, "--verbose", rc=1, want="HTTP 503", code=503, body=SENTINEL, **SMOKE)
 
 
-def test_mtls_printed_commands_reference_variables(run, tmp_path):
+def test_regression_cab_3105_mtls_printed_commands_reference_variables(run, tmp_path):
     certs = tmp_path / "certs"
     certs.mkdir()
     creds = {"credentials": [{"client_id": "synth-client", "client_secret": SENTINEL}]}
@@ -128,7 +131,7 @@ def test_mtls_printed_commands_reference_variables(run, tmp_path):
     check(run, "demo/mtls-demo-commands.sh", rc=0, want=want, MTLS_CERTS_DIR=str(certs))
 
 
-def test_static_boundaries():
+def test_regression_cab_3105_static_boundaries():
     verify = (SCRIPTS / "traffic/arena/run-arena-verify.sh").read_text()
     assert 'echo "token_failed" >&2' in verify and 'echo "introspect_failed" >&2' in verify
     bare = re.findall(r"^\s+curl -s .*$", (SCRIPTS / "setup-keycloak-totp.sh").read_text(), re.M)

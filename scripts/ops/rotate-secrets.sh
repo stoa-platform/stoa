@@ -301,7 +301,7 @@ rotate_keycloak_admin() {
   echo -e "  ${GREEN}Keycloak admin password rotated successfully${NC}"
   echo ""
   echo "  IMPORTANT: Update your local environment:"
-  echo '    export KC_ADMIN_PASSWORD="$(vault kv get -field=ADMIN_PASSWORD stoa/shared/keycloak)"'
+  echo "    Set KC_ADMIN_PASSWORD from: vault kv get -field=ADMIN_PASSWORD stoa/shared/keycloak"
 }
 
 # =============================================================================

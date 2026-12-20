@@ -31,6 +31,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
+    env:
+      VAULT_URL: https://hcvault.gostoa.dev
+
     strategy:
       fail-fast: false
       matrix:
@@ -49,11 +52,23 @@ jobs:
         with:
           sparse-checkout: scripts/ai-ops
 
-      - name: Fetch SSH key from Vault
+      - name: Check Vault reachability
+        id: vault_probe
         if: matrix.worker != ''
+        run: |
+          # Any HTTP response proves connectivity. Leave authentication to vault-action.
+          if curl --silent --output /dev/null --connect-timeout 5 --max-time 10 "$VAULT_URL"; then
+            echo "reachable=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Vault is unreachable (curl exit $?). Skipping ops scripts deployment."
+            echo "reachable=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Fetch SSH key from Vault
+        if: steps.vault_probe.outputs.reachable == 'true'
         uses: hashicorp/vault-action@4c06c5ccf5c0761b6029f56cfb1dcf5565918a3b # v3.4.0
         with:
-          url: https://hcvault.gostoa.dev
+          url: ${{ env.VAULT_URL }}
           method: jwt
           role: gha-stoa-deploy
           jwtGithubAudience: https://github.com/stoa-platform/stoa
@@ -61,7 +76,7 @@ jobs:
             stoa/data/ssh/hegemon-workers private_key_b64 | SSH_KEY_B64
 
       - name: Install SSH key
-        if: matrix.worker != ''
+        if: steps.vault_probe.outputs.reachable == 'true'
         run: |
           mkdir -p ~/.ssh
           echo "$SSH_KEY_B64" | base64 -d > ~/.ssh/id_ed25519
@@ -70,18 +85,18 @@ jobs:
           chmod 600 ~/.ssh/config
 
       - name: Ensure target directory
-        if: matrix.worker != ''
+        if: steps.vault_probe.outputs.reachable == 'true'
         run: |
           ssh worker "sudo mkdir -p /opt/stoa-ops && sudo chown hegemon:hegemon /opt/stoa-ops"
 
       - name: Deploy scripts
-        if: matrix.worker != ''
+        if: steps.vault_probe.outputs.reachable == 'true'
         run: |
           scp -r scripts/ai-ops/* worker:/opt/stoa-ops/
           ssh worker "chmod +x /opt/stoa-ops/*.sh 2>/dev/null || true"
 
       - name: Verify deployment
-        if: matrix.worker != ''
+        if: steps.vault_probe.outputs.reachable == 'true'
         run: |
           echo "--- Deployed scripts on ${{ matrix.worker }} ---"
           ssh worker "ls -la /opt/stoa-ops/*.sh | head -20"

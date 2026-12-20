@@ -6,6 +6,7 @@ package audit
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"strconv"
@@ -186,16 +187,26 @@ func parseSince(s string) (string, error) {
 
 	matches := relDurationRegex.FindStringSubmatch(s)
 	if matches != nil {
-		n, _ := strconv.Atoi(matches[1])
-		var d time.Duration
+		n, err := strconv.ParseInt(matches[1], 10, 64)
+		if err != nil {
+			return "", fmt.Errorf("invalid duration magnitude: %w", err)
+		}
+
+		var unit time.Duration
 		switch matches[2] {
 		case "d":
-			d = time.Duration(n) * 24 * time.Hour
+			unit = 24 * time.Hour
 		case "h":
-			d = time.Duration(n) * time.Hour
+			unit = time.Hour
 		case "m":
-			d = time.Duration(n) * time.Minute
+			unit = time.Minute
+		default:
+			return "", fmt.Errorf("unsupported duration unit %q", matches[2])
 		}
+		if max := math.MaxInt64 / int64(unit); n > max {
+			return "", fmt.Errorf("duration exceeds maximum of %d%s", max, matches[2])
+		}
+		d := time.Duration(n) * unit
 		return time.Now().UTC().Add(-d).Format(time.RFC3339), nil
 	}
 

@@ -14,6 +14,8 @@
 //! that still verifies. Anchor [`TransferAuditJournal::head_hash`] outside the
 //! journal to detect those rewrites.
 
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -151,11 +153,29 @@ impl TransferAuditEvent {
     }
 }
 
-/// Failure to append to, or verify, a transfer audit chain.
+/// Summary of a verified transfer audit chain.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TransferVerificationSummary {
+    pub event_count: usize,
+    pub transfer_id: String,
+    pub head_hash: String,
+    /// Distinct clock sources in lexicographic order.
+    pub clock_sources: Vec<String>,
+}
+
+/// Failure to append, export, parse or verify a transfer audit chain.
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
 pub enum TransferChainError {
     #[error("transfer audit chain is empty")]
     EmptyChain,
+    #[error("event {seq}: failed to serialize transfer audit event")]
+    SerializationFailed { seq: u64 },
+    #[error("invalid transfer audit event on JSONL line {line}")]
+    InvalidJsonLine { line: usize },
+    #[error("event {seq}: transfer_id differs from the first event")]
+    TransferIdMismatch { seq: u64 },
+    #[error("transfer audit head hash does not match the expected hash")]
+    HeadHashMismatch,
     #[error("transfer audit sequence out of order: expected {expected}, found {found}")]
     OutOfSequence { expected: u64, found: u64 },
     #[error("transfer audit sequence is exhausted")]
@@ -262,6 +282,21 @@ impl TransferAuditJournal {
         &self.events
     }
 
+    /// Export one compact, sorted JSON object per line, including each event's hash.
+    pub fn to_jsonl(&self) -> Result<String, TransferChainError> {
+        let mut output = String::new();
+        for event in &self.events {
+            let mut value = serde_json::to_value(event)
+                .map_err(|_| TransferChainError::SerializationFailed { seq: event.seq })?;
+            value.sort_all_objects();
+            if !output.is_empty() {
+                output.push('\n');
+            }
+            output.push_str(&value.to_string());
+        }
+        Ok(output)
+    }
+
     /// `event_hash` of the latest event, to anchor outside the journal.
     pub fn head_hash(&self) -> Option<&str> {
         self.events.last().map(|event| event.event_hash.as_str())
@@ -271,6 +306,46 @@ impl TransferAuditJournal {
     pub fn verify(&self) -> Result<(), TransferChainError> {
         verify_transfer_chain(&self.events)
     }
+}
+
+/// Parse and verify a single transfer's chain. A final newline is optional.
+pub fn parse_transfer_jsonl(input: &str) -> Result<Vec<TransferAuditEvent>, TransferChainError> {
+    if input.trim().is_empty() {
+        return Err(TransferChainError::EmptyChain);
+    }
+    let mut events = Vec::new();
+    for (index, line) in input.lines().enumerate() {
+        let event = serde_json::from_str(line)
+            .map_err(|_| TransferChainError::InvalidJsonLine { line: index + 1 })?;
+        events.push(event);
+    }
+    verify_transfer_chain(&events)?;
+    for event in &events[1..] {
+        if event.transfer_id != events[0].transfer_id {
+            return Err(TransferChainError::TransferIdMismatch { seq: event.seq });
+        }
+    }
+    Ok(events)
+}
+
+/// Verify JSONL and summarize the chain. Supply an independently stored head
+/// hash to detect a missing suffix or a rewritten chain.
+pub fn verify_transfer_jsonl(
+    input: &str,
+    expected_head_hash: Option<&str>,
+) -> Result<TransferVerificationSummary, TransferChainError> {
+    let events = parse_transfer_jsonl(input)?;
+    let head = events.last().ok_or(TransferChainError::EmptyChain)?;
+    if expected_head_hash.is_some_and(|expected| expected != head.event_hash) {
+        return Err(TransferChainError::HeadHashMismatch);
+    }
+    let sources: BTreeSet<_> = events.iter().map(|event| &event.clock_source).collect();
+    Ok(TransferVerificationSummary {
+        event_count: events.len(),
+        transfer_id: head.transfer_id.clone(),
+        head_hash: head.event_hash.clone(),
+        clock_sources: sources.into_iter().cloned().collect(),
+    })
 }
 
 /// `prev_hash` carried by the first event of a chain.
@@ -481,6 +556,179 @@ mod tests {
     /// Recompute `event_hash` after an edit, as a writer forging an event would.
     fn reseal(event: &mut TransferAuditEvent) {
         event.event_hash = event.compute_hash();
+    }
+
+    #[test]
+    fn regression_cab3149_lifecycle_round_trip() {
+        let mut journal = lifecycle();
+        let first = &mut journal.events[0];
+        first.clock_source = CLOCK_SOURCE_SYSTEM_UTC.into();
+        reseal(first);
+        for index in 1..journal.events.len() {
+            journal.events[index].prev_hash = journal.events[index - 1].event_hash.clone();
+            reseal(&mut journal.events[index]);
+        }
+
+        let jsonl = journal.to_jsonl().unwrap();
+        assert_eq!(jsonl.lines().count(), 6);
+        assert_eq!(parse_transfer_jsonl(&jsonl).unwrap(), journal.events());
+        let head = journal.head_hash().unwrap();
+        let summary = verify_transfer_jsonl(&jsonl, Some(head)).unwrap();
+        assert_eq!(summary.event_count, 6);
+        assert_eq!(summary.transfer_id, TRANSFER);
+        assert_eq!(summary.head_hash, head);
+        assert_eq!(
+            summary.clock_sources,
+            [CLOCK_SOURCE_NTP_UTC, CLOCK_SOURCE_SYSTEM_UTC]
+        );
+        assert_eq!(
+            verify_transfer_jsonl(&format!("{jsonl}\n"), None),
+            Ok(summary)
+        );
+    }
+
+    #[test]
+    fn regression_cab3149_rejects_empty_jsonl() {
+        for input in ["", " \t", "\n", " \r\n \n"] {
+            assert_eq!(
+                parse_transfer_jsonl(input),
+                Err(TransferChainError::EmptyChain)
+            );
+            assert_eq!(
+                verify_transfer_jsonl(input, None),
+                Err(TransferChainError::EmptyChain)
+            );
+        }
+    }
+
+    #[test]
+    fn regression_cab3149_rejects_malformed_and_blank_lines() {
+        let jsonl = lifecycle().to_jsonl().unwrap();
+        for invalid in ["{", "{}", "", "  "] {
+            let input = jsonl.replacen('\n', &format!("\n{invalid}\n"), 1);
+            assert_eq!(
+                parse_transfer_jsonl(&input),
+                Err(TransferChainError::InvalidJsonLine { line: 2 })
+            );
+        }
+        assert!(verify_transfer_jsonl(&format!("{jsonl}\n\n"), None).is_err());
+        assert!(verify_transfer_jsonl(&format!("\n{jsonl}"), None).is_err());
+    }
+
+    #[test]
+    fn regression_cab3149_rejects_altered_line() {
+        let jsonl = lifecycle().to_jsonl().unwrap();
+        let altered = jsonl.replace("reviewer-a", "reviewer-b");
+        assert_eq!(
+            verify_transfer_jsonl(&altered, None),
+            Err(TransferChainError::HashMismatch { seq: 5 })
+        );
+    }
+
+    #[test]
+    fn regression_cab3149_rejects_reordered_lines() {
+        let jsonl = lifecycle().to_jsonl().unwrap();
+        let mut lines: Vec<_> = jsonl.lines().collect();
+        lines.swap(1, 2);
+        assert_eq!(
+            verify_transfer_jsonl(&lines.join("\n"), None),
+            Err(TransferChainError::OutOfSequence {
+                expected: 2,
+                found: 3
+            })
+        );
+    }
+
+    #[test]
+    fn regression_cab3149_rejects_deleted_lines() {
+        let journal = lifecycle();
+        let jsonl = journal.to_jsonl().unwrap();
+        let mut lines: Vec<_> = jsonl.lines().collect();
+        lines.pop();
+        let prefix = lines.join("\n");
+        assert!(verify_transfer_jsonl(&prefix, None).is_ok());
+        assert_eq!(
+            verify_transfer_jsonl(&prefix, journal.head_hash()),
+            Err(TransferChainError::HeadHashMismatch)
+        );
+        lines.remove(2);
+        assert_eq!(
+            verify_transfer_jsonl(&lines.join("\n"), None),
+            Err(TransferChainError::OutOfSequence {
+                expected: 3,
+                found: 4
+            })
+        );
+    }
+
+    #[test]
+    fn regression_cab3149_rejects_mismatched_head() {
+        let jsonl = lifecycle().to_jsonl().unwrap();
+        assert_eq!(
+            verify_transfer_jsonl(&jsonl, Some(&genesis_prev_hash())),
+            Err(TransferChainError::HeadHashMismatch)
+        );
+    }
+
+    #[test]
+    fn regression_cab3149_rejects_mixed_transfer_ids() {
+        let mut journal = lifecycle();
+        let last = journal.events.last_mut().unwrap();
+        last.transfer_id = "transfer-2".into();
+        reseal(last);
+        assert_eq!(
+            parse_transfer_jsonl(&journal.to_jsonl().unwrap()),
+            Err(TransferChainError::TransferIdMismatch { seq: 6 })
+        );
+    }
+
+    #[test]
+    fn regression_cab3149_rejects_small_partial_verdicts() {
+        for size in [1, PARTIAL_VERDICT_THRESHOLD_BYTES] {
+            let mut journal = lifecycle();
+            journal.events.truncate(3);
+            let verdict = &mut journal.events[2];
+            verdict.metadata.file_size_bytes = Some(size);
+            reseal(verdict);
+            assert_eq!(
+                verify_transfer_jsonl(&journal.to_jsonl().unwrap(), None),
+                Err(TransferChainError::InvalidPartialVerdict { seq: 3 })
+            );
+        }
+    }
+
+    #[test]
+    fn regression_cab3149_rejects_non_pull_release() {
+        let mut journal = lifecycle();
+        let jsonl = journal.to_jsonl().unwrap().replace("\"pull\"", "\"push\"");
+        assert_eq!(
+            verify_transfer_jsonl(&jsonl, None),
+            Err(TransferChainError::InvalidJsonLine { line: 6 })
+        );
+        let release = &mut journal.events[5];
+        release.metadata.release_mode = None;
+        reseal(release);
+        assert_eq!(
+            verify_transfer_jsonl(&journal.to_jsonl().unwrap(), None),
+            Err(TransferChainError::InvalidReleaseMode { seq: 6 })
+        );
+    }
+
+    #[test]
+    fn regression_cab3149_canonical_lines_are_stable() {
+        let mut journal = lifecycle();
+        let jsonl = journal.to_jsonl().unwrap();
+        journal.events = parse_transfer_jsonl(&jsonl).unwrap();
+        assert_eq!(journal.to_jsonl().unwrap(), jsonl);
+        assert!(!jsonl.ends_with('\n'));
+        for (line, event) in jsonl.lines().zip(journal.events()) {
+            let expected = event.canonical_json().replacen(
+                "\"file_sha256\":",
+                &format!("\"event_hash\":\"{}\",\"file_sha256\":", event.event_hash),
+                1,
+            );
+            assert_eq!(line, expected);
+        }
     }
 
     #[test]

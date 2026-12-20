@@ -30,14 +30,19 @@ MARKER = "example-marker-1"
 SYNTHETIC_INPUT_1 = "example-value-1"
 SYNTHETIC_INPUT_2 = "example-value-2"
 SENSITIVE_VARIABLE = re.compile(
-    r"\$\{?[A-Z_]*(SYNTHETIC_INPUT_1|TOKEN|SECRET|_URL|ISSUER|_RESPONSE|_RESULT|_BODY|_RAW)(?![A-Z0-9_])"
+    r"\$\{?[A-Z_]*(PASSWORD|TOKEN|SECRET|_URL|ISSUER|_RESPONSE|_RESULT|_BODY|_RAW)(?![A-Z0-9_])"
 )
 OUTPUT_COMMAND = re.compile(r"^(echo|printf|log|log_\w+|warn|err)\b")
-GATEWAY_ENV = {"GATEWAY_URL": "http://gateway.example.invalid", "GATEWAY_PASSWORD": SYNTHETIC_INPUT_1}
+GATEWAY_ENV = {
+    "GATEWAY_URL": "http://gateway.example.invalid",
+    "GATEWAY_PASSWORD": SYNTHETIC_INPUT_1,
+}
 
 
 def _assert_clean(output, *extra):
-    found = [value for value in (MARKER, SYNTHETIC_INPUT_1, "example.invalid", *extra) if value in output]
+    found = [
+        value for value in (MARKER, SYNTHETIC_INPUT_1, "example.invalid", *extra) if value in output
+    ]
     assert not found, f"output contains {found}"
 
 

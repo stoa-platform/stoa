@@ -37,7 +37,13 @@ export function SignupPage() {
   const [signupResult, setSignupResult] = useState<SignupResponse | null>(null);
 
   const slug = toSlug(displayName);
-  const isFormValid = displayName.length >= 2 && isValidEmail(email) && slug.length >= 2;
+  const isStandardPlan = plan === 'standard';
+  const trimmedInviteCode = inviteCode.trim();
+  const isFormValid =
+    displayName.length >= 2 &&
+    isValidEmail(email) &&
+    slug.length >= 2 &&
+    (!isStandardPlan || trimmedInviteCode.length > 0);
 
   const handleSubmit = useCallback(
     async (e: React.FormEvent) => {
@@ -53,7 +59,7 @@ export function SignupPage() {
         owner_email: email,
         plan,
         ...(company ? { company } : {}),
-        ...(inviteCode ? { invite_code: inviteCode } : {}),
+        ...(trimmedInviteCode ? { invite_code: trimmedInviteCode } : {}),
       };
 
       try {
@@ -83,7 +89,7 @@ export function SignupPage() {
         }
       }
     },
-    [isFormValid, slug, displayName, email, plan, company, inviteCode]
+    [isFormValid, slug, displayName, email, plan, company, trimmedInviteCode]
   );
 
   // Success state
@@ -262,11 +268,12 @@ export function SignupPage() {
               htmlFor="inviteCode"
               className="block text-sm font-medium text-neutral-700 dark:text-neutral-300 mb-1"
             >
-              Invite code
+              {isStandardPlan ? 'Invite code *' : 'Invite code'}
             </label>
             <input
               id="inviteCode"
               type="text"
+              required={isStandardPlan}
               maxLength={64}
               value={inviteCode}
               onChange={(e) => setInviteCode(e.target.value)}

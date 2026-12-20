@@ -133,6 +133,71 @@ describe('SignupPage — validation', () => {
     });
     expect(screen.getByText('Create Organization')).toBeDisabled();
   });
+
+  it('requires a non-empty invite code for standard plan and blocks direct submit', () => {
+    renderSignup();
+    const submitButton = screen.getByRole('button', { name: 'Create Organization' });
+    const form = submitButton.closest('form');
+    expect(form).not.toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Organization name'), {
+      target: { value: 'Acme Corp' },
+    });
+    fireEvent.change(screen.getByLabelText('Email'), {
+      target: { value: 'test@acme.com' },
+    });
+
+    const inviteInput = screen.getByLabelText('Invite code');
+    expect(inviteInput).not.toBeRequired();
+    expect(screen.getByText('Invite code')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('Standard plan'));
+    expect(inviteInput).toBeRequired();
+    expect(screen.getByText('Invite code *')).toBeInTheDocument();
+    expect(submitButton).toBeDisabled();
+
+    fireEvent.submit(form!);
+    expect(mockSignup).not.toHaveBeenCalled();
+
+    fireEvent.change(inviteInput, { target: { value: '   ' } });
+    expect(submitButton).toBeDisabled();
+    fireEvent.submit(form!);
+    expect(mockSignup).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByLabelText('Trial plan'));
+    expect(inviteInput).not.toBeRequired();
+    expect(screen.getByText('Invite code')).toBeInTheDocument();
+    expect(submitButton).toBeEnabled();
+  });
+
+  it('trims the invite code on standard signup submission', async () => {
+    renderSignup();
+
+    fireEvent.change(screen.getByLabelText('Organization name'), {
+      target: { value: 'Acme Corp' },
+    });
+    fireEvent.change(screen.getByLabelText('Email'), {
+      target: { value: 'test@acme.com' },
+    });
+    fireEvent.click(screen.getByLabelText('Standard plan'));
+    fireEvent.change(screen.getByLabelText('Invite code'), {
+      target: { value: '  BETA2026  ' },
+    });
+
+    const submitButton = screen.getByRole('button', { name: 'Create Organization' });
+    expect(submitButton).toBeEnabled();
+    fireEvent.click(submitButton);
+
+    await waitFor(() => {
+      expect(mockSignup).toHaveBeenCalledWith({
+        name: 'acme-corp',
+        display_name: 'Acme Corp',
+        owner_email: 'test@acme.com',
+        plan: 'standard',
+        invite_code: 'BETA2026',
+      });
+    });
+  });
 });
 
 // ============ Slug Generation ============
@@ -413,10 +478,15 @@ describe('SignupPage — plan selection', () => {
       target: { value: 'test@example.com' },
     });
     fireEvent.click(screen.getByLabelText('Standard plan'));
+    fireEvent.change(screen.getByLabelText('Invite code'), {
+      target: { value: 'BETA2026' },
+    });
     fireEvent.click(screen.getByText('Create Organization'));
 
     await waitFor(() => {
-      expect(mockSignup).toHaveBeenCalledWith(expect.objectContaining({ plan: 'standard' }));
+      expect(mockSignup).toHaveBeenCalledWith(
+        expect.objectContaining({ plan: 'standard', invite_code: 'BETA2026' })
+      );
     });
   });
 });

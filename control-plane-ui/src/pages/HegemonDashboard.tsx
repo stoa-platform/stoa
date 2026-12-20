@@ -463,12 +463,12 @@ export function HegemonDashboard() {
     if (statsResult.status === 'fulfilled') {
       setStats(statsResult.value);
     } else {
-      console.error('Failed to fetch hegemon AI session stats:', statsResult.reason);
+      console.error('Failed to fetch hegemon AI session stats');
     }
     if (tracesResult.status === 'fulfilled') {
       setSessions(tracesResult.value.traces);
     } else {
-      console.error('Failed to fetch hegemon traces:', tracesResult.reason);
+      console.error('Failed to fetch hegemon traces');
     }
     setLoading(false);
   }, [days]);
@@ -514,8 +514,8 @@ export function HegemonDashboard() {
                 a.download = `hegemon-sessions-${days}d.csv`;
                 a.click();
                 URL.revokeObjectURL(url);
-              } catch (err) {
-                console.error('CSV export failed:', err);
+              } catch {
+                console.error('CSV export failed');
               }
             }}
             className="inline-flex items-center gap-2 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"

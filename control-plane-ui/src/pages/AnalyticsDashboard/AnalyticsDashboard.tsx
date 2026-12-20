@@ -167,12 +167,12 @@ export function AnalyticsDashboard() {
     if (apisResult.status === 'fulfilled') {
       setTopApis(apisResult.value);
     } else {
-      console.error('Failed to load top APIs:', apisResult.reason);
+      console.error('Failed to load top APIs');
     }
     if (taxonomyResult.status === 'fulfilled') {
       setErrorCategories(taxonomyResult.value.items || []);
     } else {
-      console.error('Failed to load error taxonomy:', taxonomyResult.reason);
+      console.error('Failed to load error taxonomy');
     }
 
     if (apisResult.status === 'rejected' && taxonomyResult.status === 'rejected') {

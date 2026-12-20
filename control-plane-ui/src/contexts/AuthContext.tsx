@@ -113,10 +113,8 @@ function extractUserFromToken(oidcUser: any): User | null {
         realm_access?: { roles?: string[] };
       };
       roles = payload.realm_access?.roles || [];
-    } catch (e) {
-      // P2-9: silence residual diagnostic in prod to avoid leaking parser
-      // state to browser consoles of end users.
-      if (import.meta.env.DEV) console.warn('Failed to decode access_token for roles', e);
+    } catch {
+      if (import.meta.env.DEV) console.warn('Failed to decode access token for roles');
     }
   }
 

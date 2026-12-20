@@ -50,7 +50,7 @@ export function ToolDetail() {
       if (toolResult.status === 'fulfilled') {
         setTool(toolResult.value);
       } else {
-        console.error('Failed to load tool:', toolResult.reason);
+        console.error('Failed to load tool');
         const err = toolResult.reason;
         setError(err instanceof Error ? err.message : 'Failed to load tool');
       }

@@ -8,7 +8,7 @@ const CanonicalAPIVersion = "gostoa.dev/v1beta1"
 // AcceptedAPIVersions lists all apiVersions that stoactl will accept.
 // Older versions are transparently upgraded to CanonicalAPIVersion.
 var AcceptedAPIVersions = []string{
-	"gostoa.dev/v1beta1", // canonical (Phase 4)
+	"gostoa.dev/v1beta1",  // canonical (Phase 4)
 	"gostoa.dev/v1",       // MCPServer legacy
 	"gostoa.dev/v1alpha1", // CRD legacy (Tool, ToolSet, Skill)
 	"stoa.io/v1",          // early prototype — deprecated
@@ -41,13 +41,13 @@ type Metadata struct {
 
 // APISpec represents an API resource specification
 type APISpec struct {
-	Version        string              `yaml:"version,omitempty" json:"version,omitempty"`
-	Description    string              `yaml:"description,omitempty" json:"description,omitempty"`
-	Upstream       UpstreamSpec        `yaml:"upstream" json:"upstream"`
-	Routing        RoutingSpec         `yaml:"routing,omitempty" json:"routing,omitempty"`
-	Authentication AuthenticationSpec  `yaml:"authentication,omitempty" json:"authentication,omitempty"`
-	Policies       PoliciesSpec        `yaml:"policies,omitempty" json:"policies,omitempty"`
-	Catalog        CatalogSpec         `yaml:"catalog,omitempty" json:"catalog,omitempty"`
+	Version        string             `yaml:"version,omitempty" json:"version,omitempty"`
+	Description    string             `yaml:"description,omitempty" json:"description,omitempty"`
+	Upstream       UpstreamSpec       `yaml:"upstream" json:"upstream"`
+	Routing        RoutingSpec        `yaml:"routing,omitempty" json:"routing,omitempty"`
+	Authentication AuthenticationSpec `yaml:"authentication,omitempty" json:"authentication,omitempty"`
+	Policies       PoliciesSpec       `yaml:"policies,omitempty" json:"policies,omitempty"`
+	Catalog        CatalogSpec        `yaml:"catalog,omitempty" json:"catalog,omitempty"`
 }
 
 // UpstreamSpec defines the backend service
@@ -284,11 +284,11 @@ type SyncStatusResponse struct {
 
 // CatalogStatsResponse is the response from GET /v1/admin/catalog/stats
 type CatalogStatsResponse struct {
-	TotalAPIs       int                `json:"total_apis"`
-	PublishedAPIs   int                `json:"published_apis"`
-	UnpublishedAPIs int                `json:"unpublished_apis"`
-	ByTenant        map[string]int     `json:"by_tenant"`
-	ByCategory      map[string]int     `json:"by_category"`
+	TotalAPIs       int                 `json:"total_apis"`
+	PublishedAPIs   int                 `json:"published_apis"`
+	UnpublishedAPIs int                 `json:"unpublished_apis"`
+	ByTenant        map[string]int      `json:"by_tenant"`
+	ByCategory      map[string]int      `json:"by_category"`
 	LastSync        *SyncStatusResponse `json:"last_sync,omitempty"`
 }
 
@@ -400,19 +400,28 @@ type ServiceAccount struct {
 
 // ---- Environment Types (CAB-2053) ----
 
+// EnvironmentEndpoints holds the connection settings for an environment.
+type EnvironmentEndpoints struct {
+	APIURL        string `json:"api_url" yaml:"api_url"`
+	KeycloakURL   string `json:"keycloak_url" yaml:"keycloak_url"`
+	KeycloakRealm string `json:"keycloak_realm" yaml:"keycloak_realm"`
+	MCPURL        string `json:"mcp_url" yaml:"mcp_url"`
+}
+
 // Environment represents an environment from the STOA API
 type Environment struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	DisplayName string `json:"display_name,omitempty"`
-	Type        string `json:"type,omitempty"`
-	URL         string `json:"url,omitempty"`
-	Status      string `json:"status,omitempty"`
+	Name      string                `json:"name" yaml:"name"`
+	Label     string                `json:"label" yaml:"label"`
+	Mode      string                `json:"mode" yaml:"mode"`
+	Color     string                `json:"color" yaml:"color"`
+	Endpoints *EnvironmentEndpoints `json:"endpoints" yaml:"endpoints"`
+	IsCurrent bool                  `json:"is_current" yaml:"is_current"`
 }
 
 // EnvironmentListResponse represents the response from listing environments
 type EnvironmentListResponse struct {
-	Items []Environment `json:"items"`
+	Environments []Environment `json:"environments" yaml:"environments"`
+	Current      string        `json:"current" yaml:"current"`
 }
 
 // ---- Plan Types (CAB-2053) ----

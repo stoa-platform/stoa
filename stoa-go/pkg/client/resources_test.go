@@ -4,6 +4,7 @@ package client
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -229,18 +230,15 @@ func TestDeleteServiceAccount(t *testing.T) {
 
 func TestListEnvironments(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/environments" {
-			t.Errorf("Expected path /v1/environments, got %s", r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/environments" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
 
-		resp := types.EnvironmentListResponse{
-			Items: []types.Environment{
-				{ID: "e1", Name: "production", Type: "prod", URL: "https://api.example.com", Status: "active"},
-				{ID: "e2", Name: "staging", Type: "staging", URL: "https://staging.example.com", Status: "active"},
-			},
-		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(resp)
+		_, _ = io.WriteString(w, `{"environments":[
+			{"name":"production","label":"Production","mode":"read-only","color":"red"},
+			{"name":"staging","label":"Staging","mode":"full","color":"orange","is_current":true}
+		],"current":"staging"}`)
 	}))
 	defer server.Close()
 
@@ -249,8 +247,57 @@ func TestListEnvironments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListEnvironments() error = %v", err)
 	}
-	if len(result.Items) != 2 {
-		t.Errorf("ListEnvironments() got %d items, want 2", len(result.Items))
+	if len(result.Environments) != 2 {
+		t.Fatalf("ListEnvironments() got %d environments, want 2", len(result.Environments))
+	}
+	if result.Environments[0].Endpoints != nil {
+		t.Error("expected nil endpoints when omitted")
+	}
+}
+
+// regression for CAB-3158
+func TestRegressionCAB3158ListEnvironmentsResponse(t *testing.T) {
+	list := func(body string) *types.EnvironmentListResponse {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, body)
+		}))
+		defer server.Close()
+
+		result, err := NewWithConfig(server.URL, "test-tenant", "test-token").ListEnvironments()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+
+	result := list(`{
+		"environments": [
+			{"name":"production","label":"Production","mode":"read-only","color":"red","endpoints":null,"is_current":false},
+			{"name":"dev","label":"Development","mode":"full","color":"green","is_current":true,
+			 "endpoints":{"api_url":"https://api.example.com","keycloak_url":"https://auth.example.com",
+			              "keycloak_realm":"stoa","mcp_url":"https://mcp.example.com"}}
+		],
+		"current":"dev"
+	}`)
+	if result.Current != "dev" || len(result.Environments) != 2 {
+		t.Fatalf("unexpected environment response: %+v", result)
+	}
+	prod, dev := result.Environments[0], result.Environments[1]
+	if prod.Name != "production" || prod.Mode != "read-only" || prod.IsCurrent || prod.Endpoints != nil {
+		t.Errorf("unexpected production environment: %+v", prod)
+	}
+	if dev.Name != "dev" || dev.Label != "Development" || dev.Mode != "full" || !dev.IsCurrent {
+		t.Errorf("unexpected dev environment: %+v", dev)
+	}
+	if dev.Endpoints == nil || dev.Endpoints.APIURL != "https://api.example.com" {
+		t.Errorf("unexpected dev endpoints: %+v", dev.Endpoints)
+	}
+
+	empty := list(`{"environments":[],"current":"dev"}`)
+	if len(empty.Environments) != 0 || empty.Current != "dev" {
+		t.Errorf("unexpected empty response: %+v", empty)
 	}
 }
 

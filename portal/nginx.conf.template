@@ -1,8 +1,14 @@
+# Included in the http {} context of the image's nginx.conf.
+# Access log records the method, status, duration and volume only: no URI,
+# query string, client address, referer, user agent or headers (CAB-3104).
+log_format request_summary 'method=$request_method status=$status duration=$request_time bytes=$bytes_sent';
+
 server {
     listen 8080;
     server_name localhost;
     root /usr/share/nginx/html;
     index index.html;
+    access_log /var/log/nginx/access.log request_summary;
 
     # DNS resolver for dynamic proxy_pass (K8s CoreDNS)
     resolver ${DNS_RESOLVER} valid=30s ipv6=off;

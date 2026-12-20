@@ -217,7 +217,7 @@ verify_vault() {
   log "  Docker:    kubectl port-forward -n vault svc/vault 8200:8200"
   log "  Ingress:   http://vault.stoa.local (after ingress update)"
   log "  UI:        http://localhost:8200/ui (via port-forward)"
-  log "  Token:     $VAULT_TOKEN"
+  log "  Token:     dev root token (VAULT_TOKEN in this script, not printed)"
   log ""
   log "Init Job logs:"
   log "  kubectl logs job/vault-init -n vault"

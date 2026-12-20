@@ -109,7 +109,7 @@ export function DriftDetection() {
     if (gatewaysResult.status === 'fulfilled') {
       setGateways(gatewaysResult.value.items);
     } else {
-      console.error('Failed to load gateway instances:', gatewaysResult.reason);
+      console.error('Failed to load gateway instances');
     }
     // Merge drifted + error only if at least one succeeded; preserve prior
     // list otherwise.
@@ -121,7 +121,7 @@ export function DriftDetection() {
     if (summaryResult.status === 'fulfilled') {
       setSummary(summaryResult.value);
     } else {
-      console.error('Failed to load drift summary:', summaryResult.reason);
+      console.error('Failed to load drift summary');
     }
 
     const allFailed = [gatewaysResult, driftedResult, errorResult, summaryResult].every(

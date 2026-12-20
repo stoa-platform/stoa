@@ -79,7 +79,7 @@ export function ExternalMCPServersList() {
       setServers(response.servers);
       setError(null);
     } catch (err: any) {
-      console.error('Failed to load external MCP servers:', err);
+      console.error('Failed to load external MCP servers');
       if (!mountedRef.current) return;
       setError(err.message || 'Failed to load servers');
     } finally {

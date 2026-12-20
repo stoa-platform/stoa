@@ -1,13 +1,15 @@
+# Copyright 2026 STOA Platform Authors
+# SPDX-License-Identifier: Apache-2.0
 # =============================================================================
-# Reusable Promote — Deploy an existing dev image to prod via GitOps
+# Reusable Promote — Dispatch an existing GHCR image to stoa-infra
 # =============================================================================
-# Promotes a dev-tagged GHCR image to prod by dispatching to stoa-infra.
-# ArgoCD auto-syncs the change to the production cluster.
+# Verify the source tag, then dispatch it unchanged to the target environment.
+# By default, prod receives the dev-<sha> image. Only prod has health probes.
 #
-# Pattern: verify image exists → dispatch to stoa-infra → health check
+# The job is disabled unless GITOPS_DEPLOY_ENABLED is 'true'.
 # =============================================================================
 
-name: Reusable Promote to Prod
+name: Reusable Promote
 
 on:
   workflow_call:
@@ -30,13 +32,19 @@ on:
         type: string
         default: 'dev'
       environment:
-        description: 'Target environment (for secrets access)'
+        description: 'Target GitHub environment and GitOps deployment destination'
         required: false
         type: string
         default: 'prod'
-
-env:
-  IMAGE_TAG: ghcr.io/stoa-platform/${{ inputs.image-name }}:${{ inputs.source-env }}-${{ inputs.sha }}
+      environment-url:
+        description: 'Optional link for the GitHub environment'
+        required: false
+        type: string
+        default: ''
+    secrets:
+      STOA_INFRA_DISPATCH_TOKEN:
+        description: 'Token authorized to dispatch image updates to stoa-infra'
+        required: true
 
 # Each job declares what it needs; nothing else is granted.
 permissions:
@@ -44,28 +52,33 @@ permissions:
 
 jobs:
   promote:
-    # Kill-switch: see reusable-gitops-deploy.yml (GITOPS_DEPLOY_ENABLED, default off)
     if: vars.GITOPS_DEPLOY_ENABLED == 'true'
-    name: Promote ${{ inputs.component }} to prod
+    name: Promote ${{ inputs.component }} to ${{ inputs.environment }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment:
-      name: ${{ inputs.environment }}
     permissions:
       contents: read
       packages: read
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ inputs.environment-url }}
+    env:
+      IMAGE_TAG: ghcr.io/stoa-platform/${{ inputs.image-name }}:${{ inputs.source-env }}-${{ inputs.sha }}
 
     steps:
       - name: Verify image exists in GHCR
+        env:
+          PROMOTE_IMAGE: ${{ env.IMAGE_TAG }}
         run: |
-          echo "Checking image: ${{ env.IMAGE_TAG }}"
-          if ! docker manifest inspect "${{ env.IMAGE_TAG }}" > /dev/null 2>&1; then
-            echo "::error::Image ${{ env.IMAGE_TAG }} not found in GHCR"
+          set -euo pipefail
+          echo "Checking image: $PROMOTE_IMAGE"
+          if ! docker manifest inspect "$PROMOTE_IMAGE" > /dev/null 2>&1; then
+            echo "::error::Image $PROMOTE_IMAGE not found in GHCR"
             exit 1
           fi
           echo "Image verified"
 
-      - name: Dispatch image update to stoa-infra (prod)
+      - name: Dispatch image update to stoa-infra
         uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
         with:
           token: ${{ secrets.STOA_INFRA_DISPATCH_TOKEN }}
@@ -73,18 +86,23 @@ jobs:
           event-type: image-updated
           client-payload: >-
             {
-              "component": "${{ inputs.component }}",
-              "image_tag": "${{ env.IMAGE_TAG }}",
-              "environment": "prod",
-              "sha": "${{ inputs.sha }}",
+              "component": ${{ toJSON(inputs.component) }},
+              "image_tag": ${{ toJSON(env.IMAGE_TAG) }},
+              "environment": ${{ toJSON(inputs.environment) }},
+              "sha": ${{ toJSON(inputs.sha) }},
               "source_repo": "${{ github.repository }}",
               "source_workflow": "promote-to-prod",
               "source_run_id": "${{ github.run_id }}"
             }
 
-      - name: Wait for ArgoCD sync + health check
+      - name: Wait for ArgoCD sync and check production endpoints
+        if: inputs.environment == 'prod'
+        env:
+          COMPONENT: ${{ inputs.component }}
+          TARGET_ENV: ${{ inputs.environment }}
         run: |
-          echo "Waiting for ArgoCD to sync ${{ inputs.component }} in prod..."
+          set -euo pipefail
+          echo "Waiting for ArgoCD to sync ${COMPONENT} in ${TARGET_ENV}..."
           sleep 30
 
           TIMEOUT=180
@@ -106,7 +124,7 @@ jobs:
 
           while [ "$ELAPSED" -lt "$TIMEOUT" ]; do
             PASS=0; FAIL=0
-            echo "Post-deploy prod health checks (${ELAPSED}s elapsed)"
+            echo "Post-deploy ${TARGET_ENV} health checks (${ELAPSED}s elapsed)"
             echo "---"
             check "API Health"      "https://api.gostoa.dev/health"
             check "Gateway Health"  "https://mcp.gostoa.dev/health/ready"
@@ -117,7 +135,7 @@ jobs:
             echo "Results: $PASS passed, $FAIL failed"
 
             if [ "$FAIL" -eq 0 ]; then
-              echo "All prod endpoints healthy"
+              echo "All ${TARGET_ENV} endpoints healthy"
               exit 0
             fi
 
@@ -125,17 +143,26 @@ jobs:
             ELAPSED=$((ELAPSED + INTERVAL))
           done
 
-          echo "::warning::Some prod endpoints unhealthy after ${TIMEOUT}s — check ArgoCD sync status manually"
+          echo "::warning::Some ${TARGET_ENV} endpoints unhealthy after ${TIMEOUT}s — check ArgoCD sync status manually"
 
       - name: Promote Summary
         if: always()
+        env:
+          COMPONENT: ${{ inputs.component }}
+          TARGET_ENV: ${{ inputs.environment }}
+          PROMOTE_IMAGE: ${{ env.IMAGE_TAG }}
+          PROMOTE_SHA: ${{ inputs.sha }}
+          JOB_STATUS: ${{ job.status }}
         run: |
-          echo "### ${{ inputs.component }} Promotion to Prod (GitOps)" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Field | Value |" >> $GITHUB_STEP_SUMMARY
-          echo "|-------|-------|" >> $GITHUB_STEP_SUMMARY
-          echo "| Component | ${{ inputs.component }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Image | \`${{ env.IMAGE_TAG }}\` |" >> $GITHUB_STEP_SUMMARY
-          echo "| SHA | \`${{ inputs.sha }}\` |" >> $GITHUB_STEP_SUMMARY
-          echo "| Method | GitOps (stoa-infra → ArgoCD) |" >> $GITHUB_STEP_SUMMARY
-          echo "| Status | ${{ job.status }} |" >> $GITHUB_STEP_SUMMARY
+          set -euo pipefail
+          {
+            echo "### ${COMPONENT} Promotion to ${TARGET_ENV} (GitOps)"
+            echo ""
+            echo "| Field | Value |"
+            echo "|-------|-------|"
+            echo "| Component | ${COMPONENT} |"
+            echo "| Image | \`${PROMOTE_IMAGE}\` |"
+            echo "| SHA | \`${PROMOTE_SHA}\` |"
+            echo "| Method | GitOps (stoa-infra → ArgoCD) |"
+            echo "| Status | ${JOB_STATUS} |"
+          } >> "$GITHUB_STEP_SUMMARY"

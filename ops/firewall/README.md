@@ -3,6 +3,8 @@
 Run `./ops/firewall/generate.sh <role>` from the repository root with Bash and Python 3.9 or later.
 The generator writes a complete nftables table to stdout in flow order. It never applies rules.
 Invalid input produces a diagnostic on stderr, a nonzero exit status and empty stdout.
+For the stage E1 tunnel-only administrative SSH policy, see
+[ADMIN_SSH_TUNNEL_E1.md](ADMIN_SSH_TUNNEL_E1.md).
 
 All roles drop inbound traffic by default. Each managed chain accepts loopback and
 established or related traffic. New connections require explicit flows on the tunnel interface.
@@ -39,3 +41,11 @@ INPUT_FLOWS='10.10.0.5/32|tcp|443' ./ops/firewall/generate.sh controller
 INPUT_FLOWS='' AGENT_EGRESS_FLOWS='10.10.0.2/32|udp|53,fd00::1/128|tcp|443' ./ops/firewall/generate.sh agent
 INPUT_FLOWS='' ./ops/firewall/generate.sh admin
 ```
+
+## Related documents
+
+- [ADMIN_SSH_TUNNEL_E1.md](ADMIN_SSH_TUNNEL_E1.md): tunnel-only administrative SSH policy,
+  traffic matrix, local and human verification steps, and rollback and non-regression
+  checklists for stage E1.
+- [examples/README.md](examples/README.md): preparation-only rollback plans with
+  `apply-firewall.sh`.

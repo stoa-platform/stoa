@@ -15,6 +15,7 @@ from ..auth import User, get_current_user
 from ..auth.gateway_key import require_gateway_key
 from ..auth.rbac import decide_tenant_access
 from ..database import get_db
+from ..models.plan import PlanStatus
 from ..models.portal_application import SecurityProfile
 from ..models.subscription import ProvisioningStatus, Subscription, SubscriptionStatus
 from ..repositories.catalog import CatalogRepository
@@ -47,10 +48,12 @@ from ..services.kafka_service import Topics, kafka_service
 from ..services.provisioning_service import (
     DEMO_API,
     DEMO_TENANT,
+    DemoPlanError,
     deprovision_on_revocation,
     provision_on_approval,
     record_demo_result,
     uses_demo_route,
+    validate_demo_plan,
 )
 from ..services.webhook_service import (
     emit_subscription_approved,
@@ -161,11 +164,12 @@ async def create_subscription(
 
     repo = SubscriptionRepository(db)
 
-    if (
+    is_demo = (
         portal_app.security_profile == SecurityProfile.API_KEY
         and request.tenant_id == DEMO_TENANT
         and request.api_id == DEMO_API
-    ):
+    )
+    if is_demo:
         # Serialize concurrent submissions before checking for an existing entitlement.
         await db.refresh(portal_app, with_for_update=True)
         if portal_app.owner_id != user.id or portal_app.status != "active" or portal_app.tenant_id != request.tenant_id:
@@ -200,6 +204,14 @@ async def create_subscription(
         plan = await PlanRepository(db).get_by_id(plan_uuid)
         if plan is None or plan.tenant_id != request.tenant_id:
             raise HTTPException(status_code=404, detail="Plan not found")
+
+        if plan.status != PlanStatus.ACTIVE:
+            raise HTTPException(status_code=400, detail="Plan must be active")
+        if is_demo:
+            try:
+                validate_demo_plan(plan)
+            except DemoPlanError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         exempt_roles = plan.auto_approve_roles or []
         should_auto_approve = not plan.requires_approval or any(role in exempt_roles for role in user.roles)

@@ -12,6 +12,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from src.models.plan import PlanStatus
 from src.models.subscription import SubscriptionStatus
 
 
@@ -133,7 +134,7 @@ class TestSubscriptionsRouter:
         mock_approved = self._create_mock_subscription(sample_subscription_data)
         mock_approved.status = SubscriptionStatus.ACTIVE
 
-        mock_plan = MagicMock(tenant_id="acme")
+        mock_plan = MagicMock(tenant_id="acme", status=PlanStatus.ACTIVE)
         mock_plan.requires_approval = False
         mock_plan.auto_approve_roles = None
 
@@ -185,7 +186,7 @@ class TestSubscriptionsRouter:
         mock_sub = self._create_mock_subscription(sample_subscription_data)
         mock_sub.status = SubscriptionStatus.PENDING
 
-        mock_plan = MagicMock(tenant_id="acme")
+        mock_plan = MagicMock(tenant_id="acme", status=PlanStatus.ACTIVE)
         mock_plan.requires_approval = True
         mock_plan.auto_approve_roles = ["cpi-admin"]  # tenant-admin not in list
 
@@ -1003,14 +1004,21 @@ class TestSubscriptionsRouter:
             assert "Invalid application_id" in response.json()["detail"]
 
     @pytest.mark.parametrize(
-        "plan_id,plan_tenant,expected",
-        [("", None, 400), ("not-a-uuid", None, 400), (str(uuid4()), None, 404), (str(uuid4()), "other", 404)],
-        ids=["empty", "malformed", "missing", "foreign-tenant"],
+        "plan_id,plan_tenant,status,expected",
+        [
+            ("", None, None, 400),
+            ("not-a-uuid", None, None, 400),
+            (str(uuid4()), None, None, 404),
+            (str(uuid4()), "other", PlanStatus.ACTIVE, 404),
+            (str(uuid4()), "acme", PlanStatus.ARCHIVED, 400),
+            (str(uuid4()), "acme", PlanStatus.DEPRECATED, 400),
+        ],
+        ids=["empty", "malformed", "missing", "foreign-tenant", "archived", "deprecated"],
     )
     def test_regression_cab_3279_reject_invalid_plan_before_creation(
-        self, app_with_tenant_admin, plan_id: str, plan_tenant: str | None, expected: int
+        self, app_with_tenant_admin, plan_id: str, plan_tenant: str | None, status: PlanStatus | None, expected: int
     ) -> None:
-        plan = MagicMock(tenant_id=plan_tenant, requires_approval=False) if plan_tenant else None
+        plan = MagicMock(tenant_id=plan_tenant, status=status, requires_approval=False) if plan_tenant else None
         with (
             patch("src.routers.subscriptions.SubscriptionRepository") as repo,
             patch("src.routers.subscriptions.PortalApplicationRepository") as apps,

@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..adapters import AdapterRegistry
 from ..adapters.gateway_adapter_interface import GatewayAdapterInterface
+from ..models.plan import Plan, PlanStatus
 from ..models.subscription import ProvisioningStatus, Subscription
 from ..repositories.consumer import ConsumerRepository
 from ..repositories.plan import PlanRepository
@@ -55,6 +56,23 @@ def uses_demo_route(subscription: Subscription) -> bool:
     return bool(
         subscription.tenant_id == DEMO_TENANT and subscription.api_id == DEMO_API and not subscription.oauth_client_id
     )
+
+
+class DemoPlanError(ValueError):
+    """The shared demo route cannot enforce this subscription plan."""
+
+
+def validate_demo_plan(plan: Plan) -> None:
+    # The shared route has no per-subscription policy acknowledgement.
+    limits = (
+        plan.rate_limit_per_second,
+        plan.rate_limit_per_minute,
+        plan.daily_request_limit,
+        plan.monthly_request_limit,
+        plan.burst_limit,
+    )
+    if any(limit is not None for limit in limits):
+        raise DemoPlanError("The demo route cannot enforce plan limits")
 
 
 async def verify_demo_route(db: AsyncSession) -> UUID:
@@ -177,7 +195,15 @@ async def _provision_demo(db: AsyncSession, subscription: Subscription) -> None:
                 or subscription.api_version != DEMO_VERSION
             ):
                 raise ValueError("Invalid demo application")
+            # Approval and retries can occur long after the subscription was created.
+            if subscription.plan_id is not None:
+                plan = await PlanRepository(db).get_by_id(UUID(str(subscription.plan_id)))
+                if plan is None or plan.tenant_id != subscription.tenant_id or plan.status != PlanStatus.ACTIVE:
+                    raise DemoPlanError("An active plan in the demo tenant is required")
+                validate_demo_plan(plan)
             route_id = await verify_demo_route(db)
+    except DemoPlanError as exc:
+        await record_demo_result(db, subscription, error=str(exc))
     except Exception as exc:
         logger.warning("Demo route verification failed (%s)", type(exc).__name__)
         await record_demo_result(db, subscription, error="Cannot verify published development route")

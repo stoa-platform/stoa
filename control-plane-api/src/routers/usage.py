@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from ..auth import User, get_current_user
+from ..auth.rbac import decide_tenant_access
 from ..database import get_db
 from ..repositories.subscription import SubscriptionRepository
 from ..schemas.usage import (
@@ -46,6 +47,14 @@ dashboard_router = APIRouter(prefix="/v1/dashboard", tags=["Dashboard"])
 _dashboard_cache = TTLCache(default_ttl_seconds=30, max_size=100)
 
 
+def _usage_tenant(user: User) -> str:
+    """Personal usage endpoints always require a concrete authenticated tenant."""
+    tenant_id = decide_tenant_access(user, user.tenant_id, mode="resource")
+    if not tenant_id:
+        raise HTTPException(status_code=403, detail="Authenticated tenant is required")
+    return tenant_id
+
+
 # ============================================================
 # GET /v1/usage/me - Résumé complet de mon usage
 # ============================================================
@@ -67,7 +76,7 @@ async def get_my_usage_summary(current_user: User = Depends(get_current_user), d
     """
     is_admin = bool({"cpi-admin", "tenant-admin"} & set(current_user.roles))
     user_id = "" if is_admin else current_user.id
-    tenant_id = current_user.tenant_id or "default"
+    tenant_id = _usage_tenant(current_user)
 
     logger.info(f"Fetching usage summary for user={user_id or 'ALL'} tenant={tenant_id}")
 
@@ -108,7 +117,7 @@ async def get_my_calls(
     """
     is_admin = bool({"cpi-admin", "tenant-admin"} & set(current_user.roles))
     user_id = "" if is_admin else current_user.id
-    tenant_id = current_user.tenant_id or "default"
+    tenant_id = _usage_tenant(current_user)
 
     logger.info(f"Fetching calls for user={user_id or 'ALL'} limit={limit} offset={offset} status={status}")
 
@@ -146,11 +155,12 @@ async def get_my_active_subscriptions(
     """
     is_admin = bool({"cpi-admin", "tenant-admin"} & set(current_user.roles))
     user_id = "" if is_admin else current_user.id
+    tenant_id = _usage_tenant(current_user)
 
     logger.info(f"Fetching active subscriptions for user={user_id or 'ALL'}")
 
     try:
-        return await metrics_service.get_active_subscriptions(user_id, db)
+        return await metrics_service.get_active_subscriptions(user_id, db, tenant_id=tenant_id)
     except Exception as e:
         logger.error(f"Failed to fetch subscriptions: {e}")
         raise HTTPException(status_code=503, detail="Subscription data temporarily unavailable")
@@ -177,12 +187,12 @@ async def get_dashboard_stats(current_user: User = Depends(get_current_user), db
     - Prometheus for API call metrics and trends
     """
     user_id = current_user.id
-    tenant_id = current_user.tenant_id or "default"
+    tenant_id = _usage_tenant(current_user)
 
     logger.info(f"Fetching dashboard stats for user={user_id} tenant={tenant_id}")
 
-    # CAB-691: Check cache first (keyed per tenant)
-    cache_key = f"dashboard_stats:{tenant_id}"
+    # CAB-691: Check cache first (keyed per tenant and user)
+    cache_key = f"dashboard_stats:{tenant_id}:{user_id}"
     cached = await _dashboard_cache.get(cache_key)
     if cached is not None:
         return cached
@@ -209,7 +219,7 @@ async def get_dashboard_activity(
     - Falls back to empty list if Loki unavailable
     """
     user_id = current_user.id
-    tenant_id = current_user.tenant_id or "default"
+    tenant_id = _usage_tenant(current_user)
 
     logger.info(f"Fetching dashboard activity for user={user_id} limit={limit}")
 
@@ -263,7 +273,7 @@ async def get_token_usage(
 
     CAB-881: Tenant-scoped — only returns data for the caller's tenant.
     """
-    tenant_id = current_user.tenant_id or "default"
+    tenant_id = _usage_tenant(current_user)
 
     logger.info(f"Fetching token usage for tenant={tenant_id} range={time_range}")
 
@@ -319,7 +329,7 @@ async def get_token_usage_compare(
     Uses the transformer_reduction_ratio metric to compute savings.
     Used by `stoactl token-usage --compare`.
     """
-    tenant_id = current_user.tenant_id or "default"
+    tenant_id = _usage_tenant(current_user)
 
     prom = PrometheusClient()
     if not prom.is_enabled:

@@ -53,6 +53,31 @@ async def test_regression_rest_windows_and_loki_degradation(respx_mock):
 
 
 @pytest.mark.integration
+async def test_regression_cab_3279_usage_stays_in_tenant(integration_db: AsyncSession) -> None:
+    from src.models.mcp_subscription import MCPServer, MCPServerSubscription
+
+    owner = str(uuid4())
+    for tenant in ("acme", "default"):
+        server = MCPServer(id=uuid4(), name=str(uuid4()), display_name=tenant, description="Test", tenant_id=tenant)
+        sub = MCPServerSubscription(
+            server_id=server.id,
+            subscriber_id=owner,
+            subscriber_email="owner@example.org",
+            tenant_id=tenant,
+            status="active",
+        )
+        integration_db.add_all([server, sub])
+    await integration_db.flush()
+    prom = AsyncMock()
+    prom.get_request_count.return_value = 0
+    service = MetricsService(prometheus=prom)
+    subs = await service.get_active_subscriptions(owner, integration_db, tenant_id="acme")
+    assert [sub.tool_name for sub in subs] == ["acme"]
+    stats = await service.get_dashboard_stats(owner, "acme", integration_db)
+    assert stats.active_subscriptions == 1
+
+
+@pytest.mark.integration
 async def test_regression_signup_projection(integration_db):
     from src.models.tenant import Tenant
     from src.services.prospects_service import get_metrics, get_prospect_detail, list_prospects
@@ -131,7 +156,21 @@ async def test_regression_cab_3279_invite_csv_text_fields() -> None:
 
 
 @pytest.mark.integration
-async def test_regression_missing_route_never_virtual(integration_db):
+@pytest.mark.parametrize(
+    "limit",
+    [
+        None,
+        "rate_limit_per_second",
+        "rate_limit_per_minute",
+        "daily_request_limit",
+        "monthly_request_limit",
+        "burst_limit",
+    ],
+)
+async def test_regression_cab_3279_demo_requires_route_and_enforceable_plan(
+    integration_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, limit: str | None
+) -> None:
+    from src.models.plan import Plan
     from src.models.portal_application import PortalApplication
     from src.models.subscription import Subscription
     from src.services.provisioning_service import _provision_with_session
@@ -158,10 +197,17 @@ async def test_regression_missing_route_never_virtual(integration_db):
             subscriber_email="owner@example.org",
             status="active",
         )
+        if limit:
+            plan = Plan(id=uuid4(), tenant_id=app.tenant_id, name="Limited", slug="limited", **{limit: 5})
+            db.add(plan)
+            sub.plan_id = str(plan.id)
+            monkeypatch.setattr("src.services.provisioning_service.verify_demo_route", AsyncMock(return_value=uuid4()))
         db.add_all([app, sub])
         await _provision_with_session(db, sub, None, "test")
         assert sub.provisioning_status == "failed"
         assert sub.gateway_app_id is None and sub.provisioned_at is None
+        if limit:
+            assert "limits" in sub.provisioning_error
 
 
 @pytest.mark.unit
@@ -187,6 +233,7 @@ def test_regression_reject_unsafe_seed(monkeypatch, env, target, explicit):
         (True, "tenant-admin", "active", "pending"),
         (True, "viewer", "active", "active"),
         (False, None, "suspended", "forbidden"),
+        (False, None, "active", "limited"),
     ],
 )
 async def test_regression_cab_3279_demo_plan_approval(
@@ -246,6 +293,7 @@ async def test_regression_cab_3279_demo_plan_approval(
                     name="Demo",
                     tenant_id=tenant,
                     requires_approval=requires_approval,
+                    rate_limit_per_minute=60 if expected == "limited" else None,
                     auto_approve_roles=[exempt_role] if exempt_role else None,
                 )
             )
@@ -261,10 +309,10 @@ async def test_regression_cab_3279_demo_plan_approval(
                 plan_id=str(plan_id) if plan_id else None,
             )
             raw = Request({"type": "http", "headers": []})
-            if expected == "forbidden":
+            if expected in ("forbidden", "limited"):
                 with pytest.raises(HTTPException) as exc:
                     await create_subscription(request, raw, user, db)
-                assert exc.value.status_code == 403
+                assert exc.value.status_code == (403 if expected == "forbidden" else 400)
                 assert await SubscriptionRepository(db).get_by_application_and_api(str(app.id), request.api_id) is None
                 assert not called
                 return

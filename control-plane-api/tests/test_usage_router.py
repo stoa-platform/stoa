@@ -13,6 +13,8 @@ Covers:
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from src.schemas.usage import (
     ActiveSubscription,
     CallStatus,
@@ -23,6 +25,34 @@ from src.schemas.usage import (
     UsagePeriodStats,
     UsageSummary,
 )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/usage/me",
+        "/v1/usage/me/calls",
+        "/v1/usage/me/subscriptions",
+        "/v1/usage/tokens",
+        "/v1/usage/tokens/compare",
+        "/v1/dashboard/stats",
+        "/v1/dashboard/activity",
+    ],
+)
+def test_regression_cab_3279_unscoped_tenant_admin(client_as_tenant_admin, mock_user_tenant_admin, path: str) -> None:
+    mock_user_tenant_admin.tenant_id = None
+    with (
+        patch("src.routers.usage.SubscriptionRepository") as repo,
+        patch("src.routers.usage.metrics_service") as metrics,
+        patch("src.routers.usage.PrometheusClient") as prom,
+        patch("src.routers.usage._dashboard_cache.get", return_value=None) as cache,
+    ):
+        response = client_as_tenant_admin.get(path)
+    assert response.status_code == 403
+    repo.assert_not_called()
+    assert not metrics.mock_calls
+    prom.assert_not_called()
+    cache.assert_not_called()
 
 
 def _make_period_stats(period: str = "today") -> UsagePeriodStats:

@@ -5,6 +5,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -107,6 +108,34 @@ func TestValidate_AllAuthTypes(t *testing.T) {
 	for _, authType := range []string{"jwt", "api_key", "mtls", "oauth2", "none"} {
 		content := "name: foo\nauth:\n  type: " + authType + "\n"
 		mustLoad(t, content)
+	}
+}
+
+// regression for CAB-3202
+func TestRegressionStoaYamlUnicodeNameLength(t *testing.T) {
+	tests := []struct {
+		label   string
+		name    string
+		wantErr string
+	}{
+		{"128 Unicode characters", strings.Repeat("é", 128), ""},
+		{"255 Unicode characters", strings.Repeat("é", 255), ""},
+		{"256 Unicode characters", strings.Repeat("é", 256), "stoa.yaml: 'name' must be 255 characters or fewer"},
+		{"255 ASCII characters", strings.Repeat("a", 255), ""},
+		{"empty name", "", "stoa.yaml: 'name' is required"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.label, func(t *testing.T) {
+			spec := StoaYamlSpec{Name: tt.name}
+			err := spec.Validate()
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			} else if err == nil || err.Error() != tt.wantErr {
+				t.Errorf("Validate() error = %v, want %q", err, tt.wantErr)
+			}
+		})
 	}
 }
 

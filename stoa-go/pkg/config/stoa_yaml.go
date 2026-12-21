@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -92,7 +93,7 @@ func (s *StoaYamlSpec) Validate() error {
 	if s.Name == "" {
 		return fmt.Errorf("stoa.yaml: 'name' is required")
 	}
-	if len(s.Name) > 255 {
+	if utf8.RuneCountInString(s.Name) > 255 {
 		return fmt.Errorf("stoa.yaml: 'name' must be 255 characters or fewer")
 	}
 

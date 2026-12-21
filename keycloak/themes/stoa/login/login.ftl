@@ -38,7 +38,7 @@
                             </label>
                             <input tabindex="1" id="username" name="username" value="${(login.username!'')}" type="text" autofocus autocomplete="username"
                                    aria-invalid="<#if messagesPerField.existsError('username')>true</#if>"
-                                   placeholder="${msg("enterEmail")}">
+                                   placeholder="<#if realm.loginWithEmailAllowed>${msg("enterEmail")}<#else>${msg("username")}</#if>">
                             <#if messagesPerField.existsError('username')>
                                 <span class="input-error">${kcSanitize(messagesPerField.getFirstError('username'))?no_esc}</span>
                             </#if>

@@ -36,6 +36,7 @@ changes are covered by the version sections below and by the per-component
 - Accessibility improvements across the Console and the Developer Portal, including form labels bound to their controls (#2870, #2895).
 
 ### Fixed
+- The Keycloak login form now prompts for a username when the realm disables email login (CAB-3276).
 - The gateway now distributes round-robin requests evenly across healthy backends when it skips an unhealthy backend.
 - The Developer Portal now shows an alert when copying credentials fails after service account creation.
 - Aggressive token optimization now preserves both fields when a JSON object contains a long key and its short form, such as `properties` and `props`.

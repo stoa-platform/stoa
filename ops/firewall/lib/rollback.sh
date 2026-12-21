@@ -73,6 +73,12 @@ fw_validate_timeout() {
     return "${FW_EXIT_USAGE}"
   fi
 
+  local digits="${raw_timeout#"${raw_timeout%%[!0]*}"}"
+  if (( ${#digits} > ${#FW_TIMEOUT_MAX} )); then
+    fw_err "Invalid --timeout-rollback '${raw_timeout}': must be between ${FW_TIMEOUT_MIN} and ${FW_TIMEOUT_MAX} seconds"
+    return "${FW_EXIT_USAGE}"
+  fi
+
   local timeout_sec
   timeout_sec=$((10#${raw_timeout}))
 

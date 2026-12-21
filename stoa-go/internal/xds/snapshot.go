@@ -20,6 +20,7 @@ import (
 	listener "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	route "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	auth "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_authz/v3"
+	authn "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/jwt_authn/v3"
 	router "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/router/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
@@ -126,6 +127,8 @@ func BuildSnapshot(config Config, routes []Route) (*cache.Snapshot, error) {
 	}
 	sort.Slice(canonical, func(i, j int) bool { return canonical[i].ID < canonical[j].ID })
 	seen := map[string]bool{}
+	jwt := &authn.JwtAuthentication{Providers: map[string]*authn.JwtProvider{}, RequirementMap: map[string]*authn.JwtRequirement{}}
+	hasOtherPolicies := false
 	rc := &route.RouteConfiguration{Name: "routes", VirtualHosts: []*route.VirtualHost{{Name: "default", Domains: []string{"*"}}}}
 	for _, r := range canonical {
 		if r.ID == "" || seen[r.ID] {
@@ -162,9 +165,14 @@ func BuildSnapshot(config Config, routes []Route) (*cache.Snapshot, error) {
 		}
 		clusters = append(clusters, cl)
 		methods := r.Methods
-		policies, err := PolicyConfigs(r.Policies)
+		policies, err := policyConfigs(r.Policies, r.ID, jwt)
 		if err != nil {
 			return nil, err
+		}
+		for name := range policies {
+			if name != jwtFilter {
+				hasOtherPolicies = true
+			}
 		}
 		policies["envoy.filters.http.ext_authz"] = typed(&auth.ExtAuthzPerRoute{Override: &auth.ExtAuthzPerRoute_CheckSettings{CheckSettings: &auth.CheckSettings{ContextExtensions: map[string]string{"tenant_id": r.TenantID, "api_id": r.APIID}}}})
 		implicitPreflight := false
@@ -200,11 +208,16 @@ func BuildSnapshot(config Config, routes []Route) (*cache.Snapshot, error) {
 		clusters = append(clusters, collector)
 		manager.Tracing = tracing
 	}
-	for _, r := range canonical {
-		if len(r.Policies) > 0 {
-			manager.HttpFilters = append(manager.HttpFilters[:1], append(policyHTTPFilters(), manager.HttpFilters[1:]...)...)
-			break
+	if hasOtherPolicies {
+		manager.HttpFilters = slices.Insert(manager.HttpFilters, 1, policyHTTPFilters()...)
+	}
+	if len(jwt.Providers) > 0 {
+		if err := jwt.ValidateAll(); err != nil {
+			return nil, fmt.Errorf("invalid JWT projection")
 		}
+		manager.HttpFilters = slices.Insert(manager.HttpFilters, 1, &hcm.HttpFilter{
+			Name: jwtFilter, ConfigType: &hcm.HttpFilter_TypedConfig{TypedConfig: typed(jwt)},
+		})
 	}
 	l := &listener.Listener{Name: "listener", Address: address(c.ListenerAddress, c.ListenerPort), FilterChains: []*listener.FilterChain{{Filters: []*listener.Filter{{Name: "envoy.filters.network.http_connection_manager", ConfigType: &listener.Filter_TypedConfig{TypedConfig: typed(manager)}}}}}}
 	data, _ := json.Marshal(struct {

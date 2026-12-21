@@ -12,11 +12,13 @@ import (
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	rbacconfig "github.com/envoyproxy/go-control-plane/envoy/config/rbac/v3"
 	cors "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/cors/v3"
+	authn "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/jwt_authn/v3"
 	limit "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/local_ratelimit/v3"
 	rbac "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/rbac/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	matcher "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
 	typepb "github.com/envoyproxy/go-control-plane/envoy/type/v3"
+	"github.com/go-jose/go-jose/v4"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
@@ -32,6 +34,34 @@ type Policy struct {
 const corsFilter = "envoy.filters.http.cors"
 const limitFilter = "envoy.filters.http.local_ratelimit"
 const rbacFilter = "envoy.filters.http.rbac"
+const jwtFilter = "envoy.filters.http.jwt_authn"
+
+// The local xDS input carries a typed public key set, never a JWKS URL.
+func localJWTProvider(p Policy) (*authn.JwtProvider, error) {
+	issuer, _ := p.Config["issuer"].(string)
+	audience, _ := p.Config["audience"].(string)
+	keys, _ := p.Config["local_jwks"].(jose.JSONWebKeySet)
+	if len(p.Config) != 3 || strings.TrimSpace(issuer) == "" || strings.TrimSpace(audience) == "" || len(keys.Keys) == 0 {
+		return nil, fmt.Errorf("expected issuer, audience and local JWKS")
+	}
+	seen := map[string]bool{}
+	for _, k := range keys.Keys {
+		if !k.IsPublic() || !k.Valid() || k.KeyID == "" || seen[k.KeyID] || (k.Use != "" && k.Use != "sig") {
+			return nil, fmt.Errorf("expected public signing keys with unique key IDs")
+		}
+		seen[k.KeyID] = true
+	}
+	data, err := json.Marshal(keys)
+	if err != nil {
+		return nil, fmt.Errorf("invalid local JWKS")
+	}
+	return &authn.JwtProvider{
+		Issuer: issuer, Audiences: []string{audience},
+		JwksSourceSpecifier: &authn.JwtProvider_LocalJwks{LocalJwks: &core.DataSource{
+			Specifier: &core.DataSource_InlineString{InlineString: string(data)},
+		}},
+	}, nil
+}
 
 func policyHTTPFilters() []*hcm.HttpFilter {
 	return []*hcm.HttpFilter{
@@ -47,8 +77,27 @@ func hundred() *core.RuntimeFractionalPercent {
 
 // PolicyConfigs emits one configuration per filter, never an implicit merge.
 func PolicyConfigs(policies []Policy) (map[string]*anypb.Any, error) {
+	return policyConfigs(policies, "", nil)
+}
+
+// Local JWT verification spans LDS (public keys) and RDS (route requirement).
+// The adapter's URL-based jwt_validation policy remains unsupported.
+func policyConfigs(policies []Policy, routeID string, cfg *authn.JwtAuthentication) (map[string]*anypb.Any, error) {
 	result := map[string]*anypb.Any{}
 	for _, p := range policies {
+		if p.Type == "jwt_authn" && cfg != nil {
+			if cfg.Providers[routeID] != nil {
+				return nil, fmt.Errorf("conflicting JWT policies for one route")
+			}
+			provider, err := localJWTProvider(p)
+			if err != nil {
+				return nil, err
+			}
+			cfg.Providers[routeID] = provider
+			cfg.RequirementMap[routeID] = &authn.JwtRequirement{RequiresType: &authn.JwtRequirement_ProviderName{ProviderName: routeID}}
+			result[jwtFilter] = typed(&authn.PerRouteConfig{RequirementSpecifier: &authn.PerRouteConfig_RequirementName{RequirementName: routeID}})
+			continue
+		}
 		name, config, err := translatePolicy(p)
 		if err != nil {
 			return nil, err

@@ -4,14 +4,14 @@ Blocks write operations (POST/PUT/DELETE) in read-only environments.
 cpi-admin can override for emergency hotfixes.
 """
 
-import logging
 from typing import Literal
 
 from fastapi import Depends, HTTPException, Query
 
+from ..logging_config import get_logger
 from .dependencies import User, get_current_user
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # Environment modes — mirrors environments.py defaults
 ENVIRONMENT_MODES: dict[str, Literal["full", "read-only", "promote-only"]] = {

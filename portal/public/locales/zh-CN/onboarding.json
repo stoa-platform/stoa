@@ -29,7 +29,8 @@
     "description": "描述",
     "descriptionPlaceholder": "简要描述此应用的用途…",
     "back": "上一步",
-    "submit": "创建应用"
+    "submit": "创建应用",
+    "keyProfileDescription": "为 REST 演示创建 API 密钥。"
   },
   "subscribeApi": {
     "title": "订阅 API",
@@ -38,7 +39,11 @@
     "noApis": "未找到 API。你可以跳过此步骤，稍后再订阅。",
     "back": "上一步",
     "skip": "暂时跳过",
-    "continue": "继续"
+    "continue": "继续",
+    "unavailable": "演示 API 不可用，请检查发布状态。",
+    "pending": "正在等待订阅和网关就绪，请稍后重试。",
+    "failed": "网关配置失败，请检查部署后重试。",
+    "error": "无法验证订阅，请重试以检查状态。"
   },
   "firstCall": {
     "title": "一切就绪！",
@@ -55,7 +60,10 @@
     "copySecret": "复制密钥",
     "trySandbox": "在沙箱中试用",
     "documentation": "文档",
-    "goToDashboard": "前往仪表盘"
+    "goToDashboard": "前往仪表盘",
+    "keyReminder": "离开页面前请保存此应用密钥。",
+    "keyHelp": "请在终端将以下密钥赋给 STOA_API_KEY，然后运行命令。",
+    "gatewayError": "网关地址或应用密钥缺失或无效。"
   },
   "quickAction": {
     "title": "快速入门",

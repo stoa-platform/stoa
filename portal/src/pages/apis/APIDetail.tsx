@@ -82,6 +82,11 @@ export function APIDetail() {
   const { data: api, isLoading, isError, error } = useAPI(id);
   const { data: openApiSpec, isLoading: specLoading } = useOpenAPISpec(id);
   const subscribeMutation = useSubscribe();
+  const authType =
+    api?.authType ||
+    (api?.tags?.some((tag) => ['api-key', 'apikey'].includes(tag.toLowerCase()))
+      ? 'API Key'
+      : null);
 
   const handleSubscribe = async (data: SubscribeFormData) => {
     setSubscribeError(null);
@@ -274,6 +279,7 @@ export function APIDetail() {
             </div>
           </div>
 
+          {authType && <span data-testid="api-auth-type">{authType}</span>}
           {/* Actions */}
           <div className="flex flex-col gap-2">
             {config.features.enableSubscriptions && api.status === 'published' && (
@@ -752,9 +758,15 @@ export function APIDetail() {
 
               <div className="bg-neutral-50 dark:bg-neutral-700 rounded-lg p-4 mb-6">
                 <p className="text-sm text-neutral-600 dark:text-neutral-300">
-                  This API uses OAuth2 authentication. Use your application&apos;s{' '}
-                  <strong>client_id</strong> and <strong>client_secret</strong> to obtain a Bearer
-                  token via the client_credentials flow.
+                  {subscriptionResult.oauthClientId ? (
+                    <>
+                      This API uses OAuth2 authentication. Use your application&apos;s{' '}
+                      <strong>client_id</strong> and <strong>client_secret</strong> to obtain a
+                      Bearer token via the client_credentials flow.
+                    </>
+                  ) : (
+                    <>API Key · Use your application key in the X-API-Key header.</>
+                  )}
                 </p>
                 <div className="mt-3">
                   <Link

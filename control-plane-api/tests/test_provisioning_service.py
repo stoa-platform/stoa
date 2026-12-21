@@ -572,3 +572,23 @@ class TestCleanupRateLimitPolicy:
 
         # Should not raise
         await _cleanup_rate_limit_policy(adapter, sub, "token", "corr-1")
+
+
+class TestDemoPublishedRoute:
+    async def test_revocation_preserves_shared_route(self):
+        db = _make_db()
+        sub = _make_subscription(api_id="demo-api-client", tenant_id="demo-client", gateway_app_id=str(uuid4()))
+        sub.oauth_client_id = None
+        with patch("src.services.provisioning_service._resolve_adapter") as resolve:
+            await deprovision_on_revocation(db, sub, None, "test")
+        resolve.assert_not_called()
+        assert sub.gateway_app_id is None and sub.provisioning_status == "deprovisioned"
+
+    def test_regression_cab_3279_demo_route_depends_on_credentials_not_plan(self) -> None:
+        from src.services.provisioning_service import uses_demo_route
+
+        sub = _make_subscription(api_id="demo-api-client", tenant_id="demo-client", plan_id=str(uuid4()))
+        sub.oauth_client_id = None
+        assert uses_demo_route(sub)
+        sub.oauth_client_id = "oauth"
+        assert not uses_demo_route(sub)

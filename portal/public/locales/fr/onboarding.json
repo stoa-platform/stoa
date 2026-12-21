@@ -29,7 +29,8 @@
     "description": "Description",
     "descriptionPlaceholder": "Brève description de ce que fait cette application...",
     "back": "Retour",
-    "submit": "Créer l'application"
+    "submit": "Créer l'application",
+    "keyProfileDescription": "Créez une clé API pour la démo REST."
   },
   "subscribeApi": {
     "title": "Souscrire à une API",
@@ -38,7 +39,11 @@
     "noApis": "Aucune API trouvée. Vous pouvez passer cette étape et souscrire plus tard.",
     "back": "Retour",
     "skip": "Passer pour l'instant",
-    "continue": "Continuer"
+    "continue": "Continuer",
+    "unavailable": "API de démo indisponible. Vérifiez sa publication.",
+    "pending": "Souscription ou provisionnement en attente. Réessayez dans un instant.",
+    "failed": "Échec du provisionnement. Vérifiez le déploiement puis réessayez.",
+    "error": "Impossible de vérifier la souscription. Réessayez pour consulter son état."
   },
   "firstCall": {
     "title": "Vous êtes prêt !",
@@ -55,7 +60,10 @@
     "copySecret": "Copier le secret",
     "trySandbox": "Essayer dans le Sandbox",
     "documentation": "Documentation",
-    "goToDashboard": "Aller au tableau de bord"
+    "goToDashboard": "Aller au tableau de bord",
+    "keyReminder": "Enregistrez cette clé applicative avant de quitter la page.",
+    "keyHelp": "Dans votre terminal, affectez la clé ci-dessous à STOA_API_KEY puis lancez la commande.",
+    "gatewayError": "Adresse de passerelle ou clé applicative absente ou invalide."
   },
   "quickAction": {
     "title": "Commencer",

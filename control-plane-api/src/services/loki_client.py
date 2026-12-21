@@ -7,6 +7,7 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from uuid import UUID
 
 import httpx
 
@@ -46,6 +47,44 @@ class LokiClient:
     async def disconnect(self):
         """Cleanup (no-op for stateless client)."""
         pass
+
+    async def rest_counts(self, tenant_id: str, subscriptions: list[UUID]) -> list[tuple[str, int, int]]:
+        """Thirty rolling one-day buckets of completed, authenticated gateway requests."""
+        if not self._enabled:
+            raise RuntimeError("Loki disabled")
+        end = int(datetime.now(UTC).timestamp())
+        start = end - 29 * 86400
+        buckets = [[0, 0] for _ in range(30)]
+        async with httpx.AsyncClient(timeout=self._timeout) as client:
+            # Bound URL size and series cardinality, irrespective of log volume.
+            for offset in range(0, len(subscriptions), 40):
+                ids = "|".join(str(value) for value in subscriptions[offset : offset + 40])
+                query = (
+                    'sum by (code) (count_over_time({service="stoa-gateway"} |= "API key request completed" '
+                    '| json msg_text="fields.message", tenant="fields.tenant_id", sub="fields.subscription_id", '
+                    'code="fields.status", route="fields.route_id", audited="fields.audit" '
+                    '| __error__="" | audited="true" | msg_text="API key request completed" '
+                    f'| tenant={json.dumps(tenant_id)} | sub=~"^({ids})$" '
+                    '| route!="" | code=~"[2-5][0-9][0-9]" [1d]))'
+                )
+                response = await client.get(
+                    f"{self._base_url}/loki/api/v1/query_range",
+                    params={"query": query, "start": str(start * 10**9), "end": str(end * 10**9), "step": 86400},
+                )
+                response.raise_for_status()
+                result = response.json()
+                if result["status"] != "success" or result["data"]["resultType"] != "matrix":
+                    raise ValueError("Invalid Loki range response")
+                for series in result["data"]["result"]:
+                    index = int(int(series["metric"]["code"]) >= 400)
+                    for stamp, value in series["values"]:
+                        day = round((stamp - start) / 86400)
+                        if 0 <= day < 30:
+                            buckets[day][index] += int(value)
+        return [
+            (datetime.fromtimestamp(start + day * 86400, UTC).date().isoformat(), ok, errors)
+            for day, (ok, errors) in enumerate(buckets)
+        ]
 
     async def query_range(
         self,

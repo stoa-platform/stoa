@@ -423,3 +423,4 @@ class TestSignupTenant:
 
         assert len(created_tenants) == 1
         assert created_tenants[0].settings["plan"] == "trial"
+        assert created_tenants[0].settings["signup_origin"] == "self_service"

@@ -3,8 +3,10 @@
 Combines data from Prometheus, Loki, and PostgreSQL for usage endpoints.
 Implements graceful degradation when external services are unavailable.
 """
+
 import logging
 from datetime import datetime, timedelta
+from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -68,6 +70,7 @@ class MetricsService:
         self,
         user_id: str,
         tenant_id: str,
+        subscription_ids: list[UUID] | None = None,
     ) -> UsageSummary:
         """Get comprehensive usage summary for a user.
 
@@ -95,6 +98,25 @@ class MetricsService:
         if not daily_calls:
             daily_calls = self._generate_empty_daily_calls(7)
 
+        if subscription_ids:
+            try:
+                buckets = await self._loki.rest_counts(tenant_id, subscription_ids)
+            except Exception as exc:
+                logger.warning("REST usage unavailable (%s)", type(exc).__name__)
+            else:
+                for stats, days in ((today_stats, 1), (week_stats, 7), (month_stats, 30)):
+                    for _, ok, errors in buckets[-days:]:
+                        stats.total_calls += ok + errors
+                        stats.success_count += ok
+                        stats.error_count += errors
+                    if stats.total_calls:
+                        stats.success_rate = round(100 * stats.success_count / stats.total_calls, 1)
+                daily = {point.date: point.calls for point in daily_calls}
+                daily_calls = [
+                    DailyCallStat(date=date, calls=daily.get(date, 0) + ok + errors)
+                    for date, ok, errors in buckets[-7:]
+                ]
+
         return UsageSummary(
             tenant_id=tenant_id,
             user_id=user_id,
@@ -113,15 +135,9 @@ class MetricsService:
         period: str,
     ) -> UsagePeriodStats:
         """Get stats for a specific time period."""
-        total = await self._prometheus.get_request_count(
-            user_id=user_id, tenant_id=tenant_id, time_range=time_range
-        )
-        success = await self._prometheus.get_success_count(
-            user_id=user_id, tenant_id=tenant_id, time_range=time_range
-        )
-        errors = await self._prometheus.get_error_count(
-            user_id=user_id, tenant_id=tenant_id, time_range=time_range
-        )
+        total = await self._prometheus.get_request_count(user_id=user_id, tenant_id=tenant_id, time_range=time_range)
+        success = await self._prometheus.get_success_count(user_id=user_id, tenant_id=tenant_id, time_range=time_range)
+        errors = await self._prometheus.get_error_count(user_id=user_id, tenant_id=tenant_id, time_range=time_range)
         avg_latency = await self._prometheus.get_avg_latency_ms(
             user_id=user_id, tenant_id=tenant_id, time_range=time_range
         )
@@ -150,20 +166,18 @@ class MetricsService:
             call_count = tool.get("call_count", 0)
 
             # Get per-tool metrics
-            success_rate = await self._prometheus.get_tool_success_rate(
-                tool_id, user_id, tenant_id, time_range="30d"
-            )
-            latency = await self._prometheus.get_tool_avg_latency(
-                tool_id, user_id, tenant_id, time_range="30d"
-            )
+            success_rate = await self._prometheus.get_tool_success_rate(tool_id, user_id, tenant_id, time_range="30d")
+            latency = await self._prometheus.get_tool_avg_latency(tool_id, user_id, tenant_id, time_range="30d")
 
-            enriched.append(ToolUsageStat(
-                tool_id=tool_id,
-                tool_name=tool.get("tool_name", "Unknown"),
-                call_count=call_count,
-                success_rate=success_rate,
-                avg_latency_ms=latency,
-            ))
+            enriched.append(
+                ToolUsageStat(
+                    tool_id=tool_id,
+                    tool_name=tool.get("tool_name", "Unknown"),
+                    call_count=call_count,
+                    success_rate=success_rate,
+                    avg_latency_ms=latency,
+                )
+            )
 
         return enriched
 
@@ -210,7 +224,7 @@ class MetricsService:
 
         # Convert to UsageCall objects
         all_calls = []
-        for call in (calls_raw or []):
+        for call in calls_raw or []:
             try:
                 call_status = call.get("status", "success")
                 # Map status string to enum
@@ -221,22 +235,24 @@ class MetricsService:
                 else:
                     enum_status = CallStatus.ERROR
 
-                all_calls.append(UsageCall(
-                    id=call["id"],
-                    timestamp=call["timestamp"],
-                    tool_id=call["tool_id"],
-                    tool_name=call["tool_name"],
-                    status=enum_status,
-                    latency_ms=call["latency_ms"],
-                    error_message=call.get("error_message"),
-                ))
+                all_calls.append(
+                    UsageCall(
+                        id=call["id"],
+                        timestamp=call["timestamp"],
+                        tool_id=call["tool_id"],
+                        tool_name=call["tool_name"],
+                        status=enum_status,
+                        latency_ms=call["latency_ms"],
+                        error_message=call.get("error_message"),
+                    )
+                )
             except (KeyError, ValueError) as e:
                 logger.debug(f"Error parsing call entry: {e}")
                 continue
 
         # Apply pagination
         total = len(all_calls)
-        paginated = all_calls[offset:offset + limit]
+        paginated = all_calls[offset : offset + limit]
 
         return UsageCallsResponse(
             calls=paginated,
@@ -251,12 +267,15 @@ class MetricsService:
         self,
         user_id: str,
         db: AsyncSession,
+        *,
+        tenant_id: str | None = None,
     ) -> list[ActiveSubscription]:
         """Get active subscriptions from PostgreSQL with usage data from Prometheus.
 
         Args:
             user_id: User ID
             db: Database session
+            tenant_id: Authenticated tenant. An absent scope matches no subscriptions.
 
         Returns:
             List of active subscriptions with usage counts
@@ -266,6 +285,7 @@ class MetricsService:
             select(MCPServerSubscription, MCPServer)
             .join(MCPServer, MCPServerSubscription.server_id == MCPServer.id)
             .where(
+                MCPServerSubscription.tenant_id == tenant_id,
                 MCPServerSubscription.subscriber_id == user_id,
                 MCPServerSubscription.status == MCPSubscriptionStatus.ACTIVE,
             )
@@ -276,23 +296,24 @@ class MetricsService:
         for sub, server in result.all():
             # Get call count from Prometheus (or use DB value as fallback)
             call_count = await self._prometheus.get_request_count(
-                subscription_id=str(sub.id),
-                time_range="36500d"  # All time (100 years)
+                subscription_id=str(sub.id), tenant_id=tenant_id, time_range="36500d"  # All time (100 years)
             )
             # Use DB usage_count as fallback if Prometheus returns 0
             if call_count == 0:
                 call_count = sub.usage_count or 0
 
-            subscriptions.append(ActiveSubscription(
-                id=str(sub.id),
-                tool_id=server.name,
-                tool_name=server.display_name,
-                tool_description=server.description,
-                status=sub.status.value,
-                created_at=sub.created_at,
-                last_used_at=sub.last_used_at,
-                call_count_total=call_count,
-            ))
+            subscriptions.append(
+                ActiveSubscription(
+                    id=str(sub.id),
+                    tool_id=server.name,
+                    tool_name=server.display_name,
+                    tool_description=server.description,
+                    status=sub.status.value,
+                    created_at=sub.created_at,
+                    last_used_at=sub.last_used_at,
+                    call_count_total=call_count,
+                )
+            )
 
         return subscriptions
 
@@ -316,15 +337,17 @@ class MetricsService:
         """
         # Count available tools (active servers)
         tools_result = await db.execute(
-            select(func.count(MCPServer.id))
-            .where(MCPServer.status == MCPServerStatus.ACTIVE)
+            select(func.count(MCPServer.id)).where(
+                MCPServer.status == MCPServerStatus.ACTIVE,
+                MCPServer.tenant_id.is_(None) | (MCPServer.tenant_id == tenant_id),
+            )
         )
         tools_available = tools_result.scalar_one()
 
         # Count active subscriptions for user
         subs_result = await db.execute(
-            select(func.count(MCPServerSubscription.id))
-            .where(
+            select(func.count(MCPServerSubscription.id)).where(
+                MCPServerSubscription.tenant_id == tenant_id,
                 MCPServerSubscription.subscriber_id == user_id,
                 MCPServerSubscription.status == MCPSubscriptionStatus.ACTIVE,
             )
@@ -380,7 +403,7 @@ class MetricsService:
         )
 
         activities = []
-        for act in (activities_raw or []):
+        for act in activities_raw or []:
             try:
                 # Map activity type string to enum
                 act_type = act.get("type", "api.call")
@@ -389,15 +412,17 @@ class MetricsService:
                 except ValueError:
                     enum_type = ActivityType.API_CALL
 
-                activities.append(RecentActivityItem(
-                    id=act["id"],
-                    type=enum_type,
-                    title=act["title"],
-                    description=act.get("description"),
-                    tool_id=act.get("tool_id"),
-                    tool_name=act.get("tool_name"),
-                    timestamp=act["timestamp"],
-                ))
+                activities.append(
+                    RecentActivityItem(
+                        id=act["id"],
+                        type=enum_type,
+                        title=act["title"],
+                        description=act.get("description"),
+                        tool_id=act.get("tool_id"),
+                        tool_name=act.get("tool_name"),
+                        timestamp=act["timestamp"],
+                    )
+                )
             except (KeyError, ValueError) as e:
                 logger.debug(f"Error parsing activity entry: {e}")
                 continue

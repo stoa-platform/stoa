@@ -29,7 +29,8 @@
     "description": "Description",
     "descriptionPlaceholder": "Brief description of what this application does...",
     "back": "Back",
-    "submit": "Create Application"
+    "submit": "Create Application",
+    "keyProfileDescription": "Create an API key for the REST demo."
   },
   "subscribeApi": {
     "title": "Subscribe to an API",
@@ -38,7 +39,11 @@
     "noApis": "No APIs found. You can skip this step and subscribe later.",
     "back": "Back",
     "skip": "Skip for now",
-    "continue": "Continue"
+    "continue": "Continue",
+    "unavailable": "The demo API is unavailable. Check its publication.",
+    "pending": "Checking subscription and gateway readiness. Try again shortly.",
+    "failed": "Gateway provisioning failed. Check the deployment and retry.",
+    "error": "Could not verify the subscription. Retry to check its status."
   },
   "firstCall": {
     "title": "You're all set!",
@@ -55,7 +60,10 @@
     "copySecret": "Copy secret",
     "trySandbox": "Try in Sandbox",
     "documentation": "Documentation",
-    "goToDashboard": "Go to Dashboard"
+    "goToDashboard": "Go to Dashboard",
+    "keyReminder": "Save this application key before leaving.",
+    "keyHelp": "Set STOA_API_KEY in your shell to the key below, then run the command.",
+    "gatewayError": "The gateway address or application key is missing or invalid."
   },
   "quickAction": {
     "title": "Get Started",

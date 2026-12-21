@@ -15,8 +15,9 @@ from ..auth import User, get_current_user
 from ..auth.gateway_key import require_gateway_key
 from ..auth.rbac import decide_tenant_access
 from ..database import get_db
+from ..models.plan import PlanStatus
 from ..models.portal_application import SecurityProfile
-from ..models.subscription import Subscription, SubscriptionStatus
+from ..models.subscription import ProvisioningStatus, Subscription, SubscriptionStatus
 from ..repositories.catalog import CatalogRepository
 from ..repositories.plan import PlanRepository
 from ..repositories.portal_application import PortalApplicationRepository
@@ -44,7 +45,16 @@ from ..schemas.subscription import (
 from ..services.api_key import APIKeyService
 from ..services.email import email_service
 from ..services.kafka_service import Topics, kafka_service
-from ..services.provisioning_service import deprovision_on_revocation, provision_on_approval
+from ..services.provisioning_service import (
+    DEMO_API,
+    DEMO_TENANT,
+    DemoPlanError,
+    deprovision_on_revocation,
+    provision_on_approval,
+    record_demo_result,
+    uses_demo_route,
+    validate_demo_plan,
+)
 from ..services.webhook_service import (
     emit_subscription_approved,
     emit_subscription_created,
@@ -123,10 +133,10 @@ async def create_subscription(
     Create a new subscription request.
 
     This endpoint is called by the Developer Portal when a user subscribes
-    to an API. The subscription starts in PENDING status and must be
-    approved by a tenant admin.
+    to an API. The default subscription is auto-approved. A tenant plan
+    can require admin approval unless a subscriber role is exempt.
 
-    Uses OAuth2 client_credentials flow — no API key is generated.
+    Reuses application credentials. No subscription key is generated.
     The consumer's Application keycloak_client_id is stored as oauth_client_id.
     """
     decide_tenant_access(user, request.tenant_id, mode="resource")
@@ -154,6 +164,17 @@ async def create_subscription(
 
     repo = SubscriptionRepository(db)
 
+    is_demo = (
+        portal_app.security_profile == SecurityProfile.API_KEY
+        and request.tenant_id == DEMO_TENANT
+        and request.api_id == DEMO_API
+    )
+    if is_demo:
+        # Serialize concurrent submissions before checking for an existing entitlement.
+        await db.refresh(portal_app, with_for_update=True)
+        if portal_app.owner_id != user.id or portal_app.status != "active" or portal_app.tenant_id != request.tenant_id:
+            raise HTTPException(status_code=403, detail="Active application owned by the subscriber required")
+
     # Check for existing subscription
     existing = await repo.get_by_application_and_api(request.application_id, request.api_id)
     if existing:
@@ -172,7 +193,30 @@ async def create_subscription(
     else:
         oauth_client_id = portal_app.keycloak_client_id
 
-    # Create subscription (no API key — OAuth2 only)
+    # Plans are tenant-wide. Only an omitted plan selects the free default.
+    should_auto_approve = True
+    if request.plan_id is not None:
+        try:
+            plan_uuid = UUID(request.plan_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid plan_id") from exc
+
+        plan = await PlanRepository(db).get_by_id(plan_uuid)
+        if plan is None or plan.tenant_id != request.tenant_id:
+            raise HTTPException(status_code=404, detail="Plan not found")
+
+        if plan.status != PlanStatus.ACTIVE:
+            raise HTTPException(status_code=400, detail="Plan must be active")
+        if is_demo:
+            try:
+                validate_demo_plan(plan)
+            except DemoPlanError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        exempt_roles = plan.auto_approve_roles or []
+        should_auto_approve = not plan.requires_approval or any(role in exempt_roles for role in user.roles)
+
+    # Reuse the application's credentials.
     subscription = Subscription(
         application_id=request.application_id,
         application_name=request.application_name,
@@ -210,25 +254,6 @@ async def create_subscription(
         logger.error(f"Failed to create subscription: {e}")
         raise HTTPException(status_code=500, detail="Failed to create subscription")
 
-    # Auto-approve logic (CAB-1172): free/standard plans skip admin approval
-    should_auto_approve = False
-    if request.plan_id:
-        try:
-            plan_uuid = UUID(request.plan_id)
-            plan_repo = PlanRepository(db)
-            plan = await plan_repo.get_by_id(plan_uuid)
-            if plan is None or not plan.requires_approval:
-                should_auto_approve = True
-            elif plan.auto_approve_roles:
-                should_auto_approve = any(role in plan.auto_approve_roles for role in user.roles)
-        except (ValueError, AttributeError) as e:
-            # Invalid UUID or lookup error → fail-secure, keep PENDING
-            logger.error(f"Plan lookup failed for plan_id={request.plan_id}: {e}")
-            should_auto_approve = False
-    else:
-        # No plan = free/default → auto-approve
-        should_auto_approve = True
-
     if should_auto_approve:
         try:
             subscription = await repo.update_status(
@@ -246,19 +271,27 @@ async def create_subscription(
             correlation_id = str(uuid_mod.uuid4())
             auth_token = _extract_auth_token(raw_request)
             try:
+                # The provisioner opens a separate transaction. Publish ACTIVE first.
+                await db.commit()
                 await asyncio.wait_for(
                     provision_on_approval(db, subscription, auth_token, correlation_id),
                     timeout=10.0,
                 )
+                await db.refresh(subscription)
+                if uses_demo_route(subscription) and subscription.provisioning_status not in (
+                    ProvisioningStatus.READY,
+                    ProvisioningStatus.FAILED,
+                ):
+                    raise RuntimeError("Missing provisioning result")
             except TimeoutError:
-                from ..models.subscription import ProvisioningStatus
-
                 subscription.provisioning_status = ProvisioningStatus.FAILED
                 subscription.provisioning_error = "Gateway provisioning timed out"
                 await db.commit()
                 logger.error(f"Provisioning timeout for subscription {subscription.id}")
             except Exception as prov_err:
-                logger.warning(f"Provisioning failed for subscription {subscription.id}: {prov_err}")
+                if uses_demo_route(subscription):
+                    await record_demo_result(db, subscription, error="Demo provisioning result unavailable")
+                logger.warning("Provisioning failed for subscription %s (%s)", subscription.id, type(prov_err).__name__)
         except Exception as e:
             logger.warning(f"Auto-approve failed, subscription stays PENDING: {e}")
     else:
@@ -1143,6 +1176,11 @@ async def validate_api_key(
     catalog_id = await CatalogRepository(db).get_catalog_id(
         cast(str, subscription.tenant_id), cast(str, subscription.api_id)
     )
+
+    if uses_demo_route(subscription) and (
+        not catalog_id or subscription.provisioning_status != "ready" or subscription.gateway_app_id != str(catalog_id)
+    ):
+        raise HTTPException(status_code=403, detail="Demo route is not provisioned")
 
     # Build result with grace period info
     result = {

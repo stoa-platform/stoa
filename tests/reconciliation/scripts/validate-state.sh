@@ -32,7 +32,7 @@ GATEWAY_APIS=$(curl -s \
     -H "Accept: application/json" \
     | jq -r '.apiResponse[].apiName // empty' | sort)
 
-GATEWAY_COUNT=$(echo "$GATEWAY_APIS" | grep -c . || echo 0)
+GATEWAY_COUNT=$(echo "$GATEWAY_APIS" | grep -c . || true)
 echo "   Found: $GATEWAY_COUNT APIs"
 
 # Get APIs from Git
@@ -40,7 +40,7 @@ echo "📁 Fetching APIs from Git..."
 GIT_APIS=$(find "${GITOPS_DIR}/platform/webmethods/apis" -name "*.yaml" 2>/dev/null \
     | xargs -I {} basename {} .yaml | sort)
 
-GIT_COUNT=$(echo "$GIT_APIS" | grep -c . || echo 0)
+GIT_COUNT=$(echo "$GIT_APIS" | grep -c . || true)
 echo "   Found: $GIT_COUNT APIs"
 
 echo ""
@@ -54,9 +54,9 @@ MISSING_FROM_GATEWAY=$(comm -23 <(echo "$GIT_APIS") <(echo "$GATEWAY_APIS") | gr
 ORPHANS_ON_GATEWAY=$(comm -13 <(echo "$GIT_APIS") <(echo "$GATEWAY_APIS") | grep . || true)
 IN_SYNC=$(comm -12 <(echo "$GIT_APIS") <(echo "$GATEWAY_APIS") | grep . || true)
 
-SYNC_COUNT=$(echo "$IN_SYNC" | grep -c . || echo 0)
-MISSING_COUNT=$(echo "$MISSING_FROM_GATEWAY" | grep -c . || echo 0)
-ORPHAN_COUNT=$(echo "$ORPHANS_ON_GATEWAY" | grep -c . || echo 0)
+SYNC_COUNT=$(echo "$IN_SYNC" | grep -c . || true)
+MISSING_COUNT=$(echo "$MISSING_FROM_GATEWAY" | grep -c . || true)
+ORPHAN_COUNT=$(echo "$ORPHANS_ON_GATEWAY" | grep -c . || true)
 
 # Display results
 echo -e "${GREEN}✅ In Sync ($SYNC_COUNT):${NC}"

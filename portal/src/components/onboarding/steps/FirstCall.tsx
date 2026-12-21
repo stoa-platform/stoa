@@ -124,7 +124,7 @@ export function FirstCall({ app, selectedApi, useCase, onFinish }: FirstCallProp
             </div>
             {app.api_key && (
               <div className="break-all">
-                <dt>{t('firstCall.apiKey')}</dt>
+                <dt>{t('firstCall.keyReminder')}</dt>
                 <dd>
                   <code>{app.api_key}</code>
                 </dd>

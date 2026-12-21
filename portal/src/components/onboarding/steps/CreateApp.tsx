@@ -47,7 +47,7 @@ export function CreateApp({ onCreated, onBack, apiKey }: CreateAppProps) {
           {t('createApp.title')}
         </h2>
         <p className="mt-2 text-neutral-500 dark:text-neutral-400">
-          {t(apiKey ? 'createApp.apiKey' : 'createApp.subtitle')}
+          {t(apiKey ? 'createApp.keyProfileDescription' : 'createApp.subtitle')}
         </p>
       </div>
 

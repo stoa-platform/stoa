@@ -30,7 +30,7 @@
     "descriptionPlaceholder": "Brief description of what this application does...",
     "back": "Back",
     "submit": "Create Application",
-    "apiKey": "Create an API key for the REST demo."
+    "keyProfileDescription": "Create an API key for the REST demo."
   },
   "subscribeApi": {
     "title": "Subscribe to an API",
@@ -61,7 +61,7 @@
     "trySandbox": "Try in Sandbox",
     "documentation": "Documentation",
     "goToDashboard": "Go to Dashboard",
-    "apiKey": "Save this application key before leaving.",
+    "keyReminder": "Save this application key before leaving.",
     "keyHelp": "Set STOA_API_KEY in your shell to the key below, then run the command.",
     "gatewayError": "The gateway address or application key is missing or invalid."
   },

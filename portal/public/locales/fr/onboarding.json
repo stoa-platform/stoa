@@ -30,7 +30,7 @@
     "descriptionPlaceholder": "Brève description de ce que fait cette application...",
     "back": "Retour",
     "submit": "Créer l'application",
-    "apiKey": "Créez une clé API pour la démo REST."
+    "keyProfileDescription": "Créez une clé API pour la démo REST."
   },
   "subscribeApi": {
     "title": "Souscrire à une API",
@@ -61,7 +61,7 @@
     "trySandbox": "Essayer dans le Sandbox",
     "documentation": "Documentation",
     "goToDashboard": "Aller au tableau de bord",
-    "apiKey": "Enregistrez cette clé applicative avant de quitter la page.",
+    "keyReminder": "Enregistrez cette clé applicative avant de quitter la page.",
     "keyHelp": "Dans votre terminal, affectez la clé ci-dessous à STOA_API_KEY puis lancez la commande.",
     "gatewayError": "Adresse de passerelle ou clé applicative absente ou invalide."
   },

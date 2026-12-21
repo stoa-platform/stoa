@@ -127,7 +127,7 @@ export function OnboardingWizardPage() {
           <>
             {demo && createdApp?.api_key && (
               <p className="mb-4 break-all" data-testid="onboarding-key">
-                {t('firstCall.apiKey')} <code>{createdApp.api_key}</code>
+                {t('firstCall.keyReminder')} <code>{createdApp.api_key}</code>
               </p>
             )}
             {issue && <p role="alert">{t(issue)}</p>}

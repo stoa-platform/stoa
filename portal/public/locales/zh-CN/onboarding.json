@@ -30,7 +30,7 @@
     "descriptionPlaceholder": "简要描述此应用的用途…",
     "back": "上一步",
     "submit": "创建应用",
-    "apiKey": "为 REST 演示创建 API 密钥。"
+    "keyProfileDescription": "为 REST 演示创建 API 密钥。"
   },
   "subscribeApi": {
     "title": "订阅 API",
@@ -61,7 +61,7 @@
     "trySandbox": "在沙箱中试用",
     "documentation": "文档",
     "goToDashboard": "前往仪表盘",
-    "apiKey": "离开页面前请保存此应用密钥。",
+    "keyReminder": "离开页面前请保存此应用密钥。",
     "keyHelp": "请在终端将以下密钥赋给 STOA_API_KEY，然后运行命令。",
     "gatewayError": "网关地址或应用密钥缺失或无效。"
   },

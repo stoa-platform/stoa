@@ -17,7 +17,7 @@ Tracking: historical tracking issue.
 | `specs/banking-services-v1-2.yaml` | `79689dfbee7347e2fb00d2f8979058c97a65955560d7552e2ea95e698a4d8249` |
 | `specs/payment-api.yaml` | `144c2daa521e00c413c3ce3d95084a728ba03368391b4d6e4a7053100ca9fe17` |
 | `specs/fapi-accounts.yaml` | `b9822eeed1d24fa1896d636baa062b7a2a29bcec00165b3830049d6222fad5c5` |
-| `build_enriched.py` (generator) | `06aa6308d20c82bb2fce080bf4bf524e664c341c91fbd7e1c18163bfb5818305` |
+| `build_enriched.py` (generator) | `9aabbee43493fb83666721880f30af7c647959dfc9e4767a58ba88a705b2c58a` |
 | `prompts.jsonl` | pinned by `test_prompt_corpus_counts` + `test_ground_truth_resolves_to_operation_ids` |
 
 The generator sha is also persisted to `.generator.sha256` and checked by `test_generator_sha_matches_pin`.

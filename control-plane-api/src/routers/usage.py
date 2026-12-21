@@ -14,6 +14,7 @@ Data Sources (CAB-840):
 """
 
 import logging
+import math
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -238,6 +239,11 @@ class TokenUsageCompareResponse(BaseModel):
     by_tool: dict[str, dict] = {}
 
 
+def _prometheus_sample_value(item: dict) -> float:
+    value = float(item.get("value", [0, "0"])[1])
+    return value if math.isfinite(value) else 0.0
+
+
 # ============================================================
 # GET /v1/usage/tokens - Token consumption (CAB-881)
 # ============================================================
@@ -284,9 +290,9 @@ async def get_token_usage(
     total_tokens = 0
     for item in result:
         tool_name = item.get("metric", {}).get("tool_name", "unknown")
-        value = float(item.get("value", [0, "0"])[1])
-        tools[tool_name] = int(value)
-        total_tokens += int(value)
+        count = int(_prometheus_sample_value(item))
+        tools[tool_name] = count
+        total_tokens += count
 
     return {
         "tenant_id": tenant_id,
@@ -341,7 +347,7 @@ async def get_token_usage_compare(
     ratios = {}
     for item in result_ratio:
         tool_name = item.get("metric", {}).get("tool_name", "unknown")
-        ratios[tool_name] = float(item.get("value", [0, "0"])[1])
+        ratios[tool_name] = _prometheus_sample_value(item)
 
     # Calculate before/after per tool
     tools = {}
@@ -349,7 +355,7 @@ async def get_token_usage_compare(
     total_before = 0
     for item in result_after:
         tool_name = item.get("metric", {}).get("tool_name", "unknown")
-        after = int(float(item.get("value", [0, "0"])[1]))
+        after = int(_prometheus_sample_value(item))
         ratio = ratios.get(tool_name, 0.0)
         # before = after / (1 - ratio), if ratio > 0
         before = int(after / (1 - ratio)) if ratio < 1.0 and ratio > 0 else after

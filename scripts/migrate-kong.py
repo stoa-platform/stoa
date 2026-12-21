@@ -476,7 +476,7 @@ class KongToStoaMigrator:
             proto = svc.get("protocol", "https")
             host = svc.get("host", "localhost")
             port = svc.get("port", 443)
-            path = svc.get("path", "")
+            path = svc.get("path") or ""
             backend_url = f"{proto}://{host}:{port}{path}"
 
         # Check if there's a matching upstream

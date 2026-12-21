@@ -566,3 +566,39 @@ def test_cli_rejects_a_malformed_expected_head_hash(tmp_path: Path) -> None:
         main([str(path), "--expected-head-hash", "abc"])
 
     assert exit_info.value.code == 2
+
+
+def test_clock_sources_in_first_seen_order_and_all_mismatches() -> None:
+    records = _records()
+    for index in (1, 4):
+        records[index]["clock_source"] = "system-utc"
+    _relink(records, 1)
+    assert verify_transfer_chain(iter(records)).clock_sources == ("ntp-utc", "system-utc")
+
+    result = verify_transfer_chain(records, expected_clock_source="ntp-utc")
+    assert not result.valid
+    assert [(issue.seq, issue.code) for issue in result.issues] == [
+        (2, "clock_source_mismatch"),
+        (5, "clock_source_mismatch"),
+    ]
+    assert result.clock_sources == ()
+    assert result.head_hash is None
+    assert verify_transfer_chain(records, expected_head_hash="a" * 64).clock_sources == ()
+    records[0]["clock_source"] = []
+    assert verify_transfer_chain(records).clock_sources == ()
+
+
+def test_cli_expected_clock_source(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "chain.jsonl"
+    path.write_text(_full_lifecycle().to_jsonl(), encoding="utf-8")
+    assert main([str(path), "--expected-clock-source", "ntp-utc"]) == 0
+    assert "ntp-utc" in capsys.readouterr().out
+    assert main([str(path), "--expected-clock-source", "system-utc"]) == 1
+    assert "clock_source_mismatch" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("source", ["", " \t"])
+def test_cli_rejects_blank_expected_clock_source(source: str) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["chain.jsonl", "--expected-clock-source", source])
+    assert exc.value.code == 2

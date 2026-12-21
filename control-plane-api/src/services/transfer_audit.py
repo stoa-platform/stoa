@@ -204,6 +204,7 @@ class VerificationResult:
     event_count: int
     issues: tuple[VerificationIssue, ...]
     head_hash: str | None
+    clock_sources: tuple[str, ...] = ()
 
     @property
     def valid(self) -> bool:
@@ -488,6 +489,7 @@ def verify_transfer_chain(
     events: Iterable[Mapping[str, Any] | TransferEvent],
     *,
     expected_head_hash: str | None = None,
+    expected_clock_source: str | None = None,
 ) -> VerificationResult:
     """Verify a serialized chain without relying on the journal that wrote it.
 
@@ -496,11 +498,13 @@ def verify_transfer_chain(
     ``event_hash``, the UTC timestamp, the clock source, the event type and its
     payload rules, and that all events share one ``transfer_id`` and ``file_sha256``.
     When ``expected_head_hash`` is given, the last ``event_hash`` must equal it,
-    which also detects removed trailing events. Malformed input is reported as
-    issues and never raises.
+    which also detects removed trailing events. When supplied, the expected
+    clock source must match every event. Only valid chains report their distinct
+    sources in first-seen order. Malformed input is reported as issues.
     """
     issues: list[VerificationIssue] = []
     cursor = _ChainCursor()
+    sources: dict[str, None] = {}
     count = 0
 
     for index, item in enumerate(events):
@@ -516,6 +520,13 @@ def verify_transfer_chain(
         issues.extend(
             VerificationIssue(index, seq_label, code, message) for code, message in _check_record(index, record, cursor)
         )
+        source = record.get("clock_source")
+        if _is_text(source):
+            sources[source] = None
+        if expected_clock_source is not None and source != expected_clock_source:
+            issues.append(
+                VerificationIssue(index, seq_label, "clock_source_mismatch", "clock_source differs from expected source")
+            )
 
     if count == 0:
         issues.append(VerificationIssue(None, None, "empty_chain", "the chain contains no events"))
@@ -533,6 +544,7 @@ def verify_transfer_chain(
         event_count=count,
         issues=tuple(issues),
         head_hash=cursor.previous_hash if not issues else None,
+        clock_sources=tuple(sources) if not issues else (),
     )
 
 
@@ -581,7 +593,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="event_hash of the last event, recorded independently of the journal",
     )
+    parser.add_argument("--expected-clock-source", help="clock source required on every event")
     args = parser.parse_args(argv)
+    if args.expected_clock_source is not None and not _is_text(args.expected_clock_source):
+        parser.error("--expected-clock-source must be non-blank")
 
     try:
         events = load_events(args.path)
@@ -589,9 +604,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: cannot read {args.path}: {exc}", file=sys.stderr)
         return 2
 
-    result = verify_transfer_chain(events, expected_head_hash=args.expected_head_hash)
+    result = verify_transfer_chain(
+        events, expected_head_hash=args.expected_head_hash, expected_clock_source=args.expected_clock_source
+    )
     if result.valid:
-        print(f"valid: {result.event_count} event(s), head_hash {result.head_hash}")
+        print(
+            f"valid: {result.event_count} event(s), head_hash {result.head_hash}, "
+            f"clock_sources {json.dumps(result.clock_sources)}"
+        )
         return 0
     print(f"invalid: {len(result.issues)} issue(s) in {result.event_count} event(s)")
     for issue in result.issues:

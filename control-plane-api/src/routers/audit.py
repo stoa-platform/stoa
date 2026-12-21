@@ -150,6 +150,7 @@ MAX_TRANSFER_VERIFY_BODY_BYTES = 1024 * 1024
 _MAX_VERIFY_ERROR_CHARS = 500
 
 HeadHash = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+ExpectedClockSource = Annotated[str, StringConstraints(min_length=1, max_length=128, pattern=r"\S")]
 
 
 class TransferChainVerifyRequest(BaseModel):
@@ -166,6 +167,7 @@ class TransferChainVerifyRequest(BaseModel):
         default=None,
         description="event_hash of the last event, recorded independently of the journal",
     )
+    expected_clock_source: ExpectedClockSource | None = Field(default=None, description="Required on every event")
 
 
 class TransferChainVerifyResponse(BaseModel):
@@ -1124,7 +1126,11 @@ async def verify_transfer_audit_chain(request: Request) -> TransferChainVerifyRe
         ]
         raise HTTPException(status_code=422, detail=detail) from None
 
-    result = verify_transfer_chain(payload.events, expected_head_hash=payload.expected_head_hash)
+    result = verify_transfer_chain(
+        payload.events,
+        expected_head_hash=payload.expected_head_hash,
+        expected_clock_source=payload.expected_clock_source,
+    )
     logger.info(
         "Transfer chain verification completed: valid=%s event_count=%d issue_count=%d first_issue=%s",
         result.valid,
@@ -1133,22 +1139,13 @@ async def verify_transfer_audit_chain(request: Request) -> TransferChainVerifyRe
         result.issues[0].code if result.issues else None,
     )
 
-    if not result.valid:
-        return TransferChainVerifyResponse(
-            valid=False,
-            event_count=result.event_count,
-            transfer_id=None,
-            head_hash=None,
-            clock_sources=[],
-            error=_verification_error(result.issues),
-        )
     return TransferChainVerifyResponse(
-        valid=True,
+        valid=result.valid,
         event_count=result.event_count,
-        transfer_id=payload.events[0]["transfer_id"],
+        transfer_id=payload.events[0]["transfer_id"] if result.valid else None,
         head_hash=result.head_hash,
-        clock_sources=list(dict.fromkeys(event["clock_source"] for event in payload.events)),
-        error=None,
+        clock_sources=list(result.clock_sources),
+        error=_verification_error(result.issues),
     )
 
 

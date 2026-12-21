@@ -18,8 +18,9 @@ import random
 import statistics
 import sys
 from collections import defaultdict
+from decimal import Decimal
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 BOOTSTRAP_ITERS = 10_000
 BOOTSTRAP_SEED = 20260419
@@ -101,7 +102,13 @@ def _aggregate(
         s = _scored(r, gt)
         cost = r.get("tokens_in", 0) + r.get("tokens_out", 0)
         latency = r.get("latency_ms", 0.0)
-        item = {"prompt_id": r["prompt_id"], "score": s, "cost": cost, "latency": latency, "category": gt.get("category", "normal")}
+        item = {
+            "prompt_id": r["prompt_id"],
+            "score": s,
+            "cost": cost,
+            "latency": latency,
+            "category": gt.get("category", "normal"),
+        }
         bucket[(r["model"], r["condition"])].append(item)
         if r.get("scale") is not None:
             scale_bucket[(r["model"], r["condition"], int(r["scale"]))].append(item)
@@ -138,6 +145,13 @@ def _paired_diff(
     return [variant_items[p] - coarse_items[p] for p in common]
 
 
+def _not_regressed(variant: float, baseline: float) -> bool:
+    if baseline <= 0:
+        return True
+    # The reported float ratio can round down at the strict 20% boundary.
+    return Decimal(str(variant)) < Decimal(str(baseline)) * (1 + Decimal(str(REGRESSION_GATE)))
+
+
 def _verdict_for_variant(
     agg: dict[str, Any],
     variant: str,
@@ -163,18 +177,24 @@ def _verdict_for_variant(
 
         cost_regression = (
             cell_v["median_cost_tokens"] / cell_c["median_cost_tokens"] - 1
-            if cell_c["median_cost_tokens"] > 0 else 0.0
+            if cell_c["median_cost_tokens"] > 0
+            else 0.0
         )
         latency_regression = (
             cell_v["latency_p95_ms"] / cell_c["latency_p95_ms"] - 1
-            if cell_c["latency_p95_ms"] > 0 else 0.0
+            if cell_c["latency_p95_ms"] > 0
+            else 0.0
         )
 
         checks: dict[str, Any] = {
             "gain_10pts": mean_gain >= ACC_GATE,
             "ci95_lower_positive": ci_lo > 0,
-            "cost_not_regressed": cost_regression < REGRESSION_GATE,
-            "latency_not_regressed": latency_regression < REGRESSION_GATE,
+            "cost_not_regressed": _not_regressed(
+                cell_v["median_cost_tokens"], cell_c["median_cost_tokens"]
+            ),
+            "latency_not_regressed": _not_regressed(
+                cell_v["latency_p95_ms"], cell_c["latency_p95_ms"]
+            ),
         }
         if variant == "per-op":
             acc50 = _scale_acc(scale_bucket, model, "per-op", 50)

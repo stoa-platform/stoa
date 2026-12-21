@@ -79,11 +79,7 @@ class APIKeyService:
 
         # Check that the random part is valid hex
         random_part = api_key[len(cls.KEY_PREFIX):]
-        try:
-            int(random_part, 16)
-            return True
-        except ValueError:
-            return False
+        return all(c in "0123456789abcdefABCDEF" for c in random_part)
 
     @classmethod
     def mask_key(cls, api_key: str) -> str:

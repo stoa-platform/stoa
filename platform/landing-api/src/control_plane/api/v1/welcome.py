@@ -4,7 +4,7 @@ import re
 from urllib.parse import quote, urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.config import settings
@@ -30,7 +30,7 @@ router = APIRouter(tags=["welcome"])
 async def welcome(
     token: str,
     db: AsyncSession = Depends(get_db),
-) -> RedirectResponse:
+) -> Response:
     """Validate invite token and redirect to portal.
 
     Flow:
@@ -45,10 +45,10 @@ async def welcome(
         db: Database session
 
     Returns:
-        302 redirect to portal.gostoa.dev/onboarding?token={token}
+        A 302 redirect to the portal or a 410 JSON response for an expired link.
 
     Raises:
-        HTTPException: 404 if token not found, 410 if expired
+        HTTPException: 404 if the token is missing, 400 for an invalid token or redirect.
     """
     # Look up invite
     invite = await invite_service.get_invite_by_token(db, token)
@@ -59,13 +59,14 @@ async def welcome(
             detail={"code": "invite_not_found", "message": "Invalid invite token"},
         )
 
-    # Check expiration
     if invite.is_expired:
-        # Mark as expired if not already
-        await invite_service.mark_invite_converted(db, invite)
-        raise HTTPException(
+        await invite_service.mark_invite_expired(db, invite)
+        # Return normally so get_db commits the status change.
+        return JSONResponse(
             status_code=status.HTTP_410_GONE,
-            detail={"code": "invite_expired", "message": "This invite link has expired"},
+            content={
+                "detail": {"code": "invite_expired", "message": "This invite link has expired"}
+            },
         )
 
     # Mark as opened (idempotent - only updates if still pending)
@@ -80,7 +81,7 @@ async def welcome(
     )
 
     # Validate token format (alphanumeric + hyphens only, prevent injection)
-    if not re.match(r'^[a-zA-Z0-9\-_]+$', token):
+    if not re.match(r"^[a-zA-Z0-9\-_]+$", token):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={"code": "invalid_token_format", "message": "Invalid token format"},

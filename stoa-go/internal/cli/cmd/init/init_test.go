@@ -103,6 +103,7 @@ func TestRunInit_CreatesFiles(t *testing.T) {
 func TestRunInit_DirectoryAlreadyExists(t *testing.T) {
 	dir := t.TempDir()
 	initDir = dir
+	initPort = 8080
 	initNoContext = true
 
 	// Create the directory first
@@ -134,6 +135,63 @@ func TestRunInit_DefaultPort(t *testing.T) {
 	}
 	if !strings.Contains(string(compose), "8080:8080") {
 		t.Error("docker-compose.yml missing default port mapping")
+	}
+}
+
+func TestRegressionCAB2053InitRejectsInvalidGatewayPorts(t *testing.T) {
+	for _, tc := range []struct {
+		name, port, wantMapping string
+	}{
+		{"negative", "-1", ""},
+		{"zero", "0", ""},
+		{"above maximum", "65536", ""},
+		{"minimum", "1", `"1:8080"`},
+		{"maximum", "65535", `"65535:8080"`},
+		{"default", "", `"8080:8080"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldDir, oldPort, oldNoContext := initDir, initPort, initNoContext
+			t.Cleanup(func() {
+				initDir, initPort, initNoContext = oldDir, oldPort, oldNoContext
+			})
+
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			t.Setenv("USERPROFILE", dir)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+			project := filepath.Join(dir, "project")
+			args := []string{"project", "--dir", dir}
+			if tc.port != "" {
+				args = append(args, "--port", tc.port)
+			}
+			cmd := NewInitCmd()
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			cmd.SetArgs(args)
+			err := cmd.Execute()
+			if tc.wantMapping == "" {
+				if err == nil || !strings.Contains(err.Error(), "--port") || !strings.Contains(err.Error(), "1..65535") {
+					t.Errorf("expected --port range error, got %v", err)
+				}
+				entries, err := os.ReadDir(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(entries) != 0 {
+					t.Errorf("expected no project or local config, found %v", entries)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			compose, err := os.ReadFile(filepath.Join(project, "docker-compose.yml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(compose), tc.wantMapping) {
+				t.Errorf("docker-compose.yml missing mapping %s", tc.wantMapping)
+			}
+		})
 	}
 }
 

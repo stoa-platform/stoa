@@ -25,7 +25,7 @@ func RouteSyncConfigFromEnv() RouteSyncConfig {
 		Interval: 30 * time.Second,
 	}
 	if interval := os.Getenv("STOA_ROUTE_SYNC_INTERVAL"); interval != "" {
-		if d, err := time.ParseDuration(interval); err == nil {
+		if d, err := time.ParseDuration(interval); err == nil && d > 0 {
 			cfg.Interval = d
 		}
 	}

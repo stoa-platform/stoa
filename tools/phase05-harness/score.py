@@ -109,8 +109,9 @@ def _aggregate(
             "latency": latency,
             "category": gt.get("category", "normal"),
         }
-        bucket[(r["model"], r["condition"])].append(item)
-        if r.get("scale") is not None:
+        if r.get("scale") is None:
+            bucket[(r["model"], r["condition"])].append(item)
+        else:
             scale_bucket[(r["model"], r["condition"], int(r["scale"]))].append(item)
 
     per_cell: dict[str, dict[str, Any]] = {}

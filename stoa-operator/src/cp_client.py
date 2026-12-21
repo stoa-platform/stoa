@@ -25,8 +25,12 @@ class ControlPlaneClient:
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
         self._client: httpx.AsyncClient | None = None
+        self._users = 0
 
     async def connect(self) -> None:
+        self._users += 1
+        if self._client is not None:
+            return
         headers: dict[str, str] = {}
         if self._api_key:
             headers["X-Operator-Key"] = self._api_key
@@ -38,7 +42,8 @@ class ControlPlaneClient:
         logger.info("CP API client connected to %s", self._base_url)
 
     async def close(self) -> None:
-        if self._client:
+        self._users = max(0, self._users - 1)
+        if self._users == 0 and self._client is not None:
             await self._client.aclose()
             self._client = None
             logger.info("CP API client closed")

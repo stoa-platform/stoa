@@ -229,6 +229,14 @@ async def publish_snapshot(snapshot: ErrorSnapshotInput):
 
     masked_fields = header_fields + res_header_fields + req_body_fields + res_body_fields
 
+    masked_qp: dict[str, str] = {}
+    for k, v in snapshot.request.query_params.items():
+        if k.lower() in SENSITIVE_BODY_KEYS:
+            masked_qp[k] = REDACTED
+            masked_fields.append(f"request.query_params.{k}")
+        else:
+            masked_qp[k] = v
+
     # Build full snapshot
     full_snapshot = {
         "id": generate_snapshot_id(),
@@ -242,7 +250,7 @@ async def publish_snapshot(snapshot: ErrorSnapshotInput):
             "path": snapshot.request.path,
             "headers": masked_headers,
             "body": masked_req_body,
-            "query_params": snapshot.request.query_params,
+            "query_params": masked_qp,
             "client_ip": snapshot.request.client_ip,
             "user_agent": snapshot.request.user_agent,
         },

@@ -261,15 +261,11 @@ def _slugify(name: str) -> str:
 def _map_rate_limit_plugin(config: dict[str, Any]) -> dict[str, Any]:
     """Map Kong rate-limiting plugin config to STOA policy config."""
     stoa_config: dict[str, Any] = {"by": "token"}
-    if "minute" in config:
-        stoa_config["requests"] = config["minute"]
-        stoa_config["window"] = 60
-    elif "hour" in config:
-        stoa_config["requests"] = config["hour"]
-        stoa_config["window"] = 3600
-    elif "second" in config:
-        stoa_config["requests"] = config["second"]
-        stoa_config["window"] = 1
+    for key, window in (("minute", 60), ("hour", 3600), ("second", 1)):
+        if config.get(key) is not None:
+            stoa_config["requests"] = config[key]
+            stoa_config["window"] = window
+            break
     return stoa_config
 
 

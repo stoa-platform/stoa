@@ -32,7 +32,7 @@ const DEFAULT_THRESHOLDS: ScoreThreshold[] = [
 function resolveThreshold(
   score: number,
   max: number,
-  thresholds: ScoreThreshold[],
+  thresholds: ScoreThreshold[]
 ): ScoreThreshold {
   const normalized = max !== 0 ? (score / max) * 100 : 0;
   for (const t of thresholds) {
@@ -59,7 +59,8 @@ export function ScoreGauge({
   thresholds = DEFAULT_THRESHOLDS,
 }: ScoreGaugeProps) {
   const config = resolveThreshold(score, max, thresholds);
-  const percentage = max !== 0 ? Math.min((score / max) * 100, 100) : 0;
+  const raw = max !== 0 ? (score / max) * 100 : 0;
+  const percentage = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), 100) : 0;
   const displayValue = max <= 1 ? score.toFixed(2) : Math.round(score).toString();
 
   return (
@@ -70,9 +71,7 @@ export function ScoreGauge({
       </div>
       <div className="flex items-end gap-3">
         <span className={`text-3xl font-bold ${config.text}`}>{displayValue}</span>
-        <span
-          className={`text-xs font-medium px-2 py-0.5 rounded-full ${config.bg} text-white`}
-        >
+        <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${config.bg} text-white`}>
           {config.label}
         </span>
       </div>
@@ -82,9 +81,7 @@ export function ScoreGauge({
           style={{ width: `${percentage}%` }}
         />
       </div>
-      {target && (
-        <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-2">{target}</p>
-      )}
+      {target && <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-2">{target}</p>}
     </div>
   );
 }

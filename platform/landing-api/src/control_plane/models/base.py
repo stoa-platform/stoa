@@ -1,6 +1,6 @@
 """Base model with common fields."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import UUID as PythonUUID
 from uuid import uuid4
 
@@ -21,6 +21,11 @@ convention = {
 }
 
 
+def _utcnow() -> datetime:
+    """Return the current timezone-aware UTC datetime."""
+    return datetime.now(UTC)
+
+
 class Base(DeclarativeBase):
     """Base class for all models."""
 
@@ -32,7 +37,7 @@ class TimestampMixin:
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        default=datetime.utcnow,
+        default=_utcnow,
         nullable=False,
     )
 

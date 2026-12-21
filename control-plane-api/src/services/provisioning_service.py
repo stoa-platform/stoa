@@ -11,6 +11,7 @@ rate-limit policies to the gateway on provision/deprovision.
 import asyncio
 import logging
 from datetime import datetime
+from typing import cast
 from uuid import UUID
 
 from prometheus_client import Counter
@@ -42,6 +43,171 @@ _default_adapter = AdapterRegistry.create("webmethods")
 
 # Backward-compatible alias used by tests that patch 'gateway_service'
 gateway_service = _default_adapter._svc
+
+
+DEMO_TENANT = "demo-client"
+DEMO_API = "demo-api-client"
+DEMO_BACKEND = "http://mock-backend:9090"
+DEMO_VERSION = "1.0.0"
+
+
+def uses_demo_route(subscription: Subscription) -> bool:
+    return bool(
+        subscription.tenant_id == DEMO_TENANT
+        and subscription.api_id == DEMO_API
+        and not subscription.plan_id
+        and not subscription.oauth_client_id
+    )
+
+
+async def verify_demo_route(db: AsyncSession) -> UUID:
+    """Resolve the publication, current generation and actual authenticated route."""
+    from ..adapters.stoa.mappers import map_api_spec_to_stoa
+    from ..models.gateway_instance import GatewayType
+    from ..repositories.catalog import CatalogRepository
+    from ..repositories.gateway_deployment import GatewayDeploymentRepository
+    from ..repositories.gateway_instance import GatewayInstanceRepository
+    from .api_lifecycle.service import _spec_fingerprint
+    from .credential_resolver import AgentManagedGatewayError, create_adapter_with_credentials
+    from .gateway_deployment_service import GatewayDeploymentService
+
+    catalog = CatalogRepository(db)
+    route_id = await catalog.get_catalog_id(DEMO_TENANT, DEMO_API)
+    api = await catalog.get_api_by_id(DEMO_TENANT, DEMO_API)
+    if not route_id or not api or api.id != route_id or not api.portal_published or api.status != "ready":
+        raise ValueError("Missing published catalog entry")
+    desired = GatewayDeploymentService.build_desired_state(api)
+    if (
+        api.version != DEMO_VERSION
+        or desired["backend_url"] != DEMO_BACKEND
+        or "api-key" not in api.tags
+        or "get" not in api.openapi_spec["paths"]["/get"]
+    ):
+        raise ValueError("Incompatible catalog entry")
+    records = api.api_metadata["lifecycle"]["portal_publications"]
+    publications = [record for record in records.values() if record["environment"] == "dev"]
+    if len(publications) != 1:
+        raise ValueError("Missing or ambiguous development publication")
+    publication = publications[0]
+    target = UUID(publication["gateway_instance_id"])
+    deployments = GatewayDeploymentRepository(db)
+    deployment = await deployments.get_primary_for_api(DEMO_API, DEMO_TENANT)
+    if deployment and deployment.gateway_instance_id != target:
+        deployment = await deployments.get_by_api_and_gateway(route_id, target)
+    if (
+        not deployment
+        or deployment.sync_error
+        or deployment.sync_status != "synced"
+        or deployment.api_catalog_id != route_id
+        or deployment.gateway_instance_id != target
+        or str(deployment.id) != publication["deployment_id"]
+        or publication["publication_status"] != "published"
+        or publication["spec_hash"] != _spec_fingerprint(api.openapi_spec)
+        or deployment.desired_generation < 1
+        or deployment.synced_generation != deployment.desired_generation
+        or any(deployment.desired_state.get(k) != v for k, v in desired.items())
+    ):
+        raise ValueError("Stale deployment")
+    gateway = await GatewayInstanceRepository(db).get_by_id(target)
+    if (
+        not gateway
+        or not gateway.enabled
+        or gateway.environment != "dev"
+        or gateway.tenant_id not in (None, DEMO_TENANT)
+        or gateway.gateway_type not in (GatewayType.STOA_EDGE_MCP, GatewayType.STOA)
+    ):
+        raise ValueError("Incompatible development gateway")
+    expected = map_api_spec_to_stoa(desired, DEMO_TENANT)
+    if (
+        expected["path_prefix"] != f"/apis/{DEMO_API}"
+        or not expected["require_auth"]
+        or "GET" not in expected["methods"]
+    ):
+        raise ValueError("Invalid route contract")
+    try:
+        adapter = await create_adapter_with_credentials(
+            gateway.gateway_type.value,
+            str(gateway.base_url),
+            cast(dict, gateway.auth_config),
+            source=str(gateway.source),
+            gateway_name=str(gateway.name),
+            deployment_mode=gateway.deployment_mode,
+            topology=gateway.topology,
+        )
+    except AgentManagedGatewayError:
+        if (
+            not deployment.last_sync_success
+            or deployment.sync_error
+            or deployment.attempted_generation != deployment.desired_generation
+        ):
+            raise ValueError("Missing agent acknowledgement") from None
+        return route_id
+    await adapter.connect()
+    try:
+        live = await adapter.list_apis()
+    finally:
+        await adapter.disconnect()
+    routes = [
+        route
+        for route in live
+        if route.get("id") == str(route_id) or route.get("path_prefix") == expected["path_prefix"]
+    ]
+    keys = ("id", "tenant_id", "path_prefix", "backend_url", "activated", "require_auth", "spec_hash")
+    if (
+        len(routes) != 1
+        or routes[0].get("public")
+        or routes[0].get("upstreams")
+        or any(routes[0].get(k) != expected[k] for k in keys)
+        or sorted(routes[0]["methods"]) != sorted(expected["methods"])
+    ):
+        raise ValueError("Gateway route mismatch")
+    return route_id
+
+
+async def _provision_demo(db: AsyncSession, subscription: Subscription) -> None:
+    from ..models.portal_application import PortalAppStatus, SecurityProfile
+    from ..repositories.portal_application import PortalApplicationRepository
+
+    try:
+        async with db.begin_nested():
+            app = await PortalApplicationRepository(db).get_by_id(UUID(str(subscription.application_id)))
+            if (
+                not app
+                or app.status != PortalAppStatus.ACTIVE
+                or app.security_profile != SecurityProfile.API_KEY
+                or app.tenant_id != DEMO_TENANT
+                or app.owner_id != subscription.subscriber_id
+                or subscription.api_version != DEMO_VERSION
+            ):
+                raise ValueError("Invalid demo application")
+            route_id = await verify_demo_route(db)
+    except Exception as exc:
+        logger.warning("Demo route verification failed (%s)", type(exc).__name__)
+        await record_demo_result(db, subscription, error="Cannot verify published development route")
+    else:
+        await record_demo_result(db, subscription, route_id=route_id)
+
+
+async def record_demo_result(
+    db: AsyncSession, subscription: Subscription, *, route_id: UUID | None = None, error: str | None = None
+) -> None:
+    """Do not restore access if revocation won the race with a slow gateway check."""
+    from sqlalchemy import update
+
+    from ..models.subscription import SubscriptionStatus
+
+    await db.execute(
+        update(Subscription)
+        .where(Subscription.id == subscription.id, Subscription.status == SubscriptionStatus.ACTIVE)
+        .values(
+            provisioning_status=ProvisioningStatus.READY if route_id else ProvisioningStatus.FAILED,
+            gateway_app_id=str(route_id) if route_id else None,
+            provisioned_at=datetime.utcnow() if route_id else None,
+            provisioning_error=error,
+        )
+    )
+    await db.commit()
+    await db.refresh(subscription)
 
 
 async def _resolve_adapter(db: AsyncSession, api_id: str, tenant_id: str) -> GatewayAdapterInterface | None:
@@ -149,6 +315,10 @@ async def _provision_with_session(
     subscription.provisioning_status = ProvisioningStatus.PROVISIONING
     subscription.provisioning_error = None
     await db.commit()
+
+    if uses_demo_route(subscription):
+        await _provision_demo(db, subscription)
+        return
 
     try:
         adapter = await _resolve_adapter(db, subscription.api_id, subscription.tenant_id)
@@ -395,6 +565,12 @@ async def deprovision_on_revocation(
     await _deprovision_with_session(db, subscription, auth_token, correlation_id)
 
 
+async def _mark_deprovisioned(db: AsyncSession, subscription: Subscription) -> None:
+    subscription.provisioning_status = ProvisioningStatus.DEPROVISIONED
+    subscription.gateway_app_id = None
+    await db.commit()
+
+
 async def _deprovision_with_session(
     db: AsyncSession,
     subscription: Subscription,
@@ -402,6 +578,10 @@ async def _deprovision_with_session(
     correlation_id: str,
 ) -> None:
     """Internal deprovisioning logic with a given DB session."""
+    if uses_demo_route(subscription):
+        # The revoked entitlement is private, the catalog route is shared.
+        await _mark_deprovisioned(db, subscription)
+        return
     subscription.provisioning_status = ProvisioningStatus.DEPROVISIONING
     await db.commit()
 
@@ -438,9 +618,7 @@ async def _deprovision_with_session(
             if not result.success:
                 raise RuntimeError(result.error or "Adapter returned failure")
 
-            subscription.provisioning_status = ProvisioningStatus.DEPROVISIONED
-            subscription.gateway_app_id = None
-            await db.commit()
+            await _mark_deprovisioned(db, subscription)
 
             logger.info(
                 f"Deprovisioned gateway app for subscription {subscription.id} (attempt {attempt})",

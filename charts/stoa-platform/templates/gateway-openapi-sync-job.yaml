@@ -204,7 +204,7 @@ spec:
           API_ID=$(curl -sf -u "$GATEWAY_USER:$GATEWAY_PASSWORD" \
             -H "Accept: application/json" \
             "$GATEWAY_URL/rest/apigateway/apis" | \
-            grep -o '"id":"[^"]*"[^}]*"apiName":"'"$API_NAME"'"' | \
+            grep -o '"id":"[^"]*"[^}]*"apiName":"'"$API_NAME"'"[^}]*"apiVersion":"'"$API_VERSION"'"' | \
             head -1 | grep -o '"id":"[^"]*"' | cut -d'"' -f4)
 
           if [ -z "$API_ID" ]; then

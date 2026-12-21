@@ -16,6 +16,9 @@ Expected delta, and nothing else:
 - ``stoa-platform`` in all four scenarios: CAB-2628 changes the
   ``stoa-gateway`` Deployment liveness path from ``/health`` to ``/health/live``.
   The sidecar has the same change and is disabled in these scenarios.
+- ``stoa-platform`` in all four scenarios: CAB-3270 makes the
+  ``gateway-openapi-sync-manual`` hook Job filter the gateway API by
+  ``apiVersion`` as well as ``apiName``, like the CronJob.
 - ``stoa-observability`` default, ``values-dev.yaml`` and ``values-prod.yaml``:
   identical to main
 - ``stoa-stack`` does not exist on main. Its default render equals
@@ -44,13 +47,14 @@ CONTROL_PLANE_ENVIRONMENT = re.compile(
     re.S,
 )
 
-# SHA-256 of the normalized main render with the CAB-2628 liveness change.
+# SHA-256 of the normalized main render with the CAB-2628 liveness change
+# and the CAB-3270 hook Job apiVersion filter.
 # Staging and prod still use main's "dev" control-plane label for hashing.
 EXPECTED_SHA256 = {
-    "stoa-platform--default": "12afb3d9c903fb1d4067e4e6150309a4d11bc4a9da7c12fa3c0da8cae384c80c",
-    "stoa-platform--values-dev": "62f330c822c7164d3eefcc585f07e3897a8dcf8b43f16c29ee974cc3bccce8a7",
-    "stoa-platform--values-staging": "1e81761d335dc578e8fef6d8ad1e25290861042c2ffa6d1a9e2f67b01477da89",
-    "stoa-platform--values-prod": "21d2f9799fe194a935e5e1462c138acc26ca94e7abdf41c5e883a1972fafdbfa",
+    "stoa-platform--default": "ee9e01bf62aca8251da0aa44fceb4ebba26cf4e752f8194beab4cf0980090679",
+    "stoa-platform--values-dev": "86f1064cb07269b86e0c8ff1fdc561156335c8ace66d6acc662a32eaba8a127e",
+    "stoa-platform--values-staging": "6cdc7c9542498eaf6d0458c57396bfd5fd1b2c1ff006b0dcfd0b42c38631ef41",
+    "stoa-platform--values-prod": "c8f1d5b50ededd45341edf3e7527b9f58258c46c75f0989d230e0abb9c8bd123",
     "stoa-observability--default": "0e5f8e5a4ecba43f43404a219637e6d6f5ea394081de6a8f0ae045e534af9da7",
     "stoa-observability--values-dev": "a7518f140a9e6178c1cd626bbcfb2095a71d511c0e692d5f0630377bbf9192de",
     "stoa-observability--values-prod": "6044a25eac9f0c634f268fafe884ff9a271fb9e1c917b3fa058e25c59a756b1e",

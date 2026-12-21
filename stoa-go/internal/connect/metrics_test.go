@@ -89,3 +89,57 @@ func TestSyncMetrics(t *testing.T) {
 		t.Errorf("expected SyncPoliciesFailed to increment by 1")
 	}
 }
+
+func TestEnvoyXDSMetrics(t *testing.T) {
+	for i, result := range []string{"ack", "nack", "timeout", "error", "unexpected detail"} {
+		label := result
+		if result == "unexpected detail" {
+			label = "error"
+		}
+		counter := envoyXDSSnapshots.WithLabelValues(label)
+		before := testutil.ToFloat64(counter)
+		RecordEnvoyXDSSync(result, time.Second, 5+i)
+		if got := testutil.ToFloat64(envoyRoutesActive); got != 5 {
+			t.Errorf("result %q: expected five active routes, got %v", result, got)
+		}
+		if got := testutil.ToFloat64(counter); got != before+1 {
+			t.Errorf("result %q: expected %s counter to increase by one", result, label)
+		}
+	}
+
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"stoa_connect_envoy_xds_snapshots_total":       "COUNTER",
+		"stoa_connect_envoy_xds_sync_duration_seconds": "HISTOGRAM",
+		"stoa_connect_envoy_routes_active":             "GAUGE",
+	}
+	for _, family := range families {
+		name := family.GetName()
+		kind, ok := want[name]
+		if !ok {
+			continue
+		}
+		delete(want, name)
+		if family.GetType().String() != kind {
+			t.Errorf("%s: expected %s, got %s", name, kind, family.GetType())
+		}
+		if kind == "COUNTER" {
+			if len(family.Metric) != 4 {
+				t.Errorf("expected four result series, got %d", len(family.Metric))
+			}
+			for _, m := range family.Metric {
+				if len(m.Label) != 1 || m.Label[0].GetName() != "result" {
+					t.Errorf("unexpected labels: %v", m.Label)
+				}
+			}
+		} else if len(family.Metric) != 1 || len(family.Metric[0].Label) != 0 {
+			t.Errorf("expected one unlabelled series for %s", name)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("missing metrics: %v", want)
+	}
+}

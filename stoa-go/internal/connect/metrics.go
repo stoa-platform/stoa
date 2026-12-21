@@ -32,6 +32,25 @@ var (
 		Buckets:   []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5},
 	})
 
+	// Keep the vector private so only validated results create time series.
+	envoyXDSSnapshots = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "stoa_connect",
+		Name:      "envoy_xds_snapshots_total",
+		Help:      "Envoy xDS snapshot sync attempts by result.",
+	}, []string{"result"})
+
+	envoyXDSSyncDuration = promauto.NewHistogram(prometheus.HistogramOpts{
+		Namespace: "stoa_connect",
+		Name:      "envoy_xds_sync_duration_seconds",
+		Help:      "Duration of Envoy xDS synchronization including acknowledgement.",
+	})
+
+	envoyRoutesActive = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: "stoa_connect",
+		Name:      "envoy_routes_active",
+		Help:      "Active routes in the last snapshot acknowledged by Envoy.",
+	})
+
 	// SyncStatus reports the last policy sync result (1=success, 0=failure).
 	SyncStatus = promauto.NewGauge(prometheus.GaugeOpts{
 		Namespace: "stoa_connect",
@@ -82,4 +101,20 @@ var metricsStartTime = time.Now()
 // ObserveAdminAPICall records the latency of a gateway admin API call.
 func ObserveAdminAPICall(start time.Time) {
 	AdminAPILatency.Observe(time.Since(start).Seconds())
+}
+
+// RecordEnvoyXDSSync records one sync attempt and preserves the last acknowledged route count on failure.
+func RecordEnvoyXDSSync(result string, duration time.Duration, activeRoutes int) {
+	switch result {
+	case "ack", "nack", "timeout", "error":
+	default:
+		result = "error"
+	}
+	envoyXDSSnapshots.WithLabelValues(result).Inc()
+	if duration > 0 {
+		envoyXDSSyncDuration.Observe(duration.Seconds())
+	}
+	if result == "ack" {
+		envoyRoutesActive.Set(float64(activeRoutes))
+	}
 }

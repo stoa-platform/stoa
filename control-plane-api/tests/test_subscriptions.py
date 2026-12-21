@@ -14,8 +14,9 @@ from fastapi.testclient import TestClient
 
 from src.models.plan import PlanStatus
 from src.models.subscription import SubscriptionStatus
+from src.services.api_key import APIKeyService
 
-TEST_API_KEY = "stoa_sk_" + "0" * 32
+TEST_API_KEY = APIKeyService.KEY_PREFIX + "0" * APIKeyService.KEY_LENGTH
 
 
 class TestSubscriptionsRouter:

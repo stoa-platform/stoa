@@ -584,12 +584,11 @@ class TestDemoPublishedRoute:
         resolve.assert_not_called()
         assert sub.gateway_app_id is None and sub.provisioning_status == "deprovisioned"
 
-    async def test_other_plans_keep_their_provisioning(self):
+    def test_regression_cab_3279_demo_route_depends_on_credentials_not_plan(self) -> None:
         from src.services.provisioning_service import uses_demo_route
 
         sub = _make_subscription(api_id="demo-api-client", tenant_id="demo-client", plan_id=str(uuid4()))
         sub.oauth_client_id = None
-        assert not uses_demo_route(sub)
-        sub.plan_id = None
+        assert uses_demo_route(sub)
         sub.oauth_client_id = "oauth"
         assert not uses_demo_route(sub)

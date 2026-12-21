@@ -53,10 +53,7 @@ DEMO_VERSION = "1.0.0"
 
 def uses_demo_route(subscription: Subscription) -> bool:
     return bool(
-        subscription.tenant_id == DEMO_TENANT
-        and subscription.api_id == DEMO_API
-        and not subscription.plan_id
-        and not subscription.oauth_client_id
+        subscription.tenant_id == DEMO_TENANT and subscription.api_id == DEMO_API and not subscription.oauth_client_id
     )
 
 

@@ -52,7 +52,7 @@ class SubscriptionCreate(BaseModel):
                 "api_name": "Weather API",
                 "api_version": "1.0",
                 "tenant_id": "acme",
-                "plan_id": "basic",
+                "plan_id": "50a641cc-a980-40da-a422-f77e8623e22f",
                 "plan_name": "Basic Plan",
             }
         }

@@ -281,7 +281,8 @@ async def test_regression_subscription_owner_key_ignores_foreign_rows(
     assert body["api_id"] == str(ORDERS)
 
 
-async def test_regression_demo_key_requires_ready_catalog_route(session, client, validate):
+@pytest.mark.parametrize("plan_id", [None, str(uuid4())], ids=["default", "with-plan"])
+async def test_regression_demo_key_requires_ready_catalog_route(session, client, validate, plan_id: str | None) -> None:
     key, app_id = await add_application(session)
     application = await session.get(PortalApplication, UUID(app_id))
     application.tenant_id = "demo-client"
@@ -289,6 +290,7 @@ async def test_regression_demo_key_requires_ready_catalog_route(session, client,
     catalog.tenant_id = "demo-client"
     catalog.api_id = "demo-api-client"
     sub = await add_subscription(session, app_id, api_id=catalog.api_id, tenant_id=catalog.tenant_id)
+    sub.plan_id = plan_id
     for status, route in (("failed", str(ORDERS)), ("ready", str(BILLING)), ("provisioning", None)):
         sub.provisioning_status = status
         sub.gateway_app_id = route

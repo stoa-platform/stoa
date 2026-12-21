@@ -5,11 +5,11 @@ Target: 80%+ coverage on src/routers/subscriptions.py
 Tests: 12 test cases covering CRUD, lifecycle, and authorization
 """
 
-import asyncio
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src.models.subscription import SubscriptionStatus
@@ -133,7 +133,7 @@ class TestSubscriptionsRouter:
         mock_approved = self._create_mock_subscription(sample_subscription_data)
         mock_approved.status = SubscriptionStatus.ACTIVE
 
-        mock_plan = MagicMock()
+        mock_plan = MagicMock(tenant_id="acme")
         mock_plan.requires_approval = False
         mock_plan.auto_approve_roles = None
 
@@ -185,7 +185,7 @@ class TestSubscriptionsRouter:
         mock_sub = self._create_mock_subscription(sample_subscription_data)
         mock_sub.status = SubscriptionStatus.PENDING
 
-        mock_plan = MagicMock()
+        mock_plan = MagicMock(tenant_id="acme")
         mock_plan.requires_approval = True
         mock_plan.auto_approve_roles = ["cpi-admin"]  # tenant-admin not in list
 
@@ -1002,46 +1002,42 @@ class TestSubscriptionsRouter:
             assert response.status_code == 400
             assert "Invalid application_id" in response.json()["detail"]
 
-    def test_auto_approve_fails_secure_on_bad_plan_id(
-        self, app_with_tenant_admin, mock_db_session, sample_subscription_data
-    ):
-        """Test subscription stays PENDING when plan_id is invalid UUID (fail-secure)."""
-        mock_sub = self._create_mock_subscription(sample_subscription_data)
-        mock_sub.status = SubscriptionStatus.PENDING
-
+    @pytest.mark.parametrize(
+        "plan_id,plan_tenant,expected",
+        [("", None, 400), ("not-a-uuid", None, 400), (str(uuid4()), None, 404), (str(uuid4()), "other", 404)],
+        ids=["empty", "malformed", "missing", "foreign-tenant"],
+    )
+    def test_regression_cab_3279_reject_invalid_plan_before_creation(
+        self, app_with_tenant_admin, plan_id: str, plan_tenant: str | None, expected: int
+    ) -> None:
+        plan = MagicMock(tenant_id=plan_tenant, requires_approval=False) if plan_tenant else None
         with (
-            patch("src.routers.subscriptions.SubscriptionRepository") as MockRepo,
-            patch("src.routers.subscriptions.PortalApplicationRepository") as MockAppRepo,
-            patch("src.routers.subscriptions.emit_subscription_created", new_callable=AsyncMock),
+            patch("src.routers.subscriptions.SubscriptionRepository") as repo,
+            patch("src.routers.subscriptions.PortalApplicationRepository") as apps,
+            patch("src.routers.subscriptions.PlanRepository") as plans,
+            patch("src.routers.subscriptions.emit_subscription_created") as created,
+            TestClient(app_with_tenant_admin) as client,
         ):
+            apps.return_value.get_by_id = AsyncMock(return_value=self._create_mock_portal_app())
+            repo.return_value.get_by_application_and_api = AsyncMock(return_value=None)
+            repo.return_value.create = AsyncMock()
+            plans.return_value.get_by_id = AsyncMock(return_value=plan)
+            response = client.post(
+                "/v1/subscriptions",
+                json={
+                    "application_id": "00000000-0000-4000-8000-000000000001",
+                    "application_name": "Test Application",
+                    "api_id": "api-weather-456",
+                    "api_name": "Weather API",
+                    "api_version": "1.0",
+                    "tenant_id": "acme",
+                    "plan_id": plan_id,
+                },
+            )
 
-            mock_repo_instance = MockRepo.return_value
-            mock_repo_instance.get_by_application_and_api = AsyncMock(return_value=None)
-            mock_repo_instance.create = AsyncMock(return_value=mock_sub)
-
-            mock_app_repo = MockAppRepo.return_value
-            mock_app_repo.get_by_id = AsyncMock(return_value=self._create_mock_portal_app())
-
-            with TestClient(app_with_tenant_admin) as client:
-                response = client.post(
-                    "/v1/subscriptions",
-                    json={
-                        "application_id": "00000000-0000-4000-8000-000000000001",
-                        "application_name": "Test Application",
-                        "api_id": "api-weather-456",
-                        "api_name": "Weather API",
-                        "api_version": "1.0",
-                        "tenant_id": "acme",
-                        "plan_id": "not-a-uuid",
-                        "plan_name": "Bad Plan",
-                    },
-                )
-
-            assert response.status_code == 201
-            data = response.json()
-            # Should stay PENDING (fail-secure), not auto-approved
-            assert data["status"] == "pending"
-            mock_repo_instance.update_status.assert_not_called()
+        assert response.status_code == expected
+        repo.return_value.create.assert_not_called()
+        created.assert_not_called()
 
     def test_provisioning_timeout_sets_failed(self, app_with_tenant_admin, mock_db_session, sample_subscription_data):
         """Test provisioning timeout results in FAILED status."""
@@ -1055,16 +1051,12 @@ class TestSubscriptionsRouter:
         mock_approved.provisioning_status = None
         mock_approved.provisioning_error = None
 
-        async def slow_provision(*args, **kwargs):
-            await asyncio.sleep(20)  # Will exceed the 10s timeout
-
         with (
             patch("src.routers.subscriptions.SubscriptionRepository") as MockRepo,
             patch("src.routers.subscriptions.PortalApplicationRepository") as MockAppRepo,
             patch("src.routers.subscriptions.emit_subscription_created", new_callable=AsyncMock),
             patch("src.routers.subscriptions.emit_subscription_approved", new_callable=AsyncMock),
-            patch("src.routers.subscriptions.provision_on_approval", new=slow_provision),
-            patch("src.routers.subscriptions.asyncio") as mock_asyncio,
+            patch("src.routers.subscriptions.provision_on_approval", new=AsyncMock(side_effect=TimeoutError)),
         ):
 
             mock_repo_instance = MockRepo.return_value
@@ -1074,9 +1066,6 @@ class TestSubscriptionsRouter:
 
             mock_app_repo = MockAppRepo.return_value
             mock_app_repo.get_by_id = AsyncMock(return_value=self._create_mock_portal_app())
-
-            # Simulate wait_for raising TimeoutError
-            mock_asyncio.wait_for = AsyncMock(side_effect=TimeoutError())
 
             with TestClient(app_with_tenant_admin) as client:
                 response = client.post(
@@ -1091,8 +1080,8 @@ class TestSubscriptionsRouter:
                     },
                 )
 
-            # Should succeed (subscription created) even though provisioning timed out
             assert response.status_code == 201
+            assert response.json()["provisioning_status"] == "failed"
 
     # ============== Phase 3: Tenant/Pending Subscriptions (Lines 359-411) ==============
 

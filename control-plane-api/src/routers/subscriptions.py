@@ -130,8 +130,8 @@ async def create_subscription(
     Create a new subscription request.
 
     This endpoint is called by the Developer Portal when a user subscribes
-    to an API. The subscription starts in PENDING status and must be
-    approved by a tenant admin.
+    to an API. The default subscription is auto-approved. A tenant plan
+    can require admin approval unless a subscriber role is exempt.
 
     Reuses application credentials. No subscription key is generated.
     The consumer's Application keycloak_client_id is stored as oauth_client_id.
@@ -165,7 +165,6 @@ async def create_subscription(
         portal_app.security_profile == SecurityProfile.API_KEY
         and request.tenant_id == DEMO_TENANT
         and request.api_id == DEMO_API
-        and not request.plan_id
     ):
         # Serialize concurrent submissions before checking for an existing entitlement.
         await db.refresh(portal_app, with_for_update=True)
@@ -190,7 +189,22 @@ async def create_subscription(
     else:
         oauth_client_id = portal_app.keycloak_client_id
 
-    # Create subscription (no API key — OAuth2 only)
+    # Plans are tenant-wide. Only an omitted plan selects the free default.
+    should_auto_approve = True
+    if request.plan_id is not None:
+        try:
+            plan_uuid = UUID(request.plan_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid plan_id") from exc
+
+        plan = await PlanRepository(db).get_by_id(plan_uuid)
+        if plan is None or plan.tenant_id != request.tenant_id:
+            raise HTTPException(status_code=404, detail="Plan not found")
+
+        exempt_roles = plan.auto_approve_roles or []
+        should_auto_approve = not plan.requires_approval or any(role in exempt_roles for role in user.roles)
+
+    # Reuse the application's credentials.
     subscription = Subscription(
         application_id=request.application_id,
         application_name=request.application_name,
@@ -227,25 +241,6 @@ async def create_subscription(
     except Exception as e:
         logger.error(f"Failed to create subscription: {e}")
         raise HTTPException(status_code=500, detail="Failed to create subscription")
-
-    # Auto-approve logic (CAB-1172): free/standard plans skip admin approval
-    should_auto_approve = False
-    if request.plan_id:
-        try:
-            plan_uuid = UUID(request.plan_id)
-            plan_repo = PlanRepository(db)
-            plan = await plan_repo.get_by_id(plan_uuid)
-            if plan is None or not plan.requires_approval:
-                should_auto_approve = True
-            elif plan.auto_approve_roles:
-                should_auto_approve = any(role in plan.auto_approve_roles for role in user.roles)
-        except (ValueError, AttributeError) as e:
-            # Invalid UUID or lookup error → fail-secure, keep PENDING
-            logger.error(f"Plan lookup failed for plan_id={request.plan_id}: {e}")
-            should_auto_approve = False
-    else:
-        # No plan = free/default → auto-approve
-        should_auto_approve = True
 
     if should_auto_approve:
         try:

@@ -179,12 +179,30 @@ def test_regression_reject_unsafe_seed(monkeypatch, env, target, explicit):
 
 
 @pytest.mark.integration
-async def test_regression_persisted_approval(integration_db, monkeypatch):
-    from fastapi import Request
+@pytest.mark.parametrize(
+    "requires_approval,exempt_role,app_status,expected",
+    [
+        (None, None, "active", "active"),
+        (False, None, "active", "active"),
+        (True, "tenant-admin", "active", "pending"),
+        (True, "viewer", "active", "active"),
+        (False, None, "suspended", "forbidden"),
+    ],
+)
+async def test_regression_cab_3279_demo_plan_approval(
+    integration_db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    requires_approval: bool | None,
+    exempt_role: str | None,
+    app_status: str,
+    expected: str,
+) -> None:
+    from fastapi import HTTPException, Request
     from sqlalchemy import delete
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
     from src.auth import User
+    from src.models.plan import Plan
     from src.models.portal_application import PortalApplication
     from src.models.subscription import Subscription
     from src.repositories.subscription import SubscriptionRepository
@@ -196,7 +214,12 @@ async def test_regression_persisted_approval(integration_db, monkeypatch):
     owner = str(uuid4())
     tenant = service.DEMO_TENANT
     app = PortalApplication(
-        owner_id=owner, tenant_id=tenant, name="demo", display_name="Demo", security_profile="api_key"
+        owner_id=owner,
+        tenant_id=tenant,
+        name="demo",
+        display_name="Demo",
+        security_profile="api_key",
+        status=app_status,
     )
     route_id = uuid4()
     user = User(id=owner, tenant_id=tenant, username="demo", email="demo@example.org", roles=["viewer"])
@@ -214,6 +237,18 @@ async def test_regression_persisted_approval(integration_db, monkeypatch):
     monkeypatch.setattr(service, "verify_demo_route", verify)
     async with factory() as db:
         db.add(app)
+        plan_id = uuid4() if requires_approval is not None else None
+        if plan_id:
+            db.add(
+                Plan(
+                    id=plan_id,
+                    slug=str(plan_id),
+                    name="Demo",
+                    tenant_id=tenant,
+                    requires_approval=requires_approval,
+                    auto_approve_roles=[exempt_role] if exempt_role else None,
+                )
+            )
         await db.commit()
         try:
             request = SubscriptionCreate(
@@ -223,8 +258,24 @@ async def test_regression_persisted_approval(integration_db, monkeypatch):
                 api_name=service.DEMO_API,
                 api_version=service.DEMO_VERSION,
                 tenant_id=tenant,
+                plan_id=str(plan_id) if plan_id else None,
             )
-            result = await create_subscription(request, Request({"type": "http", "headers": []}), user, db)
+            raw = Request({"type": "http", "headers": []})
+            if expected == "forbidden":
+                with pytest.raises(HTTPException) as exc:
+                    await create_subscription(request, raw, user, db)
+                assert exc.value.status_code == 403
+                assert await SubscriptionRepository(db).get_by_application_and_api(str(app.id), request.api_id) is None
+                assert not called
+                return
+
+            monkeypatch.setattr("src.routers.subscriptions._notify_tenant_admins", AsyncMock())
+            result = await create_subscription(request, raw, user, db)
+            assert result.plan_id == request.plan_id
+            assert result.status == expected
+            if expected == "pending":
+                assert not called and result.gateway_app_id is None
+                return
             assert called == [result.id]
             assert result.status == "active" and result.provisioning_status == "ready"
             assert result.gateway_app_id == str(route_id) and result.provisioned_at and not result.provisioning_error
@@ -239,6 +290,8 @@ async def test_regression_persisted_approval(integration_db, monkeypatch):
             await db.rollback()
             await db.execute(delete(Subscription).where(Subscription.subscriber_id == owner))
             await db.execute(delete(PortalApplication).where(PortalApplication.owner_id == owner))
+            if plan_id:
+                await db.execute(delete(Plan).where(Plan.id == plan_id))
             await db.commit()
 
 

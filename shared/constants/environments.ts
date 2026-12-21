@@ -85,7 +85,8 @@ const ENV_ALIASES: Record<string, CanonicalEnvironment> = {
 };
 
 export function normalizeEnvironment(env: string): CanonicalEnvironment {
-  return ENV_ALIASES[env.toLowerCase()] ?? 'development';
+  const key = env.toLowerCase();
+  return Object.prototype.hasOwnProperty.call(ENV_ALIASES, key) ? ENV_ALIASES[key] : 'development';
 }
 
 export function getEnvColors(env: string): EnvironmentColorSet {

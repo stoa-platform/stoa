@@ -166,6 +166,12 @@ def probe_clock_sync(
         try:
             reading = kernel(name) if name == kernel_name else _parse_status(name, command(name))
             synced = _synchronized(name, reading)
+        except subprocess.CalledProcessError as exc:
+            # ntpstat exits 1 for an unsynchronized clock and 2 for an unknown state.
+            if name == "ntpstat" and exc.returncode == 1:
+                selected, metrics = name, {"exit_code": exc.returncode}
+                break
+            continue
         except (OSError, subprocess.SubprocessError, AttributeError, KeyError, ValueError):
             continue
         selected, metrics = name, reading

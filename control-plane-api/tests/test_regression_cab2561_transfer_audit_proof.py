@@ -7,6 +7,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
@@ -232,6 +233,42 @@ class TestRegressionCAB2561TransferAuditProof:
 
         result = proof.probe_clock_sync(command=lambda _: output, kernel=unavailable)
         assert result["synchronized"] is False
+
+    def test_regression_cab2561_ntpstat_unsynced_stops_proof(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sys, "platform", "darwin")
+        kernel = Mock(return_value={"state": 0, "status": 0})
+
+        def command(name: str) -> str:
+            if name != "ntpstat":
+                raise FileNotFoundError(name)
+            raise subprocess.CalledProcessError(1, name)
+
+        sync = proof.probe_clock_sync(command=command, kernel=kernel)
+        report = proof.run_transfer_audit_proof(tmp_path, probe=lambda: sync)
+        assert report["proof_valid"] is report["clock_sync_verified"] is False
+        assert sync["probe"] == "ntpstat"
+        assert sync["metrics"] == {"exit_code": 1}
+        assert sync["attempts"] == ["chronyc", "timedatectl", "ntpstat"]
+        kernel.assert_not_called()
+        assert not (tmp_path / "transfer.jsonl").exists()
+
+    @pytest.mark.parametrize(
+        "error",
+        [subprocess.CalledProcessError(2, "ntpstat"), FileNotFoundError(), subprocess.TimeoutExpired("ntpstat", 3)],
+    )
+    def test_regression_cab2561_ntpstat_unavailable(self, monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+        monkeypatch.setattr(sys, "platform", "darwin")
+
+        def command(name: str) -> str:
+            if name == "ntpstat":
+                raise error
+            raise subprocess.CalledProcessError(1, name)
+
+        sync = proof.probe_clock_sync(command=command, kernel=lambda _: {"state": 0, "status": 0})
+        assert sync["probe"] == "ntp_adjtime"
+        assert sync["synchronized"] is True
 
     @pytest.mark.parametrize(
         ("state", "flags", "synced"), [(0, 1, True), (5, 0, False), (0, 64, False), (-1, 0, False)]

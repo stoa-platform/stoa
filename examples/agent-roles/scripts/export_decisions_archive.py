@@ -34,7 +34,7 @@ MANIFEST_FILENAME = "decisions.manifest.json"
 GEN0_FILENAME = "decisions.ndjson"
 ROTATED_SEGMENT_RE = re.compile(r"decisions\.([0-9]{20})\.ndjson")
 RFC3339_RE = re.compile(
-    r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$"
+    r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$"
 )
 
 VALID_HEALTH_STATUSES = {"healthy", "degraded", "unavailable"}

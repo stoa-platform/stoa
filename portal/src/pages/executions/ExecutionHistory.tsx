@@ -54,11 +54,19 @@ export function ExecutionHistoryPage() {
     isFetching,
     refetch,
   } = useExecutions(params);
-  const { data: taxonomy } = useExecutionTaxonomy();
+  const {
+    data: taxonomy,
+    isError: isTaxonomyError,
+    isFetched: isTaxonomyFetched,
+    isFetching: isTaxonomyFetching,
+    refetch: refetchTaxonomy,
+  } = useExecutionTaxonomy();
 
   // A retry without cached data returns to loading after the first failed fetch.
   const isRetrying = isLoading && isFetched;
   const showError = (isError || isRetrying) && !executions?.items.length;
+  const showTaxonomyError =
+    !taxonomy && (isTaxonomyError || (isTaxonomyFetched && isTaxonomyFetching));
   const totalPages = executions ? Math.ceil(executions.total / executions.page_size) : 0;
   const lastPage = Math.max(1, totalPages);
   const shouldRecover = isSuccess && fetchStatus === 'idle' && page > lastPage;
@@ -102,12 +110,12 @@ export function ExecutionHistoryPage() {
         <div className="bg-white dark:bg-neutral-800 rounded-lg shadow dark:shadow-none p-4">
           <p className="text-sm text-neutral-500 dark:text-neutral-400">Total Calls</p>
           <p className="text-2xl font-bold text-neutral-900 dark:text-white">
-            {taxonomy?.total_executions ?? 0}
+            {taxonomy?.total_executions ?? '—'}
           </p>
         </div>
         <div className="bg-white dark:bg-neutral-800 rounded-lg shadow dark:shadow-none p-4">
           <p className="text-sm text-neutral-500 dark:text-neutral-400">Errors</p>
-          <p className="text-2xl font-bold text-red-600">{taxonomy?.total_errors ?? 0}</p>
+          <p className="text-2xl font-bold text-red-600">{taxonomy?.total_errors ?? '—'}</p>
         </div>
         <div className="bg-white dark:bg-neutral-800 rounded-lg shadow dark:shadow-none p-4">
           <p className="text-sm text-neutral-500 dark:text-neutral-400">Error Breakdown</p>
@@ -128,6 +136,24 @@ export function ExecutionHistoryPage() {
           </div>
         </div>
       </div>
+
+      {showTaxonomyError && (
+        <div
+          role="alert"
+          data-testid="execution-taxonomy-error"
+          className="flex items-center gap-3"
+        >
+          <p className="text-red-700 dark:text-red-400">Failed to load execution statistics.</p>
+          <button
+            type="button"
+            onClick={() => refetchTaxonomy()}
+            disabled={isTaxonomyFetching}
+            className="rounded bg-blue-700 px-3 py-2 text-sm text-white hover:bg-blue-800 disabled:opacity-50"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Filters */}
       <div className="flex flex-wrap gap-4 items-end">

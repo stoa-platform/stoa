@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 
 # L3 history file (append-only JSON lines)
@@ -167,13 +168,18 @@ def _check_regression(
 
         recent_avg = sum(recent_latencies) / len(recent_latencies)
         baseline_avg = sum(baseline_latencies) / len(baseline_latencies)
+        recent_sum = sum(Decimal(str(v)) for v in recent_latencies)
+        baseline_sum = sum(Decimal(str(v)) for v in baseline_latencies)
 
-        if baseline_avg > 0:
+        if (
+            baseline_sum > 0
+            and 100 * recent_sum * len(baseline_latencies)
+            > 115 * baseline_sum * len(recent_latencies)
+        ):
             degradation_pct = ((recent_avg - baseline_avg) / baseline_avg) * 100
-            if degradation_pct > 15:  # 15% threshold
-                result.regressions_detected.append(
-                    f"{cuj_id}: +{degradation_pct:.0f}% latency ({baseline_avg:.0f}ms → {recent_avg:.0f}ms)"
-                )
+            result.regressions_detected.append(
+                f"{cuj_id}: +{degradation_pct:.0f}% latency ({baseline_avg:.0f}ms → {recent_avg:.0f}ms)"
+            )
 
 
 def _check_flakiness(result: L3Result, window: list[dict]) -> None:

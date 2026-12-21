@@ -71,7 +71,8 @@ function formatLatency(ms: number): string {
 }
 
 function formatNumber(num: number): string {
-  if (num >= 1000000) {
+  // Use 999950 because toFixed(1) would otherwise round 999950-999999 to 1000.0K
+  if (num >= 999950) {
     return `${(num / 1000000).toFixed(1)}M`;
   }
   if (num >= 1000) {

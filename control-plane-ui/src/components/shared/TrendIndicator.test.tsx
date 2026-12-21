@@ -37,12 +37,12 @@ describe('TrendIndicator', () => {
       'text-green-500',
     ],
     [
-      'shows a red down arrow for a flat series',
-      [10, 10, 10, 10, 10, 10],
+      'shows a neutral arrow for a flat series',
+,
       undefined,
-      '↓',
+      '→',
       '0.0%',
-      'text-red-500',
+      'text-neutral-500',
     ],
   ] as const)('%s', (_name, values, invertColor, arrow, percentage, color) => {
     const data = values.map((value) => ({ value }));

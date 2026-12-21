@@ -20,6 +20,7 @@ from opentelemetry import trace
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
 
 if TYPE_CHECKING:
     from opentelemetry.context import Context
@@ -58,10 +59,17 @@ def configure_tracing(app, settings) -> None:
     Call this after FastAPI app creation but before adding middleware.
     Auto-instruments FastAPI, httpx, and SQLAlchemy.
     """
-    endpoint = settings.LOG_TRACE_EXPORT_ENDPOINT
+    endpoint = getattr(settings, "LOG_TRACE_EXPORT_ENDPOINT", None)
     if not endpoint:
-        logger.info("OTel tracing disabled (LOG_TRACE_EXPORT_ENDPOINT not set)")
         return
+
+    rate = float(settings.LOG_TRACE_SAMPLE_RATE)
+    if rate < 0.0:
+        logger.warning("LOG_TRACE_SAMPLE_RATE=%s is below 0.0, using 0.0", rate)
+        rate = 0.0
+    elif rate > 1.0:
+        logger.warning("LOG_TRACE_SAMPLE_RATE=%s is above 1.0, using 1.0", rate)
+        rate = 1.0
 
     resource = Resource.create(
         {
@@ -71,7 +79,7 @@ def configure_tracing(app, settings) -> None:
         }
     )
 
-    provider = TracerProvider(resource=resource)
+    provider = TracerProvider(resource=resource, sampler=ParentBased(TraceIdRatioBased(rate)))
 
     from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 

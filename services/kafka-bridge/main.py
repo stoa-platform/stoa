@@ -43,7 +43,7 @@ producer: KafkaProducer | None = None
 
 SENSITIVE_HEADERS = {
     "authorization", "x-api-key", "cookie", "x-auth-token",
-    "x-access-token", "proxy-authorization", "x-csrf-token"
+    "x-access-token", "proxy-authorization", "x-csrf-token", "set-cookie"
 }
 
 SENSITIVE_BODY_KEYS = {
@@ -223,10 +223,11 @@ async def publish_snapshot(snapshot: ErrorSnapshotInput):
 
     # Mask PII
     masked_headers, header_fields = mask_headers(snapshot.request.headers)
+    masked_res_headers, res_header_fields = mask_headers(snapshot.response.headers)
     masked_req_body, req_body_fields = mask_body(snapshot.request.body)
     masked_res_body, res_body_fields = mask_body(snapshot.response.body)
 
-    masked_fields = header_fields + req_body_fields + res_body_fields
+    masked_fields = header_fields + res_header_fields + req_body_fields + res_body_fields
 
     # Build full snapshot
     full_snapshot = {
@@ -248,7 +249,7 @@ async def publish_snapshot(snapshot: ErrorSnapshotInput):
 
         "response": {
             "status": snapshot.response.status,
-            "headers": snapshot.response.headers,
+            "headers": masked_res_headers,
             "body": masked_res_body,
             "duration_ms": snapshot.response.duration_ms,
         },

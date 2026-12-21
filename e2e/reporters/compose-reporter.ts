@@ -8,6 +8,6 @@ export function lastComposeCheck(annotations: TestResult['annotations']) {
 // Only report fixed checkpoints. Playwright errors and action arguments can include credentials.
 export default class ComposeReporter {
   onTestEnd(_: unknown, result: TestResult) {
-    if (result.status !== 'passed') console.error('Compose failed at', lastComposeCheck(result.annotations));
+    if (result.status !== 'passed' && result.status !== 'skipped') console.error('Compose failed at', lastComposeCheck(result.annotations));
   }
 }

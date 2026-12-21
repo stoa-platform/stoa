@@ -109,8 +109,8 @@ def _extract_score_regex(text: str, stage: str) -> float | None:
     """
     if stage == "s1":
         for pattern in (
-            r"Council\s+Score\s*:?\s*([0-9]+\.?[0-9]*)/10",
-            r"Score\s*:?\s*([0-9]+\.?[0-9]*)/10",
+            r"Council\s+Score\s*:?\s*([0-9]+\.?[0-9]*)/10(?!\d)",
+            r"Score\s*:?\s*([0-9]+\.?[0-9]*)/10(?!\d)",
         ):
             m = re.search(pattern, text, re.IGNORECASE)
             if m:
@@ -118,13 +118,13 @@ def _extract_score_regex(text: str, stage: str) -> float | None:
         return None
 
     m = re.search(
-        r"Plan\s+Score\s*:?\s*([0-9]+\.?[0-9]*)/10",
+        r"Plan\s+Score\s*:?\s*([0-9]+\.?[0-9]*)/10(?!\d)",
         text,
         re.IGNORECASE,
     )
     if m:
         return float(m.group(1))
-    matches = list(re.finditer(r"Score\s*:?\s*([0-9]+\.?[0-9]*)/10", text, re.IGNORECASE))
+    matches = list(re.finditer(r"Score\s*:?\s*([0-9]+\.?[0-9]*)/10(?!\d)", text, re.IGNORECASE))
     if matches:
         return float(matches[-1].group(1))
     return None

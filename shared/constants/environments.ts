@@ -74,18 +74,18 @@ export const ENV_COLORS: Record<CanonicalEnvironment, EnvironmentColorSet> = {
   },
 };
 
-const ENV_ALIASES: Record<string, CanonicalEnvironment> = {
-  dev: 'development',
-  development: 'development',
-  sandbox: 'development',
-  stg: 'staging',
-  staging: 'staging',
-  prod: 'production',
-  production: 'production',
-};
+const ENV_ALIASES = new Map<string, CanonicalEnvironment>([
+  ['dev', 'development'],
+  ['development', 'development'],
+  ['sandbox', 'development'],
+  ['stg', 'staging'],
+  ['staging', 'staging'],
+  ['prod', 'production'],
+  ['production', 'production'],
+]);
 
 export function normalizeEnvironment(env: string): CanonicalEnvironment {
-  return ENV_ALIASES[env.toLowerCase()] ?? 'development';
+  return ENV_ALIASES.get(env.toLowerCase()) ?? 'development';
 }
 
 export function getEnvColors(env: string): EnvironmentColorSet {

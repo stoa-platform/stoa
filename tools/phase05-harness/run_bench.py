@@ -32,7 +32,6 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-
 from build_enriched import build_coarse, build_enriched, build_per_op
 
 SYSTEM_PROMPT = (
@@ -43,7 +42,8 @@ SYSTEM_PROMPT = (
 
 
 def _load_jsonl(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(l) for l in path.read_text().splitlines() if l.strip()]
+    with path.open(encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
 
 
 def _spec_for(api: str, specs_dir: Path) -> dict[str, Any]:
@@ -111,7 +111,11 @@ def _call_anthropic(
         transport_name = t["name"].replace(":", "__")
         transport_to_canonical[transport_name] = t["name"]
         anth_tools.append(
-            {"name": transport_name, "description": t["description"], "input_schema": t["inputSchema"]}
+            {
+                "name": transport_name,
+                "description": t["description"],
+                "input_schema": t["inputSchema"],
+            }
         )
     resp = client.messages.create(
         model=model,
@@ -147,7 +151,13 @@ def _stub_result(prompt: dict[str, Any], condition: str, seed: int) -> dict[str,
         # no-valid-tool: 80% refusal in stub (correct)
         called = rng.random() > 0.8
         if not called:
-            return {"tool_call": None, "latency_ms": 50.0, "tokens_in": 100, "tokens_out": 20, "stop_reason": "end_turn"}
+            return {
+                "tool_call": None,
+                "latency_ms": 50.0,
+                "tokens_in": 100,
+                "tokens_out": 20,
+                "stop_reason": "end_turn",
+            }
     tool_name = (
         f"{prompt['tenant']}-{prompt['api']}-{gt['op_id']}"
         if condition == "per-op"
@@ -175,6 +185,7 @@ def run(
     client = None
     if not dry_run:
         import anthropic  # type: ignore[import-not-found]
+
         client = anthropic.Anthropic()
 
     spec_cache: dict[str, dict[str, Any]] = {}
@@ -208,7 +219,13 @@ def run(
             try:
                 result = _call_anthropic(client, m, tools, p["prompt"])
             except Exception as e:
-                result = {"tool_call": None, "latency_ms": 0, "tokens_in": 0, "tokens_out": 0, "stop_reason": f"error: {e}"}
+                result = {
+                    "tool_call": None,
+                    "latency_ms": 0,
+                    "tokens_in": 0,
+                    "tokens_out": 0,
+                    "stop_reason": f"error: {e}",
+                }
         return {
             "prompt_id": p["id"],
             "model": m,
@@ -234,10 +251,16 @@ def _cli() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--prompts", required=True, type=Path)
     ap.add_argument("--specs-dir", required=True, type=Path)
-    ap.add_argument("--models", nargs="+", default=["claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"])
+    ap.add_argument(
+        "--models",
+        nargs="+",
+        default=["claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"],
+    )
     ap.add_argument("--conditions", nargs="+", default=["coarse", "per-op", "enriched-single"])
     ap.add_argument("--runs", type=int, default=3)
-    ap.add_argument("--scalability", nargs="*", type=int, default=[], help="e.g. 50 100 200 (per-op only)")
+    ap.add_argument(
+        "--scalability", nargs="*", type=int, default=[], help="e.g. 50 100 200 (per-op only)"
+    )
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--parallel", type=int, default=4)
     ap.add_argument("--dry-run", action="store_true")

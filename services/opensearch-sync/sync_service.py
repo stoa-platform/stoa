@@ -318,19 +318,33 @@ class SyncService:
 
     async def incremental_sync(self) -> dict:
         """Perform an incremental sync since last sync."""
-        if not self._last_sync_time:
+        since = self._last_sync_time
+        if not since:
             logger.info("No previous sync found, falling back to full sync")
             return await self.full_sync()
 
-        logger.info(f"Starting incremental sync since {self._last_sync_time}...")
+        logger.info(f"Starting incremental sync since {since}...")
         start_time = datetime.now(timezone.utc)
 
         # Fetch and index updated tools
-        tools = await self.fetch_tools(since=self._last_sync_time)
-        index_result = await self.index_tools(tools)
+        total_indexed = 0
+        total_errors = 0
+        offset = 0
+
+        while True:
+            tools = await self.fetch_tools(
+                since=since, limit=self.settings.batch_size, offset=offset
+            )
+            if not tools:
+                break
+
+            index_result = await self.index_tools(tools)
+            total_indexed += index_result["indexed"]
+            total_errors += index_result["errors"]
+            offset += len(tools)
 
         # Fetch and delete removed tools
-        deleted_ids = await self.fetch_deleted_tools(self._last_sync_time)
+        deleted_ids = await self.fetch_deleted_tools(since)
         delete_result = await self.delete_tools(deleted_ids)
 
         # Refresh index
@@ -341,9 +355,9 @@ class SyncService:
 
         result = {
             "mode": "incremental",
-            "indexed": index_result["indexed"],
+            "indexed": total_indexed,
             "deleted": delete_result["deleted"],
-            "errors": index_result["errors"] + delete_result["errors"],
+            "errors": total_errors + delete_result["errors"],
             "duration_seconds": duration,
             "timestamp": start_time.isoformat(),
         }

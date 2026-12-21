@@ -331,6 +331,7 @@ impl ConsumerRateLimiter {
         self.plan_quotas
             .write()
             .insert(consumer_id.to_string(), quota);
+        self.buckets.write().remove(consumer_id);
     }
 
     /// Remove plan quota for a consumer.
@@ -812,5 +813,40 @@ mod tests {
         let info = limiter.get_rate_limit_info("consumer-1");
         assert_eq!(info.limit, 100);
         assert_eq!(info.remaining, 100);
+    }
+
+    // regression for CAB-3250
+    #[test]
+    fn regression_plan_quota_update_resets_stale_bucket() {
+        let limiter = ConsumerRateLimiter::new(test_config());
+        limiter.set_plan_quota(
+            "consumer-1",
+            PlanQuota {
+                rate_limit_per_second: 1000,
+                rate_limit_per_minute: 5,
+                ..Default::default()
+            },
+        );
+
+        assert!(limiter.check_rate_limit("consumer-1").is_ok());
+
+        limiter.set_plan_quota(
+            "consumer-1",
+            PlanQuota {
+                rate_limit_per_second: 1000,
+                rate_limit_per_minute: 100,
+                ..Default::default()
+            },
+        );
+
+        for i in 0..50 {
+            let result = limiter.check_rate_limit("consumer-1");
+            assert!(
+                result.is_ok(),
+                "Request {} should be allowed after quota update, got {:?}",
+                i + 1,
+                result
+            );
+        }
     }
 }

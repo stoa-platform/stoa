@@ -1,6 +1,5 @@
 """Metrics service for calculating invite metrics."""
 
-
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.models.invite import Invite, InviteStatus
@@ -19,7 +18,7 @@ async def calculate_metrics(
 
     Calculates:
     - time_to_sandbox: sandbox_created.timestamp - invite_opened.timestamp
-    - time_to_first_tool: first tool_called.timestamp - sandbox_created.timestamp
+    - time_to_first_tool: seconds until the first tool call at or after sandbox creation
     - Event counts by type
     - Session duration
 
@@ -36,7 +35,17 @@ async def calculate_metrics(
     # Find key events
     invite_opened = _find_first_event(events, EventType.INVITE_OPENED)
     sandbox_created = _find_first_event(events, EventType.SANDBOX_CREATED)
-    first_tool = _find_first_event(events, EventType.TOOL_CALLED)
+    first_tool = None
+    if sandbox_created:
+        first_tool = next(
+            (
+                event
+                for event in events
+                if event.event_type == EventType.TOOL_CALLED.value
+                and event.timestamp >= sandbox_created.timestamp
+            ),
+            None,
+        )
 
     # Calculate time metrics
     time_to_sandbox = None

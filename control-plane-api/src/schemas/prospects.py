@@ -27,9 +27,7 @@ class ProspectSummary(BaseModel):
     created_at: datetime
     opened_at: datetime | None = None
     last_activity_at: datetime | None = None
-    time_to_first_tool_seconds: float | None = Field(
-        None, description="Seconds from first visit to first tool call"
-    )
+    time_to_first_tool_seconds: float | None = Field(None, description="Seconds from first visit to first tool call")
     nps_score: int | None = Field(None, ge=1, le=10)
     nps_category: NPSCategory | None = None
     total_events: int = 0
@@ -64,9 +62,7 @@ class ProspectEventDetail(BaseModel):
     event_type: str
     timestamp: datetime
     metadata: dict = Field(default_factory=dict)
-    is_first_tool_call: bool = Field(
-        False, description="True if this is the first tool_called event"
-    )
+    is_first_tool_call: bool = Field(False, description="True if this is the first tool_called event")
 
     model_config = {"from_attributes": True}
 
@@ -74,12 +70,8 @@ class ProspectEventDetail(BaseModel):
 class ProspectMetrics(BaseModel):
     """Calculated metrics for a prospect."""
 
-    time_to_open_seconds: float | None = Field(
-        None, description="Seconds from invite creation to first visit"
-    )
-    time_to_first_tool_seconds: float | None = Field(
-        None, description="Seconds from first visit to first tool call"
-    )
+    time_to_open_seconds: float | None = Field(None, description="Seconds from invite creation to first visit")
+    time_to_first_tool_seconds: float | None = Field(None, description="Seconds from first visit to first tool call")
     tools_called_count: int = 0
     pages_viewed_count: int = 0
     errors_count: int = 0
@@ -96,7 +88,7 @@ class ProspectDetail(BaseModel):
     source: str | None = None
     created_at: datetime
     opened_at: datetime | None = None
-    expires_at: datetime
+    expires_at: datetime | None = None
     nps_score: int | None = Field(None, ge=1, le=10)
     nps_category: NPSCategory | None = None
     nps_comment: str | None = None
@@ -135,12 +127,8 @@ class NPSDistribution(BaseModel):
     passives: int = Field(0, description="Score 7-8")
     detractors: int = Field(0, description="Score 1-6")
     no_response: int = Field(0, description="No feedback submitted")
-    nps_score: float = Field(
-        0, description="Calculated NPS (-100 to 100)"
-    )
-    avg_score: float | None = Field(
-        None, description="Average NPS score (1-10)"
-    )
+    nps_score: float = Field(0, description="Calculated NPS (-100 to 100)")
+    avg_score: float | None = Field(None, description="Average NPS score (1-10)")
 
 
 class TimingMetrics(BaseModel):
@@ -162,12 +150,8 @@ class ProspectsMetricsResponse(BaseModel):
     """Aggregated KPIs for prospects dashboard."""
 
     total_invited: int
-    total_active: int = Field(
-        0, description="Opened + converted (active prospects)"
-    )
-    avg_time_to_tool: float | None = Field(
-        None, description="Average seconds to first tool call"
-    )
+    total_active: int = Field(0, description="Opened + converted (active prospects)")
+    avg_time_to_tool: float | None = Field(None, description="Average seconds to first tool call")
     avg_nps: float | None = Field(None, description="Average NPS score")
     by_status: ConversionFunnel
     nps: NPSDistribution

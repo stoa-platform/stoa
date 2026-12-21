@@ -42,3 +42,26 @@ describe('ProspectDetailModal title', () => {
     expect(screen.queryByText('ada@example.com')).not.toBeInTheDocument();
   });
 });
+
+it('shows a failed signup without inventing an invitation', () => {
+  const signup: ProspectDetail = {
+    ...prospect,
+    source: 'self_service',
+    expires_at: null,
+    status: 'pending',
+    timeline: [
+      {
+        id: 'event',
+        event_type: 'provisioning_started',
+        metadata: { status: 'failed' },
+        timestamp: prospect.created_at,
+        is_first_tool_call: false,
+      },
+    ],
+  };
+  render(<ProspectDetailModal prospect={signup} isLoading={false} onClose={vi.fn()} />);
+  expect(screen.getByText('self_service')).toBeInTheDocument();
+  expect(screen.getByText('pending')).toBeInTheDocument();
+  expect(screen.getByText(/provisioning_started · failed/)).toBeInTheDocument();
+  expect(screen.queryByText('Invited')).not.toBeInTheDocument();
+});

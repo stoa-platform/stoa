@@ -8,17 +8,21 @@ import csv
 import io
 import logging
 from datetime import datetime
-from uuid import UUID
+from typing import Any
+from uuid import UUID, uuid5
 
-from sqlalchemy import case, func, select
+from sqlalchemy import DateTime, Uuid, and_, case, cast, false, func, literal, null, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Bundle, aliased
 
 from ..models.invite import Invite, InviteStatus
 from ..models.prospect_event import EventType, ProspectEvent
 from ..models.prospect_feedback import ProspectFeedback
+from ..models.tenant import Tenant
 from ..schemas.prospects import (
     CompanyStats,
     ConversionFunnel,
+    NPSCategory,
     NPSDistribution,
     ProspectDetail,
     ProspectEventDetail,
@@ -34,6 +38,90 @@ logger = logging.getLogger(__name__)
 
 # Timeline event limit (prevent loading huge event histories)
 TIMELINE_LIMIT = 50
+
+
+async def _landing_relation(db: AsyncSession, model: Any) -> Any:
+    table = model.__table__
+    if await db.scalar(select(func.to_regclass(table.fullname))) is not None:
+        return model
+    empty = select(*(cast(null(), col.type).label(col.name) for col in table.c)).where(false()).subquery()
+    return aliased(model, empty, adapt_on_names=True)
+
+
+async def _projection(db: AsyncSession) -> tuple[Any, Any, Any]:
+    """Build the same read-only relation for detail, paging, export and aggregates.
+
+    Probe optional landing tables without issuing a failing statement in the
+    caller's transaction. Permissions and other SQL errors still propagate.
+    """
+    invitation = await _landing_relation(db, Invite)
+    events = await _landing_relation(db, ProspectEvent)
+    feedback = await _landing_relation(db, ProspectFeedback)
+    settings = Tenant.settings
+    owner = settings["owner_email"].as_string()
+    demo = settings["demo_prospect"]
+    signup = select(
+        Tenant.uuid.label("id"),
+        Tenant.id.label("tenant_id"),
+        owner.label("email"),
+        func.coalesce(func.nullif(Tenant.description, ""), Tenant.name).label("company"),
+        literal("self_service").label("source"),
+        Tenant.created_at,
+        Tenant.provisioning_status,
+        Tenant.provisioning_started_at,
+    ).where(settings["signup_origin"].as_string() == "self_service", owner != "")
+    synthetic = select(
+        cast(demo["id"].as_string(), Uuid),
+        Tenant.id,
+        demo["email"].as_string(),
+        demo["company"].as_string(),
+        literal("demo_seed"),
+        cast(demo["created_at"].as_string(), DateTime(timezone=True)),
+        null(),
+        null(),
+    ).where(
+        Tenant.id == "demo-client",
+        demo["source"].as_string() == "demo_seed",
+        demo["email"].as_string() == "prospect-demo@gostoa.local",
+    )
+    tenants = signup.union_all(synthetic).cte("tenant_prospects")
+    tenant = tenants.c
+    # Prefer the latest matching invitation. Retain its identity for feedback
+    # and activity while exposing the stable tenant UUID to Console.
+    key = func.coalesce(tenant.id, invitation.id)
+    rows = (
+        select(
+            key.label("id"),
+            invitation.id.label("invite_id"),
+            func.coalesce(tenant.email, invitation.email).label("email"),
+            func.coalesce(tenant.company, invitation.company).label("company"),
+            func.coalesce(tenant.source, invitation.source).label("source"),
+            func.coalesce(tenant.created_at, invitation.created_at).label("created_at"),
+            case(
+                (tenant.id.is_(None), invitation.status),
+                (tenant.provisioning_status == "ready", "converted"),
+                else_="pending",
+            ).label("status"),
+            invitation.opened_at,
+            invitation.expires_at,
+            tenant.provisioning_started_at,
+            tenant.provisioning_status,
+            tenant.source.label("origin"),
+        )
+        .select_from(
+            tenants.join(
+                invitation,
+                and_(
+                    tenant.tenant_id == invitation.tenant_id, func.lower(tenant.email) == func.lower(invitation.email)
+                ),
+                full=True,
+            )
+        )
+        .distinct(key)
+        .order_by(key, invitation.created_at.desc(), invitation.id)
+        .cte("prospects")
+    )
+    return rows.c, events, feedback
 
 
 async def list_prospects(
@@ -59,62 +147,63 @@ async def list_prospects(
     Returns:
         ProspectListResponse with data and pagination metadata
     """
+    prospect, event_table, feedback_table = await _projection(db)
     # Subquery for last activity timestamp
     last_activity_subq = (
         select(
-            ProspectEvent.invite_id,
-            func.max(ProspectEvent.timestamp).label("last_activity"),
+            event_table.invite_id,
+            func.max(event_table.timestamp).label("last_activity"),
         )
-        .group_by(ProspectEvent.invite_id)
+        .group_by(event_table.invite_id)
         .subquery()
     )
 
     # Subquery for first tool_called event timestamp
     first_tool_subq = (
         select(
-            ProspectEvent.invite_id,
-            func.min(ProspectEvent.timestamp).label("first_tool_at"),
+            event_table.invite_id,
+            func.min(event_table.timestamp).label("first_tool_at"),
         )
-        .where(ProspectEvent.event_type == EventType.TOOL_CALLED.value)
-        .group_by(ProspectEvent.invite_id)
+        .where(event_table.event_type == EventType.TOOL_CALLED.value)
+        .group_by(event_table.invite_id)
         .subquery()
     )
 
     # Subquery for event count
     event_count_subq = (
         select(
-            ProspectEvent.invite_id,
-            func.count(ProspectEvent.id).label("event_count"),
+            event_table.invite_id,
+            func.count(event_table.id).label("event_count"),
         )
-        .group_by(ProspectEvent.invite_id)
+        .group_by(event_table.invite_id)
         .subquery()
     )
 
     # Main query with joins
     query = (
         select(
-            Invite,
-            ProspectFeedback.nps_score,
-            ProspectFeedback.comment,
+            Bundle("prospect", *prospect),
+            feedback_table.nps_score,
+            feedback_table.comment,
             last_activity_subq.c.last_activity,
             first_tool_subq.c.first_tool_at,
             event_count_subq.c.event_count,
         )
-        .outerjoin(ProspectFeedback, Invite.id == ProspectFeedback.invite_id)
-        .outerjoin(last_activity_subq, Invite.id == last_activity_subq.c.invite_id)
-        .outerjoin(first_tool_subq, Invite.id == first_tool_subq.c.invite_id)
-        .outerjoin(event_count_subq, Invite.id == event_count_subq.c.invite_id)
+        .outerjoin(feedback_table, prospect.invite_id == feedback_table.invite_id)
+        .outerjoin(last_activity_subq, prospect.invite_id == last_activity_subq.c.invite_id)
+        .outerjoin(first_tool_subq, prospect.invite_id == first_tool_subq.c.invite_id)
+        .outerjoin(event_count_subq, prospect.invite_id == event_count_subq.c.invite_id)
     )
 
     # Apply filters
     if company:
-        query = query.where(Invite.company.ilike(f"%{company}%"))
+        query = query.where(prospect.company.ilike(f"%{company}%"))
     if status:
-        query = query.where(Invite.status == status)
+        query = query.where(prospect.status == status)
     if date_from:
-        query = query.where(Invite.created_at >= date_from)
+        query = query.where(prospect.created_at >= date_from)
     if date_to:
-        query = query.where(Invite.created_at <= date_to)
+        query = query.where(prospect.created_at <= date_to)
 
     # Count total before pagination
     count_query = select(func.count()).select_from(query.subquery())
@@ -122,7 +211,7 @@ async def list_prospects(
     total = total_result.scalar_one()
 
     # Apply pagination and ordering
-    query = query.order_by(Invite.created_at.desc())
+    query = query.order_by(prospect.created_at.desc(), prospect.id)
     query = query.offset((page - 1) * limit).limit(limit)
 
     result = await db.execute(query)
@@ -145,7 +234,7 @@ async def list_prospects(
             time_to_first_tool = delta.total_seconds()
 
         # Determine NPS category
-        nps_category = None
+        nps_category: NPSCategory | None = None
         if nps_score is not None:
             if nps_score >= 9:
                 nps_category = "promoter"
@@ -190,11 +279,12 @@ async def get_prospect_detail(
     Returns:
         ProspectDetail with metrics and timeline, or None if not found
     """
+    prospect, event_table, feedback_table = await _projection(db)
     # Get invite with feedback
     query = (
-        select(Invite, ProspectFeedback)
-        .outerjoin(ProspectFeedback, Invite.id == ProspectFeedback.invite_id)
-        .where(Invite.id == invite_id)
+        select(Bundle("prospect", *prospect), feedback_table)
+        .outerjoin(feedback_table, prospect.invite_id == feedback_table.invite_id)
+        .where((prospect.id == invite_id) | (prospect.invite_id == invite_id))
     )
     result = await db.execute(query)
     row = result.first()
@@ -206,13 +296,13 @@ async def get_prospect_detail(
 
     # Get events (limited to TIMELINE_LIMIT, most recent first)
     events_query = (
-        select(ProspectEvent)
-        .where(ProspectEvent.invite_id == invite_id)
-        .order_by(ProspectEvent.timestamp.desc())
+        select(event_table)
+        .where(event_table.invite_id == getattr(invite, "invite_id", invite.id))
+        .order_by(event_table.timestamp.desc())
         .limit(TIMELINE_LIMIT)
     )
     events_result = await db.execute(events_query)
-    events = events_result.scalars().all()
+    events = list(events_result.scalars().all())
 
     # Calculate metrics
     metrics = await _calculate_metrics(db, invite, events)
@@ -239,8 +329,34 @@ async def get_prospect_detail(
             errors.append(event_detail)
         timeline.append(event_detail)
 
+    if getattr(invite, "origin", None) in ("self_service", "demo_seed"):
+        timeline.append(
+            ProspectEventDetail(
+                is_first_tool_call=False,
+                id=uuid5(invite.id, "created"),
+                event_type=f"{invite.origin}_created",
+                timestamp=invite.created_at,
+                metadata=(
+                    {"status": invite.provisioning_status}
+                    if invite.provisioning_status and not invite.provisioning_started_at
+                    else {}
+                ),
+            )
+        )
+        if invite.provisioning_started_at:
+            timeline.append(
+                ProspectEventDetail(
+                    is_first_tool_call=False,
+                    id=uuid5(invite.id, "provisioning"),
+                    event_type="provisioning_started",
+                    timestamp=invite.provisioning_started_at,
+                    metadata={"status": invite.provisioning_status},
+                )
+            )
+        timeline.sort(key=lambda item: item.timestamp, reverse=True)
+
     # Determine NPS category
-    nps_category = None
+    nps_category: NPSCategory | None = None
     if feedback and feedback.nps_score is not None:
         if feedback.nps_score >= 9:
             nps_category = "promoter"
@@ -337,28 +453,21 @@ async def get_metrics(
     Returns:
         ProspectsMetricsResponse with aggregated metrics
     """
+    prospect, event_table, feedback_table = await _projection(db)
     # Base filter for invites
     base_filter = []
     if date_from:
-        base_filter.append(Invite.created_at >= date_from)
+        base_filter.append(prospect.created_at >= date_from)
     if date_to:
-        base_filter.append(Invite.created_at <= date_to)
+        base_filter.append(prospect.created_at <= date_to)
 
     # Funnel counts by status
     funnel_query = select(
-        func.count(Invite.id).label("total"),
-        func.sum(case((Invite.status == InviteStatus.PENDING.value, 1), else_=0)).label(
-            "pending"
-        ),
-        func.sum(case((Invite.status == InviteStatus.OPENED.value, 1), else_=0)).label(
-            "opened"
-        ),
-        func.sum(
-            case((Invite.status == InviteStatus.CONVERTED.value, 1), else_=0)
-        ).label("converted"),
-        func.sum(
-            case((Invite.status == InviteStatus.EXPIRED.value, 1), else_=0)
-        ).label("expired"),
+        func.count(prospect.id).label("total"),
+        func.sum(case((prospect.status == InviteStatus.PENDING.value, 1), else_=0)).label("pending"),
+        func.sum(case((prospect.status == InviteStatus.OPENED.value, 1), else_=0)).label("opened"),
+        func.sum(case((prospect.status == InviteStatus.CONVERTED.value, 1), else_=0)).label("converted"),
+        func.sum(case((prospect.status == InviteStatus.EXPIRED.value, 1), else_=0)).label("expired"),
     )
     if base_filter:
         funnel_query = funnel_query.where(*base_filter)
@@ -374,31 +483,28 @@ async def get_metrics(
 
     # NPS distribution
     nps_query = select(
-        func.count(ProspectFeedback.id).label("total_feedback"),
-        func.sum(case((ProspectFeedback.nps_score >= 9, 1), else_=0)).label(
-            "promoters"
-        ),
+        func.count(feedback_table.id).label("total_feedback"),
+        func.sum(case((feedback_table.nps_score >= 9, 1), else_=0)).label("promoters"),
         func.sum(
             case(
                 (
-                    (ProspectFeedback.nps_score >= 7)
-                    & (ProspectFeedback.nps_score < 9),
+                    (feedback_table.nps_score >= 7) & (feedback_table.nps_score < 9),
                     1,
                 ),
                 else_=0,
             )
         ).label("passives"),
-        func.sum(case((ProspectFeedback.nps_score < 7, 1), else_=0)).label("detractors"),
-        func.avg(ProspectFeedback.nps_score).label("avg_score"),
+        func.sum(case((feedback_table.nps_score < 7, 1), else_=0)).label("detractors"),
+        func.avg(feedback_table.nps_score).label("avg_score"),
     )
+    nps_query = nps_query.join(prospect.id.table, feedback_table.invite_id == prospect.invite_id)
     if base_filter:
-        # Join with invites to apply date filter
-        nps_query = nps_query.join(
-            Invite, ProspectFeedback.invite_id == Invite.id
-        ).where(*base_filter)
+        nps_query = nps_query.where(*base_filter)
 
     nps_result = await db.execute(nps_query)
     nps_row = nps_result.first()
+    if nps_row is None:
+        raise RuntimeError("Missing NPS aggregate")
 
     total_feedback = nps_row.total_feedback or 0
     promoters = nps_row.promoters or 0
@@ -417,11 +523,11 @@ async def get_metrics(
     # Subquery to get first tool call time per invite
     first_tool_subq = (
         select(
-            ProspectEvent.invite_id,
-            func.min(ProspectEvent.timestamp).label("first_tool_at"),
+            event_table.invite_id,
+            func.min(event_table.timestamp).label("first_tool_at"),
         )
-        .where(ProspectEvent.event_type == EventType.TOOL_CALLED.value)
-        .group_by(ProspectEvent.invite_id)
+        .where(event_table.event_type == EventType.TOOL_CALLED.value)
+        .group_by(event_table.invite_id)
         .subquery()
     )
 
@@ -429,21 +535,21 @@ async def get_metrics(
         func.avg(
             func.extract(
                 "epoch",
-                first_tool_subq.c.first_tool_at - Invite.opened_at,
+                first_tool_subq.c.first_tool_at - prospect.opened_at,
             )
         ).label("avg_time_to_tool"),
         func.avg(
             func.extract(
                 "epoch",
-                Invite.opened_at - Invite.created_at,
+                prospect.opened_at - prospect.created_at,
             )
         ).label("avg_time_to_open"),
-    ).outerjoin(first_tool_subq, Invite.id == first_tool_subq.c.invite_id)
+    ).outerjoin(first_tool_subq, prospect.invite_id == first_tool_subq.c.invite_id)
 
     if base_filter:
         timing_query = timing_query.where(*base_filter)
     # Only include invites that have been opened
-    timing_query = timing_query.where(Invite.opened_at.isnot(None))
+    timing_query = timing_query.where(prospect.opened_at.isnot(None))
 
     timing_result = await db.execute(timing_query)
     timing_row = timing_result.first()
@@ -462,14 +568,12 @@ async def get_metrics(
     # Top companies
     companies_query = (
         select(
-            Invite.company,
-            func.count(Invite.id).label("invite_count"),
-            func.sum(
-                case((Invite.status == InviteStatus.CONVERTED.value, 1), else_=0)
-            ).label("converted_count"),
+            prospect.company,
+            func.count(prospect.id).label("invite_count"),
+            func.sum(case((prospect.status == InviteStatus.CONVERTED.value, 1), else_=0)).label("converted_count"),
         )
-        .group_by(Invite.company)
-        .order_by(func.count(Invite.id).desc())
+        .group_by(prospect.company)
+        .order_by(func.count(prospect.id).desc())
         .limit(5)
     )
     if base_filter:
@@ -532,40 +636,41 @@ async def export_prospects_csv(
     Returns:
         CSV content as string
     """
+    prospect, event_table, feedback_table = await _projection(db)
     # Subquery for first tool_called event timestamp
     first_tool_subq = (
         select(
-            ProspectEvent.invite_id,
-            func.min(ProspectEvent.timestamp).label("first_tool_at"),
+            event_table.invite_id,
+            func.min(event_table.timestamp).label("first_tool_at"),
         )
-        .where(ProspectEvent.event_type == EventType.TOOL_CALLED.value)
-        .group_by(ProspectEvent.invite_id)
+        .where(event_table.event_type == EventType.TOOL_CALLED.value)
+        .group_by(event_table.invite_id)
         .subquery()
     )
 
     # Main query
     query = (
         select(
-            Invite,
-            ProspectFeedback.nps_score,
-            ProspectFeedback.comment,
+            Bundle("prospect", *prospect),
+            feedback_table.nps_score,
+            feedback_table.comment,
             first_tool_subq.c.first_tool_at,
         )
-        .outerjoin(ProspectFeedback, Invite.id == ProspectFeedback.invite_id)
-        .outerjoin(first_tool_subq, Invite.id == first_tool_subq.c.invite_id)
+        .outerjoin(feedback_table, prospect.invite_id == feedback_table.invite_id)
+        .outerjoin(first_tool_subq, prospect.invite_id == first_tool_subq.c.invite_id)
     )
 
     # Apply filters
     if company:
-        query = query.where(Invite.company.ilike(f"%{company}%"))
+        query = query.where(prospect.company.ilike(f"%{company}%"))
     if status:
-        query = query.where(Invite.status == status)
+        query = query.where(prospect.status == status)
     if date_from:
-        query = query.where(Invite.created_at >= date_from)
+        query = query.where(prospect.created_at >= date_from)
     if date_to:
-        query = query.where(Invite.created_at <= date_to)
+        query = query.where(prospect.created_at <= date_to)
 
-    query = query.order_by(Invite.created_at.desc())
+    query = query.order_by(prospect.created_at.desc(), prospect.id)
 
     result = await db.execute(query)
     rows = result.all()

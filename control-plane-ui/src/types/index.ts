@@ -900,7 +900,7 @@ export interface ProspectDetail {
   source?: string;
   created_at: string;
   opened_at?: string;
-  expires_at: string;
+  expires_at: string | null;
   nps_score?: number;
   nps_category?: NPSCategory;
   nps_comment?: string;

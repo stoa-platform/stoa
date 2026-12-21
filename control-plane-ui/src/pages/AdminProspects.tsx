@@ -433,6 +433,7 @@ function ProspectRow({ prospect, onClick }: { prospect: ProspectSummary; onClick
         </div>
         <div className="text-sm text-neutral-500 dark:text-neutral-400">
           {prospect.email}
+          {prospect.source && <span className="ml-2">{prospect.source}</span>}
           {prospect.role && (
             <span className="ml-2 text-xs bg-neutral-100 dark:bg-neutral-700 px-1.5 py-0.5 rounded">
               {prospect.role}
@@ -535,7 +536,10 @@ export function ProspectDetailModal({
                 <InfoItem label="Role" value={prospect.role || '—'} />
                 <InfoItem label="Company" value={prospect.company || '—'} />
                 <InfoItem label="Source" value={prospect.source || '—'} />
-                <InfoItem label="Invited" value={formatDate(prospect.created_at)} />
+                <InfoItem
+                  label={prospect.expires_at ? 'Invited' : 'Created'}
+                  value={formatDate(prospect.created_at)}
+                />
                 <InfoItem label="First Visit" value={formatDate(prospect.opened_at)} />
                 <InfoItem
                   label="Time to Tool"
@@ -678,6 +682,9 @@ function TimelineEvent({ event }: { event: ProspectDetail['timeline'][0] }) {
       <div className="flex-1">
         <span className="font-medium text-neutral-700 dark:text-neutral-300">
           {event.event_type}
+          {['provisioning_started', 'self_service_created'].includes(event.event_type) &&
+            typeof event.metadata.status === 'string' &&
+            ` · ${event.metadata.status}`}
         </span>
         {event.is_first_tool_call && (
           <span className="ml-2 text-xs bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400 px-1.5 py-0.5 rounded">

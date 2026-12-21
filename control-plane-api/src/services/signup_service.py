@@ -150,6 +150,7 @@ async def signup_tenant(
         provisioning_status=TenantProvisioningStatus.PENDING.value,
         settings={
             "owner_email": signup_data.owner_email,
+            "signup_origin": "self_service",
             "plan": signup_data.plan.value,
         },
     )

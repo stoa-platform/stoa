@@ -3,7 +3,10 @@
 package bridge
 
 import (
+	"fmt"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stoa-platform/stoa-go/pkg/types"
 )
@@ -662,6 +665,58 @@ func TestBaseURLUsesFirstDeclaredServer(t *testing.T) {
 	}
 	if got, want := BaseURL(parsed.Doc), "/v2"; got != want {
 		t.Errorf("BaseURL = %q, want %q", got, want)
+	}
+}
+
+// regression for CAB-3246
+func TestRegressionCAB3246MapperTruncatesOnRuneBoundary(t *testing.T) {
+	summary := strings.Repeat("a", 63) + "é" + "x"
+	description := strings.Repeat("b", 1023) + "é" + "y"
+	rawSpec := fmt.Sprintf(`{
+  "openapi": "3.0.0",
+  "info": { "title": "UTF-8 Truncation API", "version": "1.0.0" },
+  "servers": [{ "url": "https://api.example.com" }],
+  "paths": {
+    "/items": {
+      "get": {
+        "operationId": "getItems",
+        "summary": "%s",
+        "description": "%s",
+        "responses": { "200": { "description": "OK" } }
+      }
+    }
+  }
+}`, summary, description)
+
+	parsed, err := ParseOpenAPI([]byte(rawSpec))
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+
+	result := MapOperationsToTools(parsed.Doc, MapOptions{Namespace: "test"})
+	if len(result.Tools) != 1 {
+		t.Fatalf("expected 1 tool, got %d", len(result.Tools))
+	}
+
+	spec := result.Tools[0].Spec.(types.ToolSpec)
+	if !utf8.ValidString(spec.DisplayName) {
+		t.Errorf("DisplayName is not valid UTF-8: %q", spec.DisplayName)
+	}
+	if len(spec.DisplayName) > 64 {
+		t.Errorf("len(DisplayName) = %d, want <= 64", len(spec.DisplayName))
+	}
+	if want := strings.Repeat("a", 63); spec.DisplayName != want {
+		t.Errorf("DisplayName = %q (len %d), want %q (len %d)", spec.DisplayName, len(spec.DisplayName), want, len(want))
+	}
+
+	if !utf8.ValidString(spec.Description) {
+		t.Errorf("Description is not valid UTF-8: %q", spec.Description)
+	}
+	if len(spec.Description) > 1024 {
+		t.Errorf("len(Description) = %d, want <= 1024", len(spec.Description))
+	}
+	if want := strings.Repeat("b", 1023); spec.Description != want {
+		t.Errorf("Description = %q (len %d), want %q (len %d)", spec.Description, len(spec.Description), want, len(want))
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/getkin/kin-openapi/openapi3"
 
@@ -128,18 +129,14 @@ func mapOperation(doc *openapi3.T, path, method string, op *openapi3.Operation, 
 	if displayName == "" {
 		displayName = fmt.Sprintf("%s %s", method, path)
 	}
-	if len(displayName) > 64 {
-		displayName = displayName[:64]
-	}
+	displayName = truncateUTF8(displayName, 64)
 
 	// Description
 	description := op.Description
 	if description == "" {
 		description = displayName
 	}
-	if len(description) > 1024 {
-		description = description[:1024]
-	}
+	description = truncateUTF8(description, 1024)
 
 	// Endpoint
 	endpoint := baseURL + path
@@ -461,4 +458,19 @@ func dedup(s []string) []any {
 		}
 	}
 	return result
+}
+
+// truncateUTF8 truncates s to at most max bytes without splitting a UTF-8 rune.
+func truncateUTF8(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	if len(s) <= max {
+		return s
+	}
+	i := max
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
 }

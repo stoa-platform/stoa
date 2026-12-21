@@ -15,6 +15,8 @@ from fastapi.testclient import TestClient
 from src.models.plan import PlanStatus
 from src.models.subscription import SubscriptionStatus
 
+TEST_API_KEY = "stoa_sk_" + "0" * 32
+
 
 class TestSubscriptionsRouter:
     """Test suite for Subscriptions Router endpoints."""
@@ -462,7 +464,7 @@ class TestSubscriptionsRouter:
             MockKeyService.hash_key.return_value = "hashed_key_test_123"
 
             with TestClient(app, headers=gateway_key_headers) as client:
-                response = client.post("/v1/subscriptions/validate-key?api_key=stoa_sk_test1234567890abcdef12345678")
+                response = client.post(f"/v1/subscriptions/validate-key?api_key={TEST_API_KEY}")
 
             assert response.status_code == 200
             data = response.json()
@@ -501,7 +503,7 @@ class TestSubscriptionsRouter:
             with TestClient(app, headers=gateway_key_headers) as client:
                 response = client.post(
                     "/v1/subscriptions/validate-key",
-                    json={"api_key": "stoa_sk_test1234567890abcdef12345678"},
+                    json={"api_key": TEST_API_KEY},
                 )
 
             assert response.status_code == 200
@@ -798,7 +800,7 @@ class TestSubscriptionsRouter:
             MockKeyService.hash_key.return_value = "hashed_key_test_123"
 
             with TestClient(app, headers=gateway_key_headers) as client:
-                response = client.post("/v1/subscriptions/validate-key?api_key=stoa_sk_test1234567890abcdef12345678")
+                response = client.post(f"/v1/subscriptions/validate-key?api_key={TEST_API_KEY}")
 
             assert response.status_code == 403
             assert "suspended" in response.json()["detail"]
@@ -1207,7 +1209,7 @@ class TestSubscriptionsRouter:
             MockKeyService.hash_key.return_value = "hashed_key_test_123"
 
             with TestClient(app, headers=gateway_key_headers) as client:
-                response = client.post("/v1/subscriptions/validate-key?api_key=stoa_sk_test1234567890abcdef12345678")
+                response = client.post(f"/v1/subscriptions/validate-key?api_key={TEST_API_KEY}")
 
             assert response.status_code == 403
             assert "expired" in response.json()["detail"]

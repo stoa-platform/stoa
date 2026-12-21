@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT))
 import run_bench  # noqa: E402
 from run_bench import _tools_for_condition  # noqa: E402
 
-ANTHROPIC_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+ANTHROPIC_NAME_RE = re.compile(r"\A[A-Za-z0-9_-]{1,128}\Z")
 
 SPEC_FILES = ("banking-services-v1-2.yaml", "payment-api.yaml", "fapi-accounts.yaml")
 CONDITIONS = ("coarse", "per-op", "enriched-single")
@@ -59,7 +59,7 @@ def test_transport_names_match_anthropic_regex(
 
     for tool in tools:
         transport_name = tool["name"].replace(":", "__")
-        assert ANTHROPIC_NAME_RE.match(transport_name), (
+        assert ANTHROPIC_NAME_RE.fullmatch(transport_name), (
             f"transport name rejects Anthropic regex: {transport_name!r} "
             f"(canonical={tool['name']!r}, condition={condition}, spec={spec_file})"
         )

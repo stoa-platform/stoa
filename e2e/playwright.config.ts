@@ -46,7 +46,7 @@ const run = composeRequested ? prepareProof() : process.env.TEST_WORKER_INDEX &&
 
 const testDir = defineBddConfig({
   features: 'features/**/*.feature',
-  steps: 'steps/**/*.ts',
+  steps: ['steps/**/*.ts', '!steps/**/*.test.ts'],
   importTestFrom: 'fixtures/test-base.ts',
   tags: 'not @wip',
 });

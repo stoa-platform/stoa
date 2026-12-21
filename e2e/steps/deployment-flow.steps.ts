@@ -6,6 +6,7 @@ import {
   DEPLOY_STATUSES,
   DEPLOY_EVENT_TYPES,
 } from "../fixtures/deploy-data";
+import { parseSseChunk } from "./sse-parser";
 
 const { Given, When, Then } = createBdd(test);
 const API_URL = process.env.STOA_API_URL || "https://api.gostoa.dev";
@@ -246,25 +247,6 @@ const sseStreamUrl = (tenantId: string, eventTypes?: string) => {
   const base = `${API_URL}/v1/events/stream/${tenantId}`;
   return eventTypes ? `${base}?event_types=${eventTypes}` : base;
 };
-
-/**
- * Parse SSE text stream into individual events.
- * SSE format: "event: <type>\ndata: <json>\n\n"
- */
-function parseSseChunk(text: string): { event: string; data: string }[] {
-  const events: { event: string; data: string }[] = [];
-  const blocks = text.split("\n\n").filter(Boolean);
-  for (const block of blocks) {
-    let event = "message";
-    let data = "";
-    for (const line of block.split("\n")) {
-      if (line.startsWith("event:")) event = line.slice(6).trim();
-      else if (line.startsWith("data:")) data = line.slice(5).trim();
-    }
-    if (data || event !== "message") events.push({ event, data });
-  }
-  return events;
-}
 
 When(
   "I connect to the SSE event stream for tenant {string}",

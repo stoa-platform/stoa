@@ -24,19 +24,22 @@ export function TrendIndicator({ data, invertColor = false }: TrendIndicatorProp
   if (firstAvg === 0) return null;
 
   const change = ((lastAvg - firstAvg) / firstAvg) * 100;
+  const isFlat = change === 0;
   const isUp = change > 0;
 
-  const color = invertColor
-    ? isUp
-      ? 'text-red-500'
-      : 'text-green-500'
-    : isUp
-      ? 'text-green-500'
-      : 'text-red-500';
+  const color = isFlat
+    ? 'text-neutral-500'
+    : invertColor
+      ? isUp
+        ? 'text-red-500'
+        : 'text-green-500'
+      : isUp
+        ? 'text-green-500'
+        : 'text-red-500';
 
   return (
     <div className={`flex items-center gap-1 text-xs ${color}`}>
-      <span className="text-sm">{isUp ? '\u2191' : '\u2193'}</span>
+      <span className="text-sm">{isFlat ? '\u2192' : isUp ? '\u2191' : '\u2193'}</span>
       <span>{Math.abs(change).toFixed(1)}%</span>
     </div>
   );

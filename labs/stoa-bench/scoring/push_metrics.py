@@ -29,6 +29,11 @@ def _escape_label_value(value: str) -> str:
     return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
+def _escape_help(value: str) -> str:
+    """Escape a Prometheus HELP text value per the text exposition format."""
+    return value.replace("\\", "\\\\").replace("\n", "\\n")
+
+
 @dataclass
 class _Metric:
     name: str
@@ -68,7 +73,7 @@ class MetricsPusher:
         for m in self._metrics:
             if m.name not in seen_help:
                 if m.name in self._helps:
-                    lines.append(f"# HELP {m.name} {self._helps[m.name]}")
+                    lines.append(f"# HELP {m.name} {_escape_help(self._helps[m.name])}")
                     lines.append(f"# TYPE {m.name} {self._types.get(m.name, 'gauge')}")
                 seen_help.add(m.name)
 

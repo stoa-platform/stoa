@@ -203,7 +203,8 @@ export function useChatService(options: ChatServiceOptions) {
           const { done, value } = await reader.read();
           if (done) break;
 
-          buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+          buffer += decoder.decode(value, { stream: true });
+          buffer = buffer.replace(/\r\n/g, '\n');
           const frames = buffer.split('\n\n');
           buffer = frames.pop() ?? '';
 

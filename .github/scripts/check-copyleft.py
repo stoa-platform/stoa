@@ -106,6 +106,14 @@ def is_acceptable(node: dict, allowed: set[str], denied: set[str]) -> Optional[b
             return True
         if uid in denied:
             return False
+        if uid.endswith("+"):
+            base = uid[:-1]
+            if base:
+                for candidate in (base, f"{base}-OR-LATER"):
+                    if candidate in allowed:
+                        return True
+                    if candidate in denied:
+                        return False
         return None
     children = [is_acceptable(c, allowed, denied) for c in node["children"]]
     if t == "or":

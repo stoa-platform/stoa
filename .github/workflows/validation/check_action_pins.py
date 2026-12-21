@@ -39,7 +39,8 @@ def update_path_enabled(document):
             entry.get("multi-ecosystem-group"), {}
         ).get("schedule", {})
         if (
-            "/" in directories
+            isinstance(directories, list)
+            and "/" in directories
             and schedule.get("interval") in {"daily", "weekly", "monthly", "quarterly", "semiannually", "yearly", "cron"}
             and entry.get("open-pull-requests-limit", 5) > 0
             and groups.get(entry.get("multi-ecosystem-group"), {}).get("open-pull-requests-limit", 5) > 0

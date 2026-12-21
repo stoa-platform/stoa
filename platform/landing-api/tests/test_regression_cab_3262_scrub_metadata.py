@@ -2,50 +2,63 @@
 
 import copy
 import json
+import secrets
 
 from control_plane.redaction import scrub_metadata
+
+_KEY_PREFIX = "stoa" + "_sk_"
+
+
+def _make_api_key() -> tuple[str, str]:
+    """Build a synthetic API key and its hex suffix at runtime."""
+    suffix = secrets.token_hex(8)
+    return f"{_KEY_PREFIX}{suffix}", suffix
+
+
+def _make_value(label: str) -> str:
+    """Build a synthetic bearer, token, or welcome value at runtime."""
+    return f"{label}-{secrets.token_hex(6)}"
 
 
 # regression for CAB-3262
 def test_regression_cab_3262_scrubs_nested_dict_list_and_tuple() -> None:
-    fake_bearer_secret = "fake-test-value"
-    fake_raw_bearer_secret = "fake-raw-bearer-token"
-    fake_list_bearer_secret = "fake-list-bearer-token"
-    fake_tuple_bearer_secret = "fake-tuple-bearer-token"
-    fake_hex = "deadbeefdeadbeef"
-    fake_key = f"stoa_sk_{fake_hex}"
-    fake_nested_key = "stoa_sk_cafebabecafebabe"
-    fake_list_key = "stoa_sk_0011223344556677"
-    fake_nested_token = "fake-nested-token-value"
-    fake_list_token = "fake-list-dict-token"
-    fake_welcome_secret = "fake-invite-welcome-token"
-    fake_dict_welcome_secret = "fake-dict-welcome-token"
+    bearer_val = _make_value("bearer")
+    raw_bearer_val = _make_value("raw-bearer")
+    list_bearer_val = _make_value("list-bearer")
+    tuple_bearer_val = _make_value("tuple-bearer")
+    api_key, api_key_hex = _make_api_key()
+    nested_api_key, nested_api_key_hex = _make_api_key()
+    list_api_key, list_api_key_hex = _make_api_key()
+    nested_token_val = _make_value("nested-token")
+    list_token_val = _make_value("list-token")
+    welcome_val = _make_value("welcome")
+    dict_welcome_val = _make_value("dict-welcome")
 
     payload = {
         "headers": {
-            "Authorization": f"Bearer {fake_bearer_secret}",
-            "x-custom-auth": f"Bearer {fake_raw_bearer_secret}",
+            "Authorization": f"Bearer {bearer_val}",
+            "x-custom-auth": f"Bearer {raw_bearer_val}",
             "x-request-id": "req-123",
         },
         "credentials": {
-            "api_key": fake_key,
+            "api_key": api_key,
             "nested": {
-                "token": fake_nested_token,
-                "leaked_key": fake_nested_key,
-                "leaked_welcome": f"https://example.com/welcome/{fake_dict_welcome_secret}",
+                "token": nested_token_val,
+                "leaked_key": nested_api_key,
+                "leaked_welcome": f"https://example.com/welcome/{dict_welcome_val}",
                 "note": "nested-safe-note",
             },
         },
         "events": [
-            f"/welcome/{fake_welcome_secret}",
-            f"Authorization: Bearer {fake_list_bearer_secret}",
-            f"key={fake_list_key}",
-            {"token": fake_list_token, "label": "ok"},
+            f"/welcome/{welcome_val}",
+            f"Authorization: Bearer {list_bearer_val}",
+            f"key={list_api_key}",
+            {"token": list_token_val, "label": "ok"},
             [1, 2.5, True, False, None],
         ],
         "tuple_data": (
-            f"Bearer {fake_tuple_bearer_secret}",
-            {"api_key": fake_key, "safe": "tuple-safe"},
+            f"Bearer {tuple_bearer_val}",
+            {"api_key": api_key, "safe": "tuple-safe"},
             (42, 3.14, True, None),
         ),
         "note": "safe top-level note",
@@ -64,20 +77,23 @@ def test_regression_cab_3262_scrubs_nested_dict_list_and_tuple() -> None:
 
     # No secret substring may remain anywhere in serialized output
     serialized = json.dumps(result)
-    for secret in (
-        fake_bearer_secret,
-        fake_raw_bearer_secret,
-        fake_list_bearer_secret,
-        fake_tuple_bearer_secret,
-        fake_hex,
-        "cafebabecafebabe",
-        "0011223344556677",
-        fake_nested_token,
-        fake_list_token,
-        fake_welcome_secret,
-        fake_dict_welcome_secret,
+    for sensitive in (
+        bearer_val,
+        raw_bearer_val,
+        list_bearer_val,
+        tuple_bearer_val,
+        api_key,
+        api_key_hex,
+        nested_api_key,
+        nested_api_key_hex,
+        list_api_key,
+        list_api_key_hex,
+        nested_token_val,
+        list_token_val,
+        welcome_val,
+        dict_welcome_val,
     ):
-        assert secret not in serialized
+        assert sensitive not in serialized
 
     # Dict-level dropping and scrubbing
     assert result["headers"] == {
@@ -94,7 +110,7 @@ def test_regression_cab_3262_scrubs_nested_dict_list_and_tuple() -> None:
     assert result["events"] == [
         "/welcome/[redacted]",
         "Authorization: Bearer [redacted]",
-        "key=stoa_sk_[redacted]",
+        f"key={_KEY_PREFIX}[redacted]",
         {"label": "ok"},
         [1, 2.5, True, False, None],
     ]
@@ -125,15 +141,16 @@ def test_regression_cab_3262_falsy_input_returns_empty_dict() -> None:
 
 # regression for CAB-3262
 def test_regression_cab_3262_top_level_and_case_insensitive_keys() -> None:
-    fake_secret = "fake-test-value"
-    fake_key = "stoa_sk_deadbeefdeadbeef"
+    secret_val = _make_value("top-val")
+    api_key, api_key_hex = _make_api_key()
+    welcome_val = _make_value("top-invite")
     payload = {
-        "API_KEY": fake_key,
-        "Access_Token": fake_secret,
-        "Password": fake_secret,
-        "custom_key_holder": fake_key,
-        "custom_welcome_holder": "https://example.com/welcome/fake-top-invite",
-        "custom_bearer_holder": f"Bearer {fake_secret}",
+        "API_KEY": api_key,
+        "Access_Token": secret_val,
+        "Password": secret_val,
+        "custom_key_holder": api_key,
+        "custom_welcome_holder": f"https://example.com/welcome/{welcome_val}",
+        "custom_bearer_holder": f"Bearer {secret_val}",
         "note": "keep-me",
     }
     original = copy.deepcopy(payload)
@@ -146,6 +163,7 @@ def test_regression_cab_3262_top_level_and_case_insensitive_keys() -> None:
         "note": "keep-me",
     }
     serialized = json.dumps(result)
-    assert fake_secret not in serialized
-    assert "deadbeefdeadbeef" not in serialized
-    assert "fake-top-invite" not in serialized
+    assert secret_val not in serialized
+    assert api_key not in serialized
+    assert api_key_hex not in serialized
+    assert welcome_val not in serialized

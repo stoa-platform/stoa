@@ -19,6 +19,7 @@ Example:
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 
 # Shared Council score thresholds. The legacy workflow hardcoded these as
@@ -32,6 +33,13 @@ SCORE_FIX = 6.0
 def map_score(score: float, namespace: str) -> str:
     if namespace not in ("ticket", "plan"):
         raise ValueError(f"namespace must be 'ticket' or 'plan', got {namespace!r}")
+    if (
+        isinstance(score, bool)
+        or not isinstance(score, (int, float))
+        or not math.isfinite(score)
+        or not (0.0 <= score <= 10.0)
+    ):
+        raise ValueError(f"invalid score: {score!r} (expected finite number in 0.0-10.0)")
     if score >= SCORE_GO:
         verdict = "go"
     elif score >= SCORE_FIX:
@@ -60,10 +68,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         score = float(args.score)
+        label = map_score(score, args.namespace)
     except ValueError:
         print(f"invalid score: {args.score!r}", file=sys.stderr)
         return 1
-    print(map_score(score, args.namespace))
+    print(label)
     return 0
 
 

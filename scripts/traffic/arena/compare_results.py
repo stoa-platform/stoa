@@ -22,6 +22,7 @@ Uses stdlib only (no scipy/numpy).
 
 import json
 import sys
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 # Scenarios matching benchmark-ci.js
@@ -32,7 +33,7 @@ FAIL_THRESHOLD = 0.10  # >10% = FAIL
 WARN_THRESHOLD = 0.05  # >5% = WARN
 
 # Error rate threshold
-ERROR_RATE_THRESHOLD = 0.05  # >5% check failures = FAIL
+ERROR_RATE_THRESHOLD = Decimal("0.05")  # >5% check failures = FAIL
 
 
 def extract_p95(json_path: Path) -> float:
@@ -42,10 +43,7 @@ def extract_p95(json_path: Path) -> float:
     try:
         data = json.loads(json_path.read_text())
         return float(
-            data.get("metrics", {})
-            .get("http_req_duration", {})
-            .get("values", {})
-            .get("p(95)", 0)
+            data.get("metrics", {}).get("http_req_duration", {}).get("values", {}).get("p(95)", 0)
         )
     except (json.JSONDecodeError, KeyError, TypeError, ValueError):
         return 0.0
@@ -57,20 +55,13 @@ def extract_error_rate(json_path: Path) -> float:
         return 0.0
     try:
         data = json.loads(json_path.read_text())
-        rate = float(
-            data.get("metrics", {})
-            .get("checks", {})
-            .get("values", {})
-            .get("rate", 1.0)
-        )
-        return max(0.0, 1.0 - rate)
-    except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+        rate = float(data.get("metrics", {}).get("checks", {}).get("values", {}).get("rate", 1.0))
+        return float(max(Decimal("0"), Decimal("1") - Decimal(str(rate))))
+    except (InvalidOperation, json.JSONDecodeError, KeyError, TypeError, ValueError):
         return 0.0
 
 
-def compare_scenario(
-    scenario: str, baseline_dir: Path, pr_dir: Path
-) -> dict:
+def compare_scenario(scenario: str, baseline_dir: Path, pr_dir: Path) -> dict:
     """Compare a single scenario between baseline and PR.
 
     Returns a dict with: scenario, baseline_p95_ms, pr_p95_ms,
@@ -91,7 +82,7 @@ def compare_scenario(
     verdict = "PASS"
     reason = ""
 
-    if pr_error_rate > ERROR_RATE_THRESHOLD:
+    if Decimal(str(pr_error_rate)) > ERROR_RATE_THRESHOLD:
         verdict = "FAIL"
         reason = f"High error rate: {pr_error_rate:.1%}"
     elif baseline_p95 > 0 and (pr_p95 - baseline_p95) / baseline_p95 > FAIL_THRESHOLD:

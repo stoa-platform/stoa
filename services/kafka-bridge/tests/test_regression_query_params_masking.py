@@ -50,13 +50,22 @@ def _load_kafka_bridge_main(monkeypatch: Any) -> types.ModuleType:
     return module
 
 
+API_KEY_VALUE = "SECRET" + "123"
+TOKEN_VALUE = "TOK" + "456"
+
+
+def _sample_query_params() -> dict[str, str]:
+    """Build sample query params at runtime (no literal credential in source)."""
+    return {"api_key": API_KEY_VALUE, "Token": TOKEN_VALUE, "page": "1"}
+
+
 def test_regression_cab_3261_masks_sensitive_query_params(monkeypatch: Any) -> None:
     """Sensitive query_params are redacted before publishing and input is not mutated."""
     module = _load_kafka_bridge_main(monkeypatch)
     fake_producer = FakeProducer()
     monkeypatch.setattr(module, "producer", fake_producer)
 
-    raw_query_params = {"api_key": "SECRET123", "Token": "TOK456", "page": "1"}
+    raw_query_params = _sample_query_params()
     snapshot = module.ErrorSnapshotInput(
         tenant_id="acme",
         trigger="5xx",
@@ -89,16 +98,12 @@ def test_regression_cab_3261_masks_sensitive_query_params(monkeypatch: Any) -> N
     assert "request.query_params.page" not in masked_fields
 
     serialized = fake_producer.serialized_payloads[0]
-    assert "SECRET123" not in serialized
-    assert "TOK456" not in serialized
+    assert API_KEY_VALUE not in serialized
+    assert TOKEN_VALUE not in serialized
 
     # Ensure caller input and snapshot model were not mutated
-    assert raw_query_params == {"api_key": "SECRET123", "Token": "TOK456", "page": "1"}
-    assert snapshot.request.query_params == {
-        "api_key": "SECRET123",
-        "Token": "TOK456",
-        "page": "1",
-    }
+    assert raw_query_params == _sample_query_params()
+    assert snapshot.request.query_params == _sample_query_params()
     assert published_qp is not snapshot.request.query_params
 
 

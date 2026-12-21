@@ -67,7 +67,16 @@ function parameterExample({ type, example, name }: typeof emptyParameter) {
     throw new Error(`Example for ${name} underflows to zero.`);
   }
   if (type === 'integer' && typeof value === 'number') {
-    if (Number.isSafeInteger(value)) return value;
+    if (Number.isSafeInteger(value)) {
+      // JSON.parse can round away fractional digits, so check the original decimal text.
+      const [mantissa, exponent = '0'] = example.trim().split(/[eE]/);
+      const [whole, fraction = ''] = mantissa.split('.');
+      const fractionalDigits = fraction.length - Number(exponent);
+      if (fractionalDigits > 0 && /[1-9]/.test((whole + fraction).slice(-fractionalDigits))) {
+        throw new Error(`Example for ${name} must be an integer.`);
+      }
+      return value;
+    }
     if (Math.abs(value) > Number.MAX_SAFE_INTEGER) {
       throw new Error(`Example for ${name} is outside the safe integer range.`);
     }

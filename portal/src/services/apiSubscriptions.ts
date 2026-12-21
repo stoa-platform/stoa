@@ -97,6 +97,43 @@ function transformToAPISubscription(response: APISubscriptionResponse): APISubsc
 // ============ Service ============
 
 export const apiSubscriptionsService = {
+  async findOwned(request: CreateAPISubscriptionRequest, owner: string) {
+    // /my can be tenant-wide for administrators and may ignore application_id.
+    let page = 1;
+    let match: APISubscriptionResponse | undefined;
+    for (;;) {
+      const result = await apiSubscriptionsService.listMySubscriptions({
+        page,
+        page_size: 100,
+        application_id: request.application_id,
+      });
+      for (const item of result.items) {
+        if (
+          item.application_id !== request.application_id ||
+          item.tenant_id !== request.tenant_id ||
+          item.subscriber_id !== owner ||
+          item.status === 'revoked' ||
+          item.status === 'expired' ||
+          item.status === 'rejected'
+        )
+          continue;
+        if (
+          match ||
+          item.api_id !== request.api_id ||
+          item.api_version !== request.api_version ||
+          item.plan_id ||
+          (item.expires_at && Date.parse(item.expires_at) <= Date.now())
+        ) {
+          throw new Error('Application already has an incompatible subscription');
+        }
+        match = item;
+      }
+      if (!Number.isInteger(result.total_pages)) throw new Error('Invalid subscription page');
+      if (page >= result.total_pages) return match;
+      page++;
+    }
+  },
+
   /**
    * Create a new API subscription
    * POST /v1/subscriptions

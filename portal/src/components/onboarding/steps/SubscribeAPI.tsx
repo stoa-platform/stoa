@@ -9,18 +9,28 @@ import { useAPIs } from '../../../hooks/useAPIs';
 import type { API } from '../../../types';
 
 interface SubscribeAPIProps {
+  demo?: boolean;
+  busy?: boolean;
   onSelected: (api: API) => void;
   onBack: () => void;
   onSkip: () => void;
 }
 
-export function SubscribeAPI({ onSelected, onBack, onSkip }: SubscribeAPIProps) {
+export function SubscribeAPI({ onSelected, onBack, onSkip, demo, busy }: SubscribeAPIProps) {
   const { t } = useTranslation('onboarding');
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const { data, isLoading } = useAPIs({ search, page: 1, pageSize: 6 });
+  const { data, isLoading } = useAPIs({
+    search: demo ? 'demo-api-client' : search,
+    page: 1,
+    pageSize: 6,
+  });
 
-  const apis = data?.items ?? [];
+  const apis = (data?.items ?? []).filter(
+    (api) =>
+      !demo ||
+      (api.id === 'demo-api-client' && api.tenantId === 'demo-client' && api.status === 'published')
+  );
   const selected = apis.find((a) => a.id === selectedId);
 
   return (
@@ -33,17 +43,19 @@ export function SubscribeAPI({ onSelected, onBack, onSkip }: SubscribeAPIProps) 
       </div>
 
       {/* Search */}
-      <div className="relative max-w-md mx-auto">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted" />
-        <input
-          aria-label={t('subscribeApi.searchPlaceholder')}
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder={t('subscribeApi.searchPlaceholder')}
-          className="w-full pl-10 pr-4 py-2 border border-neutral-300 dark:border-neutral-600 rounded-lg bg-white dark:bg-neutral-800 text-neutral-900 dark:text-white placeholder-neutral-400 dark:placeholder-neutral-500 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none"
-        />
-      </div>
+      {!demo && (
+        <div className="relative max-w-md mx-auto">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted" />
+          <input
+            aria-label={t('subscribeApi.searchPlaceholder')}
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={t('subscribeApi.searchPlaceholder')}
+            className="w-full pl-10 pr-4 py-2 border border-neutral-300 dark:border-neutral-600 rounded-lg bg-white dark:bg-neutral-800 text-neutral-900 dark:text-white placeholder-neutral-400 dark:placeholder-neutral-500 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none"
+          />
+        </div>
+      )}
 
       {/* API grid */}
       {isLoading ? (
@@ -52,7 +64,7 @@ export function SubscribeAPI({ onSelected, onBack, onSkip }: SubscribeAPIProps) 
         </div>
       ) : apis.length === 0 ? (
         <p className="text-center text-neutral-500 dark:text-neutral-400 py-8">
-          {t('subscribeApi.noApis')}
+          {t(demo ? 'subscribeApi.unavailable' : 'subscribeApi.noApis')}
         </p>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -89,26 +101,29 @@ export function SubscribeAPI({ onSelected, onBack, onSkip }: SubscribeAPIProps) 
       <div className="flex justify-between pt-4">
         <button
           type="button"
+          disabled={busy}
           onClick={onBack}
           className="px-4 py-2 text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white transition-colors"
         >
           {t('subscribeApi.back')}
         </button>
         <div className="flex gap-3">
-          <button
-            type="button"
-            onClick={onSkip}
-            className="px-4 py-2 text-sm font-medium text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-300 transition-colors"
-          >
-            {t('subscribeApi.skip')}
-          </button>
+          {!demo && (
+            <button
+              type="button"
+              onClick={onSkip}
+              className="px-4 py-2 text-sm font-medium text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-300 transition-colors"
+            >
+              {t('subscribeApi.skip')}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => selected && onSelected(selected)}
-            disabled={!selected}
+            disabled={!selected || busy}
             className="px-6 py-2 bg-primary-600 text-white rounded-lg font-medium hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           >
-            {t('subscribeApi.continue')}
+            {t(busy ? 'subscribeApi.pending' : 'subscribeApi.continue')}
           </button>
         </div>
       </div>

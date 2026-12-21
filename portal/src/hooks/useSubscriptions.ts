@@ -208,6 +208,7 @@ export interface SubscribeToAPIRequest {
   tenantId: string;
   planId?: string;
   planName?: string;
+  reconcileOwner?: string;
 }
 
 export interface SubscribeToAPIResponse {
@@ -237,7 +238,10 @@ export function useSubscribe() {
         plan_name: data.planName,
       };
 
-      const response = await apiSubscriptionsService.createSubscription(request);
+      const existing = data.reconcileOwner
+        ? await apiSubscriptionsService.findOwned(request, data.reconcileOwner)
+        : undefined;
+      const response = existing ?? (await apiSubscriptionsService.createSubscription(request));
 
       const subscription: APISubscription = {
         id: response.id,

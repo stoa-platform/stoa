@@ -9,26 +9,35 @@ import { useCreateApplication } from '../../../hooks/useApplications';
 import type { Application } from '../../../types';
 
 interface CreateAppProps {
+  apiKey?: boolean;
   onCreated: (app: Application) => void;
   onBack: () => void;
 }
 
-export function CreateApp({ onCreated, onBack }: CreateAppProps) {
+export function CreateApp({ onCreated, onBack, apiKey }: CreateAppProps) {
   const { t } = useTranslation('onboarding');
   const [name, setName] = useState('');
+  const [edited, setEdited] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [description, setDescription] = useState('');
   const createApp = useCreateApplication();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const result = await createApp.mutateAsync({
-      name: name.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
-      display_name: displayName || name,
-      description,
-      redirect_uris: [],
-    });
-    onCreated(result);
+    if (createApp.isPending) return;
+    try {
+      const result = await createApp.mutateAsync({
+        name: name.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
+        display_name: displayName || name,
+        description,
+        redirect_uris: [],
+        ...(apiKey ? { security_profile: 'api_key' as const } : {}),
+      });
+      createApp.reset?.();
+      onCreated(result);
+    } catch {
+      // The mutation error is rendered below.
+    }
   };
 
   return (
@@ -37,7 +46,9 @@ export function CreateApp({ onCreated, onBack }: CreateAppProps) {
         <h2 className="text-2xl font-bold text-neutral-900 dark:text-white">
           {t('createApp.title')}
         </h2>
-        <p className="mt-2 text-neutral-500 dark:text-neutral-400">{t('createApp.subtitle')}</p>
+        <p className="mt-2 text-neutral-500 dark:text-neutral-400">
+          {t(apiKey ? 'createApp.apiKey' : 'createApp.subtitle')}
+        </p>
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -55,7 +66,7 @@ export function CreateApp({ onCreated, onBack }: CreateAppProps) {
             value={displayName}
             onChange={(e) => {
               setDisplayName(e.target.value);
-              if (!name) {
+              if (!edited) {
                 setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'));
               }
             }}
@@ -75,7 +86,10 @@ export function CreateApp({ onCreated, onBack }: CreateAppProps) {
             id="slug"
             type="text"
             value={name}
-            onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'))}
+            onChange={(e) => {
+              setEdited(true);
+              setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'));
+            }}
             placeholder={t('createApp.slugPlaceholder')}
             className="w-full px-3 py-2 border border-neutral-300 dark:border-neutral-600 rounded-lg bg-white dark:bg-neutral-800 text-neutral-900 dark:text-white placeholder-neutral-400 dark:placeholder-neutral-500 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 outline-none font-mono text-sm"
           />

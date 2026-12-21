@@ -122,6 +122,12 @@ describe('APIDetail', () => {
         });
       });
 
+      it('infers API key authentication from a catalog tag', () => {
+        mockUseAPI.mockReturnValue({ data: { ...mockAPIData, authType: null, tags: ['api-key'] } });
+        renderWithProviders(<APIDetail />, { route: '/apis/api-1' });
+        expect(screen.getByTestId('api-auth-type')).toHaveTextContent('API Key');
+      });
+
       describe('Loading State', () => {
         it('should show loading spinner when API details are loading', () => {
           mockUseAPI.mockReturnValue({

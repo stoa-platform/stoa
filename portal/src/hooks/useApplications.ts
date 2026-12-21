@@ -42,6 +42,7 @@ export function useCreateApplication() {
   const { activeEnvironment } = usePortalEnvironment();
 
   return useMutation<Application, Error, ApplicationCreateRequest, PortalEnvironment>({
+    gcTime: 0, // A creation response can contain a one-time credential.
     mutationFn: (data) => applicationsService.createApplication(data),
     onMutate: () => activeEnvironment,
     onSuccess: (_application, _request, environment) => {

@@ -292,8 +292,9 @@ async def on_gwb_timer(
                 patch.status["syncStatus"] = "error"
                 patch.status["syncError"] = msg
 
-        elif cp_sync_status == "synced" and previous_sync == "error":
-            logger.info("GWB recovery succeeded")
+        elif cp_sync_status == "synced":
+            if previous_sync == "error":
+                logger.info("GWB recovery succeeded")
             patch.status["syncStatus"] = "synced"
             patch.status["syncError"] = ""
         else:

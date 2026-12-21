@@ -47,6 +47,9 @@ def aggregate_results(results_dir: Path) -> dict:
     blocker_fail = any(
         _is_real_failure(cid) for cid in DEMO_BLOCKERS if cid in cujs
     )
+    missing_or_unpassed_blockers = sorted(
+        cid for cid in DEMO_BLOCKERS if cujs.get(cid, {}).get("status") != "PASS"
+    )
     degraded_fail = any(
         cujs.get(cid, {}).get("status") != "PASS" for cid in DEMO_DEGRADED if cid in cujs
     )
@@ -54,6 +57,12 @@ def aggregate_results(results_dir: Path) -> dict:
     if blocker_fail:
         demo_ready = False
         demo_note = "BLOCKED — critical CUJ failing"
+    elif missing_or_unpassed_blockers:
+        demo_ready = False
+        demo_note = (
+            f"INSUFFICIENT — required blockers not passing: "
+            f"{', '.join(missing_or_unpassed_blockers)}"
+        )
     elif degraded_fail:
         demo_ready = True
         demo_note = "DEGRADED — non-critical CUJ failing"

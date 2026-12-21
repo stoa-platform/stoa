@@ -1,7 +1,7 @@
 // Copyright 2026 STOA Platform Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { act, screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -107,6 +107,106 @@ describe('regression/execution history errors', () => {
     renderWithProviders(<ExecutionHistoryPage />);
 
     expect(await screen.findByText('No executions found')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});
+
+describe('regression/CAB-3192', () => {
+  const taxonomyUrl = `${listUrl}/taxonomy`;
+  const taxonomyFailure = http.get(taxonomyUrl, () => HttpResponse.json({}, { status: 500 }));
+  const taxonomy = {
+    items: [{ category: 'upstream', count: 1, avg_duration_ms: 125, percentage: 100 }],
+    total_executions: 10,
+    total_errors: 1,
+    error_rate: 0.1,
+  };
+  const failedOrder = {
+    ...execution,
+    status: 'error',
+    status_code: 502,
+    duration_ms: 125,
+    error_category: 'upstream',
+  };
+  const listOrders = vi.fn(() =>
+    HttpResponse.json({ items: [failedOrder], total: 1, page: 1, page_size: 20 })
+  );
+
+  beforeEach(() => {
+    listOrders.mockClear();
+    server.use(http.get(listUrl, listOrders));
+  });
+
+  it('shows unavailable counts and keeps the list usable on taxonomy HTTP 500', async () => {
+    server.use(taxonomyFailure);
+    renderWithProviders(<ExecutionHistoryPage />);
+
+    expect(screen.getAllByText('—')).toHaveLength(2);
+    expect(await screen.findByText('Orders API')).toBeInTheDocument();
+    expect(screen.getByText('502')).toBeInTheDocument();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Failed to load execution statistics.');
+    expect(within(alert).getByRole('button', { name: 'Retry' })).toBeEnabled();
+    expect(screen.getByLabelText('Filter by status')).toBeEnabled();
+    expect(screen.getAllByText('—')).toHaveLength(2);
+    expect(screen.queryByText('0')).not.toBeInTheDocument();
+    expect(screen.queryByText('No errors')).not.toBeInTheDocument();
+  });
+
+  it('retries only the taxonomy and restores the counters', async () => {
+    const user = userEvent.setup();
+    let finishRetry!: () => void;
+    const retryPending = new Promise<void>((resolve) => {
+      finishRetry = resolve;
+    });
+    server.use(taxonomyFailure);
+    renderWithProviders(<ExecutionHistoryPage />);
+    expect(await screen.findByText('Orders API')).toBeInTheDocument();
+    const alert = await screen.findByRole('alert');
+
+    server.use(
+      http.get(taxonomyUrl, async () => {
+        await retryPending;
+        return HttpResponse.json(taxonomy);
+      })
+    );
+    await user.click(within(alert).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled());
+    finishRetry();
+
+    expect(await screen.findByText('10')).toBeInTheDocument();
+    expect(screen.getByText('1')).toBeInTheDocument();
+    expect(screen.getByText('Upstream: 1')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(listOrders).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows real zeros and No errors when the taxonomy succeeds', async () => {
+    server.use(
+      http.get(listUrl, () => HttpResponse.json({ items: [], total: 0, page: 1, page_size: 20 })),
+      http.get(taxonomyUrl, () =>
+        HttpResponse.json({ items: [], total_executions: 0, total_errors: 0, error_rate: 0 })
+      )
+    );
+    renderWithProviders(<ExecutionHistoryPage />);
+
+    expect(await screen.findByText('No errors')).toBeInTheDocument();
+    expect(screen.getAllByText('0')).toHaveLength(2);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps cached statistics visible after a failed refresh', async () => {
+    server.use(http.get(taxonomyUrl, () => HttpResponse.json(taxonomy)));
+    const { queryClient, rerender } = renderWithProviders(<ExecutionHistoryPage />);
+    expect(await screen.findByText('10')).toBeInTheDocument();
+
+    server.use(taxonomyFailure);
+    await act(() => queryClient.refetchQueries({ queryKey: ['execution-taxonomy'] }));
+    rerender(<ExecutionHistoryPage />);
+
+    expect(queryClient.getQueryState(['execution-taxonomy'])?.status).toBe('error');
+    expect(screen.getByText('10')).toBeInTheDocument();
+    expect(screen.getByText('1')).toBeInTheDocument();
+    expect(screen.getByText('Upstream: 1')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

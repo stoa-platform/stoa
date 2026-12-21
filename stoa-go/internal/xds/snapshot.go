@@ -44,8 +44,8 @@ type Route struct {
 	Policies []Policy
 }
 
-// Config contains the single-node listener and authorization configuration.
-// ListenerAddress defaults to loopback; all other fields must be explicit.
+// Config contains the single-node listener, authorization and optional tracing settings.
+// ListenerAddress defaults to loopback.
 type Config struct {
 	NodeID          string
 	ListenerAddress string
@@ -54,6 +54,11 @@ type Config struct {
 	AuthAddress     string // host:port
 	AuthTimeout     time.Duration
 	AckTimeout      time.Duration
+
+	// Omit unset tracing fields to preserve the original snapshot version.
+	TracingAddress       string   `json:",omitempty"` // OTLP gRPC host:port, empty disables tracing
+	TracingServiceName   string   `json:",omitempty"`
+	TracingSamplePercent *float64 `json:",omitempty"` // [0, 100], nil uses Envoy's default
 }
 
 func typed(m proto.Message) *anypb.Any { a, _ := anypb.New(m); return a }
@@ -67,6 +72,20 @@ func upstream(name, host string, port uint32) *cluster.Cluster {
 	}
 	return &cluster.Cluster{Name: name, ConnectTimeout: durationpb.New(5 * time.Second), ClusterDiscoveryType: &cluster.Cluster_Type{Type: kind}, LoadAssignment: &endpoint.ClusterLoadAssignment{ClusterName: name, Endpoints: []*endpoint.LocalityLbEndpoints{{LbEndpoints: []*endpoint.LbEndpoint{{HostIdentifier: &endpoint.LbEndpoint_Endpoint{Endpoint: &endpoint.Endpoint{Address: address(host, port)}}}}}}}}
 }
+func grpcUpstream(name, host string, port uint32) *cluster.Cluster {
+	cl := upstream(name, host, port)
+	cl.TypedExtensionProtocolOptions = map[string]*anypb.Any{
+		"envoy.extensions.upstreams.http.v3.HttpProtocolOptions": typed(&upstreamhttp.HttpProtocolOptions{
+			UpstreamProtocolOptions: &upstreamhttp.HttpProtocolOptions_ExplicitHttpConfig_{
+				ExplicitHttpConfig: &upstreamhttp.HttpProtocolOptions_ExplicitHttpConfig{
+					ProtocolConfig: &upstreamhttp.HttpProtocolOptions_ExplicitHttpConfig_Http2ProtocolOptions{Http2ProtocolOptions: &core.Http2ProtocolOptions{}},
+				},
+			},
+		}),
+	}
+	return cl
+}
+
 func normalize(c Config) (Config, error) {
 	if c.ListenerAddress == "" {
 		c.ListenerAddress = "127.0.0.1"
@@ -77,7 +96,7 @@ func normalize(c Config) (Config, error) {
 	if net.ParseIP(c.ListenerAddress) == nil {
 		return c, fmt.Errorf("listener address must be an IP literal")
 	}
-	return c, nil
+	return normalizeTracing(c)
 }
 
 // BuildSnapshot returns a deterministic, internally consistent snapshot.
@@ -94,16 +113,7 @@ func BuildSnapshot(config Config, routes []Route) (*cache.Snapshot, error) {
 	if err != nil || port == 0 {
 		return nil, fmt.Errorf("invalid authorization port")
 	}
-	ac := upstream(c.AuthCluster, host, uint32(port))
-	ac.TypedExtensionProtocolOptions = map[string]*anypb.Any{
-		"envoy.extensions.upstreams.http.v3.HttpProtocolOptions": typed(&upstreamhttp.HttpProtocolOptions{
-			UpstreamProtocolOptions: &upstreamhttp.HttpProtocolOptions_ExplicitHttpConfig_{
-				ExplicitHttpConfig: &upstreamhttp.HttpProtocolOptions_ExplicitHttpConfig{
-					ProtocolConfig: &upstreamhttp.HttpProtocolOptions_ExplicitHttpConfig_Http2ProtocolOptions{Http2ProtocolOptions: &core.Http2ProtocolOptions{}},
-				},
-			},
-		}),
-	}
+	ac := grpcUpstream(c.AuthCluster, host, uint32(port))
 	clusters := []cachetypes.Resource{ac}
 	canonical := make([]Route, len(routes))
 	for i, r := range routes {
@@ -185,6 +195,11 @@ func BuildSnapshot(config Config, routes []Route) (*cache.Snapshot, error) {
 		{Name: "envoy.filters.http.ext_authz", ConfigType: &hcm.HttpFilter_TypedConfig{TypedConfig: typed(&auth.ExtAuthz{TransportApiVersion: core.ApiVersion_V3, FailureModeAllow: false, Services: &auth.ExtAuthz_GrpcService{GrpcService: &core.GrpcService{TargetSpecifier: &core.GrpcService_EnvoyGrpc_{EnvoyGrpc: &core.GrpcService_EnvoyGrpc{ClusterName: c.AuthCluster}}, Timeout: durationpb.New(c.AuthTimeout)}}})}},
 		{Name: "envoy.filters.http.router", ConfigType: &hcm.HttpFilter_TypedConfig{TypedConfig: typed(&router.Router{})}},
 	}}
+	if c.TracingAddress != "" {
+		collector, tracing := buildTracing(c)
+		clusters = append(clusters, collector)
+		manager.Tracing = tracing
+	}
 	for _, r := range canonical {
 		if len(r.Policies) > 0 {
 			manager.HttpFilters = append(manager.HttpFilters[:1], append(policyHTTPFilters(), manager.HttpFilters[1:]...)...)

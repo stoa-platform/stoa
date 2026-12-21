@@ -44,12 +44,16 @@ TOOLS = {
 
 def handle(request: dict) -> dict:
     """Process one decoded tools/list or tools/call request."""
-    reply = {"jsonrpc": "2.0", "id": request.get("id")}
+    reply = {"jsonrpc": "2.0", "id": request.get("id") if isinstance(request, dict) else None}
 
     def error(code, message):
         return {**reply, "error": {"code": code, "message": message}}
 
-    if request.get("jsonrpc") != "2.0" or not isinstance(request.get("method"), str):
+    if (
+        not isinstance(request, dict)
+        or request.get("jsonrpc") != "2.0"
+        or not isinstance(request.get("method"), str)
+    ):
         return error(-32600, "Invalid request")
     params = request.get("params", {})
     if not isinstance(params, dict):

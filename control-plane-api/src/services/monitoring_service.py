@@ -353,6 +353,7 @@ class MonitoringService:
             }
         },
         "connect": {"term": {"serviceName": "stoa-connect"}},
+        "envoy": {"term": {"serviceName": "envoy"}},
     }
 
     async def list_transactions_from_spans(
@@ -365,6 +366,7 @@ class MonitoringService:
         time_range_minutes: int = 60,
         service_type: str | None = None,
         tenant_id: str | None = None,
+        trace_id: str | None = None,
     ) -> list[APITransactionSummary] | None:
         """List recent transactions from OTel span index (root spans only).
 
@@ -415,6 +417,9 @@ class MonitoringService:
                 )
             if service_type and service_type in self.SERVICE_TYPE_FILTERS:
                 filters.append(self.SERVICE_TYPE_FILTERS[service_type])
+            trace_id = trace_id.strip() if trace_id else None
+            if trace_id:
+                filters.append({"term": {"traceId": trace_id}})
             if status_code is not None:
                 filters.append({"term": {"span.attributes.http@status_code": status_code}})
             elif status == "error":
@@ -518,12 +523,13 @@ class MonitoringService:
             # Fetch child spans for all traces in a single query
             trace_ids = [t.trace_id for t in transactions if t.trace_id]
             if trace_ids:
+                child_filters: list[dict] = [{"terms": {"traceId": trace_ids}}]
+                if tenant_id and (trace_id or service_type == "envoy"):
+                    child_filters.append({"term": {"resource.attributes.tenant@id": tenant_id}})
                 child_body = {
                     "query": {
                         "bool": {
-                            "filter": [
-                                {"terms": {"traceId": trace_ids}},
-                            ],
+                            "filter": child_filters,
                             "must_not": [
                                 {"terms": {"name": request_span_names}},
                             ],

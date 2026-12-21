@@ -93,7 +93,10 @@ async def list_transactions(
     route: str | None = Query(None, description="Filter by route path (e.g. /mcp/tools/call)"),
     status: str | None = None,
     status_code: int | None = Query(None, description="Filter by exact HTTP status code (e.g. 401, 404, 500)"),
-    service_type: str | None = Query(None, description="Filter: gateway, link, connect"),
+    service_type: str | None = Query(None, description="Filter: gateway, link, connect, envoy"),
+    trace_id: str | None = Query(
+        None, max_length=128, pattern=r"^[A-Za-z0-9_-]+$", description="Filter by exact OpenSearch trace ID"
+    ),
     time_range: int = Query(60, ge=1, le=10080),
     cursor: str | None = Query(None, description="Pagination cursor from previous response"),
     user: User = Depends(get_current_user),
@@ -117,6 +120,7 @@ async def list_transactions(
             time_range_minutes=time_range,
             service_type=service_type,
             tenant_id=tenant_id,
+            trace_id=trace_id,
         )
         if result is not None:
             return TransactionListResponse(
@@ -125,6 +129,10 @@ async def list_transactions(
                 demo_mode=False,
                 source="opensearch",
             )
+
+    # Tempo search cannot apply these filters. Never return unrelated traces on a miss.
+    if trace_id or service_type == "envoy":
+        return TransactionListResponse()
 
     # Source 2: Tempo (fallback)
     tempo_result = await tempo_service.search_traces(

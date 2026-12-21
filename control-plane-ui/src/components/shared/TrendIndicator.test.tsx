@@ -38,7 +38,7 @@ describe('TrendIndicator', () => {
     ],
     [
       'shows a neutral arrow for a flat series',
-,
+      [10, 10, 10, 10, 10, 10],
       undefined,
       '→',
       '0.0%',

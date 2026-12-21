@@ -58,7 +58,9 @@ func ResolveAdapter(ctx context.Context, cfg DiscoveryConfig) (adapters.GatewayA
 		if cfg.EnvoyServer == nil {
 			return nil, "", fmt.Errorf("envoy ADS server is required")
 		}
-		return adapters.NewEnvoyAdapter(cfg.EnvoyServer), "envoy", nil
+		adapter := adapters.NewEnvoyAdapter(cfg.EnvoyServer)
+		adapter.SetSyncObserver(RecordEnvoyXDSSync)
+		return adapter, "envoy", nil
 	case "kong":
 		return adapters.NewKongAdapter(acfg), "kong", nil
 	case "gravitee":

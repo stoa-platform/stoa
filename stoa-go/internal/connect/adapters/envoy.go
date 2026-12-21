@@ -2,7 +2,9 @@ package adapters
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,17 +22,48 @@ type EnvoyControlPlane interface {
 	WaitAck(context.Context, string, time.Duration) error
 }
 
+// XDSSyncObserver receives the outcome and last acknowledged route count under the adapter lock.
+// Observers must not call back into the adapter.
+type XDSSyncObserver func(result string, duration time.Duration, activeRoutes int)
+
 // EnvoyAdapter synchronizes routes and supported policies. Discovery and
 // credential injection fail explicitly; unsupported policies are never ignored.
 type EnvoyAdapter struct {
 	Server      EnvoyControlPlane
 	mu          sync.Mutex
+	observer    XDSSyncObserver
 	routes      []Route // last fully acknowledged table
 	generations map[string]int
 	policies    map[string]PolicyAction
 }
 
 func NewEnvoyAdapter(server EnvoyControlPlane) *EnvoyAdapter { return &EnvoyAdapter{Server: server} }
+
+// SetSyncObserver installs an observer or disables observations when nil.
+func (a *EnvoyAdapter) SetSyncObserver(observer XDSSyncObserver) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.observer = observer
+}
+
+func (a *EnvoyAdapter) observeSync(start time.Time, err error) {
+	if a.observer == nil {
+		return
+	}
+	result := "error"
+	var timeout interface{ Timeout() bool }
+	switch {
+	case err == nil:
+		result = "ack"
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout()):
+		result = "timeout"
+	// xds.Server.WaitAck currently returns untyped NACK errors.
+	case strings.HasPrefix(err.Error(), "xDS NACK for "):
+		result = "nack"
+	}
+	a.observer(result, time.Since(start), len(a.routes))
+}
+
 func (*EnvoyAdapter) Detect(context.Context, string) (bool, error) {
 	return false, &UnsupportedError{"Detect"}
 }
@@ -41,9 +74,11 @@ func (*EnvoyAdapter) InjectCredentials(context.Context, string, []Credential) er
 	return &UnsupportedError{"InjectCredentials"}
 }
 
-func (a *EnvoyAdapter) SyncRoutes(ctx context.Context, _ string, routes []Route) (SyncResult, error) {
+func (a *EnvoyAdapter) SyncRoutes(ctx context.Context, _ string, routes []Route) (result SyncResult, err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	start := time.Now()
+	defer func() { a.observeSync(start, err) }()
 	for _, r := range routes {
 		if r.Generation > 0 && r.Generation < a.generations[r.DeploymentID] {
 			return SyncResult{FailedRoutes: map[string]string{}}, fmt.Errorf("envoy: refusing stale route table")
@@ -61,7 +96,7 @@ func (a *EnvoyAdapter) SyncRoutes(ctx context.Context, _ string, routes []Route)
 			return SyncResult{FailedRoutes: map[string]string{}}, fmt.Errorf("envoy: refusing route loss without an explicit tombstone")
 		}
 	}
-	return a.syncRoutes(ctx, routes)
+	return a.publishRoutes(ctx, routes)
 }
 
 // SyncRouteEvent merges one targeted SSE change into the last complete table.
@@ -88,7 +123,15 @@ func (a *EnvoyAdapter) SyncRouteEvent(ctx context.Context, route Route) (SyncRes
 	return a.syncRoutes(ctx, routes)
 }
 
+// syncRoutes publishes an already merged table from an SSE event or policy change.
 func (a *EnvoyAdapter) syncRoutes(ctx context.Context, routes []Route) (SyncResult, error) {
+	start := time.Now()
+	result, err := a.publishRoutes(ctx, routes)
+	a.observeSync(start, err)
+	return result, err
+}
+
+func (a *EnvoyAdapter) publishRoutes(ctx context.Context, routes []Route) (SyncResult, error) {
 	result := SyncResult{FailedRoutes: map[string]string{}}
 	converted := make([]xds.Route, 0, len(routes))
 	var err error

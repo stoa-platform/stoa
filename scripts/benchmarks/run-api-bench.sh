@@ -80,6 +80,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+HOST="${BENCH_API_URL:-$HOST}"
+
 # --- Resolve profile ---
 case "$PROFILE" in
     smoke)  USERS=5;   SPAWN=5;  RUNTIME="30s"  ;;

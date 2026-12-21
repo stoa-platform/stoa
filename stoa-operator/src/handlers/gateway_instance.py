@@ -114,7 +114,8 @@ async def on_gwi_update(
         try:
             health = await cp_client.health_check_gateway(gw_id)
             patch.status["phase"] = health.get("status", "offline")
-        except httpx.HTTPStatusError:
+        except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+            log_failure(logger.warning, "GWI post-update health check", exc)
             patch.status["phase"] = "offline"
 
         patch.status["error"] = ""
@@ -205,7 +206,8 @@ async def on_gwi_resume(
             try:
                 health = await cp_client.health_check_gateway(gw_id)
                 patch.status["phase"] = health.get("status", "offline")
-            except httpx.HTTPStatusError:
+            except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+                log_failure(logger.warning, "GWI resume health check", exc)
                 patch.status["phase"] = "offline"
         else:
             # No cpGatewayId — register for the first time

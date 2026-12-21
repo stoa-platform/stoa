@@ -51,11 +51,12 @@ async def on_gwi_create(
         patch.status["error"] = ""
         patch.status["lastHealthCheck"] = datetime.now(UTC).isoformat()
 
-        # Trigger health check to determine phase
+        # Registration succeeded. Retrying create would duplicate the gateway name.
         try:
             health = await cp_client.health_check_gateway(gw_id)
             patch.status["phase"] = health.get("status", "offline")
-        except httpx.HTTPStatusError:
+        except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+            log_failure(logger.warning, "GWI post-registration health check", exc)
             patch.status["phase"] = "offline"
 
         RESOURCES_MANAGED.labels(kind="gwi").inc()

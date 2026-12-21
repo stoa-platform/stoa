@@ -53,7 +53,8 @@ while IFS='=' read -r name _; do
   unset "$name"
 done < "$env_file"
 unset COMPOSE_PROFILES STOA_GATEWAY_TAG STOA_API_TAG STOA_CONSOLE_TAG STOA_PORTAL_TAG
-unset PORT_API PORT_KEYCLOAK PORT_CONSOLE PORT_GATEWAY
+unset PORT_API PORT_KEYCLOAK PORT_CONSOLE PORT_GATEWAY PORT_GATEWAY_STAGING
+unset VITE_TEST_GATEWAY_URL VITE_PORTAL_MODE
 unset STOA_DISABLE_AUTH POSTGRES_USER POSTGRES_DB
 
 render_config() {
@@ -61,22 +62,24 @@ render_config() {
     --profile "$1" "${@:2}" config --format json
 }
 
-namespace=ghcr.io/stoa-platform
-gateway_image=stoa-gateway:0.9.60@sha256:9da3af1189afad2a0f27b6b9ac1a444879489805a7b0042aad8ab371fad909a3
-render_config demo | jq -e --arg namespace "$namespace" --arg gateway_image "$gateway_image" '
-  .services
+gateway_image=ghcr.io/stoa-platform/stoa-gateway:sha-ff0f03a@sha256:6f211f2294b2c0676a16a50d35d38200c1a15ff85678b02a0994f39916c48350
+api_image=ghcr.io/stoa-platform/control-plane-api:sha-ff0f03a@sha256:07f4738e8f8920fe703407dd984edef052beab9b2bc715b43c83a0a91852b202
+render_config demo | jq -e --arg api_image "$api_image" --arg gateway_image "$gateway_image" '
+  .services as $services
+  | if $services | has("stoa-seeder") then error("The seeder requires the seed profile") else . end
   | {
-      "db-migrate": "control-plane-api:1.20.0@sha256:0d5ffa811da98f1fedb2470ed741352f3cb6587360c80a628c5b500a00beb575",
-      "control-plane-api": "control-plane-api:1.20.0@sha256:0d5ffa811da98f1fedb2470ed741352f3cb6587360c80a628c5b500a00beb575",
-      "control-plane-ui": "control-plane-ui:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:bde502ba448b51941137c446df311023359fba7597843251a2ee12c933e822e7",
-      "portal": "portal:candidate-61012615a75b59eb18884b393077ebea5b357398@sha256:4900deb20db7d2a2de8cc9db5844918ffe5e978fc215c28bab8b41d0b4e94ca0",
+      "demo-policy-init": $api_image,
+      "db-migrate": $api_image,
+      "control-plane-api": $api_image,
+      "control-plane-ui": "ghcr.io/stoa-platform/control-plane-ui:sha-ff0f03a@sha256:9d58bd79155bd5570a5ed4cd58b794aba438eb6400a049d58ecefa6c7347c2bb",
+      "portal": "ghcr.io/stoa-platform/portal:sha-ff0f03a@sha256:929416951938513068dad7375b07753a758b8b2f5dc2b4d0e80cfe8ee1da5979",
       "stoa-gateway": $gateway_image,
+      "stoa-gateway-staging": $gateway_image,
       "stoa-gateway-link": $gateway_image,
       "stoa-gateway-connect": $gateway_image
-    } as $expected
-  | . as $services
-  | ($expected | to_entries[]) as $image
-  | if $services[$image.key].image == "\($namespace)/\($image.value)" then true
+    }
+  | to_entries[] as $image
+  | if $services[$image.key].image == $image.value then true
     else error("Unexpected image for \($image.key)") end
 ' >/dev/null
 
@@ -89,17 +92,35 @@ render_config demo | jq -e '
       VITE_API_URL: "http://localhost:8000",
       VITE_KEYCLOAK_URL: "http://localhost:8080",
       VITE_CONSOLE_URL: "http://localhost:3000",
-      VITE_MCP_URL: "http://localhost:8081"
+      VITE_MCP_URL: "http://localhost:8081",
+      VITE_TEST_GATEWAY_URL: "http://localhost:8081",
+      VITE_PORTAL_MODE: "non-production"
     }
   | to_entries[] as $expected
   | if $environment[$expected.key] == $expected.value then true
     else error("Unexpected portal runtime value for \($expected.key)") end
 ' >/dev/null
 
-render_config '*' | jq -e '
+PORT_GATEWAY=18081 render_config demo | jq -e '
+  def published: [.ports[]? | select(.target == 8080) | .published | tostring];
+  .services
+  | if .portal.environment.VITE_TEST_GATEWAY_URL != "http://localhost:18081"
+      or .portal.environment.VITE_MCP_URL != "http://localhost:18081"
+      or .portal.environment.VITE_PORTAL_MODE != "non-production" then
+      error("Portal sandbox and MCP must follow PORT_GATEWAY in non-production mode")
+    elif (.["stoa-gateway"] | published) != ["18081"]
+      or (.["stoa-gateway-staging"] | published) != ["8084"] then
+      error("PORT_GATEWAY must remap only the development gateway")
+    else true end
+' >/dev/null
+
+render_config '*' | jq -e --arg api_image "$api_image" '
   .services
   | if any(.[]; has("build") or has("container_name")) then
       error("A service still has a build or container_name key")
+    elif .["stoa-seeder"].image != .["control-plane-api"].image
+      or .["control-plane-api"].image != $api_image then
+      error("The optional seeder must use the pinned API image")
     elif .["db-migrate"].entrypoint != ["alembic", "upgrade", "head"] then
       error("db-migrate lost its Alembic entrypoint")
     elif .["data-prepper"].image != "mirror.gcr.io/opensearchproject/data-prepper:2.14.0@sha256:d9f44eec35ae19d967eaa0baf7dd21b7e29afa573ea302aaf818fcb2b9a0424e" then
@@ -116,16 +137,15 @@ render_config '*' | jq -e '
 
 # The OpenSearch registry fallback changes only the registry hostname.
 diff -u \
-  <(render_config demo | jq -r '.services[].image' | sort -u) \
-  <(render_config demo -f docker-compose.demo-ecr.yml | jq -r '
-    .services[].image | sub("^public[.]ecr[.]aws/opensearchproject/"; "mirror.gcr.io/opensearchproject/")
-  ' | sort -u)
+  <(render_config demo | jq -S '.services | map_values(.image)') \
+  <(render_config demo -f docker-compose.demo-ecr.yml | jq -S '
+    .services | map_values(.image | sub("^public[.]ecr[.]aws/opensearchproject/"; "mirror.gcr.io/opensearchproject/"))
+  ')
 render_config demo -f docker-compose.demo-ecr.yml | jq -e '
   [.services[] | select(.image | startswith("public.ecr.aws/opensearchproject/"))] | length == 5
 ' >/dev/null
 
 # Signed tool policy wiring: one private key per runtime, no bypass.
-api_image=$namespace/control-plane-api:1.20.0@sha256:0d5ffa811da98f1fedb2470ed741352f3cb6587360c80a628c5b500a00beb575
 server_id=6e2f8c1a-4d3b-4f7e-9a15-0c8b7d6e5f42
 render_config demo | jq -e --arg api_image "$api_image" --arg server_id "$server_id" \
   --arg contract_source "$(pwd -P)/.demo-runtime/uac-contracts.json" '

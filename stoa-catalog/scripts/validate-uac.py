@@ -17,8 +17,18 @@ except ImportError:
     print("Error: PyYAML is required. Install with: pip install pyyaml")
     sys.exit(1)
 
+
+class _StringDateLoader(yaml.SafeLoader):
+    """SafeLoader keeping ISO dates/timestamps as strings for JSON Schema."""
+
+
+_StringDateLoader.yaml_implicit_resolvers = {
+    key: [(tag, regexp) for tag, regexp in resolvers if tag != "tag:yaml.org,2002:timestamp"]
+    for key, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+
 try:
-    from jsonschema import validate, ValidationError, Draft202012Validator
+    from jsonschema import Draft202012Validator
 except ImportError:
     print("Error: jsonschema is required. Install with: pip install jsonschema")
     sys.exit(1)
@@ -79,7 +89,7 @@ def validate_uac(uac_file: str, schema_file: str | None = None) -> tuple[bool, s
 
     # Load schema
     try:
-        with open(schema_path, "r", encoding="utf-8") as f:
+        with open(schema_path, encoding="utf-8") as f:
             schema = json.load(f)
     except OSError as e:
         return False, f"Cannot read schema: {e}"
@@ -88,8 +98,8 @@ def validate_uac(uac_file: str, schema_file: str | None = None) -> tuple[bool, s
 
     # Load UAC YAML
     try:
-        with open(uac_path, "r", encoding="utf-8") as f:
-            uac = yaml.safe_load(f)
+        with open(uac_path, encoding="utf-8") as f:
+            uac = yaml.load(f, Loader=_StringDateLoader)
     except OSError as e:
         return False, f"Cannot read file: {e}"
     except yaml.YAMLError as e:

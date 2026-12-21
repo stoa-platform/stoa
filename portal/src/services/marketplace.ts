@@ -127,8 +127,9 @@ export const marketplaceService = {
   ): Promise<{ items: MarketplaceItem[]; total: number; stats: MarketplaceStats }> => {
     try {
       const catalogPageSize = 100;
+      const universe = filters?.universe || undefined;
       const [apisResult, servers] = await Promise.all([
-        apiCatalogService.listAPIs({ page: 1, pageSize: catalogPageSize }),
+        apiCatalogService.listAPIs({ page: 1, pageSize: catalogPageSize, universe }),
         mcpServersService.getServers(),
       ]);
 
@@ -136,7 +137,11 @@ export const marketplaceService = {
       const lastPage =
         apiItems.length === 0 ? 1 : Math.min(apisResult.totalPages, MAX_CATALOG_PAGES);
       for (let page = 2; page <= lastPage; page++) {
-        const result = await apiCatalogService.listAPIs({ page, pageSize: catalogPageSize });
+        const result = await apiCatalogService.listAPIs({
+          page,
+          pageSize: catalogPageSize,
+          universe,
+        });
         if (result.items.length === 0) break;
         apiItems.push(...result.items.map(apiToMarketplaceItem));
       }

@@ -112,13 +112,24 @@ export function DiscoverPage() {
       type: typeFilter,
       category: categoryFilter || undefined,
       audience: audienceFilter || undefined,
+      universe: universeFilter || undefined,
       tags: selectedTags.length > 0 ? selectedTags : undefined,
       authType: authTypeFilter || undefined,
       sortBy,
       page,
       pageSize,
     }),
-    [query, typeFilter, categoryFilter, audienceFilter, selectedTags, authTypeFilter, sortBy, page]
+    [
+      query,
+      typeFilter,
+      categoryFilter,
+      audienceFilter,
+      universeFilter,
+      selectedTags,
+      authTypeFilter,
+      sortBy,
+      page,
+    ]
   );
 
   const { data, isLoading, isError, refetch } = useMarketplace(filters);

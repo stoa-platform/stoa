@@ -958,6 +958,7 @@ export interface MarketplaceFilters {
   type?: MarketplaceItemType | 'all';
   category?: string;
   audience?: string;
+  universe?: string;
   status?: string;
   tags?: string[];
   authType?: string; // CAB-1906: oauth2, api_key, mtls, basic

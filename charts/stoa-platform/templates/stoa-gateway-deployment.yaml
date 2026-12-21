@@ -117,7 +117,7 @@ spec:
               value: "true"
             {{- end }}
             - name: STOA_AUTO_REGISTER
-              value: {{ .Values.stoaGateway.autoRegister | default true | quote }}
+              value: {{ if and .Values.stoaGateway (hasKey .Values.stoaGateway "autoRegister") }}{{ .Values.stoaGateway.autoRegister | toString | quote }}{{ else }}"true"{{ end }}
             - name: STOA_ENVIRONMENT
               value: {{ include "stoa-platform.environment" (dict "root" $ "value" .Values.stoaGateway.environment) | quote }}
             {{- if and .Values.stoaGateway.kafka .Values.stoaGateway.kafka.enabled }}

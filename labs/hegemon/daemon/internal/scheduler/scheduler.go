@@ -11,9 +11,9 @@ import (
 
 // QuotaState tracks per-worker API rate-limit state for backoff decisions.
 type QuotaState struct {
-	HitAt     time.Time     // When the rate limit was last hit
-	BackoffAt time.Time     // When the worker can be dispatched again
-	HitCount  int           // Consecutive rate-limit hits
+	HitAt     time.Time // When the rate limit was last hit
+	BackoffAt time.Time // When the worker can be dispatched again
+	HitCount  int       // Consecutive rate-limit hits
 }
 
 // Scheduler assigns tickets to workers based on instance labels.
@@ -80,10 +80,10 @@ func (s *Scheduler) RecordRateLimit(workerName string) {
 	qs.HitCount++
 
 	// Exponential backoff: 1min * 2^(hits-1), capped at 15min.
-	backoff := time.Minute * time.Duration(1<<uint(qs.HitCount-1))
 	const maxBackoff = 15 * time.Minute
-	if backoff > maxBackoff {
-		backoff = maxBackoff
+	backoff := maxBackoff
+	if qs.HitCount >= 1 && qs.HitCount-1 < 4 {
+		backoff = time.Minute * time.Duration(1<<uint(qs.HitCount-1))
 	}
 	qs.BackoffAt = qs.HitAt.Add(backoff)
 }

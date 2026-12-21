@@ -116,3 +116,41 @@ func TestClearRateLimit(t *testing.T) {
 		t.Error("QuotaState should be nil after ClearRateLimit")
 	}
 }
+
+// regression for CAB-3258
+func TestRegressionCAB3258RecordRateLimitNoOverflow(t *testing.T) {
+	s := &Scheduler{
+		quotaState: make(map[string]*QuotaState),
+	}
+
+	want := map[int]time.Duration{
+		1:   1 * time.Minute,
+		2:   2 * time.Minute,
+		3:   4 * time.Minute,
+		4:   8 * time.Minute,
+		5:   15 * time.Minute,
+		29:  15 * time.Minute,
+		30:  15 * time.Minute,
+		65:  15 * time.Minute,
+		100: 15 * time.Minute,
+	}
+
+	for hit := 1; hit <= 100; hit++ {
+		s.RecordRateLimit("worker-1")
+		qs := s.GetQuotaState("worker-1")
+		if qs == nil {
+			t.Fatalf("hit %d: QuotaState should exist after RecordRateLimit", hit)
+		}
+		if qs.HitCount != hit {
+			t.Fatalf("hit %d: HitCount = %d, want %d", hit, qs.HitCount, hit)
+		}
+		backoff := qs.BackoffAt.Sub(qs.HitAt)
+		if expected, ok := want[hit]; ok {
+			if backoff != expected {
+				t.Errorf("hit %d: backoff = %s, want %s", hit, backoff, expected)
+			}
+		} else if backoff != 15*time.Minute {
+			t.Errorf("hit %d: backoff = %s, want 15m", hit, backoff)
+		}
+	}
+}

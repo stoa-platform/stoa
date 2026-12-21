@@ -250,13 +250,12 @@ def _check_error_rates(result: L3Result, history: list[dict]) -> None:
         result.error_trend = "stable"
         return
 
-    recent_rate = recent_total_fail / recent_total
-    prev_rate = prev_total_fail / prev_total
-    delta = recent_rate - prev_rate  # positive = more errors
+    difference = recent_total_fail * prev_total - prev_total_fail * recent_total
+    denominator = recent_total * prev_total
 
-    if delta > 0.05:
+    if 20 * difference > denominator:
         result.error_trend = "degrading"
-    elif delta < -0.05:
+    elif 20 * difference < -denominator:
         result.error_trend = "improving"
     else:
         result.error_trend = "stable"

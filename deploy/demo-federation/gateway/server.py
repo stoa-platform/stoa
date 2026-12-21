@@ -7,7 +7,9 @@ Zero dependencies (stdlib only).
 
 import json
 import base64
+import math
 import os
+import time
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
 PORT = int(os.environ.get("GATEWAY_PORT", "9000"))
@@ -94,6 +96,16 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "actual_issuer": actual_issuer,
                 "stoa_realm": claims.get("stoa_realm", "unknown"),
             })
+            return
+
+        exp = claims.get("exp")
+        if (
+            not isinstance(exp, (int, float))
+            or isinstance(exp, bool)
+            or not math.isfinite(exp)
+            or exp <= time.time()
+        ):
+            self._send_json(401, {"error": "Token expired or missing exp"})
             return
 
         # Success

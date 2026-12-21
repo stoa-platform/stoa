@@ -82,7 +82,7 @@ GW_ID=$(echo "${HEALTH}" | jq -r '.gateway_id' 2>/dev/null)
 DISCOVERED=$(echo "${HEALTH}" | jq -r '.discovered_apis' 2>/dev/null)
 VERSION=$(echo "${HEALTH}" | jq -r '.version' 2>/dev/null)
 
-if [ "${GW_ID}" != "null" ] && [ "${GW_ID}" != "unregistered" ]; then
+if [ -n "${GW_ID}" ] && [ "${GW_ID}" != "null" ] && [ "${GW_ID}" != "unregistered" ]; then
   ok "Agent registered with Control Plane (gateway_id: ${GW_ID})"
 else
   fail "Agent not registered with Control Plane"

@@ -209,14 +209,15 @@ impl Default for PingoraPool {
     }
 }
 
-/// Parse a URL into a Pingora HttpPeer.
-fn parse_peer(url: &str) -> Option<HttpPeer> {
-    let url = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))?;
-    let tls = url.starts_with("https://");
+/// Parse a URL into `(host:port, tls, sni)` components without performing DNS resolution.
+fn parse_peer_parts(url: &str) -> Option<(String, bool, String)> {
+    let (rest, tls) = if let Some(r) = url.strip_prefix("https://") {
+        (r, true)
+    } else {
+        (url.strip_prefix("http://")?, false)
+    };
 
-    let host_port = url.split('/').next()?;
+    let host_port = rest.split('/').next()?;
     let (host, port) = if host_port.contains(':') {
         let parts: Vec<&str> = host_port.splitn(2, ':').collect();
         (parts[0], parts[1].parse::<u16>().ok()?)
@@ -226,8 +227,14 @@ fn parse_peer(url: &str) -> Option<HttpPeer> {
         (host_port, 80)
     };
 
-    let addr = format!("{host}:{port}");
-    Some(HttpPeer::new(addr, tls, String::new()))
+    let sni = if tls { host.to_string() } else { String::new() };
+    Some((format!("{host}:{port}"), tls, sni))
+}
+
+/// Parse a URL into a Pingora HttpPeer.
+fn parse_peer(url: &str) -> Option<HttpPeer> {
+    let (addr, tls, sni) = parse_peer_parts(url)?;
+    Some(HttpPeer::new(addr, tls, sni))
 }
 
 /// Extract the path component from a URL.
@@ -274,6 +281,41 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), 16).await;
         assert_eq!(body.unwrap().as_ref(), b"ok");
+    }
+
+    #[test]
+    fn regression_parse_peer_https_uses_tls_and_port_443() {
+        use pingora_core::upstreams::peer::Peer;
+
+        // HttpPeer::new resolves hostnames synchronously via ToSocketAddrs, so verify
+        // external hostname parsing without DNS and full HttpPeer construction on loopback.
+        let (addr, tls, sni) = parse_peer_parts("https://api.example.com/v1").expect("https parts");
+        assert!(tls);
+        assert_eq!(sni, "api.example.com");
+        assert_eq!(addr, "api.example.com:443");
+
+        let peer = parse_peer("https://localhost/v1").expect("https peer");
+        assert!(peer.is_tls());
+        assert_eq!(peer.sni(), "localhost");
+        assert_eq!(
+            peer.address()
+                .as_inet()
+                .expect("inet socket address")
+                .port(),
+            443
+        );
+
+        let http_peer = parse_peer("http://127.0.0.1:8080/x").expect("http peer");
+        assert!(!http_peer.is_tls());
+        assert_eq!(http_peer.sni(), "");
+        assert_eq!(
+            http_peer
+                .address()
+                .as_inet()
+                .expect("inet socket address")
+                .port(),
+            8080
+        );
     }
 
     #[test]

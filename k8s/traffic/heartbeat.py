@@ -92,6 +92,16 @@ def make_request(method: str, url: str, name: str, tenant: str) -> dict:
             "ok": False,
             "error": "connection_error",
         }
+    except requests.exceptions.RequestException as exc:
+        elapsed = time.monotonic() - start
+        return {
+            "name": name,
+            "status": 0,
+            "duration_ms": round(elapsed * 1000, 1),
+            "tenant": tenant,
+            "ok": False,
+            "error": type(exc).__name__,
+        }
 
 
 def run() -> int:

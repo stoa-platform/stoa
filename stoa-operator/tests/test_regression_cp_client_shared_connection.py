@@ -8,7 +8,7 @@ from src.cp_client import ControlPlaneClient
 
 @pytest.fixture
 def client():
-    return ControlPlaneClient(base_url="http://localhost:8000", api_key="test-key")
+    return ControlPlaneClient(base_url="http://localhost:8000", api_key="")
 
 
 @pytest.mark.asyncio

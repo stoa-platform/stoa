@@ -147,11 +147,31 @@ class SyncService:
             logger.info("OpenSearch disconnected")
 
     async def fetch_tools(
-        self, since: Optional[datetime] = None, limit: int = 1000, offset: int = 0
+        self,
+        since: datetime | None = None,
+        limit: int = 1000,
+        offset: int = 0,
+        tool_id: str | None = None,
     ) -> list[dict]:
         """Fetch tools from PostgreSQL."""
         async with self.pg_pool.acquire() as conn:
-            if since:
+            if tool_id is not None:
+                query = """
+                    SELECT
+                        t.id, t.name, t.description, t.category,
+                        t.tags, t.tenant_id, t.visibility, t.version,
+                        t.input_schema, t.output_schema, t.metadata,
+                        t.created_at, t.updated_at,
+                        COALESCE(s.call_count, 0) as call_count,
+                        COALESCE(s.avg_latency_ms, 0) as avg_latency_ms,
+                        COALESCE(s.success_rate, 0) as success_rate,
+                        s.last_called_at
+                    FROM tools t
+                    LEFT JOIN tool_stats s ON t.id = s.tool_id
+                    WHERE t.id::text = $1
+                """
+                rows = await conn.fetch(query, tool_id)
+            elif since:
                 query = """
                     SELECT 
                         t.id, t.name, t.description, t.category,
@@ -379,7 +399,7 @@ class SyncService:
             logger.info(f"Received notification: {operation} for tool {tool_id}")
 
             if operation in ("INSERT", "UPDATE"):
-                tools = await self.fetch_tools(limit=1, offset=0)
+                tools = await self.fetch_tools(tool_id=tool_id)
                 # Find the specific tool
                 tool = next((t for t in tools if str(t["id"]) == tool_id), None)
                 if tool:

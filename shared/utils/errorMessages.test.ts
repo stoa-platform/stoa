@@ -47,7 +47,9 @@ describe('errorMessages', () => {
     it('returns friendly message for 503 service unavailable', () => {
       const error = { response: { status: 503 } };
       const result = getFriendlyError(error);
-      expect(result.message).toBe('The service is temporarily unavailable. Please try again later.');
+      expect(result.message).toBe(
+        'The service is temporarily unavailable. Please try again later.'
+      );
     });
 
     it('extracts status code from raw message string pattern', () => {
@@ -142,9 +144,7 @@ describe('errorMessages', () => {
   describe('getFriendlyErrorMessage', () => {
     it('returns just the message string', () => {
       const error = { response: { status: 401 } };
-      expect(getFriendlyErrorMessage(error)).toBe(
-        'Your session has expired. Please log in again.'
-      );
+      expect(getFriendlyErrorMessage(error)).toBe('Your session has expired. Please log in again.');
     });
 
     it('returns fallback when provided', () => {

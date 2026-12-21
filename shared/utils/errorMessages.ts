@@ -15,17 +15,30 @@ export interface FriendlyError {
 }
 
 const STATUS_MESSAGES: Record<number, FriendlyError> = {
-  400: { message: 'The request was invalid. Please check your input and try again.', action: 'retry' },
+  400: {
+    message: 'The request was invalid. Please check your input and try again.',
+    action: 'retry',
+  },
   401: { message: 'Your session has expired. Please log in again.', action: 'login' },
   403: { message: "You don't have permission to access this resource.", action: 'home' },
   404: { message: 'The requested resource was not found.', action: 'home' },
   408: { message: 'The request timed out. Please try again.', action: 'retry' },
-  409: { message: 'A conflict occurred. The resource may have been modified. Please refresh and try again.', action: 'retry' },
+  409: {
+    message:
+      'A conflict occurred. The resource may have been modified. Please refresh and try again.',
+    action: 'retry',
+  },
   422: { message: 'The provided data is invalid. Please check your input.', action: 'retry' },
   429: { message: 'Too many requests. Please wait a moment and try again.', action: 'retry' },
   500: { message: 'Something went wrong on our end. Please try again later.', action: 'retry' },
-  502: { message: 'The server is temporarily unavailable. Please try again later.', action: 'retry' },
-  503: { message: 'The service is temporarily unavailable. Please try again later.', action: 'retry' },
+  502: {
+    message: 'The server is temporarily unavailable. Please try again later.',
+    action: 'retry',
+  },
+  503: {
+    message: 'The service is temporarily unavailable. Please try again later.',
+    action: 'retry',
+  },
   504: { message: 'The server took too long to respond. Please try again.', action: 'retry' },
 };
 
@@ -51,12 +64,12 @@ const RAW_STATUS_PATTERN = /Request failed with status code (\d{3})/;
 function extractStatusCode(error: unknown): number | null {
   if (error && typeof error === 'object') {
     // AxiosError shape: error.response.status
-    const axiosError = error as { response?: { status?: number }; message?: string };
+    const axiosError = error as { response?: { status?: number }; message?: unknown };
     if (axiosError.response?.status) {
       return axiosError.response.status;
     }
     // Check message for raw status code pattern
-    if (axiosError.message) {
+    if (typeof axiosError.message === 'string') {
       const match = axiosError.message.match(RAW_STATUS_PATTERN);
       if (match) {
         return parseInt(match[1], 10);
@@ -78,7 +91,12 @@ function extractStatusCode(error: unknown): number | null {
  */
 function isNetworkError(error: unknown): boolean {
   if (error && typeof error === 'object') {
-    const axiosError = error as { request?: unknown; response?: unknown; message?: string; code?: string };
+    const axiosError = error as {
+      request?: unknown;
+      response?: unknown;
+      message?: unknown;
+      code?: string;
+    };
     // Axios sets error.request without error.response for network errors
     if (axiosError.request && !axiosError.response) {
       return true;
@@ -125,7 +143,7 @@ export function getFriendlyError(error: unknown, fallback?: string): FriendlyErr
 
   // 3. Check for backend detail message (FastAPI sends `detail` in response body)
   if (error && typeof error === 'object') {
-    const axiosError = error as { response?: { data?: { detail?: string } }; message?: string };
+    const axiosError = error as { response?: { data?: { detail?: string } } };
     const detail = axiosError.response?.data?.detail;
     if (detail && typeof detail === 'string' && !RAW_STATUS_PATTERN.test(detail)) {
       return { message: detail, action: 'retry' };

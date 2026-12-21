@@ -55,6 +55,10 @@ type templateData struct {
 }
 
 func runInit(cmd *cobra.Command, args []string) error {
+	if initPort < 1 || initPort > 65535 {
+		return fmt.Errorf("invalid --port %d: must be within 1..65535", initPort)
+	}
+
 	name := args[0]
 	projectDir := filepath.Join(initDir, name)
 

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -192,13 +193,20 @@ def _coerce_mode(value: Any) -> str | None:
 
 
 def _coerce_float(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
     if isinstance(value, (int, float)):
-        return float(value)
+        try:
+            result = float(value)
+        except OverflowError:
+            return None
+        return result if math.isfinite(result) else None
     if isinstance(value, str):
         try:
-            return float(value)
+            result = float(value)
         except ValueError:
             return None
+        return result if math.isfinite(result) else None
     return None
 
 
@@ -208,11 +216,16 @@ def _coerce_int(value: Any) -> int | None:
     if isinstance(value, int):
         return value
     if isinstance(value, float):
-        return int(value)
+        if not math.isfinite(value):
+            return None
+        try:
+            return int(value)
+        except (ValueError, OverflowError):
+            return None
     if isinstance(value, str):
         try:
             return int(value)
-        except ValueError:
+        except (ValueError, OverflowError):
             return None
     return None
 

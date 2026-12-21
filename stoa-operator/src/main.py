@@ -50,7 +50,7 @@ async def on_cleanup(**_kwargs: object) -> None:
 def main() -> None:
     """Run the operator standalone."""
     configure_logging()
-    kopf.run(standalone=True, clusterwide=False, namespace=None)
+    kopf.run(standalone=True, clusterwide=False, namespaces=[settings.NAMESPACE])
 
 
 if __name__ == "__main__":

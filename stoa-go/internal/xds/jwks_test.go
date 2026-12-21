@@ -4,6 +4,7 @@
 package xds
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -21,6 +22,8 @@ import (
 	resource "github.com/envoyproxy/go-control-plane/pkg/resource/v3"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func rotationToken(t *testing.T, kid string) (jose.JSONWebKey, *jwt.JSONWebToken) {
@@ -113,6 +116,65 @@ func TestRegressionCAB2314JWKSRotation(t *testing.T) {
 		if err := s.WaitAck(t.Context(), version, 0); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestRegressionCAB2314RepeatedKeyRemovalNeedsFreshACKs(t *testing.T) {
+	a, _ := rotationToken(t, "A")
+	b, _ := rotationToken(t, "B")
+	s, client := harness(t, own)
+	stream := open(t, client)
+	for _, kind := range []string{resource.ClusterType, resource.ListenerType, resource.RouteType} {
+		if err := stream.Send(&discovery.DiscoveryRequest{TypeUrl: kind}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish := func(keys ...jose.JSONWebKey) string {
+		t.Helper()
+		version, err := s.Update(t.Context(), rotationRoutes(keys...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return version
+	}
+	confirm := func(version string) {
+		t.Helper()
+		receiveRotation(t, stream, version)
+		if err := s.WaitAck(t.Context(), version, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	confirm(publish(a, b))
+	onlyB := publish(b)
+	confirm(onlyB)
+	// A second stream still has an outstanding response from the first removal.
+	lagging := open(t, client)
+	old := receive(t, lagging, resource.ListenerType, "own")
+	if old.VersionInfo != onlyB || old.Nonce == "" {
+		t.Fatal("missing listener receipt for the first removal")
+	}
+	confirm(publish(a, b))
+	if publish(b) != onlyB {
+		t.Fatal("identical JWKS did not reproduce the original version")
+	}
+	if err := s.WaitAck(t.Context(), onlyB, time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("second removal inherited previous ACKs: %v", err)
+	}
+	if err := lagging.Send(&discovery.DiscoveryRequest{
+		TypeUrl: old.TypeUrl, ResponseNonce: old.Nonce,
+		ErrorDetail: status.New(codes.InvalidArgument, "late rejection").Proto(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Receiving the retry proves the server has processed the delayed NACK.
+	if retry, err := lagging.Recv(); err != nil || retry.GetVersionInfo() != onlyB {
+		t.Fatalf("expected the current listener after the NACK: %v", err)
+	}
+	confirm(onlyB)
+	// An unchanged active snapshot does not trigger another ADS response.
+	if err := s.WaitAck(t.Context(), publish(b), time.Millisecond); err != nil {
+		t.Fatalf("unchanged JWKS lost its ACKs: %v", err)
 	}
 }
 

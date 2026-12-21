@@ -35,8 +35,8 @@ fw_die() {
 }
 
 fw_shell_quote() {
-  local value="$1"
-  printf "'%s'" "${value//\'/\'\\\'\'}"
+  local value="$1" sq="'\\''"
+  printf "'%s'" "${value//\'/${sq}}"
 }
 
 fw_validate_role() {

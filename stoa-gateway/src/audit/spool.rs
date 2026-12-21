@@ -45,7 +45,8 @@ pub struct AuditSpool {
 struct SpoolState {
     records: Vec<StoredRecord>,
     segments: BTreeMap<u64, SegmentState>,
-    active_segment: u64,
+    // Keep the highest assigned ID even after compaction so stale cursors stay invalid.
+    last_segment_id: u64,
     bytes_on_disk: u64,
 }
 
@@ -98,18 +99,14 @@ impl AuditSpool {
                 "audit spool capacity exhausted".into(),
             ));
         }
-        if state.active_segment == 0 {
-            state.active_segment = 1;
+        let mut segment_id = state.last_segment_id;
+        if state.segments.get(&segment_id).is_none_or(|segment| {
+            segment.bytes > 0 && segment.bytes.saturating_add(line_len) > self.config.segment_bytes
+        }) {
+            segment_id = segment_id.checked_add(1).ok_or_else(|| {
+                SpoolError::GapDeclared("audit spool segment IDs exhausted".into())
+            })?;
         }
-        let active_bytes = state
-            .segments
-            .get(&state.active_segment)
-            .map_or(0, |segment| segment.bytes);
-        if active_bytes > 0 && active_bytes.saturating_add(line_len) > self.config.segment_bytes {
-            state.active_segment = state.active_segment.saturating_add(1);
-        }
-
-        let segment_id = state.active_segment;
         let path = segment_path(&self.config.dir, segment_id);
         let mut file = OpenOptions::new()
             .create(true)
@@ -120,6 +117,7 @@ impl AuditSpool {
             .and_then(|()| file.sync_all())
             .map_err(|err| SpoolError::GapDeclared(format!("durable append failed: {err}")))?;
 
+        state.last_segment_id = segment_id;
         let segment = state.segments.entry(segment_id).or_default();
         let cursor = SpoolCursor {
             segment_id,
@@ -208,8 +206,8 @@ fn recover(dir: &Path) -> Result<SpoolState, SpoolError> {
     for (id, path) in segments {
         let is_last = Some(id) == last_segment;
         let records = recover_segment(id, &path, is_last)?;
+        let segment = state.segments.entry(id).or_default();
         for (event, bytes) in records {
-            let segment = state.segments.entry(id).or_default();
             let cursor = SpoolCursor {
                 segment_id: id,
                 offset: segment.event_count,
@@ -224,10 +222,7 @@ fn recover(dir: &Path) -> Result<SpoolState, SpoolError> {
                 acked: false,
             });
         }
-        state.active_segment = id;
-    }
-    if state.active_segment == 0 {
-        state.active_segment = 1;
+        state.last_segment_id = id;
     }
     Ok(state)
 }
@@ -304,13 +299,6 @@ fn compact_acked_segments(dir: &Path, state: &mut SpoolState) -> Result<(), Spoo
             .retain(|record| record.cursor.segment_id != segment_id);
         state.bytes_on_disk = state.bytes_on_disk.saturating_sub(removed_bytes);
     }
-    state.active_segment = state
-        .segments
-        .keys()
-        .next_back()
-        .copied()
-        .unwrap_or(0)
-        .max(1);
     Ok(())
 }
 
@@ -412,6 +400,42 @@ mod tests {
         assert!(segment_path(dir.path(), 1).exists());
         spool.ack(drained[1].0).unwrap();
         assert!(!segment_path(dir.path(), 1).exists());
+    }
+
+    #[test]
+    fn regression_cab3177_audit_spool_stale_ack_does_not_remove_new_event() {
+        let dir = tempdir().unwrap();
+        let spool = AuditSpool::open(config(dir.path().into())).unwrap();
+        spool.append(event(1)).unwrap();
+        let cursor_a = spool.drain_oldest(1)[0].0;
+        assert_eq!(cursor_a.segment_id, 1);
+        spool.ack(cursor_a).unwrap();
+        assert!(!segment_path(dir.path(), 1).exists());
+
+        spool.append(event(2)).unwrap();
+        spool.ack(cursor_a).unwrap();
+
+        assert_eq!(spool.depth(), 1);
+        let drained = spool.drain_oldest(1);
+        assert!(drained[0].0.segment_id > cursor_a.segment_id);
+        assert_eq!(drained[0].1.resource_id, "tool-2");
+    }
+
+    #[test]
+    fn regression_cab3177_compacting_recovered_active_segment_keeps_ids_increasing() {
+        let dir = tempdir().unwrap();
+        let mut cfg = config(dir.path().into());
+        cfg.segment_bytes = 1;
+        let spool = AuditSpool::open(cfg.clone()).unwrap();
+        spool.append(event(1)).unwrap();
+        spool.append(event(2)).unwrap();
+        drop(spool);
+
+        let recovered = AuditSpool::open(cfg).unwrap();
+        let latest = recovered.drain_oldest(2)[1].0;
+        recovered.ack(latest).unwrap();
+        recovered.append(event(3)).unwrap();
+        assert!(recovered.drain_oldest(2)[1].0.segment_id > latest.segment_id);
     }
 
     #[test]

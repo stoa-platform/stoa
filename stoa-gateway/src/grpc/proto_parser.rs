@@ -477,7 +477,8 @@ fn parse_message(
 
 /// Parse a field line like: `string name = 1;` or `repeated int32 ids = 3;`
 fn parse_field(line: &str) -> Option<ProtoField> {
-    let line = line.trim().trim_end_matches(';').trim();
+    let line = line.split_once("//").map_or(line, |(code, _)| code);
+    let line = line.split_once(';').map_or(line, |(field, _)| field).trim();
 
     // Skip nested messages, enums, oneofs, reserved, map, option
     if line.starts_with("message")
@@ -486,7 +487,6 @@ fn parse_field(line: &str) -> Option<ProtoField> {
         || line.starts_with("reserved")
         || line.starts_with("map")
         || line.starts_with("option ")
-        || line.starts_with("//")
         || line.is_empty()
         || line == "}"
     {
@@ -847,6 +847,24 @@ service Messenger {
             assert_eq!(field.name, "id", "{line}");
             assert_eq!(field.number, 1, "{line}");
         }
+    }
+
+    #[test]
+    fn regression_proto_field_inline_comment() {
+        for line in ["string id = 1; // identifier", "string id=1; trailing text"] {
+            let field = parse_field(line).expect(line);
+            assert_eq!(field.name, "id");
+            assert_eq!(field.field_type, "string");
+            assert_eq!(field.number, 1);
+            assert!(!field.repeated);
+            assert!(!field.optional);
+        }
+
+        let name = parse_field("optional string name = 2; // file name").expect("optional field");
+        assert!(name.optional);
+
+        let ids = parse_field("repeated int32 ids = 3; // list").expect("repeated field");
+        assert!(ids.repeated);
     }
 
     #[test]

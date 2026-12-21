@@ -3,9 +3,81 @@
 package token_usage
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
+
+	"github.com/stoa-platform/stoa-go/pkg/client"
 )
+
+func TestRegressionCAB2053TokenUsageTimeRangeEncoding(t *testing.T) {
+	endpoints := []struct {
+		name, path string
+		call       func(*client.Client, string) error
+	}{
+		{"getTokenUsage", "/v1/usage/tokens", func(c *client.Client, value string) error {
+			_, err := getTokenUsage(c, value)
+			return err
+		}},
+		{"getTokenCompare", "/v1/usage/tokens/compare", func(c *client.Client, value string) error {
+			_, err := getTokenCompare(c, value)
+			return err
+		}},
+	}
+	ranges := []struct{ value, rawQuery string }{
+		{"24h", "time_range=24h"},
+		{"7d", "time_range=7d"},
+		{"24h&extra=a+b#fin", "time_range=24h%26extra%3Da%2Bb%23fin"},
+	}
+
+	for _, endpoint := range endpoints {
+		for _, tc := range ranges {
+			t.Run(endpoint.name+"/"+tc.value, func(t *testing.T) {
+				requests := make(chan *http.Request, 1)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					select {
+					case requests <- r.Clone(r.Context()):
+					default:
+						t.Error("received more than one request")
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte("{}"))
+				}))
+				defer srv.Close()
+
+				c := client.NewWithConfig(srv.URL, "", "")
+				if err := endpoint.call(c, tc.value); err != nil {
+					t.Fatal(err)
+				}
+				if len(requests) != 1 {
+					t.Fatal("expected one request")
+				}
+				r := <-requests
+				if r.Method != http.MethodGet || r.URL.Path != endpoint.path {
+					t.Errorf("got %s %s, want GET %s", r.Method, r.URL.Path, endpoint.path)
+				}
+				if r.URL.RawQuery != tc.rawQuery {
+					t.Errorf("RawQuery = %q, want %q", r.URL.RawQuery, tc.rawQuery)
+				}
+				query := r.URL.Query()
+				values := query["time_range"]
+				if len(query) != 1 || len(values) != 1 || values[0] != tc.value {
+					t.Errorf("query = %v, want only time_range=%q", query, tc.value)
+				}
+				if _, ok := query["extra"]; ok {
+					t.Error("unexpected extra parameter")
+				}
+			})
+		}
+	}
+
+	t.Run("default_range", func(t *testing.T) {
+		if got := NewTokenUsageCmd().Flags().Lookup("range").DefValue; got != "24h" {
+			t.Errorf("--range default = %q, want 24h", got)
+		}
+	})
+}
 
 func TestFormatTokens(t *testing.T) {
 	tests := []struct {

@@ -132,10 +132,14 @@ export function EnvironmentProvider({
     };
   }, [apiBaseUrl, getAccessToken, selectedName]);
 
-  // Resolve current environment
+  // Resolve current environment: selected -> server default -> first available -> null
   const current = useMemo(() => {
-    const name = selectedName || serverDefault;
-    return environments.find((e) => e.name === name) || environments[0] || null;
+    return (
+      environments.find((e) => e.name === selectedName) ||
+      environments.find((e) => e.name === serverDefault) ||
+      environments[0] ||
+      null
+    );
   }, [environments, selectedName, serverDefault]);
 
   const currentName = current?.name || selectedName || serverDefault;

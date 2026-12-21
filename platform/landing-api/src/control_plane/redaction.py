@@ -6,6 +6,7 @@ from list responses. This module is the single scrubber for both paths.
 
 import logging
 import re
+from typing import Any
 
 _API_KEY = re.compile(r"stoa_sk_[0-9a-fA-F]{8,}")
 _BEARER = re.compile(r"(?i)(bearer\s+)\S+")
@@ -33,20 +34,39 @@ def scrub_text(value: str) -> str:
     return value
 
 
+def _scrub_value(value: Any) -> Any:
+    """Recursively scrub nested containers and strings without mutating input."""
+    if isinstance(value, dict):
+        return _scrub_dict(value)
+    if isinstance(value, list):
+        return [_scrub_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_scrub_value(item) for item in value)
+    if isinstance(value, str):
+        return scrub_text(value)
+    return value
+
+
+def _scrub_dict(mapping: dict[Any, Any]) -> dict[Any, Any]:
+    """Return a recursively scrubbed copy of a dictionary."""
+    cleaned: dict[Any, Any] = {}
+    for key, value in mapping.items():
+        if str(key).lower() in _SENSITIVE_KEYS:
+            continue
+        if isinstance(value, str):
+            if "stoa_sk_" in value or "/welcome/" in value:
+                continue
+            cleaned[key] = scrub_text(value)
+            continue
+        cleaned[key] = _scrub_value(value)
+    return cleaned
+
+
 def scrub_metadata(metadata: dict | None) -> dict:
     """Drop secret fields before they are stored or listed."""
     if not metadata:
         return {}
-    cleaned: dict = {}
-    for key, value in metadata.items():
-        if str(key).lower() in _SENSITIVE_KEYS:
-            continue
-        if isinstance(value, str) and (
-            "stoa_sk_" in value or "/welcome/" in value
-        ):
-            continue
-        cleaned[key] = value
-    return cleaned
+    return _scrub_dict(metadata)
 
 
 class SecretRedactionFilter(logging.Filter):

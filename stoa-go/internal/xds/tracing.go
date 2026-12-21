@@ -12,6 +12,8 @@ import (
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	trace "github.com/envoyproxy/go-control-plane/envoy/config/trace/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
+	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
+	matcher "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
 	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 )
 
@@ -80,5 +82,42 @@ func buildTracing(c Config) (*cluster.Cluster, *hcm.HttpConnectionManager_Tracin
 	if c.TracingSamplePercent != nil {
 		tracing.RandomSampling = &typev3.Percent{Value: *c.TracingSamplePercent}
 	}
-	return grpcUpstream(collectorCluster, host, uint32(port)), tracing
+	collector := grpcUpstream(collectorCluster, host, uint32(port))
+	collector.TransportSocket = collectorTransportSocket(host)
+	return collector, tracing
+}
+
+func collectorTransportSocket(host string) *core.TransportSocket {
+	ip := net.ParseIP(host)
+	if strings.EqualFold(host, "localhost") || ip.IsLoopback() {
+		return nil
+	}
+
+	// SNI only accepts DNS names without a trailing dot (RFC 6066 §3).
+	sni := strings.TrimSuffix(host, ".")
+	identity, sanType := sni, tls.SubjectAltNameMatcher_DNS
+	if ip != nil {
+		sni = ""
+		identity, sanType = ip.String(), tls.SubjectAltNameMatcher_IP_ADDRESS
+	}
+	validation := &tls.CertificateValidationContext{
+		TrustedCa: &core.DataSource{
+			Specifier: &core.DataSource_Filename{Filename: "/etc/ssl/certs/ca-certificates.crt"},
+		},
+		MatchTypedSubjectAltNames: []*tls.SubjectAltNameMatcher{{
+			SanType: sanType,
+			Matcher: &matcher.StringMatcher{MatchPattern: &matcher.StringMatcher_Exact{Exact: identity}},
+		}},
+	}
+	ctx := &tls.UpstreamTlsContext{
+		Sni: sni,
+		CommonTlsContext: &tls.CommonTlsContext{
+			AlpnProtocols:         []string{"h2"},
+			ValidationContextType: &tls.CommonTlsContext_ValidationContext{ValidationContext: validation},
+		},
+	}
+	return &core.TransportSocket{
+		Name:       "envoy.transport_sockets.tls",
+		ConfigType: &core.TransportSocket_TypedConfig{TypedConfig: typed(ctx)},
+	}
 }

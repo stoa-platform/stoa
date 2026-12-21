@@ -2,6 +2,7 @@ package xds
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	trace "github.com/envoyproxy/go-control-plane/envoy/config/trace/v3"
 	auth "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_authz/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
+	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	upstreamhttp "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
 	cache "github.com/envoyproxy/go-control-plane/pkg/cache/v3"
 	resource "github.com/envoyproxy/go-control-plane/pkg/resource/v3"
@@ -87,6 +89,63 @@ func TestTracingCollector(t *testing.T) {
 			}
 			if az.FailureModeAllow || az.GetGrpcService().GetEnvoyGrpc().GetClusterName() != c.AuthCluster {
 				t.Fatalf("unexpected authorization: %v", az)
+			}
+		})
+	}
+}
+
+func TestTracingCollectorTransport(t *testing.T) {
+	for _, tt := range []struct {
+		address, sni, identity string
+		sanType                tls.SubjectAltNameMatcher_SanType
+	}{
+		{address: "localhost:4317"},
+		{address: "127.0.0.1:4317"},
+		{address: "127.0.0.42:4317"},
+		{address: "[::1]:4317"},
+		{"otel.example.com:4317", "otel.example.com", "otel.example.com", tls.SubjectAltNameMatcher_DNS},
+		{"otel.example.com.:4317", "otel.example.com", "otel.example.com", tls.SubjectAltNameMatcher_DNS},
+		{"192.0.2.1:4317", "", "192.0.2.1", tls.SubjectAltNameMatcher_IP_ADDRESS},
+		{"[2001:db8::1]:4317", "", "2001:db8::1", tls.SubjectAltNameMatcher_IP_ADDRESS},
+		{"[2001:0db8:0:0:0:0:0:1]:4317", "", "2001:db8::1", tls.SubjectAltNameMatcher_IP_ADDRESS},
+	} {
+		t.Run(tt.address, func(t *testing.T) {
+			c := config()
+			c.TracingAddress = tt.address
+			s, _ := tracingSnapshot(t, c)
+			if err := s.Consistent(); err != nil {
+				t.Fatal(err)
+			}
+			collector := s.GetResources(resource.ClusterType)["otel_collector"].(*cluster.Cluster)
+			socket := collector.GetTransportSocket()
+			if tt.identity == "" {
+				if socket != nil {
+					t.Fatalf("unexpected loopback transport socket: %v", socket)
+				}
+				return
+			}
+			if socket.GetName() != "envoy.transport_sockets.tls" {
+				t.Fatalf("expected TLS transport socket, got %v", socket)
+			}
+			ctx := &tls.UpstreamTlsContext{}
+			if err := socket.GetTypedConfig().UnmarshalTo(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := ctx.ValidateAll(); err != nil {
+				t.Fatal(err)
+			}
+			common := ctx.GetCommonTlsContext()
+			if ctx.GetSni() != tt.sni || !slices.Equal(common.GetAlpnProtocols(), []string{"h2"}) {
+				t.Fatalf("unexpected SNI %q or ALPN %v", ctx.GetSni(), common.GetAlpnProtocols())
+			}
+			validation := common.GetValidationContext()
+			if validation.GetTrustedCa().GetFilename() != "/etc/ssl/certs/ca-certificates.crt" ||
+				validation.GetTrustChainVerification() != tls.CertificateValidationContext_VERIFY_TRUST_CHAIN {
+				t.Fatalf("expected system CA chain verification, got %v", validation)
+			}
+			sans := validation.GetMatchTypedSubjectAltNames()
+			if len(sans) != 1 || sans[0].GetSanType() != tt.sanType || sans[0].GetMatcher().GetExact() != tt.identity {
+				t.Fatalf("expected exact %v SAN %q, got %v", tt.sanType, tt.identity, sans)
 			}
 		})
 	}

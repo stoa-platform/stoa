@@ -3,6 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
   Clock,
+  Copy,
   Shield,
   Server,
   RefreshCw,
@@ -18,6 +19,7 @@ import { StatCard } from '@stoa/shared/components/StatCard';
 import { CardSkeleton } from '@stoa/shared/components/Skeleton';
 import { SubNav } from '../../components/SubNav';
 import { observabilityTabs } from '../../components/subNavGroups';
+import { buildTraceparent } from './traceparent';
 
 // ─── Types ───
 // Canonical: `Schemas['TransactionDetailWithDemoResponse']` from the backend
@@ -417,6 +419,64 @@ function KernelMetricsGrid({ spans }: { spans: TransactionSpan[] }) {
   );
 }
 
+function TraceCopyActions({ traceId, spanId }: { traceId: string; spanId?: string }) {
+  const traceparent = useMemo(() => buildTraceparent(traceId, spanId), [traceId, spanId]);
+  const [feedback, setFeedback] = useState<'pending' | 'error' | 'trace_id' | 'traceparent' | null>(
+    null
+  );
+
+  async function copy(label: 'trace_id' | 'traceparent', value: string) {
+    setFeedback('pending');
+    try {
+      if (!navigator.clipboard?.writeText) {
+        setFeedback('error');
+        return;
+      }
+      await navigator.clipboard.writeText(value);
+      setFeedback(label);
+    } catch {
+      setFeedback('error');
+    }
+  }
+
+  const buttonClass =
+    'inline-flex items-center gap-1 py-1 text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50';
+  return (
+    <div data-testid="trace-copy-actions" className="mt-1 flex flex-wrap gap-x-3 text-xs">
+      <button
+        type="button"
+        className={buttonClass}
+        disabled={feedback === 'pending'}
+        onClick={() => copy('trace_id', traceId)}
+      >
+        <Copy aria-hidden="true" className="h-3 w-3" />
+        Copier trace_id
+      </button>
+      {traceparent && (
+        <button
+          type="button"
+          className={buttonClass}
+          disabled={feedback === 'pending'}
+          onClick={() => copy('traceparent', traceparent)}
+        >
+          <Copy aria-hidden="true" className="h-3 w-3" />
+          Copier traceparent
+        </button>
+      )}
+      {feedback === 'error' && (
+        <span role="alert" className="w-full text-red-700 dark:text-red-300">
+          Copie impossible. Réessayez.
+        </span>
+      )}
+      {(feedback === 'trace_id' || feedback === 'traceparent') && (
+        <span role="status" className="w-full text-green-700 dark:text-green-300">
+          {feedback} copié
+        </span>
+      )}
+    </div>
+  );
+}
+
 function TraceContextGrid({
   detail,
   responseHeaders,
@@ -446,7 +506,7 @@ function TraceContextGrid({
     { label: 'status_code', value: String(detail.status_code) },
     { label: 'status_class', value: statusClass(detail.status_code) },
     { label: 'latency', value: fmtDuration(detail.total_duration_ms) },
-  ].filter((field) => field.value && field.value !== '-');
+  ].filter((field) => field.label === 'trace_id' || (field.value && field.value !== '-'));
 
   return (
     <div className="bg-white dark:bg-neutral-800 rounded-lg shadow p-4">
@@ -460,6 +520,9 @@ function TraceContextGrid({
             <div className="font-mono text-xs text-neutral-700 dark:text-neutral-300 truncate">
               {field.value}
             </div>
+            {field.label === 'trace_id' && (
+              <TraceCopyActions key={detail.trace_id} traceId={detail.trace_id} spanId={spanId} />
+            )}
           </div>
         ))}
       </div>

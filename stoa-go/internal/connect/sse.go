@@ -32,7 +32,7 @@ func SSEConfigFromEnv() SSEConfig {
 		MaxReconnectInterval: 60 * time.Second,
 	}
 	if d := os.Getenv("STOA_SSE_RECONNECT_INTERVAL"); d != "" {
-		if parsed, err := time.ParseDuration(d); err == nil {
+		if parsed, err := time.ParseDuration(d); err == nil && parsed > 0 {
 			cfg.ReconnectInterval = parsed
 		}
 	}

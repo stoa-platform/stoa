@@ -312,3 +312,26 @@ func TestMainSSEToggle(t *testing.T) {
 		t.Error("SSE should be enabled with env var")
 	}
 }
+
+// regression for CAB-3239
+func TestRegressionCAB3239SSEReconnectIntervalRejectsNonPositive(t *testing.T) {
+	tests := []struct {
+		name string
+		val  string
+		want time.Duration
+	}{
+		{name: "zero duration falls back to default", val: "0s", want: 2 * time.Second},
+		{name: "negative duration falls back to default", val: "-5s", want: 2 * time.Second},
+		{name: "positive duration overrides default", val: "5s", want: 5 * time.Second},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("STOA_SSE_RECONNECT_INTERVAL", tc.val)
+			cfg := SSEConfigFromEnv()
+			if cfg.ReconnectInterval != tc.want {
+				t.Errorf("STOA_SSE_RECONNECT_INTERVAL=%q: got %s, want %s", tc.val, cfg.ReconnectInterval, tc.want)
+			}
+		})
+	}
+}

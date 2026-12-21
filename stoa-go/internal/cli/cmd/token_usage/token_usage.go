@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"sort"
 
 	"github.com/spf13/cobra"
@@ -107,7 +108,9 @@ func runCompare(c *client.Client) error {
 }
 
 func getTokenUsage(c *client.Client, timeRange string) (*TokenUsageResponse, error) {
-	path := fmt.Sprintf("/v1/usage/tokens?time_range=%s", timeRange)
+	q := url.Values{}
+	q.Set("time_range", timeRange)
+	path := "/v1/usage/tokens?" + q.Encode()
 
 	resp, err := c.Do("GET", path, nil)
 	if err != nil {
@@ -133,7 +136,9 @@ func getTokenUsage(c *client.Client, timeRange string) (*TokenUsageResponse, err
 }
 
 func getTokenCompare(c *client.Client, timeRange string) (*TokenCompareResponse, error) {
-	path := fmt.Sprintf("/v1/usage/tokens/compare?time_range=%s", timeRange)
+	q := url.Values{}
+	q.Set("time_range", timeRange)
+	path := "/v1/usage/tokens/compare?" + q.Encode()
 
 	resp, err := c.Do("GET", path, nil)
 	if err != nil {

@@ -90,9 +90,7 @@ async def get_invite_by_token(db: AsyncSession, token: str) -> Invite | None:
     Returns:
         Invite instance or None if not found
     """
-    result = await db.execute(
-        select(Invite).where(Invite.token_hash == hash_invite_token(token))
-    )
+    result = await db.execute(select(Invite).where(Invite.token_hash == hash_invite_token(token)))
     return result.scalar_one_or_none()
 
 
@@ -150,6 +148,16 @@ async def mark_invite_opened(db: AsyncSession, invite: Invite) -> Invite:
     """
     if invite.status == InviteStatus.PENDING.value:
         invite.mark_opened()
+        await db.flush()
+        await db.refresh(invite)
+
+    return invite
+
+
+async def mark_invite_expired(db: AsyncSession, invite: Invite) -> Invite:
+    """Mark a pending or opened invite as expired."""
+    if invite.status in (InviteStatus.PENDING.value, InviteStatus.OPENED.value):
+        invite.mark_expired()
         await db.flush()
         await db.refresh(invite)
 

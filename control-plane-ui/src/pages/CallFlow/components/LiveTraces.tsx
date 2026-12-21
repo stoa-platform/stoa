@@ -32,6 +32,7 @@ const MODE_LABELS: Record<string, string> = {
   'edge-mcp': 'Gateway',
   sidecar: 'Link',
   connect: 'Connect',
+  envoy: 'Envoy',
 };
 
 const SPAN_COLORS: Record<string, string> = {
@@ -119,9 +120,19 @@ export function LiveTraces({
   emptyMessage,
 }: LiveTracesProps) {
   const [page, setPage] = useState(0);
+  const [search, setSearch] = useState('');
+  const [mode, setMode] = useState('');
+  const query = search.trim().toLowerCase();
+  const filteredTraces = traces.filter(
+    (trace) =>
+      (!mode || trace.mode === mode) &&
+      (!query ||
+        trace.id.toLowerCase().includes(query) ||
+        trace.route.toLowerCase().includes(query))
+  );
   const pageSize =
     Number.isInteger(requestedPageSize) && requestedPageSize > 0 ? requestedPageSize : 10;
-  const totalPages = Math.ceil(traces.length / pageSize);
+  const totalPages = Math.ceil(filteredTraces.length / pageSize);
   const lastPage = Math.max(0, totalPages - 1);
   const effectivePage = Math.min(page, lastPage);
 
@@ -141,11 +152,43 @@ export function LiveTraces({
   }
 
   const start = effectivePage * pageSize;
-  const end = Math.min(start + pageSize, traces.length);
-  const pagedTraces = traces.slice(start, end);
+  const end = Math.min(start + pageSize, filteredTraces.length);
+  const pagedTraces = filteredTraces.slice(start, end);
 
   return (
     <div>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <input
+          type="search"
+          aria-label="Search by trace ID or route"
+          placeholder="Search by trace ID or route"
+          value={search}
+          onChange={(event) => {
+            setSearch(event.target.value);
+            setPage(0);
+          }}
+          className="min-w-0 flex-1 rounded border border-neutral-300 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-800"
+        />
+        <label className="flex items-center gap-2 text-sm">
+          Mode
+          <select
+            value={mode}
+            onChange={(event) => {
+              setMode(event.target.value);
+              setPage(0);
+            }}
+            className="rounded border border-neutral-300 bg-white px-3 py-2 dark:border-neutral-700 dark:bg-neutral-800"
+          >
+            <option value="">Tous</option>
+            {Object.entries(MODE_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
       {/* Span legend */}
       <div className="flex flex-wrap gap-3 mb-3">
         {Object.entries(SPAN_COLORS).map(([name, color]) => (
@@ -172,6 +215,13 @@ export function LiveTraces({
             </tr>
           </thead>
           <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+            {filteredTraces.length === 0 && (
+              <tr>
+                <td colSpan={6} className="py-4 text-center text-neutral-500 dark:text-neutral-400">
+                  <span role="status">No matching traces</span>
+                </td>
+              </tr>
+            )}
             {pagedTraces.map((t) => {
               const isServerError = t.statusCode >= 500;
               const isClientError = t.statusCode >= 400 && t.statusCode < 500;
@@ -239,7 +289,7 @@ export function LiveTraces({
       {totalPages > 1 && (
         <div className="flex items-center justify-between mt-3 pt-3 border-t border-neutral-200 dark:border-neutral-700">
           <span className="text-xs text-neutral-500 dark:text-neutral-400">
-            {start + 1}–{end} of {traces.length}
+            {start + 1}–{end} of {filteredTraces.length}
           </span>
           <div className="flex items-center gap-1">
             <button

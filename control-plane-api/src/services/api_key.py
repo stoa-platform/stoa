@@ -1,5 +1,4 @@
 """API Key generation and validation service"""
-
 import hashlib
 import secrets
 
@@ -54,7 +53,7 @@ class APIKeyService:
         Returns:
             Hex-encoded SHA-256 hash
         """
-        return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+        return hashlib.sha256(api_key.encode('utf-8')).hexdigest()
 
     @classmethod
     def validate_format(cls, api_key: str) -> bool:
@@ -79,7 +78,7 @@ class APIKeyService:
             return False
 
         # Check that the random part is valid hex
-        random_part = api_key[len(cls.KEY_PREFIX) :]
+        random_part = api_key[len(cls.KEY_PREFIX):]
         return all(c in "0123456789abcdefABCDEF" for c in random_part)
 
     @classmethod

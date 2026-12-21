@@ -120,6 +120,20 @@ func applyFile(c *client.Client, path string) error {
 		return fmt.Errorf("invalid resource in %s: missing metadata.name", path)
 	}
 
+	if resource.Kind == "Tenant" {
+		var name any
+		var present bool
+		switch spec := resource.Spec.(type) {
+		case map[string]any:
+			name, present = spec["name"]
+		case map[any]any: // YAML mappings with non-string keys
+			name, present = spec["name"]
+		}
+		if present && name != resource.Metadata.Name {
+			return fmt.Errorf("invalid Tenant in %s: spec.name must be a string matching metadata.name %q", path, resource.Metadata.Name)
+		}
+	}
+
 	// Validate apiVersion — accept legacy versions with a deprecation warning
 	if !types.IsAcceptedAPIVersion(resource.APIVersion) {
 		return fmt.Errorf("unsupported apiVersion %q in %s (expected %s)", resource.APIVersion, path, types.CanonicalAPIVersion)

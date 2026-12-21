@@ -1,14 +1,18 @@
 """CAB-3279 client demo boundaries."""
 
+import csv
+import io
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import httpx
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.services.loki_client import LokiClient
 from src.services.metrics_service import MetricsService
+from src.services.prospects_service import export_prospects_csv
 
 
 @pytest.mark.unit
@@ -75,9 +79,59 @@ async def test_regression_signup_projection(integration_db):
 
 
 @pytest.mark.integration
-async def test_regression_missing_route_never_virtual(integration_db):
-    from sqlalchemy.ext.asyncio import AsyncSession
+@pytest.mark.parametrize(
+    "company",
+    ["=CMD|...", "+1+1", "-2+3", "@SUM(1,2)", "\t=1", "\r=1", "  =1", " \ttext", "\ntext", "\uff1d1"],
+)
+async def test_regression_cab_3279_signup_csv_formulas(integration_db: AsyncSession, company: str) -> None:
+    from src.models.tenant import Tenant
 
+    tenant = Tenant(
+        id=str(uuid4()),
+        name="Signup",
+        description=company,
+        settings={"signup_origin": "self_service", "owner_email": "+owner@example.org"},
+    )
+    integration_db.add(tenant)
+    await integration_db.flush()
+
+    content = await export_prospects_csv(integration_db)
+    rows = csv.DictReader(io.StringIO(content, newline=""))
+    row = next(row for row in rows if row["ID"] == str(tenant.uuid))
+    assert row["Company"] == "'" + company
+    assert row["Email"] == "'+owner@example.org"
+    assert row["Source"] == "self_service"
+    assert row["NPS Comment"] == ""
+
+
+@pytest.mark.unit
+async def test_regression_cab_3279_invite_csv_text_fields() -> None:
+    from src.models.invite import Invite
+
+    invite = Invite(
+        id=uuid4(),
+        email="owner@example.org",
+        company='  Acme, "A+B"',
+        status="-2+3",
+        source="@SUM(1,2)",
+        created_at=datetime.now(UTC),
+    )
+    db = AsyncMock()
+    db.execute.return_value = MagicMock()
+    db.execute.return_value.all.return_value = [(invite, 9, "  =1+1", None)]
+
+    content = await export_prospects_csv(db)
+    (row,) = csv.DictReader(io.StringIO(content, newline=""))
+    assert row["Email"] == invite.email
+    assert row["Company"] == invite.company
+    assert row["Status"] == "'-2+3"
+    assert row["Source"] == "'@SUM(1,2)"
+    assert row["NPS Score"] == "9"
+    assert row["NPS Comment"] == "'  =1+1"
+
+
+@pytest.mark.integration
+async def test_regression_missing_route_never_virtual(integration_db):
     from src.models.portal_application import PortalApplication
     from src.models.subscription import Subscription
     from src.services.provisioning_service import _provision_with_session
@@ -190,11 +244,8 @@ async def test_regression_persisted_approval(integration_db, monkeypatch):
 
 @pytest.mark.integration
 async def test_regression_seed_and_route(integration_db, monkeypatch, respx_mock):
-    from unittest.mock import MagicMock
-
     from scripts.demo import seed_client_prospect as demo
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import AsyncSession
 
     from src.adapters.stoa.mappers import map_api_spec_to_stoa
     from src.models.gateway_deployment import GatewayDeployment

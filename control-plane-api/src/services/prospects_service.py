@@ -7,6 +7,7 @@ prospect_events, and prospect_feedback tables.
 import csv
 import io
 import logging
+import re
 from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid5
@@ -617,6 +618,17 @@ async def get_metrics(
     )
 
 
+# Include full-width operators recognized by some spreadsheet locales.
+_CSV_FORMULA_PREFIX = re.compile(r"\s*[=+@\t\r\n\uff1d\uff0b\uff0d\uff20-]")
+
+
+def _sanitize_csv_cell(value: str | None) -> str:
+    """Force formula-like text to stay literal without trimming the original cell."""
+    if not value:
+        return ""
+    return "'" + value if _CSV_FORMULA_PREFIX.match(value) else value
+
+
 async def export_prospects_csv(
     db: AsyncSession,
     company: str | None = None,
@@ -711,15 +723,15 @@ async def export_prospects_csv(
         writer.writerow(
             [
                 str(invite.id),
-                invite.email,
-                invite.company,
-                invite.status,
-                invite.source or "",
+                _sanitize_csv_cell(invite.email),
+                _sanitize_csv_cell(invite.company),
+                _sanitize_csv_cell(invite.status),
+                _sanitize_csv_cell(invite.source),
                 invite.created_at.isoformat(),
                 invite.opened_at.isoformat() if invite.opened_at else "",
                 time_to_tool,
                 str(nps_score) if nps_score else "",
-                nps_comment or "",
+                _sanitize_csv_cell(nps_comment),
             ]
         )
 

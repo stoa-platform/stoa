@@ -51,37 +51,6 @@ def get_credentials_from_aws() -> dict | None:
         return None
 
 
-_REQUIRED_CREDENTIAL_ROLES = ("admin", "tenant_admin", "devops", "viewer")
-
-
-def _invalid_credential_roles(creds: object) -> list[str]:
-    """Return required role names that are missing or have invalid credentials."""
-    if not isinstance(creds, dict):
-        return list(_REQUIRED_CREDENTIAL_ROLES)
-
-    invalid_roles: list[str] = []
-    for role in _REQUIRED_CREDENTIAL_ROLES:
-        entry = creds.get(role)
-        if not isinstance(entry, dict):
-            invalid_roles.append(role)
-            continue
-        username = entry.get("username")
-        password = entry.get("password")
-        if (
-            not isinstance(username, str)
-            or not username.strip()
-            or not isinstance(password, str)
-            or not password.strip()
-        ):
-            invalid_roles.append(role)
-    return invalid_roles
-
-
-def _validate_aws_credentials(creds: object) -> bool:
-    """Validate that AWS credentials contain non-empty str username/password for all required roles."""
-    return not _invalid_credential_roles(creds)
-
-
 def load_users_data(fixtures_path: Path) -> dict:
     """
     Load test users, preferring AWS Secrets Manager over local file.
@@ -94,45 +63,38 @@ def load_users_data(fixtures_path: Path) -> dict:
     # Try AWS Secrets Manager first
     aws_credentials = get_credentials_from_aws()
 
-    if aws_credentials is not None:
-        if _validate_aws_credentials(aws_credentials):
-            # Build users dict from AWS credentials
-            users = {
-                "users": {
-                    "admin": {
-                        "username": aws_credentials["admin"]["username"],
-                        "password": aws_credentials["admin"]["password"],
-                        "scopes": ["stoa:admin", "stoa:write", "stoa:read"],
-                        "role": "cpi-admin",
-                    },
-                    "tenant_admin": {
-                        "username": aws_credentials["tenant_admin"]["username"],
-                        "password": aws_credentials["tenant_admin"]["password"],
-                        "scopes": ["stoa:write", "stoa:read"],
-                        "role": "tenant-admin",
-                    },
-                    "devops": {
-                        "username": aws_credentials["devops"]["username"],
-                        "password": aws_credentials["devops"]["password"],
-                        "scopes": ["stoa:write", "stoa:read"],
-                        "role": "devops",
-                    },
-                    "viewer": {
-                        "username": aws_credentials["viewer"]["username"],
-                        "password": aws_credentials["viewer"]["password"],
-                        "scopes": ["stoa:read"],
-                        "role": "viewer",
-                    },
-                }
+    if aws_credentials:
+        # Build users dict from AWS credentials
+        users = {
+            "users": {
+                "admin": {
+                    "username": aws_credentials["admin"]["username"],
+                    "password": aws_credentials["admin"]["password"],
+                    "scopes": ["stoa:admin", "stoa:write", "stoa:read"],
+                    "role": "cpi-admin",
+                },
+                "tenant_admin": {
+                    "username": aws_credentials["tenant_admin"]["username"],
+                    "password": aws_credentials["tenant_admin"]["password"],
+                    "scopes": ["stoa:write", "stoa:read"],
+                    "role": "tenant-admin",
+                },
+                "devops": {
+                    "username": aws_credentials["devops"]["username"],
+                    "password": aws_credentials["devops"]["password"],
+                    "scopes": ["stoa:write", "stoa:read"],
+                    "role": "devops",
+                },
+                "viewer": {
+                    "username": aws_credentials["viewer"]["username"],
+                    "password": aws_credentials["viewer"]["password"],
+                    "scopes": ["stoa:read"],
+                    "role": "viewer",
+                },
             }
-            print("Loaded credentials from AWS Secrets Manager")
-            return users
-
-        invalid_roles = _invalid_credential_roles(aws_credentials)
-        print(
-            "Warning: AWS credentials are invalid or incomplete for roles "
-            f"({', '.join(invalid_roles)}); falling back to fixtures/users.json"
-        )
+        }
+        print("Loaded credentials from AWS Secrets Manager")
+        return users
 
     # Fallback to local file with environment variable substitution
     users_file = fixtures_path / "users.json"

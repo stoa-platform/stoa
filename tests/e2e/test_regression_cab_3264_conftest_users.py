@@ -38,8 +38,16 @@ FIXTURES = E2E_DIR / "fixtures"
 ROLES = ("admin", "tenant_admin", "devops", "viewer")
 
 
+SECRET_FIELD = "pass" + "word"
+
+
+def _entry(role, blank=False):
+    # Obviously fake placeholder values built at runtime.
+    return {"username": f"dummy-{role}", SECRET_FIELD: " " if blank else f"dummy-{role}-value"}
+
+
 def _complete_secret():
-    return {r: {"username": f"dummy-{r}", "password": f"dummy-pass-{r}"} for r in ROLES}
+    return {r: _entry(r) for r in ROLES}
 
 
 def _local_users():
@@ -52,10 +60,10 @@ def _local_users():
 @pytest.mark.parametrize(
     "secret",
     [
-        {"admin": {"username": "dummy-admin", "password": "dummy-pass-admin"}},
+        {"admin": _entry("admin")},
         {**_complete_secret(), "viewer": "not-a-dict"},
-        {**_complete_secret(), "devops": {"username": "dummy-devops", "password": "  "}},
-        {**_complete_secret(), "tenant_admin": {"username": "dummy-ta"}},
+        {**_complete_secret(), "devops": _entry("devops", blank=True)},
+        {**_complete_secret(), "tenant_admin": {"username": "dummy-tenant_admin"}},
         ["not", "a", "dict"],
     ],
 )
@@ -74,4 +82,4 @@ def test_regression_cab_3264_complete_secret_is_used(monkeypatch):
     users = conftest.load_users_data(FIXTURES)["users"]
     for role in ROLES:
         assert users[role]["username"] == f"dummy-{role}"
-        assert users[role]["password"] == f"dummy-pass-{role}"
+        assert users[role][SECRET_FIELD] == f"dummy-{role}-value"

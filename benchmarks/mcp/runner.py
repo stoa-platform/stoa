@@ -121,7 +121,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--iterations", type=int, default=1, help="Passes over all 32 prompts")
-    parser.add_argument("--gateway-size", type=int, default=4, choices=range(1, len(server.TOOLS)))
+    parser.add_argument(
+        "--gateway-size", type=int, default=4, choices=range(1, len(server.TOOLS) + 1)
+    )
     args = parser.parse_args()
     if args.iterations < 1:
         parser.error("--iterations must be positive")

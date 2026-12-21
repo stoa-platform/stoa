@@ -72,7 +72,12 @@ export function openEventStream(
           throw new FatalError(`SSE auth refresh failed: ${String(err)}`);
         }
       }
-      if (response.status >= 400 && response.status < 500) {
+      if (
+        response.status >= 400 &&
+        response.status < 500 &&
+        response.status !== 408 &&
+        response.status !== 429
+      ) {
         throw new FatalError(`SSE rejected: ${response.status}`);
       }
       throw new RetriableError(`SSE transient failure: ${response.status}`);

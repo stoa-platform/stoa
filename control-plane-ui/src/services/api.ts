@@ -196,6 +196,15 @@ export type {
   ApiLifecyclePromotionResponse,
 } from './api/apiLifecycle';
 
+export interface TransferChainVerifyResponse {
+  valid: boolean;
+  event_count: number;
+  transfer_id: string | null;
+  head_hash: string | null;
+  clock_sources: string[];
+  error: string | null;
+}
+
 // =============================================================================
 // Façade ApiService — agrège le core transport (services/http) et tous les
 // clients de domaine (services/api/*.ts). Aucune logique métier ici : chaque
@@ -237,6 +246,26 @@ class ApiService {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async delete<T = any>(url: string): Promise<{ data: T }> {
     return httpClient.delete<T>(url);
+  }
+
+  async verifyTransferAuditChain(jsonl: string): Promise<TransferChainVerifyResponse> {
+    const events: string[] = [];
+    for (const [index, line] of jsonl.split('\n').entries()) {
+      if (!line.trim()) continue;
+      try {
+        const event: unknown = JSON.parse(line);
+        if (!event || typeof event !== 'object' || Array.isArray(event)) throw new SyntaxError();
+      } catch {
+        throw new SyntaxError(`Expected a JSON object on line ${index + 1}.`);
+      }
+      // Preserve numeric literals in hashed events, including integers beyond JS precision.
+      events.push(line);
+    }
+    const { data } = await httpClient.post<TransferChainVerifyResponse>(
+      '/v1/audit/transfers/verify',
+      `{"events":[${events.join(',')}]}`
+    );
+    return data;
   }
 
   // Auth plumbing — délègue à services/http

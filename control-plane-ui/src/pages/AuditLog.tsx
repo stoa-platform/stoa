@@ -18,6 +18,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../contexts/AuthContext';
 import { apiService } from '../services/api';
+import { TransferAuditVerifier } from './TransferAuditVerifier';
 import { CardSkeleton } from '@stoa/shared/components/Skeleton';
 import { StatCard } from '@stoa/shared/components/StatCard';
 import { EmptyState } from '@stoa/shared/components/EmptyState';
@@ -207,7 +208,7 @@ export function AuditLog() {
   const [lastSuccessAt, setLastSuccessAt] = useState<Date | null>(null);
   const [currentInterval, setCurrentInterval] = useState(AUTO_REFRESH_INTERVAL);
 
-  const canExport = hasRole('cpi-admin') || hasRole('tenant-admin');
+  const isAuditAdmin = hasRole('cpi-admin') || hasRole('tenant-admin');
   const tenantId = localStorage.getItem(ACTIVE_TENANT_KEY) || user?.tenant_id || 'default';
 
   const mountedRef = useRef(true);
@@ -336,7 +337,7 @@ export function AuditLog() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          {canExport && (
+          {isAuditAdmin && (
             <div className="relative flex" data-testid="audit-export-split">
               <button
                 onClick={() => handleExport('csv')}
@@ -397,6 +398,8 @@ export function AuditLog() {
           ? `Last refreshed ${formatRelativeTime(lastSuccessAt)}`
           : 'Last refreshed pending'}
       </div>
+
+      {isAuditAdmin && <TransferAuditVerifier key={tenantId} />}
 
       {/* Error banners */}
       {error && (

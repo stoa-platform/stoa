@@ -524,7 +524,7 @@ class MonitoringService:
             trace_ids = [t.trace_id for t in transactions if t.trace_id]
             if trace_ids:
                 child_filters: list[dict] = [{"terms": {"traceId": trace_ids}}]
-                if tenant_id and (trace_id or service_type == "envoy"):
+                if tenant_id:
                     child_filters.append({"term": {"resource.attributes.tenant@id": tenant_id}})
                 child_body = {
                     "query": {

@@ -49,6 +49,18 @@ async def test_trace_filter_keeps_tenant_on_parent_and_child_spans(opensearch: A
     assert TENANT_FILTER in children
 
 
+async def test_regression_child_spans_keep_tenant_without_optional_filters(opensearch: AsyncMock) -> None:
+    hit = {"_id": "span-1", "_source": {"traceId": TRACE_ID, "name": "HTTP GET"}}
+    opensearch.search.side_effect = [{"hits": {"hits": [hit]}}, NO_HITS]
+
+    await MonitoringService(opensearch).list_transactions_from_spans(tenant_id="acme")
+
+    _, child_query = opensearch.search.await_args_list
+    filters = child_query.kwargs["body"]["query"]["bool"]["filter"]
+    assert {"terms": {"traceId": [TRACE_ID]}} in filters
+    assert TENANT_FILTER in filters
+
+
 async def test_default_filters_ignore_unknown_service_and_blank_trace(opensearch: AsyncMock) -> None:
     service = MonitoringService(opensearch)
     await service.list_transactions_from_spans(tenant_id="acme")

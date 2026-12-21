@@ -96,9 +96,23 @@ class ControlPlaneClient:
         resp.raise_for_status()
 
     async def list_gateways(self) -> list[dict[str, Any]]:
-        resp = await self._request("GET", "/v1/admin/gateways")
-        resp.raise_for_status()
-        return resp.json().get("items", [])
+        path = "/v1/admin/gateways"
+        gateways: list[dict[str, Any]] = []
+        page = 1
+        resp = await self._request("GET", path)
+        while True:
+            resp.raise_for_status()
+            data = resp.json()
+            items = data.get("items", [])
+            gateways.extend(items)
+
+            total = data.get("total")
+            page_size = data.get("page_size")
+            if not items or total is None or not page_size or len(gateways) >= total:
+                return gateways
+
+            page += 1
+            resp = await self._request("GET", path, params={"page": page, "page_size": page_size})
 
     async def health_check_gateway(self, gateway_id: str) -> dict[str, Any]:
         resp = await self._request(

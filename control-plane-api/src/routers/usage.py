@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 from ..auth import User, get_current_user
 from ..database import get_db
+from ..repositories.subscription import SubscriptionRepository
 from ..schemas.usage import (
     ActiveSubscription,
     CallStatus,
@@ -51,7 +52,7 @@ _dashboard_cache = TTLCache(default_ttl_seconds=30, max_size=100)
 
 
 @router.get("/me", response_model=UsageSummary)
-async def get_my_usage_summary(current_user: User = Depends(get_current_user)) -> UsageSummary:
+async def get_my_usage_summary(current_user: User = Depends(get_current_user), db=Depends(get_db)) -> UsageSummary:
     """
     Retourne le résumé d'usage pour l'utilisateur connecté.
 
@@ -71,7 +72,8 @@ async def get_my_usage_summary(current_user: User = Depends(get_current_user)) -
     logger.info(f"Fetching usage summary for user={user_id or 'ALL'} tenant={tenant_id}")
 
     try:
-        return await metrics_service.get_usage_summary(user_id, tenant_id)
+        ids = await SubscriptionRepository(db).usage_ids(tenant_id, None if is_admin else current_user.id)
+        return await metrics_service.get_usage_summary(user_id, tenant_id, ids)
     except Exception as e:
         logger.error(f"Failed to fetch usage summary: {e}")
         raise HTTPException(status_code=503, detail="Usage metrics temporarily unavailable")

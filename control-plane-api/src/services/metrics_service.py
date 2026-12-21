@@ -5,6 +5,7 @@ Implements graceful degradation when external services are unavailable.
 """
 import logging
 from datetime import datetime, timedelta
+from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -68,6 +69,7 @@ class MetricsService:
         self,
         user_id: str,
         tenant_id: str,
+        subscription_ids: list[UUID] | None = None,
     ) -> UsageSummary:
         """Get comprehensive usage summary for a user.
 
@@ -94,6 +96,25 @@ class MetricsService:
         # Fallback to empty if no data
         if not daily_calls:
             daily_calls = self._generate_empty_daily_calls(7)
+
+        if subscription_ids:
+            try:
+                buckets = await self._loki.rest_counts(tenant_id, subscription_ids)
+            except Exception as exc:
+                logger.warning("REST usage unavailable (%s)", type(exc).__name__)
+            else:
+                for stats, days in ((today_stats, 1), (week_stats, 7), (month_stats, 30)):
+                    for _, ok, errors in buckets[-days:]:
+                        stats.total_calls += ok + errors
+                        stats.success_count += ok
+                        stats.error_count += errors
+                    if stats.total_calls:
+                        stats.success_rate = round(100 * stats.success_count / stats.total_calls, 1)
+                daily = {point.date: point.calls for point in daily_calls}
+                daily_calls = [
+                    DailyCallStat(date=date, calls=daily.get(date, 0) + ok + errors)
+                    for date, ok, errors in buckets[-7:]
+                ]
 
         return UsageSummary(
             tenant_id=tenant_id,

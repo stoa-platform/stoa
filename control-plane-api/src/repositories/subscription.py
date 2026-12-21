@@ -33,6 +33,13 @@ class SubscriptionRepository:
         result = await self.session.execute(select(Subscription).where(Subscription.api_key_hash == api_key_hash))
         return result.scalar_one_or_none()
 
+    async def usage_ids(self, tenant_id: str, subscriber_id: str | None) -> list[UUID]:
+        """Keep historical attribution after revocation. None denotes tenant-wide admin scope."""
+        query = select(Subscription.id).where(Subscription.tenant_id == tenant_id)
+        if subscriber_id is not None:
+            query = query.where(Subscription.subscriber_id == subscriber_id)
+        return list(await self.session.scalars(query))
+
     async def list_live_by_application(self, app: PortalApplication, limit: int) -> list[Subscription]:
         """List active, unexpired subscriptions of the application owner in its tenant."""
         result = await self.session.execute(

@@ -63,6 +63,8 @@ def validate_uac(uac_file: str, schema_file: str | None = None) -> tuple[bool, s
 
     if not uac_path.exists():
         return False, f"File not found: {uac_file}"
+    if not uac_path.is_file():
+        return False, f"Not a file: {uac_file}"
 
     # Find schema
     if schema_file:
@@ -72,11 +74,15 @@ def validate_uac(uac_file: str, schema_file: str | None = None) -> tuple[bool, s
 
     if not schema_path.exists():
         return False, f"Schema not found: {schema_path}"
+    if not schema_path.is_file():
+        return False, f"Schema is not a file: {schema_path}"
 
     # Load schema
     try:
         with open(schema_path, "r", encoding="utf-8") as f:
             schema = json.load(f)
+    except OSError as e:
+        return False, f"Cannot read schema: {e}"
     except json.JSONDecodeError as e:
         return False, f"Invalid JSON schema: {e}"
 
@@ -84,6 +90,8 @@ def validate_uac(uac_file: str, schema_file: str | None = None) -> tuple[bool, s
     try:
         with open(uac_path, "r", encoding="utf-8") as f:
             uac = yaml.safe_load(f)
+    except OSError as e:
+        return False, f"Cannot read file: {e}"
     except yaml.YAMLError as e:
         return False, f"Invalid YAML: {e}"
 

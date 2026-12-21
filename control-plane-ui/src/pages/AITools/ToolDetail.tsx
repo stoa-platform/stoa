@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -27,11 +27,15 @@ export function ToolDetail() {
   const [usage, setUsage] = useState<ToolUsageSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const copyAttempt = useRef(0);
   const [activeTab, setActiveTab] = useState<TabType>('overview');
 
   // Load data
   useEffect(() => {
     let cancelled = false;
+    copyAttempt.current++;
+    setCopyFailed(false);
 
     async function loadTool() {
       if (!toolName) return;
@@ -122,6 +126,17 @@ export function ToolDetail() {
       </div>
     );
   }
+
+  const copySchema = async () => {
+    const attempt = ++copyAttempt.current;
+    try {
+      if (typeof navigator.clipboard?.writeText !== 'function') return setCopyFailed(true);
+      await navigator.clipboard.writeText(JSON.stringify(tool.inputSchema, null, 2));
+      if (attempt === copyAttempt.current) setCopyFailed(false);
+    } catch {
+      if (attempt === copyAttempt.current) setCopyFailed(true);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -251,15 +266,18 @@ export function ToolDetail() {
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-medium text-neutral-900 dark:text-white">JSON Schema</h3>
               <button
-                onClick={() =>
-                  navigator.clipboard.writeText(JSON.stringify(tool.inputSchema, null, 2))
-                }
+                onClick={copySchema}
                 className="flex items-center gap-1 px-3 py-1.5 text-sm text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors"
               >
                 <Code className="h-4 w-4" />
                 Copy JSON
               </button>
             </div>
+            {copyFailed && (
+              <p role="alert" className="text-sm text-red-700 dark:text-red-400">
+                Could not copy the schema to the clipboard. Select and copy the JSON below manually.
+              </p>
+            )}
             <SchemaJsonViewer schema={tool.inputSchema} />
           </div>
         )}

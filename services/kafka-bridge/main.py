@@ -254,8 +254,16 @@ async def publish_snapshot(snapshot: ErrorSnapshotInput):
         },
 
         "routing": {
-            "api_name": snapshot.routing.api_name if snapshot.routing else snapshot.api_name,
-            "api_version": snapshot.routing.api_version if snapshot.routing else snapshot.api_version,
+            "api_name": (
+                snapshot.routing.api_name
+                if snapshot.routing and snapshot.routing.api_name is not None
+                else snapshot.api_name
+            ),
+            "api_version": (
+                snapshot.routing.api_version
+                if snapshot.routing and snapshot.routing.api_version is not None
+                else snapshot.api_version
+            ),
             "route": snapshot.routing.route if snapshot.routing else None,
             "backend_url": snapshot.routing.backend_url if snapshot.routing else None,
         },

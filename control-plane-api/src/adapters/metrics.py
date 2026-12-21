@@ -11,6 +11,7 @@ Metrics:
     stoa_adapter_health_check_latency   Histogram(gateway_type)
 """
 
+import asyncio
 import logging
 import time
 from collections.abc import Awaitable
@@ -143,6 +144,9 @@ class InstrumentedAdapter(GatewayAdapterInterface):
                 status = "timeout"
                 span.set_attribute("adapter.error", "timeout")
                 span.set_status(trace.StatusCode.ERROR, "timeout")
+                raise
+            except asyncio.CancelledError:
+                status = "error"
                 raise
             except Exception as exc:
                 status = "error"

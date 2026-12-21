@@ -78,6 +78,7 @@ export function ExecutionViewDashboard() {
   const [modalOpen, setModalOpen] = useState(false);
 
   const latestRequest = useRef(0);
+  const latestDetailRequest = useRef(0);
   const pageSize = 20;
 
   const fetchExecutions = useCallback(async () => {
@@ -132,13 +133,16 @@ export function ExecutionViewDashboard() {
 
   const handleRowClick = async (execution: ExecutionSummary) => {
     if (!tenantId) return;
+    const requestId = ++latestDetailRequest.current;
     try {
       const { data: detail } = await apiService.get<ExecutionDetail>(
         `/v1/tenants/${tenantId}/executions/${execution.id}`
       );
+      if (requestId !== latestDetailRequest.current) return;
       setSelectedExecution(detail);
       setModalOpen(true);
     } catch {
+      if (requestId !== latestDetailRequest.current) return;
       // Silently fail — user can retry
     }
   };
@@ -332,6 +336,7 @@ export function ExecutionViewDashboard() {
         <ExecutionDetailModal
           execution={selectedExecution}
           onClose={() => {
+            latestDetailRequest.current++;
             setModalOpen(false);
             setSelectedExecution(null);
           }}

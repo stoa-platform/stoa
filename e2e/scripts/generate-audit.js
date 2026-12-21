@@ -151,7 +151,7 @@ function collectResults(suite, failedTests, featureCoverage) {
   for (const spec of suite.specs || []) {
     for (const test of spec.tests || []) {
       const status = test.status || test.expectedStatus;
-      if (status === 'expected' || status === 'passed') {
+      if (status === 'expected' || status === 'passed' || status === 'flaky') {
         featureCoverage[featureName].passed++;
       } else if (status === 'unexpected' || status === 'failed') {
         featureCoverage[featureName].failed++;

@@ -273,6 +273,7 @@ class McpStdioClient:
         self._label = label
         self._timeout = timeout
         self._next_id = 1
+        self._read_buffer = bytearray()
         self._proc: subprocess.Popen[bytes] | None = None
 
     def __enter__(self) -> McpStdioClient:
@@ -283,8 +284,10 @@ class McpStdioClient:
             "LC_ALL": "C",
         }
         try:
+            self._read_buffer.clear()
             self._proc = subprocess.Popen(
                 [self._stoactl_bin, "relay", "connect", "--socket", self._socket_path],
+                bufsize=0,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -329,30 +332,55 @@ class McpStdioClient:
         assert self._proc is not None and self._proc.stdin is not None
         line = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
         try:
-            self._proc.stdin.write(line)
-            self._proc.stdin.flush()
+            fd = self._proc.stdin.fileno()
+            pending = memoryview(line)
+            while pending:
+                written = os.write(fd, pending)
+                if not written:
+                    raise BrokenPipeError
+                pending = pending[written:]
         except OSError:
             rc = self._proc.poll()
             raise SmokeError(
                 f"{self._label} : écriture stdio interrompue (code sous-processus={rc})."
             ) from None
 
-    def _read_message(self, deadline: float) -> dict[str, Any]:
+    def _read_line(self, deadline: float) -> bytearray:
         assert self._proc is not None and self._proc.stdout is not None
         fd = self._proc.stdout.fileno()
+        buffer = self._read_buffer
+        start = 0
         while True:
+            # One pipe read can contain both a notification and its following response.
+            end = buffer.find(b"\n", start)
+            if end != -1:
+                line = buffer[:end]
+                del buffer[: end + 1]
+                return line
+
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise SmokeError(f"{self._label} : délai dépassé en attente de réponse JSON-RPC.")
             ready, _, _ = select.select([fd], [], [], remaining)
             if not ready:
                 raise SmokeError(f"{self._label} : délai dépassé en attente de réponse JSON-RPC.")
-            raw = self._proc.stdout.readline()
-            if not raw:
-                rc = self._proc.poll()
-                raise SmokeError(
-                    f"{self._label} : fin de flux stdio inattendue (code sous-processus={rc})."
-                )
+            chunk = os.read(fd, 65536)
+            if chunk:
+                start = len(buffer)
+                buffer.extend(chunk)
+                continue
+            if buffer:
+                # Like readline(), return a final unterminated line at EOF.
+                self._read_buffer = bytearray()
+                return buffer
+            rc = self._proc.poll()
+            raise SmokeError(
+                f"{self._label} : fin de flux stdio inattendue (code sous-processus={rc})."
+            )
+
+    def _read_message(self, deadline: float) -> dict[str, Any]:
+        while True:
+            raw = self._read_line(deadline)
             text = raw.decode("utf-8", errors="replace").strip()
             if not text:
                 continue

@@ -87,8 +87,8 @@ check_config() {
           or .environment.STOA_CONTROL_PLANE_URL != $dev.environment.STOA_CONTROL_PLANE_URL)
         or $staging.environment.STOA_INSTANCE_NAME != "stoa-gateway-staging" then
         error("Both gateways must self-register with the API using the configured key")
-      elif any($services["control-plane-api", "db-migrate"]; .environment.STOA_DB_SEED_PROFILE != "none") then
-        error("The API and db-migrate must both receive the none seed profile")
+      elif any($services["control-plane-api", "db-migrate"]; .environment.STOA_DB_SEED_PROFILE != "full") then
+        error("The API and db-migrate must both receive the full seed profile")
       else true end
   ' >/dev/null
 }
@@ -100,8 +100,9 @@ if ! grep -Fxq 'PORT_GATEWAY_STAGING=8084' .env.example ||
 fi
 
 render_config GATEWAY_API_KEY="$registration_probe" | check_config 8081 8084 "$registration_probe"
+# Host port overrides apply, but the demo always enables the 057 and 075 seeds.
 render_config GATEWAY_API_KEY="$alternate_registration_probe" PORT_GATEWAY=18081 PORT_GATEWAY_STAGING=18084 \
-  STOA_DB_SEED_PROFILE=full | check_config 18081 18084 "$alternate_registration_probe"
+  STOA_DB_SEED_PROFILE=none | check_config 18081 18084 "$alternate_registration_probe"
 
 if missing_key=$(render_config GATEWAY_API_KEY= 2>&1) ||
    [[ $missing_key != *'GATEWAY_API_KEY is required'* ]]; then

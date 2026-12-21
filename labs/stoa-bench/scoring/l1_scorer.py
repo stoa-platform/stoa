@@ -128,7 +128,7 @@ def score_l1(
         dict with l1a_core_score, l1b_ai_score, composite_score,
         dimensions detail, and weak_spots.
     """
-    features_set = set(features) if features else None
+    features_set = set(features) if features is not None else None
 
     results: list[DimensionResult] = []
 

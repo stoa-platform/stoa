@@ -75,3 +75,15 @@ def install_log_redaction() -> None:
     for target in loggers:
         if not any(isinstance(existing, SecretRedactionFilter) for existing in target.filters):
             target.addFilter(redactor)
+
+    previous = logging.getLogRecordFactory()
+    if getattr(previous, "_stoa_redacting", False):
+        return
+
+    def factory(*args, **kwargs):
+        record = previous(*args, **kwargs)
+        redactor.filter(record)
+        return record
+
+    factory._stoa_redacting = True  # type: ignore[attr-defined]
+    logging.setLogRecordFactory(factory)

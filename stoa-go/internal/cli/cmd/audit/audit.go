@@ -43,7 +43,7 @@ Examples:
   stoactl audit export --tenant acme --since 7d --action api_call`,
 	}
 
-	cmd.AddCommand(newExportCmd())
+	cmd.AddCommand(newExportCmd(), newVerifyTransferCmd())
 
 	return cmd
 }

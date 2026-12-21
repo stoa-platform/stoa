@@ -24,6 +24,9 @@ const ALLOWED_PROTOCOLS = ['https:', 'http:'];
 /** Allowed same-origin paths for observability embeds. */
 const ALLOWED_RELATIVE_PREFIXES = ['/grafana/', '/prometheus/'];
 
+/** Synthetic base origin used to normalize relative embed URLs and dot segments (CAB-3220). */
+const RELATIVE_BASE_ORIGIN = 'http://embed.invalid';
+
 /** Validate that a URL is safe to embed in an iframe (no open redirect). */
 export function isAllowedEmbedUrl(url: string): boolean {
   try {
@@ -33,6 +36,13 @@ export function isAllowedEmbedUrl(url: string): boolean {
       (host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`)
     );
   } catch {
-    return ALLOWED_RELATIVE_PREFIXES.some((prefix) => url.startsWith(prefix));
+    if (!url.startsWith('/') || url.startsWith('//')) return false;
+    try {
+      const resolved = new URL(url, RELATIVE_BASE_ORIGIN);
+      if (resolved.origin !== RELATIVE_BASE_ORIGIN) return false;
+      return ALLOWED_RELATIVE_PREFIXES.some((prefix) => resolved.pathname.startsWith(prefix));
+    } catch {
+      return false;
+    }
   }
 }

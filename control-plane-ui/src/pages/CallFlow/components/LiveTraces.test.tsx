@@ -59,6 +59,8 @@ const errorTrace: TraceEntry = {
   ],
 };
 
+const envoyTrace: TraceEntry = { ...mockTrace, id: 'trace-ABC', route: '/orders', mode: 'envoy' };
+
 describe('LiveTraces', () => {
   it('renders empty state when no traces', () => {
     render(<LiveTraces traces={[]} />);
@@ -73,7 +75,39 @@ describe('LiveTraces', () => {
     ).toHaveAccessibleName('View trace GET /api/customers');
     expect(screen.getByText('45ms')).toBeInTheDocument();
     expect(screen.getByText('200')).toBeInTheDocument();
-    expect(screen.getByText('Gateway')).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'Gateway' })).toBeVisible();
+  });
+
+  it('finds an Envoy trace by part of its ID regardless of case', () => {
+    render(<LiveTraces traces={[mockTrace, envoyTrace]} />);
+    fireEvent.change(screen.getByRole('searchbox', { name: /trace id or route/i }), {
+      target: { value: 'Ab' },
+    });
+
+    expect(screen.getByRole('cell', { name: 'Envoy' })).toBeVisible();
+    expect(screen.queryByText('GET /api/customers')).not.toBeInTheDocument();
+  });
+
+  it('filters by mode and restores all traces when Tous is selected', () => {
+    render(<LiveTraces traces={[mockTrace, envoyTrace]} />);
+    const mode = screen.getByRole('combobox', { name: /mode/i });
+    expect(screen.getByRole('option', { name: 'Tous' })).toHaveValue('');
+    fireEvent.change(mode, { target: { value: 'envoy' } });
+    expect(screen.getByText('GET /orders')).toBeVisible();
+    expect(screen.queryByText('GET /api/customers')).not.toBeInTheDocument();
+
+    fireEvent.change(mode, { target: { value: '' } });
+    expect(screen.getByText('GET /api/customers')).toBeVisible();
+    expect(screen.getByText('GET /orders')).toBeVisible();
+  });
+
+  it('keeps the filters available when no traces match', () => {
+    render(<LiveTraces traces={[mockTrace]} />);
+    const search = screen.getByRole('searchbox');
+    fireEvent.change(search, { target: { value: 'unmatched' } });
+    expect(screen.getByRole('status')).toHaveTextContent('No matching traces');
+    fireEvent.change(search, { target: { value: '' } });
+    expect(screen.getByText('GET /api/customers')).toBeVisible();
   });
 
   it('highlights 5xx server errors with red background', () => {

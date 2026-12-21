@@ -19,11 +19,14 @@ from dataclasses import dataclass, field
 
 import httpx
 
-PUSHGATEWAY_URL = os.environ.get(
-    "PUSHGATEWAY_URL", "http://pushgateway.monitoring.svc:9091"
-)
+PUSHGATEWAY_URL = os.environ.get("PUSHGATEWAY_URL", "http://pushgateway.monitoring.svc:9091")
 PUSHGATEWAY_AUTH = os.environ.get("PUSHGATEWAY_AUTH", "")
 ARENA_INSTANCE = os.environ.get("ARENA_INSTANCE", "k8s")
+
+
+def _escape_label_value(value: str) -> str:
+    """Escape a Prometheus label value per the text exposition format."""
+    return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
 @dataclass
@@ -70,7 +73,9 @@ class MetricsPusher:
                 seen_help.add(m.name)
 
             if m.labels:
-                label_str = ",".join(f'{k}="{v}"' for k, v in sorted(m.labels.items()))
+                label_str = ",".join(
+                    f'{k}="{_escape_label_value(v)}"' for k, v in sorted(m.labels.items())
+                )
                 lines.append(f"{m.name}{{{label_str}}} {m.value}")
             else:
                 lines.append(f"{m.name} {m.value}")
@@ -93,6 +98,7 @@ class MetricsPusher:
 
         body = self.render()
         import sys
+
         try:
             resp = httpx.put(
                 url,

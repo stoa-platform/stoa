@@ -47,6 +47,7 @@ async def on_gwb_create(
     name: str,
     namespace: str,
     patch: kopf.Patch,
+    status: dict | None = None,
     **_kwargs: object,
 ) -> dict:
     """Create deployment in CP API when a GatewayBinding is created."""
@@ -80,7 +81,7 @@ async def on_gwb_create(
         msg = log_failure(logger.error, "GWB create", exc)
         patch.status["syncStatus"] = "error"
         patch.status["syncError"] = msg
-        patch.status["syncAttempts"] = (patch.status.get("syncAttempts") or 0) + 1
+        patch.status["syncAttempts"] = ((status or {}).get("syncAttempts") or 0) + 1
         patch.status["lastSyncAttempt"] = datetime.now(UTC).isoformat()
         record_reconciliation("gwb", "create", "error", time.monotonic() - start)
         raise kopf.TemporaryError(msg, delay=30) from None

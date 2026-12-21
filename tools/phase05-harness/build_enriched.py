@@ -162,6 +162,7 @@ def build_per_op(spec: dict[str, Any], tenant: str = "demo", api_id: str | None 
     info = spec.get("info") or {}
     api_name = api_id or (info.get("title", "api").lower().replace(" ", "-"))
     tools: list[dict[str, Any]] = []
+    seen: set[str] = set()
     for path in sorted((spec.get("paths") or {}).keys()):
         path_item = spec["paths"][path] or {}
         for method in HTTP_METHODS:
@@ -169,7 +170,11 @@ def build_per_op(spec: dict[str, Any], tenant: str = "demo", api_id: str | None 
             if not isinstance(op, dict):
                 continue
             raw_id = op.get("operationId") or sanitize_op_id(method, path)
-            op_id = re.sub(r"[^A-Za-z0-9_]", "_", raw_id)
+            base_id = re.sub(r"[^A-Za-z0-9_]", "_", raw_id)
+            op_id, i = base_id, 2
+            while op_id in seen:
+                op_id, i = f"{base_id}_{i}", i + 1
+            seen.add(op_id)
             params_schema = _merge_param_schema(op)
             tools.append(
                 {

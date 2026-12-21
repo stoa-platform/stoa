@@ -4,7 +4,7 @@
  * View MCP Server details and manage subscription with per-tool access control.
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -33,6 +33,8 @@ import { mcpServersService } from '../../services/mcpServers';
 import { UsageStats } from '../../components/tools/UsageStats';
 import type { MCPServer, MCPServerSubscription } from '../../types';
 
+type CopyTarget = 'key' | 'claude' | 'desktop';
+
 export function ServerDetailPage() {
   const { serverId } = useParams<{ serverId: string }>();
   const { user, isAuthenticated, accessToken } = useAuth();
@@ -44,8 +46,14 @@ export function ServerDetailPage() {
   const [isSubscribing, setIsSubscribing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [newApiKey, setNewApiKey] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const [copiedConfig, setCopiedConfig] = useState<string | null>(null);
+  const [copyStatus, setCopyStatus] = useState<CopyTarget | 'error' | null>(null);
+  const copyAttempt = useRef(0);
+  const copied = copyStatus === 'key';
+
+  useEffect(() => {
+    copyAttempt.current++;
+    setCopyStatus(null);
+  }, [serverId, server, subscription]);
 
   // Load server and subscription
   useEffect(() => {
@@ -137,19 +145,21 @@ export function ServerDetailPage() {
     }
   };
 
-  // Copy API key
-  const copyApiKey = async () => {
-    if (!newApiKey) return;
-    await navigator.clipboard.writeText(newApiKey);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  // Copy config to clipboard
-  const copyConfig = async (configType: string, content: string) => {
-    await navigator.clipboard.writeText(content);
-    setCopiedConfig(configType);
-    setTimeout(() => setCopiedConfig(null), 2000);
+  const copyToClipboard = async (target: CopyTarget, content: string) => {
+    const attempt = ++copyAttempt.current;
+    if (copyStatus !== 'error') setCopyStatus(null);
+    try {
+      const clipboard = navigator.clipboard;
+      if (typeof clipboard?.writeText !== 'function') return setCopyStatus('error');
+      await clipboard.writeText(content);
+      if (attempt !== copyAttempt.current) return;
+      setCopyStatus(target);
+      setTimeout(() => {
+        if (attempt === copyAttempt.current) setCopyStatus(null);
+      }, 2000);
+    } catch {
+      if (attempt === copyAttempt.current) setCopyStatus('error');
+    }
   };
 
   // Generate Claude.ai MCP config (SSE transport for web)
@@ -329,6 +339,11 @@ export function ServerDetailPage() {
       {/* New API Key Alert with Claude.ai Configuration */}
       {newApiKey && (
         <div className="space-y-4">
+          {copyStatus === 'error' && (
+            <p role="alert" className="text-sm text-red-700 dark:text-red-400">
+              Could not copy to the clipboard. Please copy manually.
+            </p>
+          )}
           {/* API Key Section */}
           <div className="bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg p-6">
             <div className="flex items-start gap-3">
@@ -345,7 +360,7 @@ export function ServerDetailPage() {
                     {newApiKey}
                   </code>
                   <button
-                    onClick={copyApiKey}
+                    onClick={() => copyToClipboard('key', newApiKey)}
                     className="p-2 bg-green-100 hover:bg-green-200 rounded text-green-700 transition-colors"
                     title="Copy API key"
                   >
@@ -377,19 +392,19 @@ export function ServerDetailPage() {
                     </span>
                     <button
                       onClick={() =>
-                        copyConfig(
+                        copyToClipboard(
                           'claude',
                           JSON.stringify(generateClaudeConfig(newApiKey), null, 2)
                         )
                       }
                       className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-700"
                     >
-                      {copiedConfig === 'claude' ? (
+                      {copyStatus === 'claude' ? (
                         <Check className="h-3 w-3" />
                       ) : (
                         <Copy className="h-3 w-3" />
                       )}
-                      {copiedConfig === 'claude' ? 'Copied!' : 'Copy'}
+                      {copyStatus === 'claude' ? 'Copied!' : 'Copy'}
                     </button>
                   </div>
                   <pre className="bg-neutral-900 text-green-400 p-4 rounded-lg text-xs overflow-x-auto">
@@ -418,19 +433,19 @@ export function ServerDetailPage() {
                     </span>
                     <button
                       onClick={() =>
-                        copyConfig(
+                        copyToClipboard(
                           'desktop',
                           JSON.stringify(generateDesktopConfig(newApiKey), null, 2)
                         )
                       }
                       className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-700"
                     >
-                      {copiedConfig === 'desktop' ? (
+                      {copyStatus === 'desktop' ? (
                         <Check className="h-3 w-3" />
                       ) : (
                         <Copy className="h-3 w-3" />
                       )}
-                      {copiedConfig === 'desktop' ? 'Copied!' : 'Copy'}
+                      {copyStatus === 'desktop' ? 'Copied!' : 'Copy'}
                     </button>
                   </div>
                   <pre className="bg-neutral-900 text-green-400 p-4 rounded-lg text-xs overflow-x-auto">

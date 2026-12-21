@@ -58,10 +58,10 @@ check() {
 
     if [ "$actual" = "$expected" ]; then
         echo -e "  ${GREEN}✓ PASS${NC} — $description (HTTP $actual)"
-        ((passed++))
+        passed=$((passed + 1))
     else
         echo -e "  ${RED}✗ FAIL${NC} — $description (expected $expected, got $actual)"
-        ((failed++))
+        failed=$((failed + 1))
     fi
 }
 
@@ -79,7 +79,7 @@ wait_for_service() {
         fi
         printf "."
         sleep 2
-        ((i++))
+        i=$((i + 1))
     done
     echo -e " ${RED}TIMEOUT${NC}"
     return 1

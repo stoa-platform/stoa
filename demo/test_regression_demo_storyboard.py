@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import re
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -47,7 +48,12 @@ def _validate_scenes(scenes: list[list[str]]) -> None:
         assert len(row) == len(COLUMNS), f"Invalid column count in scene {index}"
         start, end, visual, action, narration, proof, selected = map(str.strip, row)
         assert visual and action and narration, f"Incomplete scene {index}"
-        evidence = proof.casefold().removeprefix("à revoir avant capture").strip(" —-:.")
+        evidence = (
+            unicodedata.normalize("NFC", proof)
+            .casefold()
+            .removeprefix("à revoir avant capture")
+            .strip(" —-:.")
+        )
         assert evidence and evidence != "à vérifier", f"Missing proof in scene {index}"
         assert selected in {"Oui", "Non"}, f"Invalid excerpt flag in scene {index}"
         assert start.isdecimal() and end.isdecimal(), f"Invalid timing in scene {index}"
@@ -83,3 +89,18 @@ def test_regression_demo_storyboard() -> None:
 
     _validate_scenes(scenes)
     assert script.read_bytes() == original
+
+
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+@pytest.mark.parametrize("placeholder", ["À vérifier", "À revoir avant capture"])
+def test_regression_missing_proof_unicode_normalization(form: str, placeholder: str) -> None:
+    scenes = _read_scenes()
+    scenes[1][COLUMNS.index("Preuve à vérifier")] = unicodedata.normalize(form, placeholder)
+    with pytest.raises(AssertionError, match="Missing proof in scene 2"):
+        _validate_scenes(scenes)
+
+
+def test_storyboard_accepts_concrete_proof() -> None:
+    scenes = _read_scenes()
+    scenes[1][COLUMNS.index("Preuve à vérifier")] = "Fiche Stocks — 3 lampes L-42 disponibles."
+    _validate_scenes(scenes)

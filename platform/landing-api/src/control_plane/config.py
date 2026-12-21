@@ -40,11 +40,17 @@ class Settings(BaseSettings):
     bootstrap_admin_tenant: str = "platform"
 
     @property
+    def _db_host_for_url(self) -> str:
+        if ":" in self.db_host and not self.db_host.startswith("["):
+            return f"[{self.db_host}]"
+        return self.db_host
+
+    @property
     def database_url(self) -> str:
         """Construct async database URL."""
         return (
             f"postgresql+asyncpg://{self.db_user}:{self.db_password}"
-            f"@{self.db_host}:{self.db_port}/{self.db_name}"
+            f"@{self._db_host_for_url}:{self.db_port}/{self.db_name}"
         )
 
     @property
@@ -52,7 +58,7 @@ class Settings(BaseSettings):
         """Construct sync database URL for Alembic migrations."""
         return (
             f"postgresql://{self.db_user}:{self.db_password}"
-            f"@{self.db_host}:{self.db_port}/{self.db_name}"
+            f"@{self._db_host_for_url}:{self.db_port}/{self.db_name}"
         )
 
 

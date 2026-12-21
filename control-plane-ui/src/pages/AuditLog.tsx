@@ -198,6 +198,7 @@ export function AuditLog() {
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [filters, setFilters] = useState<AuditFilters>({});
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showFilters, setShowFilters] = useState(false);
@@ -298,8 +299,9 @@ export function AuditLog() {
       a.download = `audit-log-${tenantId}-${new Date().toISOString().slice(0, 10)}.${format}`;
       a.click();
       URL.revokeObjectURL(url);
+      setExportError(null);
     } catch {
-      setError(`Failed to export as ${format.toUpperCase()}`);
+      setExportError(`Failed to export as ${format.toUpperCase()}`);
     } finally {
       setExporting(false);
     }
@@ -396,7 +398,7 @@ export function AuditLog() {
           : 'Last refreshed pending'}
       </div>
 
-      {/* Error banner */}
+      {/* Error banners */}
       {error && (
         <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 px-4 py-3 rounded-lg flex items-center justify-between">
           <div className="text-sm">
@@ -404,7 +406,27 @@ export function AuditLog() {
             <div>{error}</div>
           </div>
           <button
+            type="button"
+            aria-label="Dismiss refresh error"
             onClick={() => setError(null)}
+            className="text-red-500 hover:text-red-700 dark:hover:text-red-300"
+          >
+            &times;
+          </button>
+        </div>
+      )}
+
+      {exportError && (
+        <div
+          role="alert"
+          data-testid="audit-export-error"
+          className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 px-4 py-3 rounded-lg flex items-center justify-between"
+        >
+          <div className="text-sm">{exportError}</div>
+          <button
+            type="button"
+            aria-label="Dismiss export error"
+            onClick={() => setExportError(null)}
             className="text-red-500 hover:text-red-700 dark:hover:text-red-300"
           >
             &times;

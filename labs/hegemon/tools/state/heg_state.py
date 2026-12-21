@@ -196,10 +196,20 @@ def _hostname() -> str:
     return platform.node()
 
 
+class _Row(sqlite3.Row):
+    """sqlite3.Row subclass supporting dict-like .get(key, default)."""
+
+    def get(self, key, default=None):
+        try:
+            return self[key]
+        except (IndexError, KeyError):
+            return default
+
+
 def _connect() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH), timeout=15)
-    conn.row_factory = sqlite3.Row
+    conn.row_factory = _Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=10000")
     # Always run schema — all statements use IF NOT EXISTS so this is

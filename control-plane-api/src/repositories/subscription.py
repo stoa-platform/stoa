@@ -5,7 +5,10 @@ from uuid import UUID
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
+from src.models.consumer import Consumer
+from src.models.plan import Plan
 from src.models.portal_application import PortalApplication
 from src.models.subscription import Subscription, SubscriptionStatus
 
@@ -151,6 +154,47 @@ class SubscriptionRepository:
         subscriptions = result.scalars().all()
 
         return list(subscriptions), total
+
+    async def list_for_entitlements(self, tenant_id: str, api_id: str) -> list[Subscription]:
+        """Include every status and application, without the list endpoint's page limit."""
+        query = (
+            select(Subscription)
+            .options(
+                load_only(
+                    Subscription.id,
+                    Subscription.application_id,
+                    Subscription.environment,
+                    Subscription.status,
+                    Subscription.expires_at,
+                    Subscription.revoked_at,
+                    Subscription.plan_id,
+                    Subscription.consumer_id,
+                )
+            )
+            .where(Subscription.tenant_id == tenant_id, Subscription.api_id == api_id)
+            .order_by(Subscription.id)
+        )
+        return list(await self.session.scalars(query))
+
+    async def get_entitlement_plans(self, tenant_id: str, plan_ids: set[UUID]) -> dict[UUID, Plan]:
+        if not plan_ids:
+            return {}
+        query = (
+            select(Plan)
+            .options(load_only(Plan.id, Plan.name, Plan.status, Plan.daily_request_limit, Plan.monthly_request_limit))
+            .where(Plan.tenant_id == tenant_id, Plan.id.in_(plan_ids))
+        )
+        return {plan.id: plan for plan in await self.session.scalars(query)}
+
+    async def get_entitlement_consumers(self, tenant_id: str, consumer_ids: set[UUID]) -> dict[UUID, Consumer]:
+        if not consumer_ids:
+            return {}
+        query = (
+            select(Consumer)
+            .options(load_only(Consumer.id, Consumer.status))
+            .where(Consumer.tenant_id == tenant_id, Consumer.id.in_(consumer_ids))
+        )
+        return {consumer.id: consumer for consumer in await self.session.scalars(query)}
 
     async def list_by_api(
         self, api_id: str, tenant_id: str, status: SubscriptionStatus | None = None, page: int = 1, page_size: int = 20

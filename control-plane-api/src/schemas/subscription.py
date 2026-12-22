@@ -1,6 +1,6 @@
 """Pydantic schemas for subscription endpoints"""
 
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Literal
 from uuid import UUID
@@ -17,6 +17,60 @@ class SubscriptionStatusEnum(StrEnum):
     REVOKED = "revoked"
     EXPIRED = "expired"
     REJECTED = "rejected"
+
+
+class EnvoyEntitlementReason(StrEnum):
+    ALLOWED = "allowed"
+    RESOURCE_NOT_FOUND = "resource_not_found"
+    TENANT_INACTIVE = "tenant_inactive"
+    NO_SUBSCRIPTION = "no_subscription"
+    SUBSCRIPTION_PENDING = "subscription_pending"
+    SUBSCRIPTION_SUSPENDED = "subscription_suspended"
+    SUBSCRIPTION_REVOKED = "subscription_revoked"
+    SUBSCRIPTION_EXPIRED = "subscription_expired"
+    SUBSCRIPTION_REJECTED = "subscription_rejected"
+    PLAN_UNAVAILABLE = "plan_unavailable"
+    CONSUMER_UNAVAILABLE = "consumer_unavailable"
+    DAILY_QUOTA_EXCEEDED = "daily_quota_exceeded"
+    MONTHLY_QUOTA_EXCEEDED = "monthly_quota_exceeded"
+    QUOTA_UNAVAILABLE = "quota_unavailable"
+    NO_ELIGIBLE_SUBSCRIPTION = "no_eligible_subscription"
+    RESOLUTION_UNAVAILABLE = "resolution_unavailable"
+
+
+class EnvoyQuotaState(BaseModel):
+    daily_request_limit: int | None
+    monthly_request_limit: int | None
+    request_count_daily: int = Field(ge=0)
+    request_count_monthly: int = Field(ge=0)
+    remaining_daily: int | None = Field(ge=0)
+    remaining_monthly: int | None = Field(ge=0)
+    period_start_daily: date
+    period_start_monthly: date
+
+
+class EnvoySubscriptionEntitlement(BaseModel):
+    subscription_id: UUID
+    application_id: str
+    consumer_id: UUID | None
+    environment: str | None
+    status: SubscriptionStatusEnum
+    expires_at: datetime | None
+    plan_id: UUID | None
+    plan_name: str | None
+    allowed: bool
+    reason: EnvoyEntitlementReason
+    quota: EnvoyQuotaState | None
+
+
+class EnvoyEntitlementsResponse(BaseModel):
+    """Callers must match the individual application and environment before granting access."""
+
+    tenant_id: str
+    api_id: str
+    allowed: bool
+    reason: EnvoyEntitlementReason
+    entitlements: list[EnvoySubscriptionEntitlement] = Field(default_factory=list)
 
 
 class ProvisioningStatusEnum(StrEnum):
@@ -200,7 +254,10 @@ class KeyRotationRequest(BaseModel):
     """Schema for requesting API key rotation"""
 
     grace_period_hours: int = Field(
-        default=24, ge=1, le=168, description="Number of hours the old key remains valid (1-168)"  # Max 7 days
+        default=24,
+        ge=1,
+        le=168,
+        description="Number of hours the old key remains valid (1-168)",  # Max 7 days
     )
 
     model_config = ConfigDict(json_schema_extra={"example": {"grace_period_hours": 24}})

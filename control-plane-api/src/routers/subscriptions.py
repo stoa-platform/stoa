@@ -7,7 +7,7 @@ import uuid as uuid_mod
 from typing import cast
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +26,8 @@ from ..schemas.subscription import (
     BulkActionFailure,
     BulkActionResult,
     BulkSubscriptionAction,
+    EnvoyEntitlementReason,
+    EnvoyEntitlementsResponse,
     KeyRotationRequest,
     KeyRotationResponse,
     SubscriptionApprove,
@@ -44,6 +46,7 @@ from ..schemas.subscription import (
 )
 from ..services.api_key import APIKeyService
 from ..services.email import email_service
+from ..services.envoy_entitlements import EntitlementResolutionUnavailable, EnvoyEntitlementsService
 from ..services.kafka_service import Topics, kafka_service
 from ..services.provisioning_service import (
     DEMO_API,
@@ -716,6 +719,34 @@ async def list_tenant_subscriptions(
         page_size=page_size,
         total_pages=math.ceil(total / page_size) if total > 0 else 1,
     )
+
+
+@router.get(
+    "/tenant/{tenant_id}/envoy-entitlements",
+    response_model=EnvoyEntitlementsResponse,
+    include_in_schema=False,
+)
+async def get_envoy_entitlements(
+    response: Response,
+    tenant_id: str = Path(min_length=1, pattern=r"\S"),
+    api_id: str = Query(min_length=1, max_length=255, pattern=r"\S"),
+    user: User = Depends(_scoped_user),
+    db: AsyncSession = Depends(get_db),
+) -> EnvoyEntitlementsResponse:
+    """Return a read-only decision for administrators of the requested tenant."""
+    if not _has_tenant_admin_access(user, tenant_id):
+        raise HTTPException(status_code=403, detail="Access denied to this tenant")
+    try:
+        return await EnvoyEntitlementsService(db).resolve(tenant_id, api_id)
+    except EntitlementResolutionUnavailable:
+        await db.rollback()
+        response.status_code = 503
+        return EnvoyEntitlementsResponse(
+            tenant_id=tenant_id,
+            api_id=api_id,
+            allowed=False,
+            reason=EnvoyEntitlementReason.RESOLUTION_UNAVAILABLE,
+        )
 
 
 @router.get("/tenant/{tenant_id}/pending", response_model=SubscriptionListResponse)

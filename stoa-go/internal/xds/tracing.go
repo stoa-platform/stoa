@@ -56,6 +56,8 @@ func normalizeTracing(c Config) (Config, error) {
 		c.TracingServiceName = ""
 		c.TracingSamplePercent = nil
 		c.TracingEnvironment = ""
+		tracingEnabled.Set(0)
+		tracingSamplePercent.Set(0)
 		return c, nil
 	}
 	host, rawPort, err := net.SplitHostPort(c.TracingAddress)
@@ -87,8 +89,11 @@ func buildTracing(c Config) (*cluster.Cluster, *hcm.HttpConnectionManager_Tracin
 			ConfigType: &trace.Tracing_Http_TypedConfig{TypedConfig: typed(otel)},
 		},
 	}
+	// Envoy defaults random_sampling to 100% when the field is omitted.
+	samplePercent := 100.0
 	if c.TracingSamplePercent != nil {
-		tracing.RandomSampling = &typev3.Percent{Value: *c.TracingSamplePercent}
+		samplePercent = *c.TracingSamplePercent
+		tracing.RandomSampling = &typev3.Percent{Value: samplePercent}
 	}
 	if c.TracingEnvironment != "" {
 		tracing.CustomTags = []*tracingv3.CustomTag{{
@@ -100,6 +105,8 @@ func buildTracing(c Config) (*cluster.Cluster, *hcm.HttpConnectionManager_Tracin
 	}
 	collector := grpcUpstream(collectorCluster, host, uint32(port))
 	collector.TransportSocket = collectorTransportSocket(host)
+	tracingEnabled.Set(1)
+	tracingSamplePercent.Set(samplePercent)
 	return collector, tracing
 }
 

@@ -11,6 +11,7 @@ import (
 	route "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	auth "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_authz/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
+	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	upstreamhttp "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
 	resource "github.com/envoyproxy/go-control-plane/pkg/resource/v3"
 )
@@ -79,6 +80,9 @@ func TestSnapshot(t *testing.T) {
 	https := cc["backend/a"].(*cluster.Cluster)
 	static := cc["backend/b"].(*cluster.Cluster)
 	ac := cc["authorization"].(*cluster.Cluster)
+	if ac.TransportSocket != nil {
+		t.Fatal("unexpected TLS on loopback")
+	}
 	if https.GetType() != cluster.Cluster_STRICT_DNS || https.TransportSocket == nil || https.LoadAssignment.Endpoints[0].LbEndpoints[0].GetEndpoint().Address.GetSocketAddress().GetPortValue() != 443 || static.GetType() != cluster.Cluster_STATIC {
 		t.Fatal("upstream configuration")
 	}
@@ -121,7 +125,7 @@ func TestInvalidSnapshot(t *testing.T) {
 			r    []Route
 		}{"backend " + backend, config(), r})
 	}
-	for _, addr := range []string{"bad", "localhost:no", "localhost:0", ":9000"} {
+	for _, addr := range []string{"bad", "localhost:no", "localhost:0", ":9000", "bad host:9000", "[bad]:443", "auth.invalid:65536"} {
 		c := config()
 		c.AuthAddress = addr
 		tests = append(tests, struct {
@@ -210,6 +214,35 @@ func TestRegressionCAB2256SnapshotRejectsMissingAPIIdentity(t *testing.T) {
 		snapshot, err := BuildSnapshot(config(), input)
 		if err == nil || snapshot != nil || !strings.Contains(err.Error(), "api_id") {
 			t.Fatal("missing api_id must reject the entire snapshot")
+		}
+	}
+}
+
+func TestAuthorizationTLS(t *testing.T) {
+	for _, tc := range []struct {
+		addr, sni, ca, identity, file string
+		kind                          tls.SubjectAltNameMatcher_SanType
+	}{
+		{"auth.internal:443", "", "", "auth.internal", "/etc/ssl/certs/ca-certificates.crt", tls.SubjectAltNameMatcher_DNS},
+		{"[2001:db8::1]:443", "", "", "2001:db8::1", "/etc/ssl/certs/ca-certificates.crt", tls.SubjectAltNameMatcher_IP_ADDRESS},
+		{"127.0.0.1:443", "auth.example.org", "/ca.pem", "auth.example.org", "/ca.pem", tls.SubjectAltNameMatcher_DNS},
+	} {
+		c := config()
+		c.AuthAddress, c.AuthSNI, c.AuthCAFile, c.AuthTLS = tc.addr, tc.sni, tc.ca, true
+		snapshot, err := BuildSnapshot(c, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		socket := snapshot.GetResources(resource.ClusterType)[c.AuthCluster].(*cluster.Cluster).TransportSocket
+		var upstream tls.UpstreamTlsContext
+		if socket.GetName() != "envoy.transport_sockets.tls" || socket.GetTypedConfig().UnmarshalTo(&upstream) != nil {
+			t.Fatal("missing authorization TLS")
+		}
+		common := upstream.GetCommonTlsContext()
+		validation := common.GetValidationContext()
+		sans := validation.GetMatchTypedSubjectAltNames()
+		if err := upstream.ValidateAll(); err != nil || upstream.Sni != tc.identity || !reflect.DeepEqual(common.AlpnProtocols, []string{"h2"}) || validation.GetTrustedCa().GetFilename() != tc.file || len(sans) != 1 || sans[0].SanType != tc.kind || sans[0].Matcher.GetExact() != tc.identity {
+			t.Fatalf("unexpected TLS context %v (%v)", &upstream, err)
 		}
 	}
 }

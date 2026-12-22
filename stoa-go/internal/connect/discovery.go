@@ -41,7 +41,7 @@ func DiscoveryConfigFromEnv() DiscoveryConfig {
 		cfg.GatewayType = "auto"
 	}
 	if interval := os.Getenv("STOA_DISCOVERY_INTERVAL"); interval != "" {
-		if d, err := time.ParseDuration(interval); err == nil {
+		if d, err := time.ParseDuration(interval); err == nil && d > 0 {
 			cfg.Interval = d
 		}
 	}
@@ -114,7 +114,7 @@ func (a *Agent) StartDiscovery(ctx context.Context, dcfg DiscoveryConfig) {
 		return
 	}
 	log.Printf("discovery started: type=%s url=%s interval=%s", gwType, dcfg.GatewayAdminURL, dcfg.Interval)
-	go runDiscoveryLoop(ctx, a, adapter, dcfg.GatewayAdminURL, dcfg.Interval)
+	a.loops.Go(func() { runDiscoveryLoop(ctx, a, adapter, dcfg.GatewayAdminURL, dcfg.Interval) })
 }
 
 // runDiscovery performs a single discovery cycle.

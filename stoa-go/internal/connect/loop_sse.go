@@ -2,6 +2,7 @@ package connect
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
@@ -25,9 +26,14 @@ func runSSEStream(ctx context.Context, a *Agent, adapter adapters.GatewayAdapter
 		}
 
 		// Catch up on any missed deployments before streaming.
-		a.RunRouteSync(ctx, adapter, adminURL)
-
-		err := a.streamEvents(ctx, adapter, adminURL)
+		if a.GatewayID() != "" {
+			a.RunRouteSync(ctx, adapter, adminURL)
+		}
+		err := errors.New("initial route sync pending")
+		if streamCtx, cancel, ok := a.state.streamContext(ctx); ok {
+			err = a.streamEvents(streamCtx, adapter, adminURL)
+			cancel()
+		}
 		if err == nil || ctx.Err() != nil {
 			// Clean disconnect or context cancelled — reset attempt and loop.
 			attempt = 0

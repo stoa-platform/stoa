@@ -59,7 +59,7 @@ func envoyTLS(t *testing.T) (*tls.Config, *tls.Config) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		return tls.Certificate{Certificate: [][]byte{b}, PrivateKey: k}
+		return tls.Certificate{Certificate: [][]byte{b, der}, PrivateKey: k}
 	}
 	return &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{issue(2, false)}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool}, &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool, Certificates: []tls.Certificate{issue(3, true)}, ServerName: "127.0.0.1"}
 }
@@ -69,7 +69,7 @@ func TestEnvoyModeVerifiedIdentityAndShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cfg := xds.Config{NodeID: "spiffe://example.org/envoy", ListenerPort: 8080, AuthCluster: "auth", AuthAddress: "127.0.0.1:9000", AuthTimeout: time.Second, AckTimeout: time.Second}
-	s, l, err := serveEnvoy(ctx, "127.0.0.1:0", cfg, serverTLS)
+	s, l, err := serveEnvoy(ctx, net.Listen, "127.0.0.1:0", cfg, serverTLS)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,10 +127,10 @@ func TestEnvoyRefusesUnverifiedIdentity(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	tlsCfg, _ := envoyTLS(t)
-	if _, _, err := serveEnvoy(ctx, "192.0.2.1:0", xds.Config{}, tlsCfg); err == nil {
+	if _, _, err := serveEnvoy(ctx, net.Listen, "192.0.2.1:0", xds.Config{}, tlsCfg); err == nil {
 		t.Fatal("non-loopback accepted")
 	}
-	if _, _, err := serveEnvoy(ctx, "127.0.0.1:0", xds.Config{}, nil); err == nil {
+	if _, _, err := serveEnvoy(ctx, net.Listen, "127.0.0.1:0", xds.Config{}, nil); err == nil {
 		t.Fatal("plaintext accepted")
 	}
 }

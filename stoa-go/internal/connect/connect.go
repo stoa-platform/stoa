@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -59,7 +60,7 @@ func ConfigFromEnv(version string) Config {
 		cfg.InstanceName = hostname
 	}
 	if interval := os.Getenv("STOA_HEARTBEAT_INTERVAL"); interval != "" {
-		if d, err := time.ParseDuration(interval); err == nil {
+		if d, err := time.ParseDuration(interval); err == nil && d > 0 {
 			cfg.HeartbeatInterval = d
 		}
 	}
@@ -80,6 +81,7 @@ func ConfigFromEnv(version string) Config {
 // goroutine) are kept on Agent without locking; happens-before is guaranteed
 // by the `go` statement that later launches the loops.
 type Agent struct {
+	loops      sync.WaitGroup
 	cfg        Config
 	cp         *cpClient         // CP HTTP client; 7 endpoints delegated here
 	sse        *sseStream        // CP SSE transport; reconnect loop + dispatch live on Agent (for now)
@@ -149,6 +151,9 @@ func (a *Agent) Register(ctx context.Context, healthPort string) error {
 		return err
 	}
 
+	if result.ID == "" || result.ID == "unregistered" {
+		return ErrNotRegistered
+	}
 	a.state.SetGatewayID(result.ID)
 	a.healthPort = healthPort
 	log.Printf("registered with CP: id=%s name=%s", result.ID, result.Name)
@@ -193,7 +198,7 @@ const reRegisterThreshold = 3
 // it re-registers automatically after reRegisterThreshold consecutive 404s.
 // Stops when ctx is cancelled.
 func (a *Agent) StartHeartbeat(ctx context.Context) {
-	go runHeartbeat(ctx, a)
+	a.loops.Go(func() { runHeartbeat(ctx, a) })
 }
 
 // IsConfigured returns true if the agent has enough config to register.
@@ -213,4 +218,15 @@ func (a *Agent) ReportDiscovery(ctx context.Context, apis []DiscoveredAPIPayload
 // DiscoveredAPIsCount returns the count of last discovered APIs.
 func (a *Agent) DiscoveredAPIsCount() int {
 	return a.state.DiscoveredAPIsCount()
+}
+
+// Wait joins all started loops after cancellation. Call after the last Start method.
+func (a *Agent) Wait() { a.loops.Wait() }
+
+// SyncState returns registration and initial synchronization from one generation.
+func (a *Agent) SyncState() (gatewayID string, initialSync bool) {
+	s := a.state
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.gatewayID, s.synced == policiesSynced|routesSynced
 }

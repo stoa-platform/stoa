@@ -55,8 +55,9 @@ func (a *Agent) ReportRouteSyncAck(ctx context.Context, results []SyncedRouteRes
 // policySyncer → update metrics → ack. Per-policy dispatch (OIDC vs
 // generic, apply vs remove) lives in sync_policy.go.
 func (a *Agent) RunSync(ctx context.Context, adapter adapters.GatewayAdapter, adminURL string) {
+	gatewayID := a.GatewayID()
 	ctx, span := a.startSpan(ctx, "stoa-connect.sync",
-		attribute.String("stoa.gateway_id", a.state.GatewayID()),
+		attribute.String("stoa.gateway_id", gatewayID),
 	)
 	defer span.End()
 
@@ -77,6 +78,7 @@ func (a *Agent) RunSync(ctx context.Context, adapter adapters.GatewayAdapter, ad
 			}
 		}
 		span.SetAttributes(attribute.Int("stoa.pending_policies", 0))
+		a.state.markSynced(gatewayID, policiesSynced)
 		log.Println("sync: no pending policies")
 		return
 	}
@@ -108,7 +110,13 @@ func (a *Agent) RunSync(ctx context.Context, adapter adapters.GatewayAdapter, ad
 	if err := a.ReportSyncAck(ctx, results); err != nil {
 		span.RecordError(err)
 		log.Printf("sync: report ack error: %v", err)
+		return
 	}
+	if !allOk {
+		span.SetStatus(codes.Error, "policy sync failed")
+		return
+	}
+	a.state.markSynced(gatewayID, policiesSynced)
 
 	span.SetStatus(codes.Ok, "sync cycle complete")
 }
@@ -125,5 +133,5 @@ func (a *Agent) StartSync(ctx context.Context, adapter adapters.GatewayAdapter, 
 		interval = 60 * time.Second
 	}
 	log.Printf("starting policy sync loop (interval=%s)", interval)
-	go runPolicySync(ctx, a, adapter, adminURL, interval)
+	a.loops.Go(func() { runPolicySync(ctx, a, adapter, adminURL, interval) })
 }

@@ -1,6 +1,9 @@
 package connect
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
 // agentState holds the agent's mutable runtime state, guarded by a single RWMutex.
 //
@@ -11,6 +14,8 @@ import "sync"
 type agentState struct {
 	mu             sync.RWMutex
 	gatewayID      string
+	synced         syncPhase
+	cancelStream   context.CancelFunc
 	discoveredAPIs []DiscoveredAPIPayload // owned copy; SetDiscoveredAPIs and DiscoveredAPIs
 	// clone the outer slice. Inner slices (Paths, Methods, Policies) are treated
 	// as read-only by all consumers — freshly built in runDiscovery, never mutated
@@ -32,6 +37,13 @@ func (s *agentState) GatewayID() string {
 func (s *agentState) SetGatewayID(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.gatewayID != id {
+		s.synced = 0
+		if s.cancelStream != nil {
+			s.cancelStream()
+			s.cancelStream = nil
+		}
+	}
 	s.gatewayID = id
 }
 
@@ -91,4 +103,33 @@ func (s *agentState) ComputeRoutesCount() int {
 		count += paths
 	}
 	return count
+}
+
+type syncPhase uint8
+
+const (
+	policiesSynced syncPhase = 1 << iota
+	routesSynced
+)
+
+// Ignore a late completion from an earlier registration.
+func (s *agentState) markSynced(id string, phase syncPhase) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id != "" && s.gatewayID == id {
+		s.synced |= phase
+	}
+}
+
+// A long-lived stream must not strand an unsynchronized registration or
+// keep receiving deployments for a gateway that the CP has purged.
+func (s *agentState) streamContext(parent context.Context) (context.Context, context.CancelFunc, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gatewayID == "" || s.synced&routesSynced == 0 {
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithCancel(parent)
+	s.cancelStream = cancel
+	return ctx, cancel, true
 }

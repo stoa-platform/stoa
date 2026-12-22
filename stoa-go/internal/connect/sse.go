@@ -59,7 +59,7 @@ func (a *Agent) StartDeploymentStream(ctx context.Context, adapter adapters.Gate
 		Multiplier: 2.0,
 	}
 	log.Printf("starting SSE deployment stream (initial=%s max=%s)", policy.Initial, policy.Max)
-	go runSSEStream(ctx, a, adapter, adminURL, policy)
+	a.loops.Go(func() { runSSEStream(ctx, a, adapter, adminURL, policy) })
 }
 
 // streamEvents connects to the SSE endpoint via a.sse and dispatches each

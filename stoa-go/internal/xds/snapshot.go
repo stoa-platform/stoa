@@ -53,6 +53,9 @@ type Config struct {
 	ListenerPort    uint32
 	AuthCluster     string
 	AuthAddress     string // host:port
+	AuthTLS         bool   `json:",omitempty"`
+	AuthCAFile      string `json:",omitempty"`
+	AuthSNI         string `json:",omitempty"`
 	AuthTimeout     time.Duration
 	AckTimeout      time.Duration
 
@@ -101,21 +104,45 @@ func normalize(c Config) (Config, error) {
 	return normalizeTracing(c)
 }
 
+// AuthEndpoint validates the gRPC endpoint before selecting its TLS defaults.
+func (c Config) AuthEndpoint() (string, uint32, error) {
+	host, p, err := net.SplitHostPort(c.AuthAddress)
+	if err != nil || !validGRPCHost(host, c.AuthAddress) {
+		return "", 0, fmt.Errorf("invalid authorization address")
+	}
+	port, err := strconv.ParseUint(p, 10, 16)
+	if err != nil || port == 0 {
+		return "", 0, fmt.Errorf("invalid authorization port")
+	}
+	return host, uint32(port), nil
+}
+
 // BuildSnapshot returns a deterministic, internally consistent snapshot.
 func BuildSnapshot(config Config, routes []Route) (*cache.Snapshot, error) {
 	c, err := normalize(config)
 	if err != nil {
 		return nil, err
 	}
-	host, p, err := net.SplitHostPort(c.AuthAddress)
-	if err != nil || host == "" {
-		return nil, fmt.Errorf("invalid authorization address")
+	host, port, err := c.AuthEndpoint()
+	if err != nil {
+		return nil, err
 	}
-	port, err := strconv.ParseUint(p, 10, 16)
-	if err != nil || port == 0 {
-		return nil, fmt.Errorf("invalid authorization port")
+	ac := grpcUpstream(c.AuthCluster, host, port)
+	if c.AuthTLS {
+		identity := c.AuthSNI
+		if identity == "" {
+			identity = host
+		}
+		if net.ParseIP(identity) == nil && !validGRPCHost(identity, identity) {
+			return nil, fmt.Errorf("invalid authorization server identity")
+		}
+		identity = strings.TrimSuffix(identity, ".")
+		ca := c.AuthCAFile
+		if ca == "" {
+			ca = defaultCAFile
+		}
+		ac.TransportSocket = grpcTLSSocket(identity, identity, ca)
 	}
-	ac := grpcUpstream(c.AuthCluster, host, uint32(port))
 	clusters := []cachetypes.Resource{ac}
 	canonical := make([]Route, len(routes))
 	for i, r := range routes {

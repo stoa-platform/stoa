@@ -33,4 +33,5 @@ Thumbs.db
 
 # Go binaries
 stoactl
-stoa-connect
+/stoa-connect
+/cmd/stoa-connect/stoa-connect

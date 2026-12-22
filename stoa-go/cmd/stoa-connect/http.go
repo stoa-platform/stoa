@@ -73,7 +73,7 @@ func webhookHandler(secret string, logger *telemetry.StructuredLogger) http.Hand
 	}
 	mux.HandleFunc("POST /webhook/events", func(w http.ResponseWriter, r *http.Request) {
 		token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !(bearer && match(token)) && !match(r.Header.Get("X-Stoa-Webhook-Secret")) {
+		if (!bearer || !match(token)) && !match(r.Header.Get("X-Stoa-Webhook-Secret")) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}

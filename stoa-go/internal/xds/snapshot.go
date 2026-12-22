@@ -60,6 +60,7 @@ type Config struct {
 	TracingAddress       string   `json:",omitempty"` // OTLP gRPC host:port, empty disables tracing
 	TracingServiceName   string   `json:",omitempty"`
 	TracingSamplePercent *float64 `json:",omitempty"` // [0, 100], nil uses Envoy's default
+	TracingEnvironment   string   `json:",omitempty"`
 }
 
 func typed(m proto.Message) *anypb.Any { a, _ := anypb.New(m); return a }

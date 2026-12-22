@@ -22,7 +22,11 @@ type Identity func(context.Context) (string, error)
 
 var snapshotTypes = []string{resource.ClusterType, resource.ListenerType, resource.RouteType}
 
-type receipt struct{ version, nonce string }
+type receipt struct {
+	version, nonce string
+	result         *acknowledgement
+}
+
 type acknowledgement struct {
 	types map[string]bool
 	err   error
@@ -40,6 +44,7 @@ type Server struct {
 	cancel   context.CancelFunc
 	mu       sync.Mutex
 	sent     map[int64]map[string]receipt
+	current  string
 	results  map[string]*acknowledgement
 	changed  chan struct{}
 	closed   bool
@@ -68,7 +73,7 @@ func NewServer(config Config, g *grpc.Server, identity Identity) (*Server, error
 			if s.sent[id] == nil {
 				s.sent[id] = map[string]receipt{}
 			}
-			s.sent[id][r.TypeUrl] = receipt{r.VersionInfo, r.Nonce}
+			s.sent[id][r.TypeUrl] = receipt{version: r.VersionInfo, nonce: r.Nonce, result: s.results[r.VersionInfo]}
 		},
 		StreamRequestFunc: func(id int64, r *discovery.DiscoveryRequest) error {
 			s.mu.Lock()
@@ -78,7 +83,8 @@ func NewServer(config Config, g *grpc.Server, identity Identity) (*Server, error
 				return nil
 			}
 			result := s.results[sent.version]
-			if result == nil {
+			// A delayed reply belongs to the publication that sent this nonce.
+			if result == nil || result != sent.result {
 				return nil
 			}
 			// Count validated node replies here, once regardless of how many callers use WaitAck.
@@ -157,10 +163,11 @@ func (s *Server) Update(ctx context.Context, routes []Route) (string, error) {
 	if err = ctx.Err(); err != nil {
 		return "", err
 	}
-	if s.results[version] == nil || s.results[version].err != nil {
-		// A rejected version may be retried after a reconnect or recovery.
-		// The next attempt must collect fresh receipts, not inherit its NACK.
+	// Versions identify content. Restoring a previous snapshot or retrying a
+	// NACK needs fresh receipts. An unchanged snapshot triggers no new response.
+	if result := s.results[version]; result == nil || version != s.current || result.err != nil {
 		s.results[version] = &acknowledgement{types: map[string]bool{}}
+		s.current = version
 	}
 	if err = s.cache.SetSnapshot(ctx, s.config.NodeID, snapshot); err != nil {
 		return "", err

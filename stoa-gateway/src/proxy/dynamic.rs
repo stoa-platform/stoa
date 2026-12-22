@@ -42,14 +42,7 @@ async fn resolve_credential_header(
         return Ok(None);
     };
     if cred.auth_type == AuthType::OAuth2ClientCredentials {
-        match state
-            .credential_store
-            .get_oauth2_token(
-                route_id,
-                select_proxy_client(&state.proxy_clients, UpstreamHttpVersion::H1)?,
-            )
-            .await
-        {
+        match state.credential_store.get_oauth2_token(route_id).await {
             Ok(token) => Ok(Some((
                 "Authorization".to_string(),
                 format!("Bearer {token}"),
@@ -1322,8 +1315,8 @@ async fn require_published_route_jwt(
         )));
     };
 
-    let token = match JwtValidator::extract_token(header) {
-        Ok(token) => token,
+    let extracted = match JwtValidator::extract_token(header) {
+        Ok(extracted) => extracted,
         Err(_) => {
             return Err(Box::new(bearer_unauthorized(
                 "invalid_token",
@@ -1333,8 +1326,12 @@ async fn require_published_route_jwt(
     };
 
     let validation = match audience {
-        Some(audience) => validator.validate_with_audience(token, audience).await,
-        None => validator.validate(token).await,
+        Some(audience) => {
+            validator
+                .validate_with_audience(extracted.token, audience)
+                .await
+        }
+        None => validator.validate(extracted.token).await,
     };
     let claims = match validation {
         Ok(claims) => claims,
@@ -1359,7 +1356,7 @@ async fn require_published_route_jwt(
 
     validator
         .sender
-        .verify(request, &claims, token)
+        .verify(request, &claims, extracted)
         .map_err(|err| Box::new(err.into_response()))?;
     authorize_route_tenant(route, &claims)?;
     if route.require_auth {
@@ -1397,7 +1394,7 @@ async fn require_published_route_jwt(
         }
     }
 
-    let validated = ValidatedToken::new(token.to_string(), claims);
+    let validated = ValidatedToken::new(extracted.token.to_string(), claims);
     request
         .extensions_mut()
         .insert(AuthenticatedUser::from_token(validated));

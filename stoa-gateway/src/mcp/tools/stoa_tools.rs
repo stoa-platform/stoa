@@ -11,9 +11,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::native_tool::{
-    create_http_client, has_native_implementation, register_native_tools, POC_SECURITY_TOOL,
-};
+use super::native_tool::{has_native_implementation, register_native_tools, POC_SECURITY_TOOL};
 use super::proxy_tool::ProxyTool;
 use super::{ToolRegistry, ToolSchema};
 use crate::cache::PromptCache;
@@ -182,7 +180,7 @@ pub async fn discover_and_register(
 ) -> Result<usize, String> {
     // First, register all native tools
     let cp_url = cp.base_url();
-    let http_client = create_http_client();
+    let http_client = cp.http_client().clone();
     register_native_tools(
         &registry,
         http_client,

@@ -250,16 +250,17 @@ pub struct ToolProxyClient {
 
 impl ToolProxyClient {
     pub fn new(base_url: &str, oidc: Option<OidcConfig>) -> Self {
+        Self::with_client(base_url, oidc, Client::new())
+    }
+
+    pub(crate) fn with_client(base_url: &str, oidc: Option<OidcConfig>, client: Client) -> Self {
         if oidc.is_some() {
             info!(base_url = %base_url, "ToolProxyClient initialized with OIDC auth");
         } else {
             warn!(base_url = %base_url, "ToolProxyClient initialized WITHOUT OIDC — using unauthenticated endpoints");
         }
         Self {
-            client: Client::builder()
-                .timeout(Duration::from_secs(30))
-                .build()
-                .expect("HTTP client"),
+            client,
             base_url: base_url.trim_end_matches('/').to_string(),
             oidc,
             client_assertion_audience: None,
@@ -361,6 +362,7 @@ impl ToolProxyClient {
         let resp = self
             .client
             .post(&oidc.token_url)
+            .timeout(Duration::from_secs(30))
             .form(&form)
             .send()
             .await
@@ -436,6 +438,7 @@ impl ToolProxyClient {
         let resp = self
             .client
             .get(&url)
+            .timeout(Duration::from_secs(30))
             .header("X-Gateway-Key", api_key)
             .send()
             .await
@@ -463,6 +466,7 @@ impl ToolProxyClient {
         let resp = self
             .client
             .get(&url)
+            .timeout(Duration::from_secs(30))
             .header("Authorization", format!("Bearer {}", token))
             .send()
             .await
@@ -484,11 +488,17 @@ impl ToolProxyClient {
         debug!(url = %url, "Discovering tools (unauthenticated)");
 
         let (operation, started) = ("discover_tools", Instant::now());
-        let resp = self.client.get(&url).send().await.map_err(|e| {
-            let duration_ms = started.elapsed().as_millis() as u64;
-            warn!(operation, duration_ms, "Control plane request failed");
-            e.to_string()
-        })?;
+        let resp = self
+            .client
+            .get(&url)
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|e| {
+                let duration_ms = started.elapsed().as_millis() as u64;
+                warn!(operation, duration_ms, "Control plane request failed");
+                e.to_string()
+            })?;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
@@ -526,6 +536,7 @@ impl ToolProxyClient {
             let resp = self
                 .client
                 .get(&url)
+                .timeout(Duration::from_secs(30))
                 .header("X-Gateway-Key", key.as_str())
                 .send()
                 .await
@@ -558,7 +569,7 @@ impl ToolProxyClient {
         );
         debug!(url = %url, tenant_id, "Discovering UAC-generated tools");
 
-        let mut req = self.client.get(&url);
+        let mut req = self.client.get(&url).timeout(Duration::from_secs(30));
 
         // Use OIDC token if available
         if self.oidc.is_some() {
@@ -671,6 +682,7 @@ impl ToolProxyClient {
         let mut req = self
             .client
             .post(&url)
+            .timeout(Duration::from_secs(30))
             .header("Authorization", format!("Bearer {}", token))
             .header("Content-Type", "application/json")
             .header("X-Tenant-ID", &ctx.tenant_id);
@@ -712,6 +724,7 @@ impl ToolProxyClient {
         let resp = self
             .client
             .post(&url)
+            .timeout(Duration::from_secs(30))
             .header("Content-Type", "application/json")
             .header("X-Tenant-ID", tenant_id)
             .json(&payload)

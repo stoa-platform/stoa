@@ -22,6 +22,7 @@ use subtle::ConstantTimeEq;
 use tracing::{debug, instrument, warn};
 
 use super::dpop::DpopValidator;
+use super::jwt::ExtractedToken;
 use crate::auth::claims::{Claims, CnfClaim};
 use crate::auth::middleware::AuthenticatedUser;
 use crate::auth::mtls::ClientCertInfo;
@@ -135,13 +136,30 @@ impl Default for SenderVerifier {
 }
 
 impl SenderVerifier {
+    pub(crate) fn check_scheme(
+        &self,
+        extracted: ExtractedToken<'_>,
+        claims: &Claims,
+    ) -> Result<(), SenderConstraintError> {
+        if extracted.missing_dpop_binding(claims) {
+            return Err(SenderConstraintError::dpop_required());
+        }
+        Ok(())
+    }
+
     pub(crate) fn verify(
         &self,
         request: &Request<Body>,
         claims: &Claims,
-        token: &str,
+        extracted: ExtractedToken<'_>,
     ) -> Result<(), SenderConstraintError> {
-        self.check(request, claims, token, &SenderConstraintConfig::default())
+        self.check_scheme(extracted, claims)?;
+        self.check(
+            request,
+            claims,
+            extracted.token,
+            &SenderConstraintConfig::default(),
+        )
     }
 
     fn check(
@@ -261,7 +279,12 @@ pub async fn sender_constraint_middleware(
     let result = if enforce {
         verifier.check(&request, &user.claims, &user.raw_token, &config)
     } else {
-        verifier.verify(&request, &user.claims, &user.raw_token)
+        verifier.check(
+            &request,
+            &user.claims,
+            &user.raw_token,
+            &SenderConstraintConfig::default(),
+        )
     };
     if let Some(mut guard) = tracker.and_then(|t| t.lock().ok()) {
         guard.end_stage();
@@ -804,7 +827,7 @@ mod tests {
             "tools",
             Some(&token),
         );
-        let send = |proof: Option<&str>| {
+        let send = |token: &str, proof: Option<&str>| {
             let mut req = Request::post("/mcp/tools/list")
                 .header("Host", "gw.example")
                 .header("Content-Type", "application/json")
@@ -814,25 +837,89 @@ mod tests {
             }
             app.clone().oneshot(req.body(Body::from("{}")).unwrap())
         };
+        let unbound = mcp_test_mint(issuer, serde_json::json!({}));
+        let unrelated = key.sign_proof(
+            "POST",
+            "https://gw.example/mcp/tools/list",
+            "unbound",
+            Some(&unbound),
+        );
+        for proof in [None, Some(unrelated.as_str())] {
+            assert_sender_error(
+                send(&unbound, proof).await.unwrap(),
+                401,
+                "SENDER_CONSTRAINT_DPOP_REQUIRED",
+            )
+            .await;
+        }
         assert_sender_error(
-            send(None).await.unwrap(),
+            send(&token, None).await.unwrap(),
             401,
             "SENDER_CONSTRAINT_DPOP_MISSING",
         )
         .await;
         assert_sender_error(
-            send(Some("invalid")).await.unwrap(),
+            send(&token, Some("invalid")).await.unwrap(),
             401,
             "SENDER_CONSTRAINT_DPOP_INVALID",
         )
         .await;
-        assert_eq!(send(Some(&proof)).await.unwrap().status(), 200);
+        assert_eq!(send(&token, Some(&proof)).await.unwrap().status(), 200);
         assert_sender_error(
-            send(Some(&proof)).await.unwrap(),
+            send(&token, Some(&proof)).await.unwrap(),
             401,
             "SENDER_CONSTRAINT_DPOP_INVALID",
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn regression_streamable_http_checks_dpop_once_per_request() {
+        use crate::auth::jwt::tests::{cached_validator, mcp_test_mint};
+        use crate::auth::local_agent_token::tests::TestDpopKey;
+        use serde_json::json;
+
+        let issuer = "https://issuer.example";
+        let mut state = crate::state::AppState::new(Default::default());
+        state.config.mcp_audience = Some("control-plane-api".into());
+        state.config.sender_constraint.enabled = true;
+        state.jwt_validator = Some(cached_validator(issuer).await);
+        let app = crate::build_router(state);
+        let key = TestDpopKey::generate();
+        let unbound = mcp_test_mint(issuer, json!({}));
+        let bound = mcp_test_mint(issuer, json!({"cnf":{"jkt":key.jkt}}));
+        let events = Request::get("/mcp/events")
+            .header("Host", "gw.example")
+            .header("Authorization", format!("DPoP {bound}"))
+            .header(
+                "DPoP",
+                key.sign_proof(
+                    "GET",
+                    "https://gw.example/mcp/events",
+                    "events",
+                    Some(&bound),
+                ),
+            )
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(app.clone().oneshot(events).await.unwrap().status(), 200);
+        for path in ["/mcp", "/mcp/sse"] {
+            let uri = format!("https://gw.example{path}");
+            let send = |token: &str, proof: &str| {
+                let req = Request::post(path)
+                    .header("Host", "gw.example")
+                    .header("Authorization", format!("dPoP {token}"))
+                    .header("DPoP", proof)
+                    .body(Body::from(r#"[{"jsonrpc":"2.0","method":"ping","id":1}]"#))
+                    .unwrap();
+                app.clone().oneshot(req)
+            };
+            let proof = key.sign_proof("POST", &uri, "unbound", Some(&unbound));
+            assert_eq!(send(&unbound, &proof).await.unwrap().status(), 401);
+            let proof = key.sign_proof("POST", &uri, path, Some(&bound));
+            assert_eq!(send(&bound, &proof).await.unwrap().status(), 200);
+            assert_eq!(send(&bound, &proof).await.unwrap().status(), 401);
+        }
     }
 
     fn build_app(config: SenderConstraintConfig) -> Router {

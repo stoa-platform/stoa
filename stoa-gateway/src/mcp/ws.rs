@@ -432,8 +432,8 @@ async fn handle_ws_batch(
 /// 2. `Sec-WebSocket-Protocol: mcp-auth.<token>` subprotocol (browser clients)
 fn extract_ws_token(headers: &HeaderMap) -> Option<String> {
     // Try Authorization header first
-    if let Some(token) = extract_bearer_token(headers) {
-        return Some(token);
+    if headers.contains_key(header::AUTHORIZATION) {
+        return extract_bearer_token(headers);
     }
 
     // Fall back to subprotocol-based auth (browser pattern)
@@ -655,6 +655,17 @@ mod tests {
         );
         // Authorization header takes priority
         assert_eq!(extract_ws_token(&headers), Some("header-token".to_string()));
+    }
+
+    #[test]
+    fn regression_dpop_cannot_fall_back_to_bearer_subprotocol() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, "DPoP token".parse().unwrap());
+        headers.insert(
+            "Sec-WebSocket-Protocol",
+            "mcp-auth.browser".parse().unwrap(),
+        );
+        assert_eq!(extract_ws_token(&headers), None);
     }
 
     #[test]

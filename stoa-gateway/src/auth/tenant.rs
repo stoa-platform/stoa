@@ -82,8 +82,7 @@ pub fn token_error(error: JwtError) -> AuthError {
     }
 }
 
-/// No sender proof verifier is wired into the MCP transport handlers. A bound
-/// token must never silently become an ordinary bearer token on these paths.
+/// A header-only transport lacks the request target needed to verify a proof.
 fn require_unbound_token(claims: &Claims) -> Result<(), AuthError> {
     if claims
         .cnf
@@ -165,6 +164,25 @@ pub async fn request_identity(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(Claims, String), AuthError> {
+    validate_identity(state, headers, None).await
+}
+
+/// Streamable HTTP and SSE retain the actual request target, including OriginalUri.
+pub(crate) async fn request_mcp_http_identity(
+    state: &AppState,
+    parts: &axum::http::request::Parts,
+) -> Result<(Claims, String), AuthError> {
+    if !parts.headers.contains_key(AUTHORIZATION) {
+        return request_mcp_identity(state, &parts.headers).await;
+    }
+    validate_identity(state, &parts.headers, Some(parts)).await
+}
+
+async fn validate_identity(
+    state: &AppState,
+    headers: &HeaderMap,
+    parts: Option<&axum::http::request::Parts>,
+) -> Result<(Claims, String), AuthError> {
     let Some(validator) = state.jwt_validator.as_ref() else {
         return Err(AuthError::unauthorized("JWT validation unavailable"));
     };
@@ -172,10 +190,16 @@ pub async fn request_identity(
         .get(AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
         .ok_or_else(|| AuthError::unauthorized("Authentication required"))?;
-    let token = JwtValidator::extract_token(header).map_err(token_error)?;
+    let extracted = JwtValidator::extract_token(header).map_err(token_error)?;
+    // Header-only transports cannot verify a proof against a method and URI.
+    if parts.is_none() && extracted.scheme != super::jwt::AuthScheme::Bearer {
+        return Err(AuthError::unauthorized(
+            "DPoP unsupported on this transport",
+        ));
+    }
     let claims = validator
         .validate_mcp(
-            token,
+            extracted.token,
             state.config.mcp_audience.as_deref().unwrap_or_default(),
         )
         .await
@@ -184,9 +208,19 @@ pub async fn request_identity(
         return Err(AuthError::unauthorized("A subject claim is required"));
     }
     require_tenant(&claims)?;
-    require_unbound_token(&claims)?;
+    if let Some(parts) = parts {
+        if extracted.scheme == super::jwt::AuthScheme::DPoP || claims.cnf.is_some() {
+            let request = axum::http::Request::from_parts(parts.clone(), axum::body::Body::empty());
+            validator
+                .sender
+                .verify(&request, &claims, extracted)
+                .map_err(|_| AuthError::unauthorized("Invalid sender proof"))?;
+        }
+    } else {
+        require_unbound_token(&claims)?;
+    }
     check_federation_claims(state, &claims)?;
-    Ok((claims, token.to_string()))
+    Ok((claims, extracted.token.to_string()))
 }
 
 /// MCP-only identity extraction.

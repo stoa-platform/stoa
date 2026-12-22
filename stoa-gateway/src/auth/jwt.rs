@@ -60,6 +60,27 @@ pub enum JwtError {
 // JWT Validator
 // =============================================================================
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthScheme {
+    Bearer,
+    DPoP,
+}
+
+/// Keep credentials and scheme together until sender verification.
+#[derive(Clone, Copy)]
+pub struct ExtractedToken<'a> {
+    pub scheme: AuthScheme,
+    pub token: &'a str,
+}
+
+impl ExtractedToken<'_> {
+    /// A proof alone cannot bind a token to a key (RFC 9449 §7.1).
+    pub(crate) fn missing_dpop_binding(self, claims: &Claims) -> bool {
+        self.scheme == AuthScheme::DPoP
+            && claims.cnf.as_ref().and_then(|c| c.jkt.as_ref()).is_none()
+    }
+}
+
 /// JWT Validator configuration.
 #[derive(Debug, Clone)]
 pub struct JwtValidatorConfig {
@@ -222,13 +243,17 @@ impl JwtValidator {
     }
 
     /// Extract a token from an Authorization header value.
-    pub fn extract_token(auth_header: &str) -> Result<&str, JwtError> {
+    pub fn extract_token(auth_header: &str) -> Result<ExtractedToken<'_>, JwtError> {
         let (scheme, credentials) = auth_header
             .split_once(' ')
             .ok_or(JwtError::InvalidHeaderFormat)?;
-        if !scheme.eq_ignore_ascii_case("Bearer") && !scheme.eq_ignore_ascii_case("DPoP") {
+        let scheme = if scheme.eq_ignore_ascii_case("Bearer") {
+            AuthScheme::Bearer
+        } else if scheme.eq_ignore_ascii_case("DPoP") {
+            AuthScheme::DPoP
+        } else {
             return Err(JwtError::InvalidHeaderFormat);
-        }
+        };
 
         // Both schemes use token68 (RFC 9110 §11.2, RFC 9449 §7.1).
         let token = credentials.trim_matches(' ');
@@ -240,7 +265,7 @@ impl JwtValidator {
         {
             return Err(JwtError::InvalidHeaderFormat);
         }
-        Ok(token)
+        Ok(ExtractedToken { scheme, token })
     }
 
     /// Get the OIDC provider.
@@ -258,8 +283,8 @@ pub struct TokenExtractor;
 
 impl TokenExtractor {
     /// Extract token from Authorization header.
-    pub fn from_header(value: &str) -> Result<String, JwtError> {
-        JwtValidator::extract_token(value).map(|s| s.to_string())
+    pub fn from_header(value: &str) -> Result<ExtractedToken<'_>, JwtError> {
+        JwtValidator::extract_token(value)
     }
 
     /// Extract token from cookie value.
@@ -326,16 +351,16 @@ pub(crate) mod tests {
 
     #[test]
     fn test_extract_token_bearer() {
-        let token =
+        let extracted =
             JwtValidator::extract_token("Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9").unwrap();
-        assert_eq!(token, "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9");
+        assert_eq!(extracted.token, "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9");
     }
 
     #[test]
     fn test_extract_token_lowercase_bearer() {
-        let token =
+        let extracted =
             JwtValidator::extract_token("bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9").unwrap();
-        assert_eq!(token, "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9");
+        assert_eq!(extracted.token, "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9");
     }
 
     #[test]
@@ -354,11 +379,24 @@ pub(crate) mod tests {
     fn regression_authorization_schemes_and_token_format() {
         for scheme in ["Bearer", "bearer", "DPoP", "dpop", "DPOP", "dPoP"] {
             let header = format!("{scheme} tok");
-            assert_eq!(JwtValidator::extract_token(&header).unwrap(), "tok");
-            assert_eq!(TokenExtractor::from_header(&header).unwrap(), "tok");
+            let expected = if scheme.eq_ignore_ascii_case("Bearer") {
+                AuthScheme::Bearer
+            } else {
+                AuthScheme::DPoP
+            };
+            for parsed in [
+                JwtValidator::extract_token(&header),
+                TokenExtractor::from_header(&header),
+            ] {
+                let parsed = parsed.unwrap();
+                assert_eq!(parsed.scheme, expected);
+                assert_eq!(parsed.token, "tok");
+            }
         }
         assert_eq!(
-            JwtValidator::extract_token("DPoP   a.b-c_~+/==").unwrap(),
+            JwtValidator::extract_token("DPoP   a.b-c_~+/==")
+                .unwrap()
+                .token,
             "a.b-c_~+/=="
         );
         for header in [

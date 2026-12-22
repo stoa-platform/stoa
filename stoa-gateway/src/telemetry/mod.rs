@@ -237,8 +237,15 @@ pub(crate) async fn verified_request_identity(
 ) -> Option<VerifiedTelemetryIdentity> {
     let validator = state.jwt_validator.as_ref()?;
     let header = headers.get("Authorization")?.to_str().ok()?;
-    let token = crate::auth::jwt::JwtValidator::extract_token(header).ok()?;
-    let claims = validator.validate(token).await.ok()?;
+    let extracted = crate::auth::jwt::JwtValidator::extract_token(header).ok()?;
+    // Telemetry must not consume proofs or attribute unverified DPoP identities.
+    if extracted.scheme == crate::auth::jwt::AuthScheme::DPoP {
+        return None;
+    }
+    let claims = validator.validate(extracted.token).await.ok()?;
+    if claims.cnf.as_ref().is_some_and(|c| c.jkt.is_some()) {
+        return None;
+    }
     Some(VerifiedTelemetryIdentity {
         tenant_id: validated_tenant(claims.tenant.as_deref())?,
         user_id: claims.sub.clone(),

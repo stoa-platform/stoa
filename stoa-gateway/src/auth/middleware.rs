@@ -207,29 +207,35 @@ pub async fn auth_middleware(
     match auth_header {
         Some(header) => {
             // Extract and validate token
-            let token = JwtValidator::extract_token(header)
+            let extracted = JwtValidator::extract_token(header)
                 .map_err(|e| AuthError::unauthorized(&e.to_string()))?;
 
-            let claims = auth_state.validator.validate(token).await.map_err(|e| {
-                if matches!(e, JwtError::TenantRequired) {
-                    return super::tenant::tenant_required();
-                }
-                warn!("JWT validation failed");
-                match e {
-                    JwtError::Expired => AuthError::unauthorized("Token expired"),
-                    JwtError::InvalidIssuer { .. } => AuthError::unauthorized("Invalid issuer"),
-                    JwtError::InvalidAudience { .. } => AuthError::unauthorized("Invalid audience"),
-                    JwtError::InvalidSignature => AuthError::unauthorized("Invalid signature"),
-                    _ => AuthError::unauthorized(&e.to_string()),
-                }
-            })?;
+            let claims = auth_state
+                .validator
+                .validate(extracted.token)
+                .await
+                .map_err(|e| {
+                    if matches!(e, JwtError::TenantRequired) {
+                        return super::tenant::tenant_required();
+                    }
+                    warn!("JWT validation failed");
+                    match e {
+                        JwtError::Expired => AuthError::unauthorized("Token expired"),
+                        JwtError::InvalidIssuer { .. } => AuthError::unauthorized("Invalid issuer"),
+                        JwtError::InvalidAudience { .. } => {
+                            AuthError::unauthorized("Invalid audience")
+                        }
+                        JwtError::InvalidSignature => AuthError::unauthorized("Invalid signature"),
+                        _ => AuthError::unauthorized(&e.to_string()),
+                    }
+                })?;
 
             auth_state
                 .validator
                 .sender
-                .verify(&request, &claims, token)
+                .verify(&request, &claims, extracted)
                 .map_err(|_| AuthError::unauthorized("Invalid sender proof"))?;
-            let validated = ValidatedToken::new(token.to_string(), claims);
+            let validated = ValidatedToken::new(extracted.token.to_string(), claims);
             let user = AuthenticatedUser::from_token(validated);
 
             debug!(outcome = "success", "User authenticated");
@@ -304,7 +310,7 @@ pub async fn mcp_jwt_required(
         }
     };
 
-    let token = match JwtValidator::extract_token(header) {
+    let extracted = match JwtValidator::extract_token(header) {
         Ok(t) => t,
         Err(_) => {
             return mcp_auth_challenge(
@@ -316,7 +322,7 @@ pub async fn mcp_jwt_required(
 
     let claims = match validator
         .validate_mcp(
-            token,
+            extracted.token,
             state.config.mcp_audience.as_deref().unwrap_or_default(),
         )
         .await
@@ -344,7 +350,12 @@ pub async fn mcp_jwt_required(
         }
     };
 
-    let validated = ValidatedToken::new(token.to_string(), claims);
+    // Reject a missing binding before the optional policy fast path. The sender
+    // middleware verifies the actual proof once, after certificate extraction.
+    if let Err(error) = validator.sender.check_scheme(extracted, &claims) {
+        return error.into_response();
+    }
+    let validated = ValidatedToken::new(extracted.token.to_string(), claims);
     let user = AuthenticatedUser::from_token(validated);
     debug!(outcome = "success", "MCP request authenticated");
     request.extensions_mut().insert(user);

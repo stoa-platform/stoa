@@ -139,6 +139,8 @@ const TOKEN_EXPIRY_MARGIN: Duration = Duration::from_secs(30);
 /// Thread-safe in-memory credential store, keyed by route_id.
 /// Embeds the OAuth2 token cache (Council adjustment #2).
 pub struct CredentialStore {
+    /// OAuth requests never borrow the caller's backend TLS configuration.
+    identity_client: reqwest::Client,
     credentials: RwLock<HashMap<String, BackendCredential>>,
     oauth2_tokens: RwLock<HashMap<String, CachedOAuth2Token>>,
 }
@@ -151,7 +153,17 @@ impl Default for CredentialStore {
 
 impl CredentialStore {
     pub fn new() -> Self {
+        Self::with_client(
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("OAuth client"),
+        )
+    }
+
+    pub(crate) fn with_client(identity_client: reqwest::Client) -> Self {
         Self {
+            identity_client,
             credentials: RwLock::new(HashMap::new()),
             oauth2_tokens: RwLock::new(HashMap::new()),
         }
@@ -201,11 +213,7 @@ impl CredentialStore {
     /// Get a valid OAuth2 access token for a route, fetching a new one if needed.
     ///
     /// Pattern generalized from `tool_proxy.rs` — 30s safety margin before expiry.
-    pub async fn get_oauth2_token(
-        &self,
-        route_id: &str,
-        client: &reqwest::Client,
-    ) -> Result<String, String> {
+    pub async fn get_oauth2_token(&self, route_id: &str) -> Result<String, String> {
         // Fast path: return cached token if still valid
         {
             let cache = self.oauth2_tokens.read();
@@ -231,7 +239,8 @@ impl CredentialStore {
 
         debug!(route_id = %route_id, "Fetching OAuth2 token");
 
-        let resp = client
+        let resp = self
+            .identity_client
             .post(&oauth2.token_url)
             .form(&[
                 ("grant_type", "client_credentials"),
@@ -297,7 +306,7 @@ impl CredentialStore {
             .ok_or_else(|| format!("Route {route_id} has no OAuth2 config"))?;
 
         let client = outbound_policy
-            .validate_and_build_client(&oauth2.token_url, Duration::from_secs(10))
+            .identity_client(&oauth2.token_url, Duration::from_secs(10))
             .await
             .map_err(|e| format!("OAuth2 token endpoint blocked: {e}"))?;
 
@@ -518,8 +527,7 @@ mod tests {
     #[tokio::test]
     async fn test_oauth2_token_missing_credential() {
         let store = CredentialStore::new();
-        let client = reqwest::Client::new();
-        let result = store.get_oauth2_token("nonexistent", &client).await;
+        let result = store.get_oauth2_token("nonexistent").await;
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("No credential found"));
     }
@@ -529,8 +537,7 @@ mod tests {
         let store = CredentialStore::new();
         // Insert a static bearer credential (no OAuth2 config)
         store.upsert(make_cred("r1"));
-        let client = reqwest::Client::new();
-        let result = store.get_oauth2_token("r1", &client).await;
+        let result = store.get_oauth2_token("r1").await;
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("no OAuth2 config"));
     }
@@ -554,8 +561,7 @@ mod tests {
         cred.oauth2.as_mut().unwrap().token_url = format!("{}/token", server.uri());
         store.upsert(cred);
 
-        let client = reqwest::Client::new();
-        let err = store.get_oauth2_token("r1", &client).await.unwrap_err();
+        let err = store.get_oauth2_token("r1").await.unwrap_err();
         assert!(!err.contains(SENTINEL));
         assert_eq!(err, "OAuth2 token endpoint returned HTTP 401");
         assert_eq!(store.oauth2_cache_count(), 0);
@@ -573,8 +579,7 @@ mod tests {
                 expires_at: Instant::now() + Duration::from_secs(3600),
             },
         );
-        let client = reqwest::Client::new();
-        let result = store.get_oauth2_token("r1", &client).await;
+        let result = store.get_oauth2_token("r1").await;
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), "cached-token-123");
     }

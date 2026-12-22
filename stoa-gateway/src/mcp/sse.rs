@@ -7,7 +7,7 @@
 use axum::{
     body::{to_bytes, Bytes},
     extract::{Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, request::Parts, HeaderMap, StatusCode},
     response::{sse::Event, IntoResponse, Response, Sse},
     Json,
 };
@@ -20,6 +20,7 @@ use tokio_stream::{wrappers::ReceiverStream, StreamExt};
 use tracing::{debug, error, info};
 use uuid::Uuid;
 
+use crate::auth::tenant::request_mcp_http_identity;
 use crate::mcp::handlers::{
     extract_auth_context, list_permitted_tools, AuthContext, AuthError, JournalUnavailable,
     ToolsCallRequest, DECISION_HEADER,
@@ -208,15 +209,15 @@ pub struct SseQueryParams {
 /// - SSE stream for streaming responses
 pub async fn handle_sse_post(
     State(state): State<AppState>,
-    mut headers: HeaderMap,
+    mut parts: Parts,
     Query(params): Query<SseQueryParams>,
     body: Bytes,
 ) -> Response {
-    let request_id = crate::mcp::handlers::request_id(&headers);
+    let request_id = crate::mcp::handlers::request_id(&parts.headers);
     if let Ok(value) = request_id.parse() {
-        headers.insert("x-request-id", value);
+        parts.headers.insert("x-request-id", value);
     }
-    let mut response = handle_sse_post_inner(state, headers, params, body).await;
+    let mut response = handle_sse_post_inner(state, parts, params, body).await;
     if let Ok(value) = request_id.parse() {
         response.headers_mut().insert("x-request-id", value);
     }
@@ -225,7 +226,7 @@ pub async fn handle_sse_post(
 
 async fn handle_sse_post_inner(
     state: AppState,
-    headers: HeaderMap,
+    parts: Parts,
     params: SseQueryParams,
     body: Bytes,
 ) -> Response {
@@ -245,7 +246,7 @@ async fn handle_sse_post_inner(
     // Detect batch vs single request
     if parsed.is_array() {
         // Batch request - process all and return array
-        return handle_batch_request(state, headers, params, parsed).await;
+        return handle_batch_request(state, parts, params, parsed).await;
     }
 
     // Single request - parse and process
@@ -261,7 +262,7 @@ async fn handle_sse_post_inner(
         }
     };
 
-    let request_id = crate::mcp::handlers::request_id(&headers);
+    let request_id = crate::mcp::handlers::request_id(&parts.headers);
     debug!(
         request_id = %request_id,
         method = %request.method,
@@ -279,7 +280,7 @@ async fn handle_sse_post_inner(
         .into_response();
     }
 
-    if !headers.contains_key(header::AUTHORIZATION) {
+    if !parts.headers.contains_key(header::AUTHORIZATION) {
         if let Some(response) = anonymous_handshake(&state, &request).await {
             if request.id.is_none() && request.method.starts_with("notifications/") {
                 return StatusCode::NO_CONTENT.into_response();
@@ -287,7 +288,9 @@ async fn handle_sse_post_inner(
             return Json(response).into_response();
         }
     }
-    let auth = match extract_auth_context(&state, &headers).await {
+    let identity = request_mcp_http_identity(&state, &parts).await;
+    let headers = parts.headers;
+    let auth = match crate::mcp::handlers::auth_context_from_identity(&state, identity) {
         Ok(auth) => auth,
         Err(error) => return rpc_auth_failure(error, request.id),
     };
@@ -433,18 +436,19 @@ fn build_sse_single_response(response: &JsonRpcResponse) -> Response {
 /// Delegates to the same JSON-RPC routing as `/mcp/sse` POST.
 pub async fn handle_streamable_http_post(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    parts: Parts,
     body: Bytes,
 ) -> Response {
     // Extract session ID from Mcp-Session-Id header (Streamable HTTP spec)
-    let session_id = headers
+    let session_id = parts
+        .headers
         .get("Mcp-Session-Id")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
     let params = SseQueryParams { session_id };
 
-    handle_sse_post(State(state), headers, Query(params), body).await
+    handle_sse_post(State(state), parts, Query(params), body).await
 }
 
 /// GET /mcp/sse - Establish SSE connection (legacy/streaming)
@@ -452,14 +456,14 @@ pub async fn handle_streamable_http_post(
 /// Opens a persistent SSE connection for real-time updates.
 pub async fn handle_sse_get(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    parts: Parts,
     Query(params): Query<SseQueryParams>,
 ) -> Response {
     let create_session = params.session_id.is_none();
     let session_id = params
         .session_id
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let (claims, _) = match crate::auth::tenant::request_mcp_identity(&state, &headers).await {
+    let (claims, _) = match request_mcp_http_identity(&state, &parts).await {
         Ok(identity) => identity,
         Err(error) => return error.into_response(),
     };
@@ -553,9 +557,9 @@ async fn keep_sse_alive(
 pub async fn handle_sse_delete(
     State(state): State<AppState>,
     Query(params): Query<SseQueryParams>,
-    headers: HeaderMap,
+    parts: Parts,
 ) -> Response {
-    let (claims, _) = match crate::auth::tenant::request_mcp_identity(&state, &headers).await {
+    let (claims, _) = match request_mcp_http_identity(&state, &parts).await {
         Ok(identity) => identity,
         Err(error) => return error.into_response(),
     };
@@ -588,11 +592,13 @@ pub async fn handle_sse_delete(
 /// Errors in individual requests don't affect others.
 async fn handle_batch_request(
     state: AppState,
-    headers: HeaderMap,
+    parts: Parts,
     params: SseQueryParams,
     batch: Value,
 ) -> Response {
-    let auth = match extract_auth_context(&state, &headers).await {
+    let identity = request_mcp_http_identity(&state, &parts).await;
+    let headers = parts.headers;
+    let auth = match crate::mcp::handlers::auth_context_from_identity(&state, identity) {
         Ok(auth) => auth,
         Err(error) => return rpc_auth_failure(error, None),
     };
@@ -1252,14 +1258,9 @@ pub fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|auth| {
-            let parts: Vec<&str> = auth.splitn(2, ' ').collect();
-            if parts.len() == 2 && parts[0].eq_ignore_ascii_case("bearer") {
-                Some(parts[1].trim().to_string())
-            } else {
-                None
-            }
-        })
+        .and_then(|auth| crate::auth::jwt::JwtValidator::extract_token(auth).ok())
+        .filter(|parsed| parsed.scheme == crate::auth::jwt::AuthScheme::Bearer)
+        .map(|parsed| parsed.token.to_owned())
 }
 
 #[cfg(test)]

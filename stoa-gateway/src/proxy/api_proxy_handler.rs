@@ -338,7 +338,7 @@ pub async fn api_proxy_handler(
             // Fetch OAuth2 token
             match state
                 .credential_store
-                .get_oauth2_token(&credential_key, client)
+                .get_oauth2_token(&credential_key)
                 .await
             {
                 Ok(token) => {

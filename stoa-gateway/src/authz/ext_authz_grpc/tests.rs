@@ -646,17 +646,39 @@ async fn regression_bound_jwt_requires_proof_by_default() {
     }
 
     let key = crate::auth::local_agent_token::tests::TestDpopKey::generate();
+    let mut unbound = request(&claims(issuer));
+    let http = http_mut(&mut unbound);
+    http.scheme = "https".into();
+    http.host = "gw.example".into();
+    let token = http.headers["authorization"]
+        .strip_prefix("Bearer ")
+        .unwrap();
+    let proof = key.sign_proof("GET", "https://gw.example/orders", "unbound", Some(token));
+    http.headers
+        .insert("authorization".into(), format!("dPoP {token}"));
+    assert_denied(service.authorize(unbound.clone()).await, 401);
+    http_mut(&mut unbound).headers.insert("dpop".into(), proof);
+    assert_denied(service.authorize(unbound).await, 401);
+
     c["cnf"] = json!({"jkt":key.jkt});
     for scheme in ["Bearer", "DPoP"] {
         let mut req = request(&c);
         let http = http_mut(&mut req);
         http.scheme = "https".into();
         http.host = "gw.example".into();
-        let token = JwtValidator::extract_token(&http.headers["authorization"]).unwrap();
+        let token = JwtValidator::extract_token(&http.headers["authorization"])
+            .unwrap()
+            .token;
         let proof = key.sign_proof("GET", "https://gw.example/orders", scheme, Some(token));
+        let wrong_method = key.sign_proof("POST", "https://gw.example/orders", scheme, Some(token));
+        let wrong_uri = key.sign_proof("GET", "https://gw.example/other", scheme, Some(token));
         http.headers
             .insert("authorization".into(), format!("{scheme} {token}"));
         assert_denied(service.authorize(req.clone()).await, 401);
+        for invalid in ["invalid".into(), wrong_method, wrong_uri] {
+            http_mut(&mut req).headers.insert("dpop".into(), invalid);
+            assert_denied(service.authorize(req.clone()).await, 401);
+        }
         http_mut(&mut req).headers.insert("dpop".into(), proof);
         assert_eq!(service.authorize(req.clone()).await.status.unwrap().code, 0);
         assert_denied(service.authorize(req).await, 401);

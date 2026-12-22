@@ -80,7 +80,7 @@ pub async fn grpc_proxy(
     );
 
     // Forward the request using reqwest with HTTP/2
-    let client = &state.http_client;
+    let client = &state.upstream_http_client;
 
     // Collect body bytes for forwarding
     let body_bytes = match axum::body::to_bytes(body, 10 * 1024 * 1024).await {

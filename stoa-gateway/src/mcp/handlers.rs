@@ -500,24 +500,32 @@ pub(super) async fn extract_auth_context(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<AuthContext, AuthError> {
-    let (claims, token) = crate::auth::tenant::request_mcp_identity(state, headers)
-        .await
-        .map_err(|error| {
-            let status = if error.error == "forbidden" {
-                StatusCode::FORBIDDEN
-            } else {
-                StatusCode::UNAUTHORIZED
-            };
-            let message = match error.message.as_str() {
-                "tenant_required" | "A tenant claim is required" => "A tenant claim is required",
-                "A subject claim is required" => "A subject claim is required",
-                "JWT validation unavailable" => "JWT authentication is unavailable",
-                "Authentication required" => "Authentication required",
-                _ if error.error == "forbidden" => "Tenant validation failed",
-                _ => "Invalid token",
-            };
-            (status, message)
-        })?;
+    auth_context_from_identity(
+        state,
+        crate::auth::tenant::request_mcp_identity(state, headers).await,
+    )
+}
+
+pub(super) fn auth_context_from_identity(
+    state: &AppState,
+    identity: Result<(crate::auth::claims::Claims, String), crate::auth::middleware::AuthError>,
+) -> Result<AuthContext, AuthError> {
+    let (claims, token) = identity.map_err(|error| {
+        let status = if error.error == "forbidden" {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::UNAUTHORIZED
+        };
+        let message = match error.message.as_str() {
+            "tenant_required" | "A tenant claim is required" => "A tenant claim is required",
+            "A subject claim is required" => "A subject claim is required",
+            "JWT validation unavailable" => "JWT authentication is unavailable",
+            "Authentication required" => "Authentication required",
+            _ if error.error == "forbidden" => "Tenant validation failed",
+            _ => "Invalid token",
+        };
+        (status, message)
+    })?;
     auth_context_from_claims(state, &claims, &token)
 }
 

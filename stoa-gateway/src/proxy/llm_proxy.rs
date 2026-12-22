@@ -16,7 +16,6 @@ use axum::{
 use futures::StreamExt as _;
 use reqwest::Client;
 use serde::Deserialize;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
 
@@ -115,20 +114,6 @@ fn token_budget_exceeded(api_format: LlmApiFormat, retry_after: u64) -> Response
         Json(body),
     )
         .into_response()
-}
-
-/// Dedicated HTTP client for LLM proxy (long timeouts, large bodies).
-fn llm_client(timeout: Duration) -> &'static Client {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        Client::builder()
-            .timeout(timeout)
-            .connect_timeout(Duration::from_secs(10))
-            .pool_max_idle_per_host(64)
-            .http1_only()
-            .build()
-            .expect("LLM proxy HTTP client")
-    })
 }
 
 /// Proxy handler for POST /v1/messages, /v1/messages/count_tokens, /v1/chat/completions.
@@ -232,8 +217,7 @@ pub async fn llm_proxy_handler(State(state): State<AppState>, request: Request<B
         None // Azure route already has headers with api-key
     };
 
-    let timeout = Duration::from_secs(state.config.llm_proxy_timeout_secs);
-    let client = llm_client(timeout);
+    let client = &state.llm_proxy_client;
 
     // Collect request body
     let (parts, body) = request.into_parts();

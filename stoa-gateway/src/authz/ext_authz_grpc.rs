@@ -100,7 +100,7 @@ impl ExtAuthzService {
                 }
             }
         }
-        let Some(token) = headers
+        let Some(extracted) = headers
             .get("authorization")
             .and_then(|h| JwtValidator::extract_token(h).ok())
         else {
@@ -109,7 +109,7 @@ impl ExtAuthzService {
         };
         let claims = match tokio::time::timeout(
             Duration::from_millis(800),
-            self.jwt.validate_with_audience(token, audience),
+            self.jwt.validate_with_audience(extracted.token, audience),
         )
         .await
         {
@@ -129,6 +129,10 @@ impl ExtAuthzService {
                 return denied(401);
             }
         };
+        if extracted.missing_dpop_binding(&claims) {
+            *reason = DenyReason::Token;
+            return denied(401);
+        }
         if let Some(cnf) = &claims.cnf {
             // No verified client-certificate evidence is available on this transport.
             // Never substitute a caller-supplied certificate header.
@@ -156,7 +160,7 @@ impl ExtAuthzService {
                         proof,
                         &http.method,
                         &uri.to_string(),
-                        Some(token),
+                        Some(extracted.token),
                         Some(cnf),
                     )
                     .is_err()

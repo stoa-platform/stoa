@@ -614,15 +614,17 @@ pub async fn mtls_binding_middleware(
     };
 
     // Verify the token before trusting its certificate confirmation claim.
-    let token = request
+    let extracted = request
         .headers()
         .get("Authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|auth| super::jwt::JwtValidator::extract_token(auth).ok());
-    let cnf_thumbprint = match (validator.as_ref(), token) {
-        (Some(validator), Some(token)) => match validator.validate(token).await {
-            Ok(claims) => claims.cnf.and_then(|cnf| cnf.x5t_s256),
-            Err(_) => return StatusCode::UNAUTHORIZED.into_response(),
+    let cnf_thumbprint = match (validator.as_ref(), extracted) {
+        (Some(validator), Some(extracted)) => match validator.validate(extracted.token).await {
+            Ok(claims) if !extracted.missing_dpop_binding(&claims) => {
+                claims.cnf.and_then(|cnf| cnf.x5t_s256)
+            }
+            _ => return StatusCode::UNAUTHORIZED.into_response(),
         },
         _ => return StatusCode::UNAUTHORIZED.into_response(),
     };

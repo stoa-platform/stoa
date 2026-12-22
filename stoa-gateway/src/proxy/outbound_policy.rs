@@ -131,9 +131,28 @@ impl OutboundAddressPolicy {
         raw_url: &str,
         timeout: Duration,
     ) -> Result<Client, OutboundPolicyError> {
+        self.pinned_client(raw_url, timeout, self.tls.builder())
+            .await
+    }
+
+    /// OAuth endpoints need the same address pinning, but only default roots.
+    pub(crate) async fn identity_client(
+        &self,
+        raw_url: &str,
+        timeout: Duration,
+    ) -> Result<Client, OutboundPolicyError> {
+        self.pinned_client(raw_url, timeout, Client::builder())
+            .await
+    }
+
+    async fn pinned_client(
+        &self,
+        raw_url: &str,
+        timeout: Duration,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<Client, OutboundPolicyError> {
         let (host, addrs) = self.validate_url(raw_url).await?;
-        self.tls
-            .builder()
+        builder
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .resolve_to_addrs(&host, &addrs)

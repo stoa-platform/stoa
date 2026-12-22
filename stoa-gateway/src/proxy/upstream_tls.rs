@@ -64,6 +64,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn regression_upstream_ca_is_exclusive_to_backend_clients() {
+        let config = crate::config::Config {
+            upstream_ca_cert: Some("tests/fixtures/upstream-ca.crt".into()),
+            ..Default::default()
+        };
+        let mut tls = UpstreamTls::load(config.upstream_ca_cert.as_deref()).unwrap();
+        assert_eq!(tls.0.len(), 1);
+        let clients = crate::state::http_client_builders(&tls);
+        clients.http_client.build().unwrap();
+        clients.upstream_http_client.build().unwrap();
+
+        // reqwest hides the trust store. Replace the sole fixture root with
+        // invalid DER: only builders consuming that root should fail to build.
+        tls.0[0] = Certificate::from_der(&[0]).unwrap();
+        let clients = crate::state::http_client_builders(&tls);
+        clients.http_client.build().unwrap();
+        assert!(clients
+            .upstream_http_client
+            .build()
+            .unwrap_err()
+            .is_builder());
+    }
+
     #[tokio::test]
     async fn regression_private_ca_requires_matching_san() {
         // Real TLS over a duplex stream. The fixture CN is deliberately wrong.test,

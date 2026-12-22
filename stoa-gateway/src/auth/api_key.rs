@@ -96,13 +96,18 @@ pub struct ApiKeyValidator {
 
 impl ApiKeyValidator {
     pub fn new(config: &Config) -> Self {
-        Self::with_key_source(config, &CACHE_KEY, generate_key)
+        Self::with_client(config, reqwest::Client::new())
+    }
+
+    pub(crate) fn with_client(config: &Config, client: reqwest::Client) -> Self {
+        Self::with_key_source(config, &CACHE_KEY, generate_key, client)
     }
 
     fn with_key_source(
         config: &Config,
         cell: &OnceLock<CacheKey>,
         generate: impl FnOnce() -> Result<hmac::Key, Unspecified>,
+        http_client: reqwest::Client,
     ) -> Self {
         let cache_key = cache_key(cell, generate);
         // Cache with 5 min TTL, max 10k entries
@@ -123,7 +128,7 @@ impl ApiKeyValidator {
             standalone: config.standalone,
             gateway_key: config.control_plane_api_key.clone(),
             control_plane_url: config.control_plane_url.clone().unwrap_or_default(),
-            http_client: reqwest::Client::new(),
+            http_client,
         }
     }
 
@@ -378,7 +383,8 @@ mod tests {
         let (server, config) = mock_config(200, body).await;
 
         // A library consumer can construct a validator before explicit startup.
-        let validator = ApiKeyValidator::with_key_source(&config, &cell, generate);
+        let validator =
+            ApiKeyValidator::with_key_source(&config, &cell, generate, reqwest::Client::new());
         assert_eq!(calls.get(), 1);
         let key = cache_key(&cell, generate).unwrap();
         let again = cache_key(&cell, generate).unwrap();
@@ -406,7 +412,8 @@ mod tests {
         };
         let (server, config) = mock_config(401, json!({})).await;
         for _ in 0..2 {
-            let validator = ApiKeyValidator::with_key_source(&config, &cell, generate);
+            let validator =
+                ApiKeyValidator::with_key_source(&config, &cell, generate, reqwest::Client::new());
             assert_eq!(calls.get(), 1);
             assert!(matches!(
                 validator.validate("example").await,

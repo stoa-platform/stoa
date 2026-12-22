@@ -150,10 +150,12 @@ class GatewayInstanceRepository:
         self,
         mode: str,
         environment: str,
+        *,
+        tenant_id: str | None,
         exclude_name: str | None = None,
         target_gateway_type: str | None = None,
     ) -> list[GatewayInstance]:
-        """Lock available self-registered peers for the registration transaction.
+        """Lock self-registered peers in the same tenant (None means global only).
 
         Skip peers being updated and read fresh state under the lock so a
         heartbeat cannot commit between the freshness check and soft-delete.
@@ -161,6 +163,7 @@ class GatewayInstanceRepository:
         query = select(GatewayInstance).where(
             GatewayInstance.mode == mode,
             GatewayInstance.environment.in_(deployment_environment_aliases(environment)),
+            GatewayInstance.tenant_id.is_(None) if tenant_id is None else GatewayInstance.tenant_id == tenant_id,
             GatewayInstance.source == "self_register",
             GatewayInstance.deleted_at.is_(None),
         )

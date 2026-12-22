@@ -565,13 +565,21 @@ async def register_gateway(
         )
         return instance
 
-    # 1b. A different hostname may be a live HA peer, not a retired container.
-    candidates = await repo.find_self_registered_by_mode_env(
-        mode=normalized_mode,
+    # ArgoCD adoption retains the stored tenant. Only clean up when it agrees with the registration.
+    argocd_entry = await repo.get_by_source_and_type(
+        source="argocd",
+        gateway_type=gateway_type,
         environment=payload.environment,
-        exclude_name=instance_name,
-        target_gateway_type=normalized_topology.target_gateway_type,
     )
+    candidates = []
+    if argocd_entry is None or argocd_entry.tenant_id == payload.tenant_id:
+        candidates = await repo.find_self_registered_by_mode_env(
+            mode=normalized_mode,
+            environment=payload.environment,
+            tenant_id=payload.tenant_id,
+            exclude_name=instance_name,
+            target_gateway_type=normalized_topology.target_gateway_type,
+        )
     cutoff = now - timedelta(seconds=STALE_REGISTRATION_SECONDS)
     for peer in candidates:
         last_check = peer.last_health_check
@@ -596,13 +604,7 @@ async def register_gateway(
             instance_name,
         )
 
-    # 2. Check if ArgoCD reconciler already created an entry for this type+env.
-    #    Adopt it instead of creating a duplicate (Phase 4: ArgoCD as source of truth).
-    argocd_entry = await repo.get_by_source_and_type(
-        source="argocd",
-        gateway_type=gateway_type,
-        environment=payload.environment,
-    )
+    # 2. Adopt the ArgoCD entry instead of creating a duplicate.
     if argocd_entry:
         argocd_entry.version = payload.version
         argocd_entry.capabilities = payload.capabilities

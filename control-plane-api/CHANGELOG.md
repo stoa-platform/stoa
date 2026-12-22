@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.25.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.24.0...control-plane-api-v1.25.0) (2026-12-22)
+
+
+### Features
+
+* **traces:** add CSV export endpoint with source=envoy filter (CAB-3298) ([ba33d3f](https://github.com/stoa-platform/stoa/commit/ba33d3f7c35893c24fafccecd40dadd8dce24410))
+* **traces:** add CSV export endpoint with source=envoy filter (CAB-3298) ([580d542](https://github.com/stoa-platform/stoa/commit/580d5427044805e3601c7ca8579cb7cf4c807a52))
+
+
+### Bug Fixes
+
+* **control-plane-api:** add regression test and sync generated API types ([5adc746](https://github.com/stoa-platform/stoa/commit/5adc74641a54aa5cf0e45f727d7208f6ff411014))
+* **control-plane-api:** guard ArgoCD gateway adoption by tenant_id ([db6a843](https://github.com/stoa-platform/stoa/commit/db6a843d91ae1d5c279db7b8638ebbcc2ae38078))
+* **control-plane-api:** preserve active HA replicas on gateway self-registration ([21b544c](https://github.com/stoa-platform/stoa/commit/21b544ce7af7b5518c2af97cba2ec11482dfb5e5))
+* **control-plane-api:** preserve active HA replicas on gateway self-registration ([81ce2f7](https://github.com/stoa-platform/stoa/commit/81ce2f740584c4b65f6caa5fcf6e7a30e65c7dde))
+* **control-plane-api:** scope HA replica cleanup by tenant_id ([a589987](https://github.com/stoa-platform/stoa/commit/a58998747b37f67bc34703ad2a7824c8345df818))
+
 ## [1.24.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.23.0...control-plane-api-v1.24.0) (2026-12-22)
 
 

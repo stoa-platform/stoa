@@ -4,7 +4,7 @@ Thank you to everyone who has contributed to STOA Platform!
 
 ## Core Team
 
-- **Christophe Aboulicam** ([@cab6961310](https://github.com/cab6961310)) — Creator & Lead Maintainer
+- **Christophe Aboulicam** ([@caboulicam](https://github.com/caboulicam)) — Creator & Lead Maintainer
 
 ## Community Contributors
 

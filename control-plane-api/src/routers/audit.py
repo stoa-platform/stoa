@@ -175,7 +175,8 @@ class TransferChainVerifyResponse(BaseModel):
 
     ``transfer_id``, ``head_hash`` and ``clock_sources`` are only filled for a valid
     chain. ``error`` describes the first issue found, followed by the number of
-    further issues.
+    further issues. ``broken_at_seq`` gives the expected sequence number at the
+    first failure, or null when no particular event is implicated.
     """
 
     valid: bool
@@ -184,6 +185,7 @@ class TransferChainVerifyResponse(BaseModel):
     head_hash: str | None
     clock_sources: list[str]
     error: str | None
+    broken_at_seq: int | None = None
 
 
 def _is_synthetic_details(details: dict[str, Any] | None) -> bool:
@@ -1146,6 +1148,7 @@ async def verify_transfer_audit_chain(request: Request) -> TransferChainVerifyRe
         head_hash=result.head_hash,
         clock_sources=list(result.clock_sources),
         error=_verification_error(result.issues),
+        broken_at_seq=result.broken_at_seq,
     )
 
 

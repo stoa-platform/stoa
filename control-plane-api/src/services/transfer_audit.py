@@ -198,13 +198,15 @@ class VerificationResult:
     """Outcome of :func:`verify_transfer_chain`.
 
     ``head_hash`` is the ``event_hash`` of the last event and is only set when the
-    chain is valid.
+    chain is valid. ``broken_at_seq`` is the expected sequence number of the first
+    failing event, or ``None`` for a valid chain or a chain-wide issue.
     """
 
     event_count: int
     issues: tuple[VerificationIssue, ...]
     head_hash: str | None
     clock_sources: tuple[str, ...] = ()
+    broken_at_seq: int | None = None
 
     @property
     def valid(self) -> bool:
@@ -525,7 +527,9 @@ def verify_transfer_chain(
             sources[source] = None
         if expected_clock_source is not None and source != expected_clock_source:
             issues.append(
-                VerificationIssue(index, seq_label, "clock_source_mismatch", "clock_source differs from expected source")
+                VerificationIssue(
+                    index, seq_label, "clock_source_mismatch", "clock_source differs from expected source"
+                )
             )
 
     if count == 0:
@@ -540,11 +544,14 @@ def verify_transfer_chain(
             )
         )
 
+    # All events before the first issue form a contiguous sequence starting at 1.
+    first_index = issues[0].index if issues else None
     return VerificationResult(
         event_count=count,
         issues=tuple(issues),
         head_hash=cursor.previous_hash if not issues else None,
         clock_sources=tuple(sources) if not issues else (),
+        broken_at_seq=first_index + 1 if first_index is not None else None,
     )
 
 

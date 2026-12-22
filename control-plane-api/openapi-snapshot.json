@@ -6153,6 +6153,16 @@
           "tenant_id": {
             "title": "Tenant Id",
             "type": "string"
+          },
+          "xds_sync": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/XdsSync"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -13102,10 +13112,32 @@
             ],
             "title": "Sync Steps"
           },
+          "target_gateway_type": {
+            "anyOf": [
+              {
+                "const": "envoy",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Gateway Type"
+          },
           "updated_at": {
             "format": "date-time",
             "title": "Updated At",
             "type": "string"
+          },
+          "xds_sync": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/XdsSync"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -13461,6 +13493,27 @@
             "title": "Name",
             "type": "string"
           },
+          "policy_inventory": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Inventory"
+          },
           "recent_errors": {
             "items": {
               "$ref": "#/components/schemas/GatewayInstanceRecentError"
@@ -13474,6 +13527,28 @@
           },
           "sync": {
             "$ref": "#/components/schemas/GatewayInstanceSyncSummary"
+          },
+          "target_gateway_type": {
+            "anyOf": [
+              {
+                "const": "envoy",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Gateway Type"
+          },
+          "xds_sync": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/XdsSync"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -13748,6 +13823,7 @@
                   "webmethods",
                   "gravitee",
                   "agentgateway",
+                  "envoy",
                   "apigee",
                   "aws_apigateway",
                   "azure_apim"
@@ -13841,6 +13917,16 @@
             ],
             "description": "Visibility restriction: {tenant_ids: [...]} or null (all)",
             "title": "Visibility"
+          },
+          "xds_sync": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/XdsSync"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -14377,6 +14463,17 @@
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "target_gateway_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Gateway Type"
           },
           "version": {
             "anyOf": [
@@ -14940,6 +15037,27 @@
             ],
             "title": "Last Reconciled At"
           },
+          "policy_inventory": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Inventory"
+          },
           "status": {
             "$ref": "#/components/schemas/GatewayOverviewSyncStatus"
           },
@@ -14950,6 +15068,16 @@
             },
             "title": "Steps",
             "type": "array"
+          },
+          "xds_sync": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/XdsSync"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -16103,6 +16231,16 @@
             "description": "Gateway uptime in seconds",
             "title": "Uptime Seconds",
             "type": "integer"
+          },
+          "xds_sync": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/XdsObservation"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -27382,7 +27520,7 @@
             "title": "Generation"
           },
           "status": {
-            "description": "Sync result: applied or failed",
+            "description": "Sync result: applied, removed, or failed",
             "title": "Status",
             "type": "string"
           },
@@ -27401,6 +27539,16 @@
             ],
             "description": "Ordered sync step trace (optional)",
             "title": "Steps"
+          },
+          "xds_sync": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/XdsObservation"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [

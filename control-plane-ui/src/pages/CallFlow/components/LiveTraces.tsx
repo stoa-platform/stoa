@@ -41,6 +41,35 @@ function isEnvoyTrace(trace: TraceEntry): boolean {
   return trace.mode === ENVOY_MODE;
 }
 
+const CSV_COLUMNS = [
+  'id',
+  'timestamp',
+  'method',
+  'route',
+  'mode',
+  'statusCode',
+  'durationMs',
+] as const;
+
+function csvField(value: string | number): string {
+  const text = String(value);
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function downloadTracesCsv(traces: TraceEntry[]) {
+  const rows = traces.map((trace) => CSV_COLUMNS.map((key) => csvField(trace[key])).join(','));
+  const csv = [CSV_COLUMNS.join(','), ...rows].join('\r\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  try {
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'live-traces.csv';
+    link.click();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 const SPAN_COLORS: Record<string, string> = {
   gateway_ingress: '#3B82F6',
   auth_validation: '#8B5CF6',
@@ -147,6 +176,18 @@ export function LiveTraces({
     setPage(effectivePage);
   }
 
+  const exportButton = (
+    <button
+      type="button"
+      data-testid="live-traces-export-csv"
+      disabled={filteredTraces.length === 0}
+      onClick={() => downloadTracesCsv(filteredTraces)}
+      className="rounded border border-neutral-300 px-3 py-2 text-sm font-medium enabled:hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-700 dark:enabled:hover:bg-neutral-700"
+    >
+      Exporter CSV
+    </button>
+  );
+
   if (traces.length === 0) {
     return (
       <div className="h-[200px] flex flex-col items-center justify-center gap-3 text-center">
@@ -154,6 +195,7 @@ export function LiveTraces({
         <p className="text-sm text-neutral-500 dark:text-neutral-400 max-w-md">
           {emptyMessage || 'No recent traces'}
         </p>
+        {exportButton}
       </div>
     );
   }
@@ -214,6 +256,7 @@ export function LiveTraces({
         >
           Envoy uniquement
         </button>
+        {exportButton}
       </div>
 
       {/* Span legend */}

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { TraceDetail } from './TraceDetail';
 
@@ -135,7 +135,10 @@ describe('TraceDetail', () => {
         expect(screen.getByText('Status')).toBeInTheDocument();
       });
       expect(screen.getByText('Duration')).toBeInTheDocument();
-      expect(screen.getByText('Gateway')).toBeInTheDocument();
+      const gateway = within(screen.getByLabelText('Gateway'));
+      expect(gateway.getByText('stoa-gw')).toBeVisible();
+      expect(gateway.getByText('edge-mcp mode')).toBeVisible();
+      expect(mockGetTransactionDetail).toHaveBeenCalledExactlyOnceWith('test-trace-001');
       expect(screen.getByText('Auth')).toBeInTheDocument();
       expect(screen.getByText('Upstream')).toBeInTheDocument();
       expect(screen.getByText('Retries')).toBeInTheDocument();
@@ -188,6 +191,8 @@ describe('TraceDetail', () => {
         expect(screen.getByText(/trace not found/i)).toBeInTheDocument();
       });
       expect(screen.getByRole('button', { name: /back to live calls/i })).toBeInTheDocument();
+      expect(screen.queryByLabelText('Gateway')).not.toBeInTheDocument();
+      expect(mockGetTransactionDetail).toHaveBeenCalledTimes(1);
     });
   });
 });

@@ -30,6 +30,33 @@ interface LiveTracesProps {
 
 const ENVOY_MODE = 'envoy';
 
+const COLS = ['id', 'timestamp', 'method', 'route', 'mode', 'statusCode', 'durationMs'] as const;
+
+function csvCell(value: string | number): string {
+  let text = String(value);
+  // Neutralize spreadsheet formulas even after whitespace or control characters.
+  if (/^[\s\p{Cc}]*[=+@\t\r-]/u.test(text)) text = "'" + text;
+  return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+}
+
+function exportCsv(traces: TraceEntry[]) {
+  if (!traces.length) return;
+  const rows = traces.map((trace) => COLS.map((key) => csvCell(trace[key])).join(','));
+  const csv = [COLS.join(','), ...rows].join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+  const link = document.createElement('a');
+  const url = URL.createObjectURL(blob);
+  try {
+    link.href = url;
+    link.download = 'live-traces.csv';
+    document.body.appendChild(link);
+    link.click();
+  } finally {
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+}
+
 const MODE_LABELS: Record<string, string> = {
   'edge-mcp': 'Gateway',
   sidecar: 'Link',
@@ -147,6 +174,18 @@ export function LiveTraces({
     setPage(effectivePage);
   }
 
+  const exportButton = (
+    <button
+      type="button"
+      data-testid="live-traces-export-csv"
+      disabled={!filteredTraces.length}
+      onClick={() => exportCsv(filteredTraces)}
+      className="rounded border px-3 py-2 text-sm font-medium hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-neutral-700 dark:hover:bg-neutral-700"
+    >
+      Exporter CSV
+    </button>
+  );
+
   if (traces.length === 0) {
     return (
       <div className="h-[200px] flex flex-col items-center justify-center gap-3 text-center">
@@ -154,6 +193,7 @@ export function LiveTraces({
         <p className="text-sm text-neutral-500 dark:text-neutral-400 max-w-md">
           {emptyMessage || 'No recent traces'}
         </p>
+        {exportButton}
       </div>
     );
   }
@@ -214,6 +254,7 @@ export function LiveTraces({
         >
           Envoy uniquement
         </button>
+        {exportButton}
       </div>
 
       {/* Span legend */}

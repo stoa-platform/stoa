@@ -15,13 +15,14 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.dependencies import User
 from ..auth.rbac import require_role
 from ..config import settings
 from ..database import get_db
-from ..models.traces_db import TraceStatusDB
+from ..models.traces_db import PipelineTraceDB, TraceStatusDB
 from ..services.trace_service import TraceService
 
 HEGEMON_INGEST_KEY = os.environ.get("HEGEMON_INGEST_KEY", "")
@@ -202,11 +203,39 @@ async def get_service(db: AsyncSession = Depends(get_db)) -> TraceService:
     return TraceService(db)
 
 
+async def _list_recent_traces(
+    service: TraceService,
+    user: User,
+    source: Literal["envoy"] | None,
+    limit: int,
+    status: TraceStatusDB | None,
+    environment: str | None = None,
+) -> list[PipelineTraceDB]:
+    tenant_id = _tenant_filter(user)
+    if source is None:
+        return await service.list_recent(limit, tenant_id, status, environment)
+
+    # list_recent limits the result set, so apply the source predicate in SQL before limiting.
+    query = select(PipelineTraceDB).where(PipelineTraceDB.trigger_source == source)
+    if tenant_id:
+        query = query.where(PipelineTraceDB.tenant_id == tenant_id)
+    elif "cpi-admin" not in user.roles:
+        raise HTTPException(403, "Authenticated tenant is required")
+    if status:
+        query = query.where(PipelineTraceDB.status == status)
+    if environment:
+        query = query.where(PipelineTraceDB.environment == environment)
+
+    result = await service.session.scalars(query.order_by(PipelineTraceDB.created_at.desc()).limit(limit))
+    return list(result)
+
+
 @router.get("", response_model=TraceListResponse)
 async def list_traces(
     limit: int = Query(50, ge=1, le=200),
     status: str | None = None,
     environment: str | None = Query(None, description="Filter by environment"),
+    source: Literal["envoy"] | None = Query(None, description="Filter by trace trigger source"),
     user: User = Depends(require_role(_READ_ROLES)),
     service: TraceService = Depends(get_service),
 ):
@@ -223,8 +252,7 @@ async def list_traces(
         except ValueError:
             raise HTTPException(400, f"Invalid status: {status}")
 
-    tenant_id = _tenant_filter(user)
-    traces = await service.list_recent(limit, tenant_id, trace_status, environment)
+    traces = await _list_recent_traces(service, user, source, limit, trace_status, environment)
 
     return {
         "traces": [t.to_summary() for t in traces],
@@ -248,6 +276,7 @@ async def get_trace_stats(
 
 @router.get("/live", response_model=TraceLiveResponse)
 async def get_live_traces(
+    source: Literal["envoy"] | None = Query(None, description="Filter by trace trigger source"),
     user: User = Depends(require_role(_READ_ROLES)),
     service: TraceService = Depends(get_service),
 ):
@@ -257,8 +286,7 @@ async def get_live_traces(
     Useful for real-time monitoring dashboards.
     Tenant isolation: non-admin users see only their tenant's traces.
     """
-    tenant_id = _tenant_filter(user)
-    traces = await service.list_recent(20, tenant_id=tenant_id, status=TraceStatusDB.IN_PROGRESS)
+    traces = await _list_recent_traces(service, user, source, limit=20, status=TraceStatusDB.IN_PROGRESS)
     return {
         "traces": [t.to_dict() for t in traces],
         "count": len(traces),

@@ -7,12 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"net/url"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
@@ -23,7 +22,6 @@ import (
 	authn "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/jwt_authn/v3"
 	router "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/router/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
-	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	upstreamhttp "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
 	matcher "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
 	cachetypes "github.com/envoyproxy/go-control-plane/pkg/cache/types"
@@ -66,7 +64,25 @@ type Config struct {
 	TracingEnvironment   string   `json:",omitempty"`
 }
 
-func typed(m proto.Message) *anypb.Any { a, _ := anypb.New(m); return a }
+// Determinism must start at the innermost Any. Outer marshaling treats its
+// already serialized contents as opaque bytes.
+func pack(m proto.Message) (*anypb.Any, error) {
+	a := new(anypb.Any)
+	if err := anypb.MarshalFrom(a, m, proto.MarshalOptions{Deterministic: true}); err != nil {
+		return nil, fmt.Errorf("encode %T: %w", m, err)
+	}
+	return a, nil
+}
+
+// typed is reserved for constants and validated inputs, including tracing.
+func typed(m proto.Message) *anypb.Any {
+	a, err := pack(m)
+	if err != nil {
+		panic(err)
+	}
+	return a
+}
+
 func address(host string, port uint32) *core.Address {
 	return &core.Address{Address: &core.Address_SocketAddress{SocketAddress: &core.SocketAddress{Address: host, PortSpecifier: &core.SocketAddress_PortValue{PortValue: port}}}}
 }
@@ -127,6 +143,9 @@ func BuildSnapshot(config Config, routes []Route) (*cache.Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !utf8.ValidString(c.AuthCluster) || !utf8.ValidString(c.TracingServiceName) || (c.AuthTLS && !utf8.ValidString(c.AuthCAFile)) {
+		return nil, fmt.Errorf("invalid UTF-8 in cluster or tracing configuration")
+	}
 	ac := grpcUpstream(c.AuthCluster, host, port)
 	if c.AuthTLS {
 		identity := c.AuthSNI
@@ -144,86 +163,29 @@ func BuildSnapshot(config Config, routes []Route) (*cache.Snapshot, error) {
 		ac.TransportSocket = grpcTLSSocket(identity, identity, ca)
 	}
 	clusters := []cachetypes.Resource{ac}
-	canonical := make([]Route, len(routes))
-	for i, r := range routes {
-		canonical[i] = r
-		canonical[i].Methods = append([]string{}, r.Methods...)
-		sort.Strings(canonical[i].Methods)
-		canonical[i].Methods = unique(canonical[i].Methods)
-		canonical[i].Policies = append([]Policy(nil), r.Policies...)
-		sort.Slice(canonical[i].Policies, func(a, b int) bool { return canonical[i].Policies[a].ID < canonical[i].Policies[b].ID })
-	}
-	sort.Slice(canonical, func(i, j int) bool { return canonical[i].ID < canonical[j].ID })
-	seen := map[string]bool{}
 	jwt := &authn.JwtAuthentication{Providers: map[string]*authn.JwtProvider{}, RequirementMap: map[string]*authn.JwtRequirement{}}
 	hasOtherPolicies := false
 	rc := &route.RouteConfiguration{Name: "routes", VirtualHosts: []*route.VirtualHost{{Name: "default", Domains: []string{"*"}}}}
-	for _, r := range canonical {
-		if r.ID == "" || seen[r.ID] {
-			return nil, fmt.Errorf("empty or duplicate route ID: %q", r.ID)
+	profiles, err := routeProfiles(routes, jwt)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range profiles {
+		clusters = append(clusters, r.cluster)
+		if r.filters[corsFilter] != nil || r.filters[limitFilter] != nil || r.filters[rbacFilter] != nil {
+			hasOtherPolicies = true
 		}
-		seen[r.ID] = true
-		if strings.TrimSpace(r.TenantID) == "" {
-			return nil, fmt.Errorf("missing tenant for route %q", r.ID)
-		}
-		if strings.TrimSpace(r.APIID) == "" {
-			return nil, fmt.Errorf("missing api_id for route %q", r.ID)
-		}
-		if r.Path == "" || !strings.HasPrefix(r.Path, "/") {
-			return nil, fmt.Errorf("invalid route path: %q", r.Path)
-		}
-		u, e := url.Parse(r.Backend)
-		if e != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-			return nil, fmt.Errorf("invalid backend URL for %q", r.ID)
-		}
-		bp := uint64(80)
-		if u.Scheme == "https" {
-			bp = 443
-		}
-		if u.Port() != "" {
-			bp, e = strconv.ParseUint(u.Port(), 10, 16)
-			if e != nil || bp == 0 {
-				return nil, fmt.Errorf("invalid backend port")
-			}
-		}
-		name := "backend/" + r.ID
-		cl := upstream(name, u.Hostname(), uint32(bp))
-		if u.Scheme == "https" {
-			cl.TransportSocket = &core.TransportSocket{Name: "envoy.transport_sockets.tls", ConfigType: &core.TransportSocket_TypedConfig{TypedConfig: typed(&tls.UpstreamTlsContext{Sni: u.Hostname(), CommonTlsContext: &tls.CommonTlsContext{ValidationContextType: &tls.CommonTlsContext_ValidationContext{ValidationContext: &tls.CertificateValidationContext{TrustedCa: &core.DataSource{Specifier: &core.DataSource_Filename{Filename: "/etc/ssl/certs/ca-certificates.crt"}}}}}})}}
-		}
-		clusters = append(clusters, cl)
-		methods := r.Methods
-		policies, err := policyConfigs(r.Policies, r.ID, jwt)
-		if err != nil {
-			return nil, err
-		}
-		for name := range policies {
-			if name != jwtFilter {
-				hasOtherPolicies = true
-			}
-		}
-		policies["envoy.filters.http.ext_authz"] = typed(&auth.ExtAuthzPerRoute{Override: &auth.ExtAuthzPerRoute_CheckSettings{CheckSettings: &auth.CheckSettings{ContextExtensions: map[string]string{"tenant_id": r.TenantID, "api_id": r.APIID}}}})
-		implicitPreflight := false
-		if _, cors := policies[corsFilter]; cors && len(methods) > 0 {
-			implicitPreflight = !slices.Contains(methods, "OPTIONS")
-			methods = append(append([]string(nil), methods...), "OPTIONS")
-			sort.Strings(methods)
-			methods = unique(methods)
-		}
-		if len(methods) == 0 {
-			methods = []string{""}
-		}
-		for _, m := range methods {
+		for _, m := range r.matchMethods {
 			match := &route.RouteMatch{PathSpecifier: &route.RouteMatch_Prefix{Prefix: r.Path}}
 			if m != "" {
 				match.Headers = []*route.HeaderMatcher{{Name: ":method", HeaderMatchSpecifier: &route.HeaderMatcher_StringMatch{StringMatch: &matcher.StringMatcher{MatchPattern: &matcher.StringMatcher_Exact{Exact: m}}}}}
 			}
-			if m == "OPTIONS" && implicitPreflight {
+			if m == "OPTIONS" && r.implicitPreflight {
 				for _, name := range []string{"origin", "access-control-request-method"} {
 					match.Headers = append(match.Headers, &route.HeaderMatcher{Name: name, HeaderMatchSpecifier: &route.HeaderMatcher_PresentMatch{PresentMatch: true}})
 				}
 			}
-			rc.VirtualHosts[0].Routes = append(rc.VirtualHosts[0].Routes, &route.Route{Name: r.ID, Match: match, TypedPerFilterConfig: policies, Action: &route.Route_Route{Route: &route.RouteAction{ClusterSpecifier: &route.RouteAction_Cluster{Cluster: name}}}})
+			rc.VirtualHosts[0].Routes = append(rc.VirtualHosts[0].Routes, &route.Route{Name: r.ID, Match: match, TypedPerFilterConfig: r.filters, Action: &route.Route_Route{Route: &route.RouteAction{ClusterSpecifier: &route.RouteAction_Cluster{Cluster: r.cluster.Name}}}})
 		}
 	}
 	source := &core.ConfigSource{ResourceApiVersion: core.ApiVersion_V3, ConfigSourceSpecifier: &core.ConfigSource_Ads{Ads: &core.AggregatedConfigSource{}}}
@@ -243,15 +205,26 @@ func BuildSnapshot(config Config, routes []Route) (*cache.Snapshot, error) {
 		if err := jwt.ValidateAll(); err != nil {
 			return nil, fmt.Errorf("invalid JWT projection")
 		}
+		jwtConfig, err := pack(jwt)
+		if err != nil {
+			return nil, err
+		}
 		manager.HttpFilters = slices.Insert(manager.HttpFilters, 1, &hcm.HttpFilter{
-			Name: jwtFilter, ConfigType: &hcm.HttpFilter_TypedConfig{TypedConfig: typed(jwt)},
+			Name: jwtFilter, ConfigType: &hcm.HttpFilter_TypedConfig{TypedConfig: jwtConfig},
 		})
 	}
-	l := &listener.Listener{Name: "listener", Address: address(c.ListenerAddress, c.ListenerPort), FilterChains: []*listener.FilterChain{{Filters: []*listener.Filter{{Name: "envoy.filters.network.http_connection_manager", ConfigType: &listener.Filter_TypedConfig{TypedConfig: typed(manager)}}}}}}
-	data, _ := json.Marshal(struct {
+	managerConfig, err := pack(manager)
+	if err != nil {
+		return nil, err
+	}
+	l := &listener.Listener{Name: "listener", Address: address(c.ListenerAddress, c.ListenerPort), FilterChains: []*listener.FilterChain{{Filters: []*listener.Filter{{Name: "envoy.filters.network.http_connection_manager", ConfigType: &listener.Filter_TypedConfig{TypedConfig: managerConfig}}}}}}
+	data, err := json.Marshal(struct {
 		Config Config
-		Routes []Route
-	}{c, canonical})
+		Routes []routeProfile
+	}{c, profiles})
+	if err != nil {
+		return nil, fmt.Errorf("encode snapshot version: %w", err)
+	}
 	hash := sha256.Sum256(data)
 	s, err := cache.NewSnapshot(hex.EncodeToString(hash[:16]), map[resource.Type][]cachetypes.Resource{resource.ClusterType: clusters, resource.RouteType: {rc}, resource.ListenerType: {l}})
 	if err != nil {
@@ -261,13 +234,4 @@ func BuildSnapshot(config Config, routes []Route) (*cache.Snapshot, error) {
 		return nil, err
 	}
 	return s, nil
-}
-func unique(values []string) []string {
-	out := values[:0]
-	for _, v := range values {
-		if len(out) == 0 || out[len(out)-1] != v {
-			out = append(out, v)
-		}
-	}
-	return out
 }

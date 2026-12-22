@@ -3,9 +3,11 @@
 package get
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/grpc/test/bufconn"
 	"gopkg.in/yaml.v3"
 
 	"github.com/stoa-platform/stoa-go/pkg/config"
@@ -326,5 +329,140 @@ func TestRegressionCAB3146GetMCPServersErrors(t *testing.T) {
 	var requestErr *url.Error
 	if !errors.As(err, &requestErr) || !strings.Contains(err.Error(), "failed to list MCP servers") {
 		t.Errorf("expected a wrapped network error, got %v", err)
+	}
+}
+
+// Run a real HTTP server without opening a TCP port.
+func newTraceTestServer(t *testing.T, handler http.HandlerFunc) string {
+	t.Helper()
+	listener := bufconn.Listen(64 * 1024)
+	server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: handler}}
+	server.Start()
+	t.Cleanup(server.Close)
+
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return listener.DialContext(ctx)
+		},
+	}
+	return server.URL
+}
+
+func TestRegressionCAB3297GetTraces(t *testing.T) {
+	server := newTraceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/traces" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		want := url.Values{"limit": {"1"}, "environment": {"qa & dev"}, "source": {"envoy"}}
+		if got := r.URL.Query(); !reflect.DeepEqual(got, want) {
+			t.Errorf("query = %v, want %v", got, want)
+		}
+		// PipelineTraceDB.to_summary omits environment even when filtered.
+		_, _ = io.WriteString(w, `{"traces":[{"id":"trace-1","status":"success","trigger_source":"envoy","created_at":"2026-05-01T10:00:00Z"}],"total":1}`)
+	})
+	out, err := runGetCommand(t, server, "traces", "--limit", "1", "--environment", "qa & dev", "--source", "envoy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "ID STATUS ENVIRONMENT SOURCE CREATED trace-1 success qa & dev envoy 2026-05-01T10:00:00Z"
+	if got := strings.Join(strings.Fields(out), " "); got != want {
+		t.Errorf("table = %q, want %q", got, want)
+	}
+}
+
+func TestGetTracesDefaultsAndOutput(t *testing.T) {
+	const traces = `[
+		{"id":"a","status":"failed","environment":"prod","trigger_source":"envoy","created_at":"2026-05-01T10:00:00Z","api_name":"pets"},
+		{"id":"b","status":"success","trigger_source":"pipeline","created_at":null}
+	]`
+	server := newTraceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "limit=50" {
+			t.Errorf("default query = %q, want limit=50", r.URL.RawQuery)
+		}
+		_, _ = io.WriteString(w, `{"traces":`+traces+`,"total":2}`)
+	})
+	out, err := runGetCommand(t, server, "traces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "ID STATUS ENVIRONMENT SOURCE CREATED a failed prod envoy 2026-05-01T10:00:00Z b success - pipeline -"
+	if got := strings.Join(strings.Fields(out), " "); got != want {
+		t.Errorf("table = %q, want %q", got, want)
+	}
+
+	var expected []map[string]any
+	if err := json.Unmarshal([]byte(traces), &expected); err != nil {
+		t.Fatal(err)
+	}
+	for format, decode := range map[string]func([]byte, any) error{"json": json.Unmarshal, "yaml": yaml.Unmarshal} {
+		t.Run(format, func(t *testing.T) {
+			out, err := runGetCommand(t, server, "traces", "-o", format)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []map[string]any
+			if err := decode([]byte(out), &got); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, expected) {
+				t.Errorf("unexpected traces:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestGetTracesInvalidFlags(t *testing.T) {
+	server := newTraceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("invalid flags caused a request to %s", r.URL)
+	})
+	for _, tc := range []struct{ flag, value string }{
+		{"--source", "other"}, {"--source", "Envoy"}, {"--source", ""},
+		{"--limit", "0"}, {"--limit", "201"}, {"--limit", "-1"},
+	} {
+		_, err := runGetCommand(t, server, "traces", tc.flag, tc.value)
+		if err == nil || !strings.Contains(err.Error(), tc.flag) {
+			t.Errorf("%s %q: expected a flag error, got %v", tc.flag, tc.value, err)
+		}
+	}
+}
+
+func TestGetTracesEmptyList(t *testing.T) {
+	server := newTraceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "limit=200" {
+			t.Errorf("query = %q, want limit=200", r.URL.RawQuery)
+		}
+		_, _ = io.WriteString(w, `{"traces":[],"total":0}`)
+	})
+	for format, want := range map[string]string{"table": "No traces found.\n", "json": "[]\n", "yaml": "[]\n"} {
+		out, err := runGetCommand(t, server, "traces", "--limit=200", "-o", format)
+		if err != nil || out != want {
+			t.Errorf("%s: got %q, %v, want %q", format, out, err, want)
+		}
+	}
+}
+
+func TestGetTracesHTTPError(t *testing.T) {
+	server := newTraceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	})
+	out, err := runGetCommand(t, server, "traces")
+	if out != "" || err == nil || !strings.Contains(err.Error(), "failed to list traces: API error (503): unavailable") {
+		t.Errorf("unexpected output %q or HTTP error %v", out, err)
+	}
+}
+
+func TestGetTracesInvalidResponse(t *testing.T) {
+	for _, body := range []string{`{"total":1}`, `{"traces":null}`, `{"traces":`} {
+		t.Run(body, func(t *testing.T) {
+			server := newTraceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, body)
+			})
+			out, err := runGetCommand(t, server, "traces")
+			if err == nil || !strings.Contains(err.Error(), "failed to list traces") || out != "" {
+				t.Errorf("expected a trace list error, got output %q and error %v", out, err)
+			}
+		})
 	}
 }

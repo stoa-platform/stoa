@@ -23,6 +23,7 @@ from sse_starlette.sse import EventSourceResponse
 from src.auth.gateway_key import gateway_key_is_valid, require_gateway_key
 from src.config import settings
 from src.database import get_db
+from src.models.gateway_deployment import DeploymentSyncStatus
 from src.models.gateway_instance import (
     GatewayInstance,
     GatewayInstanceStatus,
@@ -32,9 +33,9 @@ from src.repositories.gateway_deployment import GatewayDeploymentRepository
 from src.repositories.gateway_instance import GatewayInstanceRepository
 from src.repositories.gateway_policy import GatewayPolicyRepository
 from src.schemas.contract import McpToolDefinition, TenantToolsResponse
-from src.schemas.gateway import GatewayInstanceResponse
-from src.services.envoy_policy_inventory import policy_inventory_item
-from src.services.gateway_topology import GatewayTopology, normalize_gateway_topology
+from src.schemas.gateway import GatewayInstanceResponse, XdsObservation, envoy_error, envoy_steps, merge_xds, xds_state
+from src.services.envoy_policy_inventory import envoy_inventory, policy_inventory_item
+from src.services.gateway_topology import GatewayTopology, gateway_target, normalize_gateway_topology
 from src.services.promotion_service import PromotionService
 from src.services.uac_tool_generator import UacToolGenerator
 
@@ -151,7 +152,6 @@ async def list_gateway_routes(
     """
 
     from src.adapters.stoa.mappers import map_api_spec_to_stoa
-    from src.models.gateway_deployment import DeploymentSyncStatus
 
     deploy_repo = GatewayDeploymentRepository(db)
 
@@ -243,6 +243,7 @@ class GatewayRegistration(BaseModel):
 class HeartbeatPayload(BaseModel):
     """Heartbeat payload with optional metrics."""
 
+    xds_sync: XdsObservation | None = None
     uptime_seconds: int = Field(..., description="Gateway uptime in seconds")
     routes_count: int = Field(default=0, description="Number of registered routes")
     policies_count: int = Field(default=0, description="Number of active policies")
@@ -386,6 +387,39 @@ def _apply_registration_urls(instance: GatewayInstance, payload: GatewayRegistra
         instance.endpoints = _drop_endpoint_keys(instance.endpoints, _TARGET_ENDPOINT_KEYS)
 
 
+async def _lock_envoy(db: AsyncSession, instance: GatewayInstance) -> bool:
+    """Refresh after taking the instance lock before merging any health JSON."""
+    if gateway_target(instance) != "envoy":
+        return False
+    await db.refresh(instance, with_for_update=True)
+    return gateway_target(instance) == "envoy"
+
+
+async def _clear_previous_xds(
+    db: AsyncSession, instance: GatewayInstance, topology: GatewayTopology, *, was_envoy: bool
+) -> None:
+    if topology.target_gateway_type == "envoy":
+        return
+    if "xds_sync" in (instance.health_details or {}):
+        instance.health_details = {k: v for k, v in instance.health_details.items() if k != "xds_sync"}
+    if not was_envoy:
+        return
+    # Connect fetches the full inventory after registration. Invalidate in-flight
+    # Envoy results and give the new target a fresh generation, including removals.
+    for dep in await GatewayDeploymentRepository(db).list_by_gateway(instance.id):
+        if dep.actual_state and "xds_sync" in dep.actual_state:
+            dep.actual_state = {k: v for k, v in dep.actual_state.items() if k != "xds_sync"}
+        if dep.desired_state.get("target_gateway_type") == "envoy":
+            envoy_fields = {"target_gateway_type", "id", "name", "path_prefix"}
+            dep.desired_state = {k: v for k, v in dep.desired_state.items() if k not in envoy_fields}
+        dep.desired_generation += 1
+        dep.desired_at = datetime.now(UTC)
+        dep.sync_attempts = 0
+        dep.sync_error = None
+        if dep.sync_status != DeploymentSyncStatus.DELETING:
+            dep.sync_status = DeploymentSyncStatus.PENDING
+
+
 def _registration_topology(
     payload: GatewayRegistration,
     *,
@@ -406,6 +440,8 @@ def _registration_topology(
     """Normalize topology from registration payload plus preserved DB values."""
     base_endpoints = endpoints if isinstance(endpoints, dict) else {}
     merged_endpoints = {**base_endpoints, **(payload.endpoints or {})}
+    if health_details.get("_target_unknown") and target_gateway_type == "stoa":
+        target_gateway_type = None
     return normalize_gateway_topology(
         gateway_type=gateway_type,
         mode=normalized_mode,
@@ -420,7 +456,7 @@ def _registration_topology(
         ui_url=ui_url,
         target_gateway_url=target_gateway_url,
         tags=[f"mode:{normalized_mode}", "auto-registered"],
-        name=instance_name,
+        name=f"{instance_name} {payload.hostname}" if source == "argocd" else instance_name,
     )
 
 
@@ -486,6 +522,7 @@ async def register_gateway(
     # 1. Check if already registered by name (re-registration after restart)
     existing = await repo.get_by_name(instance_name)
     if existing:
+        was_envoy = await _lock_envoy(db, existing)
         existing.version = payload.version
         existing.capabilities = payload.capabilities
         # Preserve manually-set HTTPS base_url over auto-detected internal URL
@@ -496,6 +533,8 @@ async def register_gateway(
         existing.last_health_check = now
         existing.mode = normalized_mode
         existing.health_details = {**(existing.health_details or {}), **heartbeat_details}
+        if payload.target_gateway_type:
+            existing.health_details.pop("_target_unknown", None)
         existing_topology = _registration_topology(
             payload,
             gateway_type=gateway_type,
@@ -512,6 +551,7 @@ async def register_gateway(
             target_gateway_type=existing.target_gateway_type,
             topology=existing.topology,
         )
+        await _clear_previous_xds(db, existing, existing_topology, was_envoy=was_envoy)
         existing.deployment_mode = existing_topology.deployment_mode
         existing.target_gateway_type = existing_topology.target_gateway_type
         existing.topology = existing_topology.topology
@@ -526,6 +566,7 @@ async def register_gateway(
     #     Happens when a gateway re-registers after auto-purge (CAB-1897) or manual cleanup.
     deleted_entry = await repo.get_by_name_including_deleted(instance_name)
     if deleted_entry:
+        was_envoy = await _lock_envoy(db, deleted_entry)
         deleted_entry.deleted_at = None
         deleted_entry.deleted_by = None
         deleted_entry.version = payload.version
@@ -536,6 +577,8 @@ async def register_gateway(
         deleted_entry.last_health_check = now
         deleted_entry.mode = normalized_mode
         deleted_entry.health_details = {**(deleted_entry.health_details or {}), **heartbeat_details}
+        if payload.target_gateway_type:
+            deleted_entry.health_details.pop("_target_unknown", None)
         deleted_topology = _registration_topology(
             payload,
             gateway_type=gateway_type,
@@ -552,6 +595,7 @@ async def register_gateway(
             target_gateway_type=deleted_entry.target_gateway_type,
             topology=deleted_entry.topology,
         )
+        await _clear_previous_xds(db, deleted_entry, deleted_topology, was_envoy=was_envoy)
         deleted_entry.deployment_mode = deleted_topology.deployment_mode
         deleted_entry.target_gateway_type = deleted_topology.target_gateway_type
         deleted_entry.topology = deleted_topology.topology
@@ -581,6 +625,17 @@ async def register_gateway(
         exclude_name=instance_name,
         target_gateway_type=normalized_topology.target_gateway_type,
     )
+    # A legacy Connect replica can first reveal its target on a hostname change.
+    # Only match a proven fallback in the same deployment, never an explicit STOA target.
+    if normalized_mode == "connect" and payload.deployment_id and normalized_topology.target_gateway_type == "envoy":
+        unclassified = await repo.find_self_registered_by_mode_env(
+            mode=normalized_mode,
+            environment=payload.environment,
+            tenant_id=payload.tenant_id,
+            exclude_name=instance_name,
+            target_gateway_type="stoa",
+        )
+        candidates.extend(peer for peer in unclassified if (peer.health_details or {}).get("_target_unknown"))
     cutoff = now - timedelta(seconds=STALE_REGISTRATION_SECONDS)
     for peer in candidates:
         last_check = peer.last_health_check
@@ -607,6 +662,7 @@ async def register_gateway(
 
     # 2. Adopt the ArgoCD entry instead of creating a duplicate.
     if argocd_entry:
+        was_envoy = await _lock_envoy(db, argocd_entry)
         argocd_entry.version = payload.version
         argocd_entry.capabilities = payload.capabilities
         argocd_entry.base_url = payload.admin_url
@@ -631,6 +687,7 @@ async def register_gateway(
             target_gateway_type=argocd_entry.target_gateway_type,
             topology=argocd_entry.topology,
         )
+        await _clear_previous_xds(db, argocd_entry, argocd_topology, was_envoy=was_envoy)
         argocd_entry.deployment_mode = argocd_topology.deployment_mode
         argocd_entry.target_gateway_type = argocd_topology.target_gateway_type
         argocd_entry.topology = argocd_topology.topology
@@ -646,6 +703,13 @@ async def register_gateway(
         return instance
 
     # 3. No existing entry — create with source=self_register (non-ArgoCD deployments)
+    if (
+        normalized_mode == "connect"
+        and payload.deployment_id
+        and not payload.target_gateway_type
+        and normalized_topology.target_gateway_type == "stoa"
+    ):
+        heartbeat_details["_target_unknown"] = True
     instance = GatewayInstance(
         name=instance_name,
         display_name=f"STOA Gateway ({normalized_mode})",
@@ -697,6 +761,7 @@ async def gateway_heartbeat(
     if not instance:
         raise HTTPException(status_code=404, detail="Gateway instance not found")
 
+    envoy = await _lock_envoy(db, instance)
     # Update health check timestamp and metrics
     now = datetime.now(UTC)
     instance.last_health_check = now
@@ -724,7 +789,7 @@ async def gateway_heartbeat(
     else:
         heartbeat_details["discovered_apis_count"] = payload.discovered_apis
 
-    instance.health_details = heartbeat_details
+    instance.health_details = merge_xds(heartbeat_details, payload.xds_sync) if envoy else heartbeat_details
 
     await repo.update(instance)
     await db.commit()
@@ -757,6 +822,7 @@ async def report_discovery(
     if not instance:
         raise HTTPException(status_code=404, detail="Gateway instance not found")
 
+    await _lock_envoy(db, instance)
     # Store discovery snapshot in health_details
     now = datetime.now(UTC)
     discovered_apis = [api.model_dump() for api in payload.apis]
@@ -819,7 +885,11 @@ async def sync_ack(
         raise HTTPException(status_code=404, detail="Gateway instance not found")
 
     # Store sync results in health_details
+    envoy = await _lock_envoy(db, instance)
     synced = [r.model_dump() for r in payload.synced_policies]
+    if envoy:
+        for entry in synced:
+            entry["error"] = envoy_error(entry["error"])
     applied = sum(1 for r in payload.synced_policies if r.status == "applied")
     removed = sum(1 for r in payload.synced_policies if r.status == "removed")
     failed = sum(1 for r in payload.synced_policies if r.status == "failed")
@@ -855,6 +925,7 @@ async def sync_ack(
 class SyncedRouteResult(BaseModel):
     """Result of syncing a single route deployment on the gateway."""
 
+    xds_sync: XdsObservation | None = None
     deployment_id: str = Field(..., description="GatewayDeployment UUID")
     status: str = Field(..., description="Sync result: applied, removed, or failed")
     error: str | None = Field(default=None, description="Error message if failed")
@@ -914,8 +985,8 @@ async def route_sync_ack(
     processed = 0
     not_found = 0
 
-    from src.models.gateway_deployment import DeploymentSyncStatus
-
+    instance = None
+    envoy = False
     for result in payload.synced_routes:
         try:
             dep_uuid = UUID(result.deployment_id)
@@ -945,6 +1016,26 @@ async def route_sync_ack(
                 gateway_id,
             )
             not_found += 1
+            continue
+
+        desired = deployment.desired_state
+        if instance is None and (isinstance(desired, dict) or result.xds_sync):
+            instance = await GatewayInstanceRepository(db).get_by_id(gateway_id)
+            if not instance:
+                not_found += 1
+                continue
+            envoy = await _lock_envoy(db, instance)
+        if isinstance(desired, dict):
+            target = desired.get("target_gateway_type")
+            if target and (target == "envoy") != envoy:
+                logger.warning(
+                    "route-sync-ack: target mismatch for deployment=%s gateway=%s, redeploy required",
+                    dep_uuid,
+                    gateway_id,
+                )
+                not_found += 1
+                continue
+        if envoy and result.generation is not None and result.generation != deployment.desired_generation:
             continue
 
         # Build the merged step trace, but only persist it once the ack is accepted
@@ -987,12 +1078,38 @@ async def route_sync_ack(
         desired_generation = deployment.desired_generation if isinstance(deployment.desired_generation, int) else 1
         synced_generation = deployment.synced_generation if isinstance(deployment.synced_generation, int) else 0
 
+        event = result.xds_sync if envoy and result.generation == desired_generation else None
+        observed = None
+        confirmed_retry = False
+        if envoy:
+            if event and event.status == "nacked":
+                effective_status = "failed"
+                effective_error = event.last_nack_reason or "Envoy rejected the snapshot"
+            elif effective_status == "failed":
+                event = None
+            if event and event.status in ("acked", "nacked"):
+                confirmed_retry = effective_status == "applied" and desired_generation > synced_generation
+                observed = merge_xds(deployment.actual_state, event, confirmed_retry=confirmed_retry)
+                if observed == deployment.actual_state and effective_status != "removed":
+                    # A stale snapshot cannot supersede a NACK or change a completed generation.
+                    if not confirmed_retry or xds_state(observed).latest_event_is_nack:
+                        logger.info(
+                            "route-sync-ack: ignored replay for deployment=%s generation=%s",
+                            dep_uuid,
+                            result.generation,
+                        )
+                        continue
+                    # The route result is current even if its snapshot observation is stale.
+                    observed = None
+                    event = None
+
         values: dict[str, object]
         is_failed_connectivity_observation = effective_status == "failed" and _is_gateway_connectivity_error(
             step_error or effective_error
         )
         if (
             effective_status == "failed"
+            and not (event and event.status == "nacked")
             and deployment.sync_status == DeploymentSyncStatus.SYNCED
             and deployment.last_sync_success is not None
             and (synced_generation >= desired_generation or is_failed_connectivity_observation)
@@ -1009,6 +1126,9 @@ async def route_sync_ack(
                 processed += 1
             continue
 
+        if envoy and merged_steps:
+            merged_steps = envoy_steps(merged_steps)
+
         values = {"last_sync_attempt": now}
         if effective_status == "applied":
             if deployment.sync_status == DeploymentSyncStatus.DELETING:
@@ -1023,6 +1143,9 @@ async def route_sync_ack(
             if result.generation != desired_generation:
                 continue
             if await deploy_repo.acknowledge(deployment, {}, removed=True):
+                if instance and event:
+                    # A confirmed removal can reuse the last acknowledged snapshot.
+                    instance.health_details = merge_xds(instance.health_details, event, confirmed_retry=True)
                 processed += 1
             continue
         elif effective_status == "failed":
@@ -1032,13 +1155,19 @@ async def route_sync_ack(
                 values["attempted_generation"] = result.generation
             if merged_steps is not None:
                 values["sync_steps"] = merged_steps
-            # Derive sync_error from step trace if available, else use scalar error
-            values["sync_error"] = step_error or effective_error
+            if envoy:
+                values["sync_error"] = envoy_error(effective_error or step_error)
+            else:
+                values["sync_error"] = step_error or effective_error
         else:
             logger.warning("route-sync-ack: unknown status=%s for deployment=%s", result.status, result.deployment_id)
             continue
 
+        if observed is not None:
+            values.update(actual_state=observed, actual_at=now)
         if await deploy_repo.acknowledge(deployment, values):
+            if instance and event:
+                instance.health_details = merge_xds(instance.health_details, event, confirmed_retry=confirmed_retry)
             processed += 1
 
     await db.commit()
@@ -1195,11 +1324,15 @@ async def get_gateway_config(
     )
 
     # Query applicable policies for this gateway
-    policy_repo = GatewayPolicyRepository(db)
-    tenant_id = instance.tenant_id or ""
-    policies = await policy_repo.list_all(tenant_id=tenant_id if tenant_id else None)
+    envoy = gateway_target(instance) == "envoy"
+    if envoy:
+        pending_policies = (await envoy_inventory(db, instance)).items
+    else:
+        policies = await GatewayPolicyRepository(db).list_all(tenant_id=instance.tenant_id or None)
+        pending_policies = [policy_inventory_item(p, instance) for p in policies]
 
     return {
+        **({"target_gateway_type": "envoy", "xds_sync": xds_state(instance.health_details)} if envoy else {}),
         "gateway_id": str(instance.id),
         "name": instance.name,
         "environment": instance.environment,
@@ -1212,10 +1345,11 @@ async def get_gateway_config(
                 "desired_state": d.desired_state,
                 "sync_attempts": d.sync_attempts,
                 "desired_generation": d.desired_generation,
+                **({"xds_sync": xds_state(d.actual_state)} if envoy else {}),
             }
             for d in pending_deployments
         ],
-        "pending_policies": [policy_inventory_item(p, instance) for p in policies],
+        "pending_policies": pending_policies,
     }
 
 

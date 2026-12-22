@@ -12133,6 +12133,7 @@ export interface components {
             sync_error?: string | null;
             /** Tenant Id */
             tenant_id: string;
+            xds_sync?: components["schemas"]["XdsSync"] | null;
         };
         /**
          * ConsoleGatewayTarget
@@ -15169,11 +15170,14 @@ export interface components {
             sync_steps?: {
                 [key: string]: unknown;
             }[] | null;
+            /** Target Gateway Type */
+            target_gateway_type?: "envoy" | null;
             /**
              * Updated At
              * Format: date-time
              */
             updated_at: string;
+            xds_sync?: components["schemas"]["XdsSync"] | null;
         };
         /**
          * GatewayHealthCheckResponse
@@ -15320,11 +15324,18 @@ export interface components {
             last_health_check: string | null;
             /** Name */
             name: string;
+            /** Policy Inventory */
+            policy_inventory?: {
+                [key: string]: number | null;
+            } | null;
             /** Recent Errors */
             recent_errors: components["schemas"]["GatewayInstanceRecentError"][];
             /** Status */
             status: string;
             sync: components["schemas"]["GatewayInstanceSyncSummary"];
+            /** Target Gateway Type */
+            target_gateway_type?: "envoy" | null;
+            xds_sync?: components["schemas"]["XdsSync"] | null;
         };
         /** GatewayInstanceRecentError */
         GatewayInstanceRecentError: {
@@ -15447,7 +15458,7 @@ export interface components {
              * Target Gateway Type
              * @description Gateway technology fronted or controlled by STOA
              */
-            target_gateway_type?: ("stoa" | "kong" | "webmethods" | "gravitee" | "agentgateway" | "apigee" | "aws_apigateway" | "azure_apim") | null;
+            target_gateway_type?: ("stoa" | "kong" | "webmethods" | "gravitee" | "agentgateway" | "envoy" | "apigee" | "aws_apigateway" | "azure_apim") | null;
             /**
              * Target Gateway Url
              * @description URL of the third-party gateway managed by this Link/Connect instance
@@ -15479,6 +15490,7 @@ export interface components {
             visibility?: {
                 [key: string]: unknown;
             } | null;
+            xds_sync?: components["schemas"]["XdsSync"] | null;
         };
         /** GatewayInstanceSyncSummary */
         GatewayInstanceSyncSummary: {
@@ -15649,6 +15661,8 @@ export interface components {
             name: string;
             /** Status */
             status: string;
+            /** Target Gateway Type */
+            target_gateway_type?: string | null;
             /** Version */
             version?: string | null;
         };
@@ -15844,11 +15858,16 @@ export interface components {
             last_error?: string | null;
             /** Last Reconciled At */
             last_reconciled_at?: string | null;
+            /** Policy Inventory */
+            policy_inventory?: {
+                [key: string]: number | null;
+            } | null;
             status: components["schemas"]["GatewayOverviewSyncStatus"];
             /** Steps */
             steps?: {
                 [key: string]: unknown;
             }[];
+            xds_sync?: components["schemas"]["XdsSync"] | null;
         };
         /**
          * GatewayOverviewSyncStatus
@@ -16400,6 +16419,7 @@ export interface components {
              * @description Gateway uptime in seconds
              */
             uptime_seconds: number;
+            xds_sync?: components["schemas"]["XdsObservation"] | null;
         };
         /**
          * HopInfo
@@ -21299,7 +21319,7 @@ export interface components {
             generation?: number | null;
             /**
              * Status
-             * @description Sync result: applied or failed
+             * @description Sync result: applied, removed, or failed
              */
             status: string;
             /**
@@ -21309,6 +21329,7 @@ export interface components {
             steps?: {
                 [key: string]: unknown;
             }[] | null;
+            xds_sync?: components["schemas"]["XdsObservation"] | null;
         };
         /**
          * SystemInfoResponse
@@ -23782,6 +23803,47 @@ export interface components {
             secret?: string | null;
             /** Url */
             url?: string | null;
+        };
+        /**
+         * XdsObservation
+         * @description Only explicit, timestamped ACK/NACK events can advance the stored snapshot.
+         */
+        XdsObservation: {
+            /** Current Version */
+            current_version?: string | null;
+            /** Last Ack At */
+            last_ack_at?: string | null;
+            /** Last Nack At */
+            last_nack_at?: string | null;
+            /** Last Nack Reason */
+            last_nack_reason?: string | null;
+            /** Last Nack Version */
+            last_nack_version?: string | null;
+            /**
+             * Status
+             * @default unknown
+             * @enum {string}
+             */
+            status: "unknown" | "pending" | "acked" | "nacked";
+        };
+        /** XdsSync */
+        XdsSync: {
+            /** Current Version */
+            current_version?: string | null;
+            /** Last Ack At */
+            last_ack_at?: string | null;
+            /** Last Nack At */
+            last_nack_at?: string | null;
+            /** Last Nack Reason */
+            last_nack_reason?: string | null;
+            /** Last Nack Version */
+            last_nack_version?: string | null;
+            /**
+             * Status
+             * @default unknown
+             * @enum {string}
+             */
+            status: "unknown" | "pending" | "acked" | "nacked";
         };
         /**
          * _ValidateKeyBody

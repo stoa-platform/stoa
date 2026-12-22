@@ -63,8 +63,7 @@ async def list_gateways(
 ):
     """List all registered gateway instances.
 
-    Visibility filtering (CAB-1979): tenant-admins only see gateways where
-    visibility is null (public) or visibility.tenant_ids contains their tenant.
+    Tenant admins see their own and platform gateways subject to visibility restrictions.
     cpi-admins see all gateways regardless of visibility.
     """
     # Only cpi-admin can see deleted gateways
@@ -80,10 +79,8 @@ async def list_gateways(
         page_size=page_size,
     )
     # Visibility filtering for non-admin users
-    if not is_platform_admin and user.tenant_id:
-        items = [
-            gw for gw in items if gw.visibility is None or user.tenant_id in (gw.visibility.get("tenant_ids") or [])
-        ]
+    if not is_platform_admin:
+        items = [gw for gw in items if GatewayOverviewService.visible_to_tenant(gw, user.tenant_id)]
         total = len(items)
     return PaginatedGatewayInstances(items=items, total=total, page=page, page_size=page_size)
 
@@ -155,7 +152,9 @@ async def get_gateway(
     """Get gateway instance details."""
     svc = GatewayInstanceService(db)
     instance = await svc.get_by_id(gateway_id)
-    if not instance:
+    if not instance or (
+        "cpi-admin" not in user.roles and not GatewayOverviewService.visible_to_tenant(instance, user.tenant_id)
+    ):
         raise HTTPException(status_code=404, detail="Gateway instance not found")
     return instance
 

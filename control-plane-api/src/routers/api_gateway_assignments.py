@@ -17,6 +17,7 @@ from src.schemas.api_gateway_assignment import (
     AssignmentResponse,
 )
 from src.services.deployment_orchestration_service import ApiNotFoundError, DeploymentOrchestrationService
+from src.services.gateway_deployment_service import EnvoyPrefixConflict
 
 logger = logging.getLogger(__name__)
 
@@ -162,6 +163,8 @@ async def deploy_to_environment(
         )
     except ApiNotFoundError:
         raise HTTPException(status_code=404, detail="API not found")
+    except EnvoyPrefixConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

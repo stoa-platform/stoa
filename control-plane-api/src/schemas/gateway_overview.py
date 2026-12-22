@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from src.schemas.gateway import XdsSync
+
 
 class GatewayOverviewSyncStatus(StrEnum):
     """Gateway overview sync status."""
@@ -66,6 +68,7 @@ class GatewayOverviewGateway(BaseModel):
     name: str
     display_name: str
     gateway_type: str
+    target_gateway_type: str | None = Field(None, exclude_if=lambda value: value is None)
     environment: str
     status: str
     mode: str | None = None
@@ -162,6 +165,8 @@ class GatewayOverviewResolvedConfig(BaseModel):
 class GatewayOverviewSync(BaseModel):
     """Gateway reconciliation state, without runtime metrics."""
 
+    xds_sync: XdsSync | None = Field(None, exclude_if=lambda value: value is None)
+    policy_inventory: dict[str, int | None] | None = Field(None, exclude_if=lambda value: value is None)
     desired_generation: int | None = None
     applied_generation: int | None = None
     status: GatewayOverviewSyncStatus

@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.auth.rbac import require_role, resolve_effective_tenant
 from src.database import get_db
 from src.models.gateway_deployment import DeploymentSyncStatus, GatewayDeployment
-from src.repositories.gateway_deployment import GatewayDeploymentRepository
+from src.repositories.gateway_deployment import GatewayDeploymentRepository, scope_deployments
 from src.schemas.gateway import (
     DeploymentStatusSummary,
     GatewayDeploymentCreate,
@@ -20,7 +20,7 @@ from src.schemas.gateway import (
     PaginatedGatewayDeployments,
 )
 from src.services.deployment_orchestration_service import DeploymentOrchestrationService
-from src.services.gateway_deployment_service import GatewayDeploymentService
+from src.services.gateway_deployment_service import EnvoyPrefixConflict, GatewayDeploymentService
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +98,7 @@ async def deploy_api(
     svc = GatewayDeploymentService(db)
     try:
         deployments = await svc.deploy_api(data.api_catalog_id, data.gateway_instance_ids)
-    except PermissionError as e:
+    except (PermissionError, EnvoyPrefixConflict) as e:
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -120,10 +120,12 @@ async def list_deployments(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_role(["cpi-admin", "tenant-admin"])),
 ):
-    """List all gateway deployments."""
+    """List deployments owned by the effective tenant."""
     deploy_repo = GatewayDeploymentRepository(db)
+    tenant_id = resolve_effective_tenant(user)
     status_filter = DeploymentSyncStatus(sync_status) if sync_status else None
     items, total = await deploy_repo.list_all(
+        tenant_id=tenant_id,
         sync_status=status_filter,
         gateway_instance_id=gateway_instance_id,
         environment=environment,
@@ -139,9 +141,9 @@ async def get_deployment_status(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_role(["cpi-admin", "tenant-admin"])),
 ):
-    """Get sync status summary across all deployments."""
+    """Get the sync status summary for visible deployments."""
     deploy_repo = GatewayDeploymentRepository(db)
-    counts = await deploy_repo.get_status_summary()
+    counts = await deploy_repo.get_status_summary(tenant_id=resolve_effective_tenant(user))
     return DeploymentStatusSummary(
         **counts,
         total=sum(counts.values()),
@@ -203,7 +205,8 @@ async def get_deployment(
     """Get deployment details with gateway info."""
     from src.models.gateway_instance import GatewayInstance
 
-    result = await db.execute(
+    tenant_id = resolve_effective_tenant(user)
+    query = (
         select(
             GatewayDeployment,
             GatewayInstance.name.label("gateway_name"),
@@ -214,6 +217,7 @@ async def get_deployment(
         .join(GatewayInstance, GatewayDeployment.gateway_instance_id == GatewayInstance.id)
         .where(GatewayDeployment.id == deployment_id)
     )
+    result = await db.execute(scope_deployments(query, tenant_id))
     row = result.one_or_none()
     if not row:
         raise HTTPException(status_code=404, detail="Deployment not found")
@@ -291,7 +295,8 @@ async def test_deployment(
         AGENT_MANAGED_MESSAGE,
     )
 
-    result = await db.execute(
+    tenant_id = resolve_effective_tenant(user)
+    query = (
         select(
             GatewayDeployment,
             GatewayInstance.base_url,
@@ -302,6 +307,7 @@ async def test_deployment(
         .join(GatewayInstance, GatewayDeployment.gateway_instance_id == GatewayInstance.id)
         .where(GatewayDeployment.id == deployment_id)
     )
+    result = await db.execute(scope_deployments(query, tenant_id))
     row = result.one_or_none()
     if not row:
         raise HTTPException(status_code=404, detail="Deployment not found")
@@ -315,7 +321,7 @@ async def test_deployment(
         return TestResult(reachable=False, error=AGENT_MANAGED_MESSAGE, gateway_url=base_url)
 
     ds = dep.desired_state or {}
-    tenant_id = ds.get("tenant_id", "")
+    tenant_id = tenant_id or ds.get("tenant_id", "")
     api_name = ds.get("api_name", ds.get("api_id", ""))
     path = f"/apis/{tenant_id}/{api_name}"
 

@@ -1,11 +1,11 @@
 """Pydantic schemas for gateway instance and deployment endpoints."""
 
 import logging
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal, get_args
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from src.services.gateway_topology import endpoint_value, normalize_gateway_topology
 
@@ -38,6 +38,7 @@ GatewayTargetGatewayTypeLiteral = Literal[
     "webmethods",
     "gravitee",
     "agentgateway",
+    "envoy",
     "apigee",
     "aws_apigateway",
     "azure_apim",
@@ -49,6 +50,167 @@ GatewaySourceLiteral = Literal["argocd", "self_register", "manual"]
 # =========================================================================
 # Gateway Instance Schemas
 # =========================================================================
+
+
+def envoy_error(reason: str | None) -> str | None:
+    """Publish a bounded diagnostic without echoing arbitrary agent/config text."""
+    if not reason:
+        return None
+    for category in (
+        "invalid cluster",
+        "invalid route",
+        "invalid listener",
+        "invalid backend",
+        "timeout",
+        "connection refused",
+        "deadline exceeded",
+        "invalid policy",
+        "invalid configuration",
+    ):
+        if category in reason.lower():
+            return category
+    return "Envoy synchronization failed"
+
+
+def envoy_steps(steps: list[dict]) -> list[dict]:
+    """Keep the trace structure, never arbitrary nested agent diagnostics."""
+    safe = []
+    for step in steps:
+        item = {
+            "name": step["name"]
+            if step.get("name") in ("event_emitted", "agent_received", "adapter_connected", "api_synced")
+            else "agent_step",
+            "status": step["status"]
+            if step.get("status") in ("running", "success", "failed", "skipped")
+            else "unknown",
+        }
+        for key in ("started_at", "completed_at"):
+            if isinstance(step.get(key), str):
+                try:
+                    item[key] = datetime.fromisoformat(step[key]).isoformat()
+                except ValueError:
+                    continue
+        if step.get("detail"):
+            item["detail"] = envoy_error(str(step["detail"])) if item["status"] == "failed" else None
+        safe.append(item)
+    return safe
+
+
+# Allow modest agent clock drift without letting a future event block later ACKs/NACKs.
+XDS_CLOCK_SKEW_TOLERANCE = timedelta(minutes=5)
+
+
+class XdsSync(BaseModel):
+    status: Literal["unknown", "pending", "acked", "nacked"] = "unknown"
+    current_version: str | None = None
+    last_ack_at: AwareDatetime | None = None
+    last_nack_at: AwareDatetime | None = None
+    last_nack_version: str | None = None
+    last_nack_reason: str | None = None
+
+    @property
+    def latest_event_is_nack(self) -> bool:
+        """A new request sets status to pending without superseding the last event."""
+        return self.last_nack_at is not None and (self.last_ack_at is None or self.last_nack_at > self.last_ack_at)
+
+    @field_validator("last_ack_at", "last_nack_at", mode="before")
+    @classmethod
+    def require_date(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = datetime.fromisoformat(value)
+        if value is not None and not isinstance(value, datetime):
+            raise ValueError("Expected a timestamp")
+        if isinstance(value, datetime) and value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value
+
+    @field_validator("last_ack_at", "last_nack_at")
+    @classmethod
+    def utc(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value > datetime.now(UTC) + XDS_CLOCK_SKEW_TOLERANCE:
+            raise ValueError("xDS timestamp exceeds the allowed clock skew")
+        return value.astimezone(UTC)
+
+    @field_validator("last_nack_reason")
+    @classmethod
+    def filter_reason(cls, value: str | None) -> str | None:
+        return envoy_error(value)
+
+
+class XdsObservation(XdsSync):
+    """Only explicit, timestamped ACK/NACK events can advance the stored snapshot."""
+
+    @model_validator(mode="after")
+    def validate_event(self) -> "XdsObservation":
+        if self.status == "acked" and not self.last_ack_at:
+            raise ValueError("An ACK requires last_ack_at")
+        if self.status == "nacked" and not self.last_nack_at:
+            raise ValueError("A NACK requires last_nack_at")
+        if self.last_ack_at and self.last_nack_at:
+            if self.status == "acked" and self.last_ack_at <= self.last_nack_at:
+                raise ValueError("ACK must be the latest event")
+            if self.status == "nacked" and self.last_nack_at <= self.last_ack_at:
+                raise ValueError("NACK must be the latest event")
+        return self
+
+
+def xds_state(data: dict | None) -> XdsSync:
+    raw = (data or {}).get("xds_sync")
+    try:
+        state = XdsSync.model_validate(raw) if raw else XdsSync()
+    except ValidationError:
+        return XdsSync()
+    if state.status == "unknown":
+        return XdsSync()
+    if not state.last_ack_at:
+        state.current_version = None
+    if not state.last_nack_at:
+        state.last_nack_version = state.last_nack_reason = None
+    if state.status != "pending":
+        if state.latest_event_is_nack:
+            state.status = "nacked"
+        else:
+            state.status = "acked" if state.last_ack_at else "unknown"
+    return state
+
+
+def merge_xds(
+    data: dict | None, event: XdsObservation | None = None, *, pending: bool = False, confirmed_retry: bool = False
+) -> dict:
+    """Merge a single event. Versions are opaque and only the event clock orders updates."""
+    state = xds_state(data)
+    if pending:
+        state.status = "pending"
+    elif event and event.status in ("acked", "nacked"):
+        at = event.last_ack_at if event.status == "acked" else event.last_nack_at
+        if not at or any(t and t >= at for t in (state.last_ack_at, state.last_nack_at)):
+            # Connect can apply a new generation without publishing a new snapshot.
+            # Only clear the wait for the same ACK. Never replace the stored event.
+            if (
+                confirmed_retry
+                and state.status == "pending"
+                and event.status == "acked"
+                and at == state.last_ack_at
+                and (not state.last_nack_at or state.last_nack_at < at)
+                and event.current_version in (None, state.current_version)
+            ):
+                state.status = "acked"
+                return {**(data or {}), "xds_sync": state.model_dump(mode="json")}
+            return data or {}
+        if event.status == "acked":
+            state.last_ack_at = at
+            if event.current_version:
+                state.current_version = event.current_version
+        else:
+            state.last_nack_at = at
+            state.last_nack_version = event.last_nack_version
+            state.last_nack_reason = event.last_nack_reason
+        state.status = event.status
+    else:
+        return data or {}
+    return {**(data or {}), "xds_sync": state.model_dump(mode="json")}
 
 
 class GatewayInstanceCreate(BaseModel):
@@ -138,6 +300,7 @@ class GatewayInstanceResponse(BaseModel):
     status: GatewayStatusLiteral
     last_health_check: datetime | None
     health_details: dict | None
+    xds_sync: XdsSync | None = Field(None, exclude_if=lambda value: value is None)
     capabilities: list[str]
     version: str | None
     tags: list[str]
@@ -183,6 +346,11 @@ class GatewayInstanceResponse(BaseModel):
         """Treat absent legacy ORM/mock attributes as missing so normalization can backfill them."""
         return v if isinstance(v, str) else None
 
+    @field_validator("xds_sync", mode="before")
+    @classmethod
+    def ignore_unmapped_xds(cls, value: object) -> object:
+        return value if isinstance(value, (dict, XdsSync)) else None
+
     @model_validator(mode="after")
     def fill_canonical_topology(self) -> "GatewayInstanceResponse":
         """Backfill canonical topology for rows created before CAB-2173 migration."""
@@ -205,6 +373,12 @@ class GatewayInstanceResponse(BaseModel):
         self.deployment_mode = normalized.deployment_mode  # type: ignore[assignment]
         self.target_gateway_type = normalized.target_gateway_type  # type: ignore[assignment]
         self.topology = normalized.topology  # type: ignore[assignment]
+        self.xds_sync = xds_state(self.health_details) if normalized.target_gateway_type == "envoy" else None
+        if self.health_details:
+            self.health_details = dict(self.health_details)
+            self.health_details.pop("_target_unknown", None)
+            if self.health_details.pop("xds_sync", None) is not None and self.xds_sync:
+                self.health_details["xds_sync"] = self.xds_sync.model_dump(mode="json")
         self.endpoints = normalized.endpoints
         self.public_url = self.public_url or endpoint_value(self.endpoints, "public_url")
         self.ui_url = self.ui_url or endpoint_value(self.endpoints, "ui_url")
@@ -297,6 +471,8 @@ class GatewayDeploymentResponse(BaseModel):
     desired_commit_sha: str | None = None
     desired_git_path: str | None = None
     desired_at: datetime
+    target_gateway_type: Literal["envoy"] | None = Field(None, exclude_if=lambda value: value is None)
+    xds_sync: XdsSync | None = Field(None, exclude_if=lambda value: value is None)
     actual_state: dict | None = None
     actual_at: datetime | None = None
     sync_status: str
@@ -315,6 +491,25 @@ class GatewayDeploymentResponse(BaseModel):
     gateway_environment: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
+
+    @model_validator(mode="after")
+    def project_xds(self) -> "GatewayDeploymentResponse":
+        target = self.desired_state.get("target_gateway_type")
+        observed = self.actual_state is not None and "xds_sync" in self.actual_state
+        if target != "envoy" and not (target is None and observed):
+            if self.actual_state and observed:
+                self.actual_state = {k: v for k, v in self.actual_state.items() if k != "xds_sync"}
+            self.target_gateway_type = self.xds_sync = None
+            return self
+
+        self.target_gateway_type = "envoy"
+        self.xds_sync = xds_state(self.actual_state)
+        if self.actual_state and observed:
+            self.actual_state = {**self.actual_state, "xds_sync": self.xds_sync.model_dump(mode="json")}
+        self.sync_error = envoy_error(self.sync_error)
+        if self.sync_steps:
+            self.sync_steps = envoy_steps(self.sync_steps)
+        return self
 
 
 class DeploymentStatusSummary(BaseModel):
@@ -368,6 +563,7 @@ class ConsoleDeploymentRow(BaseModel):
     gateway_target: ConsoleGatewayTarget
     deployment_status: str
     gateway_health: str
+    xds_sync: XdsSync | None = Field(None, exclude_if=lambda value: value is None)
     last_ack: datetime | None = None
     promotion_state: str | None = None
     sync_error: str | None = None

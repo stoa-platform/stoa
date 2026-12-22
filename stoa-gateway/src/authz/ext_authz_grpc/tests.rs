@@ -647,13 +647,18 @@ async fn regression_bound_jwt_requires_proof_by_default() {
 
     let key = crate::auth::local_agent_token::tests::TestDpopKey::generate();
     c["cnf"] = json!({"jkt":key.jkt});
-    let mut req = request(&c);
-    let http = http_mut(&mut req);
-    http.scheme = "https".into();
-    http.host = "gw.example".into();
-    let token = JwtValidator::extract_token(&http.headers["authorization"]).unwrap();
-    let proof = key.sign_proof("GET", "https://gw.example/orders", "unique", Some(token));
-    http.headers.insert("dpop".into(), proof);
-    assert_eq!(service.authorize(req.clone()).await.status.unwrap().code, 0);
-    assert_denied(service.authorize(req).await, 401);
+    for scheme in ["Bearer", "DPoP"] {
+        let mut req = request(&c);
+        let http = http_mut(&mut req);
+        http.scheme = "https".into();
+        http.host = "gw.example".into();
+        let token = JwtValidator::extract_token(&http.headers["authorization"]).unwrap();
+        let proof = key.sign_proof("GET", "https://gw.example/orders", scheme, Some(token));
+        http.headers
+            .insert("authorization".into(), format!("{scheme} {token}"));
+        assert_denied(service.authorize(req.clone()).await, 401);
+        http_mut(&mut req).headers.insert("dpop".into(), proof);
+        assert_eq!(service.authorize(req.clone()).await.status.unwrap().code, 0);
+        assert_denied(service.authorize(req).await, 401);
+    }
 }

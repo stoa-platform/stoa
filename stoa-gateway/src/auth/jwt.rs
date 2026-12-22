@@ -28,7 +28,7 @@ pub enum JwtError {
     #[error("Missing Authorization header")]
     MissingHeader,
 
-    #[error("Invalid Authorization header format (expected 'Bearer <token>')")]
+    #[error("Invalid Authorization header format (expected 'Bearer <token>' or 'DPoP <token>')")]
     InvalidHeaderFormat,
 
     #[error("Token expired")]
@@ -223,17 +223,24 @@ impl JwtValidator {
 
     /// Extract a token from an Authorization header value.
     pub fn extract_token(auth_header: &str) -> Result<&str, JwtError> {
-        let parts: Vec<&str> = auth_header.splitn(2, ' ').collect();
-
-        if parts.len() != 2 {
+        let (scheme, credentials) = auth_header
+            .split_once(' ')
+            .ok_or(JwtError::InvalidHeaderFormat)?;
+        if !scheme.eq_ignore_ascii_case("Bearer") && !scheme.eq_ignore_ascii_case("DPoP") {
             return Err(JwtError::InvalidHeaderFormat);
         }
 
-        if parts[0].to_lowercase() != "bearer" {
+        // Both schemes use token68 (RFC 9110 §11.2, RFC 9449 §7.1).
+        let token = credentials.trim_matches(' ');
+        let data = token.trim_end_matches('=');
+        if data.is_empty()
+            || !data
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._~+/".contains(&b))
+        {
             return Err(JwtError::InvalidHeaderFormat);
         }
-
-        Ok(parts[1].trim())
+        Ok(token)
     }
 
     /// Get the OIDC provider.
@@ -341,6 +348,42 @@ pub(crate) mod tests {
     fn test_extract_token_wrong_scheme() {
         let result = JwtValidator::extract_token("Basic dXNlcjpwYXNz");
         assert!(matches!(result, Err(JwtError::InvalidHeaderFormat)));
+    }
+
+    #[test]
+    fn regression_authorization_schemes_and_token_format() {
+        for scheme in ["Bearer", "bearer", "DPoP", "dpop", "DPOP", "dPoP"] {
+            let header = format!("{scheme} tok");
+            assert_eq!(JwtValidator::extract_token(&header).unwrap(), "tok");
+            assert_eq!(TokenExtractor::from_header(&header).unwrap(), "tok");
+        }
+        assert_eq!(
+            JwtValidator::extract_token("DPoP   a.b-c_~+/==").unwrap(),
+            "a.b-c_~+/=="
+        );
+        for header in [
+            "Basic abc",
+            "Digest abc",
+            "Bearer",
+            "Bearer ",
+            "Bearer   ",
+            "DPoP",
+            "DPoP ",
+            "DPoP  \t",
+            "DPoP\ttok",
+            "DPoP a b",
+            "Bearer a,b",
+            "DPoP =",
+            "DPoP a=b",
+        ] {
+            assert!(
+                matches!(
+                    JwtValidator::extract_token(header),
+                    Err(JwtError::InvalidHeaderFormat)
+                ),
+                "{header:?}"
+            );
+        }
     }
 
     #[test]

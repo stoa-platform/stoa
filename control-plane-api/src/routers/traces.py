@@ -7,6 +7,7 @@ CAB-2028: All read endpoints require JWT auth with tenant isolation.
 - POST /demo*: restricted to cpi-admin
 """
 
+import io
 import logging
 import os
 import random
@@ -303,6 +304,24 @@ async def get_live_traces(
         "traces": [t.to_dict() for t in traces],
         "count": len(traces),
     }
+
+
+@router.get("/export")
+async def export_traces_csv(
+    source: Literal["envoy"] | None = Query(None, description="Filter by trace trigger source"),
+    limit: int = Query(50, ge=1, le=200),
+    environment: str | None = Query(None, description="Filter by environment"),
+    user: User = Depends(require_role(_READ_ROLES)),
+    service: TraceService = Depends(get_service),
+) -> StreamingResponse:
+    """Download recent traces visible to the caller as CSV."""
+    traces = await _list_recent_traces(service, user, source, limit, status=None, environment=environment)
+    csv_content = service.export_traces_csv(traces)
+    return StreamingResponse(
+        io.StringIO(csv_content),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="traces.csv"'},
+    )
 
 
 @router.get("/{trace_id}", response_model=TraceDetailResponse)

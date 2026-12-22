@@ -4,6 +4,7 @@ import csv
 import io
 import logging
 import os
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -18,6 +19,16 @@ COST_ALERT_THRESHOLD_USD = float(os.environ.get("HEGEMON_COST_ALERT_THRESHOLD", 
 SLACK_WEBHOOK_URL = os.environ.get("SLACK_WEBHOOK_URL", "")
 
 logger = logging.getLogger(__name__)
+
+# Spreadsheets may ignore leading whitespace and control characters (CWE-1236).
+_CSV_FORMULA_PREFIX = re.compile(r"[\s\x00-\x1f]*[=+@\t\r\n\uff1d\uff0b\uff0d\uff20-]")
+
+
+def _sanitize_csv_cell(value: str | None) -> str:
+    """Keep formula-like text literal and preserve the original whitespace."""
+    if not value:
+        return ""
+    return "'" + value if _CSV_FORMULA_PREFIX.match(value) else value
 
 
 class TraceService:
@@ -141,6 +152,25 @@ class TraceService:
 
         result = await self.session.execute(query)
         return list(result.scalars().all())
+
+    @staticmethod
+    def export_traces_csv(traces: list[PipelineTraceDB]) -> str:
+        """Serialize already scoped traces in their original query order."""
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(["trace_id", "created_at", "status", "trigger_source", "environment", "total_duration_ms"])
+        for trace in traces:
+            writer.writerow(
+                [
+                    _sanitize_csv_cell(trace.id),
+                    _sanitize_csv_cell(trace.created_at.isoformat()),
+                    _sanitize_csv_cell(trace.status.value),
+                    _sanitize_csv_cell(trace.trigger_source),
+                    _sanitize_csv_cell(trace.environment),
+                    "" if trace.total_duration_ms is None else trace.total_duration_ms,
+                ]
+            )
+        return output.getvalue()
 
     async def get_stats(self, tenant_id: str | None = None, source: str | None = None) -> dict:
         """Get aggregated statistics about traces.

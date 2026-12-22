@@ -10,6 +10,7 @@ from uuid import UUID
 import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient
+from sqlalchemy import select
 
 from src.database import get_db
 from src.models.gateway_instance import GatewayInstance, GatewayInstanceStatus
@@ -66,12 +67,28 @@ async def test_regression_cab_3309_only_replaces_stale_replicas_in_same_tenant(
             assert instance.health_details["deployment_id"] == "blue"
 
 
-async def test_regression_cab_3309_skips_cleanup_on_argocd_tenant_mismatch(
-    app: FastAPI, async_client: AsyncClient, gateway_key_headers: dict[str, str], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("argocd_tenant", "registering_tenant", "adopt"),
+    [
+        ("tenant-b", "tenant-a", False),
+        ("tenant-a", None, False),
+        (None, "tenant-a", False),
+        ("tenant-a", "tenant-a", True),
+        (None, None, True),
+    ],
+)
+async def test_regression_cab_3309_adopts_argocd_only_in_same_tenant(
+    app: FastAPI,
+    async_client: AsyncClient,
+    gateway_key_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    argocd_tenant: str | None,
+    registering_tenant: str | None,
+    adopt: bool,
 ) -> None:
     async with asynccontextmanager(local_session)() as db:
         monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
-        payload = _registration_payload(mode="connect", deployment_id="blue", tenant_id="tenant-a")
+        payload = _registration_payload(mode="connect", deployment_id="blue", tenant_id=registering_tenant)
         response = await async_client.post(REGISTER_URL, json=payload, headers=gateway_key_headers)
         assert response.status_code == 201, response.text
         stale = await db.get(GatewayInstance, UUID(response.json()["id"]))
@@ -81,17 +98,35 @@ async def test_regression_cab_3309_skips_cleanup_on_argocd_tenant_mismatch(
             name="argocd-connect",
             display_name="ArgoCD Connect",
             source="argocd",
-            tenant_id=None,
+            tenant_id=argocd_tenant,
             gateway_type=stale.gateway_type,
             environment=stale.environment,
-            base_url=stale.base_url,
+            base_url="https://argocd.example.com",
+            version="0.0.1",
+            capabilities=["rest"],
+            status=GatewayInstanceStatus.OFFLINE,
         )
         db.add(argocd)
         await db.commit()
+        argocd_row = select(GatewayInstance.__table__).where(GatewayInstance.id == argocd.id)
+        before = (await db.execute(argocd_row)).one()
 
         payload["hostname"] = "envoy-connect-new"
         response = await async_client.post(REGISTER_URL, json=payload, headers=gateway_key_headers)
         assert response.status_code == 201, response.text
-        assert UUID(response.json()["id"]) == argocd.id
+        registered = await db.get(GatewayInstance, UUID(response.json()["id"]), populate_existing=True)
+        assert registered is not None
+        if adopt:
+            assert registered.id == argocd.id
+            assert registered.source == "argocd"
+        else:
+            assert (await db.execute(argocd_row)).one() == before
+            assert registered.id not in (argocd.id, stale.id)
+            assert registered.source == "self_register"
+        assert registered.tenant_id == registering_tenant
+        assert registered.version == payload["version"]
+        assert registered.capabilities == payload["capabilities"]
+        assert registered.status == GatewayInstanceStatus.ONLINE
+        assert registered.base_url == payload["admin_url"]
         await db.refresh(stale)
-        assert stale.deleted_at is None
+        assert stale.deleted_at is not None

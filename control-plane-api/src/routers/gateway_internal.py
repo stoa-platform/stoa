@@ -565,21 +565,22 @@ async def register_gateway(
         )
         return instance
 
-    # ArgoCD adoption retains the stored tenant. Only clean up when it agrees with the registration.
     argocd_entry = await repo.get_by_source_and_type(
         source="argocd",
         gateway_type=gateway_type,
         environment=payload.environment,
     )
-    candidates = []
-    if argocd_entry is None or argocd_entry.tenant_id == payload.tenant_id:
-        candidates = await repo.find_self_registered_by_mode_env(
-            mode=normalized_mode,
-            environment=payload.environment,
-            tenant_id=payload.tenant_id,
-            exclude_name=instance_name,
-            target_gateway_type=normalized_topology.target_gateway_type,
-        )
+    if argocd_entry is not None and argocd_entry.tenant_id != payload.tenant_id:
+        logger.warning("Ignoring ArgoCD gateway entry due to tenant mismatch")
+        argocd_entry = None
+
+    candidates = await repo.find_self_registered_by_mode_env(
+        mode=normalized_mode,
+        environment=payload.environment,
+        tenant_id=payload.tenant_id,
+        exclude_name=instance_name,
+        target_gateway_type=normalized_topology.target_gateway_type,
+    )
     cutoff = now - timedelta(seconds=STALE_REGISTRATION_SECONDS)
     for peer in candidates:
         last_check = peer.last_health_check

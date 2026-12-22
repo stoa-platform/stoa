@@ -16,7 +16,6 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::auth::middleware::AuthenticatedUser;
-use crate::auth::mtls::{fingerprints_match, ClientCertInfo};
 use crate::mcp::handlers::request_tool_context;
 use crate::mcp::tools::ToolContent;
 use crate::state::AppState;
@@ -36,7 +35,6 @@ pub async fn a2a_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     user: Option<Extension<AuthenticatedUser>>,
-    cert: Option<Extension<ClientCertInfo>>,
     Json(request): Json<JsonRpcRequest>,
 ) -> impl IntoResponse {
     let Some(ref registry) = state.a2a_registry else {
@@ -58,7 +56,7 @@ pub async fn a2a_handler(
     // claim and subject), never the raw bearer: a renewed token for the same
     // identity keeps its tasks.
     let identity = match user {
-        Some(Extension(user)) => task_owner(&state, &user.claims, cert.as_deref()),
+        Some(Extension(user)) => task_owner(&state, &user.claims),
         None => Err(crate::auth::middleware::AuthError::unauthorized(
             "Authentication required",
         )),
@@ -104,33 +102,17 @@ pub async fn a2a_handler(
 }
 
 /// Task owner from validated claims only; client tenant headers are ignored.
-/// Federation claims follow `request_identity`. No DPoP proof verifier is
-/// wired, so a `cnf.jkt` token is refused; a `cnf.x5t#S256` token needs the
-/// client certificate extracted by the mTLS layer, and must match it.
+/// The route's sender middleware has verified any certificate or DPoP binding.
+/// Revalidating a proof here would treat this same request as a replay.
 fn task_owner(
     state: &AppState,
     claims: &crate::auth::claims::Claims,
-    cert: Option<&ClientCertInfo>,
 ) -> Result<TaskOwner, crate::auth::middleware::AuthError> {
     use crate::auth::middleware::AuthError;
     if claims.sub.trim().is_empty() {
         return Err(AuthError::unauthorized("A subject claim is required"));
     }
     let tenant = crate::auth::tenant::require_tenant(claims)?;
-    if let Some(cnf) = &claims.cnf {
-        let bound_to_cert = match (&cnf.jkt, &cnf.x5t_s256, cert) {
-            (None, None, _) => true,
-            (None, Some(x5t), Some(cert)) => {
-                fingerprints_match(&cert.fingerprint, x5t).unwrap_or(false)
-            }
-            _ => false,
-        };
-        if !bound_to_cert {
-            return Err(AuthError::unauthorized(
-                "Sender-constrained tokens unsupported on this transport",
-            ));
-        }
-    }
     crate::auth::tenant::check_federation_claims(state, claims)?;
     Ok(TaskOwner {
         tenant_id: tenant.to_string(),
@@ -996,7 +978,7 @@ mod tests {
                 "tenant_id": "tenant-a", "sub_account_id": sub_account, "master_account_id": "m-1"
             }))
             .unwrap();
-            task_owner(&state, &claims, None).unwrap()
+            task_owner(&state, &claims).unwrap()
         };
         assert_ne!(owner("sub-1"), owner("sub-2"));
         assert_eq!(owner("sub-1").sub_account_id.as_deref(), Some("sub-1"));
@@ -1014,7 +996,7 @@ mod tests {
                 "tenant_id": "tenant-a", "sub_account_id": "sub-1", "master_account_id": master
             }))
             .unwrap();
-            task_owner(&state, &claims, None).unwrap()
+            task_owner(&state, &claims).unwrap()
         };
         assert_ne!(owner("m-1"), owner("m-2"));
     }

@@ -66,8 +66,9 @@ pub async fn admin_auth(
             .and_then(|value| value.strip_prefix("Bearer "));
         if let (Some(validator), Some(token)) = (state.jwt_validator.as_ref(), raw_token) {
             if let Ok(claims) = validator.validate(token).await {
-                if crate::auth::strong_auth::validate_privileged_claims(&state.config, &claims)
-                    .is_ok()
+                if validator.sender.verify(&request, &claims, token).is_ok()
+                    && crate::auth::strong_auth::validate_privileged_claims(&state.config, &claims)
+                        .is_ok()
                 {
                     return Ok(next.run(request).await);
                 }

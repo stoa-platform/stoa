@@ -190,7 +190,7 @@ async fn serve(config: Config, http_addr: SocketAddr) -> GatewayResult {
     // Pre-warm connection pool: establish TCP+TLS connections to Control Plane
     // before the first real request, so ramp_up traffic doesn't pay cold-start cost.
     if let Some(cp_url) = control_plane_url {
-        prewarm_connections(cp_url).await;
+        prewarm_connections(cp_url, &state.http_client).await;
     }
 
     // Bind before HTTP startup; a failed authorization bind aborts startup.
@@ -309,16 +309,15 @@ async fn serve(config: Config, http_addr: SocketAddr) -> GatewayResult {
 /// Pre-warm the HTTP connection pool by sending throwaway requests to the Control Plane.
 /// Establishes TCP connections before the first real request, avoiding cold-start latency
 /// during burst traffic (Arena ramp_up scenario).
-async fn prewarm_connections(cp_url: &str) {
+async fn prewarm_connections(cp_url: &str, client: &reqwest::Client) {
     let health_url = format!("{}/health", cp_url);
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(3))
-        .pool_max_idle_per_host(4)
-        .build()
-        .unwrap_or_default();
-
     for i in 1..=3 {
-        match client.get(&health_url).send().await {
+        match client
+            .get(&health_url)
+            .timeout(std::time::Duration::from_secs(3))
+            .send()
+            .await
+        {
             Ok(_) => {
                 info!(attempt = i, "Connection pool pre-warmed");
                 break;

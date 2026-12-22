@@ -129,6 +129,42 @@ impl ExtAuthzService {
                 return denied(401);
             }
         };
+        if let Some(cnf) = &claims.cnf {
+            // No verified client-certificate evidence is available on this transport.
+            // Never substitute a caller-supplied certificate header.
+            *reason = DenyReason::Token;
+            if cnf.x5t_s256.is_some() {
+                return denied(401);
+            }
+            if cnf.jkt.is_some() {
+                let Some(proof) = headers.get("dpop") else {
+                    return denied(401);
+                };
+                let Ok(uri) = http::Uri::builder()
+                    .scheme(http.scheme.as_str())
+                    .authority(http.host.as_str())
+                    .path_and_query(http.path.as_str())
+                    .build()
+                else {
+                    return denied(401);
+                };
+                if self
+                    .jwt
+                    .sender
+                    .dpop
+                    .validate(
+                        proof,
+                        &http.method,
+                        &uri.to_string(),
+                        Some(token),
+                        Some(cnf),
+                    )
+                    .is_err()
+                {
+                    return denied(401);
+                }
+            }
+        }
         *reason = DenyReason::Tenant;
         let Some(tenant) = claims.tenant_id() else {
             return denied(403);

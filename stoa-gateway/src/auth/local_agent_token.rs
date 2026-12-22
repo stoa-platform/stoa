@@ -698,21 +698,21 @@ impl LocalAgentAuth {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::auth::dpop::compute_ath;
     use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
     use axum::http::HeaderValue;
     use serde_json::json;
 
-    struct TestDpopKey {
+    pub(crate) struct TestDpopKey {
         keypair: EcdsaKeyPair,
         jwk: DpopJwk,
-        jkt: String,
+        pub(crate) jkt: String,
     }
 
     impl TestDpopKey {
-        fn generate() -> Self {
+        pub(crate) fn generate() -> Self {
             let pkcs8 = EcdsaKeyPair::generate_pkcs8(
                 &ECDSA_P256_SHA256_FIXED_SIGNING,
                 &aws_lc_rs::rand::SystemRandom::new(),
@@ -741,7 +741,7 @@ mod tests {
             Self { keypair, jwk, jkt }
         }
 
-        fn sign_proof(
+        pub(crate) fn sign_proof(
             &self,
             htm: &str,
             htu: &str,

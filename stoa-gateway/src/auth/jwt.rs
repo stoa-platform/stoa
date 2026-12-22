@@ -85,6 +85,7 @@ impl Default for JwtValidatorConfig {
 
 /// JWT Validator using OIDC provider for key fetching.
 pub struct JwtValidator {
+    pub(crate) sender: super::sender_constraint::SenderVerifier,
     oidc_provider: Arc<OidcProvider>,
     config: JwtValidatorConfig,
 }
@@ -93,6 +94,7 @@ impl JwtValidator {
     /// Create a new JWT validator.
     pub fn new(oidc_provider: Arc<OidcProvider>) -> Self {
         Self {
+            sender: Default::default(),
             oidc_provider,
             config: JwtValidatorConfig::default(),
         }
@@ -101,6 +103,7 @@ impl JwtValidator {
     /// Create with custom configuration.
     pub fn with_config(oidc_provider: Arc<OidcProvider>, config: JwtValidatorConfig) -> Self {
         Self {
+            sender: Default::default(),
             oidc_provider,
             config,
         }
@@ -370,6 +373,19 @@ pub(crate) mod tests {
         iss: String,
         tenant_id: &'static str,
         aud: String,
+    }
+
+    pub(crate) async fn cached_validator(issuer: &str) -> Arc<JwtValidator> {
+        use crate::auth::oidc::{OidcProvider, OidcProviderConfig};
+        let provider = Arc::new(OidcProvider::new(OidcProviderConfig {
+            issuer_url: issuer.into(),
+            audience: "control-plane-api".into(),
+            ..Default::default()
+        }));
+        provider
+            .cache_test_jwks(serde_json::from_value(mcp_test_jwks()).unwrap())
+            .await;
+        Arc::new(JwtValidator::new(provider))
     }
 
     pub(crate) async fn validator_against_test_key() -> (JwtValidator, String, wiremock::MockServer)

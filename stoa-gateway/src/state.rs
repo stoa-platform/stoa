@@ -126,6 +126,8 @@ pub struct AppState {
     /// Shared HTTP client with connection pooling (CAB-1542)
     /// Replaces per-request client creation in OAuth proxy and readiness check.
     pub http_client: reqwest::Client,
+    pub(crate) proxy_clients: Arc<crate::proxy::dynamic::ProxyClients>,
+    pub(crate) api_proxy_client: reqwest::Client,
     /// TTL-cached Keycloak admin tokens keyed by "admin:{realm}" (CAB-1542)
     pub admin_token_cache: moka::sync::Cache<String, String>,
     /// Lazy MCP discovery with cache-first upstream probing (CAB-1552)
@@ -187,13 +189,15 @@ impl AppState {
 
     pub fn with_memory_monitor(config: Config, memory_monitor: MemoryMonitor) -> Self {
         Self::try_with_memory_monitor(config, memory_monitor)
-            .expect("Invalid decision signing configuration")
+            .expect("Invalid gateway state configuration")
     }
 
     pub fn try_with_memory_monitor(
         config: Config,
         memory_monitor: MemoryMonitor,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<Self, String> {
+        let tls =
+            crate::proxy::upstream_tls::UpstreamTls::load(config.upstream_ca_cert.as_deref())?;
         let policy_trust = config
             .policy_trust_jwks_file
             .as_deref()
@@ -305,7 +309,11 @@ impl AppState {
                 allow_legacy_tenant_claim: config.allow_legacy_tenant_claim,
                 ..JwtValidatorConfig::default()
             };
-            let validator = JwtValidator::with_config(oidc_provider, jwt_config);
+            let mut validator = JwtValidator::with_config(oidc_provider, jwt_config);
+            validator.sender = crate::auth::sender_constraint::SenderVerifier {
+                dpop: crate::auth::dpop::DpopValidator::new(config.dpop.clone()),
+                public_url: config.gateway_public_url.clone(),
+            };
             tracing::info!("JWT validator initialized for user token authentication");
             Some(Arc::new(validator))
         } else {
@@ -539,11 +547,15 @@ impl AppState {
         tracing::info!("Diagnostic engine initialized (buffer: 1000 reports)");
 
         // Shared HTTP client with connection pooling (CAB-1542)
-        let http_client = reqwest::Client::builder()
+        let proxy_clients = Arc::new(crate::proxy::dynamic::ProxyClients::new(&tls));
+        let api_proxy_client = crate::proxy::api_proxy_handler::build_api_proxy_client(&tls)
+            .map_err(|e| format!("Failed to build API proxy client: {e}"))?;
+        let http_client = tls
+            .builder()
             .pool_max_idle_per_host(20)
             .timeout(std::time::Duration::from_secs(15))
             .build()
-            .unwrap_or_default();
+            .map_err(|e| format!("Failed to build shared HTTP client: {e}"))?;
 
         // OAuth2 subscription validator — reuses shared HTTP client (Council adj #6)
         let mut subscription_validator = SubscriptionValidator::new(
@@ -730,9 +742,12 @@ impl AppState {
             None
         };
 
-        let outbound_policy = Arc::new(crate::proxy::outbound_policy::OutboundAddressPolicy::new(
-            config.poc_outbound_allowed_origins.iter(),
-        ));
+        let outbound_policy = Arc::new(
+            crate::proxy::outbound_policy::OutboundAddressPolicy::new(
+                config.poc_outbound_allowed_origins.iter(),
+            )
+            .with_tls(tls),
+        );
 
         let poc_admission = Arc::new(crate::auth::poc_admission::PocAdmissionController::new(
             crate::auth::poc_admission::PocAdmissionConfig {
@@ -799,6 +814,8 @@ impl AppState {
             diagnostic_engine,
             budget_cache,
             http_client,
+            proxy_clients,
+            api_proxy_client,
             admin_token_cache,
             mcp_discovery,
             capabilities_json,

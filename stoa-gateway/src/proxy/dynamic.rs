@@ -44,7 +44,10 @@ async fn resolve_credential_header(
     if cred.auth_type == AuthType::OAuth2ClientCredentials {
         match state
             .credential_store
-            .get_oauth2_token(route_id, get_proxy_client()?)
+            .get_oauth2_token(
+                route_id,
+                select_proxy_client(&state.proxy_clients, UpstreamHttpVersion::H1)?,
+            )
             .await
         {
             Ok(token) => Ok(Some((
@@ -79,18 +82,16 @@ use crate::routes::registry::UpstreamHttpVersion;
 /// - H1: HTTP/1.1 only (legacy backends, avoids ALPN overhead)
 /// - Auto: ALPN negotiation (h2 if supported, h1 fallback)
 /// - H2: HTTP/2 prior knowledge (h2c, no TLS negotiation)
-struct ProxyClients {
+pub(crate) struct ProxyClients {
     h1: Result<reqwest::Client, reqwest::Error>,
     auto_client: Result<reqwest::Client, reqwest::Error>,
     h2: Result<reqwest::Client, reqwest::Error>,
 }
 
-static PROXY_CLIENTS: std::sync::OnceLock<ProxyClients> = std::sync::OnceLock::new();
-
-fn get_proxy_clients() -> &'static ProxyClients {
-    PROXY_CLIENTS.get_or_init(|| {
+impl ProxyClients {
+    pub(crate) fn new(tls: &super::upstream_tls::UpstreamTls) -> Self {
         let base = || {
-            reqwest::Client::builder()
+            tls.builder()
                 .timeout(Duration::from_secs(30))
                 .connect_timeout(Duration::from_secs(5))
                 .pool_max_idle_per_host(256)
@@ -104,19 +105,7 @@ fn get_proxy_clients() -> &'static ProxyClients {
             auto_client: base().build(),
             h2: base().http2_prior_knowledge().build(),
         }
-    })
-}
-
-/// Select the appropriate reqwest client based on upstream HTTP version preference.
-fn get_proxy_client() -> Result<&'static reqwest::Client, Box<Response>> {
-    get_client_for_version(UpstreamHttpVersion::H1)
-}
-
-/// Select the appropriate reqwest client for a given HTTP version preference.
-fn get_client_for_version(
-    version: UpstreamHttpVersion,
-) -> Result<&'static reqwest::Client, Box<Response>> {
-    select_proxy_client(get_proxy_clients(), version)
+    }
 }
 
 fn select_proxy_client(
@@ -668,10 +657,19 @@ async fn proxy_route(
 
     let upstream_start = std::time::Instant::now();
 
+    let client_for = |version| {
+        pinned
+            .as_ref()
+            .map_or_else(|| select_proxy_client(&state.proxy_clients, version), Ok)
+    };
+
     // Pingora path: use shared connection pool when available (CAB-1849).
     // Falls back to reqwest when pingora feature is disabled or pool is absent.
     #[cfg(feature = "pingora")]
-    let mut response = if let Some(pool) = state.pingora_pool.as_ref().filter(|_| pinned.is_none())
+    let mut response = if let Some(pool) = state
+        .pingora_pool
+        .as_ref()
+        .filter(|_| pinned.is_none() && state.config.upstream_ca_cert.is_none())
     {
         forward_request_pingora(
             pool,
@@ -689,8 +687,7 @@ async fn proxy_route(
             &target_url,
             resolved_header.as_ref(),
             trace_ctx.as_ref(),
-            route.upstream_http_version,
-            pinned.as_ref(),
+            client_for(route.upstream_http_version),
         )
         .await
     };
@@ -702,8 +699,7 @@ async fn proxy_route(
         &target_url,
         resolved_header.as_ref(),
         trace_ctx.as_ref(),
-        route.upstream_http_version,
-        pinned.as_ref(),
+        client_for(route.upstream_http_version),
     )
     .await;
 
@@ -731,7 +727,7 @@ async fn proxy_route(
                     headers,
                     resolved_header.as_ref(),
                     trace_ctx.as_ref(),
-                    pinned.as_ref(),
+                    client_for(UpstreamHttpVersion::H1),
                 )
                 .await;
                 if !is_retryable_status(response.status()) {
@@ -951,10 +947,9 @@ async fn forward_request(
     target_url: &str,
     resolved_header: Option<&(String, String)>,
     trace_ctx: Option<&crate::trace_context::RequestTraceContext>,
-    http_version: UpstreamHttpVersion,
-    pinned: Option<&reqwest::Client>,
+    client: Result<&reqwest::Client, Box<Response>>,
 ) -> Response {
-    let client = match pinned.map_or_else(|| get_client_for_version(http_version), Ok) {
+    let client = match client {
         Ok(client) => client,
         Err(response) => return *response,
     };
@@ -1109,9 +1104,9 @@ async fn retry_forward(
     headers: &HeaderMap<HeaderValue>,
     resolved_header: Option<&(String, String)>,
     trace_ctx: Option<&crate::trace_context::RequestTraceContext>,
-    pinned: Option<&reqwest::Client>,
+    client: Result<&reqwest::Client, Box<Response>>,
 ) -> Response {
-    let client = match pinned.map_or_else(|| get_client_for_version(UpstreamHttpVersion::H1), Ok) {
+    let client = match client {
         Ok(client) => client,
         Err(response) => return *response,
     };
@@ -1362,6 +1357,10 @@ async fn require_published_route_jwt(
         }
     };
 
+    validator
+        .sender
+        .verify(request, &claims, token)
+        .map_err(|err| Box::new(err.into_response()))?;
     authorize_route_tenant(route, &claims)?;
     if route.require_auth {
         let denied = || Box::new(StatusCode::FORBIDDEN.into_response());
@@ -1741,8 +1740,7 @@ mod tests {
                 &target,
                 None,
                 None,
-                UpstreamHttpVersion::H1,
-                Some(&client),
+                Ok(&client),
             )
             .await;
             assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
@@ -1826,12 +1824,19 @@ mod tests {
             &url,
             None,
             None,
-            UpstreamHttpVersion::H1,
-            None,
+            Ok(&reqwest::Client::new()),
         )
         .await;
         assert_eq!(first.status(), StatusCode::OK);
-        let retry = retry_forward(&Method::GET, &url, &headers, None, None, None).await;
+        let retry = retry_forward(
+            &Method::GET,
+            &url,
+            &headers,
+            None,
+            None,
+            Ok(&reqwest::Client::new()),
+        )
+        .await;
         assert_eq!(retry.status(), StatusCode::OK);
         #[cfg(feature = "pingora")]
         {
@@ -2519,6 +2524,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_bound_jwt_requires_proof_on_dynamic_routes() {
+        use crate::auth::jwt::tests::{cached_validator, mcp_test_mint};
+        use serde_json::json;
+        let issuer = "https://issuer.example";
+        let mut state = AppState::new(Default::default());
+        state.jwt_validator = Some(cached_validator(issuer).await);
+        let route = ping_route();
+        state.policy_registry.upsert(jwt_policy(&route.id));
+        state.route_registry.upsert(route);
+        for cnf in [json!({"jkt":"bound"}), json!({"x5t#S256":"bound"})] {
+            let token = mcp_test_mint(issuer, json!({"tenant_id":"demo","cnf":cnf}));
+            assert_eq!(call(state.clone(), Some(&token)).await.status(), 401);
+        }
+    }
+
+    #[tokio::test]
     async fn jwt_policy_missing_token_is_401_with_www_authenticate() {
         let state = AppState::new(crate::config::Config::default());
         let route = ping_route();
@@ -2820,8 +2841,7 @@ mod tests {
                 "invalid target",
                 None,
                 None,
-                UpstreamHttpVersion::H1,
-                None,
+                Ok(&reqwest::Client::new()),
             )
             .await;
             assert_eq!(response.status(), status);
@@ -2844,33 +2864,16 @@ mod tests {
     }
 
     #[test]
-    fn test_client_selection_h1() {
-        let client = get_client_for_version(UpstreamHttpVersion::H1).unwrap();
-        // Should return a valid client (same pointer as h1 field)
-        let clients = get_proxy_clients();
-        assert!(std::ptr::eq(client, clients.h1.as_ref().unwrap()));
-    }
-
-    #[test]
-    fn test_client_selection_auto() {
-        let client = get_client_for_version(UpstreamHttpVersion::Auto).unwrap();
-        let clients = get_proxy_clients();
-        assert!(std::ptr::eq(client, clients.auto_client.as_ref().unwrap()));
-    }
-
-    #[test]
-    fn test_client_selection_h2() {
-        let client = get_client_for_version(UpstreamHttpVersion::H2).unwrap();
-        let clients = get_proxy_clients();
-        assert!(std::ptr::eq(client, clients.h2.as_ref().unwrap()));
-    }
-
-    #[test]
-    fn test_default_proxy_client_is_h1() {
-        // get_proxy_client() should return h1 for backward compatibility
-        let client = get_proxy_client().unwrap();
-        let clients = get_proxy_clients();
-        assert!(std::ptr::eq(client, clients.h1.as_ref().unwrap()));
+    fn test_client_selection() {
+        let clients = ProxyClients::new(&Default::default());
+        for (version, expected) in [
+            (UpstreamHttpVersion::H1, &clients.h1),
+            (UpstreamHttpVersion::Auto, &clients.auto_client),
+            (UpstreamHttpVersion::H2, &clients.h2),
+        ] {
+            let client = select_proxy_client(&clients, version).unwrap();
+            assert!(std::ptr::eq(client, expected.as_ref().unwrap()));
+        }
     }
 
     #[test]

@@ -42,6 +42,7 @@ pub struct OutboundAddressPolicy {
     /// Exact normalized origins (`scheme://host:port`) permitted to resolve to
     /// private/internal addresses (used strictly for isolated local mock fixtures).
     allowed_origins: HashSet<String>,
+    tls: super::upstream_tls::UpstreamTls,
 }
 
 impl OutboundAddressPolicy {
@@ -57,7 +58,13 @@ impl OutboundAddressPolicy {
             .collect();
         Self {
             allowed_origins: set,
+            tls: Default::default(),
         }
+    }
+
+    pub(crate) fn with_tls(mut self, tls: super::upstream_tls::UpstreamTls) -> Self {
+        self.tls = tls;
+        self
     }
 
     /// Resolve `raw_url` via DNS and verify every resolved IPv4/IPv6 address.
@@ -125,7 +132,8 @@ impl OutboundAddressPolicy {
         timeout: Duration,
     ) -> Result<Client, OutboundPolicyError> {
         let (host, addrs) = self.validate_url(raw_url).await?;
-        Client::builder()
+        self.tls
+            .builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .resolve_to_addrs(&host, &addrs)

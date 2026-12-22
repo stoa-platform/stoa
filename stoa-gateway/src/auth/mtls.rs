@@ -120,7 +120,7 @@ impl MtlsError {
 impl IntoResponse for MtlsError {
     fn into_response(self) -> Response {
         let status = match self.error.as_str() {
-            "MTLS_CERT_REQUIRED" => StatusCode::UNAUTHORIZED,
+            "MTLS_CERT_REQUIRED" | "MTLS_BINDING_MISMATCH" => StatusCode::UNAUTHORIZED,
             _ => StatusCode::FORBIDDEN,
         };
         (status, Json(self)).into_response()
@@ -312,29 +312,6 @@ fn is_trusted_proxy(ip: &IpAddr, trusted_proxies: &[String]) -> bool {
     false
 }
 
-/// Extract the client IP from request (X-Forwarded-For or connection).
-fn extract_client_ip(request: &Request<Body>) -> Option<IpAddr> {
-    // Try X-Forwarded-For first (rightmost is closest proxy)
-    if let Some(xff) = request
-        .headers()
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-    {
-        // Take the last (rightmost) IP — closest to us
-        if let Some(ip_str) = xff.split(',').next_back() {
-            if let Ok(ip) = ip_str.trim().parse::<IpAddr>() {
-                return Some(ip);
-            }
-        }
-    }
-
-    // Fallback: connection info from extensions
-    request
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|ci| ci.0.ip())
-}
-
 /// Check if a path should bypass mTLS entirely.
 ///
 /// OAuth/MCP/discovery/health paths manage their own auth (Bearer tokens, public access).
@@ -406,19 +383,16 @@ pub async fn mtls_extraction_middleware(
 
     let route_required = is_required_route(&path, &config.required_routes);
 
-    // Check trusted proxy if configured
-    if !config.trusted_proxies.is_empty() {
-        if let Some(client_ip) = extract_client_ip(&request) {
-            if !is_trusted_proxy(&client_ip, &config.trusted_proxies) {
-                // Check if any X-SSL-* headers are present from untrusted source
-                let has_ssl_headers = request.headers().get(&config.header_verify).is_some();
-                if has_ssl_headers {
-                    warn!(outcome = "failure", "mTLS headers from untrusted proxy");
-                    stats.denied.fetch_add(1, Ordering::Relaxed);
-                    metrics::record_mtls_validation("denied", "unknown");
-                    return Err(MtlsError::untrusted_proxy());
-                }
-            }
+    // Only the immediate socket peer can attest to a verified client certificate.
+    if !config.trusted_proxies.is_empty() && request.headers().contains_key(&config.header_verify) {
+        let trusted = request
+            .extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .is_some_and(|peer| is_trusted_proxy(&peer.0.ip(), &config.trusted_proxies));
+        if !trusted {
+            stats.denied.fetch_add(1, Ordering::Relaxed);
+            metrics::record_mtls_validation("denied", "unknown");
+            return Err(MtlsError::untrusted_proxy());
         }
     }
 
@@ -618,7 +592,7 @@ pub fn verify_binding(
 /// Middleware: verify RFC 8705 certificate-token binding.
 ///
 /// Runs after Stage 1 (extraction). Compares cert fingerprint from X-SSL-* headers
-/// with cnf.x5t#S256 from the JWT. Returns 403 on mismatch (stolen token detection).
+/// with cnf.x5t#S256 from the JWT. Returns 401 on mismatch (stolen token detection).
 #[instrument(name = "auth.mtls.binding", skip_all, fields(otel.kind = "internal"))]
 pub async fn mtls_binding_middleware(
     validator: Option<std::sync::Arc<super::jwt::JwtValidator>>,
@@ -1033,7 +1007,7 @@ mod tests {
 
         let err = MtlsError::binding_mismatch();
         let resp = err.into_response();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
     // -------------------------------------------------------------------------

@@ -469,6 +469,10 @@ pub struct Config {
     #[serde(default)]
     pub gateway_public_url: Option<String>,
 
+    /// Path to additional PEM trust anchors for upstream TLS (STOA_UPSTREAM_CA_CERT).
+    #[serde(default)]
+    pub upstream_ca_cert: Option<String>,
+
     /// Web UI URL of the third-party gateway managed by this Link/sidecar instance.
     /// Sent to Control Plane during auto-registration for Console display.
     /// Env: STOA_GATEWAY_UI_URL
@@ -1275,6 +1279,7 @@ impl fmt::Debug for Config {
             .field("heartbeat_interval_secs", &self.heartbeat_interval_secs)
             .field("target_gateway_url", &self.target_gateway_url)
             .field("gateway_public_url", &self.gateway_public_url)
+            .field("upstream_ca_cert", &self.upstream_ca_cert)
             .field("gateway_ui_url", &self.gateway_ui_url)
             .field("deployment_mode", &self.deployment_mode)
             .field("target_gateway_type", &self.target_gateway_type)

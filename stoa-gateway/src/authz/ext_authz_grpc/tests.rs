@@ -624,3 +624,36 @@ fn deny_reason_values_are_closed_and_carry_no_private_data() {
     );
     assert_eq!(final_deny_reason(0, DenyReason::Policy), DenyReason::None);
 }
+
+#[tokio::test]
+async fn regression_bound_jwt_requires_proof_by_default() {
+    let issuer = "https://issuer.example";
+    let service = ExtAuthzService::new(
+        crate::auth::jwt::tests::cached_validator(issuer).await,
+        Some("stoa-api".into()),
+        vec![],
+        DecisionEngine::new(),
+    );
+    let mut c = claims(issuer);
+    for cnf in [json!({"jkt":"bound"}), json!({"x5t#S256":"bound"})] {
+        c["cnf"] = cnf;
+        let mut req = request(&c);
+        assert_denied(service.authorize(req.clone()).await, 401);
+        http_mut(&mut req)
+            .headers
+            .insert("dpop".into(), "invalid".into());
+        assert_denied(service.authorize(req).await, 401);
+    }
+
+    let key = crate::auth::local_agent_token::tests::TestDpopKey::generate();
+    c["cnf"] = json!({"jkt":key.jkt});
+    let mut req = request(&c);
+    let http = http_mut(&mut req);
+    http.scheme = "https".into();
+    http.host = "gw.example".into();
+    let token = JwtValidator::extract_token(&http.headers["authorization"]).unwrap();
+    let proof = key.sign_proof("GET", "https://gw.example/orders", "unique", Some(token));
+    http.headers.insert("dpop".into(), proof);
+    assert_eq!(service.authorize(req.clone()).await.status.unwrap().code, 0);
+    assert_denied(service.authorize(req).await, 401);
+}

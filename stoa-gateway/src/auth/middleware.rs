@@ -224,6 +224,11 @@ pub async fn auth_middleware(
                 }
             })?;
 
+            auth_state
+                .validator
+                .sender
+                .verify(&request, &claims, token)
+                .map_err(|_| AuthError::unauthorized("Invalid sender proof"))?;
             let validated = ValidatedToken::new(token.to_string(), claims);
             let user = AuthenticatedUser::from_token(validated);
 

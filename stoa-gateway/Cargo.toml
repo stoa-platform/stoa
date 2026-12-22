@@ -138,6 +138,7 @@ k8s = ["kube", "k8s-openapi", "schemars"]  # K8s CRD watcher (Phase 7)
 pcap = ["pnet"]                              # Port mirror capture (raw packets)
 
 [dev-dependencies]
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 criterion = "0.8"
 figment = { version = "0.10", features = ["yaml", "env", "test"] }  # "test" gates figment::Jail for hermetic env-var tests (CAB-2165 Bundle 1)
 insta = { version = "1", features = ["json", "redactions"] }

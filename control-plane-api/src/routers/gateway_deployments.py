@@ -20,7 +20,7 @@ from src.schemas.gateway import (
     PaginatedGatewayDeployments,
 )
 from src.services.deployment_orchestration_service import DeploymentOrchestrationService
-from src.services.gateway_deployment_service import GatewayDeploymentService
+from src.services.gateway_deployment_service import EnvoyPrefixConflict, GatewayDeploymentService
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +98,7 @@ async def deploy_api(
     svc = GatewayDeploymentService(db)
     try:
         deployments = await svc.deploy_api(data.api_catalog_id, data.gateway_instance_ids)
-    except PermissionError as e:
+    except (PermissionError, EnvoyPrefixConflict) as e:
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))

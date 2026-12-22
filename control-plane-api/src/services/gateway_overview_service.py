@@ -86,7 +86,7 @@ class GatewayOverviewService:
             raise HTTPException(status_code=404, detail="Gateway instance not found")
 
         tenant_filter = self._tenant_filter(user)
-        if not self._can_view_gateway(gateway, tenant_filter):
+        if tenant_filter is not None and not self.visible_to_tenant(gateway, tenant_filter):
             raise HTTPException(status_code=403, detail="Access denied to this gateway")
 
         api_rows = await self._load_api_rows(gateway.id, tenant_filter)
@@ -238,9 +238,11 @@ class GatewayOverviewService:
             raise HTTPException(status_code=403, detail="Tenant-scoped user has no tenant")
         return tenant_id
 
-    def _can_view_gateway(self, gateway: GatewayInstance, tenant_filter: str | None) -> bool:
-        if tenant_filter is None:
-            return True
+    @staticmethod
+    def visible_to_tenant(gateway: GatewayInstance, tenant_filter: str | None) -> bool:
+        """Check ownership and visibility for a tenant-scoped caller."""
+        if not tenant_filter:
+            return False
 
         gateway_tenant = getattr(gateway, "tenant_id", None)
         if gateway_tenant and gateway_tenant != tenant_filter:
@@ -252,7 +254,7 @@ class GatewayOverviewService:
         if not isinstance(visibility, dict):
             return False
         tenant_ids = visibility.get("tenant_ids") or []
-        return tenant_filter in tenant_ids
+        return isinstance(tenant_ids, list) and tenant_filter in tenant_ids
 
     def _build_source(self, api_rows: list[tuple[GatewayDeployment, APICatalog]]) -> GatewayOverviewSource:
         commits = {catalog.git_commit_sha for _, catalog in api_rows if catalog.git_commit_sha}

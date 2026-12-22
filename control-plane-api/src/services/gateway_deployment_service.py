@@ -32,6 +32,24 @@ logger = logging.getLogger(__name__)
 LIFECYCLE_DEPLOYMENT_ENDPOINT = "POST /v1/tenants/{tenant_id}/apis/{api_id}/lifecycle/deployments"
 
 
+class EnvoyPrefixConflict(ValueError):
+    """Another tenant owns an overlapping route on this gateway."""
+
+
+def _envoy_segment(value: str) -> str:
+    """Keep normal IDs readable and encode unsafe IDs without merging distinct identifiers."""
+    if re.fullmatch(r"[a-zA-Z0-9_.:-]+", value) and value not in (".", ".."):
+        return value
+    return "~" + value.encode().hex()
+
+
+def _prefixes_overlap(left: str, right: str) -> bool:
+    # A final slash enforces segment boundaries and makes / overlap every route.
+    left = left.rstrip("/") + "/"
+    right = right.rstrip("/") + "/"
+    return left.startswith(right) or right.startswith(left)
+
+
 def _valid_envoy_backend(value: object) -> bool:
     if not isinstance(value, str) or re.search(r"[\s\\?#\x00-\x1f]", value):
         return False
@@ -63,6 +81,10 @@ def envoy_route_errors(state: dict) -> dict[str, str]:
     prefix = state.get("path_prefix")
     if prefix not in (None, "") and (not isinstance(prefix, str) or not prefix.startswith("/")):
         errors["path_prefix"] = "Route prefix must start with /"
+    elif prefix and (
+        re.search(r"[\\\s%?#\x00-\x1f\x7f]|//", prefix) or any(part in (".", "..") for part in prefix.split("/"))
+    ):
+        errors["path_prefix"] = "Route prefix must be a normalized absolute path"
     if not _valid_envoy_backend(state.get("backend_url")):
         errors["backend_url"] = "Expected an HTTP(S) origin with a valid host and port, without credentials"
     return errors
@@ -169,11 +191,13 @@ class GatewayDeploymentService:
         if gateway_target(gateway) == "envoy":
             metadata = api_catalog.api_metadata or {}
             prefix = metadata.get("path_prefix") if isinstance(metadata, dict) else None
+            if prefix in (None, ""):
+                prefix = f"/{_envoy_segment(api_catalog.tenant_id)}/{_envoy_segment(api_catalog.api_id)}"
             state.update(
                 target_gateway_type="envoy",
                 id=str(api_catalog.id) if api_catalog.id else "",
                 name=api_catalog.api_name,
-                path_prefix=f"/apis/{api_catalog.api_id}" if prefix in (None, "") else prefix,
+                path_prefix=prefix,
             )
             if not api_catalog.id:
                 state["api_catalog_id"] = ""
@@ -233,8 +257,13 @@ class GatewayDeploymentService:
             self.require_git_backed_desired_state(api_catalog, gateway)
 
             desired_state = self.build_desired_state_for_gateway(api_catalog, gateway, target_source="direct")
-            if desired_state.get("target_gateway_type") == "envoy" and (errors := envoy_route_errors(desired_state)):
-                raise ValueError(f"Invalid Envoy route for {gateway.name}: {errors}")
+            if desired_state.get("target_gateway_type") == "envoy":
+                if errors := envoy_route_errors(desired_state):
+                    raise ValueError(f"Invalid Envoy route for {gateway.name}: {errors}")
+                # The gateway row lock serializes competing claims, including explicit vs default prefixes.
+                prefixes = await self.deploy_repo.other_tenant_prefixes(gw_id, api_catalog.tenant_id)
+                if any(_prefixes_overlap(desired_state["path_prefix"], other) for other in prefixes):
+                    raise EnvoyPrefixConflict("Envoy path prefix overlaps another tenant's route on this gateway")
             targets.append((gw_id, gateway, desired_state))
 
         for gw_id, gateway, desired_state in targets:

@@ -152,6 +152,15 @@ class GatewayDeploymentRepository:
         )
         return list(result.scalars().all())
 
+    async def other_tenant_prefixes(self, gateway_instance_id: UUID, tenant_id: str) -> list[str]:
+        """Include pending routes and keep tombstones reserved until removal is confirmed."""
+        result = await self.session.execute(
+            select(GatewayDeployment.desired_state["path_prefix"].as_string(), APICatalog.api_id)
+            .join(APICatalog, GatewayDeployment.api_catalog_id == APICatalog.id)
+            .where(GatewayDeployment.gateway_instance_id == gateway_instance_id, APICatalog.tenant_id != tenant_id)
+        )
+        return [prefix or f"/apis/{api_id}" for prefix, api_id in result]
+
     async def list_by_gateway(
         self,
         gateway_instance_id: UUID,

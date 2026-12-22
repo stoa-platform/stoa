@@ -1,7 +1,7 @@
 """Pydantic schemas for gateway instance and deployment endpoints."""
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal, get_args
 from uuid import UUID
 
@@ -96,6 +96,10 @@ def envoy_steps(steps: list[dict]) -> list[dict]:
     return safe
 
 
+# Allow modest agent clock drift without letting a future event block later ACKs/NACKs.
+XDS_CLOCK_SKEW_TOLERANCE = timedelta(minutes=5)
+
+
 class XdsSync(BaseModel):
     status: Literal["unknown", "pending", "acked", "nacked"] = "unknown"
     current_version: str | None = None
@@ -113,15 +117,21 @@ class XdsSync(BaseModel):
     @classmethod
     def require_date(cls, value: object) -> object:
         if isinstance(value, str):
-            return datetime.fromisoformat(value)
+            value = datetime.fromisoformat(value)
         if value is not None and not isinstance(value, datetime):
-            raise ValueError("Expected a timestamp with a time zone")
+            raise ValueError("Expected a timestamp")
+        if isinstance(value, datetime) and value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
         return value
 
     @field_validator("last_ack_at", "last_nack_at")
     @classmethod
     def utc(cls, value: datetime | None) -> datetime | None:
-        return value.astimezone(UTC) if value else None
+        if value is None:
+            return None
+        if value > datetime.now(UTC) + XDS_CLOCK_SKEW_TOLERANCE:
+            raise ValueError("xDS timestamp exceeds the allowed clock skew")
+        return value.astimezone(UTC)
 
     @field_validator("last_nack_reason")
     @classmethod

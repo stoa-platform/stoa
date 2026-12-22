@@ -15,6 +15,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import null, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.auth.dependencies import User
 from src.config import settings
 from src.database import get_db
 from src.models.catalog import APICatalog
@@ -302,7 +303,7 @@ async def test_regression_cab3302_missing_and_stale_observations(
         assert (
             await api.post(f"{url}/heartbeat", json={"uptime_seconds": 1, "xds_sync": observation})
         ).status_code == 204
-    invalid = {**ACK, "last_ack_at": "2026-01-01T00:00:00"}
+    invalid = {**ACK, "last_ack_at": "invalid-date"}
     assert (await api.post(f"{url}/heartbeat", json={"uptime_seconds": 2, "xds_sync": invalid})).status_code == 422
     policy_ack = {"sync_timestamp": ACK["last_ack_at"], "synced_policies": [{"policy_id": "p", "status": "applied"}]}
     assert (await api.post(f"{url}/sync-ack", json=policy_ack)).json()["applied"] == 1
@@ -354,7 +355,7 @@ async def test_regression_cab3302_deploy_generations(
     orchestration = DeploymentOrchestrationService(db)
     (check,) = await orchestration._preflight_gateway_ids(catalog, [gateway.id])
     assert check.deployable and check.target_gateway_type == "envoy"
-    assert dep.desired_state["path_prefix"] == "/apis/pets"
+    assert dep.desired_state["path_prefix"] == "/blue/pets"
     assert dep.desired_state["target_gateway_type"] == "envoy"
     with patch("src.services.credential_resolver.create_adapter_with_credentials") as adapter:
         await orchestration._try_inline_sync([dep])
@@ -383,7 +384,8 @@ async def test_regression_cab3302_deploy_generations(
             "http://bad host",
         )
     ]
-    + [("api_id", " "), ("api_catalog_id", ""), ("tenant_id", ""), ("path_prefix", "relative")],
+    + [("api_id", " "), ("api_catalog_id", ""), ("tenant_id", "")]
+    + [("path_prefix", path) for path in ("relative", "/a/../b", "/a//b", "/a%2fb")],
 )
 def test_regression_cab3302_invalid_preflight(field: str, value: str) -> None:
     state = {"api_id": "a", "api_catalog_id": "id", "tenant_id": "blue", "backend_url": "https://host", field: value}
@@ -587,3 +589,135 @@ async def test_regression_cab3302_legacy_gateways(
     for url in (f"{INTERNAL}/{gw_id}/config", f"{ADMIN}/{gw_id}/metrics"):
         row = await api.get(url)
         assert row.status_code == 200 and "xds_sync" not in row.text and "policy_inventory" not in row.text
+
+
+@pytest.mark.parametrize(
+    ("tenant", "owner", "allowed", "visible"),
+    [
+        ("red", "blue", None, False),
+        ("blue", "blue", None, True),
+        ("red", None, ["blue"], False),
+        ("blue", None, ["blue"], True),
+        (None, None, None, False),
+    ],
+)
+async def test_regression_cab3302_gateway_access(
+    api: AsyncClient,
+    db: AsyncSession,
+    gateway: GatewayInstance,
+    mock_user_cpi_admin: User,
+    tenant: str | None,
+    owner: str | None,
+    allowed: list[str] | None,
+    visible: bool,
+) -> None:
+    gateway.tenant_id = owner
+    gateway.visibility = {"tenant_ids": allowed} if allowed else None
+    await db.commit()
+    url = f"{ADMIN}/{gateway.id}"
+    assert (await api.get(url)).status_code == 200
+    mock_user_cpi_admin.roles = ["tenant-admin"]
+    mock_user_cpi_admin.tenant_id = tenant
+    response = await api.get(url)
+    if visible:
+        assert response.status_code == 200 and "xds_sync" in response.json()
+    else:
+        missing = await api.get(f"{ADMIN}/{uuid4()}")
+        assert response.status_code == missing.status_code == 404
+        assert response.json() == missing.json()
+    listed = (await api.get(ADMIN)).json()["items"]
+    assert any(item["id"] == str(gateway.id) for item in listed) is visible
+
+
+@pytest.mark.parametrize(("event", "field"), [(ACK, "last_ack_at"), (NACK, "last_nack_at")])
+async def test_regression_cab3302_clock_skew(
+    api: AsyncClient, gateway: GatewayInstance, event: dict, field: str
+) -> None:
+    url = f"{INTERNAL}/{gateway.id}"
+    now = datetime.now(UTC)
+    future = now + timedelta(minutes=6)
+    for rejected in (future, future.replace(tzinfo=None)):
+        payload = {"uptime_seconds": 1, "xds_sync": {**event, field: rejected.isoformat()}}
+        assert (await api.post(f"{url}/heartbeat", json=payload)).status_code == 422
+    accepted = (now + timedelta(minutes=4)).replace(tzinfo=None).isoformat()
+    payload = {"uptime_seconds": 1, "xds_sync": {**event, field: accepted}}
+    assert (await api.post(f"{url}/heartbeat", json=payload)).status_code == 204
+    assert (await api.get(f"{url}/config")).json()["xds_sync"][field] == accepted + "Z"
+
+
+async def test_regression_cab3302_safe_segments(gateway: GatewayInstance, catalog: APICatalog) -> None:
+    catalog.tenant_id = ".."
+    catalog.api_id = "pets/v1"
+    build = GatewayDeploymentService.build_desired_state_for_gateway
+    prefix = build(catalog, gateway, target_source="direct")["path_prefix"]
+    _, tenant, api = prefix.split("/")
+    assert tenant not in ("", ".", "..") and api
+    catalog.api_id = api
+    assert build(catalog, gateway, target_source="direct")["path_prefix"] != prefix
+
+
+async def test_regression_cab3302_conflict_scoped_to_gateway(
+    api: AsyncClient, db: AsyncSession, gateway: GatewayInstance, dep: GatewayDeployment
+) -> None:
+    response = await api.post(
+        f"{INTERNAL}/register",
+        json={**REGISTRATION, "hostname": "second", "target_gateway_type": "envoy", "tenant_id": None},
+    )
+    second = UUID(response.json()["id"])
+    gateway.tenant_id = None
+    red = APICatalog(
+        api_id="pets",
+        api_name="Other",
+        tenant_id="red",
+        api_metadata={"backend_url": "https://other", "path_prefix": dep.desired_state["path_prefix"]},
+    )
+    db.add(red)
+    await db.commit()
+    svc = GatewayDeploymentService(db)
+    with pytest.raises(ValueError, match="prefix"):
+        await svc.deploy_api(red.id, [second, gateway.id], emit_sync_requests=False)
+    assert not await svc.deploy_repo.list_by_gateway(second)
+    (created,) = await svc.deploy_api(red.id, [second], emit_sync_requests=False)
+    assert created.desired_state["path_prefix"] == dep.desired_state["path_prefix"]
+
+
+@pytest.mark.parametrize(
+    ("tenant", "prefix", "conflict"),
+    [
+        ("red", None, False),
+        ("red", "/blue/pets", True),
+        ("red", "/blue/pets/v1", True),
+        ("red", "/blue/", True),
+        ("red", "/", True),
+        ("red", "/blue/pets2", False),
+        ("blue", "/blue/pets/v1", False),
+    ],
+)
+async def test_regression_cab3302_route_ownership(
+    api: AsyncClient,
+    db: AsyncSession,
+    gateway: GatewayInstance,
+    dep: GatewayDeployment,
+    tenant: str,
+    prefix: str | None,
+    conflict: bool,
+) -> None:
+    gateway.tenant_id = None
+    other = APICatalog(
+        api_id="pets" if tenant == "red" else "dogs",
+        api_name="Other",
+        tenant_id=tenant,
+        api_metadata={"backend_url": "https://other", "path_prefix": prefix},
+    )
+    db.add(other)
+    await db.commit()
+    response = await api.post(
+        DEPLOYMENTS, json={"api_catalog_id": str(other.id), "gateway_instance_ids": [str(gateway.id)]}
+    )
+    if conflict:
+        assert response.status_code == 409 and "prefix" in response.json()["detail"]
+        assert await GatewayDeploymentRepository(db).list_by_gateway(gateway.id) == [dep]
+    else:
+        assert response.status_code == 201
+        routes = (await api.get(f"{INTERNAL}/routes", params={"gateway_name": gateway.name})).json()
+        assert {route["path_prefix"] for route in routes} == {"/blue/pets", prefix or "/red/pets"}

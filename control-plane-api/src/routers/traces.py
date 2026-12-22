@@ -212,6 +212,9 @@ async def _list_recent_traces(
     environment: str | None = None,
 ) -> list[PipelineTraceDB]:
     tenant_id = _tenant_filter(user)
+    if not tenant_id and "cpi-admin" not in user.roles:
+        raise HTTPException(403, "Authenticated tenant is required")
+
     if source is None:
         return await service.list_recent(limit, tenant_id, status, environment)
 
@@ -219,8 +222,6 @@ async def _list_recent_traces(
     query = select(PipelineTraceDB).where(PipelineTraceDB.trigger_source == source)
     if tenant_id:
         query = query.where(PipelineTraceDB.tenant_id == tenant_id)
-    elif "cpi-admin" not in user.roles:
-        raise HTTPException(403, "Authenticated tenant is required")
     if status:
         query = query.where(PipelineTraceDB.status == status)
     if environment:

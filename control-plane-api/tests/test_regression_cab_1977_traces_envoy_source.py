@@ -102,9 +102,11 @@ async def test_regression_cab_1977_traces_envoy_source_admin(
 
 
 @pytest.mark.parametrize("path", ["/v1/traces", "/v1/traces/live"])
-async def test_regression_cab_1977_traces_envoy_source_requires_tenant(
-    traces_client: AsyncClient, mock_user_viewer: User, path: str
+@pytest.mark.parametrize("params", [{}, {"source": "envoy"}], ids=["no-source", "envoy"])
+async def test_regression_cab_3291_traces_require_tenant(
+    traces_client: AsyncClient, mock_user_viewer: User, path: str, params: dict[str, str]
 ) -> None:
     mock_user_viewer.tenant_id = None
-    response = await traces_client.get(path, params={"source": "envoy"})
+    response = await traces_client.get(path, params=params)
     assert response.status_code == 403
+    assert response.json()["detail"] == "Authenticated tenant is required"

@@ -13,7 +13,7 @@ CHART = Path(__file__).resolve().parents[1]
 FIXTURE = CHART / "tests/values-envoy.yaml"
 VALUES = ("-f", str(FIXTURE))
 NAME = "stoa-platform-envoy-connect"
-CP_URL = "http://stoa-control-plane-api.stoa-system.svc.cluster.local:80"
+CP_URL = "https://stoa-control-plane-api.stoa-system.svc.cluster.local:443"
 
 
 def template(*args):
@@ -102,6 +102,11 @@ class EnvoyConnectTests(unittest.TestCase):
                          "authorization.stoa-system.svc.cluster.local:9001")
         self.assertEqual(self.env["STOA_TARGET_GATEWAY_URL"]["value"], f"http://{NAME}.stoa-system:80")
         self.assertNotIn("Secret", {kind for kind, _ in self.objects})
+
+    def test_rejects_http_control_plane_url(self):
+        result = template(*VALUES, "--set-string", "envoyConnect.connect.controlPlaneUrl=http://control-plane:80")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("https://", result.stderr)
 
     def test_ingress_relay(self):
         relay = self.listeners["ingress_relay"]

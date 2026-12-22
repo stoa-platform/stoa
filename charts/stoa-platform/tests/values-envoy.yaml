@@ -18,7 +18,7 @@ envoyConnect:
       repository: registry.example.test/stoa-connect
       tag: test
       digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-    controlPlaneUrl: http://stoa-control-plane-api.stoa-system.svc.cluster.local:80
+    controlPlaneUrl: https://stoa-control-plane-api.stoa-system.svc.cluster.local:443
     controlPlaneSecret:
       name: connect-registration
       key: gateway-api-key

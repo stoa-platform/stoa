@@ -30,8 +30,8 @@ app.kubernetes.io/name: envoy-connect
     {{- fail (printf "envoyConnect.%s must be a non-empty string without surrounding whitespace" $key) -}}
   {{- end -}}
 {{- end -}}
-{{- if not (regexMatch "^https?://[^/@[:space:]]+(/[^[:space:]]*)?$" $c.controlPlaneUrl) -}}
-  {{- fail "envoyConnect.connect.controlPlaneUrl must be an HTTP(S) URL without credentials" -}}
+{{- if not (regexMatch "^https://[^/@[:space:]]+(/[^[:space:]]*)?$" $c.controlPlaneUrl) -}}
+  {{- fail "envoyConnect.connect.controlPlaneUrl must be an https:// URL without credentials (plaintext http would leak the Control Plane secret)" -}}
 {{- end -}}
 {{- if or (not (regexMatch `^([^:/[:space:]]+|\[[0-9a-fA-F:]+\]):[1-9][0-9]{0,4}$` $e.authAddress))
           (gt (int (last (splitList ":" $e.authAddress))) 65535) -}}

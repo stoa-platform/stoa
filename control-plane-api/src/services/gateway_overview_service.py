@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.auth.rbac import resolve_effective_tenant
 from src.config import settings
 from src.models.catalog import APICatalog
 from src.models.gateway_deployment import DeploymentSyncStatus, GatewayDeployment, PolicySyncStatus
@@ -80,12 +81,12 @@ class GatewayOverviewService:
 
     async def get_overview(self, gateway_id: UUID, user: Any) -> GatewayOverviewResponse:
         """Return an interpreted Gateway Detail overview."""
+        tenant_filter = resolve_effective_tenant(user)
         now = _ensure_aware(self.now_fn())
         gateway = await self._load_gateway(gateway_id)
         if gateway is None:
             raise HTTPException(status_code=404, detail="Gateway instance not found")
 
-        tenant_filter = self._tenant_filter(user)
         if tenant_filter is not None and not self.visible_to_tenant(gateway, tenant_filter):
             raise HTTPException(status_code=403, detail="Access denied to this gateway")
 
@@ -228,15 +229,6 @@ class GatewayOverviewService:
 
         result = await self.db.execute(query)
         return [(row[0], row[1]) for row in result.all()]
-
-    def _tenant_filter(self, user: Any) -> str | None:
-        roles = getattr(user, "roles", []) or []
-        if "cpi-admin" in roles:
-            return None
-        tenant_id = getattr(user, "tenant_id", None)
-        if not tenant_id:
-            raise HTTPException(status_code=403, detail="Tenant-scoped user has no tenant")
-        return tenant_id
 
     @staticmethod
     def visible_to_tenant(gateway: GatewayInstance, tenant_filter: str | None) -> bool:

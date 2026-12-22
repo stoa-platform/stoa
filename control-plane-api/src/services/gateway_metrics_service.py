@@ -17,6 +17,7 @@ from src.adapters.metrics import (
 )
 from src.models.gateway_deployment import DeploymentSyncStatus, GatewayDeployment
 from src.models.gateway_instance import GatewayInstance, GatewayInstanceStatus
+from src.repositories.gateway_deployment import scope_deployments
 from src.schemas.gateway import envoy_error, xds_state
 from src.services.envoy_policy_inventory import envoy_inventory
 from src.services.gateway_topology import gateway_target
@@ -87,7 +88,7 @@ class GatewayMetricsService:
         total = 0
         for status in GatewayInstanceStatus:
             query = select(func.count()).where(GatewayInstance.status == status)
-            if tenant_id:
+            if tenant_id is not None:
                 query = query.where(GatewayInstance.tenant_id == tenant_id)
             result = await self.db.execute(query)
             count = result.scalar_one()
@@ -108,21 +109,20 @@ class GatewayMetricsService:
 
         Args:
             gateway_id: Filter by specific gateway instance.
-            tenant_id: Filter by tenant (joins through gateway_instances).
-                       Skipped when gateway_id is already provided.
+            tenant_id: Restrict deployments to the catalog owner on gateways owned by that tenant.
         """
         counts = {}
         total = 0
         for status in DeploymentSyncStatus:
-            query = select(func.count()).where(GatewayDeployment.sync_status == status)
+            query = select(func.count()).select_from(GatewayDeployment).where(GatewayDeployment.sync_status == status)
             if gateway_id:
                 query = query.where(GatewayDeployment.gateway_instance_id == gateway_id)
-            elif tenant_id:
+            elif tenant_id is not None:
                 query = query.join(
                     GatewayInstance,
                     GatewayDeployment.gateway_instance_id == GatewayInstance.id,
                 ).where(GatewayInstance.tenant_id == tenant_id)
-            result = await self.db.execute(query)
+            result = await self.db.execute(scope_deployments(query, tenant_id))
             count = result.scalar_one()
             counts[status.value] = count
             total += count
@@ -147,14 +147,14 @@ class GatewayMetricsService:
             GatewayInstance.id == gateway_id,
             GatewayInstance.deleted_at.is_(None),
         )
-        if tenant_id:
+        if tenant_id is not None:
             query = query.where(GatewayInstance.tenant_id == tenant_id)
         result = await self.db.execute(query)
         gateway = result.scalar_one_or_none()
         if not gateway:
             return None
 
-        sync_summary = await self.get_sync_status_summary(gateway_id=gateway_id)
+        sync_summary = await self.get_sync_status_summary(gateway_id=gateway_id, tenant_id=tenant_id)
 
         envoy = gateway_target(gateway) == "envoy"
         extra = {}
@@ -167,14 +167,12 @@ class GatewayMetricsService:
             }
 
         # Get recent errors (last 5)
+        errors = select(GatewayDeployment).where(
+            GatewayDeployment.gateway_instance_id == gateway_id,
+            GatewayDeployment.sync_status == DeploymentSyncStatus.ERROR,
+        )
         error_result = await self.db.execute(
-            select(GatewayDeployment)
-            .where(
-                GatewayDeployment.gateway_instance_id == gateway_id,
-                GatewayDeployment.sync_status == DeploymentSyncStatus.ERROR,
-            )
-            .order_by(GatewayDeployment.last_sync_attempt.desc())
-            .limit(5)
+            scope_deployments(errors, tenant_id).order_by(GatewayDeployment.last_sync_attempt.desc()).limit(5)
         )
         recent_errors = [
             {
@@ -200,9 +198,11 @@ class GatewayMetricsService:
         }
 
     @staticmethod
-    def _empty_guardrails_metrics(source_healthy: bool) -> dict[str, Any]:
+    def _empty_guardrails_metrics(
+        source_healthy: bool, *, unavailable_reason: StaleReason = "prom_unreachable"
+    ) -> dict[str, Any]:
         state: GuardrailsState = "no_evaluations" if source_healthy else "metrics_unavailable"
-        stale_reason: StaleReason | None = None if source_healthy else "prom_unreachable"
+        stale_reason: StaleReason | None = None if source_healthy else unavailable_reason
         empty_count = 0 if source_healthy else None
         return {
             "state": state,
@@ -661,7 +661,12 @@ class GatewayMetricsService:
         """Combined health + sync summaries + guardrails + overall_status."""
         health = await self.get_health_summary(tenant_id=tenant_id)
         sync = await self.get_sync_status_summary(tenant_id=tenant_id)
-        guardrails = await self._fetch_guardrails_metrics(time_range=time_range)
+        # These Prometheus series are platform-wide and have no tenant selector.
+        guardrails = (
+            await self._fetch_guardrails_metrics(time_range=time_range)
+            if tenant_id is None
+            else self._empty_guardrails_metrics(source_healthy=False, unavailable_reason="producer_absent")
+        )
 
         # Determine overall status
         total_gateways = health.get("total_gateways", 0)
@@ -758,7 +763,7 @@ class GatewayMetricsService:
             GatewayInstance.id == gateway_id,
             GatewayInstance.deleted_at.is_(None),
         )
-        if tenant_id:
+        if tenant_id is not None:
             query = query.where(GatewayInstance.tenant_id == tenant_id)
         result = await self.db.execute(query)
         gateway = result.scalar_one_or_none()

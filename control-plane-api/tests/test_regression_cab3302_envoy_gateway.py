@@ -721,3 +721,115 @@ async def test_regression_cab3302_route_ownership(
         assert response.status_code == 201
         routes = (await api.get(f"{INTERNAL}/routes", params={"gateway_name": gateway.name})).json()
         assert {route["path_prefix"] for route in routes} == {"/blue/pets", prefix or "/red/pets"}
+
+
+@pytest.fixture
+async def foreign_dep(db: AsyncSession, dep: GatewayDeployment) -> GatewayDeployment:
+    """A newer deployment on the same gateway. Only the catalog identifies its owner."""
+    entry = APICatalog(api_id="orders", api_name="Orders", tenant_id="red", api_metadata={})
+    db.add(entry)
+    await db.flush()
+    other = GatewayDeployment(
+        api_catalog_id=entry.id,
+        gateway_instance_id=dep.gateway_instance_id,
+        desired_state=dep.desired_state,
+        desired_at=dep.desired_at,
+        created_at=dep.created_at + timedelta(minutes=1),
+        sync_status=DeploymentSyncStatus.ERROR,
+        sync_error="foreign error",
+    )
+    db.add(other)
+    await db.commit()
+    return other
+
+
+async def test_regression_cab3302_deployment_scope(
+    api: AsyncClient, dep: GatewayDeployment, foreign_dep: GatewayDeployment, mock_user_cpi_admin: User
+) -> None:
+    mock_user_cpi_admin.tenant_id = "blue"
+    assert (await api.get(DEPLOYMENTS)).json()["total"] == 2
+    assert (await api.get(f"{DEPLOYMENTS}/{foreign_dep.id}")).status_code == 200
+    mock_user_cpi_admin.roles = ["tenant-admin"]
+    page = (await api.get(f"{DEPLOYMENTS}?page_size=1")).json()
+    assert page["total"] == 1
+    assert [item["id"] for item in page["items"]] == [str(dep.id)]
+    assert (await api.get(f"{DEPLOYMENTS}?page_size=1&page=2")).json()["items"] == []
+    assert (await api.get(f"{DEPLOYMENTS}?sync_status=error")).json()["total"] == 0
+    status = (await api.get(f"{DEPLOYMENTS}/status")).json()
+    assert status["total"] == 1 and status["error"] == 0
+    assert (await api.get(f"{DEPLOYMENTS}/{dep.id}")).status_code == 200
+    console = (await api.get(f"{DEPLOYMENTS}/console?tenant_id=red")).json()
+    assert console["total"] == 1 and console["items"][0]["deployment_id"] == str(dep.id)
+
+
+async def test_regression_cab3302_foreign_deployment(
+    api: AsyncClient, foreign_dep: GatewayDeployment, mock_user_cpi_admin: User
+) -> None:
+    mock_user_cpi_admin.roles = ["tenant-admin"]
+    mock_user_cpi_admin.tenant_id = "blue"
+    url = f"{DEPLOYMENTS}/{foreign_dep.id}"
+    missing = await api.get(f"{DEPLOYMENTS}/{uuid4()}")
+    detail = await api.get(url)
+    assert detail.status_code == missing.status_code == 404
+    assert detail.json() == missing.json()
+    with patch.object(AsyncClient, "get") as probe:
+        assert (await api.post(f"{url}/test")).status_code == 404
+        probe.assert_not_awaited()
+    assert (await api.post(f"{url}/sync")).status_code == 403
+    assert (await api.delete(url)).status_code == 403
+
+
+@pytest.mark.parametrize("tenant", [None, "", "   "])
+async def test_regression_cab3302_tenant_required(
+    api: AsyncClient, dep: GatewayDeployment, mock_user_cpi_admin: User, tenant: str | None
+) -> None:
+    mock_user_cpi_admin.roles = ["tenant-admin"]
+    mock_user_cpi_admin.tenant_id = tenant
+    gateway_url = f"{ADMIN}/{dep.gateway_instance_id}"
+    with (
+        patch("src.opensearch.opensearch_integration.get_opensearch_client") as search,
+        patch.object(GatewayMetricsService, "_fetch_guardrails_metrics") as fetch,
+    ):
+        for path in (
+            f"{gateway_url}/metrics",
+            f"{gateway_url}/health-history",
+            f"{gateway_url}/overview",
+            f"{ADMIN}/metrics",
+            f"{ADMIN}/health-summary",
+            f"{ADMIN}/metrics/guardrails/events",
+            f"{ADMIN}/guardrails/config",
+            DEPLOYMENTS,
+            f"{DEPLOYMENTS}/status",
+            f"{DEPLOYMENTS}/console?tenant_id=blue",
+            f"{DEPLOYMENTS}/{dep.id}",
+        ):
+            assert (await api.get(path)).status_code == 403, path
+        assert (await api.post(f"{DEPLOYMENTS}/{dep.id}/test")).status_code == 403
+        search.assert_not_called()
+        fetch.assert_not_awaited()
+
+
+async def test_regression_cab3302_metrics_scope(
+    api: AsyncClient, foreign_dep: GatewayDeployment, mock_user_cpi_admin: User
+) -> None:
+    url = f"{ADMIN}/{foreign_dep.gateway_instance_id}"
+    mock_user_cpi_admin.tenant_id = "blue"
+    global_metrics = (await api.get(f"{url}/metrics")).json()
+    assert global_metrics["sync"]["total_deployments"] == 2
+    assert global_metrics["recent_errors"][0]["deployment_id"] == str(foreign_dep.id)
+    mock_user_cpi_admin.roles = ["tenant-admin"]
+    mock_user_cpi_admin.tenant_id = " blue "
+    metrics = (await api.get(f"{url}/metrics")).json()
+    assert metrics["sync"]["total_deployments"] == 1
+    assert metrics["sync"]["error"] == 0 and metrics["recent_errors"] == []
+    assert (await api.get(f"{url}/overview")).json()["summary"]["apis_count"] == 1
+    with patch.object(GatewayMetricsService, "_fetch_guardrails_metrics", return_value={}) as fetch:
+        summary = (await api.get(f"{ADMIN}/metrics")).json()
+        assert summary["health"]["total_gateways"] == summary["sync"]["total_deployments"] == 1
+        assert summary["guardrails"]["state"] == "metrics_unavailable"
+        assert summary["guardrails"]["stale_reason"] == "producer_absent"
+        fetch.assert_not_awaited()
+    mock_user_cpi_admin.tenant_id = "red"
+    assert (await api.get(f"{url}/metrics")).status_code == 404
+    assert (await api.get(f"{url}/health-history")).status_code == 404
+    assert (await api.get(f"{ADMIN}/health-summary")).json()["total_gateways"] == 0

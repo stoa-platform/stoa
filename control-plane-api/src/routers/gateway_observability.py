@@ -10,7 +10,7 @@ Phase 2 (CAB-1635): per-tenant filtering, adapter operation metrics, health hist
 import logging
 import os
 from datetime import UTC, datetime
-from typing import Literal, cast
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.auth.dependencies import User
-from src.auth.rbac import require_role
+from src.auth.rbac import require_role, resolve_effective_tenant
 from src.database import get_db
 from src.schemas.gateway import XdsSync
 from src.services.gateway_metrics_service import GatewayMetricsService
@@ -104,11 +104,8 @@ class GatewayInstanceMetricsResponse(BaseModel):
     recent_errors: list[GatewayInstanceRecentError]
 
 
-def _tenant_filter(user) -> str | None:
-    """Return tenant_id for filtering: None for cpi-admin (sees all), user's tenant otherwise."""
-    if "cpi-admin" in user.roles:
-        return None
-    return cast(str | None, user.tenant_id)
+def _tenant_filter(user: User) -> str | None:
+    return resolve_effective_tenant(user)
 
 
 def _read_bool_env(name: str) -> bool:
@@ -160,6 +157,7 @@ async def get_guardrails_config(
     user=Depends(require_role(["cpi-admin", "tenant-admin"])),
 ) -> GuardrailsConfigResponse:
     """Effective Guardrails config state for /observability/security."""
+    resolve_effective_tenant(user)
     return _guardrails_config_from_env()
 
 
@@ -191,8 +189,6 @@ async def get_guardrails_events(
     from src.opensearch.opensearch_integration import get_opensearch_client
 
     tenant_id = _tenant_filter(user)
-    if not tenant_id and "cpi-admin" not in user.roles:
-        raise HTTPException(status_code=403, detail="A tenant is required to view guardrails events")
 
     client = await get_opensearch_client()
     if not client:

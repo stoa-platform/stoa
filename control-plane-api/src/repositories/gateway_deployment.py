@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import JSON, and_, delete, func, or_, select, update
+from sqlalchemy import JSON, Select, and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.catalog import APICatalog
@@ -12,6 +12,15 @@ from src.models.promotion import Promotion
 from src.schemas.gateway import envoy_error, xds_state
 from src.services.environment_aliases import deployment_environment_aliases
 from src.services.gateway_topology import normalize_gateway_topology, wire_value
+
+
+def scope_deployments(query: Select, tenant_id: str | None) -> Select:
+    """Restrict a deployment query to the catalog owner, even on a shared gateway."""
+    if tenant_id is None:
+        return query
+    return query.join_from(GatewayDeployment, APICatalog, GatewayDeployment.api_catalog_id == APICatalog.id).where(
+        APICatalog.tenant_id == tenant_id
+    )
 
 
 def _deployment_mode(
@@ -182,6 +191,7 @@ class GatewayDeploymentRepository:
         gateway_type: str | None = None,
         page: int = 1,
         page_size: int = 50,
+        tenant_id: str | None = None,
     ) -> tuple[list[dict], int]:
         """List deployments with optional filters and pagination.
 
@@ -209,6 +219,8 @@ class GatewayDeploymentRepository:
             )
         )
 
+        if tenant_id is not None:
+            query = query.where(APICatalog.tenant_id == tenant_id)
         if environment:
             query = query.where(GatewayInstance.environment.in_(deployment_environment_aliases(environment)))
         if gateway_type:
@@ -430,12 +442,12 @@ class GatewayDeploymentRepository:
         )
         return list(result.scalars().all())
 
-    async def get_status_summary(self) -> dict:
+    async def get_status_summary(self, tenant_id: str | None = None) -> dict:
         """Get sync status counts for the dashboard."""
         counts = {}
         for status in DeploymentSyncStatus:
             count_query = select(func.count()).where(GatewayDeployment.sync_status == status)
-            result = await self.session.execute(count_query)
+            result = await self.session.execute(scope_deployments(count_query, tenant_id))
             counts[status.value] = result.scalar_one()
         return counts
 

@@ -24,7 +24,7 @@ const collectorCluster = "otel_collector"
 
 var dnsLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
-func validCollectorHost(host, address string) bool {
+func validGRPCHost(host, address string) bool {
 	if strings.HasPrefix(address, "[") {
 		return strings.Contains(host, ":") && net.ParseIP(host) != nil
 	}
@@ -61,7 +61,7 @@ func normalizeTracing(c Config) (Config, error) {
 		return c, nil
 	}
 	host, rawPort, err := net.SplitHostPort(c.TracingAddress)
-	if err != nil || !validCollectorHost(host, c.TracingAddress) {
+	if err != nil || !validGRPCHost(host, c.TracingAddress) {
 		return c, fmt.Errorf("TracingAddress must be host:port with a DNS name, IPv4 or bracketed IPv6 address")
 	}
 	if port, err := strconv.ParseUint(rawPort, 10, 16); err != nil || port == 0 {
@@ -118,14 +118,24 @@ func collectorTransportSocket(host string) *core.TransportSocket {
 
 	// SNI only accepts DNS names without a trailing dot (RFC 6066 §3).
 	sni := strings.TrimSuffix(host, ".")
-	identity, sanType := sni, tls.SubjectAltNameMatcher_DNS
+	identity := sni
 	if ip != nil {
 		sni = ""
+		identity = ip.String()
+	}
+	return grpcTLSSocket(sni, identity, defaultCAFile)
+}
+
+const defaultCAFile = "/etc/ssl/certs/ca-certificates.crt"
+
+func grpcTLSSocket(sni, identity, caFile string) *core.TransportSocket {
+	sanType := tls.SubjectAltNameMatcher_DNS
+	if ip := net.ParseIP(identity); ip != nil {
 		identity, sanType = ip.String(), tls.SubjectAltNameMatcher_IP_ADDRESS
 	}
 	validation := &tls.CertificateValidationContext{
 		TrustedCa: &core.DataSource{
-			Specifier: &core.DataSource_Filename{Filename: "/etc/ssl/certs/ca-certificates.crt"},
+			Specifier: &core.DataSource_Filename{Filename: caFile},
 		},
 		MatchTypedSubjectAltNames: []*tls.SubjectAltNameMatcher{{
 			SanType: sanType,

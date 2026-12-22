@@ -43,6 +43,11 @@ type VaultClient struct {
 
 // NewVaultClient creates a new Vault client with AppRole or token auth.
 func NewVaultClient(cfg VaultConfig) (*VaultClient, error) {
+	return NewVaultClientWithContext(context.Background(), cfg)
+}
+
+// NewVaultClientWithContext lets runtime shutdown interrupt AppRole login.
+func NewVaultClientWithContext(ctx context.Context, cfg VaultConfig) (*VaultClient, error) {
 	if cfg.Addr == "" {
 		return nil, fmt.Errorf("VAULT_ADDR is required")
 	}
@@ -61,7 +66,7 @@ func NewVaultClient(cfg VaultConfig) (*VaultClient, error) {
 	if cfg.Token != "" {
 		client.SetToken(cfg.Token)
 	} else if cfg.RoleID != "" && cfg.SecretID != "" {
-		if err := vc.loginAppRole(); err != nil {
+		if err := vc.loginAppRole(ctx); err != nil {
 			return nil, fmt.Errorf("vault approle login: %w", err)
 		}
 	} else {
@@ -72,13 +77,13 @@ func NewVaultClient(cfg VaultConfig) (*VaultClient, error) {
 }
 
 // loginAppRole authenticates with Vault using AppRole.
-func (vc *VaultClient) loginAppRole() error {
+func (vc *VaultClient) loginAppRole(ctx context.Context) error {
 	data := map[string]interface{}{
 		"role_id":   vc.cfg.RoleID,
 		"secret_id": vc.cfg.SecretID,
 	}
 
-	resp, err := vc.client.Logical().Write("auth/approle/login", data)
+	resp, err := vc.client.Logical().WriteWithContext(ctx, "auth/approle/login", data)
 	if err != nil {
 		return fmt.Errorf("approle login: %w", err)
 	}
@@ -169,7 +174,7 @@ func (vc *VaultClient) RenewToken(ctx context.Context) error {
 		// If renewal fails, try re-login with AppRole
 		if vc.cfg.RoleID != "" {
 			log.Println("vault: token renewal failed, re-authenticating via AppRole")
-			return vc.loginAppRole()
+			return vc.loginAppRole(ctx)
 		}
 		return fmt.Errorf("vault token renewal: %w", err)
 	}

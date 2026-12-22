@@ -48,6 +48,7 @@ type Server struct {
 	results  map[string]*acknowledgement
 	changed  chan struct{}
 	closed   bool
+	done     chan struct{}
 }
 
 // NewServer registers ADS on g, or creates a gRPC server if g is nil.
@@ -64,7 +65,7 @@ func NewServer(config Config, g *grpc.Server, identity Identity) (*Server, error
 		g = grpc.NewServer()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Server{config: c, identity: identity, grpc: g, cancel: cancel, cache: cache.NewSnapshotCache(true, cache.IDHash{}, nil), sent: map[int64]map[string]receipt{}, results: map[string]*acknowledgement{}, changed: make(chan struct{})}
+	s := &Server{config: c, identity: identity, grpc: g, cancel: cancel, cache: cache.NewSnapshotCache(true, cache.IDHash{}, nil), sent: map[int64]map[string]receipt{}, results: map[string]*acknowledgement{}, changed: make(chan struct{}), done: make(chan struct{})}
 	s.ads = server.NewServer(ctx, s.cache, server.CallbackFuncs{
 		StreamClosedFunc: func(id int64, _ *core.Node) { s.mu.Lock(); delete(s.sent, id); s.mu.Unlock() },
 		StreamResponseFunc: func(_ context.Context, id int64, _ *discovery.DiscoveryRequest, r *discovery.DiscoveryResponse) {
@@ -78,6 +79,9 @@ func NewServer(config Config, g *grpc.Server, identity Identity) (*Server, error
 		StreamRequestFunc: func(id int64, r *discovery.DiscoveryRequest) error {
 			s.mu.Lock()
 			defer s.mu.Unlock()
+			if s.closed {
+				return nil
+			}
 			sent, ok := s.sent[id][r.TypeUrl]
 			if !ok || r.ResponseNonce == "" || sent.nonce != r.ResponseNonce {
 				return nil
@@ -167,11 +171,11 @@ func (s *Server) Update(ctx context.Context, routes []Route) (string, error) {
 	// NACK needs fresh receipts. An unchanged snapshot triggers no new response.
 	if result := s.results[version]; result == nil || version != s.current || result.err != nil {
 		s.results[version] = &acknowledgement{types: map[string]bool{}}
-		s.current = version
 	}
 	if err = s.cache.SetSnapshot(ctx, s.config.NodeID, snapshot); err != nil {
 		return "", err
 	}
+	s.current = version
 	return version, nil
 }
 
@@ -217,6 +221,16 @@ func (s *Server) WaitAck(ctx context.Context, version string, timeout time.Durat
 	}
 }
 
+// Done closes once ADS has stopped.
+func (s *Server) Done() <-chan struct{} { return s.done }
+
+// HasSnapshot reports a successful publication on a live server.
+func (s *Server) HasSnapshot() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.closed && s.current != ""
+}
+
 // Close terminates active streams and wakes acknowledgement waiters.
 func (s *Server) Close() {
 	s.mu.Lock()
@@ -229,4 +243,5 @@ func (s *Server) Close() {
 	s.mu.Unlock()
 	s.cancel()
 	s.grpc.Stop()
+	close(s.done)
 }

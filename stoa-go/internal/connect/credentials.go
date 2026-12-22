@@ -27,7 +27,7 @@ func CredentialSyncConfigFromEnv() CredentialSyncConfig {
 		TenantID: os.Getenv("STOA_TENANT_ID"),
 	}
 	if interval := os.Getenv("STOA_CREDENTIAL_SYNC_INTERVAL"); interval != "" {
-		if d, err := time.ParseDuration(interval); err == nil {
+		if d, err := time.ParseDuration(interval); err == nil && d > 0 {
 			cfg.Interval = d
 		}
 	}
@@ -97,5 +97,5 @@ func (a *Agent) StartCredentialSync(ctx context.Context, vc *VaultClient, adapte
 		interval = 60 * time.Second
 	}
 	log.Printf("starting credential sync loop (interval=%s, tenant=%s)", interval, cfg.TenantID)
-	go runCredentialSyncLoop(ctx, a, vc, adapter, adminURL, cfg.TenantID, interval)
+	a.loops.Go(func() { runCredentialSyncLoop(ctx, a, vc, adapter, adminURL, cfg.TenantID, interval) })
 }

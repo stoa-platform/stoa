@@ -43,12 +43,13 @@ func (a *Agent) FetchRoutes(ctx context.Context) ([]adapters.Route, error) {
 // Shares the route-sync code path with the SSE deployment stream
 // (handleSyncDeployment) — see sync_route.go.
 func (a *Agent) RunRouteSync(ctx context.Context, adapter adapters.GatewayAdapter, adminURL string) {
+	gatewayID := a.GatewayID()
 	ctx, span := a.startSpan(ctx, "stoa-connect.routes.sync",
-		attribute.String("stoa.gateway_id", a.state.GatewayID()),
+		attribute.String("stoa.gateway_id", gatewayID),
 	)
 	defer span.End()
 	if _, ok := adapter.(*adapters.EnvoyAdapter); ok {
-		a.reconcileEnvoyRoutes(ctx, adapter, adminURL)
+		a.reconcileEnvoyRoutes(ctx, adapter, adminURL, gatewayID)
 		return
 	}
 
@@ -62,6 +63,7 @@ func (a *Agent) RunRouteSync(ctx context.Context, adapter adapters.GatewayAdapte
 
 	if len(routes) == 0 {
 		span.SetAttributes(attribute.Int("stoa.routes_count", 0))
+		a.state.markSynced(gatewayID, routesSynced)
 		log.Println("route-sync: no routes to sync")
 		return
 	}
@@ -75,9 +77,9 @@ func (a *Agent) RunRouteSync(ctx context.Context, adapter adapters.GatewayAdapte
 	if len(results) > 0 {
 		if ackErr := a.ReportRouteSyncAck(ctx, results); ackErr != nil {
 			log.Printf("route-sync: report ack error: %v", ackErr)
-		} else {
-			log.Printf("route-sync: reported %d ack results to CP", len(results))
+			return
 		}
+		log.Printf("route-sync: reported %d ack results to CP", len(results))
 	}
 
 	if syncErr != nil {
@@ -87,6 +89,12 @@ func (a *Agent) RunRouteSync(ctx context.Context, adapter adapters.GatewayAdapte
 		return
 	}
 
+	for _, result := range results {
+		if result.Status == "failed" {
+			return
+		}
+	}
+	a.state.markSynced(gatewayID, routesSynced)
 	span.SetStatus(codes.Ok, "routes synced")
 	log.Printf("route-sync: pushed %d routes to gateway", len(routes))
 }
@@ -94,8 +102,8 @@ func (a *Agent) RunRouteSync(ctx context.Context, adapter adapters.GatewayAdapte
 // The config response contains deletion tombstones as well as live routes.
 // A reconnect can therefore remove a last route without interpreting a
 // transient empty legacy route response as an instruction to erase Envoy.
-func (a *Agent) reconcileEnvoyRoutes(ctx context.Context, adapter adapters.GatewayAdapter, adminURL string) {
-	cfg, err := a.cp.FetchConfig(ctx, a.state.GatewayID())
+func (a *Agent) reconcileEnvoyRoutes(ctx context.Context, adapter adapters.GatewayAdapter, adminURL, gatewayID string) {
+	cfg, err := a.cp.FetchConfig(ctx, gatewayID)
 	if err != nil {
 		log.Println("route-sync: config fetch failed")
 		return
@@ -125,11 +133,14 @@ func (a *Agent) reconcileEnvoyRoutes(ctx context.Context, adapter adapters.Gatew
 	if len(results) > 0 {
 		if ackErr := a.ReportRouteSyncAck(ctx, results); ackErr != nil {
 			log.Println("route-sync: acknowledgement failed")
+			return
 		}
 	}
 	if err != nil {
 		log.Println("route-sync: Envoy reconciliation failed")
+		return
 	}
+	a.state.markSynced(gatewayID, routesSynced)
 }
 
 // StartRouteSync starts a background goroutine that polls CP routes and
@@ -145,5 +156,5 @@ func (a *Agent) StartRouteSync(ctx context.Context, adapter adapters.GatewayAdap
 		interval = 30 * time.Second
 	}
 	log.Printf("starting route sync loop (interval=%s)", interval)
-	go runRouteSyncPolling(ctx, a, adapter, adminURL, interval)
+	a.loops.Go(func() { runRouteSyncPolling(ctx, a, adapter, adminURL, interval) })
 }

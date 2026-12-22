@@ -23,6 +23,13 @@ func runHeartbeat(ctx context.Context, a *Agent) {
 			log.Println("heartbeat stopped")
 			return
 		case <-ticker.C:
+			if a.GatewayID() == "" {
+				consecutiveNotFound = 0
+				if err := a.Register(ctx, a.healthPort); err != nil {
+					log.Println("heartbeat: re-registration failed")
+				}
+				continue
+			}
 			err := a.Heartbeat(ctx)
 			if err == nil {
 				consecutiveNotFound = 0

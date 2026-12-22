@@ -5,9 +5,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/stoa-platform/stoa-go/internal/xds"
@@ -34,7 +36,9 @@ func verifiedEnvoyIdentity(ctx context.Context) (string, error) {
 	return uris[0].String(), nil
 }
 
-func serveEnvoy(ctx context.Context, addr string, cfg xds.Config, tlsConfig *tls.Config) (*xds.Server, net.Listener, error) {
+type listenFunc func(network, address string) (net.Listener, error)
+
+func serveEnvoy(ctx context.Context, listen listenFunc, addr string, cfg xds.Config, tlsConfig *tls.Config) (*xds.Server, net.Listener, error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
 		return nil, nil, fmt.Errorf("ADS address must use a loopback IP")
@@ -48,26 +52,68 @@ func serveEnvoy(ctx context.Context, addr string, cfg xds.Config, tlsConfig *tls
 		g.Stop()
 		return nil, nil, err
 	}
-	l, err := net.Listen("tcp", addr)
+	l, err := listen("tcp", addr)
 	if err != nil {
 		s.Close()
 		return nil, nil, err
 	}
-	go func() { _ = g.Serve(l); s.Close() }()
-	go func() { <-ctx.Done(); s.Close(); _ = l.Close() }()
+	stop := context.AfterFunc(ctx, s.Close)
+	go func() {
+		defer stop()
+		if err := g.Serve(l); err != nil && ctx.Err() == nil {
+			log.Printf("ADS serve: %v", err)
+		}
+		s.Close()
+	}()
 	return s, l, nil
 }
 
-func startEnvoy(ctx context.Context) (*xds.Server, error) {
+func envoyConfigFromEnv() (xds.Config, error) {
+	port, err := strconv.ParseUint(os.Getenv("STOA_ENVOY_LISTENER_PORT"), 10, 16)
+	if err != nil || port == 0 {
+		return xds.Config{}, fmt.Errorf("STOA_ENVOY_LISTENER_PORT must be in [1, 65535]")
+	}
+	cfg := xds.Config{
+		NodeID: os.Getenv("STOA_ENVOY_NODE_URI"), ListenerPort: uint32(port),
+		AuthCluster: "authorization", AuthAddress: os.Getenv("STOA_ENVOY_AUTH_ADDRESS"),
+		AuthTimeout: time.Second, AckTimeout: 5 * time.Second,
+		AuthCAFile: os.Getenv("STOA_ENVOY_AUTH_CA_FILE"), AuthSNI: os.Getenv("STOA_ENVOY_AUTH_SNI"),
+	}
+	if cfg.AuthAddress == "" {
+		cfg.AuthAddress = os.Getenv("STOA_ENVOY_AUTH_ADDR")
+	}
+	host, _, err := cfg.AuthEndpoint()
+	if err != nil {
+		return cfg, err
+	}
+	cfg.AuthTLS = !net.ParseIP(host).IsLoopback() && !strings.EqualFold(host, "localhost")
+	if v := os.Getenv("STOA_ENVOY_AUTH_TLS"); v != "" {
+		cfg.AuthTLS, err = strconv.ParseBool(v)
+		if err != nil {
+			return cfg, fmt.Errorf("STOA_ENVOY_AUTH_TLS must be a boolean")
+		}
+	}
+	if cfg.AuthTLS && cfg.AuthCAFile != "" {
+		data, err := os.ReadFile(cfg.AuthCAFile)
+		if err != nil {
+			return cfg, fmt.Errorf("load STOA_ENVOY_AUTH_CA_FILE: %w", err)
+		}
+		if !x509.NewCertPool().AppendCertsFromPEM(data) {
+			return cfg, fmt.Errorf("invalid STOA_ENVOY_AUTH_CA_FILE")
+		}
+	}
+	return cfg, nil
+}
+
+func startEnvoy(ctx context.Context, listen listenFunc) (*xds.Server, error) {
 	addr := os.Getenv("STOA_ENVOY_ADS_ADDR")
 	if addr == "" {
 		addr = "127.0.0.1:18000"
 	}
-	port, err := strconv.ParseUint(os.Getenv("STOA_ENVOY_LISTENER_PORT"), 10, 16)
+	cfg, err := envoyConfigFromEnv()
 	if err != nil {
-		return nil, fmt.Errorf("STOA_ENVOY_LISTENER_PORT is required")
+		return nil, err
 	}
-	cfg := xds.Config{NodeID: os.Getenv("STOA_ENVOY_NODE_URI"), ListenerPort: uint32(port), AuthCluster: "authorization", AuthAddress: os.Getenv("STOA_ENVOY_AUTH_ADDR"), AuthTimeout: time.Second, AckTimeout: 5 * time.Second}
 	cert, err := tls.LoadX509KeyPair(os.Getenv("STOA_ENVOY_TLS_CERT"), os.Getenv("STOA_ENVOY_TLS_KEY"))
 	if err != nil {
 		return nil, fmt.Errorf("load ADS server TLS certificate: %w", err)
@@ -80,6 +126,6 @@ func startEnvoy(ctx context.Context) (*xds.Server, error) {
 	if !pool.AppendCertsFromPEM(ca) {
 		return nil, fmt.Errorf("invalid ADS client CA")
 	}
-	s, _, err := serveEnvoy(ctx, addr, cfg, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool})
+	s, _, err := serveEnvoy(ctx, listen, addr, cfg, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool})
 	return s, err
 }

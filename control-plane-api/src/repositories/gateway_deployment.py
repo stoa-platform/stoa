@@ -2,13 +2,14 @@
 
 from uuid import UUID
 
-from sqlalchemy import and_, delete, func, select, update
+from sqlalchemy import JSON, and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.catalog import APICatalog
 from src.models.gateway_deployment import DeploymentSyncStatus, GatewayDeployment
 from src.models.gateway_instance import GatewayInstance
 from src.models.promotion import Promotion
+from src.schemas.gateway import envoy_error, xds_state
 from src.services.environment_aliases import deployment_environment_aliases
 from src.services.gateway_topology import normalize_gateway_topology, wire_value
 
@@ -179,20 +180,24 @@ class GatewayDeploymentRepository:
         Returns dicts (not ORM objects) with gateway info merged in.
         """
         # Always join GatewayInstance for name/type/environment
-        query = select(
-            GatewayDeployment,
-            APICatalog.git_path.label("api_git_path"),
-            APICatalog.git_commit_sha.label("api_git_commit_sha"),
-            GatewayInstance.name.label("gateway_name"),
-            GatewayInstance.display_name.label("gateway_display_name"),
-            GatewayInstance.gateway_type.label("gateway_type"),
-            GatewayInstance.environment.label("gateway_environment"),
-        ).join(
-            GatewayInstance,
-            GatewayDeployment.gateway_instance_id == GatewayInstance.id,
-        ).join(
-            APICatalog,
-            GatewayDeployment.api_catalog_id == APICatalog.id,
+        query = (
+            select(
+                GatewayDeployment,
+                APICatalog.git_path.label("api_git_path"),
+                APICatalog.git_commit_sha.label("api_git_commit_sha"),
+                GatewayInstance.name.label("gateway_name"),
+                GatewayInstance.display_name.label("gateway_display_name"),
+                GatewayInstance.gateway_type.label("gateway_type"),
+                GatewayInstance.environment.label("gateway_environment"),
+            )
+            .join(
+                GatewayInstance,
+                GatewayDeployment.gateway_instance_id == GatewayInstance.id,
+            )
+            .join(
+                APICatalog,
+                GatewayDeployment.api_catalog_id == APICatalog.id,
+            )
         )
 
         if environment:
@@ -218,29 +223,31 @@ class GatewayDeploymentRepository:
         for row in rows:
             dep = row.GatewayDeployment
             git_fields = _desired_git_fields(dep.desired_state, row.api_git_path, row.api_git_commit_sha)
-            deployments.append({
-                "id": dep.id,
-                "api_catalog_id": dep.api_catalog_id,
-                "gateway_instance_id": dep.gateway_instance_id,
-                "desired_state": dep.desired_state,
-                "desired_at": dep.desired_at,
-                "actual_state": dep.actual_state,
-                "actual_at": dep.actual_at,
-                "sync_status": wire_value(dep.sync_status),
-                "last_sync_attempt": dep.last_sync_attempt,
-                "last_sync_success": dep.last_sync_success,
-                "sync_error": dep.sync_error,
-                "sync_attempts": dep.sync_attempts,
-                "sync_steps": dep.sync_steps,
-                "gateway_resource_id": dep.gateway_resource_id,
-                "created_at": dep.created_at,
-                "updated_at": dep.updated_at,
-                "gateway_name": row.gateway_name,
-                "gateway_display_name": row.gateway_display_name,
-                "gateway_type": row.gateway_type.value if hasattr(row.gateway_type, "value") else row.gateway_type,
-                "gateway_environment": row.gateway_environment,
-                **git_fields,
-            })
+            deployments.append(
+                {
+                    "id": dep.id,
+                    "api_catalog_id": dep.api_catalog_id,
+                    "gateway_instance_id": dep.gateway_instance_id,
+                    "desired_state": dep.desired_state,
+                    "desired_at": dep.desired_at,
+                    "actual_state": dep.actual_state,
+                    "actual_at": dep.actual_at,
+                    "sync_status": wire_value(dep.sync_status),
+                    "last_sync_attempt": dep.last_sync_attempt,
+                    "last_sync_success": dep.last_sync_success,
+                    "sync_error": dep.sync_error,
+                    "sync_attempts": dep.sync_attempts,
+                    "sync_steps": dep.sync_steps,
+                    "gateway_resource_id": dep.gateway_resource_id,
+                    "created_at": dep.created_at,
+                    "updated_at": dep.updated_at,
+                    "gateway_name": row.gateway_name,
+                    "gateway_display_name": row.gateway_display_name,
+                    "gateway_type": row.gateway_type.value if hasattr(row.gateway_type, "value") else row.gateway_type,
+                    "gateway_environment": row.gateway_environment,
+                    **git_fields,
+                }
+            )
         return deployments, total
 
     async def list_console_contract(
@@ -303,6 +310,15 @@ class GatewayDeploymentRepository:
             dep = row.GatewayDeployment
             desired_state = dep.desired_state or {}
             git_fields = _desired_git_fields(desired_state, row.api_git_path, row.api_git_commit_sha)
+            target = _target_gateway_type(
+                row.gateway_type,
+                row.gateway_target_gateway_type,
+                tags=row.gateway_tags,
+                name=row.gateway_name,
+                base_url=row.gateway_base_url,
+                target_gateway_url=row.gateway_target_gateway_url,
+            )
+            envoy = target == "envoy"
             items.append(
                 {
                     "deployment_id": dep.id,
@@ -331,14 +347,7 @@ class GatewayDeploymentRepository:
                             base_url=row.gateway_base_url,
                             target_gateway_url=row.gateway_target_gateway_url,
                         ),
-                        "target_gateway_type": _target_gateway_type(
-                            row.gateway_type,
-                            row.gateway_target_gateway_type,
-                            tags=row.gateway_tags,
-                            name=row.gateway_name,
-                            base_url=row.gateway_base_url,
-                            target_gateway_url=row.gateway_target_gateway_url,
-                        ),
+                        "target_gateway_type": target,
                         "topology": _topology(
                             row.gateway_type,
                             row.gateway_mode,
@@ -358,7 +367,8 @@ class GatewayDeploymentRepository:
                     "gateway_health": wire_value(row.gateway_status),
                     "last_ack": dep.last_sync_success,
                     "promotion_state": row.promotion_state,
-                    "sync_error": dep.sync_error,
+                    "sync_error": envoy_error(dep.sync_error) if envoy else dep.sync_error,
+                    **({"xds_sync": xds_state(dep.actual_state).model_dump(mode="json")} if envoy else {}),
                 }
             )
         return items, total
@@ -424,11 +434,20 @@ class GatewayDeploymentRepository:
         self, deployment: GatewayDeployment, values: dict[str, object], *, removed: bool = False
     ) -> bool:
         """Accept an ACK only while its observed desired state is still current."""
-        predicate = (
+        predicate = [
             GatewayDeployment.id == deployment.id,
             GatewayDeployment.desired_generation == deployment.desired_generation,
             GatewayDeployment.sync_status == deployment.sync_status,
-        )
+        ]
+        # Concurrent reports for the same generation can leave sync_status unchanged.
+        if "actual_state" in values:
+            actual = GatewayDeployment.actual_state
+            # SQL NULL and JSON null both deserialize to None.
+            predicate.append(
+                or_(actual.is_(None), actual == JSON.NULL)
+                if deployment.actual_state is None
+                else actual == deployment.actual_state
+            )
         statement = (
             delete(GatewayDeployment).where(*predicate)
             if removed

@@ -7,8 +7,10 @@ event emission for the sync engine to consume.
 import hashlib
 import json
 import logging
+import re
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from sqlalchemy import select
@@ -17,14 +19,53 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.config import settings
 from src.models.catalog import APICatalog
 from src.models.gateway_deployment import DeploymentSyncStatus, GatewayDeployment
+from src.models.gateway_instance import GatewayInstance
 from src.repositories.gateway_deployment import GatewayDeploymentRepository
 from src.repositories.gateway_instance import GatewayInstanceRepository
+from src.schemas.gateway import merge_xds
+from src.services.gateway_topology import gateway_target
 from src.services.kafka_service import Topics, kafka_service
 from src.services.sync_step_tracker import SyncStepTracker
 
 logger = logging.getLogger(__name__)
 
 LIFECYCLE_DEPLOYMENT_ENDPOINT = "POST /v1/tenants/{tenant_id}/apis/{api_id}/lifecycle/deployments"
+
+
+def _valid_envoy_backend(value: object) -> bool:
+    if not isinstance(value, str) or re.search(r"[\s\\?#\x00-\x1f]", value):
+        return False
+    try:
+        url = urlsplit(value)
+        host = url.hostname
+        if not host or url.scheme not in ("http", "https") or url.path not in ("", "/"):
+            return False
+        if url.username is not None or url.port == 0 or url.netloc.endswith(":"):
+            return False
+        if ":" in host:
+            # urlsplit validates bracketed IPv6 addresses.
+            return bool(re.fullmatch(r"\[[0-9a-fA-F:.]+\](?::[0-9]+)?", url.netloc))
+        return len(host) <= 253 and all(
+            re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in host.removesuffix(".").split(".")
+        )
+    except ValueError:
+        return False
+
+
+def envoy_route_errors(state: dict) -> dict[str, str]:
+    errors = {}
+    for key in ("api_id", "api_catalog_id", "tenant_id"):
+        if not isinstance(state.get(key), str) or not state[key].strip():
+            errors[key] = "A non-empty route identity is required"
+    route_id = state.get("id") or state.get("api_catalog_id")
+    if not isinstance(route_id, str) or not route_id.strip():
+        errors["id"] = "Cannot derive a route ID"
+    prefix = state.get("path_prefix")
+    if prefix not in (None, "") and (not isinstance(prefix, str) or not prefix.startswith("/")):
+        errors["path_prefix"] = "Route prefix must start with /"
+    if not _valid_envoy_backend(state.get("backend_url")):
+        errors["backend_url"] = "Expected an HTTP(S) origin with a valid host and port, without credentials"
+    return errors
 
 
 class GatewayDeploymentService:
@@ -118,12 +159,39 @@ class GatewayDeploymentService:
     @classmethod
     def build_desired_state_for_gateway(cls, api_catalog, gateway, *, target_source: str) -> dict:
         """Build desired state and stamp the concrete gateway target."""
-        return {
+        state = {
             **cls.build_desired_state(api_catalog),
             "target_gateway_name": getattr(gateway, "name", None),
             "target_environment": getattr(gateway, "environment", None),
             "target_source": target_source,
         }
+
+        if gateway_target(gateway) == "envoy":
+            metadata = api_catalog.api_metadata or {}
+            prefix = metadata.get("path_prefix") if isinstance(metadata, dict) else None
+            state.update(
+                target_gateway_type="envoy",
+                id=str(api_catalog.id) if api_catalog.id else "",
+                name=api_catalog.api_name,
+                path_prefix=f"/apis/{api_catalog.api_id}" if prefix in (None, "") else prefix,
+            )
+            if not api_catalog.id:
+                state["api_catalog_id"] = ""
+        return state
+
+    @staticmethod
+    def _pending_xds(deployment: GatewayDeployment, gateway: GatewayInstance) -> None:
+        deployment.actual_state = merge_xds(deployment.actual_state, pending=True)
+        gateway.health_details = merge_xds(gateway.health_details, pending=True)
+
+    async def _envoy_for_retry(self, deployment: GatewayDeployment) -> GatewayInstance | None:
+        gateway = await self.db.get(GatewayInstance, deployment.gateway_instance_id)
+        if gateway and gateway_target(gateway) == "envoy":
+            await self.db.refresh(gateway, with_for_update=True)
+            await self.db.refresh(deployment, with_for_update=True)
+            if gateway_target(gateway) == "envoy":
+                return gateway
+        return None
 
     async def deploy_api(
         self,
@@ -150,20 +218,33 @@ class GatewayDeploymentService:
 
         now = datetime.now(UTC)
         deployments: list[GatewayDeployment] = []
+        unchanged_envoy: set[UUID] = set()
 
+        # Validate the entire batch before any deployment or gateway state is changed.
+        targets: list[tuple[UUID, GatewayInstance, dict]] = []
         for gw_id in gateway_instance_ids:
             gateway = await self.gw_repo.get_by_id(gw_id)
             if not gateway:
                 raise ValueError(f"Gateway instance {gw_id} not found")
+            if gateway_target(gateway) == "envoy":
+                await self.db.refresh(gateway, with_for_update=True)
             if not gateway.enabled:
                 raise PermissionError(f"Gateway '{gateway.name}' is disabled. Enable it before deploying.")
             self.require_git_backed_desired_state(api_catalog, gateway)
 
-            existing = await self.deploy_repo.get_by_api_and_gateway(api_catalog_id, gw_id)
             desired_state = self.build_desired_state_for_gateway(api_catalog, gateway, target_source="direct")
+            if desired_state.get("target_gateway_type") == "envoy" and (errors := envoy_route_errors(desired_state)):
+                raise ValueError(f"Invalid Envoy route for {gateway.name}: {errors}")
+            targets.append((gw_id, gateway, desired_state))
 
+        for gw_id, gateway, desired_state in targets:
+            envoy = desired_state.get("target_gateway_type") == "envoy"
+            existing = await self.deploy_repo.get_by_api_and_gateway(api_catalog_id, gw_id)
             if existing:
-                if existing.desired_state == desired_state:
+                deleting = existing.sync_status == DeploymentSyncStatus.DELETING
+                if existing.desired_state == desired_state and not (envoy and deleting):
+                    if envoy:
+                        unchanged_envoy.add(existing.id)
                     deployments.append(existing)
                     continue
                 existing.desired_state = desired_state
@@ -172,6 +253,8 @@ class GatewayDeploymentService:
                 existing.sync_error = None
                 existing.sync_attempts = 0
                 existing.desired_generation = (existing.desired_generation or 0) + 1
+                if envoy:
+                    self._pending_xds(existing, gateway)
                 await self.deploy_repo.update(existing)
                 deployments.append(existing)
             else:
@@ -182,17 +265,20 @@ class GatewayDeploymentService:
                     desired_at=now,
                     sync_status=DeploymentSyncStatus.PENDING,
                 )
+                if envoy:
+                    self._pending_xds(deployment, gateway)
                 deployment = await self.deploy_repo.create(deployment)
                 deployments.append(deployment)
 
-        if emit_sync_requests and settings.is_sync_engine_enabled:
-            await self._emit_sync_requests(deployments, api_catalog.tenant_id)
+        requests = [dep for dep in deployments if dep.id not in unchanged_envoy]
+        if requests and emit_sync_requests and settings.is_sync_engine_enabled:
+            await self._emit_sync_requests(requests, api_catalog.tenant_id)
 
-        if settings.is_sse_enabled:
-            await self._emit_sse_events(deployments, api_catalog.tenant_id)
+        if requests and settings.is_sse_enabled:
+            await self._emit_sse_events(requests, api_catalog.tenant_id)
 
         # Record event_emitted step for observability
-        for dep in deployments:
+        for dep in requests:
             tracker = SyncStepTracker.from_list(dep.sync_steps or [])
             tracker.start("event_emitted")
             tracker.complete(
@@ -214,15 +300,19 @@ class GatewayDeploymentService:
     async def undeploy(self, deployment_id: UUID) -> None:
         """Undeploy an API from a gateway.
 
-        If the deployment has a gateway_resource_id (was synced), marks DELETING.
-        Otherwise, deletes the record directly.
+        Keep a deletion tombstone for Envoy, SSE and previously synced resources.
         """
         deployment = await self.deploy_repo.get_by_id(deployment_id)
         if not deployment:
             raise ValueError("Deployment not found")
         await self._raise_if_lifecycle_managed_deployment(deployment)
 
-        if deployment.gateway_resource_id or settings.is_sse_enabled:
+        envoy = await self._envoy_for_retry(deployment)
+        if envoy or deployment.gateway_resource_id or settings.is_sse_enabled:
+            if envoy:
+                if deployment.sync_status == DeploymentSyncStatus.DELETING:
+                    return
+                self._pending_xds(deployment, envoy)
             deployment.sync_status = DeploymentSyncStatus.DELETING
             deployment.desired_generation = (deployment.desired_generation or 0) + 1
             await self.deploy_repo.update(deployment)
@@ -240,7 +330,11 @@ class GatewayDeploymentService:
             raise ValueError("Deployment not found")
         await self._raise_if_lifecycle_managed_deployment(deployment)
 
-        deployment.sync_status = DeploymentSyncStatus.PENDING
+        envoy = await self._envoy_for_retry(deployment)
+        if envoy:
+            self._pending_xds(deployment, envoy)
+        if not envoy or deployment.sync_status != DeploymentSyncStatus.DELETING:
+            deployment.sync_status = DeploymentSyncStatus.PENDING
         deployment.sync_error = None
         deployment.sync_attempts = 0
         deployment.desired_generation = (deployment.desired_generation or 0) + 1

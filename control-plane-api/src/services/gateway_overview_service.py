@@ -20,6 +20,7 @@ from src.models.gateway_deployment import DeploymentSyncStatus, GatewayDeploymen
 from src.models.gateway_instance import GatewayInstance
 from src.models.gateway_policy import GatewayPolicy, GatewayPolicyBinding
 from src.repositories.gateway_instance import GatewayInstanceRepository
+from src.schemas.gateway import envoy_error, envoy_steps, xds_state
 from src.schemas.gateway_overview import (
     GatewayOverviewApi,
     GatewayOverviewApiSource,
@@ -43,6 +44,8 @@ from src.schemas.gateway_overview import (
     GatewayOverviewVisibility,
     GatewayOverviewWarning,
 )
+from src.services.envoy_policy_inventory import EnvoyInventory, envoy_inventory
+from src.services.gateway_topology import gateway_target
 
 SENSITIVE_KEY_PARTS = (
     "authorization",
@@ -95,12 +98,17 @@ class GatewayOverviewService:
         elif getattr(gateway, "tenant_id", None):
             tenant_ids.add(gateway.tenant_id)
 
-        policy_rows = await self._load_policy_rows(
-            gateway_id=gateway.id,
-            catalog_ids=list(catalog_by_id),
-            tenant_ids=list(tenant_ids),
-            tenant_filter=tenant_filter,
-        )
+        inventory = None
+        if gateway_target(gateway) == "envoy":
+            inventory = await envoy_inventory(self.db, gateway, tenant_filter)
+            policy_rows = inventory.effective
+        else:
+            policy_rows = await self._load_policy_rows(
+                gateway_id=gateway.id,
+                catalog_ids=list(catalog_by_id),
+                tenant_ids=list(tenant_ids),
+                tenant_filter=tenant_filter,
+            )
 
         deployment_by_api = {dep.api_catalog_id: dep for dep in deployments}
         policy_context = self._build_policy_context(policy_rows, gateway, catalog_by_id, deployment_by_api)
@@ -113,7 +121,10 @@ class GatewayOverviewService:
             for policy, binding in policy_context.effective_rows
         ]
 
-        sync = self._build_sync(deployments)
+        if inventory:
+            for api in apis:
+                api.last_error = envoy_error(api.last_error)
+        sync = self._build_sync(deployments, inventory, gateway.health_details if inventory else None)
         runtime, data_quality = self._build_runtime(gateway, now)
         summary = GatewayOverviewSummary(
             sync_status=sync.status,
@@ -124,7 +135,9 @@ class GatewayOverviewService:
             reported_routes_count=runtime.reported_routes_count,
             effective_policies_count=len(policies),
             reported_policies_count=runtime.reported_policies_count,
-            failed_policies_count=sum(1 for policy in policies if policy.sync_status == GatewayOverviewSyncStatus.FAILED),
+            failed_policies_count=sum(
+                1 for policy in policies if policy.sync_status == GatewayOverviewSyncStatus.FAILED
+            ),
         )
 
         return GatewayOverviewResponse(
@@ -134,6 +147,7 @@ class GatewayOverviewService:
                 name=gateway.name,
                 display_name=gateway.display_name,
                 gateway_type=_enum_value(gateway.gateway_type),
+                target_gateway_type="envoy" if inventory else None,
                 environment=gateway.environment,
                 status=_enum_value(gateway.status),
                 mode=gateway.mode,
@@ -316,7 +330,11 @@ class GatewayOverviewService:
 
         methods = desired_state.get("methods") if isinstance(desired_state.get("methods"), list) else ["ANY"]
         api_name = desired_state.get("api_name") or catalog.api_name
-        route_path = desired_state.get("path") or desired_state.get("base_path") or f"/apis/{catalog.tenant_id}/{api_name}"
+        route_path = (
+            desired_state.get("path") or desired_state.get("base_path") or f"/apis/{catalog.tenant_id}/{api_name}"
+        )
+        if desired_state.get("target_gateway_type") == "envoy":
+            route_path = desired_state.get("path_prefix") or f"/apis/{catalog.api_id}"
         return 1, [
             GatewayOverviewRoutePreview(
                 method=str(methods[0]).upper(),
@@ -349,10 +367,21 @@ class GatewayOverviewService:
         api_policy_counts: dict[UUID, int] = defaultdict(int)
         policy_statuses: dict[UUID, GatewayOverviewSyncStatus] = {}
 
+        # A single Envoy policy can target several distinct deployed APIs.
+        envoy_targets: dict[UUID, set[UUID]] = defaultdict(set)
+        if gateway_target(gateway) == "envoy":
+            for policy, binding in policy_rows:
+                if binding.api_catalog_id in catalog_by_id:
+                    envoy_targets[policy.id].add(binding.api_catalog_id)
+
         for policy, binding in effective_rows:
             binding_scope = _binding_scope(binding)
             target_api_ids = _binding_api_ids(binding, catalog_by_id)
-            if binding_scope == "api" and binding.api_catalog_id:
+            if policy.id in envoy_targets:
+                target_api_ids = list(envoy_targets[policy.id])
+                for api_id in target_api_ids:
+                    api_policy_counts[api_id] += 1
+            elif binding_scope == "api" and binding.api_catalog_id:
                 api_policy_counts[binding.api_catalog_id] += 1
             elif binding_scope == "gateway":
                 for api_id in catalog_by_id:
@@ -397,7 +426,8 @@ class GatewayOverviewService:
         catalog_by_id: dict[UUID, APICatalog],
         policy_statuses: dict[UUID, GatewayOverviewSyncStatus],
     ) -> GatewayOverviewPolicy:
-        scope = _binding_scope(binding)
+        envoy = gateway_target(gateway) == "envoy"
+        scope = _enum_value(policy.scope) if envoy else _binding_scope(binding)
         target = _policy_target(scope, binding, gateway, catalog_by_id)
         return GatewayOverviewPolicy(
             id=policy.id,
@@ -407,7 +437,7 @@ class GatewayOverviewService:
             target=target,
             enabled=bool(policy.enabled),
             priority=policy.priority,
-            summary=_policy_summary(_enum_value(policy.policy_type), policy.config or {}),
+            summary=_policy_summary(_enum_value(policy.policy_type), {} if envoy else policy.config or {}),
             sync_status=policy_statuses.get(policy.id, GatewayOverviewSyncStatus.UNKNOWN),
             source_binding=GatewayOverviewPolicyBindingSource(
                 id=binding.id,
@@ -416,32 +446,43 @@ class GatewayOverviewService:
             ),
         )
 
-    def _build_sync(self, deployments: list[GatewayDeployment]) -> GatewayOverviewSync:
+    def _build_sync(
+        self, deployments: list[GatewayDeployment], inventory: EnvoyInventory | None = None, health: dict | None = None
+    ) -> GatewayOverviewSync:
         status = self._overall_sync_status(deployments)
         desired_generations = [_int_or_none(getattr(dep, "desired_generation", None)) for dep in deployments]
         applied_generations = [_int_or_none(getattr(dep, "synced_generation", None)) for dep in deployments]
         desired_generations = [value for value in desired_generations if value is not None]
         applied_generations = [value for value in applied_generations if value is not None]
         reconciled_times = [
-            _coerce_datetime(dep.last_sync_success) or _coerce_datetime(dep.actual_at) or _coerce_datetime(dep.last_sync_attempt)
+            _coerce_datetime(dep.last_sync_success)
+            or _coerce_datetime(dep.actual_at)
+            or _coerce_datetime(dep.last_sync_attempt)
             for dep in deployments
         ]
         reconciled_times = [dt for dt in reconciled_times if dt is not None]
         steps = []
         for dep in deployments:
-            for step in dep.sync_steps or []:
+            trace = dep.sync_steps or []
+            for step in envoy_steps(trace) if inventory else trace:
                 item = dict(step)
                 item.setdefault("deployment_id", str(dep.id))
                 item.setdefault("api_catalog_id", str(dep.api_catalog_id))
                 steps.append(item)
 
+        error = next(
+            (dep.sync_error or dep.policy_sync_error for dep in deployments if dep.sync_error or dep.policy_sync_error),
+            None,
+        )
         return GatewayOverviewSync(
+            xds_sync=xds_state(health) if inventory else None,
+            policy_inventory=inventory.counters(health) if inventory else None,
             desired_generation=max(desired_generations) if desired_generations else None,
             applied_generation=min(applied_generations) if applied_generations else None,
             status=status,
             drift=status == GatewayOverviewSyncStatus.DRIFT,
             last_reconciled_at=max(reconciled_times) if reconciled_times else None,
-            last_error=next((dep.sync_error or dep.policy_sync_error for dep in deployments if dep.sync_error or dep.policy_sync_error), None),
+            last_error=envoy_error(error) if inventory else error,
             steps=steps,
         )
 
@@ -490,7 +531,9 @@ class GatewayOverviewService:
         now: datetime,
     ) -> tuple[GatewayOverviewRuntime, GatewayOverviewDataQuality]:
         health_details = gateway.health_details if isinstance(gateway.health_details, dict) else {}
-        heartbeat_at = _coerce_datetime(health_details.get("last_heartbeat")) or _coerce_datetime(gateway.last_health_check)
+        heartbeat_at = _coerce_datetime(health_details.get("last_heartbeat")) or _coerce_datetime(
+            gateway.last_health_check
+        )
         heartbeat_age = int((now - heartbeat_at).total_seconds()) if heartbeat_at else None
         stale_after = settings.GATEWAY_HEARTBEAT_TIMEOUT_SECONDS
         freshness = GatewayOverviewRuntimeFreshness.MISSING
@@ -663,10 +706,7 @@ def _redact_string(value: str) -> str:
 
 def _redact(value: Any) -> Any:
     if isinstance(value, dict):
-        return {
-            key: "[REDACTED]" if _is_sensitive_key(str(key)) else _redact(val)
-            for key, val in value.items()
-        }
+        return {key: "[REDACTED]" if _is_sensitive_key(str(key)) else _redact(val) for key, val in value.items()}
     if isinstance(value, list):
         return [_redact(item) for item in value]
     if isinstance(value, str):
@@ -677,12 +717,7 @@ def _redact(value: Any) -> Any:
 def _policy_summary(policy_type: str, config: dict) -> str:
     safe = _redact(config or {})
     if policy_type == "rate_limit":
-        limit = (
-            safe.get("requests_per_minute")
-            or safe.get("requests_per_min")
-            or safe.get("rpm")
-            or safe.get("limit")
-        )
+        limit = safe.get("requests_per_minute") or safe.get("requests_per_min") or safe.get("rpm") or safe.get("limit")
         if limit is not None:
             return f"Rate limit: {limit} req/min per consumer"
         return "Rate limit configured"
@@ -691,7 +726,9 @@ def _policy_summary(policy_type: str, config: dict) -> str:
     if policy_type == "cors":
         origins = _count_values(safe.get("origins") or safe.get("allow_origins"))
         methods = safe.get("methods") or safe.get("allow_methods") or []
-        methods_text = "/".join(str(method).upper() for method in methods[:3]) if isinstance(methods, list) else "configured"
+        methods_text = (
+            "/".join(str(method).upper() for method in methods[:3]) if isinstance(methods, list) else "configured"
+        )
         if origins is not None:
             return f"CORS: {origins} origins, {methods_text}"
         return "CORS policy configured"
@@ -739,11 +776,7 @@ def _binding_api_ids(
         return [binding.api_catalog_id]
     if scope == "gateway":
         return list(catalog_by_id)
-    return [
-        api_id
-        for api_id, catalog in catalog_by_id.items()
-        if catalog.tenant_id == binding.tenant_id
-    ]
+    return [api_id for api_id, catalog in catalog_by_id.items() if catalog.tenant_id == binding.tenant_id]
 
 
 def _policy_target(

@@ -25,8 +25,8 @@ from ..services.environment_aliases import (
     deployment_environment_matches,
     normalize_deployment_environment,
 )
-from ..services.gateway_deployment_service import GatewayDeploymentService
-from ..services.gateway_topology import normalize_gateway_topology
+from ..services.gateway_deployment_service import GatewayDeploymentService, envoy_route_errors
+from ..services.gateway_topology import gateway_target
 
 logger = logging.getLogger(__name__)
 
@@ -359,7 +359,6 @@ class DeploymentOrchestrationService:
         api_catalog: APICatalog,
         gateway_ids: list[UUID],
     ) -> list[DeploymentPreflightResult]:
-        desired_state = GatewayDeploymentService.build_desired_state(api_catalog)
         results: list[DeploymentPreflightResult] = []
 
         for gateway_id in gateway_ids:
@@ -367,6 +366,11 @@ class DeploymentOrchestrationService:
             if not gateway_usable_by_tenant(gateway, api_catalog.tenant_id):
                 raise ValueError(f"Gateway {gateway_id} not found")
             gateway_type = self._target_gateway_type_value(gateway)
+            desired_state = (
+                GatewayDeploymentService.build_desired_state_for_gateway(api_catalog, gateway, target_source="direct")
+                if gateway_type == "envoy"
+                else GatewayDeploymentService.build_desired_state(api_catalog)
+            )
             errors = self._validate_desired_state_for_gateway(desired_state, gateway_type, gateway)
             results.append(
                 DeploymentPreflightResult(
@@ -513,7 +517,11 @@ class DeploymentOrchestrationService:
         for dep in deployments:
             try:
                 gateway = await gw_repo.get_by_id(dep.gateway_instance_id)
-                if not gateway or gateway.status.value == "offline":
+                if (
+                    not gateway
+                    or self._target_gateway_type_value(gateway) == "envoy"
+                    or gateway.status.value == "offline"
+                ):
                     continue
 
                 adapter = await create_adapter_with_credentials(
@@ -598,22 +606,7 @@ class DeploymentOrchestrationService:
 
     @staticmethod
     def _target_gateway_type_value(gateway: GatewayInstance) -> str:
-        return normalize_gateway_topology(
-            gateway_type=gateway.gateway_type,
-            mode=gateway.mode,
-            source=gateway.source,
-            deployment_mode=gateway.deployment_mode,
-            target_gateway_type=gateway.target_gateway_type,
-            topology=gateway.topology,
-            health_details=gateway.health_details,
-            endpoints=gateway.endpoints,
-            base_url=gateway.base_url,
-            public_url=gateway.public_url,
-            ui_url=gateway.ui_url,
-            target_gateway_url=gateway.target_gateway_url,
-            tags=gateway.tags,
-            name=gateway.name,
-        ).target_gateway_type
+        return gateway_target(gateway)
 
     @staticmethod
     def _format_preflight_failure(failed_results: list[DeploymentPreflightResult]) -> str:
@@ -629,6 +622,18 @@ class DeploymentOrchestrationService:
         gateway_type: str,
         gateway: GatewayInstance,
     ) -> list[DeploymentPreflightError]:
+        if gateway_type == "envoy":
+            return [
+                DeploymentPreflightError(
+                    gateway_id=str(gateway.id),
+                    gateway_name=gateway.name,
+                    target_gateway_type=gateway_type,
+                    code=f"envoy_invalid_{field}",
+                    message=message,
+                    path=field,
+                )
+                for field, message in envoy_route_errors(desired_state).items()
+            ]
         if gateway_type != "webmethods":
             return []
 

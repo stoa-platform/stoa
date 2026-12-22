@@ -14,12 +14,13 @@ from typing import Literal, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.auth.dependencies import User
 from src.auth.rbac import require_role
 from src.database import get_db
+from src.schemas.gateway import XdsSync
 from src.services.gateway_metrics_service import GatewayMetricsService
 
 logger = logging.getLogger(__name__)
@@ -90,6 +91,9 @@ class GatewayInstanceRecentError(BaseModel):
 
 
 class GatewayInstanceMetricsResponse(BaseModel):
+    target_gateway_type: Literal["envoy"] | None = Field(None, exclude_if=lambda value: value is None)
+    xds_sync: XdsSync | None = Field(None, exclude_if=lambda value: value is None)
+    policy_inventory: dict[str, int | None] | None = Field(None, exclude_if=lambda value: value is None)
     gateway_id: UUID
     name: str
     display_name: str

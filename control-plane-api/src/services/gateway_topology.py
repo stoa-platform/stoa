@@ -7,6 +7,7 @@ is reserved for a proven same-pod Kubernetes sidecar.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -18,6 +19,7 @@ TARGET_GATEWAY_TYPES = {
     "webmethods",
     "gravitee",
     "agentgateway",
+    "envoy",
     "apigee",
     "aws_apigateway",
     "azure_apim",
@@ -141,8 +143,28 @@ def derive_target_gateway_type(
 
     gw_type = (_string_value(gateway_type) or "").strip().lower()
     if gw_type.startswith("stoa_") or gw_type == "stoa":
+        if re.search(r"(?<![a-z0-9])envoy(?![a-z0-9])", search_space):
+            return "envoy"
         return "stoa"
     return gw_type or "stoa"
+
+
+def gateway_target(gateway: object) -> str:
+    """Use the same canonical target for stored and pre-topology instances."""
+    tags = getattr(gateway, "tags", None)
+    return normalize_gateway_topology(
+        gateway_type=getattr(gateway, "gateway_type", None),
+        mode=getattr(gateway, "mode", None),
+        source=getattr(gateway, "source", None),
+        deployment_mode=getattr(gateway, "deployment_mode", None),
+        target_gateway_type=getattr(gateway, "target_gateway_type", None),
+        topology=getattr(gateway, "topology", None),
+        health_details=getattr(gateway, "health_details", None),
+        tags=tags if isinstance(tags, list) else None,
+        name=getattr(gateway, "name", None),
+        target_gateway_url=getattr(gateway, "target_gateway_url", None),
+        base_url=getattr(gateway, "base_url", None),
+    ).target_gateway_type
 
 
 def has_same_pod_sidecar_proof(topology: str | None, proof: dict | None) -> bool:

@@ -17,6 +17,9 @@ from src.adapters.metrics import (
 )
 from src.models.gateway_deployment import DeploymentSyncStatus, GatewayDeployment
 from src.models.gateway_instance import GatewayInstance, GatewayInstanceStatus
+from src.schemas.gateway import envoy_error, xds_state
+from src.services.envoy_policy_inventory import envoy_inventory
+from src.services.gateway_topology import gateway_target
 from src.services.prometheus_client import prometheus_client
 
 logger = logging.getLogger(__name__)
@@ -153,6 +156,16 @@ class GatewayMetricsService:
 
         sync_summary = await self.get_sync_status_summary(gateway_id=gateway_id)
 
+        envoy = gateway_target(gateway) == "envoy"
+        extra = {}
+        if envoy:
+            inventory = await envoy_inventory(self.db, gateway, tenant_id)
+            extra = {
+                "target_gateway_type": "envoy",
+                "xds_sync": xds_state(gateway.health_details).model_dump(mode="json"),
+                "policy_inventory": inventory.counters(gateway.health_details),
+            }
+
         # Get recent errors (last 5)
         error_result = await self.db.execute(
             select(GatewayDeployment)
@@ -167,7 +180,7 @@ class GatewayMetricsService:
             {
                 "deployment_id": str(d.id),
                 "api_catalog_id": str(d.api_catalog_id),
-                "error": d.sync_error,
+                "error": envoy_error(d.sync_error) if envoy else d.sync_error,
                 "attempts": d.sync_attempts,
                 "last_attempt": d.last_sync_attempt.isoformat() if d.last_sync_attempt else None,
             }
@@ -183,6 +196,7 @@ class GatewayMetricsService:
             "last_health_check": gateway.last_health_check.isoformat() if gateway.last_health_check else None,
             "sync": sync_summary,
             "recent_errors": recent_errors,
+            **extra,
         }
 
     @staticmethod

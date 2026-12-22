@@ -15997,6 +15997,11 @@ export interface components {
              */
             capabilities?: string[];
             /**
+             * Deployment Id
+             * @description Stable deployment ID shared by HA replicas
+             */
+            deployment_id?: string | null;
+            /**
              * Deployment Mode
              * @description Canonical topology mode: edge, connect, or sidecar
              */

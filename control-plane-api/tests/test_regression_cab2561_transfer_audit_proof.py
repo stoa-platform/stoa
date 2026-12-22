@@ -64,19 +64,24 @@ class TestRegressionCAB2561TransferAuditProof:
         assert previous in valid["output"] and "ntp-utc" in valid["output"]
 
     @pytest.mark.parametrize(
-        ("name", "diagnostic"),
+        ("name", "diagnostic", "broken_at_seq"),
         [
-            ("edited", "event #4 (seq 5): event_hash_mismatch"),
-            ("rehashed", "event #5 (seq 6): prev_hash_mismatch"),
-            ("terminal", "chain: head_hash_mismatch"),
-            ("truncated", "chain: head_hash_mismatch"),
-            ("rewritten", "chain: head_hash_mismatch"),
-            ("source", "event #4 (seq 5): clock_source_mismatch"),
-            ("timestamp", "event #4 (seq 5): invalid_timestamp"),
+            ("edited", "event #4 (seq 5): event_hash_mismatch", 5),
+            ("rehashed", "event #5 (seq 6): prev_hash_mismatch", 6),
+            ("terminal", "chain: head_hash_mismatch", None),
+            ("truncated", "chain: head_hash_mismatch", None),
+            ("rewritten", "chain: head_hash_mismatch", None),
+            ("source", "event #4 (seq 5): clock_source_mismatch", 5),
+            ("timestamp", "event #4 (seq 5): invalid_timestamp", 5),
         ],
     )
     def test_regression_cab2561_tamper(
-        self, demo: tuple[Path, dict[str, Any]], app_with_cpi_admin: FastAPI, name: str, diagnostic: str
+        self,
+        demo: tuple[Path, dict[str, Any]],
+        app_with_cpi_admin: FastAPI,
+        name: str,
+        diagnostic: str,
+        broken_at_seq: int | None,
     ) -> None:
         directory, report = demo
         result = report["scenarios"][name]
@@ -92,6 +97,7 @@ class TestRegressionCAB2561TransferAuditProof:
         assert response.status_code == 200
         verdict = response.json()
         assert verdict["valid"] is False
+        assert verdict["broken_at_seq"] == broken_at_seq
         assert verdict["head_hash"] is verdict["transfer_id"] is None
         assert verdict["clock_sources"] == []
         assert verdict["error"].startswith(diagnostic)
@@ -117,6 +123,7 @@ class TestRegressionCAB2561TransferAuditProof:
                 "head_hash": report["head_hash"],
                 "clock_sources": ["ntp-utc"],
                 "error": None,
+                "broken_at_seq": None,
             }
             del body["expected_clock_source"]
             assert client.post(VERIFY, json=body).json() == response.json()
@@ -163,6 +170,7 @@ class TestRegressionCAB2561TransferAuditProof:
         with TestClient(app_with_tenant_admin) as client:
             verdict = client.post(VERIFY, json=body).json()
         assert verdict["valid"] and verdict["clock_sources"] == ["ntp-utc"]
+        assert verdict["broken_at_seq"] is None
 
     def test_regression_cab2561_clock_unverified(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

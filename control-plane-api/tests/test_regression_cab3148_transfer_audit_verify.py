@@ -32,7 +32,7 @@ TRANSFER_ID = "transfer-cab3148-0001"
 FILE_SHA256 = hashlib.sha256(b"cab3148 sample transfer payload").hexdigest()
 SMALL_FILE_SIZE = 4096
 START = datetime(2026, 12, 20, 8, 0, tzinfo=UTC)
-RESPONSE_KEYS = {"valid", "event_count", "transfer_id", "head_hash", "clock_sources", "error"}
+RESPONSE_KEYS = {"valid", "event_count", "transfer_id", "head_hash", "clock_sources", "error", "broken_at_seq"}
 PAYLOAD_MARKER = "cab3148-payload-marker"
 
 
@@ -80,12 +80,15 @@ def _verify(client: TestClient, events: list[Any], **extra: Any) -> Any:
     return client.post(VERIFY_PATH, json={"events": events, **extra})
 
 
-def _assert_invalid(response: Any, code: str) -> dict[str, Any]:
+def _assert_invalid(response: Any, code: str, *, broken_at_seq: int | None) -> dict[str, Any]:
     """Assert a 200 invalid verdict that names ``code`` and exposes no internals."""
     assert response.status_code == 200
     body = response.json()
     assert set(body) == RESPONSE_KEYS
     assert body["valid"] is False
+    assert body["broken_at_seq"] == broken_at_seq
+    if broken_at_seq is not None:
+        assert type(body["broken_at_seq"]) is int
     assert body["head_hash"] is None
     assert body["transfer_id"] is None
     assert body["clock_sources"] == []
@@ -134,6 +137,7 @@ def test_regression_cab3148_valid_complete_chain_returns_summary(admin_client: T
         "head_hash": journal.head_hash,
         "clock_sources": [CLOCK_SOURCE_NTP_UTC],
         "error": None,
+        "broken_at_seq": None,
     }
     assert [record["event_type"] for record in _records(journal)] == [
         "deposit",
@@ -152,6 +156,7 @@ def test_regression_cab3148_accepts_journal_jsonl_lines_as_events(admin_client: 
     body = _verify(admin_client, events).json()
 
     assert body["valid"] is True
+    assert body["broken_at_seq"] is None
     assert body["head_hash"] == journal.head_hash
 
 
@@ -163,6 +168,7 @@ def test_regression_cab3148_clock_sources_follow_first_appearance(admin_client: 
     body = _verify(admin_client, records).json()
 
     assert body["valid"] is True
+    assert body["broken_at_seq"] is None
     assert body["clock_sources"] == [CLOCK_SOURCE_NTP_UTC, CLOCK_SOURCE_SYSTEM_UTC]
 
 
@@ -171,6 +177,7 @@ def test_regression_cab3148_tenant_admin_can_verify(app_with_tenant_admin: FastA
         body = _verify(client, _records()).json()
 
     assert body["valid"] is True
+    assert body["broken_at_seq"] is None
 
 
 # ---------------------------------------------------------------- tampering
@@ -180,7 +187,7 @@ def test_regression_cab3148_modified_field_breaks_event_hash(admin_client: TestC
     records = _records()
     records[_index_of(records, "approval")]["payload"]["approver"] = "someone-else"
 
-    body = _assert_invalid(_verify(admin_client, records), "event_hash_mismatch")
+    body = _assert_invalid(_verify(admin_client, records), "event_hash_mismatch", broken_at_seq=4)
 
     assert body["error"].startswith("event #3 (seq 4): event_hash_mismatch")
 
@@ -191,7 +198,7 @@ def test_regression_cab3148_rehashed_edit_breaks_next_link(admin_client: TestCli
     records[scan]["payload"]["scanner"] = "other-scanner"
     records[scan]["event_hash"] = compute_event_hash(records[scan])
 
-    body = _assert_invalid(_verify(admin_client, records), "prev_hash_mismatch")
+    body = _assert_invalid(_verify(admin_client, records), "prev_hash_mismatch", broken_at_seq=scan + 2)
 
     assert body["error"].startswith(f"event #{scan + 1} (seq {scan + 2}): prev_hash_mismatch")
 
@@ -212,14 +219,14 @@ def test_regression_cab3148_tampered_field_is_invalid(
     records = _records()
     records[1][field] = value
 
-    _assert_invalid(_verify(admin_client, records), code)
+    _assert_invalid(_verify(admin_client, records), code, broken_at_seq=2)
 
 
 def test_regression_cab3148_unexpected_field_is_invalid(admin_client: TestClient) -> None:
     records = _records()
     records[0]["note"] = "added later"
 
-    _assert_invalid(_verify(admin_client, records), "malformed_event")
+    _assert_invalid(_verify(admin_client, records), "malformed_event", broken_at_seq=1)
 
 
 def test_regression_cab3148_invalid_verdict_is_deterministic(admin_client: TestClient) -> None:
@@ -232,6 +239,7 @@ def test_regression_cab3148_invalid_verdict_is_deterministic(admin_client: TestC
 
     assert first.status_code == second.status_code == 200
     assert first.json() == second.json()
+    assert first.json()["broken_at_seq"] == 3
     assert first.json()["error"].endswith("(+1 more issue(s))")
 
 
@@ -242,7 +250,7 @@ def test_regression_cab3148_missing_middle_event_is_invalid(admin_client: TestCl
     records = _records()
     del records[_index_of(records, "verdict")]
 
-    body = _assert_invalid(_verify(admin_client, records), "sequence_gap")
+    body = _assert_invalid(_verify(admin_client, records), "sequence_gap", broken_at_seq=3)
 
     assert body["event_count"] == 4
 
@@ -250,14 +258,14 @@ def test_regression_cab3148_missing_middle_event_is_invalid(admin_client: TestCl
 def test_regression_cab3148_missing_first_event_is_invalid(admin_client: TestClient) -> None:
     records = _records()[1:]
 
-    _assert_invalid(_verify(admin_client, records), "sequence_start")
+    _assert_invalid(_verify(admin_client, records), "sequence_start", broken_at_seq=1)
 
 
 def test_regression_cab3148_reordered_events_are_invalid(admin_client: TestClient) -> None:
     records = _records()
     records[1], records[2] = records[2], records[1]
 
-    body = _assert_invalid(_verify(admin_client, records), "sequence_gap")
+    body = _assert_invalid(_verify(admin_client, records), "sequence_gap", broken_at_seq=2)
 
     assert body["event_count"] == 5
 
@@ -268,13 +276,13 @@ def test_regression_cab3148_renumbered_reorder_is_still_invalid(admin_client: Te
     records[1], records[2] = records[2], records[1]
     records[1]["seq"], records[2]["seq"] = 2, 3
 
-    body = _assert_invalid(_verify(admin_client, records), "prev_hash_mismatch")
+    body = _assert_invalid(_verify(admin_client, records), "prev_hash_mismatch", broken_at_seq=2)
 
     assert "more issue(s)" in body["error"]
 
 
 def test_regression_cab3148_empty_chain_is_invalid(admin_client: TestClient) -> None:
-    body = _assert_invalid(_verify(admin_client, []), "empty_chain")
+    body = _assert_invalid(_verify(admin_client, []), "empty_chain", broken_at_seq=None)
 
     assert body["event_count"] == 0
 
@@ -291,7 +299,7 @@ def test_regression_cab3148_partial_verdict_rejected_up_to_2_gib(admin_client: T
     records[verdict]["payload"]["scope"] = "partial"
     _relink(records, verdict)
 
-    body = _assert_invalid(_verify(admin_client, records), "invalid_payload")
+    body = _assert_invalid(_verify(admin_client, records), "invalid_payload", broken_at_seq=verdict + 1)
 
     assert "partial verdict is only allowed for files larger than" in body["error"]
 
@@ -303,6 +311,7 @@ def test_regression_cab3148_partial_verdict_accepted_above_2_gib(admin_client: T
     body = _verify(admin_client, _records(journal)).json()
 
     assert body["valid"] is True
+    assert body["broken_at_seq"] is None
     assert body["error"] is None
     assert body["head_hash"] == journal.head_hash
 
@@ -320,7 +329,7 @@ def test_regression_cab3148_release_outside_pull_mode_is_invalid(admin_client: T
         records[release]["payload"]["mode"] = mode
     _relink(records, release)
 
-    body = _assert_invalid(_verify(admin_client, records), "invalid_payload")
+    body = _assert_invalid(_verify(admin_client, records), "invalid_payload", broken_at_seq=release + 1)
 
     assert "release mode must be 'pull'" in body["error"]
 
@@ -334,11 +343,14 @@ def test_regression_cab3148_matching_expected_head_hash_is_valid(admin_client: T
     body = _verify(admin_client, _records(journal), expected_head_hash=journal.head_hash).json()
 
     assert body["valid"] is True
+    assert body["broken_at_seq"] is None
     assert body["head_hash"] == journal.head_hash
 
 
 def test_regression_cab3148_mismatched_expected_head_hash_is_invalid(admin_client: TestClient) -> None:
-    body = _assert_invalid(_verify(admin_client, _records(), expected_head_hash="a" * 64), "head_hash_mismatch")
+    body = _assert_invalid(
+        _verify(admin_client, _records(), expected_head_hash="a" * 64), "head_hash_mismatch", broken_at_seq=None
+    )
 
     assert body["error"].startswith("chain: head_hash_mismatch")
 
@@ -347,8 +359,12 @@ def test_regression_cab3148_truncated_chain_caught_by_expected_head_hash(admin_c
     journal = _journal()
     truncated = _records(journal)[:-1]
 
-    assert _verify(admin_client, truncated).json()["valid"] is True
-    _assert_invalid(_verify(admin_client, truncated, expected_head_hash=journal.head_hash), "head_hash_mismatch")
+    body = _verify(admin_client, truncated).json()
+    assert body["valid"] is True
+    assert body["broken_at_seq"] is None
+    _assert_invalid(
+        _verify(admin_client, truncated, expected_head_hash=journal.head_hash), "head_hash_mismatch", broken_at_seq=None
+    )
 
 
 @pytest.mark.parametrize("expected", ["A" * 64, "a" * 63, "not-a-hash", 42])
@@ -374,6 +390,7 @@ def test_regression_cab3148_event_limit_is_inclusive(admin_client: TestClient) -
 
     assert body["valid"] is False
     assert body["event_count"] == MAX_TRANSFER_VERIFY_EVENTS
+    assert body["broken_at_seq"] == 1
 
 
 def test_regression_cab3148_oversized_body_rejected_from_content_length(admin_client: TestClient) -> None:
@@ -439,7 +456,7 @@ def test_regression_cab3148_non_finite_number_is_invalid(admin_client: TestClien
 
     response = admin_client.post(VERIFY_PATH, content=raw, headers={"Content-Type": "application/json"})
 
-    _assert_invalid(response, "malformed_event")
+    _assert_invalid(response, "malformed_event", broken_at_seq=1)
 
 
 # --------------------------------------------------------------- auth / RBAC

@@ -7,6 +7,7 @@ degraded/error/timeout edge cases across Kafka, Keycloak, Git, Gateway, and Vaul
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -14,6 +15,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.routers import health as health_router
+from src.workers.gateway_health_worker import gateway_health_worker
+from src.workers.gateway_reconciler import gateway_reconciler
 
 
 @pytest.fixture(autouse=True)
@@ -333,3 +336,73 @@ class TestDependencyHelperChecks:
             patch.object(health_router.gateway_service, "_client", None),
         ):
             assert health_router._check_gateway_connected() is False
+
+
+class TestWorkersStatus:
+    """Tests for /health/workers background worker status reporting."""
+
+    def test_workers_returns_200_with_expected_shape(
+        self, health_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(gateway_health_worker, "_running", False)
+        monkeypatch.setattr(gateway_reconciler, "_running", False)
+        monkeypatch.setattr(gateway_reconciler, "_last_run", None)
+        monkeypatch.setattr(gateway_reconciler, "_last_error", None)
+        monkeypatch.setattr(gateway_reconciler, "_reconcile_interval", 60)
+
+        resp = health_client.get("/health/workers")
+
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "gateway_health_worker": {"active": False},
+            "gateway_reconciler": {
+                "active": False,
+                "last_run": None,
+                "last_error": None,
+                "interval_seconds": 60,
+            },
+        }
+
+    def test_workers_health_worker_active_follows_running_flag(
+        self, health_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(gateway_health_worker, "_running", False)
+        assert health_client.get("/health/workers").json()["gateway_health_worker"] == {"active": False}
+
+        monkeypatch.setattr(gateway_health_worker, "_running", True)
+        resp = health_client.get("/health/workers")
+        assert resp.status_code == 200
+        assert resp.json()["gateway_health_worker"] == {"active": True}
+
+    def test_workers_reconciler_reports_active_and_last_run(
+        self, health_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        last_run = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+        monkeypatch.setattr(gateway_reconciler, "_running", True)
+        monkeypatch.setattr(gateway_reconciler, "_last_run", last_run)
+        monkeypatch.setattr(gateway_reconciler, "_last_error", None)
+        monkeypatch.setattr(gateway_reconciler, "_reconcile_interval", 30)
+
+        resp = health_client.get("/health/workers")
+
+        assert resp.status_code == 200
+        assert resp.json()["gateway_reconciler"] == {
+            "active": True,
+            "last_run": "2026-12-01T12:00:00+00:00",
+            "last_error": None,
+            "interval_seconds": 30,
+        }
+
+    def test_workers_reconciler_reports_last_error(
+        self, health_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(gateway_reconciler, "_running", True)
+        monkeypatch.setattr(gateway_reconciler, "_last_run", None)
+        monkeypatch.setattr(gateway_reconciler, "_last_error", "argocd unreachable")
+
+        resp = health_client.get("/health/workers")
+
+        assert resp.status_code == 200
+        reconciler = resp.json()["gateway_reconciler"]
+        assert reconciler["active"] is True
+        assert reconciler["last_error"] == "argocd unreachable"

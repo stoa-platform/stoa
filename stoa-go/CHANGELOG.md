@@ -1,5 +1,63 @@
 # Changelog
 
+## [0.3.12](https://github.com/stoa-platform/stoa/compare/stoa-go-v0.3.11...stoa-go-v0.3.12) (2026-12-22)
+
+
+### Features
+
+* **connect:** expose Prometheus metrics for Envoy xDS sync (CAB-3284) ([e81966f](https://github.com/stoa-platform/stoa/commit/e81966f4bd25e684df56f66543c1e8ef59f615a4))
+* **connect:** Prometheus metrics for Envoy xDS sync (CAB-3284) ([008da90](https://github.com/stoa-platform/stoa/commit/008da90e89d76d76dfcb1957af36d2db1dd934db))
+* **stoactl:** add audit verify-transfer offline chain verifier (CAB-3287) ([e8238dd](https://github.com/stoa-platform/stoa/commit/e8238ddd1184eb2aa0abad585b5910e9bff263cf))
+* **stoactl:** add audit verify-transfer offline JSONL chain verifier (CAB-3287) ([8d5114e](https://github.com/stoa-platform/stoa/commit/8d5114e18a51a691759b7cd55eff0522b81d0cfa))
+* **stoactl:** add delete mcpserver (CAB-3130) ([ac52c17](https://github.com/stoa-platform/stoa/commit/ac52c177098c9b4a23d0f9eb0bbbe355acf12f6e))
+* **stoactl:** add delete mcpserver (CAB-3130) ([2f1cea6](https://github.com/stoa-platform/stoa/commit/2f1cea69a7c6d27c256b7560c2d2246924467671))
+* **stoactl:** add get mcpservers command (CAB-3146) ([ca69b88](https://github.com/stoa-platform/stoa/commit/ca69b88807dec573bce4c2bee5f201ebbd6320ee))
+* **stoactl:** add get mcpservers command (CAB-3146) ([77a7db2](https://github.com/stoa-platform/stoa/commit/77a7db2ee132eb8eee5703f79d9caa39d545a370))
+* **xds:** add optional OpenTelemetry tracing on Envoy listener (CAB-3281) ([54e7021](https://github.com/stoa-platform/stoa/commit/54e7021190f6d0a19a71f7129b94acacc6c5b362))
+* **xds:** expose Prometheus metrics for xDS server (CAB-3290) ([a8fba83](https://github.com/stoa-platform/stoa/commit/a8fba83bec41a2998740c42b87b4dbe155f17f41))
+* **xds:** expose Prometheus metrics for xDS server streams, ACK/NACK, and snapshots (CAB-3290) ([7f3ec37](https://github.com/stoa-platform/stoa/commit/7f3ec3767fa9ea269df049c110b868fb800c287d))
+* **xds:** optional OpenTelemetry tracing on Envoy listener (CAB-3281) ([928df3f](https://github.com/stoa-platform/stoa/commit/928df3f076ba198f1474659aadbaec04b0cfe66c))
+
+
+### Bug Fixes
+
+* address review findings (CAB-2314) ([99245be](https://github.com/stoa-platform/stoa/commit/99245befd0672243579fb179ac54dfb3bf26e5be))
+* address review findings (CAB-2314) ([97d2873](https://github.com/stoa-platform/stoa/commit/97d2873ba8974b1273e084d1f8a4cb17938fb0da))
+* address review findings (CAB-2314) ([f5ea3ba](https://github.com/stoa-platform/stoa/commit/f5ea3ba08d1667f18472a894f9e828bd41e3a1fc))
+* **cli:** reject invalid gateway ports before stoactl init (CAB-3179) ([7df665d](https://github.com/stoa-platform/stoa/commit/7df665dc2980bacb1ba4d486e4cd10f45c71ac49))
+* **cli:** reject invalid gateway ports before stoactl init (CAB-3179) ([e180186](https://github.com/stoa-platform/stoa/commit/e18018644de6f3a95788d8ed918328d5f1b5ce8f))
+* **gateway:** fallback to default SSE reconnect interval on non-positive duration (CAB-3239) ([b6c225a](https://github.com/stoa-platform/stoa/commit/b6c225a28ef4c19bc7100b1ea4ddb3794d311a1a))
+* **gateway:** fallback to default SSE reconnect interval on non-positive duration (CAB-3239) ([0ee340e](https://github.com/stoa-platform/stoa/commit/0ee340eaf0e2781d0d079484889a5f103bd31c50))
+* **security:** enforce TLS with peer identity validation for remote OTLP collectors (CAB-3281) ([9ba5f24](https://github.com/stoa-platform/stoa/commit/9ba5f2413118c2090e49485292e8d47d04157ed3))
+* **stoa-go:** avoid splitting UTF-8 runes when truncating bridge tool metadata (CAB-3246) ([040638e](https://github.com/stoa-platform/stoa/commit/040638ef59fea8791c78ba9b41f3ba12aed93194))
+* **stoa-go:** avoid splitting UTF-8 runes when truncating bridge tool metadata (CAB-3246) ([72b1a19](https://github.com/stoa-platform/stoa/commit/72b1a19b37d4f0636d4acbcec68b60e4577a9d1b))
+* **stoa-go:** fallback to default route sync interval on non-positive duration (CAB-3227) ([667af44](https://github.com/stoa-platform/stoa/commit/667af44a6d9bf9d7b7ae92edabfe30f94dec5d18))
+* **stoa-go:** fallback to default route sync interval on non-positive duration (CAB-3227) ([dde0431](https://github.com/stoa-platform/stoa/commit/dde04316ee0f88d6b3eb92e273419dd36c567d04))
+* **stoactl:** count Unicode characters in API names (CAB-3202) ([9177f5a](https://github.com/stoa-platform/stoa/commit/9177f5a4d382c2da32dd4232eca71fe087b22d0c))
+* **stoactl:** count Unicode characters in API names (CAB-3202) ([99e1ae7](https://github.com/stoa-platform/stoa/commit/99e1ae7bc0e6662a83e742e351af712b716e671e))
+* **stoactl:** decode environments API response correctly (CAB-3158) ([f5965bd](https://github.com/stoa-platform/stoa/commit/f5965bd28b427d287e69b5705833e454a1d6889c))
+* **stoactl:** decode environments API response correctly (CAB-3158) ([56c0a81](https://github.com/stoa-platform/stoa/commit/56c0a81aadc604cdb5f336e1884a58bf4f4b25bb))
+* **stoactl:** encode deployment list query parameters (CAB-3154) ([f1c68b2](https://github.com/stoa-platform/stoa/commit/f1c68b2043c9e9fa3332488f23fedf86972c749a))
+* **stoactl:** encode deployment list query parameters (CAB-3154) ([58a9b8a](https://github.com/stoa-platform/stoa/commit/58a9b8ae6f0243f52e0ed82181ae7d320124e4ea))
+* **stoactl:** encode token usage time range in both request URLs (CAB-3184) ([09577e5](https://github.com/stoa-platform/stoa/commit/09577e59d3b2e6410d4c2b8a0e4e739be372ba03))
+* **stoactl:** encode token usage time range in both request URLs (CAB-3184) ([65d5251](https://github.com/stoa-platform/stoa/commit/65d5251ebcabdfa274590fbc80dfae369a9beebc))
+* **stoactl:** make MCPServer apply idempotent (CAB-3129) ([371cb6c](https://github.com/stoa-platform/stoa/commit/371cb6ca71ebc1038f0b3a1af20d1d4baca73331))
+* **stoactl:** make MCPServer apply idempotent (CAB-3129) ([28e79be](https://github.com/stoa-platform/stoa/commit/28e79bed787ca1ef506d222bbf0a11aa68676c96))
+* **stoactl:** reject blank context names (CAB-3170) ([fc224c4](https://github.com/stoa-platform/stoa/commit/fc224c4eaa61d8a7311000acf7076d1a6e6f7ef8))
+* **stoactl:** reject blank context names (CAB-3170) ([8761d93](https://github.com/stoa-platform/stoa/commit/8761d935680ef1dbd46a70126d3e5b986271cab0))
+* **stoactl:** reject conflicting tenant names in apply manifests (CAB-3166) ([c1b7d4d](https://github.com/stoa-platform/stoa/commit/c1b7d4d7468f79197caad8845258417465abb8e6))
+* **stoactl:** reject conflicting tenant names in apply manifests (CAB-3166) ([67a7b4c](https://github.com/stoa-platform/stoa/commit/67a7b4c13012f541d01aebc38309c3cf44c5420d))
+* **stoactl:** reject overflowing audit export durations (CAB-3162) ([90574de](https://github.com/stoa-platform/stoa/commit/90574deff9f1eeb68a0bb15f412d4ef8799b7fc4))
+* **stoactl:** reject overflowing audit export durations (CAB-3162) ([99eb686](https://github.com/stoa-platform/stoa/commit/99eb6867d3363e90fd7927316c227eebcf30c7dc))
+* **stoactl:** report partial tool registration failures in bridge --apply (CAB-3174) ([33e8380](https://github.com/stoa-platform/stoa/commit/33e83803d786cc7a742e99df4216162e70e1c9b5))
+* **stoactl:** report partial tool registration failures in bridge --apply (CAB-3174) ([4121d9e](https://github.com/stoa-platform/stoa/commit/4121d9e294c46e9963571c27a7a6c2e9f4d13d78))
+* **stoactl:** route subscription listing to tenant or /my endpoint (CAB-3150) ([0e8787d](https://github.com/stoa-platform/stoa/commit/0e8787d189e9e4b5e91ad6158ef0d7e277798ecf))
+* **stoactl:** route subscription listing to tenant or /my endpoint (CAB-3150) ([f262a63](https://github.com/stoa-platform/stoa/commit/f262a6363bdfb9d0c5f6b135772c3ae292119284))
+* **stoactl:** stable token-usage row order and K-to-M rounding (CAB-3120) ([13e74c4](https://github.com/stoa-platform/stoa/commit/13e74c48087211888ddb14a02a57caa1b7749405))
+* **stoactl:** stable token-usage row order and K-to-M rounding (CAB-3120) ([887150e](https://github.com/stoa-platform/stoa/commit/887150e16aefe16c72e776760ddcd69f9c0a5952))
+* **stoactl:** standardize operational messages (CAB-3096) ([3b4a321](https://github.com/stoa-platform/stoa/commit/3b4a321d4e9375bacccb90f56d74455c1f7bcd75))
+* **stoactl:** standardize operational messages (CAB-3096) ([a4905dd](https://github.com/stoa-platform/stoa/commit/a4905ddb15ddcbef9307053480c0bab40b5f11f1))
+
 ## [0.3.11](https://github.com/stoa-platform/stoa/compare/stoa-go-v0.3.10...stoa-go-v0.3.11) (2026-11-22)
 
 

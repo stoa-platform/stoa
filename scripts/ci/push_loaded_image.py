@@ -4,14 +4,28 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
+
+# Docker also prints image references, where e.g. /timeout:503 is not a registry error.
+_TRANSIENT_PUSH_ERROR = re.compile(
+    r"(?<![\w./:-])(?:unknown blob|manifest unknown|too many requests|timeout|temporary failure|"
+    r"connection reset|EOF|TLS handshake|429|502|503|504)(?![\w/-])",
+    re.IGNORECASE,
+)
+_PERMANENT_PUSH_ERROR = re.compile(
+    r"\b(?:denied|unauthorized|forbidden|invalid reference|authentication required|"
+    r"insufficient scope|401|403)\b",
+    re.IGNORECASE,
+)
 
 
 def parse_image_tags(image_tags: str) -> list[str]:
@@ -57,17 +71,43 @@ def default_runner(argv: Sequence[str], **kwargs) -> subprocess.CompletedProcess
     return subprocess.run(list(argv), check=False, text=True, capture_output=True, **kwargs)
 
 
-def push_loaded_image(image_tags: str, runner: Runner | None = None) -> str:
+def push_loaded_image(
+    image_tags: str,
+    runner: Runner | None = None,
+    *,
+    max_attempts: int = 3,
+    base_delay: float = 2.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> str:
+    """Push each tag up to max_attempts times, doubling the delay on transient failures."""
+    if max_attempts < 1:
+        raise ValueError("max_attempts must be at least 1")
+    if not math.isfinite(base_delay) or base_delay < 0:
+        raise ValueError("base_delay must be finite and non-negative")
     runner = runner or default_runner
     tags = parse_image_tags(image_tags)
     digests: list[str] = []
     for tag in tags:
-        result = runner(["docker", "push", tag])
-        if result.returncode != 0:
-            detail = (result.stderr or result.stdout or "").strip()
-            raise RuntimeError(f"docker push {tag} failed ({result.returncode}): {detail}")
-        output = f"{result.stdout or ''}\n{result.stderr or ''}"
-        digests.append(digest_from_push_output(output, tag))
+        delay = base_delay
+        for attempt in range(1, max_attempts + 1):
+            result = runner(["docker", "push", tag])
+            output = f"{result.stdout or ''}\n{result.stderr or ''}"
+            if result.returncode == 0:
+                digests.append(digest_from_push_output(output, tag))
+                break
+            if (
+                attempt == max_attempts
+                or _PERMANENT_PUSH_ERROR.search(output)
+                or not _TRANSIENT_PUSH_ERROR.search(output)
+            ):
+                detail = (result.stderr or result.stdout or "").strip()
+                raise RuntimeError(f"docker push {tag} failed ({result.returncode}): {detail}")
+            print(
+                f"Retrying docker push {tag} (attempt {attempt + 1}/{max_attempts}) in {delay:g}s",
+                file=sys.stderr,
+            )
+            sleep_fn(delay)
+            delay *= 2
     unique = set(digests)
     if len(unique) != 1:
         raise RuntimeError(f"Pushed tags reported divergent digests: {digests}")

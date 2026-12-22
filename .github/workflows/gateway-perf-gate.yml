@@ -170,29 +170,45 @@ jobs:
 
             body += '\n---\n*Advisory check — does not block merge.*';
 
-            // Find and update existing comment or create new
-            const { data: comments } = await github.rest.issues.listComments({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-            });
+            await core.summary.addRaw(body).write();
 
-            const existing = comments.find(c =>
-              c.user.type === 'Bot' && c.body.includes('Performance Regression Report')
-            );
+            const isFork = context.payload.pull_request?.head?.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}`;
+            if (isFork) {
+              core.info('Skipping PR comment for a fork. The performance report is in the step summary.');
+              return;
+            }
 
-            if (existing) {
-              await github.rest.issues.updateComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                comment_id: existing.id,
-                body,
-              });
-            } else {
-              await github.rest.issues.createComment({
+            try {
+              // Find and update existing comment or create new
+              const { data: comments } = await github.rest.issues.listComments({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: context.issue.number,
-                body,
               });
+
+              const existing = comments.find(c =>
+                c.user.type === 'Bot' && c.body.includes('Performance Regression Report')
+              );
+
+              if (existing) {
+                await github.rest.issues.updateComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  comment_id: existing.id,
+                  body,
+                });
+              } else {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: context.issue.number,
+                  body,
+                });
+              }
+            } catch (err) {
+              if (err.status === 403) {
+                core.warning('GitHub denied access to PR comments (403). The performance report is in the step summary.');
+              } else {
+                throw err;
+              }
             }

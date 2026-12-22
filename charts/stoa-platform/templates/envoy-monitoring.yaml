@@ -7,7 +7,39 @@
 {{- $name := include "stoa-platform.envoyConnect.name" . }}
 {{- $e := $cfg.envoy }}
 {{- $c := $cfg.connect }}
+{{- $np := .Values.networkPolicy }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "stoa-platform.envoyConnect.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "stoa-platform.envoyConnect.selector" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - {port: {{ $e.ingressPort }}, protocol: TCP}
+    {{- if $cfg.metricsService.enabled }}
+    {{- if or (not (kindIs "map" $np.prometheusPodLabels)) (empty $np.prometheusPodLabels) }}
+      {{- fail "networkPolicy.prometheusPodLabels must select authorized collectors" }}
+    {{- end }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ required "networkPolicy.monitoringNamespace is required" $np.monitoringNamespace | quote }}
+          podSelector:
+            matchLabels:
+              {{- toYaml $np.prometheusPodLabels | nindent 14 }}
+      ports:
+        - {port: {{ $c.metricsPort }}, protocol: TCP}
+        - {port: {{ $e.metricsPort }}, protocol: TCP}
+    {{- end }}
 {{- if $cfg.metricsService.enabled }}
+---
 apiVersion: v1
 kind: Service
 metadata:

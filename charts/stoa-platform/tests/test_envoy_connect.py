@@ -16,9 +16,9 @@ NAME = "stoa-platform-envoy-connect"
 CP_URL = "https://stoa-control-plane-api.stoa-system.svc.cluster.local:443"
 
 
-def template(*args):
+def template(*args, release="stoa-platform"):
     return subprocess.run(
-        ["helm", "template", "stoa-platform", str(CHART), "--namespace", "stoa-system", *args],
+        ["helm", "template", release, str(CHART), "--namespace", "stoa-system", *args],
         capture_output=True, text=True,
     )
 
@@ -75,7 +75,7 @@ class EnvoyConnectTests(unittest.TestCase):
     def test_ha(self):
         self.assertEqual(self.spec["replicas"], 2)
         self.assertEqual(self.spec["podManagementPolicy"], "Parallel")
-        self.assertEqual(self.env["STOA_INSTANCE_NAME"]["valueFrom"]["fieldRef"]["fieldPath"], "metadata.name")
+        self.assertEqual(self.env["POD_NAME"]["valueFrom"]["fieldRef"]["fieldPath"], "metadata.name")
         selector = self.spec["selector"]["matchLabels"]
         self.assertLessEqual(selector.items(), self.spec["template"]["metadata"]["labels"].items())
         pdb = self.objects["PodDisruptionBudget", NAME]["spec"]
@@ -98,10 +98,23 @@ class EnvoyConnectTests(unittest.TestCase):
         self.assertEqual(self.env["STOA_CONTROL_PLANE_URL"]["value"], CP_URL)
         self.assertEqual(self.env["STOA_GATEWAY_TYPE"]["value"], "envoy")
         self.assertEqual(self.env["STOA_CONNECT_PORT"]["value"], "8090")
-        self.assertEqual(self.env["STOA_ENVOY_AUTH_ADDR"]["value"],
+        self.assertEqual(self.env["STOA_ENVOY_AUTH_ADDRESS"]["value"],
                          "authorization.stoa-system.svc.cluster.local:9001")
         self.assertEqual(self.env["STOA_TARGET_GATEWAY_URL"]["value"], f"http://{NAME}.stoa-system:80")
         self.assertNotIn("Secret", {kind for kind, _ in self.objects})
+
+    def test_ext_authz_identity_and_shared_trust(self):
+        self.assertEqual(self.env["STOA_ENVOY_AUTH_TLS"]["value"], "true")
+        self.assertEqual(self.env["STOA_ENVOY_AUTH_SNI"]["value"], "auth.example.test")
+        self.assertNotIn("STOA_ENVOY_AUTH_ADDR", self.env)
+        self.assertNotIn("authorization", self.clusters)  # Owned by CDS.
+        ca = named(self.pod["volumes"])["auth-ca"]["secret"]
+        self.assertEqual(ca["secretName"], "authorization-roots")
+        self.assertEqual(ca["items"], [{"key": "bundle.pem", "path": "ca.crt"}])
+        for container in self.containers.values():
+            mount = named(container["volumeMounts"])["auth-ca"]
+            self.assertTrue(mount["readOnly"])
+            self.assertEqual(mount["mountPath"] + "/ca.crt", self.env["STOA_ENVOY_AUTH_CA_FILE"]["value"])
 
     def test_rejects_http_control_plane_url(self):
         result = template(*VALUES, "--set-string", "envoyConnect.connect.controlPlaneUrl=http://control-plane:80")
@@ -179,8 +192,8 @@ class EnvoyConnectTests(unittest.TestCase):
             ctx = obj["securityContext"]
             self.assertTrue(ctx["runAsNonRoot"])
             self.assertEqual(ctx["seccompProfile"]["type"], "RuntimeDefault")
-        for name, port, path in (("envoy", "envoy-metrics", "/ready"),
-                                 ("stoa-connect", "connect-metrics", "/health")):
+        for name, port, ready, live in (("envoy", "envoy-metrics", "/ready", "/ready"),
+                                        ("stoa-connect", "connect-metrics", "/readyz", "/healthz")):
             container = self.containers[name]
             self.assertRegex(container["image"], r"@sha256:[0-9a-f]{64}$")
             ctx = container["securityContext"]
@@ -188,14 +201,32 @@ class EnvoyConnectTests(unittest.TestCase):
             self.assertFalse(ctx["allowPrivilegeEscalation"])
             self.assertTrue(ctx["readOnlyRootFilesystem"])
             self.assertEqual(ctx["capabilities"]["drop"], ["ALL"])
-            for probe in ("readinessProbe", "livenessProbe"):
-                self.assertEqual(container[probe]["httpGet"], {"path": path, "port": port})
-        changed = render("--set", "envoyConnect.connect.probes.readinessPath=/readyz",
-                         "--set", "envoyConnect.connect.probes.livenessPath=/healthz")
-        pod = changed["StatefulSet", NAME]["spec"]["template"]["spec"]
-        connect = named(pod["containers"])["stoa-connect"]
-        self.assertEqual(connect["readinessProbe"]["httpGet"]["path"], "/readyz")
-        self.assertEqual(connect["livenessProbe"]["httpGet"]["path"], "/healthz")
+            self.assertEqual(container["readinessProbe"]["httpGet"], {"path": ready, "port": port})
+            self.assertEqual(container["livenessProbe"]["httpGet"], {"path": live, "port": port})
+
+    def test_monitoring_policy(self):
+        self.assertEqual(self.env["STOA_WEBHOOK_ADDR"]["value"], "")
+        self.assertNotIn("STOA_WEBHOOK_SECRET", self.env)
+        self.assertEqual(self.containers["stoa-connect"]["ports"],
+                         [{"name": "connect-metrics", "containerPort": 8090}])
+        policy = self.objects["NetworkPolicy", NAME]["spec"]
+        self.assertEqual(policy["podSelector"], self.spec["selector"])
+        self.assertEqual(policy["policyTypes"], ["Ingress"])
+        ingress, metrics = policy["ingress"]
+        self.assertEqual(ingress, {"ports": [{"port": 8080, "protocol": "TCP"}]})
+        self.assertEqual(metrics["from"], [{
+            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "stoa-monitoring"}},
+            "podSelector": {"matchLabels": {"app.kubernetes.io/name": "prometheus"}},
+        }])
+        self.assertEqual(metrics["ports"], [{"port": p, "protocol": "TCP"} for p in (8090, 9902)])
+
+    def test_custom_collector_scope(self):
+        objects = render("--set", "networkPolicy.monitoringNamespace=ops,networkPolicy.prometheusPodLabels.team=sre",
+                         "--set", "envoyConnect.serviceMonitor.enabled=false")
+        rule = objects["NetworkPolicy", NAME]["spec"]["ingress"][1]
+        peer, = rule["from"]
+        self.assertEqual(peer["namespaceSelector"]["matchLabels"], {"kubernetes.io/metadata.name": "ops"})
+        self.assertEqual(peer["podSelector"]["matchLabels"], {"app.kubernetes.io/name": "prometheus", "team": "sre"})
 
     def test_monitoring(self):
         objects = render("--set", "global.clusterName=west,global.environment=qa")
@@ -221,6 +252,8 @@ class EnvoyConnectTests(unittest.TestCase):
         containers = named(pod["containers"])
         env = named(containers["stoa-connect"]["env"])
         self.assertEqual(env["STOA_CONNECT_PORT"]["value"], "9100")
+        metrics_rule = objects["NetworkPolicy", NAME]["spec"]["ingress"][1]
+        self.assertEqual({p["port"] for p in metrics_rule["ports"]}, {9100, 9101})
         metrics = named(bootstrap(objects)["static_resources"]["listeners"])["envoy_metrics"]
         self.assertEqual(metrics["address"]["socket_address"]["port_value"], 9101)
         for name, port in (("stoa-connect", 9100), ("envoy", 9101)):

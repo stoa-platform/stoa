@@ -3,9 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 */}}
 
-{{/* Reserve space for the bootstrap and headless suffixes. */}}
+{{/* Preserve deployment identity when reserving space for the bootstrap and headless suffixes. */}}
 {{- define "stoa-platform.envoyConnect.name" -}}
-{{- printf "%s-envoy-connect" (include "stoa-platform.fullname" . | trunc 39 | trimSuffix "-") -}}
+{{- $base := include "stoa-platform.fullname" . -}}
+{{- if gt (len $base) 39 -}}
+  {{- $base = printf "%s-%s" ($base | trunc 28 | trimSuffix "-") ($base | sha256sum | trunc 10) -}}
+{{- end -}}
+{{- printf "%s-envoy-connect" $base -}}
 {{- end -}}
 
 {{- define "stoa-platform.envoyConnect.selector" -}}
@@ -22,8 +26,17 @@ app.kubernetes.io/name: envoy-connect
 {{- $e := .envoy -}}
 {{- $c := .connect -}}
 {{- $secret := $c.controlPlaneSecret | default dict -}}
+{{- $tls := $e.authTLS | default dict -}}
+{{- if or (not (kindIs "bool" $tls.enabled)) (not $tls.enabled) -}}
+  {{- fail "envoyConnect.envoy.authTLS.enabled must be true" -}}
+{{- end -}}
+{{- if or (ne $c.probes.readinessPath "/readyz") (ne $c.probes.livenessPath "/healthz") -}}
+  {{- fail "envoyConnect.connect.probes requires /readyz for readiness and /healthz for liveness" -}}
+{{- end -}}
 {{- $required := dict "connect.controlPlaneUrl" $c.controlPlaneUrl
       "connect.controlPlaneSecret.name" $secret.name "connect.controlPlaneSecret.key" $secret.key
+      "connect.clusterDomain" $c.clusterDomain "envoy.authTLS.serverName" $tls.serverName
+      "envoy.authTLS.caSecretName" $tls.caSecretName "envoy.authTLS.caKey" $tls.caKey
       "envoy.nodeUri" $e.nodeUri "envoy.authAddress" $e.authAddress "envoy.tlsSecretName" $e.tlsSecretName -}}
 {{- range $key, $value := $required -}}
   {{- if or (not (kindIs "string" $value)) (empty (trim $value)) (ne (trim $value) $value) -}}
@@ -36,6 +49,13 @@ app.kubernetes.io/name: envoy-connect
 {{- if or (not (regexMatch `^([^:/[:space:]]+|\[[0-9a-fA-F:]+\]):[1-9][0-9]{0,4}$` $e.authAddress))
           (gt (int (last (splitList ":" $e.authAddress))) 65535) -}}
   {{- fail "envoyConnect.envoy.authAddress must be a gRPC host:port" -}}
+{{- end -}}
+{{- range $key, $host := dict "envoy.authTLS.serverName" $tls.serverName "connect.clusterDomain" $c.clusterDomain -}}
+  {{- range $label := splitList "." $host -}}
+    {{- if or (gt (len $host) 253) (not (regexMatch "^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$" $label)) -}}
+      {{- fail (printf "envoyConnect.%s must be an exact DNS name" $key) -}}
+    {{- end -}}
+  {{- end -}}
 {{- end -}}
 {{- if ne $c.gatewayMode "envoy" -}}
   {{- fail "envoyConnect.connect.gatewayMode must be envoy" -}}

@@ -32,6 +32,9 @@ data:
         transport_api_version: V3
         grpc_services:
           - envoy_grpc: {cluster_name: connect_ads}
+      # Connect publishes the authorization cluster via CDS, including h2,
+      # SNI, exact SAN matching and the shared /etc/auth-ca/ca.crt bundle.
+      # A static cluster of the same name would shadow these TLS settings.
       cds_config: {ads: {}, resource_api_version: V3}
       lds_config: {ads: {}, resource_api_version: V3}
     static_resources:

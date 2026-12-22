@@ -65,6 +65,9 @@ spec:
             - name: bootstrap
               mountPath: /etc/envoy
               readOnly: true
+            - name: auth-ca
+              mountPath: /etc/auth-ca
+              readOnly: true
             - name: tls
               mountPath: /etc/ads
               readOnly: true
@@ -80,10 +83,13 @@ spec:
             - name: connect-metrics
               containerPort: {{ $c.metricsPort }}
           env:
-            - name: STOA_INSTANCE_NAME
+            - name: POD_NAME
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
+            # Connect uses this as both registration hostname and admin_url host.
+            - name: STOA_INSTANCE_NAME
+              value: {{ printf "$(POD_NAME).%s-headless.%s.svc.%s" $name .Release.Namespace $c.clusterDomain | quote }}
             - name: STOA_GATEWAY_TYPE
               value: {{ $c.gatewayMode | quote }}
             - name: STOA_TARGET_GATEWAY_URL
@@ -98,6 +104,8 @@ spec:
                   name: {{ $c.controlPlaneSecret.name | quote }}
                   key: {{ $c.controlPlaneSecret.key | quote }}
                   optional: false
+            - name: STOA_WEBHOOK_ADDR
+              value: ""
             - name: STOA_CONNECT_PORT
               value: {{ $c.metricsPort | quote }}
             - name: STOA_ENVOY_ADS_ADDR
@@ -106,8 +114,14 @@ spec:
               value: {{ $e.listenerPort | quote }}
             - name: STOA_ENVOY_NODE_URI
               value: {{ $e.nodeUri | quote }}
-            - name: STOA_ENVOY_AUTH_ADDR
+            - name: STOA_ENVOY_AUTH_ADDRESS
               value: {{ $e.authAddress | quote }}
+            - name: STOA_ENVOY_AUTH_TLS
+              value: {{ $e.authTLS.enabled | quote }}
+            - name: STOA_ENVOY_AUTH_CA_FILE
+              value: /etc/auth-ca/ca.crt
+            - name: STOA_ENVOY_AUTH_SNI
+              value: {{ $e.authTLS.serverName | quote }}
             - name: STOA_ENVOY_TLS_CERT
               value: /etc/ads/tls.crt
             - name: STOA_ENVOY_TLS_KEY
@@ -116,6 +130,9 @@ spec:
               value: /etc/ads/ca.crt
           {{- include "stoa-platform.envoyConnect.probes" (dict "probes" $c.probes "port" "connect-metrics" "readiness" $c.probes.readinessPath "liveness" $c.probes.livenessPath) | nindent 10 }}
           volumeMounts:
+            - name: auth-ca
+              mountPath: /etc/auth-ca
+              readOnly: true
             - name: tls
               mountPath: /etc/ads
               readOnly: true
@@ -125,6 +142,12 @@ spec:
         - name: bootstrap
           configMap:
             name: {{ $name }}-bootstrap
+        - name: auth-ca
+          secret:
+            secretName: {{ $e.authTLS.caSecretName | quote }}
+            defaultMode: 0440
+            items:
+              - {key: {{ $e.authTLS.caKey | quote }}, path: ca.crt}
         - name: tls
           secret:
             secretName: {{ $e.tlsSecretName | quote }}

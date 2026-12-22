@@ -12,6 +12,10 @@ envoyConnect:
       digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     nodeUri: spiffe://example.test/envoy
     authAddress: authorization.stoa-system.svc.cluster.local:9001
+    authTLS:
+      serverName: auth.example.test
+      caSecretName: authorization-roots
+      caKey: bundle.pem
     tlsSecretName: envoy-ads-tls
   connect:
     image:

@@ -120,7 +120,7 @@ impl MtlsError {
 impl IntoResponse for MtlsError {
     fn into_response(self) -> Response {
         let status = match self.error.as_str() {
-            "MTLS_CERT_REQUIRED" => StatusCode::UNAUTHORIZED,
+            "MTLS_CERT_REQUIRED" | "MTLS_BINDING_MISMATCH" => StatusCode::UNAUTHORIZED,
             _ => StatusCode::FORBIDDEN,
         };
         (status, Json(self)).into_response()
@@ -312,33 +312,10 @@ fn is_trusted_proxy(ip: &IpAddr, trusted_proxies: &[String]) -> bool {
     false
 }
 
-/// Extract the client IP from request (X-Forwarded-For or connection).
-fn extract_client_ip(request: &Request<Body>) -> Option<IpAddr> {
-    // Try X-Forwarded-For first (rightmost is closest proxy)
-    if let Some(xff) = request
-        .headers()
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-    {
-        // Take the last (rightmost) IP — closest to us
-        if let Some(ip_str) = xff.split(',').next_back() {
-            if let Ok(ip) = ip_str.trim().parse::<IpAddr>() {
-                return Some(ip);
-            }
-        }
-    }
-
-    // Fallback: connection info from extensions
-    request
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|ci| ci.0.ip())
-}
-
-/// Check if a path should bypass mTLS entirely.
+/// Check if a path is exempt from mandatory mTLS policy.
 ///
 /// OAuth/MCP/discovery/health paths manage their own auth (Bearer tokens, public access).
-/// These MUST NOT be blocked by mTLS even when `required_routes` includes `/mcp/*`.
+/// These must allow requests without certificates even when `required_routes` includes `/mcp/*`.
 /// Hardcoded intentionally: a config mistake must not break the OAuth flow.
 fn is_mtls_bypass_path(path: &str) -> bool {
     const BYPASS_PREFIXES: &[&str] = &[
@@ -397,39 +374,31 @@ pub async fn mtls_extraction_middleware(
         return Ok(next.run(request).await);
     }
 
-    let path = request.uri().path().to_string();
+    let path = request.uri().path();
+    let bypass = is_mtls_bypass_path(path);
+    let route_required = !bypass && is_required_route(path, &config.required_routes);
+    let verify = request.headers().get(&config.header_verify);
 
-    // OAuth/MCP/discovery paths bypass mTLS — they handle their own auth
-    if is_mtls_bypass_path(&path) {
+    // Optional TLS proxies send NONE without a certificate. Only SUCCESS can
+    // supply evidence for a bound token; SenderVerifier rejects missing evidence.
+    if bypass && verify.is_none_or(|v| v != "SUCCESS") {
         return Ok(next.run(request).await);
     }
 
-    let route_required = is_required_route(&path, &config.required_routes);
-
-    // Check trusted proxy if configured
-    if !config.trusted_proxies.is_empty() {
-        if let Some(client_ip) = extract_client_ip(&request) {
-            if !is_trusted_proxy(&client_ip, &config.trusted_proxies) {
-                // Check if any X-SSL-* headers are present from untrusted source
-                let has_ssl_headers = request.headers().get(&config.header_verify).is_some();
-                if has_ssl_headers {
-                    warn!(outcome = "failure", "mTLS headers from untrusted proxy");
-                    stats.denied.fetch_add(1, Ordering::Relaxed);
-                    metrics::record_mtls_validation("denied", "unknown");
-                    return Err(MtlsError::untrusted_proxy());
-                }
-            }
+    // Only the immediate socket peer can attest to a verified client certificate.
+    if !config.trusted_proxies.is_empty() && verify.is_some() {
+        let trusted = request
+            .extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .is_some_and(|peer| is_trusted_proxy(&peer.0.ip(), &config.trusted_proxies));
+        if !trusted {
+            stats.denied.fetch_add(1, Ordering::Relaxed);
+            metrics::record_mtls_validation("denied", "unknown");
+            return Err(MtlsError::untrusted_proxy());
         }
     }
 
-    // Read verify header
-    let verify = request
-        .headers()
-        .get(&config.header_verify)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-
-    match verify {
+    match verify.and_then(|v| v.to_str().ok()) {
         None => {
             // No cert presented
             if route_required {
@@ -442,7 +411,7 @@ pub async fn mtls_extraction_middleware(
             metrics::record_mtls_validation("no_cert", "unknown");
             return Ok(next.run(request).await);
         }
-        Some(ref v) if v != "SUCCESS" => {
+        Some(v) if v != "SUCCESS" => {
             stats.invalid.fetch_add(1, Ordering::Relaxed);
             metrics::record_mtls_validation("invalid", "unknown");
             return Err(MtlsError::cert_invalid(v));
@@ -618,7 +587,7 @@ pub fn verify_binding(
 /// Middleware: verify RFC 8705 certificate-token binding.
 ///
 /// Runs after Stage 1 (extraction). Compares cert fingerprint from X-SSL-* headers
-/// with cnf.x5t#S256 from the JWT. Returns 403 on mismatch (stolen token detection).
+/// with cnf.x5t#S256 from the JWT. Returns 401 on mismatch (stolen token detection).
 #[instrument(name = "auth.mtls.binding", skip_all, fields(otel.kind = "internal"))]
 pub async fn mtls_binding_middleware(
     validator: Option<std::sync::Arc<super::jwt::JwtValidator>>,
@@ -631,7 +600,7 @@ pub async fn mtls_binding_middleware(
         return next.run(request).await;
     }
 
-    // OAuth/MCP/discovery paths bypass mTLS binding — they use Bearer auth
+    // Exempt routes still enforce signed cnf bindings through SenderVerifier.
     let path = request.uri().path().to_string();
     if is_mtls_bypass_path(&path) {
         return next.run(request).await;
@@ -645,15 +614,17 @@ pub async fn mtls_binding_middleware(
     };
 
     // Verify the token before trusting its certificate confirmation claim.
-    let token = request
+    let extracted = request
         .headers()
         .get("Authorization")
         .and_then(|v| v.to_str().ok())
-        .and_then(|auth| auth.strip_prefix("Bearer "));
-    let cnf_thumbprint = match (validator.as_ref(), token) {
-        (Some(validator), Some(token)) => match validator.validate(token).await {
-            Ok(claims) => claims.cnf.and_then(|cnf| cnf.x5t_s256),
-            Err(_) => return StatusCode::UNAUTHORIZED.into_response(),
+        .and_then(|auth| super::jwt::JwtValidator::extract_token(auth).ok());
+    let cnf_thumbprint = match (validator.as_ref(), extracted) {
+        (Some(validator), Some(extracted)) => match validator.validate(extracted.token).await {
+            Ok(claims) if !extracted.missing_dpop_binding(&claims) => {
+                claims.cnf.and_then(|cnf| cnf.x5t_s256)
+            }
+            _ => return StatusCode::UNAUTHORIZED.into_response(),
         },
         _ => return StatusCode::UNAUTHORIZED.into_response(),
     };
@@ -1033,7 +1004,7 @@ mod tests {
 
         let err = MtlsError::binding_mismatch();
         let resp = err.into_response();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
     // -------------------------------------------------------------------------
@@ -1122,6 +1093,48 @@ mod tests {
         assert!(!is_mtls_bypass_path("/admin/apis"));
         assert!(!is_mtls_bypass_path("/admin/health"));
         assert!(!is_mtls_bypass_path("/"));
+    }
+
+    #[tokio::test]
+    async fn regression_mtls_bypass_only_exposes_verified_certificates() {
+        use tower::ServiceExt;
+        let config = MtlsConfig {
+            enabled: true,
+            required_routes: vec!["/*".into()],
+            allowed_issuers: vec!["CN=CA".into()],
+            ..Default::default()
+        };
+        let app = axum::Router::new()
+            .fallback(|req: Request<Body>| async move {
+                match req.extensions().get::<ClientCertInfo>() {
+                    Some(cert) => {
+                        assert_eq!(cert.fingerprint, "ab".repeat(32));
+                        assert_eq!(cert.subject_dn, "CN=client");
+                        StatusCode::OK
+                    }
+                    None => StatusCode::NO_CONTENT,
+                }
+            })
+            .layer(axum::middleware::from_fn(move |req, next| {
+                mtls_extraction_middleware(config.clone(), Default::default(), req, next)
+            }));
+        for (path, verify, ca, status) in [
+            ("/mcp", "NONE", "CA", 204),
+            ("/oauth/token", "FAILED:expired", "CA", 204),
+            ("/mcp/tools/list", "SUCCESS", "CA", 200),
+            ("/mcp/tools/list", "SUCCESS", "other", 403),
+            ("/protected", "NONE", "CA", 403),
+            ("/protected", "FAILED:expired", "CA", 403),
+        ] {
+            let req = Request::get(path)
+                .header("X-SSL-Client-Verify", verify)
+                .header("X-SSL-Client-Fingerprint", "AB".repeat(32))
+                .header("X-SSL-Client-S-DN", "CN=client")
+                .header("X-SSL-Client-I-DN", format!("CN={ca}"))
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(app.clone().oneshot(req).await.unwrap().status(), status);
+        }
     }
 
     #[tokio::test]

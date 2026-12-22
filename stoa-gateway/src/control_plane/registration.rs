@@ -163,11 +163,12 @@ pub struct GatewayRegistrar {
 impl GatewayRegistrar {
     /// Create a new registrar
     pub fn new(cp_url: String, api_key: String) -> Self {
+        Self::with_client(cp_url, api_key, reqwest::Client::new())
+    }
+
+    pub fn with_client(cp_url: String, api_key: String, client: reqwest::Client) -> Self {
         Self {
-            client: reqwest::Client::builder()
-                .timeout(Duration::from_secs(30))
-                .build()
-                .expect("Failed to create HTTP client"),
+            client,
             cp_url,
             api_key,
             gateway_id: RwLock::new(None),
@@ -226,6 +227,7 @@ impl GatewayRegistrar {
         let response = self
             .client
             .post(&url)
+            .timeout(Duration::from_secs(30))
             .header("X-Gateway-Key", &self.api_key)
             .header("Content-Type", "application/json")
             .json(&payload)
@@ -414,6 +416,7 @@ impl GatewayRegistrar {
         let response = self
             .client
             .post(&url)
+            .timeout(Duration::from_secs(30))
             .header("X-Gateway-Key", &self.api_key)
             .header("Content-Type", "application/json")
             .json(&payload)

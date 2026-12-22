@@ -99,7 +99,7 @@ pub async fn graphql_proxy(
 
     // Build the proxied request
     let mut req = state
-        .http_client
+        .upstream_http_client
         .post(backend_url)
         .header("Content-Type", "application/json")
         .header("Accept", "application/json")

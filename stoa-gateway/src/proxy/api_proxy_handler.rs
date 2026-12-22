@@ -29,21 +29,18 @@ use crate::state::AppState;
 use super::observe_only_guardrails;
 
 /// Shared reqwest client for API proxy (separate from dynamic proxy).
-static API_PROXY_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-
-fn get_api_proxy_client() -> &'static reqwest::Client {
-    API_PROXY_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(60))
-            .connect_timeout(Duration::from_secs(5))
-            .pool_max_idle_per_host(64)
-            .pool_idle_timeout(Duration::from_secs(90))
-            .tcp_keepalive(Duration::from_secs(60))
-            .tcp_nodelay(true)
-            .build()
-            .expect("Failed to create API proxy HTTP client")
-    })
+pub(crate) fn build_api_proxy_client(
+    tls: &super::upstream_tls::UpstreamTls,
+) -> Result<reqwest::Client, reqwest::Error> {
+    tls.builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(60))
+        .connect_timeout(Duration::from_secs(5))
+        .pool_max_idle_per_host(64)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(60))
+        .tcp_nodelay(true)
+        .build()
 }
 
 // Validate Axum's decoded capture before constructing the one URL sent upstream.
@@ -318,7 +315,7 @@ pub async fn api_proxy_handler(
 
     // 8. Build upstream request
     let method = request.method().clone();
-    let client = get_api_proxy_client();
+    let client = &state.api_proxy_client;
 
     let mut upstream_req = client.request(method, upstream_url.clone());
 
@@ -341,7 +338,7 @@ pub async fn api_proxy_handler(
             // Fetch OAuth2 token
             match state
                 .credential_store
-                .get_oauth2_token(&credential_key, get_api_proxy_client())
+                .get_oauth2_token(&credential_key)
                 .await
             {
                 Ok(token) => {
@@ -719,7 +716,7 @@ mod tests {
 
     #[test]
     fn test_api_proxy_client_created() {
-        let client = get_api_proxy_client();
+        let client = build_api_proxy_client(&Default::default()).unwrap();
         // Verify the client was created (no panic)
         let _ = client;
     }

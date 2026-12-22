@@ -51,7 +51,7 @@ const DEFAULT_MAX_JTI_PER_KEY: usize = 4_096;
 /// Single-underscore forms (`STOA_DPOP_ENABLED`) are silently ignored.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DpopConfig {
-    /// Enable DPoP validation (default: false — opt-in).
+    /// Enable optional DPoP policy. Tokens with cnf.jkt always require a valid proof.
     /// Env: STOA_DPOP__ENABLED
     #[serde(default)]
     pub enabled: bool,

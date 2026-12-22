@@ -244,11 +244,10 @@ pub struct OidcProvider {
 impl OidcProvider {
     /// Create a new OIDC provider.
     pub fn new(config: OidcProviderConfig) -> Self {
-        let client = Client::builder()
-            .timeout(config.http_timeout)
-            .build()
-            .expect("Failed to create HTTP client");
+        Self::with_client(config, Client::new())
+    }
 
+    pub(crate) fn with_client(config: OidcProviderConfig, client: Client) -> Self {
         let oidc_config_cache = Cache::builder()
             .time_to_live(config.jwks_cache_ttl)
             .max_capacity(10)
@@ -313,6 +312,7 @@ impl OidcProvider {
         let response = self
             .client
             .get(&discovery_url)
+            .timeout(self.config.http_timeout)
             .send()
             .await
             .map_err(|e| OidcError::ConfigFetchError(e.to_string()))?;
@@ -375,6 +375,7 @@ impl OidcProvider {
         let response = self
             .client
             .get(&jwks_uri)
+            .timeout(self.config.http_timeout)
             .send()
             .await
             .map_err(|e| OidcError::JwksFetchError(e.to_string()))?;

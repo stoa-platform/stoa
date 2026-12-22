@@ -123,9 +123,13 @@ pub struct AppState {
     /// Pull-based budget cache for department chargeback enforcement (CAB-1456)
     /// None when budget enforcement is disabled.
     pub budget_cache: Option<Arc<BudgetCache>>,
-    /// Shared HTTP client with connection pooling (CAB-1542)
-    /// Replaces per-request client creation in OAuth proxy and readiness check.
+    /// Control plane and identity services. Never add upstream roots here.
     pub http_client: reqwest::Client,
+    /// Backend traffic only, including lazy MCP discovery.
+    pub(crate) upstream_http_client: reqwest::Client,
+    pub(crate) llm_proxy_client: reqwest::Client,
+    pub(crate) proxy_clients: Arc<crate::proxy::dynamic::ProxyClients>,
+    pub(crate) api_proxy_client: reqwest::Client,
     /// TTL-cached Keycloak admin tokens keyed by "admin:{realm}" (CAB-1542)
     pub admin_token_cache: moka::sync::Cache<String, String>,
     /// Lazy MCP discovery with cache-first upstream probing (CAB-1552)
@@ -175,6 +179,25 @@ pub struct AppState {
     pub pingora_pool: Option<Arc<PingoraPool>>,
 }
 
+pub(crate) struct HttpClientBuilders {
+    pub(crate) http_client: reqwest::ClientBuilder,
+    pub(crate) upstream_http_client: reqwest::ClientBuilder,
+}
+
+pub(crate) fn http_client_builders(
+    tls: &crate::proxy::upstream_tls::UpstreamTls,
+) -> HttpClientBuilders {
+    let pooled = |builder: reqwest::ClientBuilder| {
+        builder
+            .pool_max_idle_per_host(20)
+            .timeout(Duration::from_secs(15))
+    };
+    HttpClientBuilders {
+        http_client: pooled(reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())),
+        upstream_http_client: pooled(tls.builder()),
+    }
+}
+
 impl AppState {
     pub fn new(config: Config) -> Self {
         let memory_monitor = MemoryMonitor::with_watermarks(
@@ -187,13 +210,24 @@ impl AppState {
 
     pub fn with_memory_monitor(config: Config, memory_monitor: MemoryMonitor) -> Self {
         Self::try_with_memory_monitor(config, memory_monitor)
-            .expect("Invalid decision signing configuration")
+            .expect("Invalid gateway state configuration")
     }
 
     pub fn try_with_memory_monitor(
         config: Config,
         memory_monitor: MemoryMonitor,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<Self, String> {
+        let tls =
+            crate::proxy::upstream_tls::UpstreamTls::load(config.upstream_ca_cert.as_deref())?;
+        let clients = http_client_builders(&tls);
+        let http_client = clients
+            .http_client
+            .build()
+            .map_err(|e| format!("Failed to build shared HTTP client: {e}"))?;
+        let upstream_http_client = clients
+            .upstream_http_client
+            .build()
+            .map_err(|e| format!("Failed to build upstream HTTP client: {e}"))?;
         let policy_trust = config
             .policy_trust_jwks_file
             .as_deref()
@@ -205,7 +239,8 @@ impl AppState {
         let tool_registry = Arc::new(ToolRegistry::new());
         let session_manager = Arc::new(SessionManager::new(config.mcp_session_ttl_minutes));
         let rate_limiter = Arc::new(RateLimiter::new(&config));
-        let api_key_validator = Arc::new(ApiKeyValidator::new(&config));
+        let api_key_validator =
+            Arc::new(ApiKeyValidator::with_client(&config, http_client.clone()));
 
         let policy_engine = Arc::new(resolve_policy_engine(&config));
         let uac_enforcer = Arc::new(UacEnforcer::new(policy_engine));
@@ -272,7 +307,7 @@ impl AppState {
 
             // Passed through unmodified: a blank override is refused at signing
             // time instead of silently falling back to the transport URL.
-            let mut tool_proxy = ToolProxyClient::new(cp_url, oidc)
+            let mut tool_proxy = ToolProxyClient::with_client(cp_url, oidc, http_client.clone())
                 .with_client_assertion_audience(config.keycloak_client_assertion_audience.clone());
             // Pass API key for internal tool discovery (CAB-1817: sidecars use X-Gateway-Key)
             if let Some(ref key) = config.control_plane_api_key {
@@ -298,14 +333,19 @@ impl AppState {
                 internal_base_url: keycloak_internal_url.map(str::to_string),
                 ..OidcProviderConfig::default()
             };
-            let oidc_provider = Arc::new(OidcProvider::new(oidc_config));
+            let oidc_provider =
+                Arc::new(OidcProvider::with_client(oidc_config, http_client.clone()));
             // A signature and issuer do not identify the intended resource.
             // Configure the Keycloak audience mapper before deploying this gate.
             let jwt_config = JwtValidatorConfig {
                 allow_legacy_tenant_claim: config.allow_legacy_tenant_claim,
                 ..JwtValidatorConfig::default()
             };
-            let validator = JwtValidator::with_config(oidc_provider, jwt_config);
+            let mut validator = JwtValidator::with_config(oidc_provider, jwt_config);
+            validator.sender = crate::auth::sender_constraint::SenderVerifier {
+                dpop: crate::auth::dpop::DpopValidator::new(config.dpop.clone()),
+                public_url: config.gateway_public_url.clone(),
+            };
             tracing::info!("JWT validator initialized for user token authentication");
             Some(Arc::new(validator))
         } else {
@@ -397,7 +437,7 @@ impl AppState {
         );
 
         // Initialize BYOK credential store (CAB-1250)
-        let credential_store = Arc::new(CredentialStore::new());
+        let credential_store = Arc::new(CredentialStore::with_client(http_client.clone()));
 
         // Initialize per-consumer credential store (CAB-1432)
         let consumer_credential_store = Arc::new(ConsumerCredentialStore::new());
@@ -510,11 +550,14 @@ impl AppState {
                 .or_else(|| config.control_plane_url.clone())
             {
                 Some(billing_url) => {
-                    let cache = Arc::new(BudgetCache::new(BudgetCacheConfig {
-                        billing_api_url: billing_url.clone(),
-                        cache_ttl_secs: config.budget_cache_ttl_secs,
-                        gateway_key: config.control_plane_api_key.clone(),
-                    }));
+                    let cache = Arc::new(BudgetCache::with_client(
+                        BudgetCacheConfig {
+                            billing_api_url: billing_url.clone(),
+                            cache_ttl_secs: config.budget_cache_ttl_secs,
+                            gateway_key: config.control_plane_api_key.clone(),
+                        },
+                        http_client.clone(),
+                    ));
                     tracing::info!(
                         billing_api_url = %billing_url,
                         cache_ttl_secs = config.budget_cache_ttl_secs,
@@ -538,12 +581,18 @@ impl AppState {
         let diagnostic_engine = Arc::new(DiagnosticEngine::new(1000));
         tracing::info!("Diagnostic engine initialized (buffer: 1000 reports)");
 
-        // Shared HTTP client with connection pooling (CAB-1542)
-        let http_client = reqwest::Client::builder()
-            .pool_max_idle_per_host(20)
-            .timeout(std::time::Duration::from_secs(15))
+        // Backend clients share the configured upstream roots, but have distinct pool settings.
+        let proxy_clients = Arc::new(crate::proxy::dynamic::ProxyClients::new(&tls));
+        let api_proxy_client = crate::proxy::api_proxy_handler::build_api_proxy_client(&tls)
+            .map_err(|e| format!("Failed to build API proxy client: {e}"))?;
+        let llm_proxy_client = tls
+            .builder()
+            .timeout(Duration::from_secs(config.llm_proxy_timeout_secs))
+            .connect_timeout(Duration::from_secs(10))
+            .pool_max_idle_per_host(64)
+            .http1_only()
             .build()
-            .unwrap_or_default();
+            .map_err(|e| format!("Failed to build LLM proxy client: {e}"))?;
 
         // OAuth2 subscription validator — reuses shared HTTP client (Council adj #6)
         let mut subscription_validator = SubscriptionValidator::new(
@@ -563,7 +612,7 @@ impl AppState {
         // Lazy MCP discovery: cache-first upstream probing (CAB-1552)
         let mcp_discovery = Arc::new(crate::mcp::lazy_discovery::LazyMcpDiscovery::new(
             &config,
-            http_client.clone(),
+            upstream_http_client.clone(),
             circuit_breakers.clone(),
         ));
 
@@ -730,9 +779,12 @@ impl AppState {
             None
         };
 
-        let outbound_policy = Arc::new(crate::proxy::outbound_policy::OutboundAddressPolicy::new(
-            config.poc_outbound_allowed_origins.iter(),
-        ));
+        let outbound_policy = Arc::new(
+            crate::proxy::outbound_policy::OutboundAddressPolicy::new(
+                config.poc_outbound_allowed_origins.iter(),
+            )
+            .with_tls(tls),
+        );
 
         let poc_admission = Arc::new(crate::auth::poc_admission::PocAdmissionController::new(
             crate::auth::poc_admission::PocAdmissionConfig {
@@ -799,6 +851,10 @@ impl AppState {
             diagnostic_engine,
             budget_cache,
             http_client,
+            upstream_http_client,
+            llm_proxy_client,
+            proxy_clients,
+            api_proxy_client,
             admin_token_cache,
             mcp_discovery,
             capabilities_json,

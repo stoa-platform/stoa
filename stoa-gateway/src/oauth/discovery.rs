@@ -135,15 +135,16 @@ pub async fn openid_configuration(
     debug!(url = %discovery_url, "Proxying OIDC discovery from Keycloak");
 
     // Fetch from Keycloak
-    let client = reqwest::Client::builder()
+    let resp = state
+        .http_client
+        .get(&discovery_url)
         .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let resp = client.get(&discovery_url).send().await.map_err(|e| {
-        warn!(error = %e, "Failed to fetch Keycloak OIDC config");
-        StatusCode::BAD_GATEWAY
-    })?;
+        .send()
+        .await
+        .map_err(|e| {
+            warn!(error = %e, "Failed to fetch Keycloak OIDC config");
+            StatusCode::BAD_GATEWAY
+        })?;
 
     if !resp.status().is_success() {
         warn!(status = %resp.status(), "Keycloak OIDC config returned error");

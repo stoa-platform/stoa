@@ -95,7 +95,7 @@ pub async fn soap_proxy(
 
     // Forward to backend
     let mut request = state
-        .http_client
+        .upstream_http_client
         .post(backend_url)
         .header("Content-Type", "text/xml; charset=utf-8")
         .body(body_bytes);

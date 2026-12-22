@@ -169,10 +169,19 @@ pub async fn poll_events(
     State(state): State<AppState>,
     Query(query): Query<PollQuery>,
     headers: axum::http::HeaderMap,
+    sender: Option<axum::Extension<crate::auth::sender_constraint::VerifiedSender>>,
 ) -> axum::response::Response {
-    let (claims, _) = match crate::auth::tenant::request_mcp_identity(&state, &headers).await {
-        Ok(identity) => identity,
-        Err(error) => return error.into_response(),
+    let claims = if let Some(axum::Extension(sender)) = sender {
+        let claims = sender.into_user().claims;
+        if let Err(error) = crate::auth::tenant::check_federation_claims(&state, &claims) {
+            return error.into_response();
+        }
+        claims
+    } else {
+        match crate::auth::tenant::request_mcp_identity(&state, &headers).await {
+            Ok((claims, _)) => claims,
+            Err(error) => return error.into_response(),
+        }
     };
     let tenant_id = match crate::auth::tenant::require_tenant(&claims) {
         Ok(tenant) => tenant,

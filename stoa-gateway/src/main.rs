@@ -137,37 +137,39 @@ async fn serve(config: Config, http_addr: SocketAddr) -> GatewayResult {
     // Registration runs in background with retry so the gateway becomes visible
     // even if the CP API is not ready at startup (common in K8s).
     // The registrar is kept alive so api_bridge can read the assigned gateway_id (CAB-1940).
-    let registrar: Option<std::sync::Arc<GatewayRegistrar>> = if config.auto_register
-        && !config.standalone
-    {
-        match (control_plane_url, &config.control_plane_api_key) {
-            (Some(cp_url), Some(api_key)) => {
-                info!(
-                    "Starting background registration with Control Plane: {}",
-                    cp_url
-                );
-                let r =
-                    std::sync::Arc::new(GatewayRegistrar::new(cp_url.to_string(), api_key.clone()));
+    let registrar: Option<std::sync::Arc<GatewayRegistrar>> =
+        if config.auto_register && !config.standalone {
+            match (control_plane_url, &config.control_plane_api_key) {
+                (Some(cp_url), Some(api_key)) => {
+                    info!(
+                        "Starting background registration with Control Plane: {}",
+                        cp_url
+                    );
+                    let r = std::sync::Arc::new(GatewayRegistrar::with_client(
+                        cp_url.to_string(),
+                        api_key.clone(),
+                        state.http_client.clone(),
+                    ));
 
-                r.clone().start_registration_and_heartbeat(
-                    config.clone(),
-                    std::sync::Arc::new(state.clone()),
-                    config.heartbeat_interval_secs,
-                );
-                Some(r)
+                    r.clone().start_registration_and_heartbeat(
+                        config.clone(),
+                        std::sync::Arc::new(state.clone()),
+                        config.heartbeat_interval_secs,
+                    );
+                    Some(r)
+                }
+                (None, _) => {
+                    info!("Auto-registration skipped: STOA_CONTROL_PLANE_URL not set");
+                    None
+                }
+                (_, None) => {
+                    info!("Auto-registration skipped: STOA_CONTROL_PLANE_API_KEY not set");
+                    None
+                }
             }
-            (None, _) => {
-                info!("Auto-registration skipped: STOA_CONTROL_PLANE_URL not set");
-                None
-            }
-            (_, None) => {
-                info!("Auto-registration skipped: STOA_CONTROL_PLANE_API_KEY not set");
-                None
-            }
-        }
-    } else {
-        None
-    };
+        } else {
+            None
+        };
 
     // Start background tasks
     state.start_background_tasks();
@@ -190,7 +192,7 @@ async fn serve(config: Config, http_addr: SocketAddr) -> GatewayResult {
     // Pre-warm connection pool: establish TCP+TLS connections to Control Plane
     // before the first real request, so ramp_up traffic doesn't pay cold-start cost.
     if let Some(cp_url) = control_plane_url {
-        prewarm_connections(cp_url).await;
+        prewarm_connections(cp_url, &state.http_client).await;
     }
 
     // Bind before HTTP startup; a failed authorization bind aborts startup.
@@ -309,16 +311,15 @@ async fn serve(config: Config, http_addr: SocketAddr) -> GatewayResult {
 /// Pre-warm the HTTP connection pool by sending throwaway requests to the Control Plane.
 /// Establishes TCP connections before the first real request, avoiding cold-start latency
 /// during burst traffic (Arena ramp_up scenario).
-async fn prewarm_connections(cp_url: &str) {
+async fn prewarm_connections(cp_url: &str, client: &reqwest::Client) {
     let health_url = format!("{}/health", cp_url);
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(3))
-        .pool_max_idle_per_host(4)
-        .build()
-        .unwrap_or_default();
-
     for i in 1..=3 {
-        match client.get(&health_url).send().await {
+        match client
+            .get(&health_url)
+            .timeout(std::time::Duration::from_secs(3))
+            .send()
+            .await
+        {
             Ok(_) => {
                 info!(attempt = i, "Connection pool pre-warmed");
                 break;
@@ -426,7 +427,7 @@ async fn register_tools(state: &AppState, registrar: Option<std::sync::Arc<Gatew
 
     let Some(control_plane) = state.control_plane.as_ref() else {
         if state.config.allows_explicit_local_dev_access() && state.config.native_tools_enabled {
-            let http_client = stoa_gateway::mcp::tools::native_tool::create_http_client();
+            let http_client = state.http_client.clone();
             stoa_gateway::mcp::tools::native_tool::register_native_tools(
                 &state.tool_registry,
                 http_client,
@@ -481,7 +482,7 @@ async fn register_tools(state: &AppState, registrar: Option<std::sync::Arc<Gatew
     // Sidecar is an ext_authz enforcer, Shadow is passive capture — neither needs discovery (CAB-1949)
     if state.config.gateway_mode.supports_discovery() {
         let cp_url = control_plane.base_url().to_string();
-        let http_client = stoa_gateway::mcp::tools::native_tool::create_http_client();
+        let http_client = state.http_client.clone();
 
         let expansion_mode = state.config.tool_expansion_mode;
         let gw_id = match registrar.as_ref() {

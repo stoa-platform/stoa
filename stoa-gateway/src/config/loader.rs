@@ -548,6 +548,20 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::result_large_err)] // figment::Jail returns figment::Error
+    fn regression_upstream_ca_env() {
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            jail.set_env("STOA_UPSTREAM_CA_CERT", "/etc/stoa/roots.pem");
+            assert_eq!(
+                Config::load().unwrap().upstream_ca_cert.as_deref(),
+                Some("/etc/stoa/roots.pem")
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
     fn test_validate_rejects_inconsistent_public_proxy_backend() {
         for (extra, ok) in [
             (json!({ "public": true, "auth_type": "none" }), true),

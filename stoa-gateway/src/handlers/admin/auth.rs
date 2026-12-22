@@ -63,11 +63,15 @@ pub async fn admin_auth(
             .headers()
             .get(AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "));
-        if let (Some(validator), Some(token)) = (state.jwt_validator.as_ref(), raw_token) {
-            if let Ok(claims) = validator.validate(token).await {
-                if crate::auth::strong_auth::validate_privileged_claims(&state.config, &claims)
+            .and_then(|value| crate::auth::jwt::JwtValidator::extract_token(value).ok());
+        if let (Some(validator), Some(extracted)) = (state.jwt_validator.as_ref(), raw_token) {
+            if let Ok(claims) = validator.validate(extracted.token).await {
+                if validator
+                    .sender
+                    .verify(&request, &claims, extracted)
                     .is_ok()
+                    && crate::auth::strong_auth::validate_privileged_claims(&state.config, &claims)
+                        .is_ok()
                 {
                     return Ok(next.run(request).await);
                 }

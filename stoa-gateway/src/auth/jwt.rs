@@ -28,7 +28,7 @@ pub enum JwtError {
     #[error("Missing Authorization header")]
     MissingHeader,
 
-    #[error("Invalid Authorization header format (expected 'Bearer <token>')")]
+    #[error("Invalid Authorization header format (expected 'Bearer <token>' or 'DPoP <token>')")]
     InvalidHeaderFormat,
 
     #[error("Token expired")]
@@ -60,6 +60,27 @@ pub enum JwtError {
 // JWT Validator
 // =============================================================================
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthScheme {
+    Bearer,
+    DPoP,
+}
+
+/// Keep credentials and scheme together until sender verification.
+#[derive(Clone, Copy)]
+pub struct ExtractedToken<'a> {
+    pub scheme: AuthScheme,
+    pub token: &'a str,
+}
+
+impl ExtractedToken<'_> {
+    /// A proof alone cannot bind a token to a key (RFC 9449 §7.1).
+    pub(crate) fn missing_dpop_binding(self, claims: &Claims) -> bool {
+        self.scheme == AuthScheme::DPoP
+            && claims.cnf.as_ref().and_then(|c| c.jkt.as_ref()).is_none()
+    }
+}
+
 /// JWT Validator configuration.
 #[derive(Debug, Clone)]
 pub struct JwtValidatorConfig {
@@ -85,6 +106,7 @@ impl Default for JwtValidatorConfig {
 
 /// JWT Validator using OIDC provider for key fetching.
 pub struct JwtValidator {
+    pub(crate) sender: super::sender_constraint::SenderVerifier,
     oidc_provider: Arc<OidcProvider>,
     config: JwtValidatorConfig,
 }
@@ -93,6 +115,7 @@ impl JwtValidator {
     /// Create a new JWT validator.
     pub fn new(oidc_provider: Arc<OidcProvider>) -> Self {
         Self {
+            sender: Default::default(),
             oidc_provider,
             config: JwtValidatorConfig::default(),
         }
@@ -101,6 +124,7 @@ impl JwtValidator {
     /// Create with custom configuration.
     pub fn with_config(oidc_provider: Arc<OidcProvider>, config: JwtValidatorConfig) -> Self {
         Self {
+            sender: Default::default(),
             oidc_provider,
             config,
         }
@@ -219,18 +243,29 @@ impl JwtValidator {
     }
 
     /// Extract a token from an Authorization header value.
-    pub fn extract_token(auth_header: &str) -> Result<&str, JwtError> {
-        let parts: Vec<&str> = auth_header.splitn(2, ' ').collect();
+    pub fn extract_token(auth_header: &str) -> Result<ExtractedToken<'_>, JwtError> {
+        let (scheme, credentials) = auth_header
+            .split_once(' ')
+            .ok_or(JwtError::InvalidHeaderFormat)?;
+        let scheme = if scheme.eq_ignore_ascii_case("Bearer") {
+            AuthScheme::Bearer
+        } else if scheme.eq_ignore_ascii_case("DPoP") {
+            AuthScheme::DPoP
+        } else {
+            return Err(JwtError::InvalidHeaderFormat);
+        };
 
-        if parts.len() != 2 {
+        // Both schemes use token68 (RFC 9110 §11.2, RFC 9449 §7.1).
+        let token = credentials.trim_matches(' ');
+        let data = token.trim_end_matches('=');
+        if data.is_empty()
+            || !data
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._~+/".contains(&b))
+        {
             return Err(JwtError::InvalidHeaderFormat);
         }
-
-        if parts[0].to_lowercase() != "bearer" {
-            return Err(JwtError::InvalidHeaderFormat);
-        }
-
-        Ok(parts[1].trim())
+        Ok(ExtractedToken { scheme, token })
     }
 
     /// Get the OIDC provider.
@@ -248,8 +283,8 @@ pub struct TokenExtractor;
 
 impl TokenExtractor {
     /// Extract token from Authorization header.
-    pub fn from_header(value: &str) -> Result<String, JwtError> {
-        JwtValidator::extract_token(value).map(|s| s.to_string())
+    pub fn from_header(value: &str) -> Result<ExtractedToken<'_>, JwtError> {
+        JwtValidator::extract_token(value)
     }
 
     /// Extract token from cookie value.
@@ -316,16 +351,16 @@ pub(crate) mod tests {
 
     #[test]
     fn test_extract_token_bearer() {
-        let token =
+        let extracted =
             JwtValidator::extract_token("Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9").unwrap();
-        assert_eq!(token, "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9");
+        assert_eq!(extracted.token, "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9");
     }
 
     #[test]
     fn test_extract_token_lowercase_bearer() {
-        let token =
+        let extracted =
             JwtValidator::extract_token("bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9").unwrap();
-        assert_eq!(token, "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9");
+        assert_eq!(extracted.token, "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9");
     }
 
     #[test]
@@ -338,6 +373,55 @@ pub(crate) mod tests {
     fn test_extract_token_wrong_scheme() {
         let result = JwtValidator::extract_token("Basic dXNlcjpwYXNz");
         assert!(matches!(result, Err(JwtError::InvalidHeaderFormat)));
+    }
+
+    #[test]
+    fn regression_authorization_schemes_and_token_format() {
+        for scheme in ["Bearer", "bearer", "DPoP", "dpop", "DPOP", "dPoP"] {
+            let header = format!("{scheme} tok");
+            let expected = if scheme.eq_ignore_ascii_case("Bearer") {
+                AuthScheme::Bearer
+            } else {
+                AuthScheme::DPoP
+            };
+            for parsed in [
+                JwtValidator::extract_token(&header),
+                TokenExtractor::from_header(&header),
+            ] {
+                let parsed = parsed.unwrap();
+                assert_eq!(parsed.scheme, expected);
+                assert_eq!(parsed.token, "tok");
+            }
+        }
+        assert_eq!(
+            JwtValidator::extract_token("DPoP   a.b-c_~+/==")
+                .unwrap()
+                .token,
+            "a.b-c_~+/=="
+        );
+        for header in [
+            "Basic abc",
+            "Digest abc",
+            "Bearer",
+            "Bearer ",
+            "Bearer   ",
+            "DPoP",
+            "DPoP ",
+            "DPoP  \t",
+            "DPoP\ttok",
+            "DPoP a b",
+            "Bearer a,b",
+            "DPoP =",
+            "DPoP a=b",
+        ] {
+            assert!(
+                matches!(
+                    JwtValidator::extract_token(header),
+                    Err(JwtError::InvalidHeaderFormat)
+                ),
+                "{header:?}"
+            );
+        }
     }
 
     #[test]
@@ -370,6 +454,19 @@ pub(crate) mod tests {
         iss: String,
         tenant_id: &'static str,
         aud: String,
+    }
+
+    pub(crate) async fn cached_validator(issuer: &str) -> Arc<JwtValidator> {
+        use crate::auth::oidc::{OidcProvider, OidcProviderConfig};
+        let provider = Arc::new(OidcProvider::new(OidcProviderConfig {
+            issuer_url: issuer.into(),
+            audience: "control-plane-api".into(),
+            ..Default::default()
+        }));
+        provider
+            .cache_test_jwks(serde_json::from_value(mcp_test_jwks()).unwrap())
+            .await;
+        Arc::new(JwtValidator::new(provider))
     }
 
     pub(crate) async fn validator_against_test_key() -> (JwtValidator, String, wiremock::MockServer)

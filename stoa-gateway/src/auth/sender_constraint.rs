@@ -7,7 +7,7 @@
 //! - `cnf.jkt`: DPoP proof JWK thumbprint
 //!
 //! Per-tenant configuration controls which binding methods are enforced.
-//! Bypass paths (OAuth, discovery, health, MCP transport) skip this middleware.
+//! Bypass paths skip optional policy only. Signed token bindings are mandatory.
 
 use axum::{
     body::Body,
@@ -21,7 +21,9 @@ use serde::Serialize;
 use subtle::ConstantTimeEq;
 use tracing::{debug, instrument, warn};
 
-use crate::auth::claims::CnfClaim;
+use super::dpop::DpopValidator;
+use super::jwt::ExtractedToken;
+use crate::auth::claims::{Claims, CnfClaim};
 use crate::auth::middleware::AuthenticatedUser;
 use crate::auth::mtls::ClientCertInfo;
 use crate::config::SenderConstraintConfig;
@@ -103,6 +105,8 @@ impl IntoResponse for SenderConstraintError {
             "SENDER_CONSTRAINT_DPOP_REQUIRED"
             | "SENDER_CONSTRAINT_MTLS_REQUIRED"
             | "SENDER_CONSTRAINT_DPOP_MISSING"
+            | "SENDER_CONSTRAINT_DPOP_INVALID"
+            | "SENDER_CONSTRAINT_MTLS_MISMATCH"
             | "SENDER_CONSTRAINT_MTLS_MISSING" => StatusCode::UNAUTHORIZED,
             _ => StatusCode::FORBIDDEN,
         };
@@ -114,133 +118,181 @@ impl IntoResponse for SenderConstraintError {
 // Middleware
 // =============================================================================
 
-/// Unified sender-constraint middleware.
-///
-/// Runs after JWT auth — requires `AuthenticatedUser` in request extensions.
-/// Checks DPoP and mTLS bindings based on the token's `cnf` claim and config.
+/// Shared by all entry points using the same JWT validator, including Envoy.
+/// Clones retain the same bounded replay table.
+#[derive(Clone)]
+pub struct SenderVerifier {
+    pub(crate) dpop: DpopValidator,
+    pub(crate) public_url: Option<String>,
+}
+
+impl Default for SenderVerifier {
+    fn default() -> Self {
+        Self {
+            dpop: DpopValidator::new(Default::default()),
+            public_url: None,
+        }
+    }
+}
+
+impl SenderVerifier {
+    pub(crate) fn check_scheme(
+        &self,
+        extracted: ExtractedToken<'_>,
+        claims: &Claims,
+    ) -> Result<(), SenderConstraintError> {
+        if extracted.missing_dpop_binding(claims) {
+            return Err(SenderConstraintError::dpop_required());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn verify(
+        &self,
+        request: &Request<Body>,
+        claims: &Claims,
+        extracted: ExtractedToken<'_>,
+    ) -> Result<(), SenderConstraintError> {
+        self.check_scheme(extracted, claims)?;
+        self.check(
+            request,
+            claims,
+            extracted.token,
+            &SenderConstraintConfig::default(),
+        )
+    }
+
+    fn check(
+        &self,
+        request: &Request<Body>,
+        claims: &Claims,
+        token: &str,
+        policy: &SenderConstraintConfig,
+    ) -> Result<(), SenderConstraintError> {
+        let cnf = claims.cnf.as_ref();
+        let tenant = if policy.enabled {
+            super::tenant::require_tenant(claims).map_err(|_| SenderConstraintError {
+                error: "TENANT_REQUIRED".into(),
+                detail: "tenant_required".into(),
+            })?
+        } else {
+            claims.tenant_id().unwrap_or("unknown")
+        };
+        if let Some(err) = check_mtls_binding(cnf, policy, request, tenant) {
+            return Err(err);
+        }
+        if let Some(cnf) = cnf.filter(|c| c.jkt.is_some()) {
+            let mut proofs = request.headers().get_all("dpop").iter();
+            let proof = proofs
+                .next()
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(SenderConstraintError::dpop_missing_proof)?;
+            let invalid = || SenderConstraintError {
+                error: "SENDER_CONSTRAINT_DPOP_INVALID".into(),
+                detail: "Invalid DPoP proof".into(),
+            };
+            if proofs.next().is_some() {
+                return Err(invalid());
+            }
+            // Origin-form requests behind TLS termination use the configured public
+            // origin or HTTPS + Host. Never infer the target from the proof or X-Forwarded-*.
+            let uri = request
+                .extensions()
+                .get::<axum::extract::OriginalUri>()
+                .map_or(request.uri(), |original| &original.0);
+            let target = if let Some(base) = &self.public_url {
+                let base = base.parse::<axum::http::Uri>().map_err(|_| invalid())?;
+                if base.query().is_some() || base.scheme().is_none() {
+                    return Err(invalid());
+                }
+                format!("{}{}", base.to_string().trim_end_matches('/'), uri.path())
+            } else if uri.scheme().is_some() {
+                uri.to_string()
+            } else {
+                let host = request
+                    .headers()
+                    .get("host")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|h| h.parse::<axum::http::uri::Authority>().ok())
+                    .ok_or_else(invalid)?;
+                format!("https://{host}{}", uri.path())
+            };
+            self.dpop
+                .validate(
+                    proof,
+                    request.method().as_str(),
+                    &target,
+                    Some(token),
+                    Some(cnf),
+                )
+                .map_err(|_| invalid())?;
+            metrics::record_sender_constraint_check("pass", "dpop", tenant);
+        } else if policy.dpop_required {
+            metrics::record_sender_constraint_check("dpop_required_no_jkt", "dpop", tenant);
+            return Err(SenderConstraintError::dpop_required());
+        }
+        if cnf.is_some() {
+            metrics::record_sender_constraint_check("pass", "combined", tenant);
+        }
+        Ok(())
+    }
+}
+
+/// Only issued after checking the sender against this request's validated JWT.
+/// Handlers can reuse the identity without consuming the DPoP proof twice.
+#[derive(Clone)]
+pub struct VerifiedSender(AuthenticatedUser);
+
+impl VerifiedSender {
+    pub(crate) fn into_user(self) -> AuthenticatedUser {
+        self.0
+    }
+}
+
+/// Runs after JWT authentication and trusted certificate extraction.
 #[instrument(name = "auth.sender_constraint", skip_all, fields(otel.kind = "internal"))]
 pub async fn sender_constraint_middleware(
     config: SenderConstraintConfig,
-    request: Request<Body>,
+    verifier: SenderVerifier,
+    mut request: Request<Body>,
     next: Next,
 ) -> Result<Response, SenderConstraintError> {
-    if !config.enabled {
-        return Ok(next.run(request).await);
-    }
-
-    let path = request.uri().path().to_string();
-    if is_bypass_path(&path) {
-        return Ok(next.run(request).await);
-    }
-
-    // Begin latency tracking for identity stage (CAB-1790)
-    let tracker = request
-        .extensions()
-        .get::<crate::diagnostics::latency::SharedTracker>()
-        .cloned();
-    if let Some(ref t) = tracker {
-        if let Ok(mut guard) = t.lock() {
-            guard.begin_stage(crate::diagnostics::latency::Stage::Identity);
-        }
-    }
-
-    // Extract authenticated user (set by JWT middleware)
-    let user = request.extensions().get::<AuthenticatedUser>().cloned();
-    let Some(user) = user else {
-        // No authenticated user → anonymous request, skip constraint check
-        if let Some(ref t) = tracker {
-            if let Ok(mut guard) = t.lock() {
-                guard.end_stage();
-            }
-        }
-        debug!("sender_constraint: no authenticated user, skipping");
+    let Some(user) = request.extensions().get::<AuthenticatedUser>() else {
         return Ok(next.run(request).await);
     };
-
-    let tenant =
-        super::tenant::require_tenant(&user.claims).map_err(|_| SenderConstraintError {
-            error: "TENANT_REQUIRED".to_string(),
-            detail: "tenant_required".to_string(),
-        })?;
-    let cnf = user.claims.cnf.as_ref();
-
-    // Check DPoP binding
-    if let Some(err) = check_dpop_binding(cnf, &config, &request, tenant) {
-        if let Some(ref t) = tracker {
-            if let Ok(mut guard) = t.lock() {
-                guard.end_stage();
-            }
-        }
-        return Err(err);
+    let enforce = config.enabled && !is_bypass_path(request.uri().path());
+    if !enforce
+        && !user
+            .claims
+            .cnf
+            .as_ref()
+            .is_some_and(|c| c.jkt.is_some() || c.x5t_s256.is_some())
+    {
+        return Ok(next.run(request).await);
     }
-
-    // Check mTLS binding
-    if let Some(err) = check_mtls_binding(cnf, &config, &request, tenant) {
-        if let Some(ref t) = tracker {
-            if let Ok(mut guard) = t.lock() {
-                guard.end_stage();
-            }
-        }
-        return Err(err);
+    let tracker = request
+        .extensions()
+        .get::<crate::diagnostics::latency::SharedTracker>();
+    if let Some(mut guard) = tracker.and_then(|t| t.lock().ok()) {
+        guard.begin_stage(crate::diagnostics::latency::Stage::Identity);
     }
-
-    // All checks passed
-    if cnf.is_some() {
-        debug!(tenant = tenant, "sender_constraint: all bindings verified");
-        metrics::record_sender_constraint_check("pass", "combined", tenant);
+    let result = if enforce {
+        verifier.check(&request, &user.claims, &user.raw_token, &config)
+    } else {
+        verifier.check(
+            &request,
+            &user.claims,
+            &user.raw_token,
+            &SenderConstraintConfig::default(),
+        )
+    };
+    if let Some(mut guard) = tracker.and_then(|t| t.lock().ok()) {
+        guard.end_stage();
     }
-
-    // End identity stage
-    if let Some(ref t) = tracker {
-        if let Ok(mut guard) = t.lock() {
-            guard.end_stage();
-        }
-    }
-
+    result?;
+    let sender = VerifiedSender(user.clone());
+    request.extensions_mut().insert(sender);
     Ok(next.run(request).await)
-}
-
-/// Check DPoP binding: cnf.jkt present → DPoP header must be present.
-///
-/// Note: Full DPoP proof validation (signature, htm, htu, jti) is handled by
-/// the dedicated DPoP middleware. This check only verifies the binding exists.
-fn check_dpop_binding(
-    cnf: Option<&CnfClaim>,
-    config: &SenderConstraintConfig,
-    request: &Request<Body>,
-    tenant: &str,
-) -> Option<SenderConstraintError> {
-    let has_jkt = cnf.and_then(|c| c.jkt.as_ref()).is_some();
-
-    if config.dpop_required && !has_jkt {
-        warn!(
-            tenant = tenant,
-            "sender_constraint: DPoP required but token has no cnf.jkt"
-        );
-        metrics::record_sender_constraint_check("dpop_required_no_jkt", "dpop", tenant);
-        return Some(SenderConstraintError::dpop_required());
-    }
-
-    if has_jkt {
-        // Token claims DPoP binding — verify DPoP header is present
-        let dpop_header = request.headers().get("DPoP");
-        if dpop_header.is_none() {
-            warn!(
-                tenant = tenant,
-                "sender_constraint: token has cnf.jkt but no DPoP header"
-            );
-            metrics::record_sender_constraint_check("dpop_missing_proof", "dpop", tenant);
-            return Some(SenderConstraintError::dpop_missing_proof());
-        }
-
-        debug!(
-            tenant = tenant,
-            "sender_constraint: DPoP header present for cnf.jkt token"
-        );
-        metrics::record_sender_constraint_check("pass", "dpop", tenant);
-    }
-
-    None
 }
 
 /// Check mTLS binding: cnf.x5t#S256 present → client cert must match.
@@ -274,6 +326,10 @@ fn check_mtls_binding(
         };
 
         // Convert hex fingerprint to base64url for comparison with cnf.x5t#S256
+        if cert.fingerprint.len() != 64 || !cert.fingerprint.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Some(SenderConstraintError::mtls_binding_mismatch());
+        }
         let cert_thumbprint_b64 = hex_to_base64url(&cert.fingerprint);
         let matches = constant_time_eq(expected.as_bytes(), cert_thumbprint_b64.as_bytes());
         if !matches {
@@ -433,7 +489,9 @@ mod tests {
             .uri("/api/v1/data")
             .body(Body::empty())
             .unwrap();
-        let result = check_dpop_binding(None, &config, &request, "acme");
+        let result = SenderVerifier::default()
+            .check(&request, &sample_claims(None), "token", &config)
+            .err();
         assert!(result.is_none());
     }
 
@@ -444,7 +502,9 @@ mod tests {
             .uri("/api/v1/data")
             .body(Body::empty())
             .unwrap();
-        let result = check_dpop_binding(None, &config, &request, "acme");
+        let result = SenderVerifier::default()
+            .check(&request, &sample_claims(None), "token", &config)
+            .err();
         assert!(result.is_some());
         assert_eq!(result.unwrap().error, "SENDER_CONSTRAINT_DPOP_REQUIRED");
     }
@@ -460,13 +520,15 @@ mod tests {
             .uri("/api/v1/data")
             .body(Body::empty())
             .unwrap();
-        let result = check_dpop_binding(Some(&cnf), &config, &request, "acme");
+        let result = SenderVerifier::default()
+            .check(&request, &sample_claims(Some(cnf)), "token", &config)
+            .err();
         assert!(result.is_some());
         assert_eq!(result.unwrap().error, "SENDER_CONSTRAINT_DPOP_MISSING");
     }
 
     #[test]
-    fn test_check_dpop_jkt_present_with_header() {
+    fn test_check_dpop_jkt_rejects_malformed_header() {
         let config = enabled_config(false, false);
         let cnf = CnfClaim {
             x5t_s256: None,
@@ -477,8 +539,10 @@ mod tests {
             .header("DPoP", "eyJ...")
             .body(Body::empty())
             .unwrap();
-        let result = check_dpop_binding(Some(&cnf), &config, &request, "acme");
-        assert!(result.is_none());
+        let result = SenderVerifier::default()
+            .check(&request, &sample_claims(Some(cnf)), "token", &config)
+            .err();
+        assert_eq!(result.unwrap().error, "SENDER_CONSTRAINT_DPOP_INVALID");
     }
 
     #[test]
@@ -572,13 +636,299 @@ mod tests {
     use axum::Router;
     use tower::ServiceExt;
 
+    #[tokio::test]
+    async fn regression_bound_jwt_requires_proof_by_default() {
+        use crate::auth::jwt::tests::{cached_validator, mcp_test_mint};
+        use crate::auth::local_agent_token::tests::TestDpopKey;
+        use serde_json::json;
+
+        let issuer = "https://issuer.example";
+        let mut state = crate::state::AppState::new(Default::default());
+        state.config.mcp_audience = Some("control-plane-api".into());
+        state.jwt_validator = Some(cached_validator(issuer).await);
+        let app = crate::build_router(state);
+        let uri = "https://gw.example/mcp/resources/list";
+        let send = |token: &str, proof: Option<&str>, cert: Option<&str>| {
+            let mut req = Request::post("/mcp/resources/list?limit=1")
+                .header("Host", "gw.example")
+                .header("Content-Type", "application/json")
+                .header("Authorization", format!("Bearer {token}"));
+            if let Some(value) = proof {
+                req = req.header("DPoP", value);
+            }
+            if let Some(fp) = cert {
+                req = req.extension(make_cert_info(fp));
+            }
+            app.clone().oneshot(req.body(Body::from("{}")).unwrap())
+        };
+        let mint = |cnf| mcp_test_mint(issuer, json!({"cnf":cnf}));
+        for cnf in [json!(null), json!({})] {
+            assert_eq!(send(&mint(cnf), None, None).await.unwrap().status(), 200);
+        }
+        let cert = "11".repeat(32);
+        let mtls = mint(json!({"x5t#S256":hex_to_base64url(&cert)}));
+        assert_eq!(send(&mtls, None, None).await.unwrap().status(), 401);
+        assert_eq!(
+            send(&mtls, None, Some(&"22".repeat(32)))
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        assert_eq!(send(&mtls, None, Some(&cert)).await.unwrap().status(), 200);
+
+        let key = TestDpopKey::generate();
+        let token = mint(json!({"jkt":key.jkt}));
+        let valid = key.sign_proof("POST", uri, "id", Some(&token));
+        let bad_sig = format!("{}.AAAA", valid.rsplit_once('.').unwrap().0);
+        for proof in [
+            None,
+            Some("invalid".into()),
+            Some(bad_sig),
+            Some(key.sign_proof("GET", uri, "id", Some(&token))),
+            Some(key.sign_proof("POST", "https://gw.example/other", "id", Some(&token))),
+            Some(key.sign_proof("POST", uri, "id", None)),
+            Some(key.sign_proof("POST", uri, "id", Some("other"))),
+            Some(TestDpopKey::generate().sign_proof("POST", uri, "id", Some(&token))),
+        ] {
+            assert_eq!(
+                send(&token, proof.as_deref(), None).await.unwrap().status(),
+                401
+            );
+        }
+        assert_eq!(
+            send(&token, Some(&valid), None).await.unwrap().status(),
+            200
+        );
+        assert_eq!(
+            send(&token, Some(&valid), None).await.unwrap().status(),
+            401
+        );
+    }
+
+    #[tokio::test]
+    async fn regression_bound_jwt_requires_trusted_certificate_source() {
+        use crate::auth::jwt::tests::{cached_validator, mcp_test_mint};
+        use axum::extract::ConnectInfo;
+        use serde_json::json;
+
+        let issuer = "https://issuer.example";
+        let mut config = crate::config::Config::default();
+        config.mtls.enabled = true;
+        config.mtls.trusted_proxies = vec!["127.0.0.1/32".into()];
+        config.mcp_audience = Some("control-plane-api".into());
+        let mut state = crate::state::AppState::new(config);
+        state.jwt_validator = Some(cached_validator(issuer).await);
+        let app = crate::build_router(state);
+        let token = mcp_test_mint(
+            issuer,
+            json!({"cnf":{"x5t#S256":hex_to_base64url(&"11".repeat(32))}}),
+        );
+        for (peer, byte, status) in [
+            ("127.0.0.1:443", "11", 200),
+            ("127.0.0.1:443", "22", 401),
+            ("192.0.2.1:443", "11", 403),
+        ] {
+            let req = Request::post("/mcp/resources/list")
+                .extension(ConnectInfo(peer.parse::<std::net::SocketAddr>().unwrap()))
+                .header("Content-Type", "application/json")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("X-Forwarded-For", "127.0.0.1")
+                .header("X-SSL-Client-Verify", "SUCCESS")
+                .header("X-SSL-Client-Fingerprint", byte.repeat(32))
+                .body(Body::from("{}"))
+                .unwrap();
+            assert_eq!(app.clone().oneshot(req).await.unwrap().status(), status);
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_mcp_tools_optional_mtls_checks_bound_tokens() {
+        use crate::auth::jwt::tests::{cached_validator, mcp_test_mint};
+        use axum::extract::ConnectInfo;
+        use serde_json::json;
+
+        let issuer = "https://issuer.example";
+        let mut config = crate::config::Config::default();
+        config.mtls.enabled = true;
+        config.mtls.required_routes = vec!["/*".into()];
+        config.mtls.trusted_proxies = vec!["127.0.0.1/32".into()];
+        config.mcp_audience = Some("control-plane-api".into());
+        let mut state = crate::state::AppState::new(config);
+        state.jwt_validator = Some(cached_validator(issuer).await);
+        let app = crate::build_router(state);
+        let plain = mcp_test_mint(issuer, json!({}));
+        let bound = mcp_test_mint(
+            issuer,
+            json!({"cnf":{"x5t#S256":hex_to_base64url(&"ab".repeat(32))}}),
+        );
+        let send = |token: &str, verify: Option<&str>, byte: &str, peer: &str| {
+            let mut req = Request::get("/mcp/v1/tools")
+                .extension(ConnectInfo(peer.parse::<std::net::SocketAddr>().unwrap()))
+                .header("Authorization", format!("Bearer {token}"))
+                .header("X-Forwarded-For", "127.0.0.1");
+            if let Some(value) = verify {
+                req = req
+                    .header("X-SSL-Client-Verify", value)
+                    .header("X-SSL-Client-Fingerprint", byte.repeat(32));
+            }
+            app.clone().oneshot(req.body(Body::empty()).unwrap())
+        };
+        let trusted = "127.0.0.1:443";
+        for verify in [None, Some("NONE")] {
+            assert_eq!(
+                send(&plain, verify, "AB", trusted).await.unwrap().status(),
+                200
+            );
+        }
+        for verify in [None, Some("NONE"), Some("FAILED:expired")] {
+            let response = send(&bound, verify, "AB", trusted).await.unwrap();
+            assert_sender_error(response, 401, "SENDER_CONSTRAINT_MTLS_MISSING").await;
+        }
+        let mismatch = send(&bound, Some("SUCCESS"), "cd", trusted).await.unwrap();
+        assert_sender_error(mismatch, 401, "SENDER_CONSTRAINT_MTLS_MISMATCH").await;
+        let spoof = send(&bound, Some("SUCCESS"), "AB", "192.0.2.1:443")
+            .await
+            .unwrap();
+        assert_sender_error(spoof, 403, "MTLS_UNTRUSTED_PROXY").await;
+        assert_eq!(
+            send(&bound, Some("SUCCESS"), "AB", trusted)
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+    }
+
+    async fn assert_sender_error(response: Response, status: u16, error: &str) {
+        assert_eq!(response.status(), status);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"], error);
+    }
+
+    #[tokio::test]
+    async fn regression_mcp_tools_dpop_authorization() {
+        use crate::auth::jwt::tests::{cached_validator, mcp_test_mint};
+        use crate::auth::local_agent_token::tests::TestDpopKey;
+
+        let issuer = "https://issuer.example";
+        let mut state = crate::state::AppState::new(Default::default());
+        state.config.mcp_audience = Some("control-plane-api".into());
+        state.jwt_validator = Some(cached_validator(issuer).await);
+        let app = crate::build_router(state);
+        let key = TestDpopKey::generate();
+        let token = mcp_test_mint(issuer, serde_json::json!({"cnf":{"jkt":key.jkt}}));
+        let proof = key.sign_proof(
+            "POST",
+            "https://gw.example/mcp/tools/list",
+            "tools",
+            Some(&token),
+        );
+        let send = |token: &str, proof: Option<&str>| {
+            let mut req = Request::post("/mcp/tools/list")
+                .header("Host", "gw.example")
+                .header("Content-Type", "application/json")
+                .header("Authorization", format!("DPoP {token}"));
+            if let Some(value) = proof {
+                req = req.header("DPoP", value);
+            }
+            app.clone().oneshot(req.body(Body::from("{}")).unwrap())
+        };
+        let unbound = mcp_test_mint(issuer, serde_json::json!({}));
+        let unrelated = key.sign_proof(
+            "POST",
+            "https://gw.example/mcp/tools/list",
+            "unbound",
+            Some(&unbound),
+        );
+        for proof in [None, Some(unrelated.as_str())] {
+            assert_sender_error(
+                send(&unbound, proof).await.unwrap(),
+                401,
+                "SENDER_CONSTRAINT_DPOP_REQUIRED",
+            )
+            .await;
+        }
+        assert_sender_error(
+            send(&token, None).await.unwrap(),
+            401,
+            "SENDER_CONSTRAINT_DPOP_MISSING",
+        )
+        .await;
+        assert_sender_error(
+            send(&token, Some("invalid")).await.unwrap(),
+            401,
+            "SENDER_CONSTRAINT_DPOP_INVALID",
+        )
+        .await;
+        assert_eq!(send(&token, Some(&proof)).await.unwrap().status(), 200);
+        assert_sender_error(
+            send(&token, Some(&proof)).await.unwrap(),
+            401,
+            "SENDER_CONSTRAINT_DPOP_INVALID",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn regression_streamable_http_checks_dpop_once_per_request() {
+        use crate::auth::jwt::tests::{cached_validator, mcp_test_mint};
+        use crate::auth::local_agent_token::tests::TestDpopKey;
+        use serde_json::json;
+
+        let issuer = "https://issuer.example";
+        let mut state = crate::state::AppState::new(Default::default());
+        state.config.mcp_audience = Some("control-plane-api".into());
+        state.config.sender_constraint.enabled = true;
+        state.jwt_validator = Some(cached_validator(issuer).await);
+        let app = crate::build_router(state);
+        let key = TestDpopKey::generate();
+        let unbound = mcp_test_mint(issuer, json!({}));
+        let bound = mcp_test_mint(issuer, json!({"cnf":{"jkt":key.jkt}}));
+        let events = Request::get("/mcp/events")
+            .header("Host", "gw.example")
+            .header("Authorization", format!("DPoP {bound}"))
+            .header(
+                "DPoP",
+                key.sign_proof(
+                    "GET",
+                    "https://gw.example/mcp/events",
+                    "events",
+                    Some(&bound),
+                ),
+            )
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(app.clone().oneshot(events).await.unwrap().status(), 200);
+        for path in ["/mcp", "/mcp/sse"] {
+            let uri = format!("https://gw.example{path}");
+            let send = |token: &str, proof: &str| {
+                let req = Request::post(path)
+                    .header("Host", "gw.example")
+                    .header("Authorization", format!("dPoP {token}"))
+                    .header("DPoP", proof)
+                    .body(Body::from(r#"[{"jsonrpc":"2.0","method":"ping","id":1}]"#))
+                    .unwrap();
+                app.clone().oneshot(req)
+            };
+            let proof = key.sign_proof("POST", &uri, "unbound", Some(&unbound));
+            assert_eq!(send(&unbound, &proof).await.unwrap().status(), 401);
+            let proof = key.sign_proof("POST", &uri, path, Some(&bound));
+            assert_eq!(send(&bound, &proof).await.unwrap().status(), 200);
+            assert_eq!(send(&bound, &proof).await.unwrap().status(), 401);
+        }
+    }
+
     fn build_app(config: SenderConstraintConfig) -> Router {
         Router::new()
             .route("/api/v1/data", get(|| async { "ok" }))
             .route("/health", get(|| async { "ok" }))
             .layer(axum::middleware::from_fn(move |req, next| {
                 let c = config.clone();
-                sender_constraint_middleware(c, req, next)
+                sender_constraint_middleware(c, Default::default(), req, next)
             }))
     }
 
@@ -610,7 +960,12 @@ mod tests {
             Router::new()
                 .fallback(|| async { StatusCode::OK })
                 .layer(axum::middleware::from_fn(|req, next| {
-                    sender_constraint_middleware(enabled_config(true, false), req, next)
+                    sender_constraint_middleware(
+                        enabled_config(true, false),
+                        Default::default(),
+                        req,
+                        next,
+                    )
                 }));
         let get = |uri: &'static str| {
             let request = Request::get(uri)
@@ -679,7 +1034,7 @@ mod tests {
                 move |mut req: Request<Body>, next: axum::middleware::Next| {
                     req.extensions_mut().insert(user.clone());
                     let c = config.clone();
-                    sender_constraint_middleware(c, req, next)
+                    sender_constraint_middleware(c, Default::default(), req, next)
                 },
             ));
 
@@ -702,7 +1057,7 @@ mod tests {
                 move |mut req: Request<Body>, next: axum::middleware::Next| {
                     req.extensions_mut().insert(user.clone());
                     let c = config.clone();
-                    sender_constraint_middleware(c, req, next)
+                    sender_constraint_middleware(c, Default::default(), req, next)
                 },
             ));
 

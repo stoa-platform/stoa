@@ -282,11 +282,16 @@ pub fn build_router(state: AppState) -> Router {
 
             let edge_policies = |routes: Router<AppState>, authenticated: bool| {
                 let sender = |routes: Router<AppState>| {
-                    if state.config.sender_constraint.enabled {
+                    if authenticated || state.config.sender_constraint.enabled {
+                        let verifier = state
+                            .jwt_validator
+                            .as_ref()
+                            .map(|jwt| jwt.sender.clone())
+                            .unwrap_or_default();
                         let sc_config = state.config.sender_constraint.clone();
                         routes.layer(axum::middleware::from_fn(move |request, next| {
                             let config = sc_config.clone();
-                            sender_constraint_middleware(config, request, next)
+                            sender_constraint_middleware(config, verifier.clone(), request, next)
                         }))
                     } else {
                         routes

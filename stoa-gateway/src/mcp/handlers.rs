@@ -12,7 +12,7 @@ use axum::{
     extract::State,
     http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use tracing::instrument::WithSubscriber;
 use tracing::{debug, error, instrument, warn, Instrument};
 
+use crate::auth::sender_constraint::VerifiedSender;
 use crate::auth::strong_auth::{filter_admin_scope, validate_privileged_claims};
 use crate::config::Config;
 use crate::control_plane::{
@@ -499,25 +500,65 @@ pub(super) async fn extract_auth_context(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<AuthContext, AuthError> {
-    let (claims, token) = crate::auth::tenant::request_mcp_identity(state, headers)
-        .await
-        .map_err(|error| {
-            let status = if error.error == "forbidden" {
-                StatusCode::FORBIDDEN
-            } else {
-                StatusCode::UNAUTHORIZED
-            };
-            let message = match error.message.as_str() {
-                "tenant_required" | "A tenant claim is required" => "A tenant claim is required",
-                "A subject claim is required" => "A subject claim is required",
-                "JWT validation unavailable" => "JWT authentication is unavailable",
-                "Authentication required" => "Authentication required",
-                _ if error.error == "forbidden" => "Tenant validation failed",
-                _ => "Invalid token",
-            };
-            (status, message)
-        })?;
-    let tenant = crate::auth::tenant::require_tenant(&claims)
+    auth_context_from_identity(
+        state,
+        crate::auth::tenant::request_mcp_identity(state, headers).await,
+    )
+}
+
+pub(super) fn auth_context_from_identity(
+    state: &AppState,
+    identity: Result<(crate::auth::claims::Claims, String), crate::auth::middleware::AuthError>,
+) -> Result<AuthContext, AuthError> {
+    let (claims, token) = identity.map_err(|error| {
+        let status = if error.error == "forbidden" {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::UNAUTHORIZED
+        };
+        let message = match error.message.as_str() {
+            "tenant_required" | "A tenant claim is required" => "A tenant claim is required",
+            "A subject claim is required" => "A subject claim is required",
+            "JWT validation unavailable" => "JWT authentication is unavailable",
+            "Authentication required" => "Authentication required",
+            _ if error.error == "forbidden" => "Tenant validation failed",
+            _ => "Invalid token",
+        };
+        (status, message)
+    })?;
+    auth_context_from_claims(state, &claims, &token)
+}
+
+async fn tool_auth_context(
+    state: &AppState,
+    headers: &HeaderMap,
+    sender: Option<Extension<VerifiedSender>>,
+) -> Result<AuthContext, AuthError> {
+    let Some(Extension(sender)) = sender else {
+        return extract_auth_context(state, headers).await;
+    };
+    verified_tool_auth_context(state, sender)
+}
+
+fn verified_tool_auth_context(
+    state: &AppState,
+    sender: VerifiedSender,
+) -> Result<AuthContext, AuthError> {
+    let user = sender.into_user();
+    if user.claims.sub.trim().is_empty() {
+        return Err((StatusCode::UNAUTHORIZED, "A subject claim is required"));
+    }
+    crate::auth::tenant::check_federation_claims(state, &user.claims)
+        .map_err(|_| (StatusCode::FORBIDDEN, "Tenant validation failed"))?;
+    auth_context_from_claims(state, &user.claims, &user.raw_token)
+}
+
+fn auth_context_from_claims(
+    state: &AppState,
+    claims: &crate::auth::claims::Claims,
+    token: &str,
+) -> Result<AuthContext, AuthError> {
+    let tenant = crate::auth::tenant::require_tenant(claims)
         .map_err(|_| (StatusCode::FORBIDDEN, "A tenant claim is required"))?;
     let roles = claims
         .realm_roles()
@@ -541,7 +582,7 @@ pub(super) async fn extract_auth_context(
             .mcp_forward_user_token
             .then(|| token.to_string())
             .filter(|t| !t.is_empty()),
-        admin_authorization: validate_privileged_claims(&state.config, &claims),
+        admin_authorization: validate_privileged_claims(&state.config, claims),
         sub_account_id: claims.sub_account_id.clone(),
         master_account_id: claims.master_account_id.clone(),
         consumer_id: claims.azp.clone().unwrap_or_else(|| "unknown".to_string()),
@@ -641,7 +682,7 @@ pub enum InvokeMessage {
 /// Used by demo scripts and simple HTTP clients (non-SSE).
 #[instrument(
     name = "mcp.v1.tools.list",
-    skip(state, headers),
+    skip(state, sender, headers),
     fields(
         otel.kind = "server",
         tenant_id = tracing::field::Empty,
@@ -650,9 +691,10 @@ pub enum InvokeMessage {
 )]
 pub async fn mcp_rest_tools_list(
     State(state): State<AppState>,
+    sender: Option<Extension<VerifiedSender>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let auth = match extract_auth_context(&state, &headers).await {
+    let auth = match tool_auth_context(&state, &headers, sender).await {
         Ok(auth) => auth,
         Err(error) => return auth_failure(error),
     };
@@ -690,7 +732,7 @@ pub async fn mcp_rest_tools_list(
 /// same execution pipeline as POST /mcp/tools/call (auth, OPA, metering).
 #[instrument(
     name = "mcp.v1.tools.invoke",
-    skip(state, headers, request),
+    skip(state, sender, headers, request),
     fields(
         otel.kind = "server",
         tenant_id = tracing::field::Empty,
@@ -700,6 +742,7 @@ pub async fn mcp_rest_tools_list(
 )]
 pub async fn mcp_rest_tools_invoke(
     State(state): State<AppState>,
+    sender: Option<Extension<VerifiedSender>>,
     headers: HeaderMap,
     Json(request): Json<InvokeMessage>,
 ) -> impl IntoResponse {
@@ -710,7 +753,7 @@ pub async fn mcp_rest_tools_invoke(
             id,
             result,
         } => {
-            let auth = match extract_auth_context(&state, &headers).await {
+            let auth = match tool_auth_context(&state, &headers, sender).await {
                 Ok(auth) => auth,
                 Err(error) => return auth_failure(error),
             };
@@ -729,13 +772,13 @@ pub async fn mcp_rest_tools_invoke(
         name: request.tool,
         arguments: request.arguments,
     };
-    mcp_tools_call(State(state), headers, Json(call_request)).await
+    mcp_tools_call(State(state), sender, headers, Json(call_request)).await
 }
 
 /// POST /mcp/tools/list - List available tools
 #[instrument(
     name = "mcp.tools.list",
-    skip(state, headers, _request),
+    skip(state, sender, headers, _request),
     fields(
         otel.kind = "server",
         tenant_id = tracing::field::Empty,
@@ -744,10 +787,11 @@ pub async fn mcp_rest_tools_invoke(
 )]
 pub async fn mcp_tools_list(
     State(state): State<AppState>,
+    sender: Option<Extension<VerifiedSender>>,
     headers: HeaderMap,
     Json(_request): Json<ToolsListRequest>,
 ) -> impl IntoResponse {
-    let auth = match extract_auth_context(&state, &headers).await {
+    let auth = match tool_auth_context(&state, &headers, sender).await {
         Ok(auth) => auth,
         Err(error) => return auth_failure(error),
     };
@@ -924,10 +968,18 @@ fn with_rate_limit_headers(
 /// 6. Token optimization (Phase 4)
 pub async fn mcp_tools_call(
     State(state): State<AppState>,
+    sender: Option<Extension<VerifiedSender>>,
     headers: HeaderMap,
     Json(request): Json<ToolsCallRequest>,
 ) -> Response {
-    mcp_tools_call_with_auth(state, headers, request, None).await
+    let auth = match sender
+        .map(|Extension(s)| verified_tool_auth_context(&state, s))
+        .transpose()
+    {
+        Ok(auth) => auth,
+        Err(error) => return auth_failure(error),
+    };
+    mcp_tools_call_with_auth(state, headers, request, auth).await
 }
 
 pub(super) fn request_id(headers: &HeaderMap) -> String {

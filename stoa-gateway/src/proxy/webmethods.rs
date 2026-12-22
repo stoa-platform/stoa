@@ -27,8 +27,9 @@ impl WebMethodsProxy {
     ///
     /// # Arguments
     /// * `base_url` - Base URL of the webMethods gateway (e.g., "https://vps-wm.gostoa.dev")
-    pub fn new(base_url: String) -> Self {
-        let client = reqwest::Client::builder()
+    pub fn new(base_url: String, tls: &super::upstream_tls::UpstreamTls) -> Self {
+        let client = tls
+            .builder()
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(5))
             .build()
@@ -197,7 +198,8 @@ mod tests {
 
     #[test]
     fn test_proxy_creation() {
-        let proxy = WebMethodsProxy::new("https://vps-wm.gostoa.dev".to_string());
+        let proxy =
+            WebMethodsProxy::new("https://vps-wm.gostoa.dev".to_string(), &Default::default());
         assert_eq!(proxy.base_url, "https://vps-wm.gostoa.dev");
     }
 }

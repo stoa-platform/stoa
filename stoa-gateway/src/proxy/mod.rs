@@ -11,6 +11,7 @@ pub mod outbound_policy;
 #[cfg(feature = "pingora")]
 pub mod pingora_pool;
 pub mod pool_metrics;
+pub(crate) mod upstream_tls;
 mod webmethods;
 
 pub use api_proxy::ApiProxyRegistry;

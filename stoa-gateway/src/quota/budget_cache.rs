@@ -58,10 +58,10 @@ pub struct BudgetCache {
 impl BudgetCache {
     /// Create a new budget cache.
     pub fn new(config: BudgetCacheConfig) -> Self {
-        let http_client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(5))
-            .build()
-            .unwrap_or_default();
+        Self::with_client(config, reqwest::Client::new())
+    }
+
+    pub(crate) fn with_client(config: BudgetCacheConfig, http_client: reqwest::Client) -> Self {
         Self {
             states: Arc::new(RwLock::new(HashMap::new())),
             config,
@@ -172,7 +172,7 @@ impl BudgetCache {
                 dept_id,
             );
 
-            let mut request = self.http_client.get(&url);
+            let mut request = self.http_client.get(&url).timeout(Duration::from_secs(5));
             if let Some(ref key) = self.config.gateway_key {
                 request = request.header("X-Gateway-Key", key.as_str());
             }

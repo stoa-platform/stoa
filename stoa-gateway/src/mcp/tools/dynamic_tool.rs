@@ -282,7 +282,7 @@ impl DynamicTool {
         }
         let oauth_result = match self.outbound_policy.as_deref() {
             Some(policy) => store.get_oauth2_token_guarded(&key, policy).await,
-            None => store.get_oauth2_token(&key, &self.client).await,
+            None => store.get_oauth2_token(&key).await,
         };
         match oauth_result {
             Ok(token) => Ok(Some((

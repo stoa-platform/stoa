@@ -1174,6 +1174,7 @@ mod tests {
 
             let response = mcp_tools_list(
                 State(state.clone()),
+                None,
                 HeaderMap::new(),
                 Json(ToolsListRequest {}),
             )
@@ -1194,6 +1195,7 @@ mod tests {
                 };
                 let response = mcp_tools_call(
                     State(state.clone()),
+                    None,
                     HeaderMap::new(),
                     Json(ToolsCallRequest {
                         name: name.into(),

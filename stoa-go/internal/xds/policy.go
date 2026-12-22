@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -75,9 +76,20 @@ func hundred() *core.RuntimeFractionalPercent {
 	return &core.RuntimeFractionalPercent{DefaultValue: &typepb.FractionalPercent{Numerator: 100, Denominator: typepb.FractionalPercent_HUNDRED}}
 }
 
+func canonicalPolicies(policies []Policy) []Policy {
+	out := append([]Policy(nil), policies...)
+	slices.SortFunc(out, func(a, b Policy) int {
+		if a.ID != b.ID {
+			return strings.Compare(a.ID, b.ID)
+		}
+		return strings.Compare(a.Type, b.Type)
+	})
+	return out
+}
+
 // PolicyConfigs emits one configuration per filter, never an implicit merge.
 func PolicyConfigs(policies []Policy) (map[string]*anypb.Any, error) {
-	return policyConfigs(policies, "", nil)
+	return policyConfigs(canonicalPolicies(policies), "", nil)
 }
 
 // Local JWT verification spans LDS (public keys) and RDS (route requirement).
@@ -95,7 +107,10 @@ func policyConfigs(policies []Policy, routeID string, cfg *authn.JwtAuthenticati
 			}
 			cfg.Providers[routeID] = provider
 			cfg.RequirementMap[routeID] = &authn.JwtRequirement{RequiresType: &authn.JwtRequirement_ProviderName{ProviderName: routeID}}
-			result[jwtFilter] = typed(&authn.PerRouteConfig{RequirementSpecifier: &authn.PerRouteConfig_RequirementName{RequirementName: routeID}})
+			result[jwtFilter], err = pack(&authn.PerRouteConfig{RequirementSpecifier: &authn.PerRouteConfig_RequirementName{RequirementName: routeID}})
+			if err != nil {
+				return nil, err
+			}
 			continue
 		}
 		name, config, err := translatePolicy(p)
@@ -144,7 +159,8 @@ func translatePolicy(p Policy) (string, *anypb.Any, error) {
 		if err = cfg.ValidateAll(); err != nil {
 			return "", nil, fmt.Errorf("invalid CORS projection")
 		}
-		return corsFilter, typed(cfg), nil
+		config, err := pack(cfg)
+		return corsFilter, config, err
 	case "rate_limit":
 		if c.Requests == 0 || c.Requests > math.MaxUint32 || c.Interval == 0 || c.Interval > uint64(math.MaxInt64/int64(time.Second)) {
 			return "", nil, fmt.Errorf("rate limit exceeds Envoy bounds")
@@ -153,7 +169,8 @@ func translatePolicy(p Policy) (string, *anypb.Any, error) {
 		if err = cfg.ValidateAll(); err != nil {
 			return "", nil, fmt.Errorf("invalid rate limit projection")
 		}
-		return limitFilter, typed(cfg), nil
+		config, err := pack(cfg)
+		return limitFilter, config, err
 	case "ip_filter":
 		action := rbacconfig.RBAC_ALLOW
 		if strings.EqualFold(c.Mode, "deny") {
@@ -185,7 +202,8 @@ func translatePolicy(p Policy) (string, *anypb.Any, error) {
 		if err = cfg.ValidateAll(); err != nil {
 			return "", nil, fmt.Errorf("invalid address filter projection")
 		}
-		return rbacFilter, typed(cfg), nil
+		config, err := pack(cfg)
+		return rbacFilter, config, err
 	}
 	return "", nil, fmt.Errorf("unsupported Envoy policy")
 }

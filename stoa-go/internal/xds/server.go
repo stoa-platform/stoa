@@ -3,6 +3,7 @@ package xds
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,30 +26,65 @@ var snapshotTypes = []string{resource.ClusterType, resource.ListenerType, resour
 type receipt struct {
 	version, nonce string
 	result         *acknowledgement
+	handled        bool
 }
 
 type acknowledgement struct {
-	types map[string]bool
-	err   error
+	order        uint64
+	cacheVersion string
+	types        map[string]bool
+	err          error
+}
+
+func (a *acknowledgement) complete() bool {
+	for _, kind := range snapshotTypes {
+		if !a.types[kind] {
+			return false
+		}
+	}
+	return a.err == nil
+}
+
+// Keep resources only for the current and last healthy publications.
+// Older results and outstanding receipts retain just the acknowledgement.
+type publication struct {
+	version  string
+	snapshot *cache.Snapshot
+	result   *acknowledgement
+}
+
+// The SotW cache wakes a watch only on a version change. Give it a distinct
+// version per attempt, even on a retry. ADS clients only see the content hash.
+type attemptSnapshot struct {
+	*cache.Snapshot
+	cacheVersion string
+}
+
+func (a *attemptSnapshot) GetVersion(kind resource.Type) string {
+	if a.Snapshot.GetVersion(kind) == "" {
+		return ""
+	}
+	return a.cacheVersion
 }
 
 // Server serves SotW ADS for one verified node. Delta ADS is unsupported.
 // Close stops the supplied gRPC server as well as the snapshot server.
 type Server struct {
 	discovery.UnimplementedAggregatedDiscoveryServiceServer
-	config   Config
-	identity Identity
-	grpc     *grpc.Server
-	ads      server.Server
-	cache    cache.SnapshotCache
-	cancel   context.CancelFunc
-	mu       sync.Mutex
-	sent     map[int64]map[string]receipt
-	current  string
-	results  map[string]*acknowledgement
-	changed  chan struct{}
-	closed   bool
-	done     chan struct{}
+	config           Config
+	identity         Identity
+	grpc             *grpc.Server
+	ads              server.Server
+	cache            cache.SnapshotCache
+	cancel           context.CancelFunc
+	mu               sync.Mutex
+	sent             map[int64]map[string]receipt
+	sequence         uint64
+	current, healthy publication
+	results          map[string]*acknowledgement
+	changed          chan struct{}
+	closed           bool
+	done             chan struct{}
 }
 
 // NewServer registers ADS on g, or creates a gRPC server if g is nil.
@@ -67,45 +103,70 @@ func NewServer(config Config, g *grpc.Server, identity Identity) (*Server, error
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{config: c, identity: identity, grpc: g, cancel: cancel, cache: cache.NewSnapshotCache(true, cache.IDHash{}, nil), sent: map[int64]map[string]receipt{}, results: map[string]*acknowledgement{}, changed: make(chan struct{}), done: make(chan struct{})}
 	s.ads = server.NewServer(ctx, s.cache, server.CallbackFuncs{
-		StreamClosedFunc: func(id int64, _ *core.Node) { s.mu.Lock(); delete(s.sent, id); s.mu.Unlock() },
-		StreamResponseFunc: func(_ context.Context, id int64, _ *discovery.DiscoveryRequest, r *discovery.DiscoveryResponse) {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if s.sent[id] == nil {
-				s.sent[id] = map[string]receipt{}
-			}
-			s.sent[id][r.TypeUrl] = receipt{version: r.VersionInfo, nonce: r.Nonce, result: s.results[r.VersionInfo]}
-		},
-		StreamRequestFunc: func(id int64, r *discovery.DiscoveryRequest) error {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if s.closed {
-				return nil
-			}
-			sent, ok := s.sent[id][r.TypeUrl]
-			if !ok || r.ResponseNonce == "" || sent.nonce != r.ResponseNonce {
-				return nil
-			}
-			result := s.results[sent.version]
-			// A delayed reply belongs to the publication that sent this nonce.
-			if result == nil || result != sent.result {
-				return nil
-			}
-			// Count validated node replies here, once regardless of how many callers use WaitAck.
-			if r.ErrorDetail != nil {
-				responsesTotal.WithLabelValues(metricTypeURL(r.TypeUrl), "nack").Inc()
-				result.err = fmt.Errorf("xDS NACK for %s: %s", r.TypeUrl, r.ErrorDetail.Message)
-			} else if r.VersionInfo == sent.version {
-				responsesTotal.WithLabelValues(metricTypeURL(r.TypeUrl), "ack").Inc()
-				result.types[r.TypeUrl] = true
-			}
-			close(s.changed)
-			s.changed = make(chan struct{})
-			return nil
-		},
+		StreamClosedFunc:   func(id int64, _ *core.Node) { s.mu.Lock(); delete(s.sent, id); s.mu.Unlock() },
+		StreamResponseFunc: s.recordResponse,
+		StreamRequestFunc:  s.recordReply,
 	})
 	discovery.RegisterAggregatedDiscoveryServiceServer(g, s)
 	return s, nil
+}
+
+func (s *Server) recordResponse(_ context.Context, id int64, _ *discovery.DiscoveryRequest, r *discovery.DiscoveryResponse) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cacheVersion := r.VersionInfo
+	version, _, ok := strings.Cut(cacheVersion, "/")
+	if !ok {
+		return
+	}
+	r.VersionInfo = version
+	if s.sent[id] == nil {
+		s.sent[id] = map[string]receipt{}
+	}
+	// An older response can still be queued when the same content is retried.
+	result := s.results[version]
+	if result == nil || result.cacheVersion != cacheVersion {
+		delete(s.sent[id], r.TypeUrl)
+		return
+	}
+	s.sent[id][r.TypeUrl] = receipt{version: version, nonce: r.Nonce, result: result}
+}
+
+func (s *Server) recordReply(id int64, r *discovery.DiscoveryRequest) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sent, ok := s.sent[id][r.TypeUrl]
+	if s.closed || !ok || r.ResponseNonce == "" || r.ResponseNonce != sent.nonce {
+		return nil
+	}
+	result := sent.result
+	if result != s.results[sent.version] || (r.ErrorDetail == nil && r.VersionInfo != sent.version) {
+		return nil
+	}
+	// This request doubles as the next cache watch. After a NACK Envoy
+	// reports its last accepted version, which would replay the rejected
+	// snapshot immediately. Wait for the next publication instead.
+	r.VersionInfo = result.cacheVersion
+	if sent.handled {
+		return nil
+	}
+	sent.handled = true
+	s.sent[id][r.TypeUrl] = sent
+	if r.ErrorDetail != nil {
+		responsesTotal.WithLabelValues(metricTypeURL(r.TypeUrl), "nack").Inc()
+		if result.err == nil {
+			result.err = fmt.Errorf("xDS NACK for %s version %s: %s", r.TypeUrl, sent.version, r.ErrorDetail.Message)
+		}
+	} else {
+		responsesTotal.WithLabelValues(metricTypeURL(r.TypeUrl), "ack").Inc()
+		result.types[r.TypeUrl] = true
+		if result == s.current.result && result.complete() && (s.healthy.result == nil || result.order > s.healthy.result.order) {
+			s.healthy = s.current
+		}
+	}
+	close(s.changed)
+	s.changed = make(chan struct{})
+	return nil
 }
 
 // GRPCServer returns the server to serve on a caller-owned listener.
@@ -167,15 +228,34 @@ func (s *Server) Update(ctx context.Context, routes []Route) (string, error) {
 	if err = ctx.Err(); err != nil {
 		return "", err
 	}
-	// Versions identify content. Restoring a previous snapshot or retrying a
-	// NACK needs fresh receipts. An unchanged snapshot triggers no new response.
-	if result := s.results[version]; result == nil || version != s.current || result.err != nil {
-		s.results[version] = &acknowledgement{types: map[string]bool{}}
+	if s.current.version == version && s.current.result.err == nil {
+		return version, nil
 	}
-	if err = s.cache.SetSnapshot(ctx, s.config.NodeID, snapshot); err != nil {
+	s.sequence++
+	result := &acknowledgement{
+		types:        map[string]bool{},
+		order:        s.sequence,
+		cacheVersion: fmt.Sprintf("%s/%d", version, s.sequence),
+	}
+	candidate := &attemptSnapshot{snapshot, result.cacheVersion}
+	node := s.config.NodeID
+	if err = s.cache.SetSnapshot(ctx, node, candidate); err != nil {
+		// go-control-plane installs the entry before notifying watches.
+		// A canceled notification can therefore leave the failed entry live.
+		if installed, _ := s.cache.GetSnapshot(node); installed == candidate {
+			if s.current.snapshot == nil {
+				s.cache.ClearSnapshot(node)
+			} else {
+				previous := &attemptSnapshot{s.current.snapshot, s.current.result.cacheVersion}
+				if restoreErr := s.cache.SetSnapshot(context.WithoutCancel(ctx), node, previous); restoreErr != nil {
+					return "", fmt.Errorf("publish: %w, restore previous snapshot: %w", err, restoreErr)
+				}
+			}
+		}
 		return "", err
 	}
-	s.current = version
+	s.results[version] = result
+	s.current = publication{version, snapshot, result}
 	return version, nil
 }
 
@@ -187,9 +267,10 @@ func (s *Server) WaitAck(ctx context.Context, version string, timeout time.Durat
 	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
+	s.mu.Lock()
+	// Pin this attempt across wake-ups, even if a retry reuses its hash.
+	result := s.results[version]
 	for {
-		s.mu.Lock()
-		result := s.results[version]
 		if s.closed {
 			s.mu.Unlock()
 			return fmt.Errorf("server closed")
@@ -198,25 +279,20 @@ func (s *Server) WaitAck(ctx context.Context, version string, timeout time.Durat
 			s.mu.Unlock()
 			return fmt.Errorf("unknown version")
 		}
-		err := result.err
-		done := true
-		for _, kind := range snapshotTypes {
-			done = done && result.types[kind]
+		if result.err != nil || result.complete() {
+			err := result.err
+			s.mu.Unlock()
+			return err
 		}
 		changed := s.changed
 		s.mu.Unlock()
-		if err != nil {
-			return err
-		}
-		if done {
-			return nil
-		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timer.C:
 			return context.DeadlineExceeded
 		case <-changed:
+			s.mu.Lock()
 		}
 	}
 }
@@ -228,7 +304,7 @@ func (s *Server) Done() <-chan struct{} { return s.done }
 func (s *Server) HasSnapshot() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return !s.closed && s.current != ""
+	return !s.closed && s.current.snapshot != nil
 }
 
 // Close terminates active streams and wakes acknowledgement waiters.

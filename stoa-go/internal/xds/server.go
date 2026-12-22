@@ -20,6 +20,8 @@ import (
 // Implementations must never derive identity from client discovery messages.
 type Identity func(context.Context) (string, error)
 
+var snapshotTypes = []string{resource.ClusterType, resource.ListenerType, resource.RouteType}
+
 type receipt struct{ version, nonce string }
 type acknowledgement struct {
 	types map[string]bool
@@ -79,9 +81,12 @@ func NewServer(config Config, g *grpc.Server, identity Identity) (*Server, error
 			if result == nil {
 				return nil
 			}
+			// Count validated node replies here, once regardless of how many callers use WaitAck.
 			if r.ErrorDetail != nil {
+				responsesTotal.WithLabelValues(metricTypeURL(r.TypeUrl), "nack").Inc()
 				result.err = fmt.Errorf("xDS NACK for %s: %s", r.TypeUrl, r.ErrorDetail.Message)
 			} else if r.VersionInfo == sent.version {
+				responsesTotal.WithLabelValues(metricTypeURL(r.TypeUrl), "ack").Inc()
 				result.types[r.TypeUrl] = true
 			}
 			close(s.changed)
@@ -131,11 +136,14 @@ func (v *verifiedStream) Recv() (*discovery.DiscoveryRequest, error) {
 
 // StreamAggregatedResources serves only requests associated with verified identity.
 func (s *Server) StreamAggregatedResources(stream discovery.AggregatedDiscoveryService_StreamAggregatedResourcesServer) error {
+	streamsActive.Inc()
+	defer streamsActive.Dec()
 	return s.ads.StreamAggregatedResources(&verifiedStream{stream, s})
 }
 
 // Update publishes a complete snapshot. Concurrent calls are serialized.
 func (s *Server) Update(ctx context.Context, routes []Route) (string, error) {
+	snapshotUpdatesTotal.Inc()
 	snapshot, err := BuildSnapshot(s.config, routes)
 	if err != nil {
 		return "", err
@@ -180,7 +188,10 @@ func (s *Server) WaitAck(ctx context.Context, version string, timeout time.Durat
 			return fmt.Errorf("unknown version")
 		}
 		err := result.err
-		done := result.types[resource.ClusterType] && result.types[resource.ListenerType] && result.types[resource.RouteType]
+		done := true
+		for _, kind := range snapshotTypes {
+			done = done && result.types[kind]
+		}
 		changed := s.changed
 		s.mu.Unlock()
 		if err != nil {

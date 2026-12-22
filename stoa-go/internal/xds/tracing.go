@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
@@ -14,6 +16,7 @@ import (
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	matcher "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
+	tracingv3 "github.com/envoyproxy/go-control-plane/envoy/type/tracing/v3"
 	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 )
 
@@ -38,6 +41,10 @@ func validCollectorHost(host, address string) bool {
 }
 
 func normalizeTracing(c Config) (Config, error) {
+	if !utf8.ValidString(c.TracingEnvironment) || utf8.RuneCountInString(c.TracingEnvironment) > 64 ||
+		strings.IndexFunc(c.TracingEnvironment, unicode.IsControl) >= 0 {
+		return c, fmt.Errorf("TracingEnvironment must be valid UTF-8 with at most 64 characters and no control characters")
+	}
 	if p := c.TracingSamplePercent; p != nil {
 		if math.IsNaN(*p) || *p < 0 || *p > 100 {
 			return c, fmt.Errorf("TracingSamplePercent must be a finite percentage in [0, 100]")
@@ -48,6 +55,7 @@ func normalizeTracing(c Config) (Config, error) {
 	if c.TracingAddress == "" {
 		c.TracingServiceName = ""
 		c.TracingSamplePercent = nil
+		c.TracingEnvironment = ""
 		return c, nil
 	}
 	host, rawPort, err := net.SplitHostPort(c.TracingAddress)
@@ -81,6 +89,14 @@ func buildTracing(c Config) (*cluster.Cluster, *hcm.HttpConnectionManager_Tracin
 	}
 	if c.TracingSamplePercent != nil {
 		tracing.RandomSampling = &typev3.Percent{Value: *c.TracingSamplePercent}
+	}
+	if c.TracingEnvironment != "" {
+		tracing.CustomTags = []*tracingv3.CustomTag{{
+			Tag: "deployment.environment",
+			Type: &tracingv3.CustomTag_Literal_{
+				Literal: &tracingv3.CustomTag_Literal{Value: c.TracingEnvironment},
+			},
+		}}
 	}
 	collector := grpcUpstream(collectorCluster, host, uint32(port))
 	collector.TransportSocket = collectorTransportSocket(host)

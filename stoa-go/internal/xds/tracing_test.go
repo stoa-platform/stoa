@@ -38,6 +38,7 @@ func TestRegressionCAB1977TracingDisabledByDefault(t *testing.T) {
 	ignored := config()
 	ignored.TracingServiceName = "ignored"
 	ignored.TracingSamplePercent = new(25.5)
+	ignored.TracingEnvironment = "ignored"
 	for _, c := range []Config{config(), ignored} {
 		s, manager := tracingSnapshot(t, c)
 		clusters := s.GetResources(resource.ClusterType)

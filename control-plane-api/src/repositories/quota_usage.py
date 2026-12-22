@@ -27,6 +27,44 @@ class QuotaUsageRepository:
         today = datetime.now(tz=UTC).date()
         return today.replace(day=1)
 
+    async def get_entitlement_usage(
+        self, tenant_id: str, consumer_ids: set[UUID], day: date
+    ) -> dict[UUID, tuple[int, int] | None]:
+        """Return daily and monthly counts. A missing row means zero, None means invalid data."""
+        if not consumer_ids:
+            return {}
+        month = day.replace(day=1)
+        # Rank before checking the monthly period so a corrupt latest row cannot
+        # silently fall back to an older cumulative count.
+        ranked = (
+            select(
+                QuotaUsage.consumer_id,
+                QuotaUsage.period_start_daily,
+                QuotaUsage.period_start_monthly,
+                QuotaUsage.request_count_daily,
+                QuotaUsage.request_count_monthly,
+                func.row_number()
+                .over(partition_by=QuotaUsage.consumer_id, order_by=QuotaUsage.period_start_daily.desc())
+                .label("position"),
+            )
+            .where(
+                QuotaUsage.tenant_id == tenant_id,
+                QuotaUsage.consumer_id.in_(consumer_ids),
+                QuotaUsage.period_start_daily.between(month, day),
+            )
+            .subquery()
+        )
+        rows = await self.session.execute(select(ranked).where(ranked.c.position == 1))
+        usage: dict[UUID, tuple[int, int] | None] = {}
+        for row in rows.all():
+            daily = row.request_count_daily if row.period_start_daily == day else 0
+            monthly = row.request_count_monthly
+            if row.period_start_monthly != month or daily < 0 or monthly < 0:
+                usage[row.consumer_id] = None
+            else:
+                usage[row.consumer_id] = (daily, monthly)
+        return usage
+
     async def get_or_create(
         self,
         consumer_id: UUID,

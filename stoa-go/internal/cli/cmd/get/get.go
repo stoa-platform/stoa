@@ -3,7 +3,13 @@
 package get
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -56,6 +62,7 @@ Examples:
 	cmd.AddCommand(newGetPlansCmd())
 	cmd.AddCommand(newGetWebhooksCmd())
 	cmd.AddCommand(newGetMCPServersCmd())
+	cmd.AddCommand(newGetTracesCmd())
 
 	return cmd
 }
@@ -827,4 +834,94 @@ func newGetMCPServersCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func newGetTracesCmd() *cobra.Command {
+	var limit int
+	var environment, source string
+	cmd := &cobra.Command{
+		Use:   "traces",
+		Short: "List recent pipeline traces",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if limit < 1 || limit > 200 {
+				return fmt.Errorf("--limit must be between 1 and 200")
+			}
+			if cmd.Flags().Changed("source") && source != "envoy" {
+				return fmt.Errorf("--source must be envoy")
+			}
+
+			c, err := cmdflags.NewClientForMode()
+			if err != nil {
+				return err
+			}
+			query := url.Values{"limit": {strconv.Itoa(limit)}}
+			if environment != "" {
+				query.Set("environment", environment)
+			}
+			if source != "" {
+				query.Set("source", source)
+			}
+			traces, err := listTraces(c, query)
+			if err != nil {
+				return fmt.Errorf("failed to list traces: %w", err)
+			}
+
+			printer := output.NewPrinter(output.ParseFormat(outputFormat))
+			switch printer.Format {
+			case output.FormatJSON:
+				return printer.PrintJSON(traces)
+			case output.FormatYAML:
+				return printer.PrintYAML(traces)
+			}
+			if len(traces) == 0 {
+				output.Info("No traces found.")
+				return nil
+			}
+
+			headers := []string{"ID", "STATUS", "ENVIRONMENT", "SOURCE", "CREATED"}
+			rows := make([][]string, 0, len(traces))
+			for _, trace := range traces {
+				field := func(key string) string {
+					value, _ := trace[key].(string)
+					return value
+				}
+				// The API filters by environment but may omit it from summaries.
+				rows = append(rows, []string{
+					field("id"), field("status"), cmp.Or(field("environment"), environment, "-"),
+					cmp.Or(field("trigger_source"), "-"), cmp.Or(field("created_at"), "-"),
+				})
+			}
+			printer.PrintTable(headers, rows)
+			return nil
+		},
+	}
+	cmd.Flags().IntVar(&limit, "limit", 50, "Maximum number of traces (1-200)")
+	cmd.Flags().StringVar(&environment, "environment", "", "Filter by environment")
+	cmd.Flags().StringVar(&source, "source", "", "Filter by trigger source (envoy)")
+	return cmd
+}
+
+func listTraces(c *client.Client, query url.Values) ([]map[string]any, error) {
+	resp, err := c.Do(http.MethodGet, "/v1/traces?"+query.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("API error (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var result struct {
+		Traces []map[string]any `json:"traces"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+	if result.Traces == nil {
+		return nil, fmt.Errorf("missing traces array in API response")
+	}
+	return result.Traces, nil
 }

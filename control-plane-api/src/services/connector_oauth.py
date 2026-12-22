@@ -108,7 +108,7 @@ class ConnectorOAuthService:
             # Cache the DCR client_id in the template for future authorizations
             template.oauth_client_id = client_id
             self.template_repo.session.add(template)
-            logger.info("DCR: registered client for '%s', client_id cached", template.slug)
+            logger.info("DCR: registered client for template %s, client_id cached", template.id)
 
         if not client_id:
             raise ConnectorOAuthError(
@@ -257,14 +257,14 @@ class ConnectorOAuthService:
             if vault_path:
                 server.credential_vault_path = vault_path
             else:
-                logger.warning("Vault unavailable — OAuth tokens not stored for connector '%s'", template.slug)
+                logger.warning("Vault unavailable — OAuth tokens not stored for server %s", server.id)
         except Exception as e:
-            logger.warning("Vault error — OAuth tokens not stored for connector '%s': %s", template.slug, e)
+            logger.warning("Vault store failed for server %s: %s", server.id, type(e).__name__)
 
         server = await self.server_repo.create(server)
 
         logger.info(
-            f"Connected connector '{template.slug}' as server '{server.name}'",
+            f"Connected connector {template.id}",
             extra={"server_id": str(server.id), "user_id": user_id},
         )
 
@@ -325,11 +325,11 @@ class ConnectorOAuthService:
                     target_vault_path = await vault.store_credential(target_server_id, source_creds)
             except Exception as e:
                 logger.warning(
-                    "Failed to clone Vault credentials for promote '%s' %s→%s: %s",
-                    template.slug,
+                    "Failed to clone Vault credentials for promotion of %s %s→%s: %s",
+                    template.id,
                     source_environment,
                     target_environment,
-                    e,
+                    type(e).__name__,
                 )
 
         if existing:
@@ -339,7 +339,7 @@ class ConnectorOAuthService:
             server = existing
             logger.info(
                 "Updated promoted connector '%s' in '%s'",
-                template.slug,
+                template.id,
                 target_environment,
                 extra={"server_id": str(server.id), "user_id": user_id},
             )
@@ -367,7 +367,7 @@ class ConnectorOAuthService:
             server = await self.server_repo.create(server)
             logger.info(
                 "Promoted connector '%s' from '%s' to '%s'",
-                template.slug,
+                template.id,
                 source_environment,
                 target_environment,
                 extra={"server_id": str(server.id), "user_id": user_id},
@@ -397,13 +397,13 @@ class ConnectorOAuthService:
                 vault = get_vault_client()
                 await vault.delete_credential(str(server.id))
             except Exception as e:
-                logger.warning(f"Failed to delete Vault credentials for connector '{template.slug}': {e}")
+                logger.warning("Failed to delete Vault credentials for server %s: %s", server_id, type(e).__name__)
 
         # Delete server (cascades to tools)
         await self.server_repo.delete(server)
 
         logger.info(
-            f"Disconnected connector '{template.slug}'",
+            f"Disconnected connector {template.id}",
             extra={"server_id": str(server_id)},
         )
 
@@ -476,10 +476,10 @@ class ConnectorOAuthService:
                 return response["data"]["data"]
             return {}
         except InvalidPath:
-            logger.debug("Provider credentials not found in Vault for '%s'", slug)
+            logger.debug("Provider credentials not found in Vault")
             return {}
         except Exception as e:
-            logger.warning("Failed to retrieve provider credentials for '%s': %s", slug, e)
+            logger.warning("Failed to retrieve provider credentials from Vault: %s", type(e).__name__)
             return {}
 
     async def _dynamic_client_registration(
@@ -512,12 +512,7 @@ class ConnectorOAuthService:
             )
 
         if response.status_code not in (200, 201):
-            logger.error(
-                "DCR failed at %s: %s %s",
-                registration_url,
-                response.status_code,
-                response.text[:300],
-            )
+            logger.error("DCR failed: HTTP %s", response.status_code)
             raise ConnectorOAuthError(
                 f"Dynamic client registration failed (HTTP {response.status_code})",
                 status_code=502,
@@ -528,11 +523,7 @@ class ConnectorOAuthService:
         if not client_id:
             raise ConnectorOAuthError("DCR response missing client_id", status_code=502)
 
-        logger.info(
-            "DCR success at %s: client_id=%s",
-            registration_url,
-            client_id[:12] + "...",
-        )
+        logger.info("DCR success: HTTP %s", response.status_code)
         return client_id
 
     async def _exchange_code_for_tokens(
@@ -581,10 +572,7 @@ class ConnectorOAuthService:
                 response = await client.post(token_url, data=data, headers=headers)
 
         if response.status_code != 200:
-            logger.error(
-                f"Token exchange failed: {response.status_code} {response.text[:200]}",
-                extra={"token_url": token_url},
-            )
+            logger.error("Token exchange failed: HTTP %s", response.status_code)
             raise ConnectorOAuthError(
                 f"Failed to exchange authorization code (HTTP {response.status_code})",
                 status_code=502,

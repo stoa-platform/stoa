@@ -240,10 +240,8 @@ async def create_subscription(
         # No e-mail address or credential identifier in logs: the subscription
         # id leads to the subscriber and the OAuth client.
         logger.info(
-            "Created subscription %s for app=%s api=%s subscriber=%s",
+            "Created subscription %s subscriber=%s",
             subscription.id,
-            request.application_name,
-            request.api_name,
             user.id,
         )
 
@@ -251,10 +249,10 @@ async def create_subscription(
         try:
             await emit_subscription_created(db, subscription)
         except Exception as e:
-            logger.warning(f"Failed to emit subscription.created webhook: {e}")
+            logger.warning(f"Failed to emit subscription.created webhook: {type(e).__name__}")
 
     except Exception as e:
-        logger.error(f"Failed to create subscription: {e}")
+        logger.error(f"Failed to create subscription: {type(e).__name__}")
         raise HTTPException(status_code=500, detail="Failed to create subscription")
 
     if should_auto_approve:
@@ -269,7 +267,7 @@ async def create_subscription(
             try:
                 await emit_subscription_approved(db, subscription)
             except Exception as e:
-                logger.warning(f"Failed to emit subscription.approved webhook: {e}")
+                logger.warning(f"Failed to emit subscription.approved webhook: {type(e).__name__}")
 
             correlation_id = str(uuid_mod.uuid4())
             auth_token = _extract_auth_token(raw_request)
@@ -296,13 +294,13 @@ async def create_subscription(
                     await record_demo_result(db, subscription, error="Demo provisioning result unavailable")
                 logger.warning("Provisioning failed for subscription %s (%s)", subscription.id, type(prov_err).__name__)
         except Exception as e:
-            logger.warning(f"Auto-approve failed, subscription stays PENDING: {e}")
+            logger.warning(f"Auto-approve failed, subscription stays PENDING: {type(e).__name__}")
     else:
         # Subscription requires approval — notify tenant admins
         try:
             asyncio.create_task(_notify_tenant_admins(db, subscription))
         except Exception as e:
-            logger.warning(f"Failed to schedule admin notification: {e}")
+            logger.warning(f"Failed to schedule admin notification: {type(e).__name__}")
 
     return SubscriptionResponse.model_validate(subscription)
 
@@ -338,7 +336,7 @@ async def _notify_tenant_admins(db: AsyncSession, subscription: Subscription) ->
                 f"Subscription {subscription.id} pending approval (no email sent)."
             )
     except Exception as e:
-        logger.warning(f"Failed to notify tenant admins for subscription {subscription.id}: {e}")
+        logger.warning("Failed to notify tenant admins for subscription %s: %s", subscription.id, type(e).__name__)
 
 
 @router.get("/my", response_model=SubscriptionListResponse)
@@ -500,7 +498,7 @@ async def rotate_api_key(
         )
 
         logger.info(
-            f"API key rotated for subscription {subscription_id} by {user.email}. "
+            f"API key rotated for subscription {subscription_id} by {user.id}. "
             f"Grace period: {request.grace_period_hours}h, expires at: {subscription.previous_key_expires_at}"
         )
 
@@ -517,13 +515,13 @@ async def rotate_api_key(
             )
         except Exception as e:
             # Log but don't fail the rotation if email fails
-            logger.warning(f"Failed to send key rotation email: {e}")
+            logger.warning(f"Failed to send key rotation email: {type(e).__name__}")
 
         # Emit webhook event (CAB-315)
         try:
             await emit_subscription_key_rotated(db, subscription, request.grace_period_hours)
         except Exception as e:
-            logger.warning(f"Failed to emit subscription.key_rotated webhook: {e}")
+            logger.warning(f"Failed to emit subscription.key_rotated webhook: {type(e).__name__}")
 
         return KeyRotationResponse(
             subscription_id=subscription.id,
@@ -535,7 +533,7 @@ async def rotate_api_key(
         )
 
     except Exception as e:
-        logger.error(f"Failed to rotate API key for subscription {subscription_id}: {e}")
+        logger.error(f"Failed to rotate API key for subscription {subscription_id}: {type(e).__name__}")
         raise HTTPException(status_code=500, detail="Failed to rotate API key")
 
 
@@ -649,7 +647,7 @@ async def extend_subscription_ttl(
     logger.info(
         f"TTL extended for subscription {subscription_id} by {request.extend_days}d "
         f"(count={subscription.ttl_extension_count}, total={subscription.ttl_total_extended_days}d) "
-        f"by {user.email}, reason: {request.reason}"
+        f"by {user.id}"
     )
 
     # Kafka event
@@ -669,7 +667,7 @@ async def extend_subscription_ttl(
             user_id=user.id,
         )
     except Exception as e:
-        logger.warning(f"Failed to emit resource-ttl-extended Kafka event: {e}")
+        logger.warning(f"Failed to emit resource-ttl-extended Kafka event: {type(e).__name__}")
 
     return TTLExtendResponse(
         id=subscription.id,
@@ -820,16 +818,13 @@ async def approve_subscription(
         actor_id=user.id,
     )
 
-    logger.info(
-        f"Subscription {subscription_id} approved by {user.email} "
-        f"for app={subscription.application_name} api={subscription.api_name}"
-    )
+    logger.info("Subscription %s approved by %s", subscription_id, user.id)
 
     # Emit webhook event (CAB-315)
     try:
         await emit_subscription_approved(db, subscription)
     except Exception as e:
-        logger.warning(f"Failed to emit subscription.approved webhook: {e}")
+        logger.warning(f"Failed to emit subscription.approved webhook: {type(e).__name__}")
 
     # Auto-provision gateway application (CAB-800)
     correlation_id = str(uuid_mod.uuid4())
@@ -877,7 +872,7 @@ async def revoke_subscription(
     try:
         await emit_subscription_revoked(db, subscription)
     except Exception as e:
-        logger.warning(f"Failed to emit subscription.revoked webhook: {e}")
+        logger.warning(f"Failed to emit subscription.revoked webhook: {type(e).__name__}")
 
     # Auto-deprovision gateway application (CAB-800)
     correlation_id = str(uuid_mod.uuid4())
@@ -1010,7 +1005,7 @@ async def reject_subscription(
     try:
         await emit_subscription_rejected(db, subscription)
     except Exception as e:
-        logger.warning(f"Failed to emit subscription.rejected webhook: {e}")
+        logger.warning(f"Failed to emit subscription.rejected webhook: {type(e).__name__}")
 
     return SubscriptionResponse.model_validate(subscription)
 
@@ -1064,7 +1059,7 @@ async def bulk_subscription_action(
                 try:
                     await emit_subscription_approved(db, subscription)
                 except Exception as e:
-                    logger.warning(f"Failed to emit webhook for {sub_id}: {e}")
+                    logger.warning(f"Failed to emit approved webhook for {sub_id}: {type(e).__name__}")
 
                 # Auto-provision gateway
                 correlation_id = str(uuid_mod.uuid4())
@@ -1081,11 +1076,11 @@ async def bulk_subscription_action(
                 try:
                     await emit_subscription_rejected(db, subscription)
                 except Exception as e:
-                    logger.warning(f"Failed to emit webhook for {sub_id}: {e}")
+                    logger.warning(f"Failed to emit rejected webhook for {sub_id}: {type(e).__name__}")
 
             succeeded += 1
         except Exception as e:
-            logger.error(f"Bulk action failed for {sub_id}: {e}")
+            logger.error(f"Bulk action failed for {sub_id}: {type(e).__name__}")
             failed.append(BulkActionFailure(id=sub_id, error=str(e)))
 
     return BulkActionResult(succeeded=succeeded, failed=failed)

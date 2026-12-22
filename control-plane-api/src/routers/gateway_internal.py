@@ -45,6 +45,9 @@ router = APIRouter(
     tags=["Gateway Internal"],
 )
 
+# Match the health worker's configurable timeout (three 30s heartbeats by default).
+STALE_REGISTRATION_SECONDS = settings.GATEWAY_HEARTBEAT_TIMEOUT_SECONDS
+
 _PROD_ENVIRONMENTS = {"prod", "production"}
 _PROD_WEBMETHODS_HOSTS = {
     "vps-wm.gostoa.dev",
@@ -196,6 +199,7 @@ class GatewayRegistration(BaseModel):
     mode: str = Field(..., description="Gateway runtime mode: edge_mcp, sidecar, proxy, shadow, connect")
     version: str = Field(..., description="Gateway software version (e.g., '0.1.0')")
     environment: str = Field(default="dev", description="Deployment environment")
+    deployment_id: str | None = Field(default=None, description="Stable deployment ID shared by HA replicas")
     capabilities: list[str] = Field(
         default_factory=list,
         description="Gateway capabilities: rest, mcp, sse, oidc, rate_limiting, ext_authz, metering",
@@ -461,6 +465,8 @@ async def register_gateway(
         "mode": normalized_mode,
         "hostname": payload.hostname,
     }
+    if payload.deployment_id is not None:
+        heartbeat_details["deployment_id"] = payload.deployment_id
     if payload.topology_proof:
         heartbeat_details["topology_proof"] = payload.topology_proof
 
@@ -559,31 +565,47 @@ async def register_gateway(
         )
         return instance
 
-    # 1b. Cancel-and-replace: soft-delete stale self_register entries with same
-    #     mode+env but different name (hostname changed after container recreation).
-    #     This prevents duplicate gateways in the Console UI.
-    stale_entries = await repo.find_self_registered_by_mode_env(
-        mode=normalized_mode,
-        environment=payload.environment,
-        exclude_name=instance_name,
-        target_gateway_type=normalized_topology.target_gateway_type,
-    )
-    for stale in stale_entries:
-        await repo.soft_delete(stale, deleted_by=f"replaced-by:{instance_name}")
-        logger.info(
-            "Gateway cancel-and-replace: soft-deleted stale entry id=%s, name=%s (replaced by %s)",
-            stale.id,
-            stale.name,
-            instance_name,
-        )
-
-    # 2. Check if ArgoCD reconciler already created an entry for this type+env.
-    #    Adopt it instead of creating a duplicate (Phase 4: ArgoCD as source of truth).
     argocd_entry = await repo.get_by_source_and_type(
         source="argocd",
         gateway_type=gateway_type,
         environment=payload.environment,
     )
+    if argocd_entry is not None and argocd_entry.tenant_id != payload.tenant_id:
+        logger.warning("Ignoring ArgoCD gateway entry due to tenant mismatch")
+        argocd_entry = None
+
+    candidates = await repo.find_self_registered_by_mode_env(
+        mode=normalized_mode,
+        environment=payload.environment,
+        tenant_id=payload.tenant_id,
+        exclude_name=instance_name,
+        target_gateway_type=normalized_topology.target_gateway_type,
+    )
+    cutoff = now - timedelta(seconds=STALE_REGISTRATION_SECONDS)
+    for peer in candidates:
+        last_check = peer.last_health_check
+        if last_check is None:
+            logger.info("Preserving gateway %s: unknown heartbeat age", peer.name)
+            continue
+        if last_check.tzinfo is None:
+            last_check = last_check.replace(tzinfo=UTC)
+        # Status may lag a heartbeat or timeout until the health worker runs.
+        if last_check >= cutoff:
+            logger.info("Preserving active gateway %s: last health check at %s", peer.name, last_check)
+            continue
+        # Legacy registrations (no ID) may only replace other legacy entries.
+        if (peer.health_details or {}).get("deployment_id") != payload.deployment_id:
+            logger.info("Preserving gateway %s: different deployment from %s", peer.name, instance_name)
+            continue
+        await repo.soft_delete(peer, deleted_by=f"replaced-by:{instance_name}")
+        logger.info(
+            "Gateway cancel-and-replace: soft-deleted stale entry id=%s, name=%s (replaced by %s)",
+            peer.id,
+            peer.name,
+            instance_name,
+        )
+
+    # 2. Adopt the ArgoCD entry instead of creating a duplicate.
     if argocd_entry:
         argocd_entry.version = payload.version
         argocd_entry.capabilities = payload.capabilities

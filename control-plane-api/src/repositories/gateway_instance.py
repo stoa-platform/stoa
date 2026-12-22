@@ -63,9 +63,7 @@ class GatewayInstanceRepository:
 
     async def get_by_name_including_deleted(self, name: str) -> GatewayInstance | None:
         """Get gateway instance by name, including soft-deleted entries."""
-        result = await self.session.execute(
-            select(GatewayInstance).where(GatewayInstance.name == name)
-        )
+        result = await self.session.execute(select(GatewayInstance).where(GatewayInstance.name == name))
         return result.scalar_one_or_none()
 
     async def get_by_source_and_type(
@@ -152,18 +150,20 @@ class GatewayInstanceRepository:
         self,
         mode: str,
         environment: str,
+        *,
+        tenant_id: str | None,
         exclude_name: str | None = None,
         target_gateway_type: str | None = None,
     ) -> list[GatewayInstance]:
-        """Find all self-registered gateways with the same runtime mode + environment.
+        """Lock self-registered peers in the same tenant (None means global only).
 
-        Used by the cancel-and-replace logic: when a gateway re-registers with
-        a new hostname (e.g. after container recreation), find the stale entries
-        to soft-delete so the Console doesn't show duplicates.
+        Skip peers being updated and read fresh state under the lock so a
+        heartbeat cannot commit between the freshness check and soft-delete.
         """
         query = select(GatewayInstance).where(
             GatewayInstance.mode == mode,
             GatewayInstance.environment.in_(deployment_environment_aliases(environment)),
+            GatewayInstance.tenant_id.is_(None) if tenant_id is None else GatewayInstance.tenant_id == tenant_id,
             GatewayInstance.source == "self_register",
             GatewayInstance.deleted_at.is_(None),
         )
@@ -171,6 +171,7 @@ class GatewayInstanceRepository:
             query = query.where(GatewayInstance.name != exclude_name)
         if target_gateway_type:
             query = query.where(GatewayInstance.target_gateway_type == target_gateway_type)
+        query = query.with_for_update(skip_locked=True).execution_options(populate_existing=True)
         result = await self.session.execute(query)
         return list(result.scalars().all())
 

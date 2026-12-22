@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.13](https://github.com/stoa-platform/stoa/compare/stoa-go-v0.3.12...stoa-go-v0.3.13) (2026-12-22)
+
+
+### Features
+
+* **xds:** add deployment.environment custom tag to Envoy OTel tracing (CAB-3295) ([8e68e81](https://github.com/stoa-platform/stoa/commit/8e68e810ab60cac7de76efd177b954b6d148bf3a))
+* **xds:** add deployment.environment custom tag to Envoy OTel tracing (CAB-3295) ([1609875](https://github.com/stoa-platform/stoa/commit/1609875043b49b2e50ba07e612390fc198ba0709))
+
+
+### Bug Fixes
+
+* address review findings (CAB-2314) ([99245be](https://github.com/stoa-platform/stoa/commit/99245befd0672243579fb179ac54dfb3bf26e5be))
+* address review findings (CAB-3297) ([0265e68](https://github.com/stoa-platform/stoa/commit/0265e68fa5c758f764eeaf8f1b55cea0b1c3aa61))
+* address review findings (CAB-3297) ([fe6c149](https://github.com/stoa-platform/stoa/commit/fe6c1496cf1da7ba1787c0f6fecf8c0ca7d75907))
+* address review findings (CAB-3299) ([858d242](https://github.com/stoa-platform/stoa/commit/858d242e7575738b8265a4df8a169d4366b39aa4))
+* address review findings (CAB-3299) ([eaaebaf](https://github.com/stoa-platform/stoa/commit/eaaebaf03631b4e1cb9c9515dd43330f03b4803a))
+
 ## [0.3.12](https://github.com/stoa-platform/stoa/compare/stoa-go-v0.3.11...stoa-go-v0.3.12) (2026-12-22)
 
 

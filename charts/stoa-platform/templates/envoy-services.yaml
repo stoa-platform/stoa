@@ -1,0 +1,46 @@
+{{- /*
+# Copyright 2026 STOA Platform Authors
+# SPDX-License-Identifier: Apache-2.0
+*/ -}}
+{{- $cfg := .Values.envoyConnect -}}
+{{- if $cfg.enabled }}
+{{- $name := include "stoa-platform.envoyConnect.name" . }}
+{{- $e := $cfg.envoy }}
+{{- range $suffix := list "" "-headless" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}{{ $suffix }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "stoa-platform.envoyConnect.labels" $ | nindent 4 }}
+spec:
+  {{- if $suffix }}
+  clusterIP: None
+  {{- else }}
+  type: {{ $cfg.service.type }}
+  {{- end }}
+  selector:
+    {{- include "stoa-platform.envoyConnect.selector" $ | nindent 4 }}
+  ports:
+    - name: ingress
+      port: {{ ternary $e.ingressPort $cfg.service.port (ne $suffix "") }}
+      targetPort: {{ $e.ingressPort }}
+{{- end }}
+{{- if $cfg.pdb.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "stoa-platform.envoyConnect.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ $cfg.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "stoa-platform.envoyConnect.selector" . | nindent 6 }}
+{{- end }}
+{{- end }}

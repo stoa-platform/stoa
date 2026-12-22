@@ -1,0 +1,63 @@
+{{- /*
+# Copyright 2026 STOA Platform Authors
+# SPDX-License-Identifier: Apache-2.0
+*/ -}}
+{{- $cfg := .Values.envoyConnect -}}
+{{- if $cfg.enabled }}
+{{- $name := include "stoa-platform.envoyConnect.name" . }}
+{{- $e := $cfg.envoy }}
+{{- $c := $cfg.connect }}
+{{- if $cfg.metricsService.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    stoa.io/observability-target: envoy-connect
+    {{- include "stoa-platform.envoyConnect.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "stoa-platform.envoyConnect.selector" . | nindent 4 }}
+  ports:
+    - name: connect-metrics
+      port: {{ $c.metricsPort }}
+      targetPort: connect-metrics
+    - name: envoy-metrics
+      port: {{ $e.metricsPort }}
+      targetPort: envoy-metrics
+{{- end }}
+{{- if $cfg.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "stoa-platform.envoyConnect.labels" . | nindent 4 }}
+    prometheus: kube-prometheus-stack
+    release: kube-prometheus-stack
+spec:
+  selector:
+    matchLabels:
+      {{- include "stoa-platform.envoyConnect.selector" . | nindent 6 }}
+      stoa.io/observability-target: envoy-connect
+  endpoints:
+    {{- range $port, $path := dict "connect-metrics" "/metrics" "envoy-metrics" "/stats/prometheus" }}
+    - port: {{ $port }}
+      path: {{ $path }}
+      interval: {{ $cfg.serviceMonitor.interval }}
+      scrapeTimeout: {{ $cfg.serviceMonitor.scrapeTimeout }}
+      metricRelabelings:
+        - targetLabel: cluster
+          replacement: {{ include "stoa-platform.clusterName" (dict "root" $ "value" $cfg.serviceMonitor.clusterName) | quote }}
+        - targetLabel: environment
+          replacement: {{ include "stoa-platform.environment" (dict "root" $ "value" $c.environment) | quote }}
+    {{- end }}
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+{{- end }}
+{{- end }}

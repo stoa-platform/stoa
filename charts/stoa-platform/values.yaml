@@ -689,3 +689,72 @@ networkPolicy:
 # Pull policy for the Helm connection-test Pod.
 testConnection:
   pullPolicy: IfNotPresent
+
+# ADR-073. Supply immutable image references and existing Secrets before enabling.
+# Check that the Control Plane supports concurrent Connect registrations in the
+# same environment. Its cancel-and-replace policy can remove a healthy peer.
+envoyConnect:
+  enabled: false
+  replicaCount: 2
+  pdb:
+    enabled: true
+    minAvailable: 1
+  podAntiAffinity:
+    enabled: true
+    weight: 100
+  service:
+    type: ClusterIP
+    port: 80
+  metricsService:
+    enabled: true
+  serviceMonitor:
+    enabled: false # Requires the Prometheus Operator CRDs
+    interval: 15s
+    scrapeTimeout: 10s
+    clusterName: default
+  envoy:
+    image:
+      repository: ""
+      # tag: "" # Optional with a digest
+      digest: ""
+      pullPolicy: IfNotPresent
+    ingressPort: 8080
+    listenerPort: 10000 # Dynamic LDS listener on IPv4 loopback
+    adminPort: 9901
+    metricsPort: 9902
+    # The shared ADS certificate must support client and server authentication
+    # and contain exactly one URI SAN matching nodeUri.
+    nodeUri: ""
+    authAddress: "" # ext_authz gRPC host:port
+    tlsSecretName: "" # Existing Secret containing tls.crt, tls.key and ca.crt
+    resources:
+      requests: {cpu: 100m, memory: 128Mi}
+      limits: {cpu: 500m, memory: 512Mi}
+    probes:
+      readinessPeriodSeconds: 5
+      livenessPeriodSeconds: 10
+      timeoutSeconds: 3
+  connect:
+    image:
+      repository: ""
+      # tag: "" # Optional with a digest
+      digest: ""
+      pullPolicy: IfNotPresent
+    adsPort: 18000
+    adsListenAddr: "127.0.0.1:18000" # Must match adsPort, also accepts [::1]:port
+    metricsPort: 8090 # STOA_CONNECT_PORT serves both /metrics and /health
+    controlPlaneUrl: ""
+    controlPlaneSecret:
+      name: ""
+      key: ""
+    environment: "" # Inherit global.environment
+    gatewayMode: envoy # STOA_GATEWAY_TYPE. Registration mode is always connect.
+    probes:
+      readinessPath: /health
+      livenessPath: /health
+      readinessPeriodSeconds: 5
+      livenessPeriodSeconds: 10
+      timeoutSeconds: 3
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {cpu: 250m, memory: 256Mi}

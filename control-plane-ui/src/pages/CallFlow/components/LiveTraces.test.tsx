@@ -63,8 +63,12 @@ const envoyTrace: TraceEntry = { ...mockTrace, id: 'trace-ABC', route: '/orders'
 
 describe('LiveTraces', () => {
   it('renders empty state when no traces', () => {
-    render(<LiveTraces traces={[]} />);
+    const { rerender } = render(<LiveTraces traces={[]} />);
     expect(screen.getByText(/no recent traces/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Exporter CSV' })).toBeDisabled();
+    rerender(<LiveTraces traces={[]} emptyMessage="Waiting for traffic" />);
+    expect(screen.getByText('Waiting for traffic')).toBeVisible();
+    expect(screen.getByTestId('live-traces-export-csv')).toBeDisabled();
   });
 
   it('renders trace table with data', () => {
@@ -122,9 +126,14 @@ describe('LiveTraces', () => {
   it('keeps the filters available when no traces match', () => {
     render(<LiveTraces traces={[mockTrace]} />);
     const search = screen.getByRole('searchbox');
+    const exportButton = screen.getByRole('button', { name: 'Exporter CSV' });
+    expect(exportButton).toHaveAttribute('type', 'button');
+    expect(exportButton).toBeEnabled();
     fireEvent.change(search, { target: { value: 'unmatched' } });
     expect(screen.getByRole('status')).toHaveTextContent('No matching traces');
+    expect(exportButton).toBeDisabled();
     fireEvent.change(search, { target: { value: '' } });
+    expect(exportButton).toBeEnabled();
     expect(screen.getByText('GET /api/customers')).toBeVisible();
   });
 

@@ -115,8 +115,30 @@ function statusClass(code: number): string {
 }
 
 function headerValue(headers: Record<string, string>, name: string): string | undefined {
-  const entry = Object.entries(headers).find(([key]) => key.toLowerCase() === name.toLowerCase());
+  const target = name.toLowerCase();
+  const entry = Object.entries(headers).find(([key]) => key.trim().toLowerCase() === target);
   return entry?.[1];
+}
+
+const GATEWAY_NAMES = new Map([
+  ['envoy', 'Envoy'],
+  ['edge-mcp', 'stoa-gw'],
+  ['sidecar', 'Link'],
+  ['connect', 'Connect'],
+]);
+
+function gatewaySource(responseHeaders: Record<string, string>, spans: TransactionSpan[]) {
+  const raw = headerValue(responseHeaders, 'x-stoa-mode')?.trim() ?? '';
+  const mode = raw.toLowerCase();
+  if (mode && !['unknown', 'none', 'null', 'undefined', '-', 'n/a'].includes(mode)) {
+    const name = GATEWAY_NAMES.get(mode);
+    return name
+      ? { value: name, subtitle: mode + ' mode' }
+      : { value: raw, subtitle: 'Mode de déploiement' };
+  }
+  return spans.some((span) => span.service?.trim().toLowerCase() === 'envoy')
+    ? { value: 'Envoy', subtitle: 'Envoy' }
+    : { value: 'stoa-gw', subtitle: 'edge-mcp mode' };
 }
 
 function firstMetadataValue(spans: TransactionSpan[], keys: string[]): string | undefined {
@@ -596,6 +618,7 @@ export function TraceDetail() {
   }
 
   const sc = statusConfig(detail.status_code);
+  const gateway = gatewaySource(responseHeaders, detail.spans);
   const StatusIcon = sc.icon;
   const authDuration = detail.spans.find((s) => s.name === 'auth_validation')?.duration_ms;
   const logsPath = `/logs?service=gateway&trace_id=${encodeURIComponent(detail.trace_id)}`;
@@ -671,10 +694,10 @@ export function TraceDetail() {
         />
         <StatCard
           label="Gateway"
-          value="stoa-gw"
+          value={gateway.value}
           icon={Network}
           colorClass="text-blue-600"
-          subtitle="edge-mcp mode"
+          subtitle={gateway.subtitle}
         />
         <StatCard
           label="Auth"

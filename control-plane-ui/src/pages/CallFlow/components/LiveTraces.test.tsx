@@ -101,6 +101,24 @@ describe('LiveTraces', () => {
     expect(screen.getByText('GET /orders')).toBeVisible();
   });
 
+  it('toggles the Envoy uniquement button to filter Envoy traces and restore all traces', () => {
+    render(<LiveTraces traces={[mockTrace, envoyTrace]} />);
+    const toggle = screen.getByRole('button', { name: 'Envoy uniquement' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText('GET /api/customers')).toBeVisible();
+    expect(screen.getByText('GET /orders')).toBeVisible();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('GET /orders')).toBeVisible();
+    expect(screen.queryByText('GET /api/customers')).not.toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText('GET /api/customers')).toBeVisible();
+    expect(screen.getByText('GET /orders')).toBeVisible();
+  });
+
   it('keeps the filters available when no traces match', () => {
     render(<LiveTraces traces={[mockTrace]} />);
     const search = screen.getByRole('searchbox');

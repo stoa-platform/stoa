@@ -28,12 +28,18 @@ interface LiveTracesProps {
   emptyMessage?: string;
 }
 
+const ENVOY_MODE = 'envoy';
+
 const MODE_LABELS: Record<string, string> = {
   'edge-mcp': 'Gateway',
   sidecar: 'Link',
   connect: 'Connect',
-  envoy: 'Envoy',
+  [ENVOY_MODE]: 'Envoy',
 };
+
+function isEnvoyTrace(trace: TraceEntry): boolean {
+  return trace.mode === ENVOY_MODE;
+}
 
 const SPAN_COLORS: Record<string, string> = {
   gateway_ingress: '#3B82F6',
@@ -122,10 +128,11 @@ export function LiveTraces({
   const [page, setPage] = useState(0);
   const [search, setSearch] = useState('');
   const [mode, setMode] = useState('');
+  const [envoyOnly, setEnvoyOnly] = useState(false);
   const query = search.trim().toLowerCase();
   const filteredTraces = traces.filter(
     (trace) =>
-      (!mode || trace.mode === mode) &&
+      (envoyOnly ? isEnvoyTrace(trace) : !mode || trace.mode === mode) &&
       (!query ||
         trace.id.toLowerCase().includes(query) ||
         trace.route.toLowerCase().includes(query))
@@ -174,7 +181,11 @@ export function LiveTraces({
           <select
             value={mode}
             onChange={(event) => {
-              setMode(event.target.value);
+              const nextMode = event.target.value;
+              setMode(nextMode);
+              if (envoyOnly && nextMode !== ENVOY_MODE) {
+                setEnvoyOnly(false);
+              }
               setPage(0);
             }}
             className="rounded border border-neutral-300 bg-white px-3 py-2 dark:border-neutral-700 dark:bg-neutral-800"
@@ -187,6 +198,22 @@ export function LiveTraces({
             ))}
           </select>
         </label>
+        <button
+          type="button"
+          aria-pressed={envoyOnly}
+          data-testid="live-traces-envoy-only-toggle"
+          onClick={() => {
+            setEnvoyOnly((prev) => !prev);
+            setPage(0);
+          }}
+          className={`rounded border px-3 py-2 text-sm font-medium transition-colors ${
+            envoyOnly
+              ? 'border-blue-600 bg-blue-600 text-white'
+              : 'border-neutral-300 bg-white text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700'
+          }`}
+        >
+          Envoy uniquement
+        </button>
       </div>
 
       {/* Span legend */}

@@ -32614,6 +32614,155 @@
         "title": "WebhookUpdate",
         "type": "object"
       },
+      "XdsObservation": {
+        "description": "Only explicit, timestamped ACK/NACK events can advance the stored snapshot.",
+        "properties": {
+          "current_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Version"
+          },
+          "last_ack_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Ack At"
+          },
+          "last_nack_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Nack At"
+          },
+          "last_nack_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Nack Reason"
+          },
+          "last_nack_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Nack Version"
+          },
+          "status": {
+            "default": "unknown",
+            "enum": [
+              "unknown",
+              "pending",
+              "acked",
+              "nacked"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "XdsObservation",
+        "type": "object"
+      },
+      "XdsSync": {
+        "properties": {
+          "current_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Version"
+          },
+          "last_ack_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Ack At"
+          },
+          "last_nack_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Nack At"
+          },
+          "last_nack_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Nack Reason"
+          },
+          "last_nack_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Nack Version"
+          },
+          "status": {
+            "default": "unknown",
+            "enum": [
+              "unknown",
+              "pending",
+              "acked",
+              "nacked"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "XdsSync",
+        "type": "object"
+      },
       "_ValidateKeyBody": {
         "description": "Request body for API key validation (preferred over query param).",
         "properties": {

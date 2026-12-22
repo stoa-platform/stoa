@@ -71,7 +71,9 @@ def test_regression_cab_3035_gateway_guardrails_overview() -> None:
         assert overview[field]["$ref"] == ref(model)
 
     gateway = fields(
-        "Gateway", {"id", "name", "display_name", "gateway_type", "environment", "status"}, {"mode", "version"}
+        "Gateway",
+        {"id", "name", "display_name", "gateway_type", "environment", "status"},
+        {"mode", "version", "target_gateway_type"},
     )
     assert gateway["id"]["format"] == "uuid"
     fields("Visibility", {"rbac_scope", "filtered"}, {"tenant_id"})
@@ -127,7 +129,15 @@ def test_regression_cab_3035_gateway_guardrails_overview() -> None:
     sync = fields(
         "Sync",
         {"status", "drift"},
-        {"desired_generation", "applied_generation", "last_reconciled_at", "last_error", "steps"},
+        {
+            "desired_generation",
+            "applied_generation",
+            "last_reconciled_at",
+            "last_error",
+            "steps",
+            "xds_sync",
+            "policy_inventory",
+        },
     )
     assert sync["status"]["$ref"] == ref("SyncStatus")
     assert sync["steps"]["type"] == "array"

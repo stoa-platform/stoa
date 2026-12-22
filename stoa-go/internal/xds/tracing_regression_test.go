@@ -8,8 +8,73 @@ import (
 	"testing"
 
 	resource "github.com/envoyproxy/go-control-plane/pkg/resource/v3"
+	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/protobuf/proto"
 )
+
+func TestRegressionCAB1977TracingMetrics(t *testing.T) {
+	check := func(enabled, percent float64) {
+		t.Helper()
+		families, err := prometheus.DefaultGatherer.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]float64{
+			"stoa_xds_tracing_enabled":        enabled,
+			"stoa_xds_tracing_sample_percent": percent,
+		}
+		for _, f := range families {
+			name := f.GetName()
+			value, ok := want[name]
+			if !ok {
+				continue
+			}
+			if len(f.Metric) != 1 || len(f.Metric[0].Label) != 0 || f.Metric[0].Gauge == nil {
+				t.Fatalf("expected one unlabelled gauge for %s, got %v", name, f.Metric)
+			}
+			if got := f.Metric[0].Gauge.GetValue(); got != value {
+				t.Errorf("%s = %v, want %v", name, got, value)
+			}
+			delete(want, name)
+		}
+		if len(want) != 0 {
+			t.Fatalf("missing tracing metrics: %v", want)
+		}
+	}
+
+	c := config()
+	c.TracingAddress = "otel:4317"
+	for _, percent := range []float64{100, 0} {
+		c.TracingSamplePercent = &percent
+		tracingSnapshot(t, c)
+		check(1, percent)
+	}
+	c.TracingSamplePercent = nil
+	tracingSnapshot(t, c)
+	check(1, 100)
+	c.TracingSamplePercent = new(12.5)
+	tracingSnapshot(t, c)
+	check(1, 12.5)
+
+	for _, invalid := range []struct {
+		address string
+		percent float64
+	}{
+		{"otel:0", 25},
+		{"", 101},
+	} {
+		bad := c
+		bad.TracingAddress, bad.TracingSamplePercent = invalid.address, &invalid.percent
+		if _, err := BuildSnapshot(bad, routes()); err == nil {
+			t.Fatalf("expected invalid tracing config to be rejected: %+v", invalid)
+		}
+		check(1, 12.5)
+	}
+
+	c.TracingAddress = ""
+	tracingSnapshot(t, c)
+	check(0, 0)
+}
 
 func TestRegressionCAB1977XDSTracingEnvironmentTag(t *testing.T) {
 	c := config()

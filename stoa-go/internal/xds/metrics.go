@@ -20,6 +20,14 @@ var (
 		Name: "stoa_xds_snapshot_updates_total",
 		Help: "Total xDS snapshot update attempts, including failures.",
 	})
+	tracingEnabled = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "stoa_xds_tracing_enabled",
+		Help: "Whether tracing is enabled in the xDS configuration (1 enabled, 0 disabled).",
+	})
+	tracingSamplePercent = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "stoa_xds_tracing_sample_percent",
+		Help: "Effective Envoy random sampling percentage (100 by default, 0 when tracing is disabled).",
+	})
 )
 
 // Bound label cardinality even if a node supplies an arbitrary type URL.

@@ -16,10 +16,10 @@ VERIFY_TIMEOUT="${VERIFY_TIMEOUT:-120}"
 if [[ "${VERIFY_BOUNDED:-}" != "1" ]]; then
   export VERIFY_BOUNDED=1
   if command -v timeout >/dev/null 2>&1; then
-    exec timeout --signal=TERM "${VERIFY_TIMEOUT}" "$0" "$@"
+    exec timeout --signal=TERM "${VERIFY_TIMEOUT}" "$BASH" "$0" "$@"
   fi
   if command -v gtimeout >/dev/null 2>&1; then
-    exec gtimeout --signal=TERM "${VERIFY_TIMEOUT}" "$0" "$@"
+    exec gtimeout --signal=TERM "${VERIFY_TIMEOUT}" "$BASH" "$0" "$@"
   fi
   if command -v perl >/dev/null 2>&1; then
     # setsid so the child and every process it starts share one group.
@@ -52,13 +52,14 @@ if [[ "${VERIFY_BOUNDED:-}" != "1" ]]; then
         }
         sleep 0.05;
       }
-    ' -- "${VERIFY_TIMEOUT}" "$0" "$@"
+    ' -- "${VERIFY_TIMEOUT}" "$BASH" "$0" "$@"
   fi
   echo "verify: need timeout, gtimeout, or perl to bound the run" >&2
   exit 1
 fi
 
-cd "$(dirname "$0")"
+SCRIPT_DIR="$(CDPATH='' cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
 
 GATEWAY_URL="${GATEWAY_URL:-http://127.0.0.1:8081}"
 CONTROL_PLANE_URL="${CONTROL_PLANE_URL:-http://127.0.0.1:8000}"
@@ -93,8 +94,9 @@ if [[ "${VERIFY_BOUND_FIXTURE:-}" == "1" ]]; then
 fi
 
 echo "control plane $(curl -fsS --max-time 10 "$CONTROL_PLANE_URL/health" >/dev/null && echo ok || echo down)"
-# shellcheck source=scripts/lib/secret-input.sh
-source "$(dirname -- "${BASH_SOURCE[0]}")/../scripts/lib/secret-input.sh"
+# ShellCheck follows the helper when run with -x from the repository root.
+# shellcheck source=scripts/lib/secret-input.sh disable=SC1091
+source "${SCRIPT_DIR}/../scripts/lib/secret-input.sh"
 cp_code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$CONTROL_PLANE_URL/health" || true)"
 [[ "$cp_code" == "200" ]] || fail "control plane /health returned $cp_code"
 

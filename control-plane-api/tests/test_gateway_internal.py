@@ -3,13 +3,24 @@
 Covers the full lifecycle: register → heartbeat → config → auth rejection.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
+
+import pytest
+from pytest_mock import MockerFixture
+
+from src.config import settings
+from src.models.gateway_instance import GatewayInstanceStatus
+from src.repositories.gateway_instance import GatewayInstanceRepository
+from src.routers.gateway_internal import GatewayRegistration, register_gateway
+from tests.o1_support import local_session
 
 VALID_KEY = "test_key_123"
 REGISTER_URL = "/v1/internal/gateways/register"
 GW_KEY_HEADER = "X-Gateway-Key"
+RECENT_AGE = settings.GATEWAY_HEARTBEAT_TIMEOUT_SECONDS // 2
+STALE_AGE = settings.GATEWAY_HEARTBEAT_TIMEOUT_SECONDS + 1
 
 
 def _registration_payload(**overrides):
@@ -28,7 +39,7 @@ def _registration_payload(**overrides):
 
 def _make_gateway_instance(**overrides):
     """Create a mock GatewayInstance with real enum values for Pydantic serialization."""
-    from src.models.gateway_instance import GatewayInstanceStatus, GatewayType
+    from src.models.gateway_instance import GatewayType
 
     gw_id = overrides.pop("id", uuid4())
     defaults = {
@@ -73,6 +84,61 @@ def _make_gateway_instance(**overrides):
 class TestGatewayRegistration:
     """POST /v1/internal/gateways/register"""
 
+    @pytest.mark.parametrize(
+        ("first_id", "second_id", "age", "status", "replace"),
+        [
+            ("blue", "blue", RECENT_AGE, GatewayInstanceStatus.ONLINE, False),
+            ("blue", "blue", RECENT_AGE, GatewayInstanceStatus.OFFLINE, False),
+            ("blue", "blue", STALE_AGE, GatewayInstanceStatus.ONLINE, True),
+            ("blue", "green", STALE_AGE, GatewayInstanceStatus.OFFLINE, False),
+            ("blue", None, STALE_AGE, GatewayInstanceStatus.OFFLINE, False),
+            (None, "blue", STALE_AGE, GatewayInstanceStatus.OFFLINE, False),
+            (None, None, RECENT_AGE, GatewayInstanceStatus.ONLINE, False),
+            (None, None, STALE_AGE, GatewayInstanceStatus.OFFLINE, True),
+            (None, None, None, GatewayInstanceStatus.ONLINE, False),
+        ],
+    )
+    async def test_regression_cab_3309_connect_replica_replacement(
+        self,
+        gateway_key_headers: dict[str, str],
+        mocker: MockerFixture,
+        first_id: str | None,
+        second_id: str | None,
+        age: int | None,
+        status: GatewayInstanceStatus,
+        replace: bool,
+    ) -> None:
+        """Only expired replicas in the registering deployment may be replaced."""
+
+        def registration(ordinal: int, deployment_id: str | None) -> GatewayRegistration:
+            data = _registration_payload(hostname=f"envoy-connect-{ordinal}", mode="connect")
+            if deployment_id is not None:
+                data["deployment_id"] = deployment_id
+            return GatewayRegistration(**data)
+
+        key = gateway_key_headers[GW_KEY_HEADER]
+        delete = mocker.spy(GatewayInstanceRepository, "soft_delete")
+        async for db in local_session():
+            first = await register_gateway(registration(0, first_id), x_gateway_key=key, db=db)
+            first.last_health_check = datetime.now(UTC) - timedelta(seconds=age) if age is not None else None
+            first.status = status
+            await db.commit()
+            await db.refresh(first)
+
+            second = await register_gateway(registration(1, second_id), x_gateway_key=key, db=db)
+            await db.refresh(first)
+            assert second.id != first.id
+            assert second.status == GatewayInstanceStatus.ONLINE
+            assert second.deleted_at is None
+            if replace:
+                delete.assert_awaited_once_with(mocker.ANY, first, deleted_by=f"replaced-by:{second.name}")
+                assert first.deleted_at is not None
+            else:
+                delete.assert_not_called()
+                assert first.deleted_at is None
+            assert first.health_details.get("deployment_id") == first_id
+            assert second.health_details.get("deployment_id") == second_id
+
     def test_register_success(self, client):
         """New gateway registers successfully and returns 201."""
         gw = _make_gateway_instance()
@@ -81,7 +147,6 @@ class TestGatewayRegistration:
             patch("src.routers.gateway_internal.settings") as mock_settings,
             patch("src.routers.gateway_internal.GatewayInstanceRepository") as MockRepo,
         ):
-
             mock_settings.gateway_api_keys_list = [VALID_KEY]
 
             mock_repo = MockRepo.return_value
@@ -112,7 +177,6 @@ class TestGatewayRegistration:
             patch("src.routers.gateway_internal.settings") as mock_settings,
             patch("src.routers.gateway_internal.GatewayInstanceRepository") as MockRepo,
         ):
-
             mock_settings.gateway_api_keys_list = [VALID_KEY]
 
             mock_repo = MockRepo.return_value
@@ -137,6 +201,7 @@ class TestGatewayRegistration:
             name="old-hostname-connect-production",
             mode="connect",
             source="self_register",
+            last_health_check=datetime.now(UTC) - timedelta(seconds=STALE_AGE),
         )
         new_gw = _make_gateway_instance(
             name="connect-kong-connect-production",
@@ -247,7 +312,6 @@ class TestGatewayRegistration:
             patch("src.routers.gateway_internal.settings") as mock_settings,
             patch("src.routers.gateway_internal.GatewayInstanceRepository") as MockRepo,
         ):
-
             mock_settings.gateway_api_keys_list = [VALID_KEY]
 
             mock_repo = MockRepo.return_value
@@ -279,7 +343,6 @@ class TestGatewayRegistration:
             patch("src.routers.gateway_internal.settings") as mock_settings,
             patch("src.routers.gateway_internal.GatewayInstanceRepository") as MockRepo,
         ):
-
             mock_settings.gateway_api_keys_list = [VALID_KEY]
 
             mock_repo = MockRepo.return_value
@@ -313,7 +376,6 @@ class TestGatewayRegistration:
             patch("src.routers.gateway_internal.settings") as mock_settings,
             patch("src.routers.gateway_internal.GatewayInstanceRepository") as MockRepo,
         ):
-
             mock_settings.gateway_api_keys_list = [VALID_KEY]
 
             mock_repo = MockRepo.return_value
@@ -352,7 +414,6 @@ class TestGatewayRegistration:
             patch("src.routers.gateway_internal.settings") as mock_settings,
             patch("src.routers.gateway_internal.GatewayInstanceRepository") as MockRepo,
         ):
-
             mock_settings.gateway_api_keys_list = [VALID_KEY]
 
             mock_repo = MockRepo.return_value
@@ -400,7 +461,6 @@ class TestGatewayRegistration:
             patch("src.routers.gateway_internal.settings") as mock_settings,
             patch("src.routers.gateway_internal.GatewayInstanceRepository") as MockRepo,
         ):
-
             mock_settings.gateway_api_keys_list = [VALID_KEY]
 
             mock_repo = MockRepo.return_value
@@ -430,7 +490,6 @@ class TestGatewayRegistration:
             patch("src.routers.gateway_internal.settings") as mock_settings,
             patch("src.routers.gateway_internal.GatewayInstanceRepository") as MockRepo,
         ):
-
             mock_settings.gateway_api_keys_list = [VALID_KEY]
 
             mock_repo = MockRepo.return_value
@@ -453,14 +512,13 @@ class TestGatewayHeartbeat:
     """POST /v1/internal/gateways/{id}/heartbeat"""
 
     def test_heartbeat_success(self, client):
-        """Heartbeat updates health metrics and returns 204."""
-        gw = _make_gateway_instance()
+        """Heartbeat updates metrics without losing the deployment identity."""
+        gw = _make_gateway_instance(health_details={"deployment_id": "blue"})
 
         with (
             patch("src.routers.gateway_internal.settings") as mock_settings,
             patch("src.routers.gateway_internal.GatewayInstanceRepository") as MockRepo,
         ):
-
             mock_settings.gateway_api_keys_list = [VALID_KEY]
 
             mock_repo = MockRepo.return_value
@@ -481,6 +539,7 @@ class TestGatewayHeartbeat:
 
             assert resp.status_code == 204
             # Verify health_details were updated with metrics
+            assert gw.health_details["deployment_id"] == "blue"
             assert gw.health_details["uptime_seconds"] == 120
             assert gw.health_details["requests_total"] == 1000
             assert gw.health_details["error_rate"] == 0.01
@@ -493,7 +552,6 @@ class TestGatewayHeartbeat:
             patch("src.routers.gateway_internal.settings") as mock_settings,
             patch("src.routers.gateway_internal.GatewayInstanceRepository") as MockRepo,
         ):
-
             mock_settings.gateway_api_keys_list = [VALID_KEY]
 
             mock_repo = MockRepo.return_value
@@ -537,7 +595,6 @@ class TestGatewayHeartbeat:
             patch("src.routers.gateway_internal.settings") as mock_settings,
             patch("src.routers.gateway_internal.GatewayInstanceRepository") as MockRepo,
         ):
-
             mock_settings.gateway_api_keys_list = [VALID_KEY]
 
             mock_repo = MockRepo.return_value
@@ -568,7 +625,6 @@ class TestGatewayConfig:
             patch("src.routers.gateway_internal.GatewayDeploymentRepository") as MockDeployRepo,
             patch("src.routers.gateway_internal.GatewayPolicyRepository") as MockPolicyRepo,
         ):
-
             mock_settings.gateway_api_keys_list = [VALID_KEY]
 
             mock_repo = MockRepo.return_value
@@ -605,7 +661,6 @@ class TestGatewayConfig:
             patch("src.routers.gateway_internal.GatewayDeploymentRepository") as MockDeployRepo,
             patch("src.routers.gateway_internal.GatewayPolicyRepository") as MockPolicyRepo,
         ):
-
             mock_settings.gateway_api_keys_list = [VALID_KEY]
 
             mock_repo = MockRepo.return_value
@@ -641,7 +696,6 @@ class TestGatewayConfig:
             patch("src.routers.gateway_internal.GatewayDeploymentRepository") as MockDeployRepo,
             patch("src.routers.gateway_internal.GatewayPolicyRepository") as MockPolicyRepo,
         ):
-
             mock_settings.gateway_api_keys_list = [VALID_KEY]
 
             mock_repo = MockRepo.return_value
@@ -669,7 +723,6 @@ class TestGatewayConfig:
             patch("src.routers.gateway_internal.settings") as mock_settings,
             patch("src.routers.gateway_internal.GatewayInstanceRepository") as MockRepo,
         ):
-
             mock_settings.gateway_api_keys_list = [VALID_KEY]
             MockRepo.return_value.get_by_id = AsyncMock(return_value=None)
 

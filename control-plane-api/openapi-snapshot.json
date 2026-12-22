@@ -15261,6 +15261,18 @@
             "title": "Capabilities",
             "type": "array"
           },
+          "deployment_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stable deployment ID shared by HA replicas",
+            "title": "Deployment Id"
+          },
           "deployment_mode": {
             "anyOf": [
               {

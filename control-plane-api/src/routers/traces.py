@@ -38,6 +38,14 @@ def _tenant_filter(user: User) -> str | None:
     return user.tenant_id
 
 
+def _require_tenant_scope(user: User) -> str | None:
+    """Resolve the tenant filter, refusing non-admin callers that carry no tenant."""
+    tenant_id = _tenant_filter(user)
+    if not tenant_id and "cpi-admin" not in user.roles:
+        raise HTTPException(403, "Authenticated tenant is required")
+    return tenant_id
+
+
 # ============ Ingest Schemas ============
 
 
@@ -211,9 +219,7 @@ async def _list_recent_traces(
     status: TraceStatusDB | None,
     environment: str | None = None,
 ) -> list[PipelineTraceDB]:
-    tenant_id = _tenant_filter(user)
-    if not tenant_id and "cpi-admin" not in user.roles:
-        raise HTTPException(403, "Authenticated tenant is required")
+    tenant_id = _require_tenant_scope(user)
 
     if source is None:
         return await service.list_recent(limit, tenant_id, status, environment)
@@ -263,6 +269,7 @@ async def list_traces(
 
 @router.get("/stats", response_model=TraceStatsResponse)
 async def get_trace_stats(
+    source: Literal["envoy"] | None = Query(None, description="Filter by trace trigger source"),
     user: User = Depends(require_role(_READ_ROLES)),
     service: TraceService = Depends(get_service),
 ):
@@ -272,7 +279,11 @@ async def get_trace_stats(
     Returns aggregated metrics about pipeline executions.
     Tenant isolation: non-admin users see only their tenant's stats.
     """
-    return await service.get_stats(tenant_id=_tenant_filter(user))
+    tenant_id = _require_tenant_scope(user)
+
+    if source is None:
+        return await service.get_stats(tenant_id=tenant_id)
+    return await service.get_stats(tenant_id=tenant_id, source=source)
 
 
 @router.get("/live", response_model=TraceLiveResponse)

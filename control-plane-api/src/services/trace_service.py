@@ -142,15 +142,18 @@ class TraceService:
         result = await self.session.execute(query)
         return list(result.scalars().all())
 
-    async def get_stats(self, tenant_id: str | None = None) -> dict:
+    async def get_stats(self, tenant_id: str | None = None, source: str | None = None) -> dict:
         """Get aggregated statistics about traces.
 
         Args:
             tenant_id: If set, filter to this tenant only. None = all tenants (cpi-admin).
+            source: If set, count only traces with this trigger_source. None = every source.
         """
         base_filters = []
         if tenant_id:
             base_filters.append(PipelineTraceDB.tenant_id == tenant_id)
+        if source is not None:
+            base_filters.append(PipelineTraceDB.trigger_source == source)
 
         # Total count
         total_result = await self.session.execute(

@@ -3,6 +3,8 @@
 
 """A binding that points at another API or gateway moves its deployment."""
 
+import asyncio
+
 import kopf
 import pytest
 from src.cp_client import ControlPlaneClient
@@ -44,23 +46,29 @@ def body(api, gateway, tenant, **spec):
     }
 
 
-async def update(old, new, status):
-    """Run the handler, then store its status as Kubernetes does, also after an error."""
+async def call(action, binding, status, uid="b1", old=None):
+    """Fill the index, run a handler and store its status, also after an error, like kopf."""
     patch = kopf.Patch()
+    await gateway_binding.gwb_deployments(uid=uid, status=status, meta=binding["metadata"])
     try:
-        await gateway_binding.on_gwb_update(
-            spec=new["spec"],
+        await getattr(gateway_binding, f"on_gwb_{action}")(
+            spec=binding["spec"],
             old=old,
-            new=new,
-            labels=new["metadata"]["labels"],
+            new=binding,
+            labels=binding["metadata"]["labels"],
             name="binding",
             namespace="stoa-system",
+            uid=uid,
             status=dict(status),
             diff=None,
             patch=patch,
         )
     finally:
         status.update(patch.status)
+
+
+async def update(old, new, status, uid="b1"):
+    await call("update", new, status, uid, old)
 
 
 @pytest.mark.parametrize(
@@ -115,6 +123,110 @@ async def test_regression_move_ends_after_a_retry(control_plane, failures):
     await update(old, new, status)
     assert list(control_plane.deployments) == ["tenant-a.payments-1.0.0@id-two"]
     assert status["gatewayResourceId"] == "tenant-a.payments-1.0.0@id-two"
+
+
+async def test_regression_refused_reference_is_tried_again(control_plane):
+    status = {"gatewayResourceId": V1_ON_ONE}
+    later = body(**{**START, "api": ("Payouts", "1.0.0")})
+    with pytest.raises(kopf.PermanentError):
+        await update(body(**START), later, status)
+    await call("timer", later, status)
+    assert (status["syncStatus"], status["syncError"]) == ("error", "API not found in catalog")
+
+    expected = control_plane.add_api("tenant-a", "Payouts") + "@id-one"
+    await call("timer", later, status)
+    assert (status["syncStatus"], status["syncError"]) == ("synced", "")
+    assert status["gatewayResourceId"] == expected
+    assert list(control_plane.deployments) == [expected]
+
+
+async def test_regression_refused_reference_is_tried_again_after_a_restart(control_plane):
+    status = {"gatewayResourceId": V1_ON_ONE, "syncStatus": "error"}
+    await call("resume", body(**{**START, "gateway": "two"}), status)
+    assert list(control_plane.deployments) == ["tenant-a.payments-1.0.0@id-two"]
+
+
+@pytest.mark.parametrize("then", ["other reference", "first reference", "delete"])
+async def test_regression_interrupted_move_leaves_no_deployment(control_plane, then):
+    status = {"gatewayResourceId": V1_ON_ONE}
+    first, second = body(**START), body(**{**START, "gateway": "two"})
+    control_plane.failures = ["DELETE"]
+    with pytest.raises(kopf.TemporaryError):
+        await update(first, second, status)
+    if then == "delete":
+        await call("delete", second, status)
+        assert control_plane.deployments == {}
+    elif then == "first reference":  # kopf sees no change and only runs the timer
+        await call("timer", first, status)
+        assert list(control_plane.deployments) == [V1_ON_ONE]
+    else:
+        await update(first, body(**{**START, "api": ("Refunds", "1.0.0")}), status)
+        assert list(control_plane.deployments) == ["tenant-a.refunds-1.0.0@id-one"]
+
+
+async def test_regression_shared_deployment_stays_until_its_last_binding(control_plane):
+    first, second = {"gatewayResourceId": V1_ON_ONE}, {"gatewayResourceId": V1_ON_ONE}
+    start, moved = body(**START), body(**{**START, "gateway": "two"})
+    await asyncio.gather(call("resume", start, first, "b1"), call("resume", start, second, "b2"))
+
+    await update(start, moved, first, "b1")
+    assert V1_ON_ONE in control_plane.deployments
+    await call("delete", start, second, "b2")
+    assert list(control_plane.deployments) == ["tenant-a.payments-1.0.0@id-two"]
+
+
+@pytest.mark.parametrize("same", [True, False])
+async def test_regression_bindings_that_move_together(control_plane, same):
+    """Two bindings leave one deployment for another, or exchange their deployments."""
+    one, two = body(**START), body(**{**START, "gateway": "two"})
+    first, second = {}, {}
+    await call("create", one, first, "b1")
+    await call("create", one if same else two, second, "b2")
+    await asyncio.gather(
+        update(one, two, first, "b1"),
+        update(one, two, second, "b2") if same else update(two, one, second, "b2"),
+    )
+    held = {first["gatewayResourceId"], second["gatewayResourceId"]}
+    assert set(control_plane.deployments) == held
+    assert len(held) == (1 if same else 2)
+
+
+async def test_regression_new_binding_waits_for_the_end_of_a_move(control_plane, monkeypatch):
+    first, second, created = {"gatewayResourceId": V1_ON_ONE}, {}, []
+    delete = gateway_binding.cp_client.delete_deployment
+
+    async def slow_delete(deployment_id):
+        created.append(asyncio.create_task(call("create", body(**START), second, "b2")))
+        await asyncio.sleep(0.05)
+        await delete(deployment_id)
+
+    monkeypatch.setattr(gateway_binding.cp_client, "delete_deployment", slow_delete)
+    await update(body(**START), body(**{**START, "gateway": "two"}), first, "b1")
+    await created[0]
+    assert second["gatewayResourceId"] == V1_ON_ONE
+    assert V1_ON_ONE in control_plane.deployments
+
+
+async def test_regression_deleted_binding_does_not_hold_its_deployment(control_plane):
+    first, second = {"gatewayResourceId": V1_ON_ONE}, {"gatewayResourceId": V1_ON_ONE}
+    await call("resume", body(**START), first, "b1")
+    await call("delete", body(**START), second, "b2")
+    # kopf fills the index once more before the object is gone.
+    end = {"deletionTimestamp": "2026-01-01T00:00:00Z"}
+    await gateway_binding.gwb_deployments(uid="b2", status=second, meta=end)
+    assert V1_ON_ONE in control_plane.deployments
+    await call("delete", body(**START), first, "b1")
+    assert control_plane.deployments == {}
+
+
+async def test_regression_policy_change_does_not_hide_a_refused_reference(control_plane):
+    status = {"gatewayResourceId": V1_ON_ONE}
+    typo = {**START, "api": ("Paymets", "1.0.0")}
+    with pytest.raises(kopf.PermanentError):
+        await update(body(**START), body(**typo), status)
+    with pytest.raises(kopf.PermanentError):
+        await update(body(**typo), body(**typo, policies=[{"name": "limit"}]), status)
+    assert status["syncStatus"] == "error"
 
 
 async def test_regression_corrected_reference_deploys_for_the_first_time(control_plane):

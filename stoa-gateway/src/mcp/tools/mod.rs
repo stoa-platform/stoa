@@ -425,6 +425,11 @@ impl ToolRegistry {
         None
     }
 
+    /// Resolve aliases first, then keep only tools shared by every tenant.
+    pub(crate) fn get_global(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.get(name).filter(|tool| tool.tenant_id().is_none())
+    }
+
     /// Resolve aliases first, then apply the same ownership rule as tools/list.
     pub fn get_for_tenant(&self, name: &str, tenant_id: &str) -> Option<Arc<dyn Tool>> {
         self.get(name)

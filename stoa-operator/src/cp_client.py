@@ -3,6 +3,7 @@
 import logging
 import time
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -16,6 +17,10 @@ _GATEWAY = "/v1/admin/gateways/{gateway_id}"
 _GATEWAY_HEALTH = "/v1/admin/gateways/{gateway_id}/health"
 _DEPLOYMENT = "/v1/admin/deployments/{deployment_id}"
 _DEPLOYMENT_SYNC = "/v1/admin/deployments/{deployment_id}/sync"
+_API_LIFECYCLE = "/v1/tenants/{tenant_id}/apis/{api_id}/lifecycle"
+
+# Entries that GET /v1/admin/deployments/catalog-entries returns at most, without a next page.
+CATALOG_ENTRIES_LIMIT = 200
 
 
 class ControlPlaneClient:
@@ -100,24 +105,29 @@ class ControlPlaneClient:
             return
         resp.raise_for_status()
 
-    async def list_gateways(self) -> list[dict[str, Any]]:
-        path = "/v1/admin/gateways"
-        gateways: list[dict[str, Any]] = []
+    async def _list_pages(self, path: str, **params: Any) -> list[dict[str, Any]]:
+        """Read every page of a list."""
+        items: list[dict[str, Any]] = []
         page = 1
-        resp = await self._request("GET", path)
+        resp = await self._request("GET", path, params=params or None)
         while True:
             resp.raise_for_status()
             data = resp.json()
-            items = data.get("items", [])
-            gateways.extend(items)
+            found = data.get("items", [])
+            items.extend(found)
 
             total = data.get("total")
             page_size = data.get("page_size")
-            if not items or total is None or not page_size or len(gateways) >= total:
-                return gateways
+            if not found or total is None or not page_size or len(items) >= total:
+                return items
 
             page += 1
-            resp = await self._request("GET", path, params={"page": page, "page_size": page_size})
+            resp = await self._request(
+                "GET", path, params={**params, "page": page, "page_size": page_size}
+            )
+
+    async def list_gateways(self) -> list[dict[str, Any]]:
+        return await self._list_pages("/v1/admin/gateways")
 
     async def health_check_gateway(self, gateway_id: str) -> dict[str, Any]:
         resp = await self._request(
@@ -171,7 +181,24 @@ class ControlPlaneClient:
         return resp.json()
 
     async def get_catalog_entries(self) -> list[dict[str, Any]]:
+        """List the deployable APIs. The answer stops at CATALOG_ENTRIES_LIMIT entries."""
         resp = await self._request("GET", "/v1/admin/deployments/catalog-entries")
+        resp.raise_for_status()
+        return resp.json()
+
+    async def list_catalog_apis(self, tenant_id: str | None = None) -> list[dict[str, Any]]:
+        """List every API of the catalog. ``id`` is unique in a tenant, not in the catalog."""
+        params: dict[str, Any] = {"page_size": 500}
+        if tenant_id:
+            params["tenant_id"] = tenant_id
+        return await self._list_pages("/v1/admin/catalog/apis", **params)
+
+    async def get_api_lifecycle(self, tenant_id: str, api_id: str) -> dict[str, Any]:
+        resp = await self._request(
+            "GET",
+            f"/v1/tenants/{quote(tenant_id, safe='')}/apis/{quote(api_id, safe='')}/lifecycle",
+            endpoint=_API_LIFECYCLE,
+        )
         resp.raise_for_status()
         return resp.json()
 

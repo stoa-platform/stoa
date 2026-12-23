@@ -483,40 +483,24 @@ class TestDeleteTenantConversations:
 
 
 class TestPurgeConversations:
-    """Tests for DELETE /conversations/purge (GDPR retention purge).
+    """Tests for DELETE /conversations/purge (GDPR retention purge)."""
 
-    NOTE: The /conversations/purge route is currently shadowed by the
-    /conversations/{conversation_id} route because FastAPI registers the
-    parameterized route first. Since conversation_id is typed as UUID,
-    any request to /conversations/purge returns 422 (UUID parse failure
-    for the literal string "purge") rather than 403/200.
+    @pytest.mark.parametrize(("query", "days"), [("", 90), ("?retention_days=30", 30)])
+    def test_regression_purge_is_not_taken_for_a_conversation_id(self, tenant_client, query, days):
+        with patch(SVC_PATH) as MockSvc:
+            purge = MockSvc.return_value.purge_expired_conversations = AsyncMock(return_value=3)
+            resp = tenant_client.delete(f"/v1/tenants/acme/chat/conversations/purge{query}")
 
-    These tests document the current behaviour. The fix would be to reorder
-    the router so /conversations/purge is registered before
-    /conversations/{conversation_id}.
-    """
-
-    def test_purge_path_shadowed_by_uuid_route(self, tenant_client):
-        """The purge route is currently unreachable — shadowed by {conversation_id}."""
-        resp = tenant_client.delete("/v1/tenants/acme/chat/conversations/purge?retention_days=30")
-        # FastAPI tries to parse "purge" as UUID and fails with 422
-        assert resp.status_code == 422
-        assert "uuid" in resp.json()["detail"][0]["type"]
-
-    def test_purge_default_retention_also_shadowed(self, tenant_client):
-        """Without query params the route is still shadowed."""
-        resp = tenant_client.delete("/v1/tenants/acme/chat/conversations/purge")
-        assert resp.status_code == 422
+        assert (resp.status_code, resp.json()) == (200, {"purged": 3})
+        purge.assert_awaited_once_with("acme", retention_days=days)
 
     def test_purge_invalid_retention_days_returns_422(self, tenant_client):
-        """retention_days=0 also fails (but for the same routing reason)."""
         resp = tenant_client.delete("/v1/tenants/acme/chat/conversations/purge?retention_days=0")
         assert resp.status_code == 422
 
-    def test_purge_other_tenant_also_422(self, other_client):
-        """Cross-tenant purge is also 422 due to the routing shadow."""
+    def test_purge_other_tenant_forbidden(self, other_client):
         resp = other_client.delete("/v1/tenants/acme/chat/conversations/purge")
-        assert resp.status_code == 422
+        assert resp.status_code == 403
 
 
 # ---------------------------------------------------------------------------

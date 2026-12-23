@@ -19,6 +19,28 @@ logger = logging.getLogger(__name__)
 _SCHEMA_PATH = Path(__file__).parent.parent / "schemas" / "uac_contract_v1_schema.json"
 _SCHEMA: dict | None = None
 
+# Mirror stoa-gateway/src/mcp/tools/stoa_tools.rs (native, create API and retired names).
+_RESERVED_TOOL_NAMES = frozenset(
+    {
+        "stoa_platform_health",
+        "stoa_tools",
+        "stoa_tenants",
+        "stoa_catalog",
+        "stoa_api_spec",
+        "stoa_subscription",
+        "stoa_cache_load",
+        "stoa_cache_get",
+        "stoa_cache_invalidate",
+        "stoa_create_api",
+        "stoa_platform_info",
+        "stoa_metrics",
+        "stoa_logs",
+        "stoa_alerts",
+        "stoa_uac",
+        "stoa_security",
+    }
+)
+
 
 def _load_schema() -> dict:
     """Load and cache the UAC v1.0 JSON Schema."""
@@ -164,6 +186,8 @@ def _check_endpoint_llm_rules(document: dict, result: UacValidationResult) -> No
 
         tool_name = llm.get("tool_name")
         if tool_name:
+            if tool_name in _RESERVED_TOOL_NAMES:
+                result.add_error(f"endpoints[{i}].llm.tool_name '{tool_name}' is reserved")
             if tool_name in tool_names:
                 result.add_error(
                     f"endpoints[{i}].llm.tool_name duplicate tool_name '{tool_name}' "

@@ -33768,6 +33768,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Event Types",
         "tags": [
           "Tenant Webhooks"

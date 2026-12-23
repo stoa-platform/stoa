@@ -269,6 +269,8 @@ async def get_audit_trail(
 ):
     """Get the audit trail for a workflow instance."""
     service = WorkflowService(db)
+    if not await service.get_instance(tenant_id, instance_id):
+        raise HTTPException(status_code=404, detail="Workflow instance not found")
     items, total = await service.get_audit_log(instance_id, page=page, page_size=page_size)
     return AuditListResponse(
         items=[AuditResponse.model_validate(a) for a in items],

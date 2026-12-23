@@ -131,14 +131,6 @@ def _app_to_response(
     )
 
 
-_ADMIN_ROLES = {"cpi-admin", "tenant-admin"}
-
-
-def _is_admin(user: User) -> bool:
-    """Check if user has an admin role (cpi-admin or tenant-admin)."""
-    return bool(set(user.roles) & _ADMIN_ROLES)
-
-
 def _check_ownership(app: PortalApplication, user: User) -> None:
     """Raise 403 if user does not own the application (same-tenant admins bypass)."""
     if "cpi-admin" in (user.roles or []):
@@ -166,8 +158,8 @@ async def list_applications(
     """
     List user's applications.
 
-    Returns all applications owned by the current user across all tenants
-    they have access to.
+    Returns the applications owned by the current user, plus those of their
+    tenant for a tenant-admin. A cpi-admin gets all applications.
     """
     repo = PortalApplicationRepository(db)
     status_filter = PortalAppStatus(status) if status else None
@@ -177,7 +169,8 @@ async def list_applications(
         page=page,
         page_size=page_size,
         environment=environment,
-        is_admin=_is_admin(user),
+        is_admin="cpi-admin" in user.roles,
+        tenant_id=user.tenant_id if "tenant-admin" in user.roles else None,
     )
 
     return ApplicationsListResponse(

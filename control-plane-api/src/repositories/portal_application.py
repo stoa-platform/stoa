@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.portal_application import PortalApplication, PortalAppStatus, SecurityProfile
@@ -52,14 +52,17 @@ class PortalApplicationRepository:
         page_size: int = 20,
         environment: str | None = None,
         is_admin: bool = False,
+        tenant_id: str | None = None,
     ) -> tuple[list[PortalApplication], int]:
         """List applications by owner with optional status filter and pagination.
 
         When is_admin=True, returns all applications regardless of owner.
+        Otherwise tenant_id adds the applications of that tenant to those of the owner.
         """
         conditions: list = []
         if not is_admin:
-            conditions.append(PortalApplication.owner_id == owner_id)
+            owned = PortalApplication.owner_id == owner_id
+            conditions.append(or_(owned, PortalApplication.tenant_id == tenant_id) if tenant_id else owned)
         if status:
             conditions.append(PortalApplication.status == status)
         if environment is not None:

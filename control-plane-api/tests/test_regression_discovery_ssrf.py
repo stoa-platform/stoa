@@ -55,6 +55,7 @@ async def detect(app: FastAPI, url: str) -> httpx.Response:
         "http://[::127.0.0.1]/",
         "http://[64:ff9b::7f00:1]/",
         "http://[fec0::1]/",
+        "http://[2002:7f00:1::]/",
         "http://100.64.0.1/",
         "http://internal.example",
         "http://mixed.example",

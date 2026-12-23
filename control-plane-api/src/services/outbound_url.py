@@ -23,7 +23,7 @@ logger = get_logger(__name__)
 
 _ALLOWED_SCHEMES = {"http", "https"}
 # IPv6 ranges refused in addition to those covered by is_global.
-_REFUSED_IPV6 = tuple(ipaddress.ip_network(net) for net in ("64:ff9b::/96", "fec0::/10", "::/96"))
+_REFUSED_IPV6 = tuple(ipaddress.ip_network(net) for net in ("64:ff9b::/96", "fec0::/10", "::/96", "2002::/16"))
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 

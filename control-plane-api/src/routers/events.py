@@ -5,7 +5,7 @@ import json
 import logging
 from collections.abc import AsyncGenerator
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
@@ -144,7 +144,10 @@ async def stream_events(
 @router.get("/history/{tenant_id}", response_model=EventHistoryResponse)
 @require_tenant_access
 async def get_event_history(
-    tenant_id: str, event_type: str | None = None, limit: int = 100, user: User = Depends(get_current_user)
+    tenant_id: str,
+    event_type: str | None = None,
+    limit: int = Query(100, ge=1, le=1000),
+    user: User = Depends(get_current_user),
 ):
     """Get historical events for a tenant.
 

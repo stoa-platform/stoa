@@ -114,7 +114,7 @@ async def create_master_account(
 @router.get("", response_model=MasterAccountListResponse)
 async def list_master_accounts(
     tenant_id: str,
-    status: str | None = Query(None, description="Filter by status"),
+    status: MasterAccountStatus | None = Query(None, description="Filter by status"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     user: User = Depends(get_current_user),
@@ -125,8 +125,7 @@ async def list_master_accounts(
         raise HTTPException(status_code=403, detail="Access denied to this tenant")
 
     svc = FederationService(db)
-    status_filter = MasterAccountStatus(status) if status else None
-    items, total = await svc.list_master_accounts(tenant_id, status=status_filter, page=page, page_size=page_size)
+    items, total = await svc.list_master_accounts(tenant_id, status=status, page=page, page_size=page_size)
 
     responses = []
     for master in items:
@@ -247,7 +246,7 @@ async def create_sub_account(
 async def list_sub_accounts(
     tenant_id: str,
     account_id: UUID,
-    status: str | None = Query(None, description="Filter by status"),
+    status: SubAccountStatus | None = Query(None, description="Filter by status"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     user: User = Depends(get_current_user),
@@ -262,8 +261,7 @@ async def list_sub_accounts(
     if not master or master.tenant_id != tenant_id:
         raise HTTPException(status_code=404, detail="Master account not found")
 
-    status_filter = SubAccountStatus(status) if status else None
-    items, total = await svc.list_sub_accounts(master.id, status=status_filter, page=page, page_size=page_size)
+    items, total = await svc.list_sub_accounts(master.id, status=status, page=page, page_size=page_size)
 
     return SubAccountListResponse(
         items=[SubAccountResponse.model_validate(s) for s in items],

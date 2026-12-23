@@ -9011,6 +9011,19 @@
         "title": "DeploymentStatusUpdate",
         "type": "object"
       },
+      "DeploymentSyncStatus": {
+        "description": "Synchronization status of a gateway deployment.",
+        "enum": [
+          "pending",
+          "syncing",
+          "synced",
+          "drifted",
+          "error",
+          "deleting"
+        ],
+        "title": "DeploymentSyncStatus",
+        "type": "string"
+      },
       "DeprecateContractRequest": {
         "description": "Request to deprecate a contract with sunset information.",
         "example": {
@@ -16567,6 +16580,7 @@
             "type": "array"
           },
           "scan_id": {
+            "format": "uuid",
             "title": "Scan Id",
             "type": "string"
           },
@@ -19464,6 +19478,16 @@
         "title": "MasterAccountResponse",
         "type": "object"
       },
+      "MasterAccountStatus": {
+        "description": "Master account lifecycle status.",
+        "enum": [
+          "active",
+          "suspended",
+          "disabled"
+        ],
+        "title": "MasterAccountStatus",
+        "type": "string"
+      },
       "MasterAccountStatusEnum": {
         "description": "Master account lifecycle status.",
         "enum": [
@@ -21815,6 +21839,20 @@
         "title": "PolicyRuleInfo",
         "type": "object"
       },
+      "PolicyType": {
+        "description": "Supported gateway policy types.",
+        "enum": [
+          "cors",
+          "rate_limit",
+          "jwt_validation",
+          "ip_filter",
+          "logging",
+          "caching",
+          "transform"
+        ],
+        "title": "PolicyType",
+        "type": "string"
+      },
       "PortalAPIResponse": {
         "description": "API response for Portal catalog.",
         "properties": {
@@ -21969,6 +22007,15 @@
         ],
         "title": "PortalAPIsResponse",
         "type": "object"
+      },
+      "PortalAppStatus": {
+        "description": "Status of a portal application.",
+        "enum": [
+          "active",
+          "suspended"
+        ],
+        "title": "PortalAppStatus",
+        "type": "string"
       },
       "PortalMCPServersResponse": {
         "description": "Paginated MCP servers list response.",
@@ -26364,6 +26411,16 @@
         ],
         "title": "SubAccountResponse",
         "type": "object"
+      },
+      "SubAccountStatus": {
+        "description": "Sub-account lifecycle status.",
+        "enum": [
+          "active",
+          "suspended",
+          "revoked"
+        ],
+        "title": "SubAccountStatus",
+        "type": "string"
       },
       "SubAccountStatusEnum": {
         "description": "Sub-account lifecycle status.",
@@ -34885,7 +34942,7 @@
     },
     "/v1/admin/deployments": {
       "get": {
-        "description": "List all gateway deployments.",
+        "description": "List deployments owned by the effective tenant.",
         "operationId": "admin_list_deployments",
         "parameters": [
           {
@@ -34896,7 +34953,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "$ref": "#/components/schemas/DeploymentSyncStatus"
                 },
                 {
                   "type": "null"
@@ -38675,7 +38732,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "$ref": "#/components/schemas/PolicyType"
                 },
                 {
                   "type": "null"
@@ -39680,7 +39737,7 @@
     },
     "/v1/applications": {
       "get": {
-        "description": "List user's applications.\n\nReturns all applications owned by the current user across all tenants\nthey have access to.",
+        "description": "List user's applications.\n\nReturns the applications owned by the current user, plus those of their\ntenant for a tenant-admin. A cpi-admin gets all applications.",
         "operationId": "list_applications",
         "parameters": [
           {
@@ -39713,7 +39770,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "$ref": "#/components/schemas/PortalAppStatus"
                 },
                 {
                   "type": "null"
@@ -39829,6 +39886,7 @@
             "name": "app_id",
             "required": true,
             "schema": {
+              "format": "uuid",
               "title": "App Id",
               "type": "string"
             }
@@ -39873,6 +39931,7 @@
             "name": "app_id",
             "required": true,
             "schema": {
+              "format": "uuid",
               "title": "App Id",
               "type": "string"
             }
@@ -39919,6 +39978,7 @@
             "name": "app_id",
             "required": true,
             "schema": {
+              "format": "uuid",
               "title": "App Id",
               "type": "string"
             }
@@ -39977,6 +40037,7 @@
             "name": "app_id",
             "required": true,
             "schema": {
+              "format": "uuid",
               "title": "App Id",
               "type": "string"
             }
@@ -42637,6 +42698,8 @@
             "required": false,
             "schema": {
               "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
               "title": "Limit",
               "type": "integer"
             }
@@ -46154,6 +46217,7 @@
             "required": false,
             "schema": {
               "default": 1,
+              "minimum": 1,
               "title": "Page",
               "type": "integer"
             }
@@ -46164,6 +46228,8 @@
             "required": false,
             "schema": {
               "default": 20,
+              "maximum": 100,
+              "minimum": 1,
               "title": "Page Size",
               "type": "integer"
             }
@@ -48568,6 +48634,7 @@
             "name": "finding_id",
             "required": true,
             "schema": {
+              "format": "uuid",
               "title": "Finding Id",
               "type": "string"
             }
@@ -56193,6 +56260,7 @@
             "required": false,
             "schema": {
               "default": 1,
+              "minimum": 1,
               "title": "Page",
               "type": "integer"
             }
@@ -56203,6 +56271,8 @@
             "required": false,
             "schema": {
               "default": 50,
+              "maximum": 100,
+              "minimum": 1,
               "title": "Page Size",
               "type": "integer"
             }
@@ -56241,6 +56311,7 @@
         ]
       },
       "post": {
+        "deprecated": true,
         "description": "Deploy an API to an environment.\n\nCreates a deployment record, emits a deploy-request Kafka event,\nand triggers webhook notifications.",
         "operationId": "create_deployment",
         "parameters": [
@@ -56441,6 +56512,7 @@
             "required": false,
             "schema": {
               "default": 0,
+              "minimum": 0,
               "title": "After Seq",
               "type": "integer"
             }
@@ -56451,6 +56523,8 @@
             "required": false,
             "schema": {
               "default": 200,
+              "maximum": 1000,
+              "minimum": 1,
               "title": "Limit",
               "type": "integer"
             }
@@ -56935,7 +57009,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "$ref": "#/components/schemas/MasterAccountStatus"
                 },
                 {
                   "type": "null"
@@ -57408,7 +57482,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "$ref": "#/components/schemas/SubAccountStatus"
                 },
                 {
                   "type": "null"
@@ -60746,6 +60820,7 @@
             "schema": {
               "default": 100,
               "maximum": 500,
+              "minimum": 1,
               "title": "Limit",
               "type": "integer"
             }
@@ -60784,6 +60859,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Skills",
         "tags": [
           "Skills"
@@ -60835,6 +60915,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Skill",
         "tags": [
           "Skills"
@@ -61432,6 +61517,7 @@
             "required": false,
             "schema": {
               "default": 1,
+              "minimum": 1,
               "title": "Page",
               "type": "integer"
             }
@@ -61442,6 +61528,8 @@
             "required": false,
             "schema": {
               "default": 50,
+              "maximum": 100,
+              "minimum": 1,
               "title": "Page Size",
               "type": "integer"
             }
@@ -61532,6 +61620,7 @@
             "required": false,
             "schema": {
               "default": 1,
+              "minimum": 1,
               "title": "Page",
               "type": "integer"
             }
@@ -61542,6 +61631,8 @@
             "required": false,
             "schema": {
               "default": 50,
+              "maximum": 100,
+              "minimum": 1,
               "title": "Page Size",
               "type": "integer"
             }
@@ -61880,6 +61971,7 @@
             "required": false,
             "schema": {
               "default": 1,
+              "minimum": 1,
               "title": "Page",
               "type": "integer"
             }
@@ -61890,6 +61982,8 @@
             "required": false,
             "schema": {
               "default": 50,
+              "maximum": 100,
+              "minimum": 1,
               "title": "Page Size",
               "type": "integer"
             }

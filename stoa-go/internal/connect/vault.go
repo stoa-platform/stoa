@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	vault "github.com/hashicorp/vault/api"
 
@@ -99,13 +100,26 @@ func (vc *VaultClient) loginAppRole(ctx context.Context) error {
 	return nil
 }
 
+// errUnreadableEntries reports that part of the credential list could not be
+// used: the returned credentials are valid, but the list is not complete.
+var errUnreadableEntries = errors.New("some vault credentials are unreadable")
+
 // ReadCredentials reads consumer credentials from Vault KV v2 at the given path.
 // Path format: {mount}/data/consumers/{tenant_id}
-// Returns a list of Credential structs parsed from the KV secret data.
+// A nil error means that the list is complete, so an empty one means that the
+// tenant has no credentials left (secret never written, deleted or emptied).
 func (vc *VaultClient) ReadCredentials(ctx context.Context, tenantID string) ([]adapters.Credential, error) {
 	path := fmt.Sprintf("%s/data/consumers/%s", vc.cfg.Path, tenantID)
 
-	secret, err := vc.client.Logical().ReadWithContext(ctx, path)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	resp, err := vc.client.Logical().ReadRawWithContext(ctx, path)
+	// Vault also answers 404 when the mount does not exist, with an error text.
+	var respErr *vault.ResponseError
+	if errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound && len(respErr.Errors) > 0 {
+		return nil, fmt.Errorf("vault read %s: %w", path, err)
+	}
+	secret, err := vc.client.Logical().ParseRawResponseAndCloseBody(resp, err)
 	if err != nil {
 		return nil, fmt.Errorf("vault read %s: %w", path, err)
 	}
@@ -113,34 +127,39 @@ func (vc *VaultClient) ReadCredentials(ctx context.Context, tenantID string) ([]
 		return nil, nil // No credentials stored
 	}
 
-	// KV v2 wraps data in a "data" key
+	// KV v2 wraps data in a "data" key, null once the secret is deleted
+	if value, found := secret.Data["data"]; found && value == nil {
+		return nil, nil
+	}
 	data, ok := secret.Data["data"].(map[string]interface{})
 	if !ok {
 		return nil, fmt.Errorf("vault: unexpected data format at %s", path)
 	}
 
 	// Parse credentials array from "credentials" key
-	credsRaw, ok := data["credentials"].([]interface{})
-	if !ok {
-		return nil, nil // No credentials key
+	value, found := data["credentials"]
+	credsRaw, ok := value.([]interface{})
+	if (!ok && value != nil) || (!found && len(data) > 0) {
+		return nil, fmt.Errorf("vault: no credentials list at %s", path)
 	}
 
 	var creds []adapters.Credential
 	for _, raw := range credsRaw {
-		credMap, ok := raw.(map[string]interface{})
-		if !ok {
-			continue
-		}
+		credMap, _ := raw.(map[string]interface{})
 		cred := adapters.Credential{
 			ConsumerID: getString(credMap, "consumer_id"),
 			APIName:    getString(credMap, "api_name"),
 			AuthType:   getString(credMap, "auth_type"),
 			Key:        getString(credMap, "key"),
 			Secret:     getString(credMap, "secret"),
+			TenantID:   tenantID,
 		}
 		if cred.ConsumerID != "" && cred.Key != "" {
 			creds = append(creds, cred)
 		}
+	}
+	if len(creds) < len(credsRaw) {
+		return creds, fmt.Errorf("%w: %d of %d", errUnreadableEntries, len(credsRaw)-len(creds), len(credsRaw))
 	}
 
 	return creds, nil

@@ -64,8 +64,8 @@ class TestSchemaFile:
             schema = json.load(f)
         defs = schema.get("$defs", {})
         assert "Classification" in defs
-        assert "Status" in defs
-        assert "Endpoint" in defs
+        assert "ContractStatus" in defs
+        assert "UacEndpoint" in defs
         assert "LlmConfig" in defs
 
 

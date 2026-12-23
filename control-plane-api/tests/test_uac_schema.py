@@ -208,14 +208,8 @@ class TestJsonSchemaParity:
 
     @pytest.fixture
     def json_schema(self) -> dict:
-        schema_path = (
-            Path(__file__).parent.parent.parent
-            / "stoa-gateway"
-            / "uac-contract-v1.schema.json"
-        )
-        if not schema_path.exists():
-            pytest.skip("JSON Schema file not found (cross-repo test)")
-        return json.loads(schema_path.read_text())
+        schema_path = Path(__file__).resolve().parents[2] / "stoa-gateway/crates/stoa-uac/uac-contract-v1.schema.json"
+        return json.loads(schema_path.read_text(encoding="utf-8"))
 
     def test_classification_enum_parity(self, json_schema: dict):
         json_values = set(json_schema["$defs"]["Classification"]["enum"])
@@ -229,7 +223,7 @@ class TestJsonSchemaParity:
 
     def test_required_fields_parity(self, json_schema: dict):
         json_required = set(json_schema["required"])
-        expected = {"name", "version", "tenant_id", "classification", "endpoints", "status"}
+        expected = {"name", "version", "tenant_id", "classification", "status"}
         assert json_required == expected
 
 

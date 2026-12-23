@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::{json, Value};
+use std::path::Path;
 
 fn contract() -> Value {
     json!({
@@ -20,6 +21,45 @@ fn contract() -> Value {
             }
         }]
     })
+}
+
+fn llm_contract() -> Value {
+    let mut input = contract();
+    input["endpoints"] = json!([]);
+    input["llm_config"] = json!({
+        "capabilities": [{
+            "capability": "chat",
+            "providers": [{
+                "name": "demo", "model": "small",
+                "backend_url": "https://example.test/llm", "priority": 1
+            }]
+        }],
+        "default_timeout_ms": 30000
+    });
+    input
+}
+
+#[test]
+fn regression_cab3225_uac_schema_matches_control_plane_mirror() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mirror = root.join("../../../control-plane-api/src/schemas/uac_contract_v1_schema.json");
+    let bytes = std::fs::read(mirror).expect("read the Control Plane schema mirror");
+    assert!(
+        bytes == UAC_CONTRACT_V1_SCHEMA.as_bytes(),
+        "Control Plane mirror differs from the canonical stoa-uac schema"
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        serde_json::from_str::<Value>(UAC_CONTRACT_V1_SCHEMA).unwrap()
+    );
+
+    let legacy = root.join("../../uac-contract-v1.schema.json");
+    let canonical = root.join("uac-contract-v1.schema.json");
+    assert!(legacy.symlink_metadata().unwrap().is_symlink());
+    assert_eq!(
+        legacy.canonicalize().unwrap(),
+        canonical.canonicalize().unwrap()
+    );
 }
 
 #[test]
@@ -47,6 +87,16 @@ fn uac_v1_enums_match_schema() {
         ]),
         defs["EndpointLlm"]["properties"]["side_effects"]["enum"]
     );
+    assert_eq!(
+        json!([
+            LlmCapabilityType::Chat,
+            LlmCapabilityType::Summarize,
+            LlmCapabilityType::Embed,
+            LlmCapabilityType::Classify,
+            LlmCapabilityType::Generate
+        ]),
+        defs["LlmCapability"]["properties"]["capability"]["enum"]
+    );
 }
 
 #[test]
@@ -58,13 +108,27 @@ fn uac_v1_round_trip_preserves_the_wire_format() {
         .as_object_mut()
         .unwrap()
         .remove("llm");
-    for input in [minimal, contract()] {
+    let mut draft = contract();
+    draft["status"] = json!("draft");
+    draft["endpoints"] = json!([]);
+    let llm = llm_contract();
+    let mut cases = vec![minimal, contract(), draft.clone(), llm.clone()];
+    for mut input in [draft, llm] {
+        input.as_object_mut().unwrap().remove("endpoints");
+        cases.push(input);
+    }
+
+    for mut input in cases {
         validator.validate(&input).unwrap();
         let spec: UacContractSpec = serde_json::from_value(input.clone()).unwrap();
         assert_eq!(spec.canonical_key(), "demo:order-api");
         assert!(spec.validate().is_empty());
         let output = serde_json::to_value(spec).unwrap();
         validator.validate(&output).unwrap();
+        // Serde materializes the default only when endpoints were omitted.
+        if input.get("endpoints").is_none() {
+            input["endpoints"] = json!([]);
+        }
         assert_eq!(output, input);
     }
 }
@@ -88,4 +152,16 @@ fn uac_v1_rejects_malformed_contracts() {
             assert!(!spec.validate().is_empty(), "{pointer}");
         }
     }
+
+    let mut missing = contract();
+    missing.as_object_mut().unwrap().remove("endpoints");
+    assert!(!validator.is_valid(&missing));
+    let spec: UacContractSpec = serde_json::from_value(missing).unwrap();
+    assert!(!spec.validate().is_empty());
+    assert!(!validator.is_valid(&serde_json::to_value(spec).unwrap()));
+
+    // Check the original document before Serde can discard unknown properties.
+    let mut unknown = contract();
+    unknown["unexpected"] = json!(true);
+    assert!(!validator.is_valid(&unknown));
 }

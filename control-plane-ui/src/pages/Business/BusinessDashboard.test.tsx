@@ -17,10 +17,10 @@ vi.mock('../../services/api', () => ({
       active_tenants: 12,
       new_tenants_30d: 3,
       tenant_growth: 33.3,
-      apdex_score: 0.92,
-      total_tokens: 15000,
-      total_calls: 5600,
     }),
+    getMetricScalar: vi.fn(async (query: string) =>
+      query.includes('apdex') ? 0.92 : query.includes('tokens') ? 15000 : 5600
+    ),
     getGatewayModeStats: vi.fn().mockResolvedValue({
       modes: [
         { mode: 'edge-mcp', total: 8 },
@@ -37,6 +37,7 @@ vi.mock('../../services/api', () => ({
 // Mock config
 vi.mock('../../config', () => ({
   config: {
+    api: { baseUrl: 'https://api.test' },
     services: {
       grafana: { url: '/grafana/' },
     },

@@ -24,7 +24,8 @@ async function getStats(): Promise<DashboardStats> {
 }
 
 /**
- * Fallback: aggregate stats from existing endpoints
+ * Fallback: aggregate stats from existing endpoints.
+ * A source that fails yields null, never a made-up zero.
  */
 async function getFallbackStats(): Promise<DashboardStats> {
   const [toolsResponse, subscriptionsResponse, usageResponse] = await Promise.allSettled([
@@ -34,27 +35,30 @@ async function getFallbackStats(): Promise<DashboardStats> {
   ]);
 
   // Extract tools count
-  let toolsAvailable = 0;
+  let toolsAvailable: number | null = null;
   if (toolsResponse.status === 'fulfilled') {
     const data = toolsResponse.value.data;
     toolsAvailable = Array.isArray(data)
       ? data.length
-      : (data?.total_count ?? data?.tools?.length ?? 0);
+      : (data?.total_count ?? data?.tools?.length ?? null);
   }
 
   // Extract subscriptions count
-  let activeSubscriptions = 0;
+  let activeSubscriptions: number | null = null;
   if (subscriptionsResponse.status === 'fulfilled') {
     const data = subscriptionsResponse.value.data;
-    const subs = data?.subscriptions || [];
-    activeSubscriptions = subs.filter((s: { status: string }) => s.status === 'active').length;
+    if (Array.isArray(data?.subscriptions)) {
+      activeSubscriptions = data.subscriptions.filter(
+        (s: { status: string }) => s.status === 'active'
+      ).length;
+    }
   }
 
   // Extract API calls this week
-  let apiCallsThisWeek = 0;
+  let apiCallsThisWeek: number | null = null;
   if (usageResponse.status === 'fulfilled') {
     const data = usageResponse.value.data;
-    apiCallsThisWeek = data?.this_week?.total_calls || 0;
+    apiCallsThisWeek = data?.this_week?.total_calls ?? null;
   }
 
   return {

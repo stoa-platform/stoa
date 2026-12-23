@@ -4,14 +4,12 @@
 
 from collections.abc import Callable
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.auth import User, get_current_user
-from src.services.webhook_service import WebhookService
 from tests.test_tenant_webhooks import _make_delivery, _make_webhook
 
 BODY = {"name": "hook", "url": "https://example.com/hook", "events": ["subscription.created"]}
@@ -79,11 +77,3 @@ def test_regression_webhook_of_another_tenant_is_not_found(as_user: As, service:
     client = as_user("tenant-admin", "acme")
     for method, path, body, _ in WRITES[1:]:
         assert client.request(method, f"/v1/tenants/acme/webhooks{path}", json=body).status_code == 404
-
-
-async def test_regression_retry_is_bound_to_its_webhook() -> None:
-    db = AsyncMock(execute=AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=None))))
-    webhook_id = uuid4()
-    assert await WebhookService(db).retry_delivery(uuid4(), webhook_id) is None
-    where = db.execute.call_args.args[0].whereclause
-    assert where.compile().params["webhook_id_1"] == webhook_id

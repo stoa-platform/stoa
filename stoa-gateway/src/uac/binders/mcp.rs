@@ -772,6 +772,7 @@ mod tests {
             "stoa_alerts",
             "stoa_uac",
             "stoa_security",
+            "stoa_custom",
         ] {
             let error = binder
                 .bind(&named_contract("tenant-b", name))
@@ -796,10 +797,6 @@ mod tests {
                 .get_for_tenant("stoa_create_api", "tenant-b")
                 .unwrap()
         ));
-        binder
-            .bind(&named_contract("tenant-b", "stoa_custom"))
-            .await
-            .unwrap();
     }
 
     #[tokio::test]

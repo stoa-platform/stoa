@@ -38,11 +38,9 @@ const RETIRED_TOOL_NAMES: [&str; 6] = [
     POC_SECURITY_TOOL,
 ];
 
-/// Keep in sync with the control plane's UAC validator, even before startup discovery.
+/// The whole prefix belongs to platform tools, so future names stay available.
 pub(super) fn is_reserved_tool_name(name: &str) -> bool {
-    has_native_implementation(name)
-        || name == "stoa_create_api"
-        || RETIRED_TOOL_NAMES.contains(&name)
+    name.starts_with("stoa_")
 }
 
 /// Convert a remote tool definition into a ProxyTool and register it.

@@ -24,7 +24,8 @@ from src.schemas.webhook import (
     WebhookTestResponse,
     WebhookUpdate,
 )
-from src.services.webhook_service import WebhookService
+from src.services.outbound_url import UnsafeOutboundURLError, public_client
+from src.services.webhook_service import INVALID_URL_MESSAGE, WebhookService
 
 logger = logging.getLogger(__name__)
 
@@ -443,7 +444,7 @@ async def retry_delivery(
         raise HTTPException(status_code=404, detail="Webhook not found in this tenant")
 
     try:
-        delivery = await service.retry_delivery(delivery_id)
+        delivery = await service.retry_delivery(delivery_id, webhook_id)
         if not delivery:
             raise HTTPException(status_code=404, detail="Delivery not found")
 
@@ -538,7 +539,7 @@ async def test_webhook(
 
     # Send test request
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with public_client(10.0) as client:
             response = await client.post(
                 webhook.url,
                 json=payload,
@@ -555,6 +556,15 @@ async def test_webhook(
                 error=None if success else f"HTTP {response.status_code}",
                 signature_header=signature_header,
             )
+
+    except UnsafeOutboundURLError:
+        return WebhookTestResponse(
+            success=False,
+            status_code=None,
+            response_body=None,
+            error=INVALID_URL_MESSAGE,
+            signature_header=signature_header,
+        )
 
     except httpx.TimeoutException:
         return WebhookTestResponse(

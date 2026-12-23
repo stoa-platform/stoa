@@ -29,12 +29,15 @@ from src.models.webhook import (
     WebhookEventType,
 )
 from src.services.kafka_service import Topics, kafka_service
+from src.services.outbound_url import UnsafeOutboundURLError, public_client
 
 logger = logging.getLogger(__name__)
 
 # Retry configuration
 MAX_RETRY_ATTEMPTS = 5
 RETRY_DELAYS = [60, 300, 900, 3600, 7200]  # 1min, 5min, 15min, 1h, 2h
+
+INVALID_URL_MESSAGE = "The webhook URL must be a public http(s) address"
 
 # Keep deliveries alive while they run, including during retry backoff.
 _background_deliveries: set[asyncio.Task[None]] = set()
@@ -280,10 +283,11 @@ class WebhookService:
 
         Uses exponential backoff: 1min, 5min, 15min, 1h, 2h
         """
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with public_client(30.0) as client:
             while delivery.attempt_count < delivery.max_attempts:
                 delivery.attempt_count += 1
                 delivery.last_attempt_at = datetime.utcnow()
+                can_retry = True
 
                 try:
                     # Build headers
@@ -328,6 +332,10 @@ class WebhookService:
                             f"Webhook {webhook.id} returned {response.status_code}, attempt {delivery.attempt_count}/{delivery.max_attempts}"
                         )
 
+                except UnsafeOutboundURLError:
+                    delivery.error_message = INVALID_URL_MESSAGE  # type: ignore[assignment]
+                    can_retry = False  # The URL itself is refused: a retry would not change the result.
+
                 except httpx.TimeoutException as e:
                     delivery.error_message = f"Timeout: {e!s}"
                     logger.warning(
@@ -345,7 +353,7 @@ class WebhookService:
                     logger.error(f"Webhook {webhook.id} unexpected error: {e}", exc_info=True)
 
                 # Schedule retry if attempts remaining
-                if delivery.attempt_count < delivery.max_attempts:
+                if can_retry and delivery.attempt_count < delivery.max_attempts:
                     retry_delay = RETRY_DELAYS[min(delivery.attempt_count - 1, len(RETRY_DELAYS) - 1)]
                     delivery.next_retry_at = datetime.utcnow() + timedelta(seconds=retry_delay)
                     delivery.status = WebhookDeliveryStatus.RETRYING.value
@@ -354,13 +362,14 @@ class WebhookService:
                     # Wait before retrying
                     await asyncio.sleep(retry_delay)
                 else:
-                    # Max attempts reached
+                    # Max attempts reached, or no point in a retry
                     delivery.status = WebhookDeliveryStatus.FAILED.value
                     delivery.next_retry_at = None
                     await self.db.commit()
                     logger.error(
-                        f"Webhook {webhook.id} failed after {delivery.max_attempts} attempts for delivery {delivery.id}"
+                        f"Webhook {webhook.id} failed after {delivery.attempt_count} attempts for delivery {delivery.id}"
                     )
+                    return
 
     # ============ Deployment Event Dispatching (CAB-1354) ============
 
@@ -446,9 +455,11 @@ class WebhookService:
         )
         return list(result.scalars().all())
 
-    async def retry_delivery(self, delivery_id: UUID) -> WebhookDelivery | None:
-        """Manually retry a failed delivery"""
-        result = await self.db.execute(select(WebhookDelivery).where(WebhookDelivery.id == delivery_id))
+    async def retry_delivery(self, delivery_id: UUID, webhook_id: UUID) -> WebhookDelivery | None:
+        """Manually retry a failed delivery of this webhook"""
+        result = await self.db.execute(
+            select(WebhookDelivery).where(WebhookDelivery.id == delivery_id, WebhookDelivery.webhook_id == webhook_id)
+        )
         delivery = result.scalar_one_or_none()
         if not delivery:
             return None

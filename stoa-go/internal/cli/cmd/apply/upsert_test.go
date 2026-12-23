@@ -174,3 +174,48 @@ func TestRegressionApplyTenantAndAPITwice(t *testing.T) {
 		}
 	}
 }
+
+// TestRegressionApplyToolTwice applies a tool twice on a server that is not on
+// the first page of the list, then a tool with another description.
+func TestRegressionApplyToolTwice(t *testing.T) {
+	servers := make([]types.MCPServerSummary, 130)
+	for i := range servers {
+		servers[i] = types.MCPServerSummary{ID: fmt.Sprintf("srv-%d", i), Name: fmt.Sprintf("server-%d", i)}
+	}
+	tools := &fakeCollection{key: "name", duplicate: http.StatusConflict}
+	c := client.NewWithConfig(testutil.NewContractServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/admin/mcp/servers":
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			size, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
+			size, page = max(size, 20), max(page, 1)
+			from := min((page-1)*size, len(servers))
+			_ = json.NewEncoder(w).Encode(types.MCPServerListResponse{Servers: servers[from:min(from+size, len(servers))], TotalCount: len(servers)})
+		case "GET /v1/mcp/servers/srv-129":
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "server-129", "tools": tools.items})
+		case "POST /v1/admin/mcp/servers/srv-129/tools":
+			tools.ServeHTTP(w, r)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}).URL, "acme", "test")
+
+	tool := func(description string) types.Resource {
+		return types.Resource{Kind: "Tool", Metadata: types.Metadata{Name: "forecast", Labels: map[string]string{"mcp-server": "server-129"}}, Spec: map[string]any{
+			"displayName": "Forecast", "description": description,
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"days": map[string]any{"type": "integer", "maximum": 7}}},
+		}}
+	}
+	for range 2 {
+		if err := applyResource(c, "test.yaml", tool("first")); err != nil {
+			t.Fatalf("applyResource() error = %v", err)
+		}
+	}
+	if err := applyResource(c, "test.yaml", tool("second")); err == nil || !strings.Contains(err.Error(), "cannot change them: description") {
+		t.Errorf("applyResource() error = %v, want one about the description", err)
+	}
+	if len(tools.items) != 1 {
+		t.Errorf("%d tools, want 1", len(tools.items))
+	}
+}

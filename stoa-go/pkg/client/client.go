@@ -258,8 +258,8 @@ func (c *Client) DeleteMCPServer(id string) error {
 	return nil
 }
 
-// AddToolToServer registers a tool on an existing MCP server
-func (c *Client) AddToolToServer(serverID string, name string, spec types.ToolSpec) error {
+// ToolPayload is the body that registers a tool on an MCP server.
+func ToolPayload(name string, spec types.ToolSpec) map[string]any {
 	enabled := true
 	if spec.Enabled != nil {
 		enabled = *spec.Enabled
@@ -274,8 +274,12 @@ func (c *Client) AddToolToServer(serverID string, name string, spec types.ToolSp
 	if spec.InputSchema != nil {
 		body["input_schema"] = spec.InputSchema
 	}
+	return body
+}
 
-	resp, err := c.do("POST", fmt.Sprintf("/v1/admin/mcp/servers/%s/tools", serverID), body)
+// AddToolToServer registers a tool on an existing MCP server
+func (c *Client) AddToolToServer(serverID string, name string, spec types.ToolSpec) error {
+	resp, err := c.do("POST", fmt.Sprintf("/v1/admin/mcp/servers/%s/tools", serverID), ToolPayload(name, spec))
 	if err != nil {
 		return err
 	}
@@ -289,9 +293,24 @@ func (c *Client) AddToolToServer(serverID string, name string, spec types.ToolSp
 	return nil
 }
 
-// ListMCPServers lists all registered MCP servers
+// ListMCPServers lists all registered MCP servers, page after page
 func (c *Client) ListMCPServers() (*types.MCPServerListResponse, error) {
-	resp, err := c.do("GET", "/v1/admin/mcp/servers", nil)
+	all := &types.MCPServerListResponse{}
+	for page := 1; ; page++ {
+		result, err := c.listMCPServersPage(page)
+		if err != nil {
+			return nil, err
+		}
+		all.Servers = append(all.Servers, result.Servers...)
+		all.TotalCount = result.TotalCount
+		if len(result.Servers) == 0 || len(all.Servers) >= result.TotalCount {
+			return all, nil
+		}
+	}
+}
+
+func (c *Client) listMCPServersPage(page int) (*types.MCPServerListResponse, error) {
+	resp, err := c.do("GET", fmt.Sprintf("/v1/admin/mcp/servers?page=%d&page_size=100", page), nil)
 	if err != nil {
 		return nil, err
 	}

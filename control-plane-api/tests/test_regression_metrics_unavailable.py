@@ -13,6 +13,7 @@ EMPTY = {"resultType": "vector", "result": []}
 ZERO = {"resultType": "vector", "result": [{"metric": {}, "value": [0, "0"]}]}
 KPIS = {
     "/v1/operations/metrics": ("error_rate", "p95_latency_ms", "requests_per_minute", "active_alerts", "uptime"),
+    "/v1/business/metrics": ("apdex_score", "total_tokens", "total_calls"),
 }
 QUERIES = ("/v1/metrics/query?query=up", "/v1/metrics/query_range?query=up&start=1000&end=2000")
 
@@ -24,13 +25,15 @@ def prometheus() -> Iterator[AsyncMock]:
     client.query_range = client.query = AsyncMock()
     with (
         patch("src.routers.operations.prometheus_client", client),
+        patch("src.routers.business.prometheus_client", client),
         patch("src.routers.metrics_proxy._prometheus", client),
     ):
         yield client.query
 
 
 @pytest.fixture
-def client(app_with_cpi_admin: FastAPI) -> TestClient:
+def client(app_with_cpi_admin: FastAPI, mock_db_session: AsyncMock) -> TestClient:
+    mock_db_session.execute = AsyncMock(return_value=MagicMock(scalar_one=MagicMock(return_value=0)))
     return TestClient(app_with_cpi_admin)
 
 
@@ -53,7 +56,25 @@ def test_regression_kpi_queries_have_no_stand_in_value(client: TestClient, prome
     assert all("ALERTS" in query for query in stand_ins)
 
 
-@pytest.mark.parametrize("path", QUERIES)
+def test_regression_one_missing_kpi_keeps_the_others(client: TestClient, prometheus: AsyncMock) -> None:
+    prometheus.side_effect = [ZERO, RuntimeError("down"), ZERO]
+    data = client.get("/v1/business/metrics").json()
+    assert (data["apdex_score"], data["total_tokens"], data["total_calls"]) == (0, None, 0)
+
+
+def test_regression_tenant_counts_are_unknown_without_database(
+    client: TestClient, prometheus: AsyncMock, mock_db_session: AsyncMock
+) -> None:
+    prometheus.return_value = ZERO
+    data = client.get("/v1/business/metrics").json()
+    assert (data["active_tenants"], data["new_tenants_30d"]) == (0, 0)
+
+    mock_db_session.execute.side_effect = RuntimeError("down")
+    data = client.get("/v1/business/metrics").json()
+    assert (data["active_tenants"], data["new_tenants_30d"], data["tenant_growth"]) == (None, None, None)
+
+
+@pytest.mark.parametrize("path", ["/v1/business/top-apis", *QUERIES])
 def test_regression_lists_tell_empty_from_unavailable(client: TestClient, prometheus: AsyncMock, path: str) -> None:
     prometheus.return_value = EMPTY
     assert client.get(path).status_code == 200

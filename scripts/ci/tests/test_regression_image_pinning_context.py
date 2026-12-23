@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 import importlib.util
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -162,3 +166,29 @@ class ImageContextRegressionTests(unittest.TestCase):
             ])
             with self.subTest(name=name):
                 self.assertTrue(guard.findings(".github/workflows/build.yml", source))
+
+    def test_regression_head_that_merged_an_older_base_reports_only_its_changes(self):
+        with tempfile.TemporaryDirectory() as root:
+            env = {**os.environ, **{f"GIT_{role}_{key}": value for role in ("AUTHOR", "COMMITTER")
+                                    for key, value in (("NAME", "Guard"), ("EMAIL", "guard@example.invalid"))}}
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", root, "-c", "commit.gpgsign=false", *args],
+                                               env=env, stderr=subprocess.DEVNULL, text=True).strip()
+
+            def commit(name, text):
+                (Path(root) / name).write_text(text)
+                git("add", name)
+                git("commit", "-qm", "fixture")
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q")
+            fork = commit("README.md", "fixture\n")
+            older_base = commit("Dockerfile", "# syntax=docker/dockerfile:1\nFROM scratch\n")
+            base = commit("Dockerfile", "# syntax=docker/dockerfile:1@sha256:" + "a" * 64 + "\nFROM scratch\n")
+            git("checkout", "-q", "--detach", fork)
+            commit("change.py", "VALUE = 1\n")
+            git("merge", "-q", "--no-edit", older_base)
+            result = subprocess.run([sys.executable, "-B", spec.origin, "--base", base, "--head", git("rev-parse", "HEAD")],
+                                    cwd=root, capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))

@@ -21,7 +21,7 @@ PLURAL = "gatewayinstances"
 
 def _spec_to_registration(spec: dict, name: str) -> dict:
     """Map CRD spec to CP API gateway registration payload."""
-    return {
+    registration = {
         "name": name,
         "display_name": spec.get("displayName", name),
         "gateway_type": spec.get("gatewayType", "stoa"),
@@ -29,6 +29,9 @@ def _spec_to_registration(spec: dict, name: str) -> dict:
         "environment": spec.get("environment", "dev"),
         "mode": spec.get("mode", "edge-mcp"),
     }
+    if spec.get("tenantId"):
+        registration["tenant_id"] = spec["tenantId"]
+    return registration
 
 
 @kopf.on.create(GROUP, VERSION, PLURAL)

@@ -2,6 +2,7 @@
 
 import logging
 import time
+from collections.abc import Mapping
 from datetime import UTC, datetime
 
 import httpx
@@ -23,22 +24,58 @@ GROUP = "gostoa.dev"
 VERSION = "v1alpha1"
 PLURAL = "gatewaybindings"
 
+TENANT_LABEL = "gostoa.dev/tenant"
 
-async def _resolve_gateway_id(gw_name: str) -> str:
-    """Resolve a gatewayRef name to a CP API gateway_instance_id."""
+
+async def _resolve_gateway(gw_name: str) -> dict:
+    """Resolve a gatewayRef name to a CP API gateway instance."""
     gw = await cp_client.get_gateway_by_name(gw_name)
     if not gw:
         raise kopf.TemporaryError("Gateway not found", delay=30)
-    return gw["id"]
+    return gw
 
 
-async def _resolve_catalog_id(api_name: str) -> str:
-    """Resolve an apiRef name to a CP API catalog entry id."""
+def _resolve_tenant(labels: Mapping[str, str] | None, gateway: dict) -> str | None:
+    """Tenant of a binding: its label, else the owner of the gateway."""
+    tenant = (labels or {}).get(TENANT_LABEL)
+    owner = gateway.get("tenant_id")
+    if tenant and owner and tenant != owner:
+        raise kopf.PermanentError("Gateway belongs to another tenant")
+    return tenant or owner
+
+
+async def _resolve_catalog_id(api_ref: dict, tenant_id: str | None) -> str:
+    """Resolve an apiRef to the CP API catalog entry of this tenant, name and version.
+
+    A reference that several entries match is refused: the first one could be
+    the API of another tenant.
+    """
+    name, version = api_ref.get("name", "unknown"), api_ref.get("version")
+
+    def matches(entry: dict) -> bool:
+        return (not tenant_id or entry.get("tenant_id") == tenant_id) and (
+            not version or entry.get("version") == version
+        )
+
     entries = await cp_client.get_catalog_entries()
-    for entry in entries:
-        if entry.get("api_name") == api_name:
-            return entry["id"]
-    raise kopf.PermanentError("API not found in catalog")
+    found = {e["id"] for e in entries if e.get("api_name") == name and matches(e)}
+
+    if not found:
+        raise kopf.PermanentError("API not found in catalog")
+    if len(found) > 1:
+        raise kopf.PermanentError(
+            f"apiRef matches several APIs: set apiRef.version and the label {TENANT_LABEL}"
+        )
+    return found.pop()
+
+
+async def _deploy(spec: dict, labels: Mapping[str, str] | None) -> str:
+    """Deploy the API of a binding on its gateway and return the deployment id."""
+    gateway = await _resolve_gateway(spec.get("gatewayRef", {}).get("name", "unknown"))
+    tenant_id = _resolve_tenant(labels, gateway)
+    catalog_id = await _resolve_catalog_id(spec.get("apiRef", {}), tenant_id)
+    deployments = await cp_client.create_deployment(catalog_id, [gateway["id"]])
+    return deployments[0].get("id", "") if deployments else ""
 
 
 @kopf.on.create(GROUP, VERSION, PLURAL)
@@ -48,24 +85,16 @@ async def on_gwb_create(
     namespace: str,
     patch: kopf.Patch,
     status: dict | None = None,
+    labels: Mapping[str, str] | None = None,
     **_kwargs: object,
 ) -> dict:
     """Create deployment in CP API when a GatewayBinding is created."""
     start = time.monotonic()
-    api_name = spec.get("apiRef", {}).get("name", "unknown")
-    gw_name = spec.get("gatewayRef", {}).get("name", "unknown")
     logger.info("GWB create started")
 
     try:
         await cp_client.connect()
-
-        gateway_id = await _resolve_gateway_id(gw_name)
-        catalog_id = await _resolve_catalog_id(api_name)
-
-        deployments = await cp_client.create_deployment(catalog_id, [gateway_id])
-        deployment_id = deployments[0].get("id", "") if deployments else ""
-
-        patch.status["gatewayResourceId"] = deployment_id
+        patch.status["gatewayResourceId"] = await _deploy(spec, labels)
         patch.status["syncStatus"] = "synced"
         patch.status["syncAttempts"] = 1
         patch.status["lastSyncAttempt"] = datetime.now(UTC).isoformat()
@@ -74,7 +103,9 @@ async def on_gwb_create(
         record_reconciliation("gwb", "create", "success", time.monotonic() - start)
         return {"message": "GatewayBinding deployed"}
 
-    except (kopf.TemporaryError, kopf.PermanentError):
+    except (kopf.TemporaryError, kopf.PermanentError) as exc:
+        patch.status["syncStatus"] = "error"
+        patch.status["syncError"] = str(exc)
         record_reconciliation("gwb", "create", "error", time.monotonic() - start)
         raise
     except httpx.HTTPStatusError as exc:
@@ -195,13 +226,13 @@ async def on_gwb_resume(
     name: str,
     namespace: str,
     patch: kopf.Patch,
+    labels: Mapping[str, str] | None = None,
     **_kwargs: object,
 ) -> None:
     """Reconcile existing GatewayBindings on operator startup."""
     start = time.monotonic()
     deployment_id = status.get("gatewayResourceId", "")
     sync_status = status.get("syncStatus", "unknown")
-    api_name = spec.get("apiRef", {}).get("name", "unknown")
     logger.info("GWB resume started")
 
     try:
@@ -215,23 +246,13 @@ async def on_gwb_resume(
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code == 404:
                     logger.warning("GWB resume status=404")
-                    gw_name = spec.get("gatewayRef", {}).get("name", "unknown")
-                    gateway_id = await _resolve_gateway_id(gw_name)
-                    catalog_id = await _resolve_catalog_id(api_name)
-                    deployments = await cp_client.create_deployment(catalog_id, [gateway_id])
-                    new_id = deployments[0].get("id", "") if deployments else ""
-                    patch.status["gatewayResourceId"] = new_id
+                    patch.status["gatewayResourceId"] = await _deploy(spec, labels)
                     patch.status["syncStatus"] = "synced"
                 else:
                     raise
         else:
             # No deployment yet — create one
-            gw_name = spec.get("gatewayRef", {}).get("name", "unknown")
-            gateway_id = await _resolve_gateway_id(gw_name)
-            catalog_id = await _resolve_catalog_id(api_name)
-            deployments = await cp_client.create_deployment(catalog_id, [gateway_id])
-            new_id = deployments[0].get("id", "") if deployments else ""
-            patch.status["gatewayResourceId"] = new_id
+            patch.status["gatewayResourceId"] = await _deploy(spec, labels)
             patch.status["syncStatus"] = "synced"
 
         patch.status["syncError"] = ""
@@ -239,7 +260,9 @@ async def on_gwb_resume(
         RESOURCES_MANAGED.labels(kind="gwb").inc()
         record_reconciliation("gwb", "resume", "success", time.monotonic() - start)
 
-    except (kopf.TemporaryError, kopf.PermanentError):
+    except (kopf.TemporaryError, kopf.PermanentError) as exc:
+        patch.status["syncStatus"] = "error"
+        patch.status["syncError"] = str(exc)
         record_reconciliation("gwb", "resume", "error", time.monotonic() - start)
         raise
     except httpx.HTTPStatusError as exc:

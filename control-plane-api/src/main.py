@@ -255,8 +255,10 @@ async def lifespan(app: FastAPI):
 
     # Initialize OpenSearch (CAB-307)
     try:
-        await setup_opensearch(app)
-        logger.info("OpenSearch connected")
+        if await setup_opensearch(app):
+            logger.info("OpenSearch connected")
+        else:
+            logger.warning("OpenSearch not connected; the PostgreSQL audit trail does not depend on it")
     except Exception as e:
         logger.warning("Failed to connect OpenSearch", error=str(e))
 
@@ -798,7 +800,7 @@ if settings.LOG_HTTP_MIDDLEWARE_ENABLED:
 # Must be added before app startup, connects to storage in lifespan
 add_error_snapshot_middleware(app)
 
-# Audit middleware (CAB-307) - registered at init, lazy-connects to OpenSearch at request time
+# Audit middleware (CAB-307) - mutations go to PostgreSQL; OpenSearch is best-effort, looked up at request time
 app.add_middleware(AuditMiddleware)
 
 # Security headers (CAB-2587). Added last so this is the outermost user

@@ -30,7 +30,8 @@ All other URLs derive from it:
 | `MINIO_ACCESS_KEY` | — | MinIO access key (from Vault) |
 | `MINIO_SECRET_KEY` | — | MinIO secret key (from Vault) |
 | `OPENSEARCH_URL` | — | OpenSearch endpoint |
-| `GATEWAY_API_KEYS` | — | Comma-separated gateway API keys |
+| `GATEWAY_API_KEYS` | — | Comma-separated gateway API keys (service-to-service routes only) |
+| `OPERATOR_API_KEYS` | — | Comma-separated keys accepted in `X-Operator-Key` (platform admin). Empty disables the header; a key also listed in `GATEWAY_API_KEYS` is ignored |
 | `BASE_DOMAIN` | — | Base domain for URL generation |
 
 ### MCP Gateway

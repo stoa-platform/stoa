@@ -39,7 +39,7 @@ const RETIRED_TOOL_NAMES: [&str; 6] = [
 ];
 
 /// Keep in sync with the control plane's UAC validator, even before startup discovery.
-fn is_reserved_tool_name(name: &str) -> bool {
+pub(super) fn is_reserved_tool_name(name: &str) -> bool {
     has_native_implementation(name)
         || name == "stoa_create_api"
         || RETIRED_TOOL_NAMES.contains(&name)

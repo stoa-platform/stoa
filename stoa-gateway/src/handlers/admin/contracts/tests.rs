@@ -822,6 +822,31 @@ mod transactional {
     }
 
     #[tokio::test]
+    async fn restore_fails_when_two_tenants_share_a_tool_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("contracts.json");
+        let snapshot = ["tenant-a", "tenant-b"].map(|tenant| {
+            let mut spec = valid_contract("catalog", tenant);
+            let llm = json!({
+                "summary": "Look up", "intent": "Look up an item.", "tool_name": "lookup",
+                "side_effects": "read", "safe_for_agents": true,
+                "requires_human_approval": false, "examples": [{"input": {}}]
+            });
+            spec.endpoints[0].llm = Some(serde_json::from_value(llm).unwrap());
+            spec
+        });
+        std::fs::write(&path, serde_json::to_string(&snapshot).unwrap()).unwrap();
+        let state = crate::state::AppState::new(crate::config::Config {
+            contract_state_path: Some(path),
+            ..Default::default()
+        });
+        let err = super::super::restore_contracts(&state).await.unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("'lookup'") && message.contains("collision"));
+        assert!(!message.contains("tenant-a"));
+    }
+
+    #[tokio::test]
     async fn regression_restore_uses_latest_contract_route() {
         let dir = tempfile::tempdir().unwrap();
         let config = crate::config::Config {

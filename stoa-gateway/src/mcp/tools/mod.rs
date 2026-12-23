@@ -356,7 +356,6 @@ struct RegistryState {
     aliases: HashMap<String, String>,
 }
 
-#[cfg(any(feature = "k8s", test))]
 fn registration_error(name: &str, message: &str) -> validation::ValidationErrors {
     validation::ValidationErrors {
         tool_name: name.into(),
@@ -369,12 +368,14 @@ fn registration_error(name: &str, message: &str) -> validation::ValidationErrors
 
 impl RegistryState {
     /// Refuse a name held by another owner. The error never names that owner.
-    #[cfg(any(feature = "k8s", test))]
     fn check_owner(&self, tool: &dyn Tool) -> Result<(), validation::ValidationErrors> {
         let name = tool.name();
         let owner = tool.tenant_id();
         if owner.is_some_and(|tenant| tenant.trim().is_empty()) {
             return Err(registration_error(name, "invalid tool owner"));
+        }
+        if owner.is_some() && stoa_tools::is_reserved_tool_name(name) {
+            return Err(registration_error(name, "reserved tool name"));
         }
         if (owner.is_some() && self.aliases.contains_key(name))
             || self
@@ -427,7 +428,7 @@ impl ToolRegistry {
     /// Use [`try_register`] if you need the validation errors.
     pub fn register(&self, tool: Arc<dyn Tool>) {
         if let Err(e) = self.try_register(tool) {
-            tracing::warn!(tool = %e.tool_name, errors = %e, "Rejecting invalid tool");
+            tracing::warn!(tool = %e.tool_name, errors = %e, "Rejecting MCP tool");
         }
     }
 
@@ -435,7 +436,9 @@ impl ToolRegistry {
     pub fn try_register(&self, tool: Arc<dyn Tool>) -> Result<(), validation::ValidationErrors> {
         validation::validate_tool(tool.as_ref())?;
         tracing::info!(tool = %tool.name(), action = ?tool.required_action(), "Registering MCP tool");
-        self.state.write().insert(tool, None);
+        let mut state = self.state.write();
+        state.check_owner(tool.as_ref())?;
+        state.insert(tool, None);
         Ok(())
     }
 
@@ -446,13 +449,14 @@ impl ToolRegistry {
         tool: Arc<dyn Tool>,
         tenant: &str,
     ) -> Result<(), validation::ValidationErrors> {
+        Self::check_tenant(tool.as_ref(), tenant)?;
+        self.try_register(tool)
+    }
+
+    fn check_tenant(tool: &dyn Tool, tenant: &str) -> Result<(), validation::ValidationErrors> {
         if tool.tenant_id() != Some(tenant) {
             return Err(registration_error(tool.name(), "invalid tool owner"));
         }
-        validation::validate_tool(tool.as_ref())?;
-        let mut state = self.state.write();
-        state.check_owner(tool.as_ref())?;
-        state.insert(tool, None);
         Ok(())
     }
 
@@ -466,6 +470,10 @@ impl ToolRegistry {
         let name = tool.name().to_owned();
         let mut state = self.state.write();
         if state.tools.contains_key(&name) || state.aliases.contains_key(&name) {
+            return false;
+        }
+        if let Err(e) = state.check_owner(tool.as_ref()) {
+            tracing::warn!(tool = %e.tool_name, errors = %e, "Rejecting discovered MCP tool");
             return false;
         }
         state.insert(tool, None);
@@ -483,9 +491,13 @@ impl ToolRegistry {
     ) -> Result<(), validation::ValidationErrors> {
         for tool in &tools {
             validation::validate_tool(tool.as_ref())?;
+            Self::check_tenant(tool.as_ref(), tenant)?;
+        }
+        let mut state = self.state.write();
+        for tool in &tools {
+            state.check_owner(tool.as_ref())?;
         }
         // No fallible work after this point. Readers see either complete version.
-        let mut state = self.state.write();
         state.remove_contract(tenant, contract);
         for tool in tools {
             state.insert(tool, Some(contract.to_owned()));
@@ -575,27 +587,26 @@ impl ToolRegistry {
         self.state.read().tools.len()
     }
 
-    /// Unregister a tool by name (Phase 7: K8s CRD support)
-    ///
-    /// Returns true if the tool was found and removed, false otherwise.
+    /// Remove a global tool by name. A tenant's tool needs `unregister_owned`.
     pub fn unregister(&self, name: &str) -> bool {
-        let removed = self.state.write().tools.remove(name).is_some();
-        if removed {
-            tracing::info!(tool = %name, "MCP tool unregistered");
-        }
-        removed
+        self.remove_if_owned(name, None)
     }
 
     /// Remove a tool only if this tenant owns it.
     #[cfg(any(feature = "k8s", test))]
     pub(crate) fn unregister_owned(&self, name: &str, tenant: &str) -> bool {
+        self.remove_if_owned(name, Some(tenant))
+    }
+
+    fn remove_if_owned(&self, name: &str, owner: Option<&str>) -> bool {
         let mut state = self.state.write();
         let owned = state
             .tools
             .get(name)
-            .is_some_and(|entry| entry.tool.tenant_id() == Some(tenant));
+            .is_some_and(|entry| entry.tool.tenant_id() == owner);
         if owned {
             state.tools.remove(name);
+            tracing::info!(tool = %name, "MCP tool unregistered");
         }
         owned
     }
@@ -794,6 +805,85 @@ mod tests {
     use serde_json::json;
     use wiremock::matchers::{body_json, method, path};
     use wiremock::{Mock, MockBuilder, MockServer, Request, ResponseTemplate};
+
+    fn registry_tool(name: &str, owner: Option<&str>) -> Arc<dyn Tool> {
+        let tool = dynamic_tool::DynamicTool::new(
+            name,
+            "Test tool",
+            "http://localhost",
+            "GET",
+            dynamic_tool::schema_from_value(&json!({})),
+            owner.unwrap_or("catalog"),
+        );
+        Arc::new(if owner.is_some() {
+            tool
+        } else {
+            tool.into_public()
+        })
+    }
+
+    #[test]
+    fn registry_enforces_owner_matrix() {
+        let owners = [None, Some("tenant-a"), Some("tenant-b")];
+        for existing in owners {
+            for incoming in owners {
+                let registry = ToolRegistry::new();
+                let original = registry_tool("lookup", existing);
+                registry.try_register(original.clone()).unwrap();
+                let allowed = existing == incoming;
+                let check = |next: &Arc<dyn Tool>| {
+                    let expected = if allowed { next } else { &original };
+                    assert!(Arc::ptr_eq(&registry.get("lookup").unwrap(), expected));
+                };
+                let next = registry_tool("lookup", incoming);
+                registry.register(next.clone());
+                check(&next);
+                let next = registry_tool("lookup", incoming);
+                assert_eq!(registry.try_register(next.clone()).is_ok(), allowed);
+                check(&next);
+                if let Some(owner) = incoming {
+                    let next = registry_tool("lookup", incoming);
+                    assert_eq!(
+                        registry.register_owned(next.clone(), owner).is_ok(),
+                        allowed
+                    );
+                    check(&next);
+                }
+                assert_eq!(registry.unregister("lookup"), existing.is_none());
+            }
+        }
+        let registry = ToolRegistry::new();
+        assert!(registry
+            .register_owned(registry_tool("valid", Some("tenant-a")), "tenant-b")
+            .is_err());
+        assert!(registry
+            .register_owned(registry_tool("valid", None), "tenant-b")
+            .is_err());
+        assert!(registry
+            .try_register(registry_tool("bad name", None))
+            .is_err());
+        assert_eq!(registry.count(), 0);
+    }
+
+    #[test]
+    fn tenant_registration_cannot_mask_alias() {
+        let registry = ToolRegistry::new();
+        registry.register(registry_tool("private", Some("tenant-a")));
+        registry.register(registry_tool("public", None));
+        for target in ["private", "public", "missing"] {
+            let alias = format!("old_{target}");
+            registry.register_alias(&alias, target);
+            for tenant in ["tenant-a", "tenant-b"] {
+                assert!(registry
+                    .try_register(registry_tool(&alias, Some(tenant)))
+                    .is_err());
+                let visible = target == "public" || (target == "private" && tenant == "tenant-a");
+                for name in [alias.as_str(), target] {
+                    assert_eq!(registry.get_for_tenant(name, tenant).is_some(), visible);
+                }
+            }
+        }
+    }
 
     /// Building the definition writes to the registry, so a held lock would deadlock.
     struct RegistryBackedTool(Arc<ToolRegistry>);

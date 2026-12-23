@@ -722,6 +722,153 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_cab_3314_llm_tool_name_tenant_isolation() {
+        use crate::mcp::tools::dynamic_tool::tests::{ctx_for_tenant, orders_upstream};
+
+        let upstream = orders_upstream().await;
+        let registry = Arc::new(ToolRegistry::new());
+        let binder = McpBinder::new(registry.clone());
+        let mut original = named_contract("tenant-a", "lookup");
+        original.endpoints[0].backend_url = format!("{}/orders", upstream.uri());
+        binder.bind(&original).await.unwrap();
+        let before = registry.get("lookup").unwrap();
+
+        let other = named_contract("tenant-b", "lookup");
+        let err = binder.bind(&other).await.unwrap_err();
+        assert!(err.contains("collision") && !err.contains("tenant-a"));
+        assert_eq!(binder.unbind(&other.canonical_key()).await.unwrap(), 0);
+        assert!(registry.get_for_tenant("lookup", "tenant-b").is_none());
+        let tool = registry.get_for_tenant("lookup", "tenant-a").unwrap();
+        assert!(Arc::ptr_eq(&before, &tool));
+        assert_eq!(tool.tenant_id(), Some("tenant-a"));
+        tool.execute(serde_json::json!({}), &ctx_for_tenant("tenant-a"))
+            .await
+            .unwrap();
+        let requests = upstream.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].url.path(), "/orders");
+    }
+
+    #[tokio::test]
+    async fn reserved_and_global_tools_cannot_be_shadowed() {
+        use crate::mcp::tools::StoaCreateApiTool;
+
+        let registry = Arc::new(ToolRegistry::new());
+        let binder = McpBinder::new(registry.clone());
+        for name in [
+            "stoa_platform_health",
+            "stoa_tools",
+            "stoa_tenants",
+            "stoa_catalog",
+            "stoa_api_spec",
+            "stoa_subscription",
+            "stoa_cache_load",
+            "stoa_cache_get",
+            "stoa_cache_invalidate",
+            "stoa_create_api",
+            "stoa_platform_info",
+            "stoa_metrics",
+            "stoa_logs",
+            "stoa_alerts",
+            "stoa_uac",
+            "stoa_security",
+        ] {
+            let error = binder
+                .bind(&named_contract("tenant-b", name))
+                .await
+                .unwrap_err();
+            assert!(error.contains("reserved"), "{name}: {error}");
+        }
+        assert_eq!(registry.count(), 0);
+        registry.register(Arc::new(StoaCreateApiTool::new(
+            reqwest::Client::new(),
+            "http://localhost".to_string(),
+        )));
+        let before = registry.get("stoa_create_api").unwrap();
+        assert!(binder
+            .bind(&named_contract("tenant-b", "stoa_create_api"))
+            .await
+            .is_err());
+        assert!(!registry.unregister_owned("stoa_create_api", "tenant-b"));
+        assert!(Arc::ptr_eq(
+            &before,
+            &registry
+                .get_for_tenant("stoa_create_api", "tenant-b")
+                .unwrap()
+        ));
+        binder
+            .bind(&named_contract("tenant-b", "stoa_custom"))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn bind_batch_collision_preserves_previous_contract() {
+        let registry = Arc::new(ToolRegistry::new());
+        let binder = McpBinder::new(registry.clone());
+        binder
+            .bind(&named_contract("tenant-a", "lookup"))
+            .await
+            .unwrap();
+        let original = registry.get("lookup").unwrap();
+        let mut batch = named_contract("tenant-b", "lookup");
+        batch
+            .endpoints
+            .extend(named_contract("tenant-b", "free").endpoints);
+        for rebind in [false, true] {
+            if rebind {
+                binder
+                    .bind(&named_contract("tenant-b", "old"))
+                    .await
+                    .unwrap();
+            }
+            let old = registry.get("old");
+            for _ in 0..2 {
+                assert!(binder.bind(&batch).await.unwrap_err().contains("collision"));
+                assert!(!registry.exists("free"));
+                assert!(Arc::ptr_eq(&original, &registry.get("lookup").unwrap()));
+                if let Some(previous) = &old {
+                    assert!(Arc::ptr_eq(previous, &registry.get("old").unwrap()));
+                }
+                batch.endpoints.reverse();
+            }
+            assert_eq!(
+                binder.unbind(&batch.canonical_key()).await.unwrap(),
+                usize::from(rebind)
+            );
+        }
+        batch.endpoints[0].llm.as_mut().unwrap().tool_name = "invalid name".into();
+        batch.endpoints.reverse();
+        assert!(binder.bind(&batch).await.is_err());
+        assert!(!registry.exists("free"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_binds_have_one_owner() {
+        let registry = Arc::new(ToolRegistry::new());
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let [a, b] = ["tenant-a", "tenant-b"].map(|tenant| {
+            let binder = McpBinder::new(registry.clone());
+            let barrier = barrier.clone();
+            tokio::spawn(async move {
+                let contract = named_contract(tenant, "lookup");
+                barrier.wait().await;
+                binder.bind(&contract).await
+            })
+        });
+        let (a, b) = (a.await.unwrap(), b.await.unwrap());
+        let (winner, loser, err) = match (a, b) {
+            (Ok(_), Err(e)) => ("tenant-a", "tenant-b", e),
+            (Err(e), Ok(_)) => ("tenant-b", "tenant-a", e),
+            _ => panic!("expected exactly one successful bind"),
+        };
+        assert!(err.contains("collision"));
+        assert!(!registry.unregister_owned("lookup", loser));
+        assert_eq!(registry.count(), 1);
+        assert_eq!(registry.get("lookup").unwrap().tenant_id(), Some(winner));
+    }
+
+    #[tokio::test]
     async fn contract_bindings_survive_binder_recreation() {
         let registry = Arc::new(ToolRegistry::new());
         let mut contract = named_contract("tenant-b", "lookup");

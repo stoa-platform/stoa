@@ -15,13 +15,7 @@
 import { apiService } from './api';
 import { path } from './http';
 import type { Schemas } from '@stoa/shared/api-types';
-import type {
-  MCPTool,
-  ListToolsResponse,
-  ToolUsageSummary,
-  ToolSubscription,
-  ToolSubscriptionCreate,
-} from '../types';
+import type { MCPTool, ListToolsResponse, ToolUsageSummary } from '../types';
 
 /**
  * MCP Tools Service
@@ -97,25 +91,16 @@ class MCPToolsService {
   }
 
   // ==========================================================================
-  // Subscriptions (via Control-Plane-API - already uses this path)
+  // Subscriptions to MCP servers
   // ==========================================================================
 
   /**
    * Get user's MCP server subscriptions.
    * Endpoint: GET /v1/mcp/subscriptions
    */
-  async getMySubscriptions(): Promise<ToolSubscription[]> {
-    const { data } = await apiService.get('/v1/mcp/subscriptions');
-    return data.items || [];
-  }
-
-  /**
-   * Subscribe to an MCP server.
-   * Endpoint: POST /v1/mcp/subscriptions
-   */
-  async subscribeTool(subscription: ToolSubscriptionCreate): Promise<ToolSubscription> {
-    const { data } = await apiService.post('/v1/mcp/subscriptions', subscription);
-    return data;
+  async getMySubscriptions(): Promise<Schemas['MCPSubscriptionResponse'][]> {
+    const { data } = await apiService.get('/v1/mcp/subscriptions', { params: { page_size: 100 } });
+    return data.items;
   }
 
   /**
@@ -124,21 +109,6 @@ class MCPToolsService {
    */
   async unsubscribeTool(subscriptionId: string): Promise<void> {
     await apiService.delete(path('v1', 'mcp', 'subscriptions', subscriptionId));
-  }
-
-  /**
-   * Update subscription settings.
-   * Endpoint: PATCH /v1/mcp/subscriptions/{id}
-   */
-  async updateSubscription(
-    subscriptionId: string,
-    update: Partial<ToolSubscriptionCreate>
-  ): Promise<ToolSubscription> {
-    const { data } = await apiService.patch(
-      path('v1', 'mcp', 'subscriptions', subscriptionId),
-      update
-    );
-    return data;
   }
 
   // ==========================================================================

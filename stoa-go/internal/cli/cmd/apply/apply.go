@@ -4,8 +4,6 @@ package apply
 
 import (
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 
@@ -127,82 +125,26 @@ func applyResource(c *client.Client, path string, resource types.Resource) error
 		return nil
 	}
 
-	// Apply resource based on kind
+	var err error
 	switch resource.Kind {
 	case "API":
-		if err := c.CreateOrUpdateAPI(&resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
-	case "Tenant":
-		if err := applyGeneric(c, "/v1/tenants", resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
-	case "Gateway":
-		if err := applyGeneric(c, "/v1/admin/gateways", resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
-	case "Subscription":
-		if err := applyGeneric(c, "/v1/subscriptions", resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
-	case "Consumer":
-		tenant := tenantFromResource(c, resource)
-		if err := applyGeneric(c, fmt.Sprintf("/v1/consumers/%s", tenant), resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
-	case "Contract":
-		tenant := tenantFromResource(c, resource)
-		if err := applyGeneric(c, fmt.Sprintf("/v1/tenants/%s/contracts", tenant), resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
+		err = c.CreateOrUpdateAPI(&resource)
 	case "MCPServer":
 		spec, _ := resource.Spec.(map[string]any)
 		displayName, _ := spec["displayName"].(string)
 		description, _ := spec["description"].(string)
-		if _, _, err := findOrCreateMCPServer(c, resource.Metadata.Name, displayName, description); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
-	case "ServiceAccount":
-		if err := applyGeneric(c, "/v1/service-accounts", resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
-	case "Plan":
-		tenant := tenantFromResource(c, resource)
-		if err := applyGeneric(c, fmt.Sprintf("/v1/plans/%s", tenant), resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
-	case "Webhook":
-		tenant := tenantFromResource(c, resource)
-		if err := applyGeneric(c, fmt.Sprintf("/v1/tenants/%s/webhooks", tenant), resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
+		_, _, err = findOrCreateMCPServer(c, resource.Metadata.Name, displayName, description)
 	case "Tool":
-		if err := applyTool(c, resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
+		err = applyTool(c, resource)
+	default:
+		err = createOrUpdate(c, collectionFor(resource, tenantFromResource(c, resource)), buildApplyBody(resource))
+	}
+	if err != nil {
+		return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
 	}
 
 	output.Success("%s/%s configured", resource.Kind, resource.Metadata.Name)
 	return nil
-}
-
-// applyGeneric sends a POST to the given path with the resource spec merged with metadata.
-// The API endpoint is expected to handle create-or-update semantics.
-func applyGeneric(c *client.Client, path string, resource types.Resource) error {
-	body := buildApplyBody(resource)
-
-	resp, err := c.Do("POST", path, body)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
-		return nil
-	}
-
-	respBody, _ := io.ReadAll(resp.Body)
-	return fmt.Errorf("API error (%d): %s", resp.StatusCode, string(respBody))
 }
 
 // buildApplyBody merges resource metadata.name into the spec map for the API payload.

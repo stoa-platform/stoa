@@ -18,7 +18,7 @@ import {
  * - Supports nested objects and arrays
  */
 
-import { useState, useCallback, type ReactNode } from 'react';
+import { useState, useCallback, useEffect, useRef, type ReactNode } from 'react';
 import {
   Play,
   Loader2,
@@ -35,13 +35,13 @@ import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
 import type { MCPInputSchema, MCPPropertySchema } from '../../types';
 
-const ajv = new Ajv({ allErrors: true, coerceTypes: true });
-addFormats(ajv);
+const INVOKE_TIMEOUT_MS = 30_000;
+const MAX_RESPONSE_CHARS = 100_000;
 
 interface TryItFormProps {
   schema: MCPInputSchema | null | undefined;
   toolName: string;
-  onInvoke?: (args: Record<string, unknown>) => Promise<unknown>;
+  onInvoke?: (args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
   isLoading?: boolean;
   className?: string;
 }
@@ -390,7 +390,7 @@ export function TryItForm({
   schema,
   toolName,
   onInvoke,
-  isLoading = false,
+  isLoading: isLoadingProp = false,
   className = '',
 }: TryItFormProps) {
   const [formData, setFormData] = useState<Record<string, unknown>>({});
@@ -399,6 +399,39 @@ export function TryItForm({
   const [error, setError] = useState<string | null>(null);
   const [showResponse, setShowResponse] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const [invoking, setInvoking] = useState(false);
+  const stopInvocation = useRef<((reason?: string) => void) | null>(null);
+  const isLoading = isLoadingProp || invoking;
+
+  useEffect(() => () => stopInvocation.current?.(), []);
+
+  // Settles on result, cancel or timeout, even if the tool ignores the abort signal
+  const invoke = async (args: Record<string, unknown>) => {
+    if (!onInvoke) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    setInvoking(true);
+    try {
+      const stopped = new Promise<never>((_, reject) => {
+        stopInvocation.current = (reason) => {
+          reject(new Error(reason ?? 'Invocation cancelled.')); // first: names the outcome
+          controller.abort();
+        };
+        timer = setTimeout(
+          () => stopInvocation.current?.(`No response after ${INVOKE_TIMEOUT_MS / 1000} seconds.`),
+          INVOKE_TIMEOUT_MS
+        );
+      });
+      setResponse(await Promise.race([onInvoke(args, controller.signal), stopped]));
+    } catch (err) {
+      setError((err as Error).message || 'Failed to invoke tool');
+    } finally {
+      clearTimeout(timer);
+      stopInvocation.current = null;
+      setInvoking(false);
+    }
+  };
 
   const properties: Record<string, MCPPropertySchema> = schema?.properties || {};
   const requiredFields = schema?.required || [];
@@ -453,7 +486,31 @@ export function TryItForm({
 
     // Validate against JSON Schema using ajv
     if (schema) {
-      const valid = ajv.validate(schema, cleanedData);
+      // One instance per validation: a schema $id can only be registered once
+      const ajv = new Ajv({ allErrors: true, coerceTypes: true });
+      addFormats(ajv);
+      let valid = false;
+      try {
+        valid = Boolean(ajv.validate(schema, cleanedData));
+      } catch (err) {
+        if (!(err instanceof EvalError)) {
+          setError('This tool cannot be tested: its input schema is invalid.');
+          return;
+        }
+        // The page CSP forbids the code ajv generates: use the basic checks, the server has the rest
+        const basic = Object.entries(properties)
+          .map(([name, property]) => [
+            name,
+            validateField(cleanedData[name], property, requiredFields.includes(name)),
+          ])
+          .filter(([, message]) => message);
+        if (basic.length > 0) {
+          setFieldErrors(Object.fromEntries(basic));
+          setError('Validation failed — check highlighted fields above');
+          return;
+        }
+        valid = true;
+      }
       if (!valid && ajv.errors) {
         const errors: Record<string, string | undefined> = {};
         for (const err of ajv.errors) {
@@ -472,34 +529,19 @@ export function TryItForm({
     }
     setFieldErrors({});
 
-    if (onInvoke) {
-      try {
-        const result = await onInvoke(cleanedData);
-        setResponse(result);
-      } catch (err) {
-        setError((err as Error).message || 'Failed to invoke tool');
-      }
-    } else {
-      // Demo mode - just show the request
-      setResponse({
-        _demo: true,
-        message: 'Tool invocation not available in demo mode',
-        request: {
-          tool: toolName,
-          arguments: cleanedData,
-        },
-      });
-    }
+    await invoke(cleanedData);
   };
 
   const handleCopyResponse = async () => {
     if (response === null || response === undefined) return;
     try {
       await navigator.clipboard.writeText(JSON.stringify(response, null, 2));
+      setCopyFailed(false);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
       console.error('Failed to copy');
+      setCopyFailed(true);
     }
   };
 
@@ -509,6 +551,9 @@ export function TryItForm({
     setResponse(null);
     setError(null);
   };
+
+  const responseText = JSON.stringify(response, null, 2) ?? '';
+  const truncated = responseText.length > MAX_RESPONSE_CHARS;
 
   if (!schema || Object.keys(properties).length === 0) {
     return (
@@ -529,6 +574,8 @@ export function TryItForm({
 
   return (
     <div
+      role="region"
+      aria-label={`Try ${toolName}`}
       className={`bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg overflow-hidden ${className}`}
     >
       {/* Header */}
@@ -554,7 +601,7 @@ export function TryItForm({
         <div className="flex items-center gap-3 pt-2">
           <button
             type="submit"
-            disabled={isLoading}
+            disabled={isLoading || !onInvoke}
             className="inline-flex items-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors font-medium"
           >
             {isLoading ? (
@@ -569,13 +616,28 @@ export function TryItForm({
               </>
             )}
           </button>
+          {invoking && (
+            <button
+              type="button"
+              onClick={() => stopInvocation.current?.()}
+              className="px-4 py-2 border border-neutral-300 dark:border-neutral-600 text-neutral-700 dark:text-neutral-300 rounded-lg font-medium"
+            >
+              Cancel
+            </button>
+          )}
           <button
             type="button"
+            disabled={invoking}
             onClick={handleReset}
             className="px-4 py-2 text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg transition-colors font-medium"
           >
             Reset
           </button>
+          {!onInvoke && (
+            <p className="text-sm text-neutral-600 dark:text-neutral-400">
+              Invocation is not available here.
+            </p>
+          )}
         </div>
       </Form>
 
@@ -583,6 +645,8 @@ export function TryItForm({
       {response !== null && (
         <div className="border-t border-neutral-200 dark:border-neutral-700">
           <button
+            type="button"
+            aria-expanded={showResponse}
             onClick={() => setShowResponse(!showResponse)}
             className="w-full px-6 py-3 flex items-center justify-between bg-neutral-50 dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors"
           >
@@ -597,8 +661,15 @@ export function TryItForm({
           </button>
           {showResponse && (
             <div className="relative">
+              {(truncated || copyFailed) && (
+                <p role="status" className="px-4 py-2 text-sm text-amber-700 dark:text-amber-400">
+                  {copyFailed
+                    ? 'Could not copy the response. Select the text and copy it manually.'
+                    : 'Only the first 100,000 characters are shown. Copy gives the full response.'}
+                </p>
+              )}
               <pre className="p-4 bg-neutral-900 text-neutral-100 text-sm font-mono overflow-x-auto max-h-96">
-                {JSON.stringify(response, null, 2)}
+                {truncated ? responseText.slice(0, MAX_RESPONSE_CHARS) : responseText}
               </pre>
               <button
                 type="button"

@@ -142,7 +142,8 @@ describe('TryItForm', () => {
 
     await waitFor(() => {
       expect(mockOnInvoke).toHaveBeenCalledWith(
-        expect.objectContaining({ name: 'Alice', email: 'alice@example.com' })
+        expect.objectContaining({ name: 'Alice', email: 'alice@example.com' }),
+        expect.any(AbortSignal)
       );
     });
     expect(screen.queryByText(/Validation failed/)).not.toBeInTheDocument();

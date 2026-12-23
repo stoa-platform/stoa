@@ -773,11 +773,10 @@ mod tests {
         let contract = named_contract("tenant-b", "lookup");
         binder.bind(&contract).await.unwrap();
         let foreign = "uac:tenant-b:orders:foreign";
-        let global = "uac:tenant-b:orders:global";
-        binder
-            .bind(&named_contract("tenant-a", foreign))
-            .await
-            .unwrap();
+        let global = "orders:global";
+        let hijack = binder.bind(&named_contract("tenant-a", foreign)).await;
+        assert!(hijack.unwrap_err().contains("another owner"));
+        assert!(!registry.exists(foreign));
         let public = DynamicTool::new(
             global,
             "Public",
@@ -799,7 +798,6 @@ mod tests {
         assert!(!registry.exists("lookup"));
         assert_eq!(binder.unbind(&contract.canonical_key()).await.unwrap(), 1);
         assert_eq!(binder.unbind(&contract.canonical_key()).await.unwrap(), 0);
-        assert_eq!(registry.get(foreign).unwrap().tenant_id(), Some("tenant-a"));
         assert_eq!(registry.get(global).unwrap().tenant_id(), None);
     }
 

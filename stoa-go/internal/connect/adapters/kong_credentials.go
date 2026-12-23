@@ -50,9 +50,33 @@ func (k *KongAdapter) injectCredential(ctx context.Context, adminURL string, cre
 		return fmt.Errorf("upsert kong consumer: %w", err)
 	}
 
-	status, err := k.call(ctx, http.MethodPost, consumerURL+"/"+cred.AuthType, payload, nil)
-	if err != nil && status != http.StatusConflict { // already there
+	credURL := consumerURL + "/" + cred.AuthType
+	status, err := k.call(ctx, http.MethodPost, credURL, payload, nil)
+	if status == http.StatusConflict {
+		err = k.refreshCredential(ctx, adminURL, credURL[len(adminURL):], cred, payload)
+	}
+	if err != nil {
 		return fmt.Errorf("create kong credential: %w", err)
 	}
 	return nil
+}
+
+// refreshCredential updates the secret of a credential that exists. It is found
+// in the list of the consumer: an address with the key would end up in logs.
+func (k *KongAdapter) refreshCredential(ctx context.Context, adminURL, path string, cred Credential, payload interface{}) error {
+	existing, err := k.list(ctx, adminURL, path)
+	if err != nil {
+		return err
+	}
+	for _, entity := range existing {
+		if entity.Key+entity.Username+entity.ClientID != cred.Key {
+			continue
+		}
+		if cred.AuthType == "key-auth" { // has no secret
+			return nil
+		}
+		_, err := k.call(ctx, http.MethodPatch, adminURL+path+"/"+entity.ID, payload, nil)
+		return err
+	}
+	return fmt.Errorf("another consumer has the same %s credential", cred.AuthType)
 }

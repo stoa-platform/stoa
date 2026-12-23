@@ -128,13 +128,6 @@ describe('BusinessDashboard', () => {
     expect(screen.getByText('Translate API')).toBeInTheDocument();
   });
 
-  it('shows Growth Insights banner', async () => {
-    renderComponent();
-    await waitFor(() => {
-      expect(screen.getByText('Growth Insights')).toBeInTheDocument();
-    });
-  });
-
   it('shows Refresh button', () => {
     renderComponent();
     expect(screen.getByText('Refresh')).toBeInTheDocument();

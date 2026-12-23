@@ -101,6 +101,7 @@
     "title": "仪表盘",
     "welcome": "欢迎使用 STOA 控制平面",
     "hello": "你好，{{name}}！",
+    "metricsUnavailable": "指标不可用：未收到 Prometheus 数据。",
     "quickActions": {
       "apis": "API",
       "apisDesc": "管理 API 定义和部署",
@@ -158,6 +159,7 @@
     "connected": "已连接",
     "disconnected": "已断开连接",
     "unknown": "未知",
+    "unavailable": "不可用",
     "active": "已启用",
     "suspended": "已暂停",
     "pending": "待处理",

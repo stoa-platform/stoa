@@ -94,6 +94,7 @@ func (a *Agent) RunRouteSync(ctx context.Context, adapter adapters.GatewayAdapte
 
 	for _, result := range results {
 		if result.Status == "failed" {
+			a.state.routesRefused(gatewayID)
 			return
 		}
 	}

@@ -51,3 +51,34 @@ func TestRegressionKongRemovesOnlyWhatIsBeingDeleted(t *testing.T) {
 		t.Errorf("unexpected acknowledgement: %s", got)
 	}
 }
+
+// TestRegressionRefusedRouteDoesNotHoldBackTheStream: the control plane knows
+// which route fails, so the events of the others must arrive in the end.
+func TestRegressionRefusedRouteDoesNotHoldBackTheStream(t *testing.T) {
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"config":"{}"}`))
+	}))
+	defer kong.Close()
+	controlPlane := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/internal/gateways/routes" {
+			_, _ = w.Write([]byte(`[{"id":"cat-1","deployment_id":"dep-1","name":"no-backend","activated":true}]`))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer controlPlane.Close()
+
+	agent := New(Config{ControlPlaneURL: controlPlane.URL, GatewayAPIKey: "key"})
+	for _, id := range []string{"gw-1", "gw-2"} { // a new registration starts again
+		agent.state.SetGatewayID(id)
+		for attempt := 1; attempt <= 3; attempt++ {
+			if _, _, ok := agent.state.streamContext(context.Background()); ok {
+				t.Errorf("%s: the stream started before attempt %d", id, attempt)
+			}
+			agent.RunRouteSync(context.Background(), adapters.NewKongAdapter(adapters.AdapterConfig{}), kong.URL)
+		}
+		if _, _, ok := agent.state.streamContext(context.Background()); !ok {
+			t.Errorf("%s: the stream never starts", id)
+		}
+	}
+}

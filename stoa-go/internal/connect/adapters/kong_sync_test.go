@@ -19,7 +19,7 @@ type fakeDBLess struct {
 	mu     sync.Mutex
 	config kongConfig
 	status int
-	posts  int
+	loads  int
 	other  []string
 }
 
@@ -39,10 +39,14 @@ func (f *fakeDBLess) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"config": string(text)})
 		return
 	}
-	f.posts++
 	config := map[string]interface{}{}
 	_ = json.NewDecoder(r.Body).Decode(&config)
 	known := map[string]bool{"<nil>": true}
+	if strings.Contains(fmt.Sprint(config["services"]), "name:stoa-with space") {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"message":"declarative config is invalid"}`))
+		return
+	}
 	for _, e := range append(kongConfig(config).entities("services"), kongConfig(config).entities("routes")...) {
 		if e["id"] == nil {
 			e["id"] = e["name"]
@@ -58,6 +62,7 @@ func (f *fakeDBLess) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	f.loads++
 	f.config = config
 	w.WriteHeader(http.StatusCreated)
 }
@@ -78,6 +83,7 @@ routes:
 	routes := []Route{
 		{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", BackendURL: "http://a.internal", Activated: true},
 		{ID: "r2", DeploymentID: "d2", Name: "nohost", PathPrefix: "/b", Activated: true},
+		{ID: "r5", DeploymentID: "d5", Name: "with space", PathPrefix: "/c", BackendURL: "http://c.internal", Activated: true},
 		{ID: "r4", DeploymentID: "d4", Name: "off", PathPrefix: "/off", BackendURL: "http://off.internal"},
 	}
 	for range 2 {
@@ -85,12 +91,12 @@ routes:
 		if err != nil {
 			t.Fatalf("sync: %v", err)
 		}
-		if len(result.FailedRoutes) != 1 || result.FailedRoutes["d2"] == "" {
-			t.Errorf("only the route without backend should fail: %v", result.FailedRoutes)
+		if len(result.FailedRoutes) != 2 || result.FailedRoutes["d2"] == "" || !strings.Contains(result.FailedRoutes["d5"], "config is invalid") {
+			t.Errorf("only the routes without backend or with a bad name should fail: %v", result.FailedRoutes)
 		}
 	}
-	if fake.posts != 1 {
-		t.Errorf("an unchanged configuration was loaded again: %d writes", fake.posts)
+	if fake.loads != 2 { // one for each route that Kong accepts
+		t.Errorf("an unchanged configuration was loaded again: %d loads", fake.loads)
 	}
 	foreign, _ := parseKongConfig(foreignEntities)
 	for kind := range foreign {

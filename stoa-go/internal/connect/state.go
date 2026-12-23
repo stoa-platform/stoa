@@ -15,6 +15,7 @@ type agentState struct {
 	mu             sync.RWMutex
 	gatewayID      string
 	synced         syncPhase
+	routeFailures  int // attempts with a refused route since the registration
 	cancelStream   context.CancelFunc
 	discoveredAPIs []DiscoveredAPIPayload // owned copy; SetDiscoveredAPIs and DiscoveredAPIs
 	// clone the outer slice. Inner slices (Paths, Methods, Policies) are treated
@@ -39,6 +40,7 @@ func (s *agentState) SetGatewayID(id string) {
 	defer s.mu.Unlock()
 	if s.gatewayID != id {
 		s.synced = 0
+		s.routeFailures = 0
 		if s.cancelStream != nil {
 			s.cancelStream()
 			s.cancelStream = nil
@@ -118,6 +120,23 @@ func (s *agentState) markSynced(id string, phase syncPhase) {
 	defer s.mu.Unlock()
 	if id != "" && s.gatewayID == id {
 		s.synced |= phase
+	}
+}
+
+// maxRouteFailures leaves time for a failure that does not last.
+const maxRouteFailures = 3
+
+// A route that the gateway keeps refusing is reported to the control plane. It
+// must not hold back the events of the other routes for good.
+func (s *agentState) routesRefused(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id == "" || s.gatewayID != id {
+		return
+	}
+	s.routeFailures++
+	if s.routeFailures >= maxRouteFailures {
+		s.synced |= routesSynced
 	}
 }
 

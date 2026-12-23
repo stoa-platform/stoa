@@ -14,6 +14,7 @@ import (
 const (
 	kongManagedTag      = "stoa-managed"
 	kongTenantTagPrefix = "stoa-tenant-"
+	kongRouteTagPrefix  = "stoa-route-"
 	kongConsumerPrefix  = "stoa-"
 )
 

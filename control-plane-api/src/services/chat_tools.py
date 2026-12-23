@@ -36,6 +36,8 @@ TOOL_RBAC: dict[str, list[str]] = {
 # Tools that modify state and require explicit user confirmation before execution.
 MUTATION_TOOLS: set[str] = {"subscribe_api", "revoke_subscription"}
 
+_TENANT_TOOLS = {"get_api_detail", "list_gateway_instances", "list_deployments", "subscribe_api"}
+
 
 def filter_tools_for_role(tools: list[dict[str, Any]], user_roles: list[str]) -> list[dict[str, Any]]:
     """Return only the tools the user's roles are allowed to use.
@@ -220,8 +222,12 @@ async def execute_tool(
     *,
     user_roles: list[str] | None = None,
     user_id: str | None = None,
+    tenant_id: str | None = None,
 ) -> str:
     """Execute a tool call and return the result as a JSON string.
+
+    Unless the user is a cpi-admin, *tenant_id* limits gateways and deployments
+    to that tenant, and APIs to that tenant and the published catalog.
 
     If *user_roles* is provided the call is rejected when the user lacks
     permission — defence-in-depth alongside ``filter_tools_for_role``.
@@ -229,6 +235,10 @@ async def execute_tool(
     if user_roles is not None and not _role_allowed(tool_name, user_roles):
         logger.warning("RBAC denied tool %s for roles %s", tool_name, user_roles)
         return json.dumps({"error": f"Access denied: insufficient permissions for tool '{tool_name}'"})
+
+    scope = None if user_roles is None or "cpi-admin" in user_roles else tenant_id or ""
+    if scope == "" and tool_name in _TENANT_TOOLS:
+        return json.dumps({"error": "Tenant context required"})
 
     # Input validation and sanitization (CAB-1656)
     from ..services.chat_security import validate_tool_input
@@ -241,13 +251,13 @@ async def execute_tool(
         if tool_name == "list_tenants":
             return await _exec_list_tenants(session)
         elif tool_name == "list_apis":
-            return await _exec_list_apis(session, tool_input)
+            return await _exec_list_apis(session, tool_input, user_roles=user_roles)
         elif tool_name == "get_api_detail":
-            return await _exec_get_api_detail(session, tool_input)
+            return await _exec_get_api_detail(session, tool_input, scope=scope, user_roles=user_roles)
         elif tool_name == "list_gateway_instances":
-            return await _exec_list_gateway_instances(session)
+            return await _exec_list_gateway_instances(session, scope=scope)
         elif tool_name == "list_deployments":
-            return await _exec_list_deployments(session)
+            return await _exec_list_deployments(session, scope=scope)
         elif tool_name == "platform_info":
             return _exec_platform_info()
         elif tool_name == "search_docs":
@@ -255,7 +265,7 @@ async def execute_tool(
         elif tool_name == "list_my_subscriptions":
             return await _exec_list_my_subscriptions(session, tool_input, user_id=user_id)
         elif tool_name == "subscribe_api":
-            return await _exec_subscribe_api(session, tool_input, user_id=user_id)
+            return await _exec_subscribe_api(session, tool_input, user_id=user_id, scope=scope, user_roles=user_roles)
         elif tool_name == "revoke_subscription":
             return await _exec_revoke_subscription(session, tool_input, user_id=user_id)
         else:
@@ -288,13 +298,25 @@ async def _exec_list_tenants(session: AsyncSession) -> str:
     )
 
 
-async def _exec_list_apis(session: AsyncSession, tool_input: dict[str, Any]) -> str:
+def _can_see_api(api: Any, scope: str | None, user_roles: list[str] | None) -> bool:
+    """Same tenant, or published for an audience of the user. Without a scope there is no limit."""
+    from ..repositories.catalog import get_allowed_audiences
+
+    if scope is None or api.tenant_id == scope:
+        return True
+    return bool(api.portal_published) and (api.audience or "public") in get_allowed_audiences(user_roles or [])
+
+
+async def _exec_list_apis(
+    session: AsyncSession, tool_input: dict[str, Any], *, user_roles: list[str] | None = None
+) -> str:
     from ..repositories.catalog import CatalogRepository
 
     repo = CatalogRepository(session)
     apis, total = await repo.get_portal_apis(
         search=tool_input.get("search"),
         category=tool_input.get("category"),
+        user_roles=user_roles,
         page=1,
         page_size=20,
     )
@@ -316,7 +338,13 @@ async def _exec_list_apis(session: AsyncSession, tool_input: dict[str, Any]) -> 
     )
 
 
-async def _exec_get_api_detail(session: AsyncSession, tool_input: dict[str, Any]) -> str:
+async def _exec_get_api_detail(
+    session: AsyncSession,
+    tool_input: dict[str, Any],
+    *,
+    scope: str | None = None,
+    user_roles: list[str] | None = None,
+) -> str:
     from ..repositories.catalog import CatalogRepository
 
     repo = CatalogRepository(session)
@@ -324,7 +352,7 @@ async def _exec_get_api_detail(session: AsyncSession, tool_input: dict[str, Any]
         tenant_id=tool_input["tenant_id"],
         api_id=tool_input["api_id"],
     )
-    if api is None:
+    if api is None or not _can_see_api(api, scope, user_roles):
         return json.dumps({"error": "API not found"})
     return json.dumps(
         {
@@ -340,11 +368,15 @@ async def _exec_get_api_detail(session: AsyncSession, tool_input: dict[str, Any]
     )
 
 
-async def _exec_list_gateway_instances(session: AsyncSession) -> str:
+async def _exec_list_gateway_instances(session: AsyncSession, *, scope: str | None = None) -> str:
     from ..repositories.gateway_instance import GatewayInstanceRepository
+    from ..services.gateway_overview_service import GatewayOverviewService
 
     repo = GatewayInstanceRepository(session)
     instances, total = await repo.list_all(page=1, page_size=50)
+    if scope is not None:
+        instances = [i for i in instances if GatewayOverviewService.visible_to_tenant(i, scope)]
+        total = len(instances)
     return json.dumps(
         {
             "total": total,
@@ -363,11 +395,11 @@ async def _exec_list_gateway_instances(session: AsyncSession) -> str:
     )
 
 
-async def _exec_list_deployments(session: AsyncSession) -> str:
+async def _exec_list_deployments(session: AsyncSession, *, scope: str | None = None) -> str:
     from ..repositories.gateway_deployment import GatewayDeploymentRepository
 
     repo = GatewayDeploymentRepository(session)
-    deployments, total = await repo.list_all(page=1, page_size=50)
+    deployments, total = await repo.list_all(tenant_id=scope, page=1, page_size=50)
     return json.dumps(
         {
             "total": total,
@@ -476,7 +508,14 @@ async def _exec_list_my_subscriptions(
     )
 
 
-async def _exec_subscribe_api(session: AsyncSession, tool_input: dict[str, Any], *, user_id: str | None = None) -> str:
+async def _exec_subscribe_api(
+    session: AsyncSession,
+    tool_input: dict[str, Any],
+    *,
+    user_id: str | None = None,
+    scope: str | None = None,
+    user_roles: list[str] | None = None,
+) -> str:
     if not user_id:
         return json.dumps({"error": "User context required"})
 
@@ -487,6 +526,12 @@ async def _exec_subscribe_api(session: AsyncSession, tool_input: dict[str, Any],
     tenant_id = tool_input.get("tenant_id", "")
     if not api_id or not tenant_id:
         return json.dumps({"error": "api_id and tenant_id are required"})
+    if scope is not None:
+        from ..repositories.catalog import CatalogRepository
+
+        api = await CatalogRepository(session).get_api_by_id(tenant_id=tenant_id, api_id=api_id)
+        if api is None or not _can_see_api(api, scope, user_roles):
+            return json.dumps({"error": "API not found"})
 
     repo = SubscriptionRepository(session)
 

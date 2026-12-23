@@ -383,7 +383,7 @@ impl RegistryState {
                 .get(name)
                 .is_some_and(|entry| entry.tool.tenant_id() != owner)
         {
-            return Err(registration_error(name, "tool name collision"));
+            return Err(registration_error(name, validation::NAME_COLLISION));
         }
         Ok(())
     }
@@ -480,6 +480,18 @@ impl ToolRegistry {
         drop(state);
         tracing::info!(tool = %name, "Registered discovered MCP tool");
         true
+    }
+
+    /// Report why `replace_contract_tools` would refuse these tools.
+    pub(crate) fn check_contract_tools(
+        &self,
+        tools: &[Arc<dyn Tool>],
+    ) -> Result<(), validation::ValidationErrors> {
+        for tool in tools {
+            validation::validate_tool(tool.as_ref())?;
+            self.state.read().check_owner(tool.as_ref())?;
+        }
+        Ok(())
     }
 
     /// Replace every tool of a contract, or change nothing if one of them is invalid.

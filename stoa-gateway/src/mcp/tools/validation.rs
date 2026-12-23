@@ -50,6 +50,15 @@ impl fmt::Display for ValidationErrors {
 
 impl std::error::Error for ValidationErrors {}
 
+pub(super) const NAME_COLLISION: &str = "tool name collision";
+
+impl ValidationErrors {
+    /// The definition is valid, but another owner holds the name.
+    pub(crate) fn is_collision(&self) -> bool {
+        self.errors.iter().any(|e| e.message == NAME_COLLISION)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Validators
 // ---------------------------------------------------------------------------

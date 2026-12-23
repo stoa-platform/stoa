@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use crate::mcp::tools::dynamic_tool::DynamicTool;
+use crate::mcp::tools::validation::ValidationErrors;
 use crate::mcp::tools::{ToolAnnotations, ToolDefinition, ToolRegistry, ToolSchema};
 use crate::proxy::credentials::CredentialStore;
 use crate::uac::schema::{EndpointSideEffects, UacContractSpec, UacEndpoint};
@@ -173,6 +174,12 @@ impl McpBinder {
                 }
             })
             .collect()
+    }
+
+    /// Report a tool that `bind` would refuse, without changing the registry.
+    pub(crate) fn check(&self, contract: &UacContractSpec) -> Result<(), ValidationErrors> {
+        self.tool_registry
+            .check_contract_tools(&self.create_dynamic_tools(contract))
     }
 
     /// Create DynamicTool instances from a contract for registration.

@@ -1526,6 +1526,16 @@ pub fn record_route_reload(trigger: &str, result: &str, routes_count: usize) {
     }
 }
 
+/// Contracts set aside at startup, by reason.
+pub static CONTRACT_QUARANTINE_TOTAL: Lazy<CounterVec> = Lazy::new(|| {
+    register_counter_vec!(
+        "stoa_contract_quarantine_total",
+        "Total stored contracts set aside at startup",
+        &["reason"]
+    )
+    .expect("Failed to create stoa_contract_quarantine_total metric")
+});
+
 /// Force-initialize all Lazy metrics so they appear in /metrics output
 /// even before any traffic arrives. Call this once at startup.
 pub fn init_all_metrics() {
@@ -1585,6 +1595,8 @@ pub fn init_all_metrics() {
     Lazy::force(&OTEL_SPANS_EXPORTED_TOTAL);
     Lazy::force(&TCP_CONNECTIONS_REJECTED_PRE_TLS);
     Lazy::force(&ROUTE_RELOAD_TOTAL);
+    CONTRACT_QUARANTINE_TOTAL.with_label_values(&["invalid"]);
+    CONTRACT_QUARANTINE_TOTAL.with_label_values(&["collision"]);
     Lazy::force(&ROUTE_RELOAD_ROUTES_LOADED);
     Lazy::force(&LB_SELECTIONS_TOTAL);
     Lazy::force(&LB_UPSTREAM_ACTIVE);

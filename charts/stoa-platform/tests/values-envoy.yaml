@@ -1,0 +1,28 @@
+# Copyright 2026 STOA Platform Authors
+# SPDX-License-Identifier: Apache-2.0
+# Render-only fixture. Both image digests are synthetic.
+envoyConnect:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+  envoy:
+    image:
+      repository: registry.example.test/envoy
+      tag: test
+      digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    nodeUri: spiffe://example.test/envoy
+    authAddress: authorization.stoa-system.svc.cluster.local:9001
+    authTLS:
+      serverName: auth.example.test
+      caSecretName: authorization-roots
+      caKey: bundle.pem
+    tlsSecretName: envoy-ads-tls
+  connect:
+    image:
+      repository: registry.example.test/stoa-connect
+      tag: test
+      digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    controlPlaneUrl: https://stoa-control-plane-api.stoa-system.svc.cluster.local:443
+    controlPlaneSecret:
+      name: connect-registration
+      key: gateway-api-key

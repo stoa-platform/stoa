@@ -255,9 +255,10 @@ type GatewayListResponse struct {
 
 // GatewayHealthResponse represents the health status of a gateway
 type GatewayHealthResponse struct {
-	Status  string `json:"status"`
-	Version string `json:"version,omitempty"`
-	Uptime  string `json:"uptime,omitempty"`
+	Status      string         `json:"status"`
+	GatewayName string         `json:"gateway_name,omitempty"`
+	GatewayType string         `json:"gateway_type,omitempty"`
+	Details     map[string]any `json:"details,omitempty"`
 }
 
 // ---- Catalog Sync Types (CAB-2021) ----

@@ -257,39 +257,29 @@ func TestCallToolError(t *testing.T) {
 
 // --- AC11/AC12: MCPHealth ---
 
-// TestMCPHealth tests AC11: health returns status info (AC18: client method test)
-func TestMCPHealth(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			t.Errorf("Expected GET request, got %s", r.Method)
+// TestRegressionMCPHealth checks that the health comes from the state of the
+// registered gateways, which serve the MCP tools.
+func TestRegressionMCPHealth(t *testing.T) {
+	for answer, want := range map[string]types.MCPHealthResponse{
+		`{"online":2,"total_gateways":2}`: {Status: "healthy", GatewaysOnline: 2, GatewaysTotal: 2},
+		`{"online":1,"total_gateways":2}`: {Status: "degraded", GatewaysOnline: 1, GatewaysTotal: 2},
+		`{"online":0,"total_gateways":2}`: {Status: "offline", GatewaysTotal: 2},
+		`{"online":0,"total_gateways":0}`: {Status: "no gateway"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if got := r.Method + " " + r.URL.Path; got != "GET /v1/admin/gateways/health-summary" {
+				t.Errorf("request = %s", got)
+			}
+			_, _ = w.Write([]byte(answer))
+		}))
+		resp, err := NewWithConfig(server.URL, "test-tenant", "test-token").MCPHealth()
+		server.Close()
+		if err != nil {
+			t.Fatalf("MCPHealth() error = %v", err)
 		}
-		if r.URL.Path != "/v1/admin/mcp/servers/health" {
-			t.Errorf("Expected path /v1/admin/mcp/servers/health, got %s", r.URL.Path)
+		if *resp != want {
+			t.Errorf("MCPHealth() for %s = %+v, want %+v", answer, *resp, want)
 		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(types.MCPHealthResponse{
-			Status:  "healthy",
-			Version: "0.42.0",
-			Uptime:  "3d 14h 22m",
-		})
-	}))
-	defer server.Close()
-
-	c := NewWithConfig(server.URL, "test-tenant", "test-token")
-
-	resp, err := c.MCPHealth()
-	if err != nil {
-		t.Fatalf("MCPHealth() error = %v", err)
-	}
-	if resp.Status != "healthy" {
-		t.Errorf("MCPHealth() status = %q, want %q", resp.Status, "healthy")
-	}
-	if resp.Version != "0.42.0" {
-		t.Errorf("MCPHealth() version = %q, want %q", resp.Version, "0.42.0")
-	}
-	if resp.Uptime != "3d 14h 22m" {
-		t.Errorf("MCPHealth() uptime = %q, want %q", resp.Uptime, "3d 14h 22m")
 	}
 }
 

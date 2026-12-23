@@ -280,8 +280,8 @@ Examples:
 			case output.FormatYAML:
 				return printer.PrintYAML(resp)
 			default:
-				headers := []string{"STATUS", "VERSION", "UPTIME"}
-				rows := [][]string{{resp.Status, resp.Version, resp.Uptime}}
+				headers := []string{"STATUS", "GATEWAYS ONLINE"}
+				rows := [][]string{{resp.Status, fmt.Sprintf("%d/%d", resp.GatewaysOnline, resp.GatewaysTotal)}}
 				printer.PrintTable(headers, rows)
 			}
 

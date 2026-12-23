@@ -360,9 +360,10 @@ func (c *Client) CallTool(toolName string, input json.RawMessage) (*types.MCPToo
 	return &result, nil
 }
 
-// MCPHealth checks the health of the MCP subsystem
+// MCPHealth checks the health of the MCP subsystem. The Control Plane API has
+// no health route for MCP; it knows the state of the gateways that serve it.
 func (c *Client) MCPHealth() (*types.MCPHealthResponse, error) {
-	resp, err := c.do("GET", "/v1/admin/mcp/servers/health", nil)
+	resp, err := c.do("GET", "/v1/admin/gateways/health-summary", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -373,12 +374,25 @@ func (c *Client) MCPHealth() (*types.MCPHealthResponse, error) {
 		return nil, fmt.Errorf("API error (%d): %s", resp.StatusCode, string(body))
 	}
 
-	var result types.MCPHealthResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	var summary struct {
+		Online int `json:"online"`
+		Total  int `json:"total_gateways"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&summary); err != nil {
 		return nil, fmt.Errorf("failed to decode response: %w", err)
 	}
 
-	return &result, nil
+	health := &types.MCPHealthResponse{Status: "degraded", GatewaysOnline: summary.Online, GatewaysTotal: summary.Total}
+	switch summary.Online {
+	case summary.Total:
+		health.Status = "healthy"
+	case 0:
+		health.Status = "offline"
+	}
+	if summary.Total == 0 {
+		health.Status = "no gateway"
+	}
+	return health, nil
 }
 
 // ListDeployments lists deployments for the current tenant
@@ -768,9 +782,9 @@ func (c *Client) GetGateway(id string) (*types.GatewayInstance, error) {
 	return &result, nil
 }
 
-// GatewayHealth checks the health of a gateway instance
+// GatewayHealth asks the Control Plane to check a gateway instance now
 func (c *Client) GatewayHealth(id string) (*types.GatewayHealthResponse, error) {
-	resp, err := c.do("GET", fmt.Sprintf("/v1/admin/gateways/%s/health", id), nil)
+	resp, err := c.do("POST", fmt.Sprintf("/v1/admin/gateways/%s/health", id), nil)
 	if err != nil {
 		return nil, err
 	}

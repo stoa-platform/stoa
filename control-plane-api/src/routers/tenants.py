@@ -388,7 +388,7 @@ async def create_tenant(
         raise
     except Exception as e:
         logger.error(f"Failed to create tenant {tenant_data.name}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to create tenant: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to create tenant")
 
 
 @router.put("/{tenant_id}", response_model=TenantResponse)
@@ -451,7 +451,7 @@ async def update_tenant(
         raise
     except Exception as e:
         logger.error(f"Failed to update tenant {tenant_id}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to update tenant: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to update tenant")
 
 
 @router.delete("/{tenant_id}")
@@ -503,4 +503,4 @@ async def delete_tenant(tenant_id: str, user: User = Depends(get_current_user), 
         raise
     except Exception as e:
         logger.error(f"Failed to delete tenant {tenant_id}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to delete tenant: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to delete tenant")

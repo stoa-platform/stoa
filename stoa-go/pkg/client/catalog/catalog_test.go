@@ -397,3 +397,29 @@ func TestValidateRejectsEmptySpec(t *testing.T) {
 		t.Error("Validate() error = nil, want error for nil spec")
 	}
 }
+
+// TestRegressionUpdateKeepsTheNameOfTheAPI: the update route also writes the
+// display name over the name that gateway bindings refer to, so the client only
+// sends a display name that changed.
+func TestRegressionUpdateKeepsTheNameOfTheAPI(t *testing.T) {
+	for displayName, sent := range map[string]bool{"Payments API": false, "Payments": true} {
+		var body map[string]any
+		server := testutil.NewContractServer(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodPost:
+				w.WriteHeader(http.StatusConflict)
+			case http.MethodPut:
+				_ = json.NewDecoder(r.Body).Decode(&body)
+			default:
+				_, _ = w.Write([]byte(`{"id":"payments","name":"payments","display_name":"Payments API"}`))
+			}
+		})
+		err := New(testutil.NewTestClientWithURL(server.URL)).CreateOrUpdate(&types.Resource{Kind: "API", Metadata: types.Metadata{Name: "payments"}, Spec: map[string]any{
+			"upstream": map[string]any{"url": "https://payments.example.com"},
+			"catalog":  map[string]any{"displayName": displayName},
+		}})
+		if _, ok := body["display_name"]; err != nil || ok != sent || body["backend_url"] == nil {
+			t.Errorf("CreateOrUpdate(%s) error = %v, sent %v", displayName, err, body)
+		}
+	}
+}

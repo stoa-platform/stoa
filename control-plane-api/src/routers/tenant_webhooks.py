@@ -4,12 +4,13 @@ This router provides CRUD operations for tenant webhook configurations
 and delivery history endpoints.
 """
 import logging
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.auth import User
+from src.auth import User, get_current_user
 from src.auth.rbac import ensure_tenant, require_role
 from src.database import get_db
 from src.models.webhook import TenantWebhook, WebhookEventType
@@ -34,7 +35,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/tenants/{tenant_id}/webhooks", tags=["Tenant Webhooks"], dependencies=[Depends(ensure_tenant)]
 )
-_require_webhook_admin = require_role(["cpi-admin", "tenant-admin"])
+_WEBHOOK_ADMIN_ROLES = ["cpi-admin", "tenant-admin"]
+_require_webhook_admin = require_role(_WEBHOOK_ADMIN_ROLES)
+_MASK = "***"
 
 
 async def _get_tenant_webhook(service: WebhookService, tenant_id: str, webhook_id: UUID) -> TenantWebhook:
@@ -81,6 +84,24 @@ def _delivery_to_response(delivery) -> WebhookDeliveryResponse:
         next_retry_at=delivery.next_retry_at,
         delivered_at=delivery.delivered_at,
     )
+
+
+def _masked_url(url: str) -> str:
+    """Keep the scheme and the host only."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return _MASK
+    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}/{_MASK}"
+
+
+def _webhook_for_reader(webhook, user: User) -> WebhookResponse:
+    """Return the summary of a webhook, with its settings for administrators only."""
+    response = _webhook_to_response(webhook)
+    if any(role in user.roles for role in _WEBHOOK_ADMIN_ROLES):
+        return response
+    headers = dict.fromkeys(response.headers, _MASK) if response.headers else response.headers
+    return response.model_copy(update={"url": _masked_url(response.url), "headers": headers})
 
 
 # ============ Event Types Info ============
@@ -238,6 +259,7 @@ async def list_webhooks(
     tenant_id: str,
     enabled_only: bool = Query(False, description="Only return enabled webhooks"),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     List all webhooks for a tenant.
@@ -246,7 +268,7 @@ async def list_webhooks(
     webhooks = await service.list_webhooks(tenant_id, enabled_only=enabled_only)
 
     return WebhookListResponse(
-        items=[_webhook_to_response(w) for w in webhooks],
+        items=[_webhook_for_reader(w, current_user) for w in webhooks],
         total=len(webhooks),
     )
 
@@ -256,6 +278,7 @@ async def get_webhook(
     tenant_id: str,
     webhook_id: UUID,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Get a specific webhook configuration.
@@ -263,7 +286,7 @@ async def get_webhook(
     service = WebhookService(db)
     webhook = await _get_tenant_webhook(service, tenant_id, webhook_id)
 
-    return _webhook_to_response(webhook)
+    return _webhook_for_reader(webhook, current_user)
 
 
 @router.patch("/{webhook_id}", response_model=WebhookResponse)

@@ -20,6 +20,7 @@ changes are covered by the version sections below and by the per-component
 - Add a short "Your first contribution" path to `CONTRIBUTING.md`, a first-response target to `SUPPORT.md`, and replace expired or wrong Discord invite links with `discord.gostoa.dev`.
 - Clarify the public README with the API and agent gateway positioning, a focused access-control quickstart, deployment limits, and current CAB/Labs links.
 - The control plane reads the keys accepted in `X-Operator-Key` from the new `OPERATOR_API_KEYS` variable, separate from `GATEWAY_API_KEYS`. Set it before upgrading if you run the STOA operator or the gateway telemetry probe, and give them one of these keys.
+- The control plane requires `INTERNAL_AUDIT_HMAC_SECRET` in production and does not start without a private value. Add it to the control-plane secrets before upgrading. In other environments the internal audit ingest route answers 503 until it is set.
 - Remove the deprecated configuration value for per-operation tool expansion. Use `STOA_TOOL_EXPANSION_MODE=per-op` to enable it (CAB-2729).
 
 ### Added

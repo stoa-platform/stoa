@@ -44,6 +44,9 @@ SENSITIVE_DEBUG_FLAGS_IN_PROD: tuple[str, ...] = (
     "LOG_DEBUG_HTTP_HEADERS",
 )
 
+# Default of INTERNAL_AUDIT_HMAC_SECRET. Public, so it counts as "not set".
+INTERNAL_AUDIT_HMAC_SECRET_PLACEHOLDER: Final[str] = "REPLACE_FROM_VAULT"
+
 # Fail-closed ENVIRONMENT alias map.
 # `ENVIRONMENT` drives four security-relevant gates (sensitive debug flags,
 # auth bypass, git provider validation, CORS localhost stripping) which
@@ -604,9 +607,9 @@ class Settings(BaseSettings):
     # Empty disables the header. A key also listed in GATEWAY_API_KEYS is ignored here.
     OPERATOR_API_KEYS: SecretStr = Field(default=SecretStr(""), exclude=True)
     INTERNAL_AUDIT_HMAC_SECRET: SecretStr = Field(
-        default=SecretStr("REPLACE_FROM_VAULT"),
+        default=SecretStr(INTERNAL_AUDIT_HMAC_SECRET_PLACEHOLDER),
         exclude=True,
-        description="Shared HMAC secret for /v1/internal/audit/emit; sourced from Vault in deployed envs.",
+        description="Shared HMAC secret for /v1/internal/audit/emit; production refuses to start without it.",
     )
     # Heartbeat timeout in seconds (gateway marked OFFLINE after this)
     GATEWAY_HEARTBEAT_TIMEOUT_SECONDS: int = 90

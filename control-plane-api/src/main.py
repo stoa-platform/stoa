@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from slowapi.errors import RateLimitExceeded
 from starlette.responses import Response
 
+from .auth.internal_hmac import ensure_internal_audit_hmac_secret
 from .config import settings
 from .consumers.deployment_consumer import deployment_consumer
 from .consumers.promotion_deploy_consumer import promotion_deploy_consumer
@@ -208,6 +209,7 @@ async def lifespan(app: FastAPI):
     )
     # Refuses to start only when BACKEND_ENCRYPTION_KEY_REQUIRED is set.
     ensure_backend_encryption_key()
+    ensure_internal_audit_hmac_secret()
     if not settings.audit_demo_fallback_enabled:
         logger.info(
             "Audit demo fallback disabled",

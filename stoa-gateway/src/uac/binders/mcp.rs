@@ -785,7 +785,7 @@ mod tests {
         assert_eq!(registry.count(), 0);
         registry.register(Arc::new(StoaCreateApiTool::new(
             reqwest::Client::new(),
-            "http://localhost",
+            "http://localhost".to_string(),
         )));
         let before = registry.get("stoa_create_api").unwrap();
         assert!(binder

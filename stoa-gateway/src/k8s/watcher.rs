@@ -901,7 +901,7 @@ mod tests {
         watcher.handle_tool_delete(&crd);
         assert_eq!(registry.count(), 2);
         for _ in 0..3 {
-            events.try_recv().unwrap();
+            let _ = events.try_recv().unwrap();
         }
         assert!(events.is_empty() && other.is_empty());
     }

@@ -4720,7 +4720,7 @@ dependencies = [
 
 [[package]]
 name = "stoa-gateway"
-version = "0.9.65"
+version = "0.9.66"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -4796,7 +4796,7 @@ dependencies = [
 
 [[package]]
 name = "stoa-uac"
-version = "0.9.65"
+version = "0.9.66"
 dependencies = [
  "jsonschema",
  "serde",

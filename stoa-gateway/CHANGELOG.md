@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.9.66](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.65...stoa-gateway-v0.9.66) (2026-12-23)
+
+
+### Bug Fixes
+
+* **gateway:** anti-downgrade RFC 9449/8705 by default and STOA_UPSTREAM_CA_CERT ([74c5ecb](https://github.com/stoa-platform/stoa/commit/74c5ecba00ed3af94d70151066ec8697747ab49b))
+* **gateway:** enforce RFC 9449/8705 sender-constraint anti-downgrade and add STOA_UPSTREAM_CA_CERT ([5d540e4](https://github.com/stoa-platform/stoa/commit/5d540e4a6128a1c8f14c9f88bc8aed0acbf9c234))
+* **gateway:** extract mTLS cert on MCP routes and accept DPoP auth scheme ([895eb76](https://github.com/stoa-platform/stoa/commit/895eb767c403dbb13b467bc30ee24a09c6ac63a6))
+* **gateway:** isolate upstream CA client and enforce DPoP scheme binding (RFC 9449) ([7ada720](https://github.com/stoa-platform/stoa/commit/7ada7204836b48bfd34ac2a07842af3616b5e721))
+
 ## [0.9.65](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.64...stoa-gateway-v0.9.65) (2026-12-22)
 
 

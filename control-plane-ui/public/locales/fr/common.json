@@ -368,6 +368,7 @@
     "createNewContract": "Créer un nouveau contrat"
   },
   "a11y": {
+    "mainNavigation": "Navigation principale",
     "skipToMain": "Passer au contenu principal"
   },
   "tokenUsage": {

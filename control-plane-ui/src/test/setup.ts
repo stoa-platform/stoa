@@ -15,6 +15,7 @@ i18n.use(initReactI18next).init({
     en: {
       common: {
         a11y: {
+          mainNavigation: 'Main navigation',
           skipToMain: 'Skip to main content',
         },
         nav: {

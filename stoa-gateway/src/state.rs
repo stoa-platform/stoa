@@ -53,6 +53,8 @@ use crate::uac::{Action, ContractRegistry};
 #[derive(Clone)]
 pub struct AppState {
     pub config: Config,
+    /// Sends audited decisions to the Control Plane; `None` without a signing key.
+    pub(crate) audit_forwarder: Option<Arc<crate::audit::AuditForwarder>>,
     pub(crate) decision_journal: Option<Arc<crate::audit::decision_journal::DecisionJournal>>,
     /// Timestamp when the gateway process started (for uptime tracking)
     pub start_time: Instant,
@@ -236,6 +238,7 @@ impl AppState {
             &config,
             policy_trust.as_deref(),
         )?;
+        let audit_forwarder = crate::audit::AuditForwarder::from_config(&config, &http_client)?;
         let tool_registry = Arc::new(ToolRegistry::new());
         let session_manager = Arc::new(SessionManager::new(config.mcp_session_ttl_minutes));
         let rate_limiter = Arc::new(RateLimiter::new(&config));
@@ -812,6 +815,7 @@ impl AppState {
         let start_time = Instant::now();
 
         Ok(Self {
+            audit_forwarder,
             decision_journal,
             config,
             start_time,
@@ -927,6 +931,10 @@ impl AppState {
                 reason = "startup_policy_inputs_missing",
                 "No Control Plane URL or no startup policy tenants; readiness stays failed"
             ),
+        }
+
+        if let Some(forwarder) = &self.audit_forwarder {
+            tokio::spawn(forwarder.clone().run());
         }
 
         // Start memory budget polling (CAB-1829)

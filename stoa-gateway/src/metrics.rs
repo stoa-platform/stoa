@@ -136,6 +136,22 @@ pub static MCP_SSE_CONNECTIONS_ACTIVE: Lazy<Gauge> = Lazy::new(|| {
 
 // === Audit Forwarding Metrics ===
 
+pub static AUDIT_SPOOL_DEPTH: Lazy<Gauge> = Lazy::new(|| {
+    register_gauge!(
+        "stoa_audit_spool_depth",
+        "Audit events waiting to be accepted by the Control Plane"
+    )
+    .expect("Failed to create stoa_audit_spool_depth metric")
+});
+
+pub static AUDIT_SPOOL_OLDEST_AGE_SECONDS: Lazy<Gauge> = Lazy::new(|| {
+    register_gauge!(
+        "stoa_audit_spool_oldest_age_seconds",
+        "Age of the oldest audit event waiting to be accepted"
+    )
+    .expect("Failed to create stoa_audit_spool_oldest_age_seconds metric")
+});
+
 /// Audit events that will never reach the Control Plane, by reason.
 pub static AUDIT_GAPS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
     register_int_counter_vec!(
@@ -1549,6 +1565,8 @@ pub fn init_all_metrics() {
     Lazy::force(&MCP_SSE_CONNECTION_DURATION);
     Lazy::force(&MCP_SSE_CONNECTIONS_ACTIVE);
     Lazy::force(&MCP_SESSIONS_ACTIVE);
+    Lazy::force(&AUDIT_SPOOL_DEPTH);
+    Lazy::force(&AUDIT_SPOOL_OLDEST_AGE_SECONDS);
     Lazy::force(&AUDIT_GAPS_TOTAL);
     Lazy::force(&MCP_WS_IGNORED_IDENTITY_HEADERS_TOTAL);
     Lazy::force(&MCP_WS_CONNECTIONS_ACTIVE);

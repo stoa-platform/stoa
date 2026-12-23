@@ -98,7 +98,7 @@ impl AuditEmitter {
 }
 
 /// Report an event that will never reach the Control Plane. Never drop one silently.
-fn declare_gap(reason: &str, detail: &str) {
+pub(crate) fn declare_gap(reason: &str, detail: &str) {
     metrics::AUDIT_GAPS_TOTAL.with_label_values(&[reason]).inc();
     tracing::error!(event = "audit_gap_declared", reason, detail);
 }

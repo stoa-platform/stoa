@@ -3,6 +3,7 @@ package connect
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"time"
@@ -36,7 +37,7 @@ func CredentialSyncConfigFromEnv() CredentialSyncConfig {
 }
 
 // RunCredentialSync performs a single credential sync cycle:
-// read from Vault → inject into local gateway.
+// read from Vault → inject into local gateway → revoke what Vault no longer has.
 func (a *Agent) RunCredentialSync(ctx context.Context, vc *VaultClient, adapter adapters.GatewayAdapter, adminURL string, tenantID string) {
 	ctx, span := a.startSpan(ctx, "stoa-connect.credentials.sync",
 		attribute.String("stoa.tenant_id", tenantID),
@@ -49,19 +50,11 @@ func (a *Agent) RunCredentialSync(ctx context.Context, vc *VaultClient, adapter 
 	}
 
 	// 2. Fetch credentials from Vault
-	creds, err := vc.ReadCredentials(ctx, tenantID)
-	if errors.Is(err, errUnreadableEntries) {
-		log.Printf("credential-sync: %v", err) // the readable ones are still injected
-	} else if err != nil {
-		span.RecordError(err)
+	creds, readErr := vc.ReadCredentials(ctx, tenantID)
+	if readErr != nil && !errors.Is(readErr, errUnreadableEntries) {
+		span.RecordError(readErr)
 		span.SetStatus(codes.Error, "vault read failed")
-		log.Printf("credential-sync: vault read error: %v", err)
-		return
-	}
-
-	if len(creds) == 0 {
-		span.SetAttributes(attribute.Int("stoa.credentials_count", 0))
-		log.Println("credential-sync: no credentials to sync")
+		log.Printf("credential-sync: vault read error: %v", readErr)
 		return
 	}
 
@@ -69,15 +62,30 @@ func (a *Agent) RunCredentialSync(ctx context.Context, vc *VaultClient, adapter 
 	log.Printf("credential-sync: %d credentials to inject", len(creds))
 
 	// 3. Inject into local gateway
-	if err := adapter.InjectCredentials(ctx, adminURL, creds); err != nil {
+	var err error
+	if len(creds) > 0 {
+		err = adapter.InjectCredentials(ctx, adminURL, creds)
+	}
+
+	// 4. Revoke what Vault no longer lists. A failed injection does not delay
+	// it, an incomplete list does.
+	if readErr != nil {
+		err = errors.Join(err, fmt.Errorf("nothing revoked: %w", readErr))
+	} else if pruner, ok := adapter.(adapters.CredentialPruner); ok {
+		err = errors.Join(err, pruner.PruneCredentials(ctx, adminURL, tenantID, creds))
+	} else {
+		log.Printf("credential-sync: %T cannot revoke credentials: remove retired consumers by hand", adapter)
+	}
+
+	if err != nil {
 		span.RecordError(err)
-		span.SetStatus(codes.Error, "inject credentials failed")
-		log.Printf("credential-sync: inject error: %v", err)
+		span.SetStatus(codes.Error, "credential sync failed")
+		log.Printf("credential-sync: sync error: %v", err)
 		return
 	}
 
 	span.SetStatus(codes.Ok, "credentials synced")
-	log.Printf("credential-sync: injected %d credentials", len(creds))
+	log.Printf("credential-sync: %d credentials in sync", len(creds))
 }
 
 // StartCredentialSync starts a background goroutine that syncs credentials

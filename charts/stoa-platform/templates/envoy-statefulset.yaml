@@ -1,0 +1,163 @@
+{{- /*
+# Copyright 2026 STOA Platform Authors
+# SPDX-License-Identifier: Apache-2.0
+*/ -}}
+{{- $cfg := .Values.envoyConnect -}}
+{{- if $cfg.enabled }}
+{{- $name := include "stoa-platform.envoyConnect.name" . }}
+{{- $e := $cfg.envoy }}
+{{- $c := $cfg.connect }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "stoa-platform.envoyConnect.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ $name }}-headless
+  podManagementPolicy: Parallel
+  replicas: {{ $cfg.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "stoa-platform.envoyConnect.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "stoa-platform.envoyConnect.labels" . | nindent 8 }}
+      annotations:
+        checksum/envoy-bootstrap: {{ include (print $.Template.BasePath "/envoy-bootstrap.yaml") . | sha256sum | quote }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if $cfg.podAntiAffinity.enabled }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: {{ $cfg.podAntiAffinity.weight }}
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "stoa-platform.envoyConnect.selector" . | nindent 20 }}
+      {{- end }}
+      containers:
+        - name: envoy
+          {{- include "stoa-platform.envoyConnect.image" $e.image | nindent 10 }}
+          args: ["-c", "/etc/envoy/envoy.yaml", "--disable-hot-restart"]
+          securityContext:
+            {{- include "stoa-platform.envoyConnect.security" . | nindent 12 }}
+          resources:
+            {{- toYaml $e.resources | nindent 12 }}
+          ports:
+            - name: ingress
+              containerPort: {{ $e.ingressPort }}
+            - name: envoy-metrics
+              containerPort: {{ $e.metricsPort }}
+          {{- include "stoa-platform.envoyConnect.probes" (dict "probes" $e.probes "port" "envoy-metrics" "readiness" "/ready" "liveness" "/ready") | nindent 10 }}
+          volumeMounts:
+            - name: bootstrap
+              mountPath: /etc/envoy
+              readOnly: true
+            - name: auth-ca
+              mountPath: /etc/auth-ca
+              readOnly: true
+            - name: tls
+              mountPath: /etc/ads
+              readOnly: true
+            - name: envoy-tmp
+              mountPath: /tmp
+        - name: stoa-connect
+          {{- include "stoa-platform.envoyConnect.image" $c.image | nindent 10 }}
+          securityContext:
+            {{- include "stoa-platform.envoyConnect.security" . | nindent 12 }}
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+          ports:
+            - name: connect-metrics
+              containerPort: {{ $c.metricsPort }}
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # Connect uses this as both registration hostname and admin_url host.
+            - name: STOA_INSTANCE_NAME
+              value: {{ printf "$(POD_NAME).%s-headless.%s.svc.%s" $name .Release.Namespace $c.clusterDomain | quote }}
+            - name: STOA_GATEWAY_TYPE
+              value: {{ $c.gatewayMode | quote }}
+            - name: STOA_TARGET_GATEWAY_URL
+              value: {{ printf "http://%s.%s:%v" $name .Release.Namespace $cfg.service.port | quote }}
+            - name: STOA_ENVIRONMENT
+              value: {{ include "stoa-platform.environment" (dict "root" $ "value" $c.environment) | quote }}
+            - name: STOA_CONTROL_PLANE_URL
+              value: {{ $c.controlPlaneUrl | quote }}
+            - name: STOA_GATEWAY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $c.controlPlaneSecret.name | quote }}
+                  key: {{ $c.controlPlaneSecret.key | quote }}
+                  optional: false
+            - name: STOA_WEBHOOK_ADDR
+              value: ""
+            - name: STOA_CONNECT_PORT
+              value: {{ $c.metricsPort | quote }}
+            - name: STOA_ENVOY_ADS_ADDR
+              value: {{ $c.adsListenAddr | quote }}
+            - name: STOA_ENVOY_LISTENER_PORT
+              value: {{ $e.listenerPort | quote }}
+            - name: STOA_ENVOY_NODE_URI
+              value: {{ $e.nodeUri | quote }}
+            - name: STOA_ENVOY_AUTH_ADDRESS
+              value: {{ $e.authAddress | quote }}
+            - name: STOA_ENVOY_AUTH_TLS
+              value: {{ $e.authTLS.enabled | quote }}
+            - name: STOA_ENVOY_AUTH_CA_FILE
+              value: /etc/auth-ca/ca.crt
+            - name: STOA_ENVOY_AUTH_SNI
+              value: {{ $e.authTLS.serverName | quote }}
+            - name: STOA_ENVOY_TLS_CERT
+              value: /etc/ads/tls.crt
+            - name: STOA_ENVOY_TLS_KEY
+              value: /etc/ads/tls.key
+            - name: STOA_ENVOY_CLIENT_CA
+              value: /etc/ads/ca.crt
+          {{- include "stoa-platform.envoyConnect.probes" (dict "probes" $c.probes "port" "connect-metrics" "readiness" $c.probes.readinessPath "liveness" $c.probes.livenessPath) | nindent 10 }}
+          volumeMounts:
+            - name: auth-ca
+              mountPath: /etc/auth-ca
+              readOnly: true
+            - name: tls
+              mountPath: /etc/ads
+              readOnly: true
+            - name: connect-tmp
+              mountPath: /tmp
+      volumes:
+        - name: bootstrap
+          configMap:
+            name: {{ $name }}-bootstrap
+        - name: auth-ca
+          secret:
+            secretName: {{ $e.authTLS.caSecretName | quote }}
+            defaultMode: 0440
+            items:
+              - {key: {{ $e.authTLS.caKey | quote }}, path: ca.crt}
+        - name: tls
+          secret:
+            secretName: {{ $e.tlsSecretName | quote }}
+            defaultMode: 0440
+            items:
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+              - {key: ca.crt, path: ca.crt}
+        - name: envoy-tmp
+          emptyDir: {}
+        - name: connect-tmp
+          emptyDir: {}
+{{- end }}

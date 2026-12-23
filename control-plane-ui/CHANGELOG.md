@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.18.0](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.17.0...control-plane-ui-v1.18.0) (2026-12-23)
+
+
+### Features
+
+* **ui:** add Envoy-only toggle filter in LiveTraces panel (CAB-3296) ([471e08f](https://github.com/stoa-platform/stoa/commit/471e08f5293d9877f51ff5430053a422de13df5f))
+* **ui:** add Envoy-only toggle filter in LiveTraces panel (CAB-3296) ([ce9e01b](https://github.com/stoa-platform/stoa/commit/ce9e01b76e74af1fb2f323e1555bb9e2f1afed08))
+* **ui:** add LiveTraces CSV export and real TraceDetail source (CAB-3301) ([034356b](https://github.com/stoa-platform/stoa/commit/034356bfaaddbc2cb97c683cf42e4831eb7356e9))
+* **ui:** add LiveTraces CSV export and real TraceDetail source (CAB-3301) ([f3ba777](https://github.com/stoa-platform/stoa/commit/f3ba777b753465ea879cc244f1b8f36da36fc168))
+
 ## [1.17.0](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.16.0...control-plane-ui-v1.17.0) (2026-12-22)
 
 

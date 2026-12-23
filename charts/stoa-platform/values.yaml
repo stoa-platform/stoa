@@ -689,3 +689,81 @@ networkPolicy:
 # Pull policy for the Helm connection-test Pod.
 testConnection:
   pullPolicy: IfNotPresent
+
+# ADR-073. Supply immutable image references and existing Secrets before enabling.
+# Requires Connect with CAB-3308 and a Control Plane with #4341 (active peers).
+# Connect does not send deployment_id. Stale legacy registrations still share
+# the same cleanup scope. Avoid shared ArgoCD registration entries.
+# The ingress policy always applies, independently of networkPolicy.enabled.
+# Set networkPolicy.monitoringNamespace and prometheusPodLabels for scrapers.
+envoyConnect:
+  enabled: false
+  replicaCount: 2
+  pdb:
+    enabled: true
+    minAvailable: 1
+  podAntiAffinity:
+    enabled: true
+    weight: 100
+  service:
+    type: ClusterIP
+    port: 80
+  metricsService:
+    enabled: true
+  serviceMonitor:
+    enabled: false # Requires the Prometheus Operator CRDs
+    interval: 15s
+    scrapeTimeout: 10s
+    clusterName: default
+  envoy:
+    image:
+      repository: ""
+      # tag: "" # Optional with a digest
+      digest: ""
+      pullPolicy: IfNotPresent
+    ingressPort: 8080
+    listenerPort: 10000 # Dynamic LDS listener on IPv4 loopback
+    adminPort: 9901
+    metricsPort: 9902
+    # The shared ADS certificate must support client and server authentication
+    # and contain exactly one URI SAN matching nodeUri.
+    nodeUri: ""
+    authAddress: "" # ext_authz gRPC host:port
+    authTLS:
+      enabled: true # Required even for loopback endpoints
+      serverName: "" # Exact DNS SAN for SNI and server identity verification
+      caSecretName: "" # Existing Secret with the ext_authz PEM trust bundle
+      caKey: ca.crt
+    tlsSecretName: "" # Existing Secret containing tls.crt, tls.key and ca.crt
+    resources:
+      requests: {cpu: 100m, memory: 128Mi}
+      limits: {cpu: 500m, memory: 512Mi}
+    probes:
+      readinessPeriodSeconds: 5
+      livenessPeriodSeconds: 10
+      timeoutSeconds: 3
+  connect:
+    image:
+      repository: ""
+      # tag: "" # Optional with a digest
+      digest: ""
+      pullPolicy: IfNotPresent
+    adsPort: 18000
+    adsListenAddr: "127.0.0.1:18000" # Must match adsPort, also accepts [::1]:port
+    metricsPort: 8090 # Admin listener for metrics and probes only. Webhook disabled.
+    clusterDomain: cluster.local # Pod DNS suffix used for registration and admin_url
+    controlPlaneUrl: ""
+    controlPlaneSecret:
+      name: ""
+      key: ""
+    environment: "" # Inherit global.environment
+    gatewayMode: envoy # STOA_GATEWAY_TYPE. Registration mode is always connect.
+    probes:
+      readinessPath: /readyz
+      livenessPath: /healthz
+      readinessPeriodSeconds: 5
+      livenessPeriodSeconds: 10
+      timeoutSeconds: 3
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {cpu: 250m, memory: 256Mi}

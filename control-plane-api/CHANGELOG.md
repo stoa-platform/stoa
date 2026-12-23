@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.26.1](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.26.0...control-plane-api-v1.26.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* make single source schema test (CAB-3225) ([0488643](https://github.com/stoa-platform/stoa/commit/04886432211540560c604d9b9531255571dc6ff1))
+* make single source schema test (CAB-3225) ([387d0c1](https://github.com/stoa-platform/stoa/commit/387d0c10aa56ca4297edb22d3264fb725c2f3c3f))
+
 ## [1.26.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.25.0...control-plane-api-v1.26.0) (2026-12-23)
 
 

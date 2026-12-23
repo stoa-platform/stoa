@@ -102,6 +102,7 @@
     "title": "Tableau de bord",
     "welcome": "Bienvenue sur STOA Control Plane",
     "hello": "Bonjour, {{name}} !",
+    "metricsUnavailable": "Métriques indisponibles : aucune donnée reçue de Prometheus.",
     "quickActions": {
       "apis": "APIs",
       "apisDesc": "Gérer les définitions et déploiements d'API",
@@ -159,6 +160,7 @@
     "connected": "Connecté",
     "disconnected": "Déconnecté",
     "unknown": "Inconnu",
+    "unavailable": "Indisponible",
     "active": "Actif",
     "suspended": "Suspendu",
     "pending": "En attente",

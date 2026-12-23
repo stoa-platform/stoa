@@ -57,3 +57,16 @@ func TestWebMethodsInjectCredentialsWithAPIAssociation(t *testing.T) {
 		t.Errorf("expected apiIDs=[api-99], got %v", associatedPayload["apiIDs"])
 	}
 }
+
+// webMethods 10.15 refuses the application and quotes the key in its answer.
+func TestRegressionWebMethodsErrorsHideTheKeys(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"errorDetails": "Undefined 'key' attribute value 'must-not-be-logged', should be one of [httpBasicAuth, apiKey]"}`))
+	}))
+	defer server.Close()
+	err := NewWebMethodsAdapter(AdapterConfig{}).InjectCredentials(context.Background(), server.URL, []Credential{{ConsumerID: "c1", AuthType: "key-auth", Key: "must-not-be-logged"}})
+	if err == nil || !strings.Contains(err.Error(), "stoa-c1") || !strings.Contains(err.Error(), "400") || strings.Contains(err.Error(), "must-not-be-logged") {
+		t.Errorf("the error should name the application and the status, not the key: %v", err)
+	}
+}

@@ -165,6 +165,11 @@
     "pending": "待处理",
     "blocked": "已阻止"
   },
+  "screenNotAvailable": {
+    "title": "页面不可用",
+    "description": "此控制台不提供该页面，或地址有误。",
+    "backToDashboard": "返回仪表板"
+  },
   "login": {
     "invitationOnly": "仅限受邀用户访问。请联系管理员申请访问权限。",
     "title": "STOA 控制平面",

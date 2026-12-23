@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.26.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.25.0...control-plane-api-v1.26.0) (2026-12-23)
+
+
+### Features
+
+* **api:** identify Envoy gateways and publish sync state (CAB-3302) ([c0fcdab](https://github.com/stoa-platform/stoa/commit/c0fcdab92099fdb7e96a1313d0399a7ecff272ac))
+* **api:** identify Envoy gateways and publish sync state (CAB-3302) ([143a6a3](https://github.com/stoa-platform/stoa/commit/143a6a3d6296e6810aa88282b052b1cb59e18d1e))
+* **api:** resolve subscription entitlements by tenant and API (CAB-3304) ([173f7cb](https://github.com/stoa-platform/stoa/commit/173f7cbd89767467a8492f69701a8dc9130d5003))
+* **api:** resolve subscription entitlements by tenant and API (CAB-3304) ([7c2e04b](https://github.com/stoa-platform/stoa/commit/7c2e04b918b8ad4f2cb21bb4ba26435272711052))
+* **traces:** add CSV export endpoint with source=envoy filter (CAB-3298) ([ba33d3f](https://github.com/stoa-platform/stoa/commit/ba33d3f7c35893c24fafccecd40dadd8dce24410))
+* **traces:** add CSV export endpoint with source=envoy filter (CAB-3298) ([580d542](https://github.com/stoa-platform/stoa/commit/580d5427044805e3601c7ca8579cb7cf4c807a52))
+
+
+### Bug Fixes
+
+* **api:** add xDS sync schemas to OpenAPI snapshot and regenerate API types (CAB-3302) ([8e35c60](https://github.com/stoa-platform/stoa/commit/8e35c6067866e5432bf2f3afc6d5739d124e686a))
+* **api:** enforce tenant isolation and xDS timestamp bounds (CAB-3302) ([f9202f1](https://github.com/stoa-platform/stoa/commit/f9202f1d6b7509a81c305fa5a56de371150d0fda))
+* **api:** enforce tenant scoping on gateway deployments and metrics (CAB-3302) ([e72ed80](https://github.com/stoa-platform/stoa/commit/e72ed807e9f22c63770e9ee97276ce904a9d0e13))
+* **api:** normalize application logging fields (CAB-3109) ([6ea0f4e](https://github.com/stoa-platform/stoa/commit/6ea0f4ecac72b7b36fcb62c6af1d37ecad710a29))
+* **api:** normalize application logging fields (CAB-3109) ([ec143fa](https://github.com/stoa-platform/stoa/commit/ec143fa6a8c87d3070f55990712dff95d88f7ec3))
+* **api:** update OpenAPI snapshot for Envoy gateway schemas (CAB-3302) ([bc8aec6](https://github.com/stoa-platform/stoa/commit/bc8aec644da789a7dbebb245891f207ed67d572f))
+* **control-plane-api:** add regression test and sync generated API types ([5adc746](https://github.com/stoa-platform/stoa/commit/5adc74641a54aa5cf0e45f727d7208f6ff411014))
+* **control-plane-api:** guard ArgoCD gateway adoption by tenant_id ([db6a843](https://github.com/stoa-platform/stoa/commit/db6a843d91ae1d5c279db7b8638ebbcc2ae38078))
+* **control-plane-api:** preserve active HA replicas on gateway self-registration ([21b544c](https://github.com/stoa-platform/stoa/commit/21b544ce7af7b5518c2af97cba2ec11482dfb5e5))
+* **control-plane-api:** preserve active HA replicas on gateway self-registration ([81ce2f7](https://github.com/stoa-platform/stoa/commit/81ce2f740584c4b65f6caa5fcf6e7a30e65c7dde))
+* **control-plane-api:** scope HA replica cleanup by tenant_id ([a589987](https://github.com/stoa-platform/stoa/commit/a58998747b37f67bc34703ad2a7824c8345df818))
+
 ## [1.25.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.24.0...control-plane-api-v1.25.0) (2026-12-22)
 
 

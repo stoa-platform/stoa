@@ -72,6 +72,42 @@ jobs:
           version: v2.11.3
           working-directory: stoa-go
 
+  vulnerabilities:
+    name: Known Vulnerabilities
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: stoa-go/go.mod
+          cache-dependency-path: stoa-go/go.sum
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
+      # Advisory for now: the code already has findings, from the Go release in
+      # go.mod and from golang.org/x/net. Remove the exception for code 3 once
+      # they are fixed. A scan that does not run still fails the job.
+      - name: Scan
+        run: |
+          code=0
+          govulncheck ./... > "$RUNNER_TEMP/govulncheck.txt" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/govulncheck.txt"
+          {
+            echo "## govulncheck"
+            echo '```'
+            grep -E "^Vulnerability|Found in:|Fixed in:|^Your code|^No vuln" "$RUNNER_TEMP/govulncheck.txt" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" -eq 3 ]; then
+            echo "::warning::govulncheck found vulnerabilities, see the job summary"
+            exit 0
+          fi
+          exit "$code"
+
   goreleaser-check:
     name: GoReleaser Check
     runs-on: ubuntu-latest

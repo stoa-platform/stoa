@@ -339,14 +339,36 @@ pub(crate) fn record_tool_result(breaker: &CircuitBreaker, result: &Result<ToolR
     }
 }
 
+/// The contract belongs to the current registration. Replacing a tool drops
+/// the previous contract's claim to its name.
+struct RegisteredTool {
+    tool: Arc<dyn Tool>,
+    contract: Option<String>,
+}
+
 /// Tools and aliases share one lock, so a lookup never sees one without the other.
 #[derive(Default)]
 struct RegistryState {
-    tools: HashMap<String, Arc<dyn Tool>>,
+    tools: HashMap<String, RegisteredTool>,
     /// Old name → new name mapping for migrated tools (CAB-606).
     /// When a client calls a tool by its old name, the alias resolves to the
     /// canonical name and a deprecation warning is logged.
     aliases: HashMap<String, String>,
+}
+
+impl RegistryState {
+    fn insert(&mut self, tool: Arc<dyn Tool>, contract: Option<String>) {
+        let name = tool.name().to_owned();
+        self.tools.insert(name, RegisteredTool { tool, contract });
+    }
+
+    fn remove_contract(&mut self, tenant: &str, contract: &str) -> usize {
+        let before = self.tools.len();
+        self.tools.retain(|_, entry| {
+            entry.contract.as_deref() != Some(contract) || entry.tool.tenant_id() != Some(tenant)
+        });
+        before - self.tools.len()
+    }
 }
 
 /// Registry of available tools with per-tenant staleness tracking (CAB-1317)
@@ -382,10 +404,33 @@ impl ToolRegistry {
     /// Register a tool, returning validation errors if the definition is malformed (CAB-1551).
     pub fn try_register(&self, tool: Arc<dyn Tool>) -> Result<(), validation::ValidationErrors> {
         validation::validate_tool(tool.as_ref())?;
-        let name = tool.name().to_string();
-        tracing::info!(tool = %name, action = ?tool.required_action(), "Registering MCP tool");
-        self.state.write().tools.insert(name, tool);
+        tracing::info!(tool = %tool.name(), action = ?tool.required_action(), "Registering MCP tool");
+        self.state.write().insert(tool, None);
         Ok(())
+    }
+
+    /// Replace every tool of a contract, or change nothing if one of them is invalid.
+    pub(crate) fn replace_contract_tools(
+        &self,
+        tenant: &str,
+        contract: &str,
+        tools: Vec<Arc<dyn Tool>>,
+    ) -> Result<(), validation::ValidationErrors> {
+        for tool in &tools {
+            validation::validate_tool(tool.as_ref())?;
+        }
+        // No fallible work after this point. Readers see either complete version.
+        let mut state = self.state.write();
+        state.remove_contract(tenant, contract);
+        for tool in tools {
+            state.insert(tool, Some(contract.to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Remove the tools a contract still holds and return how many were removed.
+    pub(crate) fn remove_contract_tools(&self, tenant: &str, contract: &str) -> usize {
+        self.state.write().remove_contract(tenant, contract)
     }
 
     /// Register an alias from an old tool name to a new canonical name (CAB-606).
@@ -407,8 +452,8 @@ impl ToolRegistry {
     /// Get a tool by name, checking aliases if the direct lookup misses (CAB-606).
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         let state = self.state.read();
-        if let Some(tool) = state.tools.get(name) {
-            return Some(tool.clone());
+        if let Some(entry) = state.tools.get(name) {
+            return Some(entry.tool.clone());
         }
         let canonical = state.aliases.get(name)?;
         tracing::warn!(
@@ -416,7 +461,7 @@ impl ToolRegistry {
             new_name = %canonical,
             "Tool called by deprecated name — use the new name instead"
         );
-        state.tools.get(canonical).cloned()
+        state.tools.get(canonical).map(|entry| entry.tool.clone())
     }
 
     /// Resolve aliases first, then keep only tools shared by every tenant.
@@ -452,6 +497,7 @@ impl ToolRegistry {
             .read()
             .tools
             .values()
+            .map(|entry| &entry.tool)
             .filter(|tool| {
                 tenant_id.is_none_or(|tenant| tool.tenant_id().is_none_or(|owner| owner == tenant))
             })
@@ -534,16 +580,6 @@ impl ToolRegistry {
             .read()
             .get(tenant_id)
             .map(|instant| instant.elapsed())
-    }
-
-    /// Remove all tools whose name starts with a given prefix.
-    /// Used by MCP protocol binder to remove contract-generated tools.
-    /// Returns the number of tools removed.
-    pub fn remove_by_prefix(&self, prefix: &str) -> usize {
-        let tools = &mut self.state.write().tools;
-        let before = tools.len();
-        tools.retain(|name, _| !name.starts_with(prefix));
-        before - tools.len()
     }
 }
 

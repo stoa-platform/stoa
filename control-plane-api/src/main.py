@@ -827,8 +827,6 @@ app.include_router(traces.router)
 app.include_router(gateway.router)
 app.include_router(subscriptions.router)
 app.include_router(tenant_webhooks.router)
-# The Console, stoactl and the gateway configuration call these routes under /v1.
-app.include_router(tenant_webhooks.router, prefix="/v1", include_in_schema=False)
 app.include_router(certificates.router)
 app.include_router(search_router, prefix="/v1/search", tags=["Search"])
 app.include_router(usage.router)

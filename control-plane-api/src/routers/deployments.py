@@ -199,6 +199,7 @@ async def rollback_deployment(
 
 
 @router.patch("/{deployment_id}/status", response_model=DeploymentResponse)
+@require_permission(Permission.APIS_DEPLOY)
 @require_tenant_access
 async def update_deployment_status(
     tenant_id: str,

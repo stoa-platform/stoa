@@ -84,6 +84,21 @@ async def pin_outbound_request(request: httpx.Request) -> None:
     request.url = request.url.copy_with(host=address)
 
 
+def public_client(timeout: float) -> httpx.AsyncClient:
+    """Return a client for user-supplied URLs.
+
+    Every request is checked and pinned. Connections are not reused, because a
+    pinned address can serve several hosts, and redirects are not followed.
+    """
+    return httpx.AsyncClient(
+        timeout=timeout,
+        trust_env=False,
+        follow_redirects=False,
+        limits=httpx.Limits(max_keepalive_connections=0),
+        event_hooks={"request": [pin_outbound_request]},
+    )
+
+
 async def guard_outbound_request(request: httpx.Request) -> None:
     """httpx request hook: checks the first request and every redirect hop."""
     try:

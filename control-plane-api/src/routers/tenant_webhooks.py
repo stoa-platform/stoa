@@ -9,8 +9,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.auth import User, get_current_user
-from src.auth.rbac import ensure_tenant
+from src.auth import User
+from src.auth.rbac import ensure_tenant, require_role
 from src.database import get_db
 from src.models.webhook import TenantWebhook, WebhookEventType
 from src.schemas.webhook import (
@@ -25,13 +25,16 @@ from src.schemas.webhook import (
     WebhookTestResponse,
     WebhookUpdate,
 )
-from src.services.webhook_service import WebhookService
+from src.services.outbound_url import UnsafeOutboundURLError, public_client
+from src.services.webhook_service import INVALID_URL_MESSAGE, WebhookService
 
 logger = logging.getLogger(__name__)
 
+# Any member of the tenant can read; only its administrators can change or send.
 router = APIRouter(
     prefix="/tenants/{tenant_id}/webhooks", tags=["Tenant Webhooks"], dependencies=[Depends(ensure_tenant)]
 )
+_require_webhook_admin = require_role(["cpi-admin", "tenant-admin"])
 
 
 async def _get_tenant_webhook(service: WebhookService, tenant_id: str, webhook_id: UUID) -> TenantWebhook:
@@ -203,7 +206,7 @@ async def create_webhook(
     tenant_id: str,
     webhook_data: WebhookCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_webhook_admin),
 ):
     """
     Create a new webhook configuration for a tenant.
@@ -269,7 +272,7 @@ async def update_webhook(
     webhook_id: UUID,
     webhook_data: WebhookUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_webhook_admin),
 ):
     """
     Update a webhook configuration.
@@ -300,7 +303,7 @@ async def delete_webhook(
     tenant_id: str,
     webhook_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_webhook_admin),
 ):
     """
     Delete a webhook configuration.
@@ -342,7 +345,7 @@ async def retry_delivery(
     webhook_id: UUID,
     delivery_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_webhook_admin),
 ):
     """
     Manually retry a failed webhook delivery.
@@ -351,7 +354,7 @@ async def retry_delivery(
     await _get_tenant_webhook(service, tenant_id, webhook_id)
 
     try:
-        delivery = await service.retry_delivery(delivery_id)
+        delivery = await service.retry_delivery(delivery_id, webhook_id)
         if not delivery:
             raise HTTPException(status_code=404, detail="Delivery not found")
 
@@ -371,7 +374,7 @@ async def test_webhook(
     webhook_id: UUID,
     test_data: WebhookTestRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_webhook_admin),
 ):
     """
     Send a test event to a webhook to verify it's working.
@@ -430,7 +433,7 @@ async def test_webhook(
 
     # Send test request
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with public_client(10.0) as client:
             response = await client.post(
                 webhook.url,
                 json=payload,
@@ -447,6 +450,15 @@ async def test_webhook(
                 error=None if success else f"HTTP {response.status_code}",
                 signature_header=signature_header,
             )
+
+    except UnsafeOutboundURLError:
+        return WebhookTestResponse(
+            success=False,
+            status_code=None,
+            response_body=None,
+            error=INVALID_URL_MESSAGE,
+            signature_header=signature_header,
+        )
 
     except httpx.TimeoutException:
         return WebhookTestResponse(

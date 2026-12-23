@@ -8,7 +8,7 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 import yaml
@@ -451,7 +451,7 @@ def test_smoke_requires_explicit_negative_pass(tmp_path, include_negative):
         assert "Missing mandatory PASS for AT-4b" in result.stdout
 
 
-def verify(case="valid", phase="gate", created=None):
+def verify(case="valid", phase="gate", created=None, *, listing=None):
     components = dict(COMPONENTS)
     if case in {"partial", "multiple"}:
         components["portal"] = VERSION
@@ -532,6 +532,9 @@ def verify(case="valid", phase="gate", created=None):
         if "/assets?" in cmd[-1]:
             attached = resumed and "/10/assets" in cmd[-1]
             return json.dumps([[{"name": name, "id": i} for i, name in enumerate(docs)] if attached else []])
+        if listing is not None:
+            assert cmd[2:] == ["--paginate", "--slurp", "repos/example/repo/releases?per_page=100"]
+            return listing()
         draft = {"tag_name": TAG, "id": 10, "draft": case != "published", "target_commitish": R}
         if case in {"partial", "multiple"} and phase == "created":
             return json.dumps([[draft], [dict(draft, id=11, tag_name="portal-v" + VERSION)]])
@@ -675,6 +678,46 @@ def test_regression_cab_3022_only_verified_pulls_are_marked():
 def test_ac4_retry_rejects_unverified_main_or_candidate_drift(case, reason):
     with pytest.raises(SystemExit, match=reason):
         verify(case, "preflight")
+
+
+@pytest.mark.parametrize("misses", [0, 2])
+def test_created_draft_listing_stops_at_exact_coverage(misses):
+    draft = {"tag_name": TAG, "id": 10, "draft": True, "target_commitish": R}
+    portal = dict(draft, tag_name="portal-v" + VERSION, id=11)
+    listing = Mock(side_effect=[json.dumps([[draft]])] * misses + [json.dumps([[draft], [portal]])])
+    with patch("time.sleep") as sleep:
+        out, _ = verify("partial", "created", listing=listing)
+    assert out["stoa-go--id"] == "10" and out["portal--id"] == "11"
+    assert listing.call_count == misses + 1
+    assert sleep.call_args_list == [call(2)] * misses
+
+
+def test_created_draft_listing_exhausts_five_attempts():
+    listing = Mock(return_value="[[]]")
+    with patch("time.sleep") as sleep, pytest.raises(SystemExit, match="Exact draft coverage"):
+        verify(phase="created", listing=listing)
+    assert listing.call_count == 5
+    assert sleep.call_args_list == [call(2), call(2), call(4), call(4)]
+
+
+@pytest.mark.parametrize("change", [{"draft": False}, {"target_commitish": "b" * 40}, {"id": True}, None],
+                         ids=["published", "wrong-target", "invalid-id", "duplicate"])
+def test_created_draft_listing_rejects_incompatible_drafts_immediately(change):
+    draft = {"tag_name": TAG, "id": 10, "draft": True, "target_commitish": R}
+    pages = [[dict(draft, **change)]] if change else [[draft], [dict(draft, id=11)]]
+    listing = Mock(return_value=json.dumps(pages))
+    with patch("time.sleep") as sleep, pytest.raises(SystemExit, match=f"Compatible draft {TAG}"):
+        verify("partial", "created", listing=listing)
+    listing.assert_called_once()
+    sleep.assert_not_called()
+
+
+def test_preflight_reads_incomplete_draft_listing_once():
+    listing = Mock(return_value="[[]]")
+    with patch("time.sleep") as sleep:
+        assert verify(phase="preflight", listing=listing)[0]["create"] == "true"
+    listing.assert_called_once()
+    sleep.assert_not_called()
 
 
 def test_ac4_release_retry_and_asset_identity():

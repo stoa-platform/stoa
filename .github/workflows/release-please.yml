@@ -317,7 +317,7 @@ jobs:
         shell: python
         # Repeat the same identity checks before and after the creating action.
         run: &verify |
-          import hashlib, json, os, re, subprocess, sys
+          import hashlib, json, os, re, subprocess, sys, time
           from pathlib import Path
 
           sys.path.insert(0, "scripts/ci")
@@ -407,17 +407,24 @@ jobs:
 
           # A failed creation can leave drafts, tags or a subset of the assets.
           # Reconcile by ID. Never overwrite an existing asset or move a tag.
-          drafts = {}
-          pages = json.loads(api("?per_page=100", "--paginate", "--slurp"))
-          check(isinstance(pages, list) and pages and all(isinstance(p, list) for p in pages),
-                "Complete release listing")
-          for release in (item for page in pages for item in page):
-              tag = release["tag_name"]
-              if tag not in tags:
-                  continue
-              check(release["draft"] is True and tag in present and tag not in drafts and type(release["id"]) is int
-                    and release["target_commitish"] in (revision, "main"), f"Compatible draft {tag}")
-              drafts[tag] = release["id"]
+          # A newly created draft may take a few seconds to appear in the release listing.
+          delays = (0, 2, 2, 4, 4) if phase == "created" else (0,)
+          for delay in delays:
+              if delay:
+                  time.sleep(delay)
+              drafts = {}
+              pages = json.loads(api("?per_page=100", "--paginate", "--slurp"))
+              check(isinstance(pages, list) and pages and all(isinstance(p, list) for p in pages),
+                    "Complete release listing")
+              for release in (item for page in pages for item in page):
+                  tag = release["tag_name"]
+                  if tag not in tags:
+                      continue
+                  check(release["draft"] is True and tag in present and tag not in drafts and type(release["id"]) is int
+                        and release["target_commitish"] in (revision, "main"), f"Compatible draft {tag}")
+                  drafts[tag] = release["id"]
+              if set(drafts) == set(tags):
+                  break
 
           if phase == "preflight":
               pending = set(json.loads(env["PENDING"]))

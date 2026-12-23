@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://docs.gostoa.dev/schemas/uac-contract-v1.schema.json",
+  "$id": "https://gostoa.dev/schemas/uac-contract-v1.json",
   "title": "UAC Contract v1.0",
   "description": "Universal API Contract specification. Define Once, Expose Everywhere — a single contract drives REST routes, MCP tools, and protocol bindings across any gateway adapter.",
   "type": "object",
@@ -39,7 +39,7 @@
     },
     "endpoints": {
       "type": "array",
-      "items": { "$ref": "#/$defs/Endpoint" },
+      "items": { "$ref": "#/$defs/UacEndpoint" },
       "default": [],
       "description": "API endpoints exposed by this contract."
     },
@@ -50,7 +50,7 @@
       "description": "Security policies derived from classification (auto-populated)."
     },
     "status": {
-      "$ref": "#/$defs/Status",
+      "$ref": "#/$defs/ContractStatus",
       "description": "Contract lifecycle status."
     },
     "source_spec_url": {
@@ -81,6 +81,7 @@
   "then": {
     "anyOf": [
       {
+        "required": ["endpoints"],
         "properties": {
           "endpoints": { "minItems": 1 }
         }
@@ -99,12 +100,12 @@
       "enum": ["H", "VH", "VVH"],
       "description": "ICT risk classification (DORA-aligned). H=High (standard), VH=Very High (sensitive), VVH=Very Very High (critical)."
     },
-    "Status": {
+    "ContractStatus": {
       "type": "string",
       "enum": ["draft", "published", "deprecated"],
       "description": "Contract lifecycle status."
     },
-    "Endpoint": {
+    "UacEndpoint": {
       "type": "object",
       "required": ["path", "methods", "backend_url"],
       "properties": {
@@ -235,7 +236,7 @@
       "properties": {
         "capability": {
           "type": "string",
-          "enum": ["chat", "summarize", "embed", "classify", "extract", "generate"],
+          "enum": ["chat", "summarize", "embed", "classify", "generate"],
           "description": "Type of LLM capability."
         },
         "providers": {

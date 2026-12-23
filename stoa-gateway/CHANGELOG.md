@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.67](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.66...stoa-gateway-v0.9.67) (2026-12-23)
+
+
+### Bug Fixes
+
+* make single source schema test (CAB-3225) ([0488643](https://github.com/stoa-platform/stoa/commit/04886432211540560c604d9b9531255571dc6ff1))
+* make single source schema test (CAB-3225) ([387d0c1](https://github.com/stoa-platform/stoa/commit/387d0c10aa56ca4297edb22d3264fb725c2f3c3f))
+
 ## [0.9.66](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.65...stoa-gateway-v0.9.66) (2026-12-23)
 
 

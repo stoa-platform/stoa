@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -24,6 +25,8 @@ type collection struct {
 	update    string   // method of the item route, empty when there is none
 	lookFirst bool     // the API accepts duplicates, so look before creating
 	id        string   // identifier in the URL, when it is known without a lookup
+	fixed     []string // fields that the update route ignores without an error
+	saved     []string // fields to check in the answer of the update route
 }
 
 func collectionFor(resource types.Resource, tenant string) collection {
@@ -31,9 +34,9 @@ func collectionFor(resource types.Resource, tenant string) collection {
 	case "Tenant":
 		// The API makes the identifier of a tenant from its name.
 		id := strings.ReplaceAll(strings.ToLower(resource.Metadata.Name), " ", "-")
-		return collection{path: "/v1/tenants", update: http.MethodPut, id: id}
+		return collection{path: "/v1/tenants", update: http.MethodPut, id: id, saved: []string{"owner_email"}}
 	case "Gateway":
-		return collection{path: "/v1/admin/gateways", keys: []string{"name"}, update: http.MethodPut}
+		return collection{path: "/v1/admin/gateways", keys: []string{"name"}, update: http.MethodPut, fixed: []string{"gateway_type", "tenant_id"}}
 	case "Consumer":
 		return collection{path: "/v1/consumers/" + tenant, keys: []string{"external_id"}, update: http.MethodPut}
 	case "Plan":
@@ -72,13 +75,12 @@ func createOrUpdate(c *client.Client, target collection, body map[string]any) er
 	if status != http.StatusConflict && (status != http.StatusBadRequest || !strings.Contains(string(answer), "already exists")) {
 		return refusal
 	}
-	existing := map[string]any{"id": target.id}
-	if target.id == "" {
-		if existing, err = find(c, target, body); err != nil {
-			return fmt.Errorf("%w; then %w", refusal, err)
-		}
+	existing, err := find(c, target, body)
+	if err != nil {
+		return fmt.Errorf("%w; then %w", refusal, err)
 	}
-	if existing == nil {
+	// The API keeps the name of an archived tenant so that nobody uses it again.
+	if existing == nil || existing["status"] == "archived" {
 		return refusal
 	}
 	if err := updateExisting(c, target, existing, body); err != nil {
@@ -89,29 +91,39 @@ func createOrUpdate(c *client.Client, target collection, body map[string]any) er
 
 func updateExisting(c *client.Client, target collection, existing, body map[string]any) error {
 	if target.update == "" {
-		return compare(existing, body)
+		returned := slices.DeleteFunc(slices.Collect(maps.Keys(body)), func(field string) bool {
+			_, ok := existing[field]
+			return !ok
+		})
+		return compare(existing, body, returned, "it exists with other values and the API cannot change them")
+	}
+	if err := compare(existing, body, target.fixed, "it exists with other values and the API cannot change them"); err != nil {
+		return err
 	}
 	status, answer, err := call(c, target.update, fmt.Sprintf("%s/%v", target.path, existing["id"]), body)
-	if err == nil && status >= http.StatusMultipleChoices {
-		err = fmt.Errorf("update refused (%d): %s", status, answer)
+	if err != nil {
+		return err
 	}
-	return err
+	if status >= http.StatusMultipleChoices {
+		return fmt.Errorf("update refused (%d): %s", status, answer)
+	}
+	var updated map[string]any
+	if json.Unmarshal(answer, &updated) != nil {
+		return nil // an answer without content
+	}
+	sent := slices.DeleteFunc(slices.Clone(target.saved), func(field string) bool { return body[field] == nil })
+	return compare(updated, body, sent, "the API accepted the update but did not save")
 }
 
-// compare reports the fields that differ from the existing resource. It only
-// looks at those the API returns.
-func compare(existing, body map[string]any) error {
-	var changed []string
-	for field, want := range body {
-		if got, ok := existing[field]; ok && !sameValue(got, want) {
-			changed = append(changed, field)
-		}
+// compare returns an error that starts with the message and names the fields
+// that differ.
+func compare(existing, body map[string]any, fields []string, message string) error {
+	changed := slices.DeleteFunc(slices.Clone(fields), func(field string) bool { return sameValue(existing[field], body[field]) })
+	if len(changed) == 0 {
+		return nil
 	}
-	if len(changed) > 0 {
-		slices.Sort(changed)
-		return fmt.Errorf("it exists with other values and the API cannot change them: %s", strings.Join(changed, ", "))
-	}
-	return nil
+	slices.Sort(changed)
+	return fmt.Errorf("%s: %s", message, strings.Join(changed, ", "))
 }
 
 // sameValue compares two values as JSON, because a number read from YAML and
@@ -122,8 +134,20 @@ func sameValue(a, b any) bool {
 	return errLeft == nil && errRight == nil && bytes.Equal(left, right)
 }
 
-// find reads the collection until it meets the resource; nil when absent.
+// find returns the existing resource, or nil. Without a known identifier, it
+// reads the collection until it meets the resource.
 func find(c *client.Client, target collection, body map[string]any) (map[string]any, error) {
+	if target.id != "" {
+		status, answer, err := call(c, http.MethodGet, target.path+"/"+target.id, nil)
+		if err != nil || status == http.StatusNotFound {
+			return nil, err
+		}
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("cannot read the existing resource (%d): %s", status, answer)
+		}
+		var item map[string]any
+		return item, json.Unmarshal(answer, &item)
+	}
 	path := target.path
 	if target.list != "" {
 		path = target.list

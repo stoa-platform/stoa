@@ -163,6 +163,7 @@ func TestRegressionApplyTenantAndAPITwice(t *testing.T) {
 				return
 			}
 			w.WriteHeader(update)
+			_, _ = w.Write([]byte(`{"id":"acme-corp","status":"active"}`))
 		})
 		c := client.NewWithConfig(server.URL, "acme", "test")
 		if err := applyResource(c, "test.yaml", tc.resource); err != nil || last != tc.want {
@@ -217,5 +218,73 @@ func TestRegressionApplyToolTwice(t *testing.T) {
 	}
 	if len(tools.items) != 1 {
 		t.Errorf("%d tools, want 1", len(tools.items))
+	}
+}
+
+// TestRegressionApplyGatewayOfAnother refuses an update when the gateway with
+// this name has another owner or type: the API ignores both fields and would
+// give the address of one gateway to the other.
+func TestRegressionApplyGatewayOfAnother(t *testing.T) {
+	for name, tc := range map[string]struct {
+		spec map[string]any
+		want string // field in the error, empty when the update is right
+	}{
+		"same":         {map[string]any{"tenant_id": "acme", "gateway_type": "kong"}, ""},
+		"other tenant": {map[string]any{"tenant_id": "beta", "gateway_type": "kong"}, "tenant_id"},
+		"no tenant":    {map[string]any{"gateway_type": "kong"}, "tenant_id"},
+		"other type":   {map[string]any{"tenant_id": "acme", "gateway_type": "stoa"}, "gateway_type"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := &fakeCollection{key: "name", duplicate: http.StatusBadRequest, items: []map[string]any{
+				{"id": "id-0", "name": "edge", "tenant_id": "acme", "gateway_type": "kong", "base_url": "http://old.example.com"},
+			}}
+			c := client.NewWithConfig(testutil.NewContractServer(t, api.ServeHTTP).URL, "acme", "test")
+			tc.spec["base_url"] = "http://new.example.com"
+			err := applyResource(c, "test.yaml", types.Resource{Kind: "Gateway", Metadata: types.Metadata{Name: "edge"}, Spec: tc.spec})
+			if tc.want == "" {
+				if err != nil || api.items[0]["base_url"] != "http://new.example.com" {
+					t.Errorf("applyResource() error = %v, gateway %v", err, api.items[0])
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "cannot change them: "+tc.want) {
+				t.Errorf("applyResource() error = %v, want one about %s", err, tc.want)
+			}
+			if api.items[0]["base_url"] != "http://old.example.com" {
+				t.Errorf("the gateway was changed: %v", api.items[0])
+			}
+		})
+	}
+}
+
+// TestRegressionApplyTenantReportsWhatIsSaved covers two answers of the tenant
+// routes that are a success without being one.
+func TestRegressionApplyTenantReportsWhatIsSaved(t *testing.T) {
+	for name, tc := range map[string]struct{ status, saved, want string }{
+		"saved":     {"active", "new@example.com", ""},
+		"not saved": {"active", "old@example.com", "did not save: owner_email"},
+		"archived":  {"archived", "new@example.com", "already exists"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := testutil.NewContractServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodPost:
+					w.WriteHeader(http.StatusConflict)
+					_, _ = w.Write([]byte("already exists"))
+				case http.MethodPut:
+					if tc.status == "archived" {
+						t.Error("an archived tenant must not be updated")
+					}
+					fallthrough
+				default:
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": "acme", "status": tc.status, "owner_email": tc.saved})
+				}
+			})
+			tenant := types.Resource{Kind: "Tenant", Metadata: types.Metadata{Name: "acme"}, Spec: map[string]any{"owner_email": "new@example.com"}}
+			err := applyResource(client.NewWithConfig(server.URL, "acme", "test"), "test.yaml", tenant)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("applyResource() error = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }

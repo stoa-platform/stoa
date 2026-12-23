@@ -77,9 +77,9 @@ function transformPortalAPI(portalApi: PortalAPI): API {
     deployments: portalApi.deployments,
     deployedEnvironments: portalApi.deployed_environments || [],
     authType: portalApi.auth_type || null,
-    endpointCount: portalApi.endpoint_count || 0,
-    createdAt: portalApi.created_at || new Date().toISOString(),
-    updatedAt: portalApi.updated_at || new Date().toISOString(),
+    endpointCount: portalApi.endpoint_count,
+    createdAt: portalApi.created_at,
+    updatedAt: portalApi.updated_at,
   };
 }
 

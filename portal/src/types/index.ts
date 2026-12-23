@@ -204,8 +204,8 @@ export interface API {
   deployedEnvironments?: string[];
   authType?: string | null; // CAB-1906: inferred from tags (OAuth2, API Key, mTLS, Basic)
   endpointCount?: number; // CAB-1906: from OpenAPI spec
-  createdAt: string;
-  updatedAt: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface APIEndpoint {
@@ -941,8 +941,8 @@ export interface MarketplaceItem {
   status: string;
   version?: string;
   featured?: boolean;
-  createdAt: string;
-  updatedAt: string;
+  createdAt?: string;
+  updatedAt?: string;
   api?: API;
   mcpServer?: MCPServer;
 }

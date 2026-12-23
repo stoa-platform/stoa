@@ -34,10 +34,11 @@ type MCPToolListResponse struct {
 	Tools []MCPToolSummary `json:"tools" yaml:"tools"`
 }
 
-// MCPToolCallResponse is the response from invoking a tool
+// MCPToolCallResponse is the response from invoking a tool. Content is a list
+// of MCP content blocks; IsError tells that the tool itself failed.
 type MCPToolCallResponse struct {
-	Result json.RawMessage `json:"result" yaml:"result"`
-	Error  string          `json:"error,omitempty" yaml:"error,omitempty"`
+	Content json.RawMessage `json:"content" yaml:"content"`
+	IsError bool            `json:"isError" yaml:"isError"`
 }
 
 // MCPHealthResponse is the response from the MCP health endpoint.

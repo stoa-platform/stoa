@@ -4,7 +4,13 @@ package mcp
 
 import (
 	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+
+	"github.com/stoa-platform/stoa-go/pkg/client"
 )
 
 // --- AC1: list-servers subcommand exists ---
@@ -103,5 +109,62 @@ func TestMCPCmd_HasOutputFlag(t *testing.T) {
 	flag := cmd.PersistentFlags().Lookup("output")
 	if flag == nil {
 		t.Error("mcp command missing --output persistent flag")
+	}
+}
+
+// TestRegressionCallToolOnGateway checks the body that the gateway accepts
+// ("tool" and "arguments") and that a refusal is not printed as a result.
+func TestRegressionCallToolOnGateway(t *testing.T) {
+	status, answer, request := http.StatusOK, `{"content":[]}`, ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		request = r.URL.Path + " " + string(body)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer server.Close()
+
+	if err := callToolOnGateway(server.URL, "echo", json.RawMessage(`{"a":1}`)); err != nil {
+		t.Fatalf("callToolOnGateway() error = %v", err)
+	}
+	if want := `/mcp/v1/tools/invoke {"arguments":{"a":1},"tool":"echo"}`; request != want {
+		t.Errorf("request = %s, want %s", request, want)
+	}
+	for _, refusal := range []struct {
+		status int
+		answer string
+	}{{http.StatusUnauthorized, `{"error":"missing token"}`}, {http.StatusOK, `{"content":[{"type":"text","text":"boom"}],"isError":true}`}} {
+		status, answer = refusal.status, refusal.answer
+		if err := callToolOnGateway(server.URL, "echo", nil); err == nil {
+			t.Errorf("callToolOnGateway() = nil for %d %s", status, answer)
+		}
+	}
+}
+
+// TestRegressionCallToolChecksTheServer checks that --server still selects the
+// tool, although the invocation route only takes the tool name.
+func TestRegressionCallToolChecksTheServer(t *testing.T) {
+	invoked := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/admin/mcp/servers":
+			_, _ = w.Write([]byte(`{"servers":[{"id":"srv-1","name":"petstore"}]}`))
+		case "/v1/mcp/servers/srv-1":
+			_, _ = w.Write([]byte(`{"tools":[{"name":"list-pets"}]}`))
+		case "/v1/mcp/tools/list-pets/invoke":
+			invoked = true
+			_, _ = w.Write([]byte(`{"content":[]}`))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	c := client.NewWithConfig(server.URL, "acme", "test")
+
+	if err := callToolOnServer(c, "petstore", "other-tool", nil); err == nil || invoked {
+		t.Errorf("callToolOnServer() = %v for a tool of another server, invoked %v", err, invoked)
+	}
+	if err := callToolOnServer(c, "petstore", "list-pets", nil); err != nil || !invoked {
+		t.Errorf("callToolOnServer() = %v, invoked %v", err, invoked)
 	}
 }

@@ -312,7 +312,7 @@ func (c *Client) ListMCPServers() (*types.MCPServerListResponse, error) {
 
 // ListTools lists tools for a specific MCP server
 func (c *Client) ListTools(serverID string) (*types.MCPToolListResponse, error) {
-	resp, err := c.do("GET", fmt.Sprintf("/v1/admin/mcp/servers/%s", serverID), nil)
+	resp, err := c.do("GET", "/v1/mcp/servers/"+url.PathEscape(serverID), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -334,18 +334,14 @@ func (c *Client) ListTools(serverID string) (*types.MCPToolListResponse, error) 
 	return &types.MCPToolListResponse{Tools: serverResp.Tools}, nil
 }
 
-// CallTool invokes an MCP tool on a specific server
-func (c *Client) CallTool(serverID, toolName string, input json.RawMessage) (*types.MCPToolCallResponse, error) {
-	if input == nil {
+// CallTool invokes an MCP tool. The Control Plane API identifies a tool by its
+// name only: it checks the tenant permissions and forwards to the gateway.
+func (c *Client) CallTool(toolName string, input json.RawMessage) (*types.MCPToolCallResponse, error) {
+	if len(input) == 0 {
 		input = json.RawMessage(`{}`)
 	}
 
-	body := map[string]any{
-		"tool_name": toolName,
-		"input":     json.RawMessage(input),
-	}
-
-	resp, err := c.do("POST", fmt.Sprintf("/v1/admin/mcp/servers/%s/tools/invoke", serverID), body)
+	resp, err := c.do("POST", "/v1/mcp/tools/"+url.PathEscape(toolName)+"/invoke", map[string]any{"arguments": input})
 	if err != nil {
 		return nil, err
 	}

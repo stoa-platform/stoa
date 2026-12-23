@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncGenerator
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -26,7 +27,7 @@ class DeploymentResult(BaseModel):
     api_version: str | None = "1.0"
     api_id: str | None = None
     tenant_id: str
-    status: str  # success, failed, rollback
+    status: Literal["success", "failed", "rollback"]
     action: str | None = None
     message: str | None = None
     error: str | None = None

@@ -22,6 +22,8 @@ from src.logging_config import get_logger
 logger = get_logger(__name__)
 
 _ALLOWED_SCHEMES = {"http", "https"}
+# IPv6 ranges refused in addition to those covered by is_global.
+_REFUSED_IPV6 = tuple(ipaddress.ip_network(net) for net in ("64:ff9b::/96", "fec0::/10", "::/96"))
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
@@ -33,6 +35,8 @@ def _is_public_ip(raw: str) -> bool:
     ip = ipaddress.ip_address(raw.split("%", 1)[0])  # drop an IPv6 zone id
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
+    if any(ip in network for network in _REFUSED_IPV6):
+        return False
     # is_global excludes private, loopback, link-local, shared (100.64/10),
     # reserved and unspecified ranges.
     return ip.is_global and not ip.is_multicast

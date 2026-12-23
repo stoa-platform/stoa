@@ -446,11 +446,9 @@ class WebhookService:
         )
         return list(result.scalars().all())
 
-    async def retry_delivery(self, delivery_id: UUID, webhook_id: UUID) -> WebhookDelivery | None:
-        """Manually retry a failed delivery of this webhook"""
-        result = await self.db.execute(
-            select(WebhookDelivery).where(WebhookDelivery.id == delivery_id, WebhookDelivery.webhook_id == webhook_id)
-        )
+    async def retry_delivery(self, delivery_id: UUID) -> WebhookDelivery | None:
+        """Manually retry a failed delivery"""
+        result = await self.db.execute(select(WebhookDelivery).where(WebhookDelivery.id == delivery_id))
         delivery = result.scalar_one_or_none()
         if not delivery:
             return None

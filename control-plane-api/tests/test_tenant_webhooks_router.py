@@ -65,20 +65,20 @@ def _mock_delivery(**overrides):
 
 
 def _build_webhook_app(app, mock_db_session, user_dict=None):
-    """Build app with an overridden current user."""
-    from src.auth import User, get_current_user
+    """Build app with dict-based current_user override (tenant_webhooks router expects a dict)."""
+    from src.auth import get_current_user
     from src.database import get_db
 
     if user_dict is None:
         user_dict = {
-            "id": "tenant-admin-user-id",
+            "sub": "tenant-admin-user-id",
             "email": "admin@acme.com",
             "tenant_id": "acme",
             "roles": ["tenant-admin"],
         }
 
     async def override_user():
-        return User(username="user", **user_dict)
+        return user_dict
 
     async def override_db():
         yield mock_db_session
@@ -93,7 +93,7 @@ def _build_cpi_admin_app(app, mock_db_session):
         app,
         mock_db_session,
         user_dict={
-            "id": "cpi-admin-user-id",
+            "sub": "cpi-admin-user-id",
             "email": "admin@gostoa.dev",
             "tenant_id": None,
             "roles": ["cpi-admin"],
@@ -106,7 +106,7 @@ def _build_other_tenant_app(app, mock_db_session):
         app,
         mock_db_session,
         user_dict={
-            "id": "other-tenant-user-id",
+            "sub": "other-tenant-user-id",
             "email": "user@other.com",
             "tenant_id": "other-tenant",
             "roles": ["tenant-admin"],
@@ -279,8 +279,8 @@ class TestGetWebhook:
 
         assert resp.status_code == 404
 
-    def test_get_webhook_404_wrong_tenant(self, app, mock_db_session):
-        """Webhook belonging to another tenant returns 404."""
+    def test_get_webhook_403_wrong_tenant(self, app, mock_db_session):
+        """Webhook belonging to another tenant returns 403."""
         wh = _mock_webhook(tenant_id="other-tenant")
         mock_svc = MagicMock()
         mock_svc.get_webhook = AsyncMock(return_value=wh)
@@ -290,7 +290,7 @@ class TestGetWebhook:
         with patch(WEBHOOK_SVC_PATH, return_value=mock_svc), TestClient(app) as client:
             resp = client.get(f"/tenants/acme/webhooks/{uuid4()}")
 
-        assert resp.status_code == 404
+        assert resp.status_code == 403
 
     def test_get_webhook_404_tenant_mismatch(self, app, mock_db_session):
         """Webhook from different tenant in URL path returns 404."""
@@ -379,7 +379,7 @@ class TestDeleteWebhook:
 
         assert resp.status_code == 404
 
-    def test_delete_webhook_404_wrong_tenant(self, app, mock_db_session):
+    def test_delete_webhook_403_wrong_tenant(self, app, mock_db_session):
         wh = _mock_webhook(tenant_id="other-tenant")
         mock_svc = MagicMock()
         mock_svc.get_webhook = AsyncMock(return_value=wh)
@@ -389,7 +389,7 @@ class TestDeleteWebhook:
         with patch(WEBHOOK_SVC_PATH, return_value=mock_svc), TestClient(app) as client:
             resp = client.delete(f"/tenants/acme/webhooks/{uuid4()}")
 
-        assert resp.status_code == 404
+        assert resp.status_code == 403
 
 
 # ============================================================

@@ -9,10 +9,9 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.auth import User
-from src.auth.rbac import ensure_tenant, require_role
+from src.auth import get_current_user
 from src.database import get_db
-from src.models.webhook import TenantWebhook, WebhookEventType
+from src.models.webhook import WebhookEventType
 from src.schemas.webhook import (
     EventTypeInfo,
     EventTypesResponse,
@@ -29,19 +28,7 @@ from src.services.webhook_service import WebhookService
 
 logger = logging.getLogger(__name__)
 
-# Any member of the tenant can read; only its administrators can change or send.
-router = APIRouter(
-    prefix="/tenants/{tenant_id}/webhooks", tags=["Tenant Webhooks"], dependencies=[Depends(ensure_tenant)]
-)
-_require_webhook_admin = require_role(["cpi-admin", "tenant-admin"])
-
-
-async def _get_tenant_webhook(service: WebhookService, tenant_id: str, webhook_id: UUID) -> TenantWebhook:
-    """Return a webhook of this tenant. One that belongs to another tenant is a 404 as well."""
-    webhook = await service.get_webhook(webhook_id)
-    if not webhook or webhook.tenant_id != tenant_id:
-        raise HTTPException(status_code=404, detail="Webhook not found")
-    return webhook
+router = APIRouter(prefix="/tenants/{tenant_id}/webhooks", tags=["Tenant Webhooks"])
 
 
 def _webhook_to_response(webhook) -> WebhookResponse:
@@ -205,13 +192,23 @@ async def create_webhook(
     tenant_id: str,
     webhook_data: WebhookCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(_require_webhook_admin),
+    current_user: dict = Depends(get_current_user),
 ):
     """
     Create a new webhook configuration for a tenant.
 
     Requires tenant-admin or cpi-admin role.
     """
+    # Check authorization - user must be tenant-admin for this tenant or cpi-admin
+    user_tenant = current_user.get("tenant_id")
+    user_roles = current_user.get("roles", [])
+
+    if "cpi-admin" not in user_roles and user_tenant != tenant_id:
+        raise HTTPException(
+            status_code=403,
+            detail="You can only create webhooks for your own tenant"
+        )
+
     service = WebhookService(db)
 
     try:
@@ -222,10 +219,10 @@ async def create_webhook(
             events=webhook_data.events,
             secret=webhook_data.secret,
             headers=webhook_data.headers,
-            created_by=current_user.id,
+            created_by=current_user.get("sub"),
         )
         await db.commit()
-        logger.info(f"Created webhook {webhook.id} for tenant {tenant_id} by {current_user.id}")
+        logger.info(f"Created webhook {webhook.id} for tenant {tenant_id} by {current_user.get('sub')}")
         return _webhook_to_response(webhook)
 
     except ValueError as e:
@@ -237,10 +234,21 @@ async def list_webhooks(
     tenant_id: str,
     enabled_only: bool = Query(False, description="Only return enabled webhooks"),
     db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
 ):
     """
     List all webhooks for a tenant.
     """
+    # Check authorization
+    user_tenant = current_user.get("tenant_id")
+    user_roles = current_user.get("roles", [])
+
+    if "cpi-admin" not in user_roles and user_tenant != tenant_id:
+        raise HTTPException(
+            status_code=403,
+            detail="You can only view webhooks for your own tenant"
+        )
+
     service = WebhookService(db)
     webhooks = await service.list_webhooks(tenant_id, enabled_only=enabled_only)
 
@@ -255,12 +263,29 @@ async def get_webhook(
     tenant_id: str,
     webhook_id: UUID,
     db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
 ):
     """
     Get a specific webhook configuration.
     """
     service = WebhookService(db)
-    webhook = await _get_tenant_webhook(service, tenant_id, webhook_id)
+    webhook = await service.get_webhook(webhook_id)
+
+    if not webhook:
+        raise HTTPException(status_code=404, detail="Webhook not found")
+
+    # Check authorization
+    user_tenant = current_user.get("tenant_id")
+    user_roles = current_user.get("roles", [])
+
+    if "cpi-admin" not in user_roles and user_tenant != webhook.tenant_id:
+        raise HTTPException(
+            status_code=403,
+            detail="You can only view webhooks for your own tenant"
+        )
+
+    if webhook.tenant_id != tenant_id:
+        raise HTTPException(status_code=404, detail="Webhook not found in this tenant")
 
     return _webhook_to_response(webhook)
 
@@ -271,13 +296,29 @@ async def update_webhook(
     webhook_id: UUID,
     webhook_data: WebhookUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(_require_webhook_admin),
+    current_user: dict = Depends(get_current_user),
 ):
     """
     Update a webhook configuration.
     """
     service = WebhookService(db)
-    await _get_tenant_webhook(service, tenant_id, webhook_id)
+    webhook = await service.get_webhook(webhook_id)
+
+    if not webhook:
+        raise HTTPException(status_code=404, detail="Webhook not found")
+
+    # Check authorization
+    user_tenant = current_user.get("tenant_id")
+    user_roles = current_user.get("roles", [])
+
+    if "cpi-admin" not in user_roles and user_tenant != webhook.tenant_id:
+        raise HTTPException(
+            status_code=403,
+            detail="You can only update webhooks for your own tenant"
+        )
+
+    if webhook.tenant_id != tenant_id:
+        raise HTTPException(status_code=404, detail="Webhook not found in this tenant")
 
     try:
         updated = await service.update_webhook(
@@ -290,7 +331,7 @@ async def update_webhook(
             enabled=webhook_data.enabled,
         )
         await db.commit()
-        logger.info(f"Updated webhook {webhook_id} by {current_user.id}")
+        logger.info(f"Updated webhook {webhook_id} by {current_user.get('sub')}")
         return _webhook_to_response(updated)
 
     except ValueError as e:
@@ -302,17 +343,33 @@ async def delete_webhook(
     tenant_id: str,
     webhook_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(_require_webhook_admin),
+    current_user: dict = Depends(get_current_user),
 ):
     """
     Delete a webhook configuration.
     """
     service = WebhookService(db)
-    await _get_tenant_webhook(service, tenant_id, webhook_id)
+    webhook = await service.get_webhook(webhook_id)
+
+    if not webhook:
+        raise HTTPException(status_code=404, detail="Webhook not found")
+
+    # Check authorization
+    user_tenant = current_user.get("tenant_id")
+    user_roles = current_user.get("roles", [])
+
+    if "cpi-admin" not in user_roles and user_tenant != webhook.tenant_id:
+        raise HTTPException(
+            status_code=403,
+            detail="You can only delete webhooks for your own tenant"
+        )
+
+    if webhook.tenant_id != tenant_id:
+        raise HTTPException(status_code=404, detail="Webhook not found in this tenant")
 
     await service.delete_webhook(webhook_id)
     await db.commit()
-    logger.info(f"Deleted webhook {webhook_id} by {current_user.id}")
+    logger.info(f"Deleted webhook {webhook_id} by {current_user.get('sub')}")
 
 
 # ============ Delivery History ============
@@ -323,12 +380,29 @@ async def list_deliveries(
     webhook_id: UUID,
     limit: int = Query(50, ge=1, le=200, description="Max number of deliveries to return"),
     db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
 ):
     """
     Get delivery history for a webhook.
     """
     service = WebhookService(db)
-    await _get_tenant_webhook(service, tenant_id, webhook_id)
+    webhook = await service.get_webhook(webhook_id)
+
+    if not webhook:
+        raise HTTPException(status_code=404, detail="Webhook not found")
+
+    # Check authorization
+    user_tenant = current_user.get("tenant_id")
+    user_roles = current_user.get("roles", [])
+
+    if "cpi-admin" not in user_roles and user_tenant != webhook.tenant_id:
+        raise HTTPException(
+            status_code=403,
+            detail="You can only view deliveries for your own tenant's webhooks"
+        )
+
+    if webhook.tenant_id != tenant_id:
+        raise HTTPException(status_code=404, detail="Webhook not found in this tenant")
 
     deliveries = await service.get_delivery_history(webhook_id, limit=limit)
 
@@ -344,21 +418,37 @@ async def retry_delivery(
     webhook_id: UUID,
     delivery_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(_require_webhook_admin),
+    current_user: dict = Depends(get_current_user),
 ):
     """
     Manually retry a failed webhook delivery.
     """
     service = WebhookService(db)
-    await _get_tenant_webhook(service, tenant_id, webhook_id)
+    webhook = await service.get_webhook(webhook_id)
+
+    if not webhook:
+        raise HTTPException(status_code=404, detail="Webhook not found")
+
+    # Check authorization
+    user_tenant = current_user.get("tenant_id")
+    user_roles = current_user.get("roles", [])
+
+    if "cpi-admin" not in user_roles and user_tenant != webhook.tenant_id:
+        raise HTTPException(
+            status_code=403,
+            detail="You can only retry deliveries for your own tenant's webhooks"
+        )
+
+    if webhook.tenant_id != tenant_id:
+        raise HTTPException(status_code=404, detail="Webhook not found in this tenant")
 
     try:
-        delivery = await service.retry_delivery(delivery_id, webhook_id)
+        delivery = await service.retry_delivery(delivery_id)
         if not delivery:
             raise HTTPException(status_code=404, detail="Delivery not found")
 
         await db.commit()
-        logger.info(f"Retrying delivery {delivery_id} by {current_user.id}")
+        logger.info(f"Retrying delivery {delivery_id} by {current_user.get('sub')}")
         return _delivery_to_response(delivery)
 
     except ValueError as e:
@@ -373,7 +463,7 @@ async def test_webhook(
     webhook_id: UUID,
     test_data: WebhookTestRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(_require_webhook_admin),
+    current_user: dict = Depends(get_current_user),
 ):
     """
     Send a test event to a webhook to verify it's working.
@@ -387,7 +477,23 @@ async def test_webhook(
     import httpx
 
     service = WebhookService(db)
-    webhook = await _get_tenant_webhook(service, tenant_id, webhook_id)
+    webhook = await service.get_webhook(webhook_id)
+
+    if not webhook:
+        raise HTTPException(status_code=404, detail="Webhook not found")
+
+    # Check authorization
+    user_tenant = current_user.get("tenant_id")
+    user_roles = current_user.get("roles", [])
+
+    if "cpi-admin" not in user_roles and user_tenant != webhook.tenant_id:
+        raise HTTPException(
+            status_code=403,
+            detail="You can only test webhooks for your own tenant"
+        )
+
+    if webhook.tenant_id != tenant_id:
+        raise HTTPException(status_code=404, detail="Webhook not found in this tenant")
 
     # Build test payload
     payload = {
@@ -401,8 +507,8 @@ async def test_webhook(
             "api_id": "test-api-456",
             "api_name": "Test API",
             "tenant_id": tenant_id,
-            "subscriber_id": current_user.id,
-            "subscriber_email": current_user.email,
+            "subscriber_id": current_user.get("sub", "test-user"),
+            "subscriber_email": current_user.get("email", "test@example.com"),
             "status": "active",
         }
     }

@@ -185,7 +185,9 @@ class LokiClient:
         query = f"{stream_selector} {line_filters}"
 
         entries = await self.query_range(query, start, end, limit=limit)
-        calls = self._format_call_entries(entries or [])
+        if entries is None:
+            raise ConnectionError("Loki is unavailable")
+        calls = self._format_call_entries(entries)
         return sorted(calls, key=lambda call: call["timestamp"], reverse=True)
 
     async def get_recent_activity(
@@ -216,7 +218,9 @@ class LokiClient:
         )
 
         entries = await self.query_range(query, start, end, limit=limit)
-        return self._format_activity_entries(entries or [])
+        if entries is None:
+            raise ConnectionError("Loki is unavailable")
+        return self._format_activity_entries(entries)
 
     # ===== Helper Methods =====
 

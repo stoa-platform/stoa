@@ -72,7 +72,7 @@ async def get_my_usage_summary(current_user: User = Depends(get_current_user), d
 
     Data Sources (CAB-840):
     - Prometheus for metrics
-    - Falls back to empty data if Prometheus unavailable
+    - Returns 503 if Prometheus unavailable
     """
     is_admin = bool({"cpi-admin", "tenant-admin"} & set(current_user.roles))
     user_id = "" if is_admin else current_user.id
@@ -113,7 +113,7 @@ async def get_my_calls(
 
     Data Sources (CAB-840):
     - Loki for call logs
-    - Falls back to empty list if Loki unavailable
+    - Returns 503 if Loki unavailable
     """
     is_admin = bool({"cpi-admin", "tenant-admin"} & set(current_user.roles))
     user_id = "" if is_admin else current_user.id
@@ -184,7 +184,7 @@ async def get_dashboard_stats(current_user: User = Depends(get_current_user), db
 
     Data Sources (CAB-840):
     - PostgreSQL for tool/subscription counts
-    - Prometheus for API call metrics and trends
+    - Prometheus for API call metrics and trends (null if unavailable)
     """
     user_id = current_user.id
     tenant_id = _usage_tenant(current_user)
@@ -216,7 +216,7 @@ async def get_dashboard_activity(
 
     Data Sources (CAB-840):
     - Loki for activity logs
-    - Falls back to empty list if Loki unavailable
+    - Returns 503 if Loki unavailable
     """
     user_id = current_user.id
     tenant_id = _usage_tenant(current_user)

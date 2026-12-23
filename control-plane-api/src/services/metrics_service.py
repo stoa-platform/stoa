@@ -295,10 +295,15 @@ class MetricsService:
         subscriptions = []
         for sub, server in result.all():
             # Get call count from Prometheus (or use DB value as fallback)
-            call_count = await self._prometheus.get_request_count(
-                subscription_id=str(sub.id), tenant_id=tenant_id, time_range="36500d"  # All time (100 years)
-            )
-            # Use DB usage_count as fallback if Prometheus returns 0
+            try:
+                call_count = await self._prometheus.get_request_count(
+                    subscription_id=str(sub.id),
+                    tenant_id=tenant_id,
+                    time_range="36500d",  # All time (100 years)
+                )
+            except ConnectionError:
+                call_count = 0
+            # Use DB usage_count as fallback if Prometheus returns 0 or is unavailable
             if call_count == 0:
                 call_count = sub.usage_count or 0
 
@@ -354,20 +359,22 @@ class MetricsService:
         )
         active_subscriptions = subs_result.scalar_one()
 
-        # Get API calls this week from Prometheus
-        calls_this_week = await self._prometheus.get_request_count(
-            user_id=user_id, tenant_id=tenant_id, time_range="7d"
-        )
-
-        # Calculate trend (compare to previous week)
-        calls_last_two_weeks = await self._prometheus.get_request_count(
-            user_id=user_id, tenant_id=tenant_id, time_range="14d"
-        )
-        calls_last_week = calls_last_two_weeks - calls_this_week
-
+        # API calls this week, and trend compared to the previous week. Both stay unknown
+        # when Prometheus is unavailable: the counts from the database are still valid.
+        calls_this_week: int | None = None
         calls_trend = None
-        if calls_last_week > 0:
-            calls_trend = round((calls_this_week - calls_last_week) / calls_last_week * 100, 1)
+        try:
+            calls_this_week = await self._prometheus.get_request_count(
+                user_id=user_id, tenant_id=tenant_id, time_range="7d"
+            )
+            calls_last_two_weeks = await self._prometheus.get_request_count(
+                user_id=user_id, tenant_id=tenant_id, time_range="14d"
+            )
+            calls_last_week = calls_last_two_weeks - calls_this_week
+            if calls_last_week > 0:
+                calls_trend = round((calls_this_week - calls_last_week) / calls_last_week * 100, 1)
+        except ConnectionError:
+            logger.warning("API call counts unavailable for the dashboard")
 
         return DashboardStats(
             tools_available=tools_available,

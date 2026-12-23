@@ -8039,10 +8039,17 @@
             "type": "integer"
           },
           "api_calls_this_week": {
-            "description": "API calls this week",
-            "minimum": 0.0,
-            "title": "Api Calls This Week",
-            "type": "integer"
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "API calls this week, null when unavailable",
+            "title": "Api Calls This Week"
           },
           "calls_trend": {
             "anyOf": [
@@ -42093,7 +42100,7 @@
     },
     "/v1/dashboard/activity": {
       "get": {
-        "description": "Retourne l'activit\u00e9 r\u00e9cente pour la home page du Portal.\n\nData Sources (CAB-840):\n- Loki for activity logs\n- Falls back to empty list if Loki unavailable",
+        "description": "Retourne l'activit\u00e9 r\u00e9cente pour la home page du Portal.\n\nData Sources (CAB-840):\n- Loki for activity logs\n- Returns 503 if Loki unavailable",
         "operationId": "get_dashboard_activity",
         "parameters": [
           {
@@ -42146,7 +42153,7 @@
     },
     "/v1/dashboard/stats": {
       "get": {
-        "description": "Retourne les statistiques agr\u00e9g\u00e9es pour la home page du Portal.\n\nInclut:\n- Nombre de tools disponibles\n- Nombre de subscriptions actives\n- Nombre d'appels API cette semaine\n- Tendances (% change)\n\nData Sources (CAB-840):\n- PostgreSQL for tool/subscription counts\n- Prometheus for API call metrics and trends",
+        "description": "Retourne les statistiques agr\u00e9g\u00e9es pour la home page du Portal.\n\nInclut:\n- Nombre de tools disponibles\n- Nombre de subscriptions actives\n- Nombre d'appels API cette semaine\n- Tendances (% change)\n\nData Sources (CAB-840):\n- PostgreSQL for tool/subscription counts\n- Prometheus for API call metrics and trends (null if unavailable)",
         "operationId": "get_dashboard_stats",
         "responses": {
           "200": {
@@ -62652,7 +62659,7 @@
     },
     "/v1/usage/me": {
       "get": {
-        "description": "Retourne le r\u00e9sum\u00e9 d'usage pour l'utilisateur connect\u00e9.\n\nInclut:\n- Stats aujourd'hui / cette semaine / ce mois\n- Top 5 des tools les plus utilis\u00e9s\n- Evolution des appels sur 7 jours\n\nData Sources (CAB-840):\n- Prometheus for metrics\n- Falls back to empty data if Prometheus unavailable",
+        "description": "Retourne le r\u00e9sum\u00e9 d'usage pour l'utilisateur connect\u00e9.\n\nInclut:\n- Stats aujourd'hui / cette semaine / ce mois\n- Top 5 des tools les plus utilis\u00e9s\n- Evolution des appels sur 7 jours\n\nData Sources (CAB-840):\n- Prometheus for metrics\n- Returns 503 if Prometheus unavailable",
         "operationId": "get_my_usage_summary",
         "responses": {
           "200": {
@@ -62679,7 +62686,7 @@
     },
     "/v1/usage/me/calls": {
       "get": {
-        "description": "Retourne la liste pagin\u00e9e des derniers appels MCP de l'utilisateur.\n\nFiltres disponibles:\n- status: success, error, timeout\n- tool_id: filtrer par tool\n- from_date / to_date: p\u00e9riode\n\nData Sources (CAB-840):\n- Loki for call logs\n- Falls back to empty list if Loki unavailable",
+        "description": "Retourne la liste pagin\u00e9e des derniers appels MCP de l'utilisateur.\n\nFiltres disponibles:\n- status: success, error, timeout\n- tool_id: filtrer par tool\n- from_date / to_date: p\u00e9riode\n\nData Sources (CAB-840):\n- Loki for call logs\n- Returns 503 if Loki unavailable",
         "operationId": "get_my_calls",
         "parameters": [
           {

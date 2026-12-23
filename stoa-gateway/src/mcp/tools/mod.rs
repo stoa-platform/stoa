@@ -409,6 +409,24 @@ impl ToolRegistry {
         Ok(())
     }
 
+    /// Discovery only fills vacant names, including during concurrent refreshes.
+    /// Returns whether the tool was added.
+    pub(super) fn register_if_absent(&self, tool: Arc<dyn Tool>) -> bool {
+        if let Err(e) = validation::validate_tool(tool.as_ref()) {
+            tracing::warn!(tool = %e.tool_name, errors = %e, "Rejecting discovered MCP tool");
+            return false;
+        }
+        let name = tool.name().to_owned();
+        let mut state = self.state.write();
+        if state.tools.contains_key(&name) || state.aliases.contains_key(&name) {
+            return false;
+        }
+        state.insert(tool, None);
+        drop(state);
+        tracing::info!(tool = %name, "Registered discovered MCP tool");
+        true
+    }
+
     /// Replace every tool of a contract, or change nothing if one of them is invalid.
     pub(crate) fn replace_contract_tools(
         &self,

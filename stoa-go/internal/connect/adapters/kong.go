@@ -234,44 +234,6 @@ func (k *KongAdapter) RemovePolicy(ctx context.Context, adminURL string, apiName
 	return nil
 }
 
-// syncRoutesPerService falls back to per-service CRUD when /config is not available.
-func (k *KongAdapter) syncRoutesPerService(ctx context.Context, adminURL string, routes []Route) (SyncResult, error) {
-	result := SyncResult{FailedRoutes: map[string]string{}}
-	for _, route := range routes {
-		if route.Removing {
-			result.FailedRoutes[route.DeploymentID] = "routes cannot be removed from a kong with a database"
-		}
-		if !route.Activated {
-			continue
-		}
-		svcPayload := map[string]interface{}{
-			"name":    "stoa-" + route.Name,
-			"url":     route.BackendURL,
-			"tags":    []string{"stoa-managed"},
-			"enabled": true,
-		}
-		data, err := json.Marshal(svcPayload)
-		if err != nil {
-			return result, fmt.Errorf("marshal service: %w", err)
-		}
-
-		svcURL := fmt.Sprintf("%s/services/stoa-%s", adminURL, route.Name)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, svcURL, strings.NewReader(string(data)))
-		if err != nil {
-			return result, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		k.setAuth(req)
-
-		resp, err := k.client.Do(req)
-		if err != nil {
-			return result, fmt.Errorf("upsert kong service: %w", err)
-		}
-		_ = resp.Body.Close()
-	}
-	return result, nil
-}
-
 func containsTag(tags []interface{}, target string) bool {
 	for _, t := range tags {
 		if s, ok := t.(string); ok && s == target {

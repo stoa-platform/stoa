@@ -26,7 +26,7 @@ func (k *KongAdapter) SyncRoutes(ctx context.Context, adminURL string, routes []
 	status, err := k.call(ctx, http.MethodGet, adminURL+"/config", nil, &current)
 	if status == http.StatusBadRequest || status == http.StatusNotFound {
 		// Kong has a database: /config is not available
-		return k.syncRoutesPerService(ctx, adminURL, routes)
+		return k.syncRoutesPerService(ctx, adminURL, routes), nil
 	}
 	if err != nil {
 		return result, fmt.Errorf("read kong config: %w", err)

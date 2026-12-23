@@ -27,6 +27,7 @@ pub struct ComposedTool {
     steps: Vec<CompositionStep>,
     /// Tool registry for resolving step tools
     registry: Arc<ToolRegistry>,
+    tenant_id: Option<String>,
 }
 
 /// A single step in a tool composition
@@ -73,7 +74,14 @@ impl ComposedTool {
             input_schema,
             steps,
             registry,
+            tenant_id: None,
         }
+    }
+
+    /// Scope both authorization and execution to this tenant's catalog.
+    pub fn with_tenant(mut self, tenant: impl Into<String>) -> Self {
+        self.tenant_id = Some(tenant.into());
+        self
     }
 
     /// Resolve input mappings for a step
@@ -131,11 +139,19 @@ impl Tool for ComposedTool {
         self.input_schema.clone()
     }
 
+    fn tenant_id(&self) -> Option<&str> {
+        self.tenant_id.as_deref()
+    }
+
     fn required_action(&self) -> Action {
         // Return the most "dangerous" action from all steps
         let mut max_action = Action::Read;
         for step in &self.steps {
-            if let Some(tool) = self.registry.get(&step.tool_name) {
+            let tool = match self.tenant_id() {
+                Some(owner) => self.registry.get_for_tenant(&step.tool_name, owner),
+                None => self.registry.get_global(&step.tool_name),
+            };
+            if let Some(tool) = tool {
                 let action = tool.required_action();
                 if action_severity(&action) > action_severity(&max_action) {
                     max_action = action;
@@ -152,6 +168,11 @@ impl Tool for ComposedTool {
             "Executing composed tool"
         );
 
+        if self.tenant_id().is_some_and(|owner| owner != ctx.tenant_id) {
+            return Err(ToolError::ExecutionFailed(
+                "Composition unavailable for this tenant".into(),
+            ));
+        }
         let mut results: Vec<Value> = Vec::new();
 
         for (idx, step) in self.steps.iter().enumerate() {
@@ -161,13 +182,17 @@ impl Tool for ComposedTool {
                 "Executing composition step"
             );
 
-            // Get the tool for this step
-            let tool = self.registry.get(&step.tool_name).ok_or_else(|| {
-                ToolError::ExecutionFailed(format!(
-                    "Composed tool step {} references unknown tool: {}",
-                    idx, step.tool_name
-                ))
-            })?;
+            // Global compositions may only execute steps included in their global action calculation.
+            let tool = self
+                .registry
+                .get_for_tenant(&step.tool_name, &ctx.tenant_id)
+                .filter(|tool| self.tenant_id.is_some() || tool.tenant_id().is_none())
+                .ok_or_else(|| {
+                    ToolError::ExecutionFailed(format!(
+                        "Composed tool step {} references unknown tool: {}",
+                        idx, step.tool_name
+                    ))
+                })?;
 
             // Resolve inputs for this step
             let step_args = if step.input_mapping.is_empty() {
@@ -251,6 +276,107 @@ fn action_severity(action: &Action) -> u8 {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountedStep {
+        name: &'static str,
+        owner: Option<&'static str>,
+        action: Action,
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Tool for CountedStep {
+        fn name(&self) -> &str {
+            self.name
+        }
+        fn description(&self) -> &str {
+            self.name
+        }
+        fn tenant_id(&self) -> Option<&str> {
+            self.owner
+        }
+        fn required_action(&self) -> Action {
+            self.action
+        }
+        fn input_schema(&self) -> ToolSchema {
+            crate::mcp::tools::dynamic_tool::schema_from_value(&json!({}))
+        }
+        async fn execute(&self, _: Value, _: &ToolContext) -> Result<ToolResult, ToolError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolResult::text("ok"))
+        }
+    }
+
+    #[tokio::test]
+    async fn composition_rejects_foreign_steps_and_aliases() {
+        use crate::mcp::tools::dynamic_tool::tests::ctx_for_tenant;
+
+        let registry = Arc::new(ToolRegistry::new());
+        let [foreign, own, public] = [
+            ("foreign", Some("tenant-a"), Action::Delete),
+            ("own", Some("tenant-b"), Action::Read),
+            ("public", None, Action::Create),
+        ]
+        .map(|(name, owner, action)| {
+            let step = Arc::new(CountedStep {
+                name,
+                owner,
+                action,
+                calls: AtomicUsize::new(0),
+            });
+            registry.register(step.clone());
+            step
+        });
+        registry.register_alias("alias", "foreign");
+        registry.register_alias("shared", "public");
+        let compose = |names: &[&str]| {
+            let steps = names
+                .iter()
+                .map(|name| CompositionStep {
+                    tool_name: (*name).into(),
+                    input_mapping: HashMap::new(),
+                    description: None,
+                })
+                .collect();
+            ComposedTool::new(
+                "sequence",
+                "Sequence",
+                public.input_schema(),
+                steps,
+                registry.clone(),
+            )
+        };
+        let ctx = ctx_for_tenant("tenant-b");
+        for name in ["foreign", "alias"] {
+            let denied = compose(&[name, "own"]).with_tenant("tenant-b");
+            assert_eq!(denied.required_action(), Action::Read);
+            assert!(matches!(
+                denied.execute(json!({}), &ctx).await,
+                Err(ToolError::ExecutionFailed(_))
+            ));
+        }
+        let private = compose(&["alias"]).with_tenant("tenant-a");
+        assert_eq!(private.tenant_id(), Some("tenant-a"));
+        assert_eq!(private.required_action(), Action::Delete);
+        assert!(private.execute(json!({}), &ctx).await.is_err());
+        let global = compose(&["alias"]);
+        assert_eq!(global.required_action(), Action::Read);
+        assert!(global
+            .execute(json!({}), &ctx_for_tenant("tenant-a"))
+            .await
+            .is_err());
+        assert_eq!(foreign.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(own.calls.load(Ordering::SeqCst), 0);
+
+        let allowed = compose(&["shared", "own"]).with_tenant("tenant-b");
+        allowed.execute(json!({}), &ctx).await.unwrap();
+        let global = compose(&["shared"]);
+        assert_eq!(global.required_action(), Action::Create);
+        global.execute(json!({}), &ctx).await.unwrap();
+        assert_eq!(own.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(public.calls.load(Ordering::SeqCst), 2);
+    }
 
     #[test]
     fn test_composition_step_serialization() {
@@ -456,7 +582,8 @@ mod tests {
                 },
             ],
             registry,
-        );
+        )
+        .with_tenant("test-tenant");
 
         // Should escalate to Delete (the most dangerous action)
         assert_eq!(composed.required_action(), Action::Delete);

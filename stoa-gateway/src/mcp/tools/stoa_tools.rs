@@ -38,6 +38,13 @@ const RETIRED_TOOL_NAMES: [&str; 6] = [
     POC_SECURITY_TOOL,
 ];
 
+/// Keep in sync with the control plane's UAC validator, even before startup discovery.
+pub(super) fn is_reserved_tool_name(name: &str) -> bool {
+    has_native_implementation(name)
+        || name == "stoa_create_api"
+        || RETIRED_TOOL_NAMES.contains(&name)
+}
+
 /// Convert a remote tool definition into a ProxyTool and register it.
 /// Returns whether the definition was accepted.
 fn register_remote_tool(
@@ -45,13 +52,8 @@ fn register_remote_tool(
     def: &RemoteToolDef,
     cp: &Arc<ToolProxyClient>,
 ) -> bool {
-    if has_native_implementation(&def.name) {
-        tracing::debug!(tool = %def.name, "Skipping remote registration — native implementation exists");
-        return false;
-    }
-
-    if RETIRED_TOOL_NAMES.contains(&def.name.as_str()) {
-        tracing::debug!(tool = %def.name, "Skipping retired tool from remote catalog");
+    if has_native_implementation(&def.name) || RETIRED_TOOL_NAMES.contains(&def.name.as_str()) {
+        tracing::debug!(tool = %def.name, "Skipping reserved tool from remote catalog");
         return false;
     }
 
@@ -64,30 +66,25 @@ fn register_remote_tool(
     // Infer action from tool name
     let action = infer_action(&def.name);
 
-    registry.register(Arc::new(ProxyTool::new(
+    registry.register_if_absent(Arc::new(ProxyTool::new(
         &def.name,
         &def.description,
         tool_schema,
         action,
         cp.clone(),
-    )));
-
-    tracing::info!(tool = %def.name, "Registered remote tool (proxy fallback)");
-    true
+    )))
 }
 
 /// Register a UAC-generated tool definition as a ProxyTool (CAB-606).
 ///
 /// Generated tools use the naming convention `{contract}:{operation_id}` and
 /// come from the Control Plane's `GET /v1/mcp/generated-tools` endpoint.
-/// If the tool name collides with a native tool, an alias is registered
-/// so clients can still call the generated variant by its full name.
 fn register_generated_tool(
     registry: &ToolRegistry,
     def: &GeneratedToolDef,
     cp: &Arc<ToolProxyClient>,
     tenant_id: &str,
-) {
+) -> bool {
     // Build input schema from the definition (or default to empty object)
     let tool_schema = match &def.input_schema {
         Some(schema_val) => {
@@ -124,7 +121,7 @@ fn register_generated_tool(
         .clone()
         .unwrap_or_else(|| format!("UAC-generated tool: {}", def.tool_name));
 
-    registry.register(Arc::new(
+    registry.register_if_absent(Arc::new(
         ProxyTool::new(
             &def.tool_name,
             &description,
@@ -133,13 +130,7 @@ fn register_generated_tool(
             cp.clone(),
         )
         .with_tenant(tenant_id),
-    ));
-
-    tracing::info!(
-        tool = %def.tool_name,
-        version = %def.version,
-        "Registered UAC-generated tool (CAB-606)"
-    );
+    ))
 }
 
 /// Infer UAC action from tool name convention
@@ -264,9 +255,7 @@ pub fn start_tool_refresh_task(
                 Ok(defs) => {
                     let mut new_count = 0;
                     for def in &defs {
-                        if registry.get(&def.name).is_none()
-                            && register_remote_tool(&registry, def, &cp)
-                        {
+                        if register_remote_tool(&registry, def, &cp) {
                             new_count += 1;
                         }
                     }
@@ -330,7 +319,7 @@ pub async fn refresh_tools_for_tenant(
     };
     let mut new_count = 0;
     for def in &defs {
-        if registry.get(&def.name).is_none() && register_remote_tool(registry, def, cp) {
+        if register_remote_tool(registry, def, cp) {
             new_count += 1;
         }
     }
@@ -339,10 +328,7 @@ pub async fn refresh_tools_for_tenant(
     match cp.discover_generated_tools(tenant_id).await {
         Ok(gen_tools) => {
             for def in &gen_tools {
-                if !RETIRED_TOOL_NAMES.contains(&def.tool_name.as_str())
-                    && !registry.exists(&def.tool_name)
-                {
-                    register_generated_tool(registry, def, cp, tenant_id);
+                if register_generated_tool(registry, def, cp, tenant_id) {
                     new_count += 1;
                 }
             }
@@ -662,6 +648,62 @@ mod tests {
                 .get_for_tenant("contract:read", "tenant-a")
                 .is_some());
             assert_retired_absent();
+        }
+    }
+
+    #[tokio::test]
+    async fn refresh_counts_only_accepted_tools() {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let cp = Arc::new(ToolProxyClient::new(&server.uri(), None));
+        let registry = Arc::new(ToolRegistry::new());
+        assert!(register_generated_tool(
+            &registry,
+            &make_generated_def("foreign"),
+            &cp,
+            "tenant-a"
+        ));
+        let original = registry.get("foreign").unwrap();
+        let generated = [
+            "foreign",
+            "stoa_create_api",
+            "stoa_tools",
+            "invalid name",
+            "own",
+            "own",
+        ]
+        .map(make_generated_def);
+        for (route, response) in [
+            (
+                "/v1/mcp/tools",
+                serde_json::json!({"tools": [make_remote_def("foreign"), make_remote_def("invalid name")]}),
+            ),
+            (
+                "/v1/mcp/generated-tools",
+                serde_json::json!({
+                    "tenant_id": "tenant-b", "total": generated.len(), "tools": generated
+                }),
+            ),
+        ] {
+            Mock::given(path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_json(response))
+                .mount(&server)
+                .await;
+        }
+        let cb = CircuitBreaker::new("discovery", Default::default());
+        for expected in [1, 0] {
+            assert_eq!(
+                refresh_tools_for_tenant(&registry, &cp, cb.clone(), "tenant-b")
+                    .await
+                    .unwrap(),
+                expected
+            );
+            assert!(registry.has_been_loaded("tenant-b"));
+            assert!(Arc::ptr_eq(&original, &registry.get("foreign").unwrap()));
+            assert_eq!(registry.get("own").unwrap().tenant_id(), Some("tenant-b"));
+            assert_eq!(registry.count(), 2);
         }
     }
 

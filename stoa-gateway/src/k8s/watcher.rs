@@ -320,8 +320,13 @@ impl CrdWatcher {
             dynamic = dynamic.with_annotations(crd_annotations_to_mcp(crd_ann));
         }
 
-        // Register (overwrites if already exists)
-        self.tool_registry.register(Arc::new(dynamic));
+        if let Err(error) = self
+            .tool_registry
+            .register_owned(Arc::new(dynamic), namespace)
+        {
+            warn!(tool = %tool_name, %error, "Rejected Tool registration");
+            return;
+        }
 
         // Notify connected SSE clients that the tool list changed (MCP hot-reload)
         let notification = format_tools_list_changed();
@@ -361,7 +366,7 @@ impl CrdWatcher {
             "Unregistering tool (CRD deleted)"
         );
 
-        if self.tool_registry.unregister(&tool_name) {
+        if self.tool_registry.unregister_owned(&tool_name, namespace) {
             // Notify connected SSE clients that the tool list changed (MCP hot-reload)
             let notification = format_tools_list_changed();
             let sent =
@@ -472,8 +477,15 @@ impl CrdWatcher {
                 namespace.to_string(),
             );
 
-            self.tool_registry.register(Arc::new(federated));
-            registered += 1;
+            match self
+                .tool_registry
+                .register_owned(Arc::new(federated), namespace)
+            {
+                Ok(()) => registered += 1,
+                Err(error) => {
+                    warn!(tool = %federated_name, %error, "Rejected ToolSet registration")
+                }
+            }
         }
 
         info!(
@@ -548,7 +560,9 @@ impl CrdWatcher {
         let mut removed = 0;
 
         for tool_name in &names {
-            if tool_name.starts_with(&tool_prefix) && self.tool_registry.unregister(tool_name) {
+            if tool_name.starts_with(&tool_prefix)
+                && self.tool_registry.unregister_owned(tool_name, namespace)
+            {
                 removed += 1;
             }
         }
@@ -795,6 +809,147 @@ mod tests {
             .expect("unscoped policy event is handled");
         assert_eq!(store.count(), 0);
         assert_eq!(requests.load(Ordering::SeqCst), 0);
+    }
+
+    fn tool_watcher() -> CrdWatcher {
+        let service = tower::service_fn(|_: axum::http::Request<kube::client::Body>| {
+            std::future::ready(Err::<axum::http::Response<kube::client::Body>, _>(
+                std::io::Error::other("unexpected Kubernetes request"),
+            ))
+        });
+        CrdWatcher::new(
+            Client::new(service, "unused"),
+            Arc::new(ToolRegistry::new()),
+            Arc::new(SkillResolver::new(300)),
+            Arc::new(SessionManager::default()),
+            Arc::new(GuardrailPolicyStore::new()),
+        )
+    }
+
+    async fn notifications(
+        watcher: &CrdWatcher,
+        tenant: &str,
+    ) -> tokio::sync::mpsc::Receiver<axum::response::sse::Event> {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        watcher
+            .session_manager
+            .create(crate::mcp::session::Session::new(
+                tenant.into(),
+                tenant.into(),
+            ))
+            .await;
+        watcher.session_manager.register_channel(tenant, tx);
+        rx
+    }
+
+    fn seed_collisions(registry: &ToolRegistry, prefix: &str) {
+        for suffix in ["foreign", "global"] {
+            let tool = DynamicTool::new(
+                format!("{prefix}tenant-b_{suffix}"),
+                "Original",
+                "http://localhost",
+                "GET",
+                schema_from_value(&serde_json::json!({})),
+                "tenant-a",
+            );
+            registry.register(Arc::new(if suffix == "global" {
+                tool.into_public()
+            } else {
+                tool
+            }));
+        }
+    }
+
+    #[tokio::test]
+    async fn watcher_tool_mutations_respect_namespace() {
+        let watcher = tool_watcher();
+        let other = notifications(&watcher, "tenant-a").await;
+        let mut events = notifications(&watcher, "tenant-b").await;
+        let registry = &watcher.tool_registry;
+        seed_collisions(registry, "");
+        let resource = |name| {
+            let spec = serde_json::json!({
+                "displayName": "Orders", "description": "Orders", "method": "GET",
+                "endpoint": "http://localhost", "inputSchema": {}
+            });
+            let mut crd = Tool::new(name, serde_json::from_value(spec).unwrap());
+            crd.metadata.namespace = Some("tenant-b".into());
+            crd
+        };
+        for name in ["global", "foreign"] {
+            let crd = resource(name);
+            watcher.handle_tool_apply(&crd).await;
+            watcher.handle_tool_delete(&crd);
+            assert_eq!(
+                registry
+                    .get(&format!("tenant-b_{name}"))
+                    .unwrap()
+                    .description(),
+                "Original"
+            );
+        }
+        assert!(events.is_empty());
+        let mut crd = resource("orders");
+        watcher.handle_tool_apply(&crd).await;
+        crd.spec.description = "Updated".into();
+        watcher.handle_tool_apply(&crd).await;
+        assert_eq!(
+            registry.get("tenant-b_orders").unwrap().description(),
+            "Updated"
+        );
+        watcher.handle_tool_delete(&crd);
+        watcher.handle_tool_delete(&crd);
+        assert_eq!(registry.count(), 2);
+        for _ in 0..3 {
+            events.try_recv().unwrap();
+        }
+        assert!(events.is_empty() && other.is_empty());
+    }
+
+    #[tokio::test]
+    async fn watcher_toolset_mutations_respect_namespace() {
+        use serde_json::json;
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        let watcher = tool_watcher();
+        let other = notifications(&watcher, "tenant-a").await;
+        let events = notifications(&watcher, "tenant-b").await;
+        let registry = &watcher.tool_registry;
+        seed_collisions(registry, "ext_");
+        let server = MockServer::start().await;
+        let tools = ["global", "foreign", "own"]
+            .map(|name| json!({"name": name, "description": "Upstream"}));
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"result":{"tools":tools}})),
+            )
+            .expect(4)
+            .mount(&server)
+            .await;
+        let spec = json!({
+            "upstream": {"url": server.uri(), "transport":"streamable-http"},
+            "prefix":"ext_", "tools":["global", "foreign"]
+        });
+        let mut crd = ToolSet::new("remote", serde_json::from_value(spec).unwrap());
+        crd.metadata.namespace = Some("tenant-b".into());
+        watcher.handle_toolset_apply(&crd).await;
+        watcher.handle_toolset_delete(&crd);
+        assert!(events.is_empty());
+        crd.spec.tools.clear();
+        watcher.handle_toolset_apply(&crd).await;
+        assert_eq!(
+            registry.get("ext_tenant-b_own").unwrap().tenant_id(),
+            Some("tenant-b")
+        );
+        assert_eq!(events.len(), 1);
+        watcher.handle_toolset_delete(&crd);
+        watcher.handle_toolset_delete(&crd);
+        assert_eq!(events.len(), 2);
+        assert!(other.is_empty());
+        assert_eq!(registry.count(), 2);
+        for name in ["ext_tenant-b_foreign", "ext_tenant-b_global"] {
+            assert_eq!(registry.get(name).unwrap().description(), "Original");
+        }
     }
 
     #[tokio::test]

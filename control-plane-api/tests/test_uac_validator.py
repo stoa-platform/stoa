@@ -320,8 +320,42 @@ def _endpoint_llm(**overrides: object) -> dict:
     return llm
 
 
+RESERVED_TOOL_NAMES = (
+    "stoa_platform_health",
+    "stoa_tools",
+    "stoa_tenants",
+    "stoa_catalog",
+    "stoa_api_spec",
+    "stoa_subscription",
+    "stoa_cache_load",
+    "stoa_cache_get",
+    "stoa_cache_invalidate",
+    "stoa_create_api",
+    "stoa_platform_info",
+    "stoa_metrics",
+    "stoa_logs",
+    "stoa_alerts",
+    "stoa_uac",
+    "stoa_security",
+)
+
+
 class TestEndpointLlmValidation:
     """Strict V1 validation for optional endpoint.llm metadata."""
+
+    @pytest.mark.parametrize("name", RESERVED_TOOL_NAMES)
+    def test_reserved_tool_name_rejected(self, name: str) -> None:
+        doc = _minimal_contract()
+        doc["endpoints"][0]["llm"] = _endpoint_llm(tool_name=name)
+        result = validate_uac_contract(doc)
+        assert not result.valid
+        assert result.errors == [f"endpoints[0].llm.tool_name '{name}' is reserved"]
+
+    def test_unreserved_stoa_name_allowed(self) -> None:
+        doc = _minimal_contract()
+        doc["endpoints"][0]["llm"] = _endpoint_llm(tool_name="stoa_custom")
+        assert validate_uac_contract(doc).valid
+        assert validate_uac_contract_strict(doc) == []
 
     def test_legacy_endpoint_without_llm_still_valid(self) -> None:
         result = validate_uac_contract(_minimal_contract())
@@ -437,6 +471,12 @@ class TestEndpointLlmValidation:
 
 class TestStrictWrapper:
     """Test the flat error list wrapper."""
+
+    @pytest.mark.parametrize("name", RESERVED_TOOL_NAMES)
+    def test_strict_rejects_reserved_tool_name(self, name: str) -> None:
+        doc = _minimal_contract()
+        doc["endpoints"].append({**doc["endpoints"][0], "path": "/orders", "llm": _endpoint_llm(tool_name=name)})
+        assert validate_uac_contract_strict(doc) == [f"endpoints[1].llm.tool_name '{name}' is reserved"]
 
     def test_strict_returns_empty_for_valid(self) -> None:
         errors = validate_uac_contract_strict(_minimal_contract())

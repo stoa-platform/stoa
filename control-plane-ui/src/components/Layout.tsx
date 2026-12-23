@@ -389,6 +389,9 @@ export function Layout({ children }: LayoutProps) {
   }, []);
 
   // Tenant selector state
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const closeMenuRef = useRef<HTMLButtonElement>(null);
+  const tenantButtonRef = useRef<HTMLButtonElement>(null);
   const [tenantDropdownOpen, setTenantDropdownOpen] = useState(false);
   const tenantDropdownRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
@@ -478,6 +481,30 @@ export function Layout({ children }: LayoutProps) {
   useEffect(() => {
     setSidebarOpen(false);
   }, [location.pathname]);
+
+  // Keyboard users move into the mobile menu when it opens, and back when it closes
+  const closeSidebar = useCallback(() => {
+    setSidebarOpen(false);
+    menuButtonRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (sidebarOpen) closeMenuRef.current?.focus();
+  }, [sidebarOpen]);
+
+  useEffect(() => {
+    if (!sidebarOpen && !tenantDropdownOpen) return;
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (sidebarOpen) closeSidebar();
+      if (tenantDropdownOpen) {
+        setTenantDropdownOpen(false);
+        tenantButtonRef.current?.focus();
+      }
+    };
+    document.addEventListener('keydown', handleEscape);
+    return () => document.removeEventListener('keydown', handleEscape);
+  }, [sidebarOpen, tenantDropdownOpen, closeSidebar]);
 
   // Register sequence shortcuts for navigation (g+key)
   const sequenceShortcuts = useMemo(
@@ -638,15 +665,18 @@ export function Layout({ children }: LayoutProps) {
       {sidebarOpen && (
         <div
           className="fixed inset-0 z-40 bg-black/50 lg:hidden animate-fade-in"
-          onClick={() => setSidebarOpen(false)}
+          onClick={closeSidebar}
         />
       )}
 
       {/* Sidebar */}
       <div
         className={clsx(
-          'fixed inset-y-0 left-0 z-50 w-64 bg-neutral-100 dark:bg-neutral-950 border-r border-neutral-200 dark:border-neutral-800 transition-transform duration-300 ease-in-out lg:translate-x-0',
-          sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+          'fixed inset-y-0 left-0 z-50 w-64 bg-neutral-100 dark:bg-neutral-950 border-r border-neutral-200 dark:border-neutral-800 duration-300 ease-in-out lg:visible lg:translate-x-0',
+          // Visibility must not be animated on opening, or the close button cannot take focus
+          sidebarOpen
+            ? 'translate-x-0 transition-transform'
+            : 'invisible -translate-x-full transition-[transform,visibility]'
         )}
       >
         {/* Sidebar header */}
@@ -663,9 +693,10 @@ export function Layout({ children }: LayoutProps) {
             </div>
           </div>
           <button
+            ref={closeMenuRef}
             type="button"
-            aria-label="Close navigation"
-            onClick={() => setSidebarOpen(false)}
+            aria-label={t('a11y.closeNavigation')}
+            onClick={closeSidebar}
             className="rounded-lg p-1.5 text-muted hover:bg-neutral-200 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-white lg:hidden"
           >
             <X className="h-5 w-5" aria-hidden="true" />
@@ -713,6 +744,7 @@ export function Layout({ children }: LayoutProps) {
                     </button>
                   )}
                   <div
+                    inert={isCollapsed}
                     className={clsx(
                       'grid transition-[grid-template-rows] duration-200 ease-in-out',
                       isCollapsed ? 'grid-rows-[0fr]' : 'grid-rows-[1fr]'
@@ -742,6 +774,8 @@ export function Layout({ children }: LayoutProps) {
                 return (
                   <button
                     key={tenant.id}
+                    type="button"
+                    aria-current={isSelected || undefined}
                     onClick={() => {
                       handleTenantSwitch(tenant.id);
                       setSidebarOpen(false);
@@ -829,8 +863,10 @@ export function Layout({ children }: LayoutProps) {
         <header className="sticky top-[36px] z-40 flex h-16 items-center gap-4 border-b bg-white dark:bg-neutral-900 dark:border-neutral-800 px-4 sm:px-6 shadow-sm dark:shadow-none">
           {/* Mobile menu button */}
           <button
+            ref={menuButtonRef}
             type="button"
-            aria-label="Open navigation"
+            aria-label={t('a11y.openNavigation')}
+            aria-expanded={sidebarOpen}
             onClick={() => setSidebarOpen(true)}
             className="rounded-lg p-2.5 text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 lg:hidden"
           >
@@ -852,11 +888,12 @@ export function Layout({ children }: LayoutProps) {
 
           {/* Command Palette trigger */}
           <button
+            type="button"
             onClick={() => setCommandPaletteOpen(true)}
             className="hidden sm:flex items-center gap-2 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 px-3 py-1.5 text-sm text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-700 hover:border-neutral-300 dark:hover:border-neutral-600 transition-colors"
           >
             <Search className="h-4 w-4" />
-            <span className="hidden md:inline">{t('common.search')}</span>
+            <span className="sr-only md:not-sr-only">{t('common.search')}</span>
             <kbd className="hidden md:flex items-center gap-0.5 rounded bg-white dark:bg-neutral-700 px-1.5 py-0.5 text-xs font-medium border border-neutral-200 dark:border-neutral-600">
               <span className="text-xs">⌘</span>K
             </kbd>
@@ -882,6 +919,10 @@ export function Layout({ children }: LayoutProps) {
           {(user?.tenant_id || (tenants && tenants.length > 0)) && (
             <div className="hidden sm:block relative" ref={tenantDropdownRef}>
               <button
+                ref={tenantButtonRef}
+                type="button"
+                aria-expanded={tenantDropdownOpen}
+                aria-describedby="tenant-switcher-label"
                 onClick={() => setTenantDropdownOpen(!tenantDropdownOpen)}
                 className="flex items-center gap-2 rounded-lg bg-neutral-100 dark:bg-neutral-800 px-3 py-1.5 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
               >
@@ -899,6 +940,9 @@ export function Layout({ children }: LayoutProps) {
                   )}
                 />
               </button>
+              <span id="tenant-switcher-label" className="sr-only">
+                {t('layout.selectTenant')}
+              </span>
               {tenantDropdownOpen && tenants && tenants.length > 0 && (
                 <div className="absolute right-0 mt-1 w-64 bg-white dark:bg-neutral-800 rounded-lg border border-neutral-200 dark:border-neutral-700 shadow-lg z-50 py-1 max-h-64 overflow-y-auto">
                   {tenants.map((tenant) => {
@@ -907,6 +951,8 @@ export function Layout({ children }: LayoutProps) {
                     return (
                       <button
                         key={tenant.id}
+                        type="button"
+                        aria-current={isSelected || undefined}
                         onClick={() => handleTenantSwitch(tenant.id)}
                         className={clsx(
                           'w-full flex items-center gap-3 px-3 py-2 text-left text-sm transition-colors',

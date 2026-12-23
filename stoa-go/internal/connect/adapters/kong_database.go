@@ -14,16 +14,23 @@ import (
 // failure is reported for its route only.
 func (k *KongAdapter) syncRoutesPerService(ctx context.Context, adminURL string, routes []Route) SyncResult {
 	result := SyncResult{FailedRoutes: map[string]string{}}
-	for _, route := range routes {
-		var err error
-		if route.Activated {
-			err = k.writeRoute(ctx, adminURL, route)
-		} else if route.Removing {
-			err = fmt.Errorf("routes cannot be removed from a kong with a database")
-		}
-		if err != nil {
-			log.Printf("kong: route %s: %v", route.Name, err)
-			result.FailedRoutes[route.DeploymentID] = err.Error()
+	for _, activated := range []bool{false, true} { // a removal can free a name
+		for _, route := range routes {
+			var err error
+			switch {
+			case route.Activated != activated:
+				continue
+			case route.ID == "":
+				err = fmt.Errorf("the deployment does not name its API")
+			case activated:
+				err = k.writeRoute(ctx, adminURL, route)
+			default:
+				err = k.deleteRoute(ctx, adminURL, route.ID)
+			}
+			if err != nil {
+				log.Printf("kong: route %s: %v", route.Name, err)
+				result.FailedRoutes[route.DeploymentID] = err.Error()
+			}
 		}
 	}
 	return result
@@ -83,6 +90,24 @@ func (k *KongAdapter) write(ctx context.Context, kindURL, name, routeID string, 
 	}
 	if _, err := k.call(ctx, http.MethodPatch, fmt.Sprintf("%s/%v", kindURL, existing[0]["id"]), fields, nil); err != nil {
 		return fmt.Errorf("update %s: %w", name, err)
+	}
+	return nil
+}
+
+func (k *KongAdapter) deleteRoute(ctx context.Context, adminURL, routeID string) error {
+	for _, kind := range []string{"/routes", "/services"} {
+		existing, err := k.owned(ctx, adminURL+kind, routeID)
+		if err != nil {
+			return fmt.Errorf("find the %s to delete: %w", kind[1:], err)
+		}
+		for _, entity := range existing {
+			status, err := k.call(ctx, http.MethodDelete, fmt.Sprintf("%s%s/%v", adminURL, kind, entity["id"]), nil, nil)
+			if status == http.StatusBadRequest && kind == "/services" {
+				log.Printf("kong: service %v is kept: %v", entity["name"], err) // used by a route made by someone else
+			} else if err != nil {
+				return fmt.Errorf("delete %v: %w", entity["name"], err)
+			}
+		}
 	}
 	return nil
 }

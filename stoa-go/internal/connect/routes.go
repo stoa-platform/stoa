@@ -52,6 +52,9 @@ func (a *Agent) RunRouteSync(ctx context.Context, adapter adapters.GatewayAdapte
 		a.reconcileEnvoyRoutes(ctx, adapter, adminURL, gatewayID)
 		return
 	}
+	if _, ok := adapter.(*adapters.KongAdapter); ok && gatewayID != "" {
+		a.removeDeletedRoutes(ctx, adapter, adminURL, gatewayID)
+	}
 
 	routes, err := a.FetchRoutes(ctx)
 	if err != nil {
@@ -97,6 +100,32 @@ func (a *Agent) RunRouteSync(ctx context.Context, adapter adapters.GatewayAdapte
 	a.state.markSynced(gatewayID, routesSynced)
 	span.SetStatus(codes.Ok, "routes synced")
 	log.Printf("route-sync: pushed %d routes to gateway", len(routes))
+}
+
+// removeDeletedRoutes removes the routes of the deployments that are being
+// deleted. The route table leaves them out like the deployments in error, whose
+// route must stay, and their undeploy event is lost while the stream is down.
+func (a *Agent) removeDeletedRoutes(ctx context.Context, adapter adapters.GatewayAdapter, adminURL, gatewayID string) {
+	cfg, err := a.cp.FetchConfig(ctx, gatewayID)
+	if err != nil {
+		log.Printf("route-sync: cannot tell which routes to remove: %v", err)
+		return
+	}
+	var routes []adapters.Route
+	for _, dep := range cfg.PendingDeployments {
+		if dep.SyncStatus == "deleting" {
+			routes = append(routes, adapters.Route{ID: dep.APICatalogID, DeploymentID: dep.ID, Generation: dep.Generation, Removing: true})
+		}
+	}
+	results, err := newRouteSyncer(adapter).Sync(ctx, adminURL, routes)
+	if err != nil {
+		log.Printf("route-sync: remove error: %v", err)
+	}
+	if len(results) > 0 {
+		if err := a.ReportRouteSyncAck(ctx, results); err != nil {
+			log.Printf("route-sync: report ack error: %v", err)
+		}
+	}
 }
 
 // The config response contains deletion tombstones as well as live routes.

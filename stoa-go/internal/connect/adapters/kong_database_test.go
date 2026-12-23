@@ -13,7 +13,8 @@ import (
 )
 
 // fakeKongDatabase mimics the Admin API of a Kong with a database: /config is
-// not available, a list can be filtered by tags, and a name is unique.
+// not available, a list can be filtered by tags, a name is unique, a route needs
+// its service and a used service cannot go.
 type fakeKongDatabase struct {
 	entities map[string]map[string]map[string]interface{} // kind, id
 	writes   int
@@ -50,6 +51,15 @@ func (f *fakeKongDatabase) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusNotFound, "Not found")
 	case r.Method == http.MethodGet:
 		_ = json.NewEncoder(w).Encode(entities[id])
+	case r.Method == http.MethodDelete:
+		for _, route := range f.entities["routes"] {
+			if kind == "services" && fmt.Sprint(route["service"]) == fmt.Sprint(map[string]string{"name": fmt.Sprint(entities[id]["name"])}) {
+				refuse(http.StatusBadRequest, "an existing 'routes' entity references this 'services' entity")
+				return
+			}
+		}
+		delete(entities, id)
+		w.WriteHeader(http.StatusNoContent)
 	case kind == "services" && body["host"] == "refused.internal":
 		refuse(http.StatusBadRequest, "schema violation")
 	case kind == "routes" && body["paths"].([]interface{})[0] == "/broken":
@@ -90,10 +100,15 @@ func TestRegressionKongDatabaseSync(t *testing.T) {
 			entity("stoa-legacy", host("old"), "stoa-managed"), // written by an earlier version
 			entity("stoa-before", host("old"), "stoa-managed", "stoa-route-r7"),
 			entity("stoa-unlisted", host("unlisted"), "stoa-managed", "stoa-route-r9"),
+			entity("stoa-off", host("off"), "stoa-managed", "stoa-route-r5"),
+			entity("stoa-shared", host("shared"), "stoa-managed", "stoa-route-r6"),
 		},
 		"routes": {
 			entity("billing-route", service("billing")),
 			entity("stoa-before-route", service("stoa-before"), "stoa-managed", "stoa-route-r7"),
+			entity("stoa-off-route", service("stoa-off"), "stoa-managed", "stoa-route-r5"),
+			entity("stoa-shared-route", service("stoa-shared"), "stoa-managed", "stoa-route-r6"),
+			entity("by-hand", service("stoa-shared"), "stoa-route-r6"),
 		},
 	} {
 		for _, seed := range seeds {
@@ -109,25 +124,28 @@ func TestRegressionKongDatabaseSync(t *testing.T) {
 		{ID: "r2", DeploymentID: "d2", Name: "noroute", PathPrefix: "/broken", BackendURL: "http://b.internal", Activated: true},
 		{ID: "r3", DeploymentID: "d3", Name: "taken", PathPrefix: "/c", BackendURL: "http://c.internal", Activated: true},
 		{ID: "r8", DeploymentID: "d8", Name: "unlisted", PathPrefix: "/h", BackendURL: "http://twin.internal", Activated: true},
+		{DeploymentID: "d0", Name: "off"},
 		{ID: "r4", DeploymentID: "d4", Name: "legacy", PathPrefix: "/d", BackendURL: "https://d.internal/v1", Methods: []string{"PUT", "GET"}, Activated: true},
 		{ID: "r7", DeploymentID: "d7", Name: "renamed", PathPrefix: "/g", BackendURL: "http://g.internal", Activated: true},
+		{ID: "r5", DeploymentID: "d5", Name: "any"},
+		{ID: "r6", DeploymentID: "d6"},
 	}
 	result, err := adapter.SyncRoutes(context.Background(), server.URL, routes)
 	if err != nil {
 		t.Fatalf("each failure belongs to its route: %v", err)
 	}
-	for id, message := range map[string]string{"d1": "schema violation", "d2": "database is down", "d3": "already taken", "d8": "already taken"} {
+	for id, message := range map[string]string{"d1": "schema violation", "d2": "database is down", "d3": "already taken", "d8": "already taken", "d0": "does not name its API"} {
 		if !strings.Contains(result.FailedRoutes[id], message) || strings.Contains(result.FailedRoutes[id], "must-not-be-logged") {
 			t.Errorf("%s: want %q, got %q", id, message, result.FailedRoutes[id])
 		}
 	}
-	if len(result.FailedRoutes) != 4 {
-		t.Errorf("only four routes should fail: %v", result.FailedRoutes)
+	if len(result.FailedRoutes) != 5 {
+		t.Errorf("only five routes should fail: %v", result.FailedRoutes)
 	}
 
 	for kind, want := range map[string]string{
-		"services": "billing stoa-legacy stoa-noroute stoa-renamed stoa-taken stoa-unlisted",
-		"routes":   "billing-route stoa-legacy-route stoa-renamed-route",
+		"services": "billing stoa-legacy stoa-noroute stoa-renamed stoa-shared stoa-taken stoa-unlisted",
+		"routes":   "billing-route by-hand stoa-legacy-route stoa-renamed-route",
 	} {
 		var names []string
 		for _, entity := range fake.entities[kind] {

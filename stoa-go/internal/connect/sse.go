@@ -75,7 +75,8 @@ func (a *Agent) streamEvents(ctx context.Context, adapter adapters.GatewayAdapte
 	dispatcher := a.newSSEDispatcher(adapter, adminURL)
 	gatewayID := a.state.GatewayID()
 	var ready func(context.Context)
-	if _, ok := adapter.(*adapters.EnvoyAdapter); ok {
+	switch adapter.(type) {
+	case *adapters.EnvoyAdapter, *adapters.KongAdapter: // what changed before the subscription
 		ready = func(ctx context.Context) { a.RunRouteSync(ctx, adapter, adminURL) }
 	}
 	return a.sse.run(ctx, gatewayID, ready, func(evCtx context.Context, ev rawEvent) error {

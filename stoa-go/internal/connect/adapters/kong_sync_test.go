@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -15,6 +16,7 @@ import (
 // fakeDBLess answers like the /config endpoint of a Kong without a database: it
 // gives YAML text, takes plain entities and refuses unknown references.
 type fakeDBLess struct {
+	mu     sync.Mutex
 	config kongConfig
 	status int
 	posts  int
@@ -22,6 +24,8 @@ type fakeDBLess struct {
 }
 
 func (f *fakeDBLess) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if r.URL.Path != "/config" {
 		f.other = append(f.other, r.Method+" "+r.URL.Path)
 	}
@@ -97,6 +101,26 @@ routes:
 	// The table does not list a deployment in error, whose route is still in use.
 	if left := fake.config.entities("routes"); len(left) != 2 || left[0]["name"] != "stoa-unlisted-route" || left[1]["name"] != "stoa-a-route" {
 		t.Errorf("only the route that is not active should go: %v", left)
+	}
+}
+
+func TestRegressionKongDBLessSyncOneAtATime(t *testing.T) {
+	fake := &fakeDBLess{config: kongConfig{}}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	adapter := NewKongAdapter(AdapterConfig{})
+	var wait sync.WaitGroup
+	for i := range 20 {
+		wait.Go(func() { // the polling and the events write at the same time
+			route := Route{ID: fmt.Sprint("r", i), Name: fmt.Sprint("a", i), PathPrefix: "/a", BackendURL: "http://a.internal", Activated: true}
+			if _, err := adapter.SyncRoutes(context.Background(), server.URL, []Route{route}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wait.Wait()
+	if routes := fake.config.entities("routes"); len(routes) != 20 {
+		t.Errorf("%d routes left out of 20", len(routes))
 	}
 }
 

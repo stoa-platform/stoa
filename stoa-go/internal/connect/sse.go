@@ -3,6 +3,7 @@ package connect
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -96,6 +97,9 @@ func (a *Agent) newSSEDispatcher(adapter adapters.GatewayAdapter, adminURL strin
 		d.Register("sync-policy", func(ctx context.Context, _ []byte) { a.RunSync(ctx, adapter, adminURL) })
 		d.Register("undeploy", func(ctx context.Context, data []byte) { a.handleSyncDeployment(ctx, adapter, adminURL, data) })
 	}
+	if _, ok := adapter.(*adapters.KongAdapter); ok {
+		d.Register("undeploy", func(ctx context.Context, data []byte) { a.handleSyncDeployment(ctx, adapter, adminURL, data) })
+	}
 	d.Register("heartbeat", func(ctx context.Context, data []byte) {
 		// keepalive — deliberately empty
 	})
@@ -126,7 +130,7 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 	}
 	log.Printf("sse-stream: received deployment %s (status=%s)", event.DeploymentID, event.SyncStatus)
 
-	var route adapters.Route
+	route := adapters.Route{Activated: true} // unless told otherwise, as in the route table
 	if event.SyncStatus == "deleting" && len(event.DesiredState) == 0 {
 		event.DesiredState = json.RawMessage(`{}`)
 	}
@@ -168,7 +172,11 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 		syncErr = err
 		results = routeSyncResults([]adapters.Route{route}, outcome, err)
 	} else {
+		nameLikeRouteTable(&route, event.DesiredState)
 		results, syncErr = syncer.Sync(ctx, adminURL, []adapters.Route{route})
+	}
+	if syncErr == nil && len(results) > 0 && results[0].Status == "failed" {
+		syncErr = errors.New(results[0].Error) // reported for this route only
 	}
 
 	if syncErr != nil {
@@ -182,6 +190,24 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 
 	for _, result := range results {
 		a.ackRouteResult(ctx, result)
+	}
+}
+
+// nameLikeRouteTable gives a route received as an event the id, name and path
+// that the polled route table gives it: the desired state has none of them.
+func nameLikeRouteTable(route *adapters.Route, desiredState json.RawMessage) {
+	var state struct {
+		APIName string `json:"api_name"`
+	}
+	_ = json.Unmarshal(desiredState, &state) // already decoded once
+	if route.ID == "" {
+		route.ID = route.APICatalogID
+	}
+	if route.Name == "" {
+		route.Name = state.APIName
+	}
+	if route.PathPrefix == "" && route.APIID != "" {
+		route.PathPrefix = "/apis/" + route.APIID
 	}
 }
 

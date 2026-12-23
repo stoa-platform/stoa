@@ -1,0 +1,89 @@
+package connect
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/stoa-platform/stoa-go/internal/connect/adapters"
+)
+
+func TestRegressionSSEEventKeepsTheOtherKongRoutes(t *testing.T) {
+	// A Kong without a database gives back what was loaded last. JSON is YAML.
+	config := `{"_format_version":"3.0","consumers":[{"id":"c1","username":"alice"}],
+"services":[{"id":"s1","name":"stoa-first","tags":["stoa-managed","stoa-route-cat-1"]},{"id":"s2","name":"billing"}],
+"routes":[{"id":"r1","name":"stoa-first-route","service":"s1","tags":["stoa-managed","stoa-route-cat-1"]},{"id":"r2","name":"billing-route","service":"s2"}]}`
+	addIDs := strings.NewReplacer( // Kong gives an id to the new entities
+		`"name":"stoa-orders"`, `"id":"stoa-orders","name":"stoa-orders"`,
+		`"name":"stoa-orders-route"`, `"id":"r3","name":"stoa-orders-route"`)
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			body, _ := io.ReadAll(r.Body)
+			config = addIDs.Replace(string(body))
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"config": config})
+	}))
+	defer kong.Close()
+	var acks []string
+	controlPlane := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var ack struct {
+			Routes []SyncedRouteResult `json:"synced_routes"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&ack)
+		for _, result := range ack.Routes {
+			acks = append(acks, result.DeploymentID+" "+result.Status)
+		}
+	}))
+	defer controlPlane.Close()
+
+	agent := New(Config{ControlPlaneURL: controlPlane.URL, GatewayAPIKey: "key"})
+	agent.state.SetGatewayID("gw-1")
+	dispatcher := agent.newSSEDispatcher(adapters.NewKongAdapter(adapters.AdapterConfig{}), kong.URL)
+
+	// The desired state as the control plane sends it: no id, name or path_prefix.
+	const state = `{"api_name":"orders","api_id":"orders-v1","backend_url":"%s","methods":["GET"],"tenant_id":"acme","activated":true}`
+	for _, step := range []struct{ event, status, catalogID, state, ack, routes string }{
+		{"sync-deployment", "pending", "cat-2", fmt.Sprintf(state, "http://orders.internal"), "applied", "stoa-first-route billing-route stoa-orders-route"},
+		{"sync-deployment", "pending", "cat-2", `{"api_name":"orders","api_id":"orders-v1","backend_url":"http://orders.internal","methods":["GET"]}`, "applied", "stoa-first-route billing-route stoa-orders-route"},
+		{"sync-deployment", "pending", "cat-2", fmt.Sprintf(state, ""), "failed", "stoa-first-route billing-route stoa-orders-route"},
+		{"sync-deployment", "pending", "", fmt.Sprintf(state, "http://orders.internal"), "failed", "stoa-first-route billing-route stoa-orders-route"},
+		{"undeploy", "deleting", "", `{}`, "failed", "stoa-first-route billing-route stoa-orders-route"},
+		{"undeploy", "deleting", "cat-2", `{}`, "removed", "stoa-first-route billing-route"},
+		{"undeploy", "deleting", "cat-2", `{}`, "removed", "stoa-first-route billing-route"},
+		{"undeploy", "deleting", "cat-1", `{}`, "removed", "billing-route"},
+	} {
+		acks = nil
+		data := fmt.Sprintf(`{"deployment_id":"dep","api_catalog_id":%q,"gateway_instance_id":"gw-1","sync_status":%q,"desired_state":%s}`,
+			step.catalogID, step.status, step.state)
+		dispatcher.Dispatch(context.Background(), rawEvent{Type: step.event, Data: []byte(data)})
+
+		var loaded struct {
+			Consumers, Services []struct{ Name, Username string }
+			Routes              []struct {
+				Name  string
+				Paths []string
+			}
+		}
+		if err := json.Unmarshal([]byte(config), &loaded); err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, route := range loaded.Routes {
+			names = append(names, route.Name)
+			if route.Name == "stoa-orders-route" && strings.Join(route.Paths, " ") != "/apis/orders-v1" {
+				t.Errorf("the route should have the path of the route table: %v", route.Paths)
+			}
+		}
+		if got := strings.Join(names, " "); got != step.routes || len(loaded.Services) != len(names) || len(loaded.Consumers) != 1 {
+			t.Fatalf("%s %s: got %s\nwant %s\nin %s", step.event, step.catalogID, got, step.routes, config)
+		}
+		if got := strings.Join(acks, ", "); got != "dep "+step.ack {
+			t.Errorf("%s %s: got ack %q, want %q", step.event, step.catalogID, got, step.ack)
+		}
+	}
+}

@@ -16,6 +16,8 @@ import (
 // read, updated and loaded again. A route that cannot be written is reported in
 // FailedRoutes; a load that Kong refuses fails as a whole and changes nothing.
 func (k *KongAdapter) SyncRoutes(ctx context.Context, adminURL string, routes []Route) (SyncResult, error) {
+	k.configMu.Lock()
+	defer k.configMu.Unlock()
 	result := SyncResult{FailedRoutes: map[string]string{}}
 
 	var current struct {
@@ -39,7 +41,9 @@ func (k *KongAdapter) SyncRoutes(ctx context.Context, adminURL string, routes []
 	}
 
 	for _, route := range routes { // first, because it can free a name
-		if !route.Activated {
+		if route.ID == "" {
+			result.FailedRoutes[route.DeploymentID] = "the deployment does not name its API"
+		} else if !route.Activated {
 			config.retire(route.ID)
 		}
 	}

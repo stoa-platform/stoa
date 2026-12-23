@@ -90,6 +90,29 @@ async def _deploy(spec: dict, labels: Mapping[str, str] | None) -> str:
     return deployments[0].get("id", "") if deployments else ""
 
 
+async def _redeploy(spec: dict, labels: Mapping[str, str] | None, old_id: str) -> str:
+    """Move a binding to the deployment of its new references.
+
+    The old deployment goes only after the new one is accepted. A retry is safe:
+    the API returns the same deployment for the same API and gateway.
+    """
+    new_id = await _deploy(spec, labels)
+    if not new_id:
+        raise kopf.TemporaryError("Deployment not created", delay=30)
+    if not old_id:
+        RESOURCES_MANAGED.labels(kind="gwb").inc()
+    elif old_id != new_id:
+        await cp_client.delete_deployment(old_id)
+    return new_id
+
+
+def _target(body: dict) -> tuple:
+    """What a deployment depends on in a binding."""
+    spec = body.get("spec") or {}
+    labels = (body.get("metadata") or {}).get("labels") or {}
+    return spec.get("apiRef"), spec.get("gatewayRef"), labels.get(TENANT_LABEL)
+
+
 @kopf.on.create(GROUP, VERSION, PLURAL)
 async def on_gwb_create(
     spec: dict,
@@ -149,18 +172,18 @@ async def on_gwb_update(
     status: dict,
     diff: object,
     patch: kopf.Patch,
+    labels: Mapping[str, str] | None = None,
     **_kwargs: object,
 ) -> dict:
-    """Force re-sync deployment when GatewayBinding spec changes."""
+    """Move the deployment when a reference changes, and force its sync."""
     start = time.monotonic()
-    old_spec = old.get("spec", {})
-    new_spec = new.get("spec", {})
-    if old_spec == new_spec:
+    moved = _target(old) != _target(new)
+    if old.get("spec", {}) == new.get("spec", {}) and not moved:
         logger.debug("GWB update skipped")
         return {"message": "GatewayBinding update skipped"}
 
     deployment_id = status.get("gatewayResourceId", "")
-    if not deployment_id:
+    if not deployment_id and not moved:
         logger.warning("GWB update pending")
         raise kopf.TemporaryError("Missing gatewayResourceId", delay=15)
 
@@ -168,6 +191,11 @@ async def on_gwb_update(
 
     try:
         await cp_client.connect()
+        if moved:
+            deployment_id = await _redeploy(spec, labels, deployment_id)
+            patch.status["gatewayResourceId"] = deployment_id
+        # After a move too: a gateway that names its routes after the API can
+        # drop the new route together with the old deployment.
         await cp_client.force_sync_deployment(deployment_id)
 
         patch.status["syncStatus"] = "synced"
@@ -177,6 +205,11 @@ async def on_gwb_update(
         record_reconciliation("gwb", "update", "success", time.monotonic() - start)
         return {"message": "GatewayBinding re-synced"}
 
+    except (kopf.TemporaryError, kopf.PermanentError) as exc:
+        patch.status["syncStatus"] = "error"
+        patch.status["syncError"] = str(exc)
+        record_reconciliation("gwb", "update", "error", time.monotonic() - start)
+        raise
     except httpx.HTTPStatusError as exc:
         msg = log_failure(logger.error, "GWB update", exc)
         patch.status["syncStatus"] = "error"

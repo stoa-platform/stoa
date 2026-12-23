@@ -88,6 +88,32 @@ async def test_regression_no_match_is_refused(control_plane, missing, tenant):
         await create(version=version, tenant=tenant, name=name)
 
 
+@pytest.mark.parametrize("tenant", [None, "tenant-a"])
+async def test_regression_api_after_the_first_entries(control_plane, tenant):
+    for index in range(1100):
+        control_plane.add_api("tenant-a", f"Api {index:04}")
+    expected = control_plane.add_api("tenant-a", "Payments")
+    assert await create(tenant=tenant) == f"{expected}@id-shared"
+    assert control_plane.calls.count("GET /v1/admin/catalog/apis") == 3
+
+
+async def test_regression_ambiguity_after_the_first_entries(control_plane):
+    control_plane.add_api("tenant-a", "Payments", "1.0.0")
+    for index in range(199):
+        control_plane.add_api("tenant-a", f"Api {index:04}")
+    control_plane.add_api("tenant-a", "Payments", "2.0.0")
+    with pytest.raises(kopf.PermanentError, match="several"):
+        await create(tenant="tenant-a")
+
+
+async def test_regression_draft_after_the_first_entries_is_refused(control_plane):
+    for index in range(200):
+        control_plane.add_api("tenant-a", f"Api {index:04}")
+    control_plane.add_api("tenant-a", "Payments", status="draft")
+    with pytest.raises(kopf.PermanentError, match="not found"):
+        await create()
+
+
 @pytest.mark.parametrize(("spec", "expected"), [({"tenantId": "tenant-b"}, "tenant-b"), ({}, None)])
 def test_regression_gateway_is_registered_with_its_tenant(spec, expected):
     assert _spec_to_registration(spec, "gateway").get("tenant_id") == expected

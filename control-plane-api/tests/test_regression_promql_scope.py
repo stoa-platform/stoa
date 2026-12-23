@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Every selector of a tenant user's PromQL query is limited to their tenant."""
 
+import contextlib
+import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -63,3 +65,15 @@ def test_regression_user_without_tenant_is_refused(app_with_no_tenant_user: Fast
     with patch("src.routers.metrics_proxy._prometheus") as prometheus:
         assert TestClient(app_with_no_tenant_user).get(f"/v1/metrics/{path}").status_code == 403
         prometheus.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("head", "unit"),
+    [("a{", " "), ('a{b="c"', " "), ('a{b="c",', " "), ("a", " "), ("by (", "a "), ("", '{a="b" , '), ('"', "\\")],
+)
+def test_regression_long_query_takes_linear_time(head: str, unit: str) -> None:
+    query = (head + unit * 100_000)[:100_000]
+    start = time.process_time()
+    with contextlib.suppress(ValueError):
+        scope_to_tenant(query, "acme")
+    assert time.process_time() - start < 5  # About 0.2 s; quadratic matching takes about 30 s.

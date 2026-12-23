@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.14](https://github.com/stoa-platform/stoa/compare/stoa-go-v0.3.13...stoa-go-v0.3.14) (2026-12-23)
+
+
+### Features
+
+* **stoa-connect:** add Envoy runtime lifecycle, readyz, ext_authz TLS and webhook isolation (CAB-3308) ([427bb62](https://github.com/stoa-platform/stoa/commit/427bb6230aded0a930ae39cba95d6fb89db58543))
+
+
+### Bug Fixes
+
+* apply ticket acceptance criteria (CAB-3303) ([c97d487](https://github.com/stoa-platform/stoa/commit/c97d487fac2656eeb9e20f40a48a02cc3818eeeb))
+* apply ticket acceptance criteria (CAB-3303) ([2c9dbbe](https://github.com/stoa-platform/stoa/commit/2c9dbbe79c5fa14ad72e34db1c48a5bd463ea025))
+
 ## [0.3.13](https://github.com/stoa-platform/stoa/compare/stoa-go-v0.3.12...stoa-go-v0.3.13) (2026-12-22)
 
 

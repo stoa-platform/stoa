@@ -12,6 +12,7 @@
 import { type ComponentType } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { clsx } from 'clsx';
+import { isScreenEnabled } from '../advancedScreens';
 
 export interface SubNavTab {
   label: string;
@@ -33,6 +34,7 @@ function isTabActive(pathname: string, href: string): boolean {
 
 export function SubNav({ tabs }: SubNavProps) {
   const location = useLocation();
+  const visibleTabs = tabs.filter((tab) => isScreenEnabled(tab.href));
 
   return (
     <nav
@@ -40,7 +42,7 @@ export function SubNav({ tabs }: SubNavProps) {
       aria-label="Sub-navigation"
     >
       <div className="-mb-px flex gap-1 overflow-x-auto">
-        {tabs.map((tab) => {
+        {visibleTabs.map((tab) => {
           const active = isTabActive(location.pathname, tab.href);
           const Icon = tab.icon;
           return (

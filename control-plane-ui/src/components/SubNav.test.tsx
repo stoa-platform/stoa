@@ -5,6 +5,7 @@
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, it, expect } from 'vitest';
+import { config } from '../config';
 import { SubNav } from './SubNav';
 import {
   apiCatalogTabs,
@@ -59,6 +60,24 @@ describe('SubNav', () => {
     renderSubNav(apiCatalogTabs);
     const nav = screen.getByRole('navigation', { name: 'Sub-navigation' });
     expect(nav).toBeInTheDocument();
+  });
+
+  it.each([
+    { enabled: false, consumers: 2, applications: 2, observability: 2 },
+    { enabled: true, consumers: 3, applications: 3, observability: 4 },
+  ])('filters the tabs of advanced screens (enabled: $enabled)', ({ enabled, ...expected }) => {
+    config.features.enableAdvancedScreens = enabled;
+    const groups = {
+      consumers: consumersTabs,
+      applications: applicationsTabs,
+      observability: observabilityTabs,
+    };
+    for (const [name, tabs] of Object.entries(groups)) {
+      const { unmount } = renderSubNav(tabs);
+      expect(screen.getAllByRole('link')).toHaveLength(expected[name as keyof typeof expected]);
+      unmount();
+    }
+    config.features.enableAdvancedScreens = false;
   });
 
   describe('tab group definitions', () => {

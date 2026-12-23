@@ -3,6 +3,7 @@
 
 import { fireEvent, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { config } from '../config';
 import { useGatewayPlatformInfo } from '../hooks/useGatewayStatus';
 import { useGatewayHealthSummary, useGatewayInstances } from '../hooks/usePlatformMetrics';
 import { mockGatewayInstance, renderWithProviders } from '../test/helpers';
@@ -60,6 +61,7 @@ function renderGatewayStatus() {
 describe('GatewayStatus', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    config.features.enableAdvancedScreens = false;
     vi.mocked(useGatewayPlatformInfo).mockReturnValue({
       isLoading: false,
       error: null,
@@ -138,5 +140,16 @@ describe('GatewayStatus', () => {
 
     expect(screen.getByText('No gateways registered yet.')).toBeVisible();
     expect(screen.queryByTestId('gateway-cards-grid')).not.toBeInTheDocument();
+  });
+
+  it.each([false, true])('shows links to advanced screens only when enabled (%s)', (enabled) => {
+    config.features.enableAdvancedScreens = enabled;
+
+    renderGatewayStatus();
+
+    expect(screen.getByRole('button', { name: 'Gateway metrics' })).toBeVisible();
+    for (const name of ['Prometheus', 'Logs Explorer', 'View Alerts', 'View Benchmarks']) {
+      expect(screen.queryAllByRole('button', { name })).toHaveLength(enabled ? 1 : 0);
+    }
   });
 });

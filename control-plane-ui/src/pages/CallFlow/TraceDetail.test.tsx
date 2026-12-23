@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { config } from '../../config';
 import { TraceDetail } from './TraceDetail';
 
 const mockGetTransactionDetail = vi.fn();
@@ -86,6 +87,7 @@ const MOCK_DETAIL = {
 describe('TraceDetail', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    config.features.enableAdvancedScreens = false;
   });
 
   describe('when API returns data', () => {
@@ -164,7 +166,14 @@ describe('TraceDetail', () => {
       expect(screen.getByText('2xx')).toBeInTheDocument();
     });
 
+    it('offers no link to the logs screen while it is disabled', async () => {
+      renderWithRoute('test-trace-001');
+      expect(await screen.findByText('Trace Context')).toBeVisible();
+      expect(screen.queryByRole('button', { name: /view logs/i })).not.toBeInTheDocument();
+    });
+
     it('links to the existing logs route with trace search parameters', async () => {
+      config.features.enableAdvancedScreens = true;
       renderWithRoute('test-trace-001');
       await waitFor(() => {
         expect(screen.getByText('Trace Context')).toBeInTheDocument();

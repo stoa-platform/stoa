@@ -346,7 +346,14 @@ describe('GatewayObservabilityDashboard', () => {
     expectMetricsRequests(3);
   });
 
+  it('offers no Grafana link while the expert screen is disabled', async () => {
+    await renderSettledDashboard();
+    expect(screen.queryByRole('button', { name: 'Grafana Expert' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Expert Mode' })).not.toBeInTheDocument();
+  });
+
   it('opens the Gateway Overview dashboard from Grafana Expert', async () => {
+    vi.spyOn(config.features, 'enableAdvancedScreens', 'get').mockReturnValue(true);
     const navigate = vi.fn();
     vi.spyOn(router, 'useNavigate').mockReturnValue(navigate);
     await renderSettledDashboard();

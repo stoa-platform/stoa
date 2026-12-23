@@ -3,12 +3,15 @@
 package catalog
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/stoa-platform/stoa-go/pkg/types"
 )
@@ -185,12 +188,41 @@ func (s *Service) CreateOrUpdate(resource *types.Resource) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("API error (%d): %s", resp.StatusCode, string(body))
+	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
+		return nil
+	}
+	body, _ := io.ReadAll(resp.Body)
+	refusal := fmt.Errorf("API error (%d): %s", resp.StatusCode, string(body))
+	// The API checks the quota of the tenant before the name, so an API that
+	// exists in a full tenant is refused with 429.
+	if resp.StatusCode != http.StatusConflict && resp.StatusCode != http.StatusTooManyRequests {
+		return refusal
 	}
 
+	update, err := s.doer.Do("PUT", path+"/"+apiID(payload.Name), payload)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = update.Body.Close() }()
+	if update.StatusCode == http.StatusNotFound {
+		return refusal
+	}
+	if update.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(update.Body)
+		return fmt.Errorf("API error (%d): %s", update.StatusCode, string(body))
+	}
 	return nil
+}
+
+var (
+	notInAPIID = regexp.MustCompile(`[^a-z0-9\s-]`)
+	dashes     = regexp.MustCompile(`[\s-]+`)
+)
+
+// apiID makes the identifier of an API from its name, like the control plane.
+func apiID(name string) string {
+	id := notInAPIID.ReplaceAllString(strings.TrimSpace(strings.ToLower(name)), "")
+	return cmp.Or(strings.Trim(dashes.ReplaceAllString(id, "-"), "-"), "api")
 }
 
 // Delete deletes an API by name from the current tenant.

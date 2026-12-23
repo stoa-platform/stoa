@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
 from ..auth import User, get_current_user, require_tenant_access
+from ..auth.rbac import decide_tenant_access, require_role
 from ..events.event_bus import event_bus
 from ..services.kafka_service import Topics, kafka_service
 
@@ -161,9 +162,14 @@ async def get_event_history(
 
 
 @router.post("/deployment-result", response_model=DeploymentResultAck)
-async def receive_deployment_result(result: DeploymentResult):
+async def receive_deployment_result(
+    result: DeploymentResult,
+    user: User = Depends(require_role(["cpi-admin", "tenant-admin", "devops"])),
+) -> dict[str, str]:
     """
     Receive deployment result notification from gateway adapters.
+
+    Requires a role that can deploy, in the tenant of the result.
 
     This endpoint is called by gateway adapters after completing
     deployment, rollback, or other gateway operations.
@@ -173,6 +179,7 @@ async def receive_deployment_result(result: DeploymentResult):
     - Audit logging
     - Metrics collection
     """
+    decide_tenant_access(user, result.tenant_id, mode="resource")
     logger.info(f"Received deployment result: {result.api_name} - {result.status}")
 
     try:

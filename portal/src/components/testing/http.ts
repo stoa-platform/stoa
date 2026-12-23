@@ -5,6 +5,10 @@ import type { RequestConfig } from './RequestBuilder';
 
 export const verbs = ['GET', 'PUT', 'POST', 'DELETE', 'OPTIONS', 'HEAD', 'PATCH', 'TRACE'] as const;
 const maxDecodePasses = 5;
+const SENSITIVE_NAME =
+  /^cookie$|auth|token|session|tenant|api[-_]?key|secret|csrf|xsrf|passw(?:or)?d|credential/i;
+
+export const isSensitiveName = (name: string) => SENSITIVE_NAME.test(name.trim());
 
 export function supportsBody(method: (typeof verbs)[number]) {
   return !['GET', 'HEAD', 'TRACE'].includes(method);
@@ -47,14 +51,12 @@ export function validatePrefill(input: unknown): RequestConfig | undefined {
       if (typeof field.enabled !== 'boolean') return;
     }
   }
-  const omit =
-    /^cookie$|auth|token|session|tenant|api[-_]?key|secret|csrf|xsrf|passw(?:or)?d|credential/i;
-  const keepField = ({ key }: { key: string }) => !omit.test(key.trim());
+  const keepField = ({ key }: { key: string }) => !isSensitiveName(key);
   const safePath = path.replace(/^([^?#]*)(\?[^#]*)/, (match, base: string, search: string) => {
     const params = new URLSearchParams(search);
     const toDelete = new Set<string>();
     for (const key of params.keys()) {
-      if (omit.test(key.trim())) toDelete.add(key);
+      if (isSensitiveName(key)) toDelete.add(key);
     }
     if (!toDelete.size) return match;
     for (const key of toDelete) params.delete(key);

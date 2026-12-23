@@ -1,0 +1,107 @@
+// Copyright 2026 STOA Platform Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { execFileSync } from 'node:child_process';
+import { screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { setupServer } from 'msw/node';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { CredentialsModal } from '../../components/consumers/CredentialsModal';
+import { TokenExchangePanel } from '../../components/consumers/TokenExchangePanel';
+import { RequestBuilder } from '../../components/testing/RequestBuilder';
+import { ResponseViewer } from '../../components/testing/ResponseViewer';
+import { renderWithProviders } from '../../test/helpers';
+import { shellQuote } from '../../utils/shell';
+
+const server = setupServer(
+  http.post('*/token-exchange', () =>
+    HttpResponse.json({ access_token: 'exchanged-s3cret', token_type: 'Bearer', expires_in: 60 })
+  )
+);
+
+describe('regression/secret masking', () => {
+  beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
+  afterAll(() => server.close());
+
+  it.each(["a'b", '$(touch /tmp/x)', '`id`', '"; ls #', 'a\nb', '\\'])(
+    'quotes %j so a shell reads it back unchanged',
+    (value) => {
+      const echoed = execFileSync('sh', ['-c', `printf %s ${shellQuote(value)}`]).toString();
+      expect(echoed).toBe(value);
+    }
+  );
+
+  it('hides the client secret and keeps it out of the cURL command', async () => {
+    renderWithProviders(
+      <CredentialsModal
+        isOpen
+        onClose={vi.fn()}
+        consumerName="Acme"
+        credentials={{
+          client_id: "id'$(id)",
+          client_secret: 'client-s3cret',
+          token_endpoint: 'https://auth.example.test/token',
+          grant_type: 'client_credentials',
+        }}
+      />
+    );
+
+    expect(document.body).not.toHaveTextContent('client-s3cret');
+    expect(document.querySelector('pre')).toHaveTextContent(
+      `--data-urlencode 'client_id=id'\\''$(id)'`
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Show Client Secret' }));
+    expect(screen.getByText('client-s3cret')).toBeInTheDocument();
+  });
+
+  it('says so when the clipboard refuses the copy', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('denied'));
+    renderWithProviders(<TokenExchangePanel tenantId="t" consumerId="c" consumerName="Acme" />);
+    await user.type(screen.getByLabelText('Subject Token'), 'subject');
+    await user.click(screen.getByRole('button', { name: 'Exchange Token' }));
+    await user.click(await screen.findByTitle('Copy cURL command'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not copy');
+    expect(document.body).not.toHaveTextContent('exchanged-s3cret');
+  });
+
+  it('masks sensitive request headers and query values until asked', async () => {
+    const field = (key: string, value: string) => ({ key, value, enabled: true });
+    renderWithProviders(
+      <RequestBuilder
+        baseUrl="https://apis.example.test"
+        onSubmit={vi.fn()}
+        initialRequest={{
+          method: 'GET',
+          path: '/items',
+          headers: [field('Authorization', 'Bearer abc'), field('Accept', 'text/plain')],
+          queryParams: [field('api_key', 'q-s3cret'), field('page', '2')],
+          body: '',
+        }}
+      />
+    );
+
+    expect(screen.getByText(/https:/)).toHaveTextContent('/items?api_key=***&page=2');
+    await userEvent.click(screen.getByRole('button', { name: /^Headers/ }));
+    const value = screen.getByLabelText('Header value 1');
+    expect(value).toHaveAttribute('type', 'password');
+    expect(screen.getByLabelText('Header value 2')).toHaveAttribute('type', 'text');
+    await userEvent.click(screen.getByRole('button', { name: 'Show value 1' }));
+    expect(value).toHaveAttribute('type', 'text');
+  });
+
+  it('masks sensitive response headers', async () => {
+    const headers = { 'x-auth-token': 'resp-s3cret', 'content-type': 'text/plain' };
+    renderWithProviders(
+      <ResponseViewer
+        response={{ status: 200, statusText: 'OK', headers, body: '', timing: { total: 1 } }}
+      />
+    );
+    await userEvent.click(screen.getByRole('button', { name: /^Headers/ }));
+
+    expect(screen.getByText('text/plain')).toBeInTheDocument();
+    expect(screen.queryByText('resp-s3cret')).not.toBeInTheDocument();
+  });
+});

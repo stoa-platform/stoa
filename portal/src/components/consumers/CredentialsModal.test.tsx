@@ -50,7 +50,7 @@ describe('CredentialsModal', () => {
   it('should display client secret', () => {
     render(<CredentialsModal {...defaultProps} />);
     expect(screen.getByText('Client Secret')).toBeInTheDocument();
-    expect(screen.getByText('super-secret-xyz789')).toBeInTheDocument();
+    expect(screen.queryByText('super-secret-xyz789')).not.toBeInTheDocument();
   });
 
   it('should display token endpoint', () => {

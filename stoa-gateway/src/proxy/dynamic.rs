@@ -179,11 +179,9 @@ pub async fn dynamic_proxy(State(state): State<AppState>, mut request: Request<B
     tracing::Span::current().record("auth_type", inbound_auth);
 
     // Own the decoded path before JWT enforcement mutably borrows the request.
-    let path = {
-        let raw_path = request.uri().path();
-        urlencoding::decode(raw_path)
-            .unwrap_or(std::borrow::Cow::Borrowed(raw_path))
-            .into_owned()
+    let Ok(path) = urlencoding::decode(request.uri().path()).map(|path| path.into_owned()) else {
+        record_proxy_status(400);
+        return (StatusCode::BAD_REQUEST, "Invalid request path").into_response();
     };
     let method = request.method().clone();
 
@@ -532,38 +530,38 @@ async fn proxy_route(
         None
     };
 
-    // Build target URL: replace path_prefix with backend (pre-allocated)
+    // Build target URL: replace path_prefix with backend
     let remaining_path = path.strip_prefix(&route.path_prefix).unwrap_or("");
-    let backend = selected_backend.trim_end_matches('/');
-    let query = request.uri().query();
-    let capacity = backend.len() + remaining_path.len() + query.map_or(0, |q| 1 + q.len());
-    let mut target_url = String::with_capacity(capacity);
-    target_url.push_str(backend);
-    target_url.push_str(remaining_path);
-    if let Some(q) = query {
-        target_url.push('?');
-        target_url.push_str(q);
-    }
+    let Some(target_url) =
+        super::target_url::assemble(&selected_backend, remaining_path, request.uri().query())
+    else {
+        warn!(route_id = %route.id, %method, status = 400, "Request path refused");
+        record_proxy_status(400);
+        return (StatusCode::BAD_REQUEST, "Invalid request path").into_response();
+    };
 
-    // Contract targets must pass DNS validation even when registered by an admin.
-    // Keep retries on the same addresses and bypass the unpinned Pingora pool.
-    let pinned = if route.contract_key.is_some() {
-        match state
+    // Admin and contract targets must pass DNS validation. Contract retries stay
+    // on the same addresses and bypass the unpinned Pingora pool.
+    let destination = if route.contract_key.is_some() {
+        state
             .outbound_policy
             .validate_and_build_client(&target_url, Duration::from_secs(30))
             .await
-        {
-            Ok(client) => Some(client),
-            Err(_) => {
-                return (StatusCode::FORBIDDEN, "Backend destination blocked").into_response()
-            }
-        }
+            .map(Some)
+    } else if route.trusted_backend {
+        let check = state.outbound_policy.validate_url(&target_url).await;
+        check.map(|_| None)
     } else {
-        None
+        Ok(None)
+    };
+    let Ok(pinned) = destination else {
+        warn!(route_id = %route.id, %method, status = 403, "Backend destination blocked");
+        record_proxy_status(403);
+        return (StatusCode::FORBIDDEN, "Backend destination blocked").into_response();
     };
 
-    // SSRF protection: block requests to private/internal IP ranges (defense-in-depth).
-    // Skip for admin-registered routes (trusted_backend) — URLs are admin-managed (CAB-1893).
+    // SSRF protection: block literal private/internal addresses (defense-in-depth)
+    // for the routes that the outbound policy did not check above.
     if !route.trusted_backend && is_blocked_url(&target_url) {
         warn!(
             route_id = %route.id,
@@ -1665,6 +1663,13 @@ mod tests {
         route
     }
 
+    fn state_allowing(origin: String) -> AppState {
+        AppState::new(crate::config::Config {
+            poc_outbound_allowed_origins: vec![origin],
+            ..Default::default()
+        })
+    }
+
     async fn ping_backend() -> wiremock::MockServer {
         use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
 
@@ -1746,8 +1751,10 @@ mod tests {
         }
 
         async fn check_route(backend: String, expected: StatusCode) -> String {
-            let state = AppState::new(crate::config::Config::default());
+            let state = state_allowing(backend.clone());
             let mut route = admin_ping_route(backend);
+            // The outbound policy would refuse the unsupported scheme before forwarding.
+            route.trusted_backend = expected.is_success();
             route.public = true;
             let request = Request::builder()
                 .uri(format!("{}{SUFFIX}", route.path_prefix))
@@ -1797,6 +1804,89 @@ mod tests {
             // Unsupported scheme gives a deterministic forwarding error.
             let text = check_route("mock://upstream.invalid".into(), StatusCode::BAD_GATEWAY).await;
             assert!(text.contains("upstream.retry"));
+        }
+    }
+
+    mod upstream_target {
+        use super::*;
+
+        /// Send `uri` through a credentialed admin route with an identified caller.
+        /// Returns the status and every path and query the backend received.
+        async fn send(prefix: &str, base: &str, uri: &str) -> (u16, Vec<String>) {
+            let backend = ping_backend().await;
+            let state = state_allowing(backend.uri());
+            let mut route = admin_ping_route(format!("{}{base}", backend.uri()));
+            route.path_prefix = prefix.into();
+            route.public = true;
+            state.credential_store.upsert(route_credential(&route.id));
+            state.route_registry.upsert(route);
+            let mut request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+            request.extensions_mut().insert(identified_user());
+            let status = dynamic_proxy(State(state), request).await.status();
+            let received = backend.received_requests().await.unwrap();
+            assert!(received
+                .iter()
+                .all(|r| r.headers.contains_key("x-backend-key")));
+            let target = |r: &wiremock::Request| r.url[url::Position::BeforePath..].to_string();
+            (status.as_u16(), received.iter().map(target).collect())
+        }
+
+        #[tokio::test]
+        async fn regression_path_tail_is_appended_as_segments() {
+            for tail in ["@b.invalid/x", ".b.invalid/x", ":81/x", "%40b.invalid/x"] {
+                let got = send("/apis/t/pay", "", &format!("/apis/t/pay{tail}")).await;
+                assert_eq!(got, (404, vec![]), "{tail}");
+            }
+            // With a trailing slash in the prefix, the tail is an ordinary segment.
+            for tail in ["@b.invalid/x", ".b.invalid/x", ":81/x"] {
+                let got = send("/apis/t/", "", &format!("/apis/t/{tail}")).await;
+                assert_eq!(got, (200, vec![format!("/{tail}")]), "{tail}");
+            }
+        }
+
+        #[tokio::test]
+        async fn regression_non_canonical_paths_are_refused() {
+            let decoded_once =
+                "../x a/../x %2e%2e/x %2E./x ..%2fx ..;a/x a%3Fb=1 a%23b a%5Cb a%0Ab";
+            let still_encoded = "%252e%252e/x a%253Fb=1 a%2523b a%255cb a%252Fb %ff/a";
+            for tail in decoded_once.split(' ').chain(still_encoded.split(' ')) {
+                let got = send("/apis/t/pay", "/v1", &format!("/apis/t/pay/{tail}")).await;
+                assert_eq!(got, (400, vec![]), "{tail}");
+            }
+        }
+
+        #[tokio::test]
+        async fn ordinary_paths_keep_their_meaning() {
+            for (base, tail, expected) in [
+                ("", "", "/"),
+                ("/v1/", "", "/v1"),
+                ("/v1", "/", "/v1/"),
+                ("/v1", "/a%20b/%C3%A9?q=x%2Fy", "/v1/a%20b/%C3%A9?q=x%2Fy"),
+                (
+                    "/v1",
+                    "/jane@b.test;v=1/f.json",
+                    "/v1/jane@b.test;v=1/f.json",
+                ),
+                ("/v1", "/100%25", "/v1/100%25"),
+                ("/v1?format=json", "/a?b=1", "/v1/a?format=json&b=1"),
+                ("/v1?format=json", "", "/v1?format=json"),
+            ] {
+                let got = send("/apis/t/pay", base, &format!("/apis/t/pay{tail}")).await;
+                assert_eq!(got, (200, vec![expected.to_string()]), "{base} + {tail}");
+            }
+        }
+
+        #[tokio::test]
+        async fn regression_trusted_backend_uses_the_outbound_policy() {
+            let backend = ping_backend().await;
+            let state = AppState::new(crate::config::Config::default());
+            let mut route = admin_ping_route(backend.uri());
+            state.credential_store.upsert(route_credential(&route.id));
+            route.public = true;
+            state.route_registry.upsert(route);
+            let response = call_with_identity(state, Some(identified_user())).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert!(backend.received_requests().await.unwrap().is_empty());
         }
     }
 
@@ -1865,7 +1955,7 @@ mod tests {
 
         let (validator, issuer, _oidc) = validator_against_test_key().await;
         let backend = ping_backend().await;
-        let mut state = AppState::new(Default::default());
+        let mut state = state_allowing(backend.uri());
         state.jwt_validator = Some(Arc::new(validator));
 
         // Keep the ping path fixed across isolated registries. Only the JWT policy requires auth.
@@ -1952,7 +2042,7 @@ mod tests {
     #[tokio::test]
     async fn public_route_stays_open() {
         let backend = ping_backend().await;
-        let state = AppState::new(crate::config::Config::default());
+        let state = state_allowing(backend.uri());
         let mut route = admin_ping_route(backend.uri());
         route.public = true;
         state.route_registry.upsert(route);
@@ -1970,6 +2060,7 @@ mod tests {
         let backend = ping_backend().await;
         let state = AppState::new(crate::config::Config {
             rest_default_deny: false,
+            poc_outbound_allowed_origins: vec![backend.uri()],
             ..crate::config::Config::default()
         });
         state.route_registry.upsert(admin_ping_route(backend.uri()));
@@ -2060,6 +2151,7 @@ mod tests {
                 quota_default_daily_limit: u32::from(!matches!(case, Rate)),
                 quota_default_rate_per_minute: rate,
                 classification_enforcement_enabled: true,
+                poc_outbound_allowed_origins: vec![backend.uri()],
                 ..Default::default()
             });
             let mut route = require_auth_route(backend.uri());
@@ -2190,6 +2282,7 @@ mod tests {
             let mut state = AppState::new(crate::config::Config {
                 control_plane_url: Some(cp.uri()),
                 standalone: false,
+                poc_outbound_allowed_origins: vec![backend.uri()],
                 ..Default::default()
             });
             state.jwt_validator = Some(Arc::new(validator));
@@ -2438,6 +2531,7 @@ mod tests {
         let upstream_url = "http://lb-body-read-error.invalid:9";
         let state = AppState::new(crate::config::Config::default());
         let mut route = admin_ping_route(upstream_url.into());
+        route.trusted_backend = false;
         route.public = true;
         route.methods = vec!["POST".into()];
         route.upstreams = vec![crate::lb::Upstream {
@@ -2469,6 +2563,7 @@ mod tests {
         let upstream_url = "unsupported://lb-cancel.invalid";
         let state = AppState::new(crate::config::Config::default());
         let mut route = admin_ping_route(upstream_url.into());
+        route.trusted_backend = false;
         route.public = true;
         route.load_balancer = crate::lb::LbStrategy::LeastConn;
         route.upstreams = vec![crate::lb::Upstream {

@@ -6,7 +6,7 @@ Repository variable values were not readable (Actions variables API returned 403
 kill-switch is cited only when the step that runs solely under that `if` actually ran.
 
 This is the historical inventory, not a fresh service-health claim. See
-[CAB-2618 required checks](cab-2618-required-checks.md) for the subsequent
+[CAB-2618 required checks](../internal/ci/cab-2618-required-checks.md) for the subsequent
 enforcement of MCP, health-smoke and GitOps endpoint checks. The original
 MCP classification is corrected below: missing DNS does not establish an
 approved retirement or non-applicability decision.

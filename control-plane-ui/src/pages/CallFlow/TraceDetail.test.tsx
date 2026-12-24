@@ -6,6 +6,10 @@ import { TraceDetail } from './TraceDetail';
 
 const mockGetTransactionDetail = vi.fn();
 
+vi.mock('../../contexts/AuthContext', () => ({
+  useAuth: () => ({ hasRole: () => true }),
+}));
+
 vi.mock('../../services/api', () => ({
   apiService: {
     getTransactionDetail: (...args: unknown[]) => mockGetTransactionDetail(...args),

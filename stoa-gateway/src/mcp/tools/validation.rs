@@ -50,6 +50,15 @@ impl fmt::Display for ValidationErrors {
 
 impl std::error::Error for ValidationErrors {}
 
+pub(super) const NAME_COLLISION: &str = "tool name collision";
+
+impl ValidationErrors {
+    /// The definition is valid, but another owner holds the name.
+    pub(crate) fn is_collision(&self) -> bool {
+        self.errors.iter().any(|e| e.message == NAME_COLLISION)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Validators
 // ---------------------------------------------------------------------------
@@ -76,6 +85,20 @@ fn validate_name(name: &str, errors: &mut Vec<ValidationError>) {
             field: "name".into(),
             message: "must contain only ASCII alphanumeric, underscore, hyphen, dot, or colon"
                 .into(),
+        });
+    }
+}
+
+/// A `uac:<tenant>:` name belongs to that tenant only.
+fn validate_namespace(name: &str, owner: Option<&str>, errors: &mut Vec<ValidationError>) {
+    let Some(scoped) = name.strip_prefix("uac:") else {
+        return;
+    };
+    let rest = owner.and_then(|tenant| scoped.strip_prefix(tenant));
+    if !rest.is_some_and(|rest| rest.starts_with(':')) {
+        errors.push(ValidationError {
+            field: "name".into(),
+            message: "uac namespace belongs to another owner".into(),
         });
     }
 }
@@ -143,6 +166,7 @@ pub fn validate_tool(tool: &dyn super::Tool) -> Result<(), ValidationErrors> {
     let name = tool.name().to_string();
 
     validate_name(&name, &mut errors);
+    validate_namespace(&name, tool.tenant_id(), &mut errors);
     validate_description(tool.description(), &mut errors);
     validate_input_schema(&tool.input_schema(), &mut errors);
 
@@ -179,6 +203,7 @@ mod tests {
         description: String,
         input_schema: ToolSchema,
         output_schema: Option<Value>,
+        tenant: Option<&'static str>,
     }
 
     impl MockTool {
@@ -194,6 +219,7 @@ mod tests {
                     required: vec!["query".into()],
                 },
                 output_schema: None,
+                tenant: None,
             }
         }
     }
@@ -216,7 +242,7 @@ mod tests {
             Action::Read
         }
         fn tenant_id(&self) -> Option<&str> {
-            None
+            self.tenant
         }
         async fn execute(
             &self,
@@ -344,7 +370,10 @@ mod tests {
         // STOA uses colons as namespace separators: uac:tenant:contract:operation
         let mut tool = MockTool::valid();
         tool.name = "uac:acme:payments:list_payments".into();
-        assert!(validate_tool(&tool).is_ok());
+        for owner in [None, Some("acme"), Some("acm"), Some("globex")] {
+            tool.tenant = owner;
+            assert_eq!(validate_tool(&tool).is_ok(), owner == Some("acme"));
+        }
     }
 
     #[test]

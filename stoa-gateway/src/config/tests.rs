@@ -38,6 +38,16 @@ fn rest_default_deny_loads_yaml_and_env_override() {
 }
 
 #[test]
+fn audit_emit_key_is_never_printed() {
+    let config = Config {
+        audit_emit_hmac_secret: Some("unit-test-key".into()),
+        ..Config::default()
+    };
+    let output = format!("{config:?}{}", serde_json::to_string(&config).unwrap());
+    assert!(output.contains("audit_emit_hmac_secret") && !output.contains("unit-test-key"));
+}
+
+#[test]
 fn test_default_gateway_mode() {
     let config = Config::default();
     assert_eq!(config.gateway_mode, GatewayMode::default());

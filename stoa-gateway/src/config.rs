@@ -201,7 +201,8 @@ pub struct Config {
     #[serde(default = "default_audit_spool_dir")]
     pub audit_spool_dir: PathBuf,
 
-    /// Maximum audit spool bytes before append declares a gap.
+    /// Maximum audit spool bytes before append declares a gap. One tenant may hold a
+    /// quarter of the part below the high-water mark.
     /// Env: STOA_AUDIT_SPOOL_CAPACITY_BYTES
     #[serde(default = "default_audit_spool_capacity_bytes")]
     pub audit_spool_capacity_bytes: u64,
@@ -215,6 +216,11 @@ pub struct Config {
     /// Env: STOA_AUDIT_SPOOL_HIGH_WATER_PCT
     #[serde(default = "default_audit_spool_high_water_pct")]
     pub audit_spool_high_water_pct: u8,
+
+    /// Key shared with the Control Plane to sign forwarded audit events. Forwarding is
+    /// off without it. Env: STOA_AUDIT_EMIT_HMAC_SECRET
+    #[serde(default, skip_serializing)]
+    pub audit_emit_hmac_secret: Option<String>,
 
     // === Admin API ===
     /// None enforces strong administrative JWTs in prod; false is an explicit override.
@@ -1144,7 +1150,7 @@ pub struct Config {
     pub poc_role_floor_dir: Option<String>,
 
     /// Exact normalized origins (`scheme://host:port`) permitted to resolve to private/internal
-    /// addresses in the PoC outbound address policy (used only for isolated local mock fixtures).
+    /// addresses in the outbound address policy (dynamic tools, contract and admin API routes).
     /// Env: STOA_POC_OUTBOUND_ALLOWED_ORIGINS (CSV or JSON array)
     #[serde(default, deserialize_with = "self::deserializers::string_list")]
     pub poc_outbound_allowed_origins: Vec<String>,
@@ -1225,6 +1231,7 @@ impl fmt::Debug for Config {
                 "audit_spool_high_water_pct",
                 &self.audit_spool_high_water_pct,
             )
+            .field("audit_emit_hmac_secret", &r(&self.audit_emit_hmac_secret))
             .field("admin_api_token", &r(&self.admin_api_token))
             .field("gitlab_url", &self.gitlab_url)
             .field("gitlab_api_url", &self.gitlab_api_url)

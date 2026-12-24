@@ -48,6 +48,18 @@ class TopAPI(BaseModel):
     calls: int  # Number of calls
 
 
+def _sample_value(sample: dict) -> float | None:
+    """Return the value of a Prometheus sample, or None when it is missing, malformed or not finite."""
+    value = sample.get("value")
+    if not isinstance(value, list | tuple) or len(value) < 2:
+        return None
+    try:
+        number = float(value[1])
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _extract_scalar(result: dict | None, default: float | None = None) -> float | None:
     """Extract scalar value from Prometheus result, or the default when it has none."""
     if not result:
@@ -56,10 +68,8 @@ def _extract_scalar(result: dict | None, default: float | None = None) -> float 
         if result.get("resultType") == "vector":
             values = result.get("result", [])
             if values:
-                raw_value = float(values[0].get("value", [0, 0])[1])
-                if not math.isfinite(raw_value):
-                    return default
-                return raw_value
+                raw_value = _sample_value(values[0])
+                return default if raw_value is None else raw_value
         return default
     except (IndexError, ValueError, TypeError):
         return default
@@ -72,7 +82,7 @@ async def _query_scalar(promql: str) -> float | None:
     try:
         return _extract_scalar(await prometheus_client.query(promql))
     except Exception as e:
-        logger.warning(f"Business metric unavailable: {e}")
+        logger.warning("Business metric unavailable (%s)", type(e).__name__)
         return None
 
 
@@ -130,7 +140,7 @@ async def get_business_metrics(
         tenant_growth = round((new_tenants / previous_count) * 100, 1) if previous_count > 0 else 0.0
 
     except Exception as e:
-        logger.error(f"Database query failed: {e}")
+        logger.error("Database query failed (%s)", type(e).__name__)
         active_tenants = new_tenants = tenant_growth = None
 
     # A metric that Prometheus does not have stays unknown: no stand-in value.
@@ -179,9 +189,9 @@ async def get_top_apis(
         apis = []
         for item in result.get("result", []):
             tool_name = item.get("metric", {}).get("tool", "unknown")
-            raw_value = float(item.get("value", [0, 0])[1])
+            raw_value = _sample_value(item)
 
-            if not math.isfinite(raw_value):
+            if raw_value is None:
                 continue
 
             apis.append(
@@ -194,7 +204,7 @@ async def get_top_apis(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to fetch top APIs: {e}")
+        logger.error("Failed to fetch top APIs (%s)", type(e).__name__)
         raise unavailable from e
 
     # Sort by calls descending (topk should already do this, but ensure order)

@@ -602,7 +602,8 @@ impl AppState {
         let mut subscription_validator = SubscriptionValidator::new(
             config.control_plane_url.clone().unwrap_or_default(),
             http_client.clone(),
-        );
+        )
+        .with_cache_ttl(Duration::from_secs(config.subscription_cache_ttl_secs));
         if let Some(key) = &config.control_plane_api_key {
             subscription_validator = subscription_validator.with_api_key(key.clone());
         }

@@ -551,7 +551,7 @@ async fn standalone_rejects_unreadable_and_invalid_contract_snapshots() {
 
     let mut contract = quota_contract("http://example.com");
     contract["policies"][0]["config"]["consumers"][0]["rate_limit_per_minute"] = json!(0);
-    std::fs::write(&snapshot, json!([contract]).to_string()).unwrap();
+    std::fs::write(&snapshot, json!([contract, contract]).to_string()).unwrap();
     let (command, _) = gateway_command(dir.path(), &admin, true, None);
-    assert_startup_rejected(command, "invalid contract in snapshot").await;
+    assert_startup_rejected(command, "duplicate contract in snapshot").await;
 }

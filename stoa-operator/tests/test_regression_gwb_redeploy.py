@@ -266,3 +266,17 @@ async def test_regression_unknown_tenant_is_not_guessed(control_plane):
     with pytest.raises(kopf.PermanentError, match="set the label"):
         await call("resume", body(**{**START, "tenant": None}), status)
     assert list(control_plane.deployments) == [V1_ON_ONE]
+
+
+async def test_regression_missing_deployment_does_not_open_the_other_tenants(control_plane):
+    """The deployment is gone, and only another tenant has an API with this name."""
+    control_plane.deployments.clear()
+    control_plane.apis = [api for api in control_plane.apis if api["tenant_id"] == "tenant-b"]
+    status = {"gatewayResourceId": V1_ON_ONE, "syncStatus": "synced"}
+    old, new = body(**{**START, "tenant": None}), body(
+        **{**START, "tenant": None, "gateway": "two"}
+    )
+    with pytest.raises(kopf.PermanentError, match="set the label"):
+        await update(old, new, status)
+    assert control_plane.deployments == {}
+    assert status["syncStatus"] == "error"

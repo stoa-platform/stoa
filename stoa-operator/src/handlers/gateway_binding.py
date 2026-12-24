@@ -98,14 +98,14 @@ async def _resolve_catalog_id(api_ref: dict, tenant_id: str | None) -> str:
     return found.pop()
 
 
-async def _deployed_tenant(deployment_id: str) -> str | None:
-    """Tenant of the API of a deployment, or None when the deployment is gone."""
+async def _deployed_tenant(deployment_id: str) -> str:
+    """Tenant of the API of a deployment. It is not guessed when the deployment is gone."""
+    deployment: dict = {}
     try:
         deployment = await cp_client.get_deployment(deployment_id)
     except httpx.HTTPStatusError as exc:
-        if exc.response.status_code == 404:
-            return None
-        raise
+        if exc.response.status_code != 404:
+            raise
     tenant_id = (deployment.get("desired_state") or {}).get("tenant_id")
     if not tenant_id:
         raise kopf.PermanentError(f"Tenant of the deployment unknown: set the label {TENANT_LABEL}")

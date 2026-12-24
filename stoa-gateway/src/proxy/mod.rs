@@ -11,6 +11,7 @@ pub mod outbound_policy;
 #[cfg(feature = "pingora")]
 pub mod pingora_pool;
 pub mod pool_metrics;
+mod target_url;
 pub(crate) mod upstream_tls;
 mod webmethods;
 

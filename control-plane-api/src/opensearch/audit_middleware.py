@@ -26,6 +26,7 @@ import hashlib
 import ipaddress
 import logging
 import math
+import re
 import time
 import uuid
 from contextvars import ContextVar
@@ -44,6 +45,9 @@ logger = logging.getLogger("stoa.audit")
 
 # Context variable for correlation ID
 correlation_id_ctx: ContextVar[str] = ContextVar("correlation_id", default="")
+
+# Correlation IDs kept as received: visible ASCII, within audit_events.correlation_id
+CORRELATION_ID_PATTERN = re.compile(r"[!-~]{1,36}")
 
 # Data minimisation of the actor's network identifiers (applied before either
 # audit store is written): the source address is reduced to its network and the
@@ -462,8 +466,10 @@ class AuditMiddleware(BaseHTTPMiddleware):
         if request.method not in self.MODIFICATION_METHODS and not self.audit_logger:
             return await call_next(request)
 
-        # Generate/extract correlation ID
-        correlation_id = request.headers.get("X-Correlation-ID", str(uuid.uuid4()))
+        # Keep the caller's correlation ID when it has the expected format, else generate one
+        correlation_id = request.headers.get("X-Correlation-ID", "")
+        if not CORRELATION_ID_PATTERN.fullmatch(correlation_id):
+            correlation_id = str(uuid.uuid4())
         correlation_id_ctx.set(correlation_id)
 
         # Start timing

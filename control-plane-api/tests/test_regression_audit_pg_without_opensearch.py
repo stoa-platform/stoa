@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from unittest.mock import MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import Depends, FastAPI, Request
@@ -128,6 +128,27 @@ async def test_audit_enabled_false_still_turns_both_stores_off(dead_opensearch, 
     assert calls == []
 
 
+CORRELATION_ID_MAX = AuditEvent.__table__.c.correlation_id.type.length
+
+
+@pytest.mark.parametrize(
+    "value", ["bench-0a1b2c3d4e5f", "3f2b8c1e-5d4a-4e6f-9a7b-0c1d2e3f4a5b", "a" * CORRELATION_ID_MAX]
+)
+async def test_caller_correlation_id_is_kept(calls, value):
+    response = await _send(_build_app(_logger(calls)), headers={"X-Correlation-ID": value})
+    assert response.headers["X-Correlation-ID"] == value
+    assert (calls[0][1]["correlation_id"], calls[1][1].correlation_id) == (value, value)
+
+
+@pytest.mark.parametrize("value", [None, "", "a" * (CORRELATION_ID_MAX + 1), "two words", b"caf\xe9", b"a\x00b"])
+async def test_other_correlation_ids_are_replaced_by_a_uuid(calls, value):
+    headers = {} if value is None else {"X-Correlation-ID": value}
+    response = await _send(_build_app(_logger(calls)), headers=headers)
+    generated = response.headers["X-Correlation-ID"]
+    assert str(UUID(generated)) == generated
+    assert (calls[0][1]["correlation_id"], calls[1][1].correlation_id) == (generated, generated)
+
+
 @pytest.mark.integration
 async def test_unreachable_opensearch_leaves_a_row_in_audit_events(dead_opensearch, audit_db):
     assert await setup_opensearch(FastAPI()) is False
@@ -164,3 +185,14 @@ async def test_route_that_audits_the_same_tenant_does_not_block(dead_opensearch,
     assert [row.action for row in rows] == ["route", "tenant.created"]
     head = await audit_db.scalar(select(AuditChainHead).where(AuditChainHead.tenant_id == tenant_id))
     assert head.last_event_id == rows[-1].id
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("length", [CORRELATION_ID_MAX, CORRELATION_ID_MAX + 1, 4096])
+async def test_response_correlation_id_finds_the_row(dead_opensearch, audit_db, length):
+    sent = (uuid4().hex * 128)[:length]
+    response = await _send(real_app, path="/v1/tenants", json={}, headers={"X-Correlation-ID": sent})
+
+    query = select(AuditEvent).where(AuditEvent.correlation_id == response.headers["X-Correlation-ID"])
+    row = (await audit_db.execute(query)).scalar_one()
+    assert (row.path, row.status_code) == ("/v1/tenants", response.status_code)

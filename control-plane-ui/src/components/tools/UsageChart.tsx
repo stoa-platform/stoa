@@ -13,9 +13,9 @@ import {
 interface DataPoint {
   timestamp: string;
   calls: number;
-  successRate: number;
-  avgLatencyMs: number;
-  costUnits: number;
+  successRate?: number;
+  avgLatencyMs?: number;
+  costUnits?: number;
 }
 
 interface UsageChartProps {
@@ -51,7 +51,7 @@ export function UsageChart({
   height = CHART_EMPTY_STATE_HEIGHT,
 }: UsageChartProps) {
   const { trend, chartData } = useMemo(() => {
-    const vals = data.map((d) => d[metric]);
+    const vals = data.map((d) => d[metric] ?? 0);
 
     let trendVal = 0;
     if (vals.length >= 6) {

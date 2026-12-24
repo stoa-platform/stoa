@@ -59,10 +59,14 @@ function isStoa(type: string): boolean {
 // with PlatformMetricsDashboard recording rules.
 function sloQueriesForGateway(job: string) {
   const j = job.replace(/"/g, '\\"');
+  // Traffic without any 5xx is a real 0. No traffic at all has no value, never 100% availability.
+  const errors = (window: string) =>
+    `sum(rate(stoa_http_requests_total{job="${j}",status=~"5.."}[${window}]))`;
+  const total = (window: string) => `sum(rate(stoa_http_requests_total{job="${j}"}[${window}]))`;
   return {
-    availability: `(1 - (sum(rate(stoa_http_requests_total{job="${j}",status=~"5.."}[1h])) or vector(0)) / (sum(rate(stoa_http_requests_total{job="${j}"}[1h])) or vector(1))) * 100`,
+    availability: `(1 - (${errors('1h')} or vector(0)) / ${total('1h')}) * 100`,
     p95Latency: `histogram_quantile(0.95, sum(rate(stoa_http_request_duration_seconds_bucket{job="${j}"}[5m])) by (le)) * 1000`,
-    errorRate: `sum(rate(stoa_http_requests_total{job="${j}",status=~"5.."}[5m])) / sum(rate(stoa_http_requests_total{job="${j}"}[5m])) * 100`,
+    errorRate: `(${errors('5m')} or vector(0)) / ${total('5m')} * 100`,
   } as const;
 }
 

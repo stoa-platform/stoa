@@ -18,6 +18,7 @@ import {
   Terminal,
   ExternalLink,
 } from 'lucide-react';
+import { config as portalConfig } from '../../config';
 import type { MCPSubscription } from '../../types';
 
 interface ExportConfigModalProps {
@@ -29,7 +30,6 @@ interface ExportConfigModalProps {
 // STOA logo URL for Claude Desktop display
 const STOA_LOGO_URL =
   'https://raw.githubusercontent.com/stoa-platform/stoa/main/docs/assets/logo.svg';
-const MCP_GATEWAY_URL = 'https://mcp.gostoa.dev';
 
 export function ExportConfigModal({ subscription, isOpen, onClose }: ExportConfigModalProps) {
   const [clientId, setClientId] = useState('');
@@ -53,7 +53,7 @@ export function ExportConfigModal({ subscription, isOpen, onClose }: ExportConfi
       return {
         mcpServers: {
           [serverName]: {
-            url: `${MCP_GATEWAY_URL}/mcp/sse`,
+            url: `${portalConfig.mcp.baseUrl}/mcp/sse`,
             transport: 'sse',
             headers: {
               Authorization: `Basic ${encoded}`,

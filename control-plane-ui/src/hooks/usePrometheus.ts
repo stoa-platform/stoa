@@ -131,10 +131,10 @@ export function usePrometheusRange(
         const matrix: PrometheusRangeSeries[] = json.data.result.map((result) => ({
           metric: result.metric,
           values:
-            result.values?.map(([ts, val]) => ({
-              timestamp: ts,
-              value: parseFloat(val) || 0,
-            })) ?? [],
+            result.values
+              ?.map(([ts, val]) => ({ timestamp: ts, value: Number(val) }))
+              // NaN means "no sample" (0/0), not zero
+              .filter((point) => Number.isFinite(point.value)) ?? [],
         }));
         const points: TimeSeriesPoint[] =
           matrix[0]?.values?.map(({ timestamp, value }) => ({

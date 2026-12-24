@@ -97,3 +97,22 @@ func TestRegressionSSEEventKeepsTheOtherKongRoutes(t *testing.T) {
 		}
 	}
 }
+
+// TestRegressionSSEEventWithoutActivationIsNotPublishedOnEnvoy: only Kong checks
+// the field by itself, so the default must stay inactive for the others.
+func TestRegressionSSEEventWithoutActivationIsNotPublishedOnEnvoy(t *testing.T) {
+	for _, state := range []string{`{"api_id":"orders-v1"}`, `{"api_id":"orders-v1","activated":null}`} {
+		var acks strings.Builder
+		controlPlane := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(&acks, r.Body)
+		}))
+		agent := New(Config{ControlPlaneURL: controlPlane.URL, GatewayAPIKey: "key"})
+		agent.state.SetGatewayID("gw-1")
+		agent.newSSEDispatcher(&adapters.EnvoyAdapter{}, "").Dispatch(context.Background(), rawEvent{Type: "sync-deployment", Data: []byte(
+			`{"deployment_id":"dep","api_catalog_id":"cat-1","gateway_instance_id":"gw-1","sync_status":"pending","desired_state":` + state + `}`)})
+		controlPlane.Close()
+		if got := acks.String(); !strings.Contains(got, `"failed"`) || !strings.Contains(got, "refusing route loss") {
+			t.Errorf("%s: the route must be refused as inactive: %s", state, got)
+		}
+	}
+}

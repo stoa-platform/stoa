@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -235,30 +236,7 @@ Examples:
 				return err
 			}
 
-			serverID, _, err := resolveServerByName(c, serverName)
-			if err != nil {
-				return err
-			}
-
-			resp, err := c.CallTool(serverID, toolName, input)
-			if err != nil {
-				return err
-			}
-
-			if resp.Error != "" {
-				return fmt.Errorf("tool error: %s", resp.Error)
-			}
-
-			// Pretty-print the result
-			var pretty json.RawMessage
-			if err := json.Unmarshal(resp.Result, &pretty); err == nil {
-				out, _ := json.MarshalIndent(pretty, "", "  ")
-				fmt.Println(string(out))
-			} else {
-				fmt.Println(string(resp.Result))
-			}
-
-			return nil
+			return callToolOnServer(c, serverName, toolName, input)
 		},
 	}
 
@@ -328,6 +306,68 @@ func resolveServerByName(c *client.Client, name string) (string, string, error) 
 	return "", "", fmt.Errorf("server '%s' not found", name)
 }
 
+// callToolOnServer invokes a tool of a server. The invocation route only takes
+// the name of the tool: a name that another server also offers is refused,
+// because the call could reach that server.
+func callToolOnServer(c *client.Client, serverName, toolName string, input json.RawMessage) error {
+	serverID, _, err := resolveServerByName(c, serverName)
+	if err != nil {
+		return err
+	}
+	tools, err := c.ListTools(serverID)
+	if err != nil {
+		return fmt.Errorf("failed to list the tools of %s: %w", serverName, err)
+	}
+	if !slices.ContainsFunc(tools.Tools, func(t types.MCPToolSummary) bool { return t.Name == toolName }) {
+		return fmt.Errorf("server '%s' has no tool '%s'", serverName, toolName)
+	}
+	if err := checkOnlyServer(c, serverID, toolName); err != nil {
+		return err
+	}
+	result, err := c.CallTool(toolName, input)
+	if err != nil {
+		return err
+	}
+	return printToolResult(result)
+}
+
+// checkOnlyServer returns an error unless it is sure that no other server has a
+// tool with this name.
+func checkOnlyServer(c *client.Client, serverID, toolName string) error {
+	servers, err := c.ListMCPServers()
+	if err != nil {
+		return fmt.Errorf("failed to list servers: %w", err)
+	}
+	if servers.TotalCount > len(servers.Servers) {
+		return fmt.Errorf("cannot check that '%s' is the tool of a single server: only %d of %d servers are listed", toolName, len(servers.Servers), servers.TotalCount)
+	}
+	for _, other := range servers.Servers {
+		if other.ID == serverID {
+			continue
+		}
+		tools, err := c.ListTools(other.ID)
+		if err != nil {
+			return fmt.Errorf("cannot check that '%s' is the tool of a single server: failed to list the tools of %s: %w", toolName, other.Name, err)
+		}
+		if slices.ContainsFunc(tools.Tools, func(t types.MCPToolSummary) bool { return t.Name == toolName }) {
+			return fmt.Errorf("server '%s' also has a tool '%s', and the API cannot tell them apart", other.Name, toolName)
+		}
+	}
+	return nil
+}
+
+func printToolResult(result *types.MCPToolCallResponse) error {
+	if result.IsError {
+		return fmt.Errorf("tool error: %s", result.Content)
+	}
+	out, err := json.MarshalIndent(result.Content, "", "  ")
+	if err != nil {
+		return fmt.Errorf("failed to format the tool result: %w", err)
+	}
+	fmt.Println(string(out))
+	return nil
+}
+
 // --- Gateway direct access helpers ---
 
 func gatewayClient() *http.Client {
@@ -381,11 +421,10 @@ func callToolOnGateway(gwURL, toolName string, input json.RawMessage) error {
 		input = json.RawMessage(`{}`)
 	}
 
-	body := map[string]any{
-		"tool_name": toolName,
-		"input":     json.RawMessage(input),
+	bodyBytes, err := json.Marshal(map[string]any{"tool": toolName, "arguments": input})
+	if err != nil {
+		return fmt.Errorf("invalid tool input: %w", err)
 	}
-	bodyBytes, _ := json.Marshal(body)
 
 	resp, err := gatewayClient().Post(gwURL+"/mcp/v1/tools/invoke", "application/json", bytes.NewReader(bodyBytes))
 	if err != nil {
@@ -393,18 +432,16 @@ func callToolOnGateway(gwURL, toolName string, input json.RawMessage) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode != http.StatusOK {
+		answer, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("tool call failed: HTTP %d — %s", resp.StatusCode, strings.TrimSpace(string(answer)))
+	}
+
 	var result types.MCPToolCallResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return fmt.Errorf("failed to decode gateway response: %w", err)
 	}
-
-	if result.Error != "" {
-		return fmt.Errorf("tool error: %s", result.Error)
-	}
-
-	out, _ := json.MarshalIndent(result.Result, "", "  ")
-	fmt.Println(string(out))
-	return nil
+	return printToolResult(&result)
 }
 
 func healthFromGateway(gwURL string) error {

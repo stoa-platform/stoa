@@ -356,7 +356,37 @@ struct RegistryState {
     aliases: HashMap<String, String>,
 }
 
+#[cfg(any(feature = "k8s", test))]
+fn registration_error(name: &str, message: &str) -> validation::ValidationErrors {
+    validation::ValidationErrors {
+        tool_name: name.into(),
+        errors: vec![validation::ValidationError {
+            field: "name".into(),
+            message: message.into(),
+        }],
+    }
+}
+
 impl RegistryState {
+    /// Refuse a name held by another owner. The error never names that owner.
+    #[cfg(any(feature = "k8s", test))]
+    fn check_owner(&self, tool: &dyn Tool) -> Result<(), validation::ValidationErrors> {
+        let name = tool.name();
+        let owner = tool.tenant_id();
+        if owner.is_some_and(|tenant| tenant.trim().is_empty()) {
+            return Err(registration_error(name, "invalid tool owner"));
+        }
+        if (owner.is_some() && self.aliases.contains_key(name))
+            || self
+                .tools
+                .get(name)
+                .is_some_and(|entry| entry.tool.tenant_id() != owner)
+        {
+            return Err(registration_error(name, "tool name collision"));
+        }
+        Ok(())
+    }
+
     fn insert(&mut self, tool: Arc<dyn Tool>, contract: Option<String>) {
         let name = tool.name().to_owned();
         self.tools.insert(name, RegisteredTool { tool, contract });
@@ -406,6 +436,23 @@ impl ToolRegistry {
         validation::validate_tool(tool.as_ref())?;
         tracing::info!(tool = %tool.name(), action = ?tool.required_action(), "Registering MCP tool");
         self.state.write().insert(tool, None);
+        Ok(())
+    }
+
+    /// Register a tool for one tenant without replacing another owner's tool.
+    #[cfg(any(feature = "k8s", test))]
+    pub(crate) fn register_owned(
+        &self,
+        tool: Arc<dyn Tool>,
+        tenant: &str,
+    ) -> Result<(), validation::ValidationErrors> {
+        if tool.tenant_id() != Some(tenant) {
+            return Err(registration_error(tool.name(), "invalid tool owner"));
+        }
+        validation::validate_tool(tool.as_ref())?;
+        let mut state = self.state.write();
+        state.check_owner(tool.as_ref())?;
+        state.insert(tool, None);
         Ok(())
     }
 
@@ -537,6 +584,20 @@ impl ToolRegistry {
             tracing::info!(tool = %name, "MCP tool unregistered");
         }
         removed
+    }
+
+    /// Remove a tool only if this tenant owns it.
+    #[cfg(any(feature = "k8s", test))]
+    pub(crate) fn unregister_owned(&self, name: &str, tenant: &str) -> bool {
+        let mut state = self.state.write();
+        let owned = state
+            .tools
+            .get(name)
+            .is_some_and(|entry| entry.tool.tenant_id() == Some(tenant));
+        if owned {
+            state.tools.remove(name);
+        }
+        owned
     }
 
     /// Check if a tool exists

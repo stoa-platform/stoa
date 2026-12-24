@@ -1,12 +1,14 @@
 """Tests for UAC v1.0 JSON Schema validation and semantic checks."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 from src.services.uac_validator import (
     UacValidationResult,
+    is_reserved_tool_name,
     validate_uac_contract,
     validate_uac_contract_strict,
 )
@@ -351,11 +353,41 @@ class TestEndpointLlmValidation:
         assert not result.valid
         assert result.errors == [f"endpoints[0].llm.tool_name '{name}' is reserved"]
 
-    def test_unreserved_stoa_name_allowed(self) -> None:
+    @pytest.mark.parametrize(
+        "name",
+        ["stoa_custom", "stoa_", "STOA_custom", "Stoa_Tools", " stoa_custom", "\tstoa_custom", "stoa _custom"],
+    )
+    def test_whole_stoa_prefix_rejected(self, name: str) -> None:
         doc = _minimal_contract()
-        doc["endpoints"][0]["llm"] = _endpoint_llm(tool_name="stoa_custom")
-        assert validate_uac_contract(doc).valid
+        doc["endpoints"][0]["llm"] = _endpoint_llm(tool_name=name)
+        assert validate_uac_contract_strict(doc) == [f"endpoints[0].llm.tool_name '{name}' is reserved"]
+
+    @pytest.mark.parametrize("name", ["kafka_publish", "kafka_subscribe", "Kafka_Publish", " kafka_subscribe"])
+    def test_kafka_bridge_name_rejected(self, name: str) -> None:
+        doc = _minimal_contract()
+        doc["endpoints"][0]["llm"] = _endpoint_llm(tool_name=name)
+        assert validate_uac_contract_strict(doc) == [f"endpoints[0].llm.tool_name '{name}' is reserved"]
+
+    @pytest.mark.parametrize(
+        "name",
+        ["stoa", "stoa-custom", "stoacustom", "my_stoa_tool", "list_orders", "kafka_orders", "kafka_publish_order"],
+    )
+    def test_names_outside_the_prefix_allowed(self, name: str) -> None:
+        doc = _minimal_contract()
+        doc["endpoints"][0]["llm"] = _endpoint_llm(tool_name=name)
         assert validate_uac_contract_strict(doc) == []
+
+    def test_every_gateway_platform_tool_is_reserved(self) -> None:
+        """The gateway source is the reference: a new platform tool must be covered here."""
+        tools = Path(__file__).resolve().parents[2] / "stoa-gateway/src/mcp/tools"
+        source = "".join(path.read_text(encoding="utf-8") for path in sorted(tools.glob("*.rs")))
+        names = set(re.findall(r'"(stoa_[a-z_]+)"', source))
+        assert set(RESERVED_TOOL_NAMES) <= names
+        assert all(is_reserved_tool_name(name) for name in names)
+        bridge = (tools.parents[1] / "kafka/bridge.rs").read_text(encoding="utf-8")
+        kafka_names = set(re.findall(r'fn name\(&self\) -> &str \{\s*"([a-z_]+)"', bridge))
+        assert kafka_names == {"kafka_publish", "kafka_subscribe"}
+        assert all(is_reserved_tool_name(name) for name in kafka_names)
 
     def test_legacy_endpoint_without_llm_still_valid(self) -> None:
         result = validate_uac_contract(_minimal_contract())

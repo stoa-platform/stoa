@@ -16,6 +16,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from limits.storage import MemoryStorage, memory as memory_storage
 from limits.strategies import FixedWindowRateLimiter
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.auth.dependencies import get_current_user, security
@@ -44,7 +45,7 @@ async def test_operator_http_quota_is_enforced_per_key(
     route = "/v1/mcp/servers"
     key_a = "synthetic-operator-a"
     key_b = "synthetic-operator-b"
-    monkeypatch.setattr(settings, "GATEWAY_API_KEYS", f"{key_a},{key_b}")
+    monkeypatch.setattr(settings, "OPERATOR_API_KEYS", SecretStr(f"{key_a},{key_b}"))
     monkeypatch.setattr(settings, "STOA_DISABLE_AUTH", False)
 
     async def catalogue_db() -> AsyncIterator[AsyncSession]:

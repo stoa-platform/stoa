@@ -149,6 +149,25 @@ async def test_other_correlation_ids_are_replaced_by_a_uuid(calls, value):
     assert (calls[0][1]["correlation_id"], calls[1][1].correlation_id) == (generated, generated)
 
 
+TENANTS = "/v1/tenants/"
+PATH_MAX, RESOURCE_ID_MAX = (AuditEvent.__table__.c[name].type.length for name in ("path", "resource_id"))
+SEGMENTS = {
+    "id_at_the_limit": "a" * RESOURCE_ID_MAX,
+    "id_over_the_limit": "a" * (RESOURCE_ID_MAX + 1),
+    "path_at_the_limit": "a" * (PATH_MAX - len(TENANTS)),
+    "path_over_the_limit": "a" * (PATH_MAX - len(TENANTS) + 1),
+    "nul": "a%00b",
+    "many_nuls": "%00" * PATH_MAX,
+}
+
+
+@pytest.mark.parametrize("segment", SEGMENTS.values(), ids=SEGMENTS)
+async def test_path_and_resource_id_fit_their_columns(calls, segment):
+    await _send(_build_app(), path=TENANTS + segment)
+    assert calls[0][1]["path"] == (TENANTS + segment)[:PATH_MAX]
+    assert calls[0][1]["resource_id"] == segment[:RESOURCE_ID_MAX]
+
+
 @pytest.mark.integration
 async def test_unreachable_opensearch_leaves_a_row_in_audit_events(dead_opensearch, audit_db):
     assert await setup_opensearch(FastAPI()) is False
@@ -196,3 +215,14 @@ async def test_response_correlation_id_finds_the_row(dead_opensearch, audit_db, 
     query = select(AuditEvent).where(AuditEvent.correlation_id == response.headers["X-Correlation-ID"])
     row = (await audit_db.execute(query)).scalar_one()
     assert (row.path, row.status_code) == ("/v1/tenants", response.status_code)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("segment", SEGMENTS.values(), ids=SEGMENTS)
+async def test_every_path_leaves_a_row(dead_opensearch, audit_db, segment):
+    response = await _send(real_app, path=TENANTS + segment)
+
+    query = select(AuditEvent).where(AuditEvent.correlation_id == response.headers["X-Correlation-ID"])
+    row = (await audit_db.execute(query)).scalar_one()
+    assert (row.path, row.resource_id) == ((TENANTS + segment)[:PATH_MAX], segment[:RESOURCE_ID_MAX])
+    assert (row.status_code, bool(row.row_hash)) == (response.status_code, True)

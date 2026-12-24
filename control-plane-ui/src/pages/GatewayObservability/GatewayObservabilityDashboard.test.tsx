@@ -11,12 +11,12 @@ import { GatewayObservabilityDashboard } from './GatewayObservabilityDashboard';
 
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: vi.fn() }));
 vi.mock('../../services/api', () => ({
-  apiService: { getGatewayAggregatedMetrics: vi.fn(), getBusinessMetrics: vi.fn() },
+  apiService: { getGatewayAggregatedMetrics: vi.fn(), getMetricScalar: vi.fn() },
 }));
 vi.mock(import('react-router-dom'), async (importOriginal) => ({ ...(await importOriginal()) }));
 
 const getGatewayMetrics = vi.mocked(apiService.getGatewayAggregatedMetrics);
-const getBusinessMetrics = vi.mocked(apiService.getBusinessMetrics);
+const getApdex = vi.mocked(apiService.getMetricScalar);
 const mockUseAuth = vi.mocked(useAuth);
 
 const metrics: AggregatedMetrics = {
@@ -41,16 +41,7 @@ const metrics: AggregatedMetrics = {
   },
 };
 
-type BusinessMetrics = Awaited<ReturnType<typeof apiService.getBusinessMetrics>>;
-
-const businessMetrics: BusinessMetrics = {
-  active_tenants: 5,
-  new_tenants_30d: 2,
-  tenant_growth: 40,
-  apdex_score: 0.96,
-  total_tokens: 1000,
-  total_calls: 100,
-};
+const apdex = 0.96;
 
 const dashboard = <GatewayObservabilityDashboard />;
 
@@ -72,7 +63,7 @@ async function advanceRefreshClock(milliseconds: number) {
 
 function expectMetricsRequests(count: number) {
   expect(getGatewayMetrics).toHaveBeenCalledTimes(count);
-  expect(getBusinessMetrics).toHaveBeenCalledTimes(count);
+  expect(getApdex).toHaveBeenCalledTimes(count);
 }
 
 describe('GatewayObservabilityDashboard', () => {
@@ -81,7 +72,7 @@ describe('GatewayObservabilityDashboard', () => {
     vi.resetAllMocks();
     mockUseAuth.mockReturnValue(createAuthMock('cpi-admin'));
     getGatewayMetrics.mockResolvedValue(metrics);
-    getBusinessMetrics.mockResolvedValue(businessMetrics);
+    getApdex.mockResolvedValue(apdex);
   });
 
   afterEach(() => {
@@ -93,10 +84,10 @@ describe('GatewayObservabilityDashboard', () => {
   it('keeps the skeletons visible until both requests settle', async () => {
     const gatewayResponse = Promise.resolve(metrics);
     getGatewayMetrics.mockReturnValueOnce(gatewayResponse);
-    let resolveBusinessMetrics!: (value: BusinessMetrics) => void;
-    getBusinessMetrics.mockReturnValueOnce(
-      new Promise<BusinessMetrics>((resolve) => {
-        resolveBusinessMetrics = resolve;
+    let resolveApdex!: (value: number) => void;
+    getApdex.mockReturnValueOnce(
+      new Promise<number>((resolve) => {
+        resolveApdex = resolve;
       })
     );
 
@@ -109,7 +100,7 @@ describe('GatewayObservabilityDashboard', () => {
     expect(screen.queryByText('No metrics data available')).toBeNull();
 
     await act(async () => {
-      resolveBusinessMetrics(businessMetrics);
+      resolveApdex(apdex);
     });
 
     expect(container.querySelector('div[aria-hidden="true"]')).toBeNull();
@@ -183,7 +174,7 @@ describe('GatewayObservabilityDashboard', () => {
     [0.7, '0.70', 'Fair'],
     [0.69, '0.69', 'Poor'],
   ])('shows APDEX %s as %s (%s)', async (apdex_score, formattedScore, label) => {
-    getBusinessMetrics.mockResolvedValueOnce({ ...businessMetrics, apdex_score });
+    getApdex.mockResolvedValueOnce(apdex_score);
 
     await renderSettledDashboard();
 
@@ -192,9 +183,8 @@ describe('GatewayObservabilityDashboard', () => {
     expect(screen.getByText(label)).toBeVisible();
   });
 
-  // The truthiness check currently discards a valid score of zero.
-  it.fails('shows APDEX 0.00 as Poor', async () => {
-    getBusinessMetrics.mockResolvedValueOnce({ ...businessMetrics, apdex_score: 0 });
+  it('shows APDEX 0.00 as Poor', async () => {
+    getApdex.mockResolvedValueOnce(0);
 
     await renderSettledDashboard();
 
@@ -202,25 +192,40 @@ describe('GatewayObservabilityDashboard', () => {
     expect(screen.getByText('Poor')).toBeVisible();
   });
 
-  it('shows the default APDEX score when the API omits it', async () => {
-    const { apdex_score: _score, ...payload } = businessMetrics;
-    getBusinessMetrics.mockResolvedValueOnce(payload as BusinessMetrics);
+  it('shows APDEX as unavailable when Prometheus has no score', async () => {
+    getApdex.mockResolvedValueOnce(null);
 
     await renderSettledDashboard();
 
-    expect(screen.getByText('0.92')).toBeVisible();
-    expect(screen.getByText('Good')).toBeVisible();
+    expect(getApdex).toHaveBeenCalledWith('slo:apdex:platform_score');
+    const card = screen.getByText('APDEX Score').parentElement!;
+    expect(within(card).getByText('—')).toBeVisible();
+    expect(within(card).getByText('Unavailable')).toBeVisible();
+    expect(screen.queryByText('0.92')).toBeNull();
   });
 
-  it('keeps gateway metrics and uses the default APDEX when business metrics fail', async () => {
-    getBusinessMetrics.mockRejectedValueOnce(new Error('Business metrics unavailable'));
+  it('shows no percentage when there is nothing to measure', async () => {
+    getGatewayMetrics.mockResolvedValueOnce({
+      ...metrics,
+      health: { ...metrics.health, total_gateways: 0, health_percentage: 0 },
+      sync: { ...metrics.sync, total_deployments: 0, sync_percentage: 0 },
+    });
+
+    await renderSettledDashboard();
+
+    expect(screen.getAllByText('Unavailable')).toHaveLength(2);
+    expect(screen.queryByText('0%')).toBeNull();
+  });
+
+  it('keeps gateway metrics and marks APDEX unavailable when its query fails', async () => {
+    getApdex.mockRejectedValueOnce(new Error('Prometheus unavailable'));
 
     await renderSettledDashboard();
 
     expect(screen.getByText('HEALTHY')).toBeVisible();
     expect(within(screen.getByLabelText('Online')).getByText('14')).toBeVisible();
-    expect(screen.getByText('0.92')).toBeVisible();
-    expect(screen.getByText('Good')).toBeVisible();
+    expect(screen.getByText('Unavailable')).toBeVisible();
+    expect(screen.queryByText('0.92')).toBeNull();
     expect(screen.queryByRole('button', { name: '×' })).toBeNull();
     expect(screen.queryByText('No metrics data available')).toBeNull();
   });
@@ -252,7 +257,7 @@ describe('GatewayObservabilityDashboard', () => {
     getGatewayMetrics.mockRejectedValueOnce({
       response: { data: { detail: 'gateway-refresh-marker' } },
     });
-    getBusinessMetrics.mockResolvedValueOnce({ ...businessMetrics, apdex_score: 0.81 });
+    getApdex.mockResolvedValueOnce(0.81);
 
     await act(async () => {
       fireEvent.click(refresh);
@@ -280,7 +285,7 @@ describe('GatewayObservabilityDashboard', () => {
   it('refreshes both metrics and displays their updated values', async () => {
     await renderSettledDashboard();
     getGatewayMetrics.mockResolvedValueOnce({ ...metrics, overall_status: 'critical' });
-    getBusinessMetrics.mockResolvedValueOnce({ ...businessMetrics, apdex_score: 0.81 });
+    getApdex.mockResolvedValueOnce(0.81);
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
@@ -341,7 +346,21 @@ describe('GatewayObservabilityDashboard', () => {
     expectMetricsRequests(3);
   });
 
+  it.each(
+    (['cpi-admin', 'devops', 'tenant-admin', 'viewer'] as const).flatMap((role) =>
+      [false, true].map((enabled) => ({ role, enabled }))
+    )
+  )('links to the expert screen for $role, enabled: $enabled', async ({ role, enabled }) => {
+    vi.spyOn(config.features, 'enableAdvancedScreens', 'get').mockReturnValue(enabled);
+    mockUseAuth.mockReturnValue(createAuthMock(role));
+    await renderSettledDashboard();
+    const count = enabled && (role === 'cpi-admin' || role === 'devops') ? 1 : 0;
+    expect(screen.queryAllByRole('button', { name: 'Grafana Expert' })).toHaveLength(count);
+    expect(screen.queryAllByRole('link', { name: 'Expert Mode' })).toHaveLength(count);
+  });
+
   it('opens the Gateway Overview dashboard from Grafana Expert', async () => {
+    vi.spyOn(config.features, 'enableAdvancedScreens', 'get').mockReturnValue(true);
     const navigate = vi.fn();
     vi.spyOn(router, 'useNavigate').mockReturnValue(navigate);
     await renderSettledDashboard();

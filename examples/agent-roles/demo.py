@@ -149,20 +149,20 @@ def refund(
 def refund_with_evidence(
     mcp: str, key: DpopKey, token: str, amount: int, customer: str,
     *, trace: list, step: str,
-) -> str:
+) -> None:
+    """Record a decision_id when the gateway returns one. The report decides if it is required."""
     args = refund_args(amount, customer)
     status, _, payload = call_with_evidence(mcp, key, token, TOOL, args)
     assert status == 200
     result = payload["result"]
     assert not result.get("isError")
     content = result["content"]
-    assert len(content) == 2
     assert json.loads(content[0]["text"]) == {**args, "status": "simulated"}
-    receipt = content[1]["text"]
-    assert receipt.startswith("decision_id=")
-    decision_id = receipt.split("=", 1)[1]
+    decision_id = None
+    if len(content) > 1:
+        assert len(content) == 2 and content[1]["text"].startswith("decision_id=")
+        decision_id = content[1]["text"].split("=", 1)[1]
     record(trace, step, status, decision_id=decision_id)
-    return decision_id
 
 
 def reject_refund(
@@ -177,15 +177,13 @@ def reject_refund(
 def reject_refund_with_evidence(
     mcp: str, key: DpopKey, token: str, amount: int, customer: str, reason: str,
     *, trace: list, step: str,
-) -> tuple[str, dict]:
+) -> None:
     status, _, payload = call_with_evidence(mcp, key, token, TOOL, refund_args(amount, customer))
     assert status == 200
     error = payload["error"]
     assert error["message"] == reason
     data = error.get("data")
-    assert isinstance(data, dict) and isinstance(data.get("decision_id"), str)
-    record(trace, step, status, error, decision_id=data["decision_id"], evidence=data)
-    return data["decision_id"], data
+    record(trace, step, status, error, decision_id=(data or {}).get("decision_id"), evidence=data)
 
 
 def _bootstrap_parent(gateway: str, key: DpopKey) -> tuple[int, dict]:
@@ -249,12 +247,12 @@ def parent(gateway: str, mode: str = "") -> None:
         )
         refund(mcp, key, token, PARENT_LIMIT, OTHER_CUSTOMER, trace=trace, step="parent_refund")
         if not show_mode:
-            show(f"1/6  Parent · rôle signé {ROLE}, plafond {PARENT_LIMIT} €, {PARENT_LIMIT} € acceptés")
+            show(f"1/6  Parent · signed role {ROLE}, cap {PARENT_LIMIT} EUR, {PARENT_LIMIT} EUR accepted")
 
     status, delegated = _delegate_child(gateway, key, token, child_jwk)
     record(trace, "delegate", status)
     if not show_mode and not preview_mode:
-        show(f"2/6  Délégation · {TOOL}, {DELEGATED_CUSTOMER} uniquement, plafond {CHILD_LIMIT} €")
+        show(f"2/6  Delegation · {TOOL}, {DELEGATED_CUSTOMER} only, cap {CHILD_LIMIT} EUR")
     msg: dict = {"token": delegated["access_token"], "depth": delegated["depth"]}
     if trace is not None:
         msg["trace"], trace = trace, []
@@ -306,10 +304,10 @@ def child(gateway: str, mode: str = "") -> None:
 
     reject_refund(mcp, key, token, 80, DELEGATED_CUSTOMER, policy_denial, trace=trace, step="child_over_limit")
     if not show_mode:
-        show(f"3/6  Refus · 80 € sur {DELEGATED_CUSTOMER}, plafond dépassé")
+        show(f"3/6  Refused · 80 EUR for {DELEGATED_CUSTOMER}, above the cap")
     reject_refund(mcp, key, token, CHILD_LIMIT, OTHER_CUSTOMER, policy_denial, trace=trace, step="child_other_customer")
     if not show_mode:
-        show(f"4/6  Refus · {CHILD_LIMIT} € sur {OTHER_CUSTOMER}, client hors périmètre")
+        show(f"4/6  Refused · {CHILD_LIMIT} EUR for {OTHER_CUSTOMER}, customer out of scope")
 
     view = check_limits(
         mcp, key, token, amount=CHILD_LIMIT, customer=DELEGATED_CUSTOMER,
@@ -318,9 +316,9 @@ def child(gateway: str, mode: str = "") -> None:
     refund(mcp, key, token, CHILD_LIMIT, DELEGATED_CUSTOMER, trace=trace, step="child_refund")
     if not show_mode:
         show(
-            f"5/6  Mes limites · stoa_security, chaîne {view['budgets']['chain_remaining']}, "
-            f"racine {view['budgets']['caller_remaining']}, profondeur {delegated['depth']} "
-            f"avant remboursement de {CHILD_LIMIT} € accepté"
+            f"5/6  My limits · stoa_security, chain {view['budgets']['chain_remaining']}, "
+            f"root caller {view['budgets']['caller_remaining']}, depth {delegated['depth']} "
+            f"before the accepted {CHILD_LIMIT} EUR refund"
         )
     if trace is not None:
         emit({"trace": trace})
@@ -331,7 +329,7 @@ def child(gateway: str, mode: str = "") -> None:
     receive(sys.stdin)
     reject_refund(mcp, key, token, CHILD_LIMIT, DELEGATED_CUSTOMER, "Chain revoked", trace=trace, step="child_revoked_retry")
     if not show_mode:
-        show("6/6  Révocation · nouvel appel de l’enfant refusé")
+        show("6/6  Revocation · new call from the child refused")
     if trace is not None:
         emit({"trace": trace})
 
@@ -381,5 +379,5 @@ if __name__ == "__main__":
             {"parent": parent, "child": child}[role_arg](os.environ["STOA_GATEWAY_URL"], mode=mode_arg)
     except Exception:
         if mode_arg not in {"show", "preview"}:
-            show("ÉCHEC · une étape de la démo MCP n’a pas abouti")
+            show("FAILED · an MCP demo step did not complete")
         sys.exit(1)

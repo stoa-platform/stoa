@@ -299,6 +299,7 @@ def test_tenant_claim_inputs_select_helm_contracts(tmp_path: Path, rel: str) -> 
     (
         ("scripts/ci/tests/test_regression_gateway_chart_capabilities.py", ("helm",)),
         ("stoa-gateway/Dockerfile", ("stoa-gateway", "helm")),
+        ("stoa-gateway/policies/default.rego", ("stoa-gateway", "helm")),
         (".github/workflows/reusable-docker-ghcr.yml", ("helm", "gate-contract")),
         (".github/workflows/stoa-gateway-ci.yml", ("stoa-gateway", "helm", "gate-contract")),
     ),
@@ -687,3 +688,31 @@ def test_r_trig_forbidden_trigger_fails(tmp_path: Path, trigger: str) -> None:
     )
     assert forbidden_triggers(tmp_path) == [f".github/workflows/bad.yml:{trigger}"]
 
+
+COMPANION_SCOPE = "stoa-gateway-companion"
+
+
+def test_companion_image_cache_is_written_only_from_main() -> None:
+    """Pull requests, forks included, and merge groups only read the layer cache."""
+    path = ROOT / ".github" / "workflows" / "stoa-gateway-ci.yml"
+    job = _load_workflow(path.read_text(encoding="utf-8"))["jobs"]["companion-image"]
+    assert job["permissions"] == {"contents": "read"}
+
+    builds = [s["with"] for s in job["steps"] if "docker/build-push-action@" in s.get("uses", "")]
+    assert len(builds) == 1
+    assert builds[0]["push"] is False
+    assert builds[0]["cache-from"] == f"type=gha,scope={COMPANION_SCOPE}"
+    assert builds[0]["cache-to"] == (
+        "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+        f"'type=gha,mode=max,scope={COMPANION_SCOPE},ignore-error=true' || '' }}}}"
+    )
+
+
+def test_companion_image_cache_scope_is_not_shared() -> None:
+    """A second writer on the same scope would overwrite the companion layers."""
+    users = {
+        path.name
+        for path in (ROOT / ".github" / "workflows").glob("*.y*ml")
+        if f"scope={COMPANION_SCOPE}" in path.read_text(encoding="utf-8")
+    }
+    assert users == {"stoa-gateway-ci.yml"}

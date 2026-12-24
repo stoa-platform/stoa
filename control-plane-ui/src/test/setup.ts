@@ -15,6 +15,7 @@ i18n.use(initReactI18next).init({
     en: {
       common: {
         a11y: {
+          mainNavigation: 'Main navigation',
           skipToMain: 'Skip to main content',
         },
         nav: {
@@ -50,6 +51,8 @@ i18n.use(initReactI18next).init({
           errorSnapshots: 'Error Snapshots',
           executions: 'Executions',
           observability: 'Observability',
+          gateways: 'Gateways',
+          gatewaysOverview: 'Gateway overview',
           gatewayHealth: 'Gateway Health',
           liveCalls: 'Live Calls',
           securityGuardrails: 'Security & Guardrails',
@@ -116,6 +119,7 @@ i18n.use(initReactI18next).init({
           title: 'Dashboard',
           welcome: 'Welcome to STOA Control Plane',
           hello: 'Hello, {{name}}!',
+          metricsUnavailable: 'Metrics unavailable: no data received from Prometheus.',
           quickActions: {
             apis: 'APIs',
             apisDesc: 'Manage API definitions and deployments',
@@ -167,10 +171,16 @@ i18n.use(initReactI18next).init({
           connected: 'Connected',
           disconnected: 'Disconnected',
           unknown: 'Unknown',
+          unavailable: 'Unavailable',
           active: 'Active',
           suspended: 'Suspended',
           pending: 'Pending',
           blocked: 'Blocked',
+        },
+        screenNotAvailable: {
+          title: 'Screen not available',
+          description: 'This screen is not part of this console, or the address is incorrect.',
+          backToDashboard: 'Back to the dashboard',
         },
         login: {
           invitationOnly: 'Access is by invitation only. Ask an administrator for access.',

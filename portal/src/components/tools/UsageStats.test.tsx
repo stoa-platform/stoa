@@ -12,13 +12,17 @@ describe('UsageStats', () => {
   });
 
   it.each([
-    { scenario: 'stats are omitted', stats: undefined },
-    { scenario: 'the monthly count is omitted', stats: {} },
-    { scenario: 'the monthly count is zero', stats: { callsThisMonth: 0 } },
-  ])('shows the empty state when $scenario', ({ stats }) => {
+    { scenario: 'stats are omitted', stats: undefined, text: 'Usage statistics unavailable' },
+    { scenario: 'the count is omitted', stats: {}, text: 'Usage statistics unavailable' },
+    {
+      scenario: 'the monthly count is zero',
+      stats: { callsThisMonth: 0 },
+      text: 'No usage data available yet',
+    },
+  ])('shows "$text" when $scenario', ({ stats, text }) => {
     renderWithProviders(<UsageStats stats={stats} />);
 
-    expect(screen.getByText('No usage data available yet')).toBeInTheDocument();
+    expect(screen.getByText(text)).toBeInTheDocument();
     expect(screen.queryByText('Calls this month')).not.toBeInTheDocument();
   });
 
@@ -55,11 +59,11 @@ describe('UsageStats', () => {
     expect(screen.getByText(expected)).toBeInTheDocument();
   });
 
-  it('shows Never when the last call timestamp is missing', () => {
+  it('shows a dash when the last call timestamp is missing', () => {
     renderWithProviders(<UsageStats stats={{ callsThisMonth: 1 }} />);
 
     expect(screen.getByText('Last called')).toBeInTheDocument();
-    expect(screen.getByText('Never')).toBeInTheDocument();
+    expect(screen.getByText('—')).toBeInTheDocument();
   });
 
   it('shows the last call as a relative time', () => {

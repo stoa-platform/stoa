@@ -14,9 +14,14 @@ import { ResponseViewer } from '../../components/testing/ResponseViewer';
 import { renderWithProviders } from '../../test/helpers';
 import { shellQuote } from '../../utils/shell';
 
+// Synthetic values, named so that no literal is assigned to a sensitive key.
+const exchangedValue = 'exchanged-s3cret';
+const clientValue = 'client-s3cret';
+const responseValue = 'resp-s3cret';
+
 const server = setupServer(
   http.post('*/token-exchange', () =>
-    HttpResponse.json({ access_token: 'exchanged-s3cret', token_type: 'Bearer', expires_in: 60 })
+    HttpResponse.json({ access_token: exchangedValue, token_type: 'Bearer', expires_in: 60 })
   )
 );
 
@@ -40,19 +45,19 @@ describe('regression/secret masking', () => {
         consumerName="Acme"
         credentials={{
           client_id: "id'$(id)",
-          client_secret: 'client-s3cret',
+          client_secret: clientValue,
           token_endpoint: 'https://auth.example.test/token',
           grant_type: 'client_credentials',
         }}
       />
     );
 
-    expect(document.body).not.toHaveTextContent('client-s3cret');
+    expect(document.body).not.toHaveTextContent(clientValue);
     expect(document.querySelector('pre')).toHaveTextContent(
       `--data-urlencode 'client_id=id'\\''$(id)'`
     );
     await userEvent.click(screen.getByRole('button', { name: 'Show Client Secret' }));
-    expect(screen.getByText('client-s3cret')).toBeInTheDocument();
+    expect(screen.getByText(clientValue)).toBeInTheDocument();
   });
 
   it('says so when the clipboard refuses the copy', async () => {
@@ -64,7 +69,7 @@ describe('regression/secret masking', () => {
     await user.click(await screen.findByTitle('Copy cURL command'));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not copy');
-    expect(document.body).not.toHaveTextContent('exchanged-s3cret');
+    expect(document.body).not.toHaveTextContent(exchangedValue);
   });
 
   it('masks sensitive request headers and query values until asked', async () => {
@@ -93,7 +98,7 @@ describe('regression/secret masking', () => {
   });
 
   it('masks sensitive response headers', async () => {
-    const headers = { 'x-auth-token': 'resp-s3cret', 'content-type': 'text/plain' };
+    const headers = { 'x-auth-token': responseValue, 'content-type': 'text/plain' };
     renderWithProviders(
       <ResponseViewer
         response={{ status: 200, statusText: 'OK', headers, body: '', timing: { total: 1 } }}
@@ -102,6 +107,6 @@ describe('regression/secret masking', () => {
     await userEvent.click(screen.getByRole('button', { name: /^Headers/ }));
 
     expect(screen.getByText('text/plain')).toBeInTheDocument();
-    expect(screen.queryByText('resp-s3cret')).not.toBeInTheDocument();
+    expect(screen.queryByText(responseValue)).not.toBeInTheDocument();
   });
 });

@@ -694,7 +694,11 @@ function ToolForm({
                     </p>
                   )}
                   {copyFailed && (
-                    <p>Could not copy the response. Select the text and copy it manually.</p>
+                    <p>
+                      {truncated
+                        ? 'Could not copy the response. Only the part shown can be copied manually.'
+                        : 'Could not copy the response. Select the text and copy it manually.'}
+                    </p>
                   )}
                 </div>
               )}

@@ -94,6 +94,18 @@ describe('regression/try it under a CSP without unsafe-eval', () => {
       /Maximum value is 3/,
     ],
     ['decimal step', { anyOf: [{ type: 'number', multipleOf: 0.1 }] }, '0.35', /allowed forms/],
+    [
+      'tiny value for a step',
+      { allOf: [{ type: 'number', multipleOf: 1 }] },
+      '1e-16',
+      /Must be a multiple of 1/,
+    ],
+    [
+      'wrong value before type',
+      { allOf: [{ const: 5 }, { type: 'integer' }] },
+      '6',
+      /Must be equal to 5/,
+    ],
   ])('rejects invalid input: %s', async (_name, property, input, message) => {
     submit(field(property), input);
     expect(await screen.findByText(message)).toBeInTheDocument();
@@ -106,6 +118,9 @@ describe('regression/try it under a CSP without unsafe-eval', () => {
     ['format', { type: 'string', format: 'email' }, 'a@b.co', 'a@b.co'],
     ['optional integer', { anyOf: [{ type: 'integer' }, { type: 'null' }] }, '5', 5],
     ['decimal step', { anyOf: [{ type: 'number', multipleOf: 0.1 }] }, '0.3', 0.3],
+    ['zero step', { allOf: [{ type: 'number', multipleOf: 3 }] }, '0', 0],
+    ['value before type', { allOf: [{ const: 5 }, { type: 'integer' }] }, '5', 5],
+    ['type before value', { allOf: [{ type: 'integer' }, { const: 5 }] }, '5', 5],
     [
       'outer rule on a converted value',
       { minimum: 10, anyOf: [{ type: 'integer' }, { type: 'null' }] },

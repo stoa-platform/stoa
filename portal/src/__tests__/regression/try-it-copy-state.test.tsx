@@ -93,5 +93,7 @@ describe('regression/try it copy state', () => {
 
     expect(await screen.findByText(/Could not copy/)).toBeInTheDocument();
     expect(screen.getByText(/first 100,000 characters/)).toBeInTheDocument();
+    expect(screen.getByText(/Only the part shown/)).toBeInTheDocument();
+    expect(screen.queryByText(/Select the text/)).not.toBeInTheDocument();
   });
 });

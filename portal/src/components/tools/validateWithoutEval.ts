@@ -94,7 +94,7 @@ function isSchemaList(value: unknown, formats: Formats): boolean {
 function isMultiple(value: number, step: number): boolean {
   const ratio = value / step;
   const gap = Math.abs(ratio - Math.round(ratio));
-  return gap <= Number.EPSILON * Math.max(1, Math.abs(ratio)) * 2;
+  return gap <= Number.EPSILON * Math.abs(ratio) * 2;
 }
 
 function isEqual(a: unknown, b: unknown): boolean {
@@ -250,9 +250,10 @@ function check(schema: unknown, input: unknown, formats: Formats, coercing: bool
 /** Returns the data with form text converted to the declared types, and one message per field. */
 export function validateWithoutEval(schema: unknown, data: Json, formats: Formats) {
   if (!isSchema(schema, formats)) throw new Error('Invalid schema');
-  let result = check(schema, data, formats, true);
-  // A nested form can convert a value after the outer rules have read it as text
-  if (result.errors.length === 0) result = check(schema, result.value, formats, false);
+  // Convert first, then judge only the values that are sent: a rule may be read before the
+  // one that gives the type, and the order of the rules must not matter
+  const converted = check(schema, data, formats, true).value;
+  const result = check(schema, converted, formats, false);
   const fieldErrors: Record<string, string> = {};
   for (const { path, message } of result.errors) {
     const [field = '', ...rest] = path;

@@ -53,11 +53,24 @@ describe('regression/try it tool change', () => {
   });
 
   it('aborts the HTTP request with the signal', async () => {
-    server.use(http.post('*/mcp/v1/tools/invoke', () => new Promise<never>(() => undefined)));
+    let received: () => void;
+    const started = new Promise<void>((resolve) => (received = resolve));
+    const abortRequest = vi.spyOn(XMLHttpRequest.prototype, 'abort');
+    server.use(
+      http.post('*/mcp/v1/tools/invoke', () => {
+        received();
+        return new Promise<never>(() => undefined);
+      })
+    );
     const controller = new AbortController();
     const answer = toolsService.invokeTool('weather', {}, controller.signal);
+    const outcome = expect(answer).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    await started;
+    expect(abortRequest).not.toHaveBeenCalled();
     controller.abort();
 
-    await expect(answer).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    await outcome;
+    expect(abortRequest).toHaveBeenCalledOnce();
+    abortRequest.mockRestore();
   });
 });

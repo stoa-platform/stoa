@@ -31,6 +31,14 @@ def _prometheus_timestamp(value: datetime) -> str:
     return str(value.timestamp())
 
 
+def _result_data(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return the data of a successful answer. One without a result list is a failure, not an empty result."""
+    data = payload.get("data")
+    if not isinstance(data, dict) or not isinstance(data.get("result"), list):
+        raise ValueError("Prometheus answered without a result")
+    return data
+
+
 class PrometheusClient:
     """Service for Prometheus PromQL queries."""
 
@@ -85,7 +93,7 @@ class PrometheusClient:
                 response.raise_for_status()
                 data = response.json()
                 if data.get("status") == "success":
-                    return cast(dict[str, Any], data.get("data", {}))
+                    return _result_data(data)
                 logger.warning(f"Prometheus query failed: {data}")
                 return None
         except httpx.TimeoutException:
@@ -128,7 +136,7 @@ class PrometheusClient:
                 response.raise_for_status()
                 data = response.json()
                 if data.get("status") == "success":
-                    return cast(dict[str, Any], data.get("data", {}))
+                    return _result_data(data)
                 return None
         except Exception as e:
             logger.warning(f"Prometheus range query error: {e}")
@@ -169,7 +177,7 @@ class PrometheusClient:
         )
         query = self._sum_increase_query(MCP_TOOL_CALLS_METRIC, label_sets, time_range)
         result = await self._require(self.query(query))
-        return self._extract_scalar(result, default=0)
+        return self._extract_count(result)
 
     async def get_success_count(
         self,
@@ -186,7 +194,7 @@ class PrometheusClient:
         )
         query = self._sum_increase_query(MCP_TOOL_CALLS_METRIC, label_sets, time_range)
         result = await self._require(self.query(query))
-        return self._extract_scalar(result, default=0)
+        return self._extract_count(result)
 
     async def get_error_count(
         self,
@@ -203,7 +211,7 @@ class PrometheusClient:
         )
         query = self._sum_increase_query(MCP_TOOL_CALLS_METRIC, label_sets, time_range)
         result = await self._require(self.query(query))
-        return self._extract_scalar(result, default=0)
+        return self._extract_count(result)
 
     async def get_avg_latency_ms(
         self,
@@ -271,7 +279,11 @@ class PrometheusClient:
             .replace("  ", " ")
         )
         result = await self._require(self.query(query))
-        return self._extract_tool_stats(result)
+        self._require_type(result, "vector")
+        tools = self._extract_tool_stats(result)
+        if result["result"] and not tools:
+            raise ConnectionError("Prometheus answered without a usable tool count")
+        return tools
 
     async def get_daily_calls(self, user_id: str, tenant_id: str, days: int = 7) -> list[dict[str, Any]]:
         """Get daily call counts for the last N days."""
@@ -285,6 +297,9 @@ class PrometheusClient:
         query = self._sum_increase_query(MCP_TOOL_CALLS_METRIC, label_sets, "1d")
 
         result = await self._require(self.query_range(query, start, end, step="1d"))
+        self._require_type(result, "matrix")
+        if result["result"] and not self._has_usable_point(result["result"]):
+            raise ConnectionError("Prometheus answered without a usable daily count")
         return self._extract_daily_stats(result)
 
     async def get_tool_success_rate(self, tool_id: str, user_id: str, tenant_id: str, time_range: str = "30d") -> float:
@@ -567,6 +582,25 @@ class PrometheusClient:
             ]
         )
 
+    def _extract_count(self, result: dict[str, Any]) -> int:
+        """Return a count: 0 without any series, and an error when the answer has no usable value."""
+        self._require_type(result, "vector")
+        samples = result["result"]
+        if not samples:
+            return 0
+        try:
+            value = float(samples[0]["value"][1])
+        except (IndexError, KeyError, TypeError, ValueError):
+            value = math.nan
+        if not math.isfinite(value) or value < 0:
+            raise ConnectionError("Prometheus answered without a usable count")
+        return int(value)
+
+    def _require_type(self, result: dict[str, Any], expected: str) -> None:
+        """Refuse another result type: even empty, it does not mean "no calls"."""
+        if result.get("resultType") != expected:
+            raise ConnectionError(f"Prometheus did not answer with a {expected}")
+
     def _extract_scalar(self, result: dict | None, default: int = 0) -> int:
         """Extract scalar value from Prometheus result."""
         if not result:
@@ -667,26 +701,35 @@ class PrometheusClient:
         entries.sort(key=lambda x: x["cost_usd"], reverse=True)
         return entries
 
+    def _has_usable_point(self, series: list[Any]) -> bool:
+        """Tell whether at least one point of a range answer has a finite value."""
+        for item in series:
+            points = item.get("values") if isinstance(item, dict) else None
+            for point in points if isinstance(points, list) else []:
+                try:
+                    timestamp, value = point
+                    if math.isfinite(float(timestamp)) and math.isfinite(float(value)):
+                        return True
+                except (TypeError, ValueError):
+                    continue
+        return False
+
     def _extract_daily_stats(self, result: dict | None) -> list[dict[str, Any]]:
         """Extract daily statistics from Prometheus range result."""
         if not result:
             return []
         daily = []
-        try:
-            for item in result.get("result", []):
-                for timestamp, value in item.get("values", []):
+        for item in result.get("result", []):
+            points = item.get("values") if isinstance(item, dict) else None
+            for point in points if isinstance(points, list) else []:
+                try:
+                    timestamp, value = point
                     date = datetime.utcfromtimestamp(timestamp).strftime("%Y-%m-%d")
                     raw_value = float(value)
-                    if not math.isfinite(raw_value):
-                        raw_value = 0
-                    daily.append(
-                        {
-                            "date": date,
-                            "calls": int(raw_value),
-                        }
-                    )
-        except Exception as e:
-            logger.warning(f"Error extracting daily stats: {e}")
+                except (TypeError, ValueError, OverflowError, OSError):
+                    logger.debug("Skipping malformed daily point")
+                    continue
+                daily.append({"date": date, "calls": int(raw_value) if math.isfinite(raw_value) else 0})
         return daily
 
 

@@ -51,9 +51,9 @@ This directory contains operational procedures for incident management on the ST
 
 | Runbook | Reason | Replacement |
 |---------|--------|-------------|
-| [Vault Sealed](../archive/vault-sealed.md) | Vault decommissioned Feb 2026 | See [Secrets Management](#secrets-management) |
-| [Vault Restore](../archive/vault-restore.md) | Vault decommissioned Feb 2026 | See [Secrets Management](#secrets-management) |
-| [Vault Emergency Unseal](../archive/vault-emergency-unseal.md) | Vault decommissioned Feb 2026 | See [Secrets Management](#secrets-management) |
+| Vault Sealed | Vault decommissioned Feb 2026 | See [Secrets Management](#secrets-management) |
+| Vault Restore | Vault decommissioned Feb 2026 | See [Secrets Management](#secrets-management) |
+| Vault Emergency Unseal | Vault decommissioned Feb 2026 | See [Secrets Management](#secrets-management) |
 
 ---
 

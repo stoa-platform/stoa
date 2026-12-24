@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -20,6 +20,8 @@ const SEGMENT_EXT: &str = "seg";
 pub struct SpoolConfig {
     pub dir: PathBuf,
     pub capacity_bytes: u64,
+    /// Bytes one tenant may hold, so that it cannot use up the spool for the others.
+    pub tenant_capacity_bytes: u64,
     pub segment_bytes: u64,
     pub high_water_pct: u8,
 }
@@ -45,6 +47,7 @@ pub struct AuditSpool {
 struct SpoolState {
     records: Vec<StoredRecord>,
     segments: BTreeMap<u64, SegmentState>,
+    tenant_bytes: HashMap<Uuid, u64>,
     // Keep the highest assigned ID even after compaction so stale cursors stay invalid.
     last_segment_id: u64,
     bytes_on_disk: u64,
@@ -99,6 +102,13 @@ impl AuditSpool {
                 "audit spool capacity exhausted".into(),
             ));
         }
+        let tenant_id = event.tenant_id;
+        let tenant_bytes = state.tenant_bytes.get(&tenant_id).copied().unwrap_or(0);
+        if tenant_bytes.saturating_add(line_len) > self.config.tenant_capacity_bytes {
+            return Err(SpoolError::GapDeclared(format!(
+                "audit spool share of tenant {tenant_id} exhausted"
+            )));
+        }
         let mut segment_id = state.last_segment_id;
         if state.segments.get(&segment_id).is_none_or(|segment| {
             segment.bytes > 0 && segment.bytes.saturating_add(line_len) > self.config.segment_bytes
@@ -126,6 +136,7 @@ impl AuditSpool {
         segment.bytes = segment.bytes.saturating_add(line_len);
         segment.event_count += 1;
         state.bytes_on_disk = state.bytes_on_disk.saturating_add(line_len);
+        *state.tenant_bytes.entry(tenant_id).or_default() += line_len;
         state.records.push(StoredRecord {
             cursor,
             event,
@@ -215,6 +226,7 @@ fn recover(dir: &Path) -> Result<SpoolState, SpoolError> {
             segment.event_count += 1;
             segment.bytes = segment.bytes.saturating_add(bytes);
             state.bytes_on_disk = state.bytes_on_disk.saturating_add(bytes);
+            *state.tenant_bytes.entry(event.tenant_id).or_default() += bytes;
             state.records.push(StoredRecord {
                 cursor,
                 event,
@@ -288,16 +300,23 @@ fn compact_acked_segments(dir: &Path, state: &mut SpoolState) -> Result<(), Spoo
         fs::remove_file(segment_path(dir, segment_id))
             .map_err(|err| SpoolError::GapDeclared(format!("remove acked segment: {err}")))?;
         state.segments.remove(&segment_id);
-        let removed_bytes = state
-            .records
-            .iter()
-            .filter(|record| record.cursor.segment_id == segment_id)
-            .map(|record| record.bytes)
-            .sum::<u64>();
-        state
-            .records
-            .retain(|record| record.cursor.segment_id != segment_id);
-        state.bytes_on_disk = state.bytes_on_disk.saturating_sub(removed_bytes);
+        let SpoolState {
+            records,
+            tenant_bytes,
+            bytes_on_disk,
+            ..
+        } = state;
+        records.retain(|record| {
+            if record.cursor.segment_id != segment_id {
+                return true;
+            }
+            *bytes_on_disk = bytes_on_disk.saturating_sub(record.bytes);
+            if let Some(bytes) = tenant_bytes.get_mut(&record.event.tenant_id) {
+                *bytes = bytes.saturating_sub(record.bytes);
+            }
+            false
+        });
+        tenant_bytes.retain(|_, bytes| *bytes > 0);
     }
     Ok(())
 }
@@ -327,6 +346,7 @@ mod tests {
         SpoolConfig {
             dir,
             capacity_bytes: 4096,
+            tenant_capacity_bytes: 4096,
             segment_bytes: 4096,
             high_water_pct: 80,
         }
@@ -466,6 +486,35 @@ mod tests {
             Err(SpoolError::GapDeclared(_))
         ));
         assert_eq!(spool.depth(), 0);
+    }
+
+    #[test]
+    fn a_tenant_share_is_kept_across_restarts_and_freed_when_events_are_sent() {
+        let dir = tempdir().unwrap();
+        let cfg = SpoolConfig {
+            tenant_capacity_bytes: 1000,
+            ..config(dir.path().into())
+        };
+        let for_tenant = |tenant, i| AuditEvent {
+            tenant_id: Uuid::from_u128(tenant),
+            ..event(i)
+        };
+        let spool = AuditSpool::open(cfg.clone()).unwrap();
+        spool.append(for_tenant(1, 1)).unwrap();
+        let Err(SpoolError::GapDeclared(gap)) = spool.append(for_tenant(1, 2)) else {
+            panic!("the tenant share is full");
+        };
+        assert!(gap.contains(&Uuid::from_u128(1).to_string()), "{gap}");
+        spool.append(for_tenant(2, 3)).unwrap();
+        drop(spool);
+
+        let spool = AuditSpool::open(cfg).unwrap();
+        assert!(spool.append(for_tenant(1, 4)).is_err());
+        for (cursor, _) in spool.drain_oldest(10) {
+            spool.ack(cursor).unwrap();
+        }
+        assert!(spool.state.lock().tenant_bytes.is_empty());
+        spool.append(for_tenant(1, 5)).unwrap();
     }
 
     #[test]

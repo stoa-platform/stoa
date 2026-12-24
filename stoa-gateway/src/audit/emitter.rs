@@ -142,6 +142,7 @@ mod tests {
         let spool = AuditSpool::open(SpoolConfig {
             dir: dir.path().into(),
             capacity_bytes: 65_536,
+            tenant_capacity_bytes: 65_536,
             segment_bytes: 4096,
             high_water_pct: 80,
         })

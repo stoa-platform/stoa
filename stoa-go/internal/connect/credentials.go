@@ -2,6 +2,7 @@ package connect
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"time"
@@ -43,16 +44,15 @@ func (a *Agent) RunCredentialSync(ctx context.Context, vc *VaultClient, adapter 
 	defer span.End()
 
 	// 1. Check token health and renew if needed
-	ttl := vc.TokenTTL(ctx)
-	if ttl > 0 && ttl < 300 { // Renew if < 5 min remaining
-		if err := vc.RenewToken(ctx); err != nil {
-			log.Printf("credential-sync: vault token renewal warning: %v", err)
-		}
+	if err := vc.KeepTokenAlive(ctx); err != nil {
+		log.Printf("credential-sync: vault token renewal warning: %v", err)
 	}
 
 	// 2. Fetch credentials from Vault
 	creds, err := vc.ReadCredentials(ctx, tenantID)
-	if err != nil {
+	if errors.Is(err, errUnreadableEntries) {
+		log.Printf("credential-sync: %v", err) // the readable ones are still injected
+	} else if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "vault read failed")
 		log.Printf("credential-sync: vault read error: %v", err)

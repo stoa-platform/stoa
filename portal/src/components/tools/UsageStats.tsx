@@ -99,17 +99,7 @@ function formatRelativeTime(dateString: string): string {
 }
 
 export function UsageStats({ stats, className = '' }: UsageStatsProps) {
-  // Default/demo stats if not provided
-  const displayStats = stats || {
-    callsThisMonth: 0,
-    callsToday: 0,
-    avgLatencyMs: 0,
-    successRate: 0,
-    lastCalledAt: undefined,
-    errorCount: 0,
-  };
-
-  const hasStats = (displayStats.callsThisMonth ?? 0) > 0;
+  const callsThisMonth = stats?.callsThisMonth;
 
   return (
     <div
@@ -122,7 +112,11 @@ export function UsageStats({ stats, className = '' }: UsageStatsProps) {
         </span>
       </div>
 
-      {!hasStats ? (
+      {!stats || callsThisMonth == null ? (
+        <p className="text-center py-8 text-sm text-neutral-500 dark:text-neutral-400">
+          Usage statistics unavailable
+        </p>
+      ) : callsThisMonth === 0 ? (
         <div className="text-center py-8">
           <Activity className="h-12 w-12 text-neutral-300 dark:text-neutral-600 mx-auto mb-3" />
           <p className="text-neutral-500 dark:text-neutral-400 text-sm">
@@ -139,9 +133,9 @@ export function UsageStats({ stats, className = '' }: UsageStatsProps) {
             icon={BarChart3}
             iconColor="bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400"
             label="Calls this month"
-            value={formatNumber(displayStats.callsThisMonth || 0)}
-            subtext={displayStats.callsToday ? `${displayStats.callsToday} today` : undefined}
-            trend={displayStats.trend}
+            value={formatNumber(callsThisMonth)}
+            subtext={stats.callsToday ? `${stats.callsToday} today` : undefined}
+            trend={stats.trend}
           />
 
           {/* Average Latency */}
@@ -149,29 +143,23 @@ export function UsageStats({ stats, className = '' }: UsageStatsProps) {
             icon={Clock}
             iconColor="bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400"
             label="Avg. latency"
-            value={
-              displayStats.avgLatencyMs != null ? formatLatency(displayStats.avgLatencyMs) : '-'
-            }
+            value={stats.avgLatencyMs != null ? formatLatency(stats.avgLatencyMs) : '-'}
             subtext="p50 response time"
           />
 
           {/* Success Rate */}
           <StatCard
-            icon={
-              displayStats.successRate && displayStats.successRate >= 99 ? CheckCircle : Activity
-            }
+            icon={stats.successRate && stats.successRate >= 99 ? CheckCircle : Activity}
             iconColor={
-              displayStats.successRate && displayStats.successRate >= 99
+              stats.successRate && stats.successRate >= 99
                 ? 'bg-green-100 dark:bg-green-900/30 text-green-600 dark:text-green-400'
-                : displayStats.successRate && displayStats.successRate >= 95
+                : stats.successRate && stats.successRate >= 95
                   ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400'
                   : 'bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400'
             }
             label="Success rate"
-            value={
-              displayStats.successRate != null ? `${displayStats.successRate.toFixed(1)}%` : '-'
-            }
-            subtext={displayStats.errorCount ? `${displayStats.errorCount} errors` : undefined}
+            value={stats.successRate != null ? `${stats.successRate.toFixed(1)}%` : '-'}
+            subtext={stats.errorCount ? `${stats.errorCount} errors` : undefined}
           />
 
           {/* Last Called */}
@@ -179,41 +167,8 @@ export function UsageStats({ stats, className = '' }: UsageStatsProps) {
             icon={Calendar}
             iconColor="bg-purple-100 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400"
             label="Last called"
-            value={
-              displayStats.lastCalledAt ? formatRelativeTime(displayStats.lastCalledAt) : 'Never'
-            }
+            value={stats.lastCalledAt ? formatRelativeTime(stats.lastCalledAt) : '—'}
           />
-        </div>
-      )}
-
-      {/* Usage Trend Graph Placeholder */}
-      {hasStats && (
-        <div className="mt-6 pt-4 border-t border-neutral-200 dark:border-neutral-700">
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-sm font-medium text-neutral-700 dark:text-neutral-300">
-              Daily usage (last 7 days)
-            </span>
-          </div>
-          <div className="h-20 bg-neutral-50 dark:bg-neutral-900 rounded-lg flex items-end justify-around px-4 py-2">
-            {/* Simple bar chart visualization */}
-            {[40, 65, 45, 80, 55, 70, 90].map((height, idx) => (
-              <div
-                key={idx}
-                className="w-8 bg-primary-200 hover:bg-primary-400 rounded-t transition-colors cursor-pointer"
-                style={{ height: `${height}%` }}
-                title={`Day ${idx + 1}`}
-              />
-            ))}
-          </div>
-          <div className="flex justify-between mt-2 text-xs text-muted">
-            <span>Mon</span>
-            <span>Tue</span>
-            <span>Wed</span>
-            <span>Thu</span>
-            <span>Fri</span>
-            <span>Sat</span>
-            <span>Sun</span>
-          </div>
         </div>
       )}
     </div>

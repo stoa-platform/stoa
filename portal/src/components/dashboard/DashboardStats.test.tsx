@@ -21,10 +21,10 @@ describe('DashboardStats', () => {
     }
   });
 
-  it('shows zero on each card when stats are null', () => {
+  it('shows a dash on each card when stats are null', () => {
     renderWithProviders(<DashboardStats stats={null} />);
 
-    expect(screen.getAllByText('0')).toHaveLength(cards.length);
+    expect(screen.getAllByText('—')).toHaveLength(cards.length);
   });
 
   it('shows three skeleton cards and hides stat values while loading', () => {

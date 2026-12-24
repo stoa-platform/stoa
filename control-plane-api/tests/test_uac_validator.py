@@ -1,12 +1,14 @@
 """Tests for UAC v1.0 JSON Schema validation and semantic checks."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 from src.services.uac_validator import (
     UacValidationResult,
+    is_reserved_tool_name,
     validate_uac_contract,
     validate_uac_contract_strict,
 )
@@ -320,8 +322,59 @@ def _endpoint_llm(**overrides: object) -> dict:
     return llm
 
 
+RESERVED_TOOL_NAMES = (
+    "stoa_platform_health",
+    "stoa_tools",
+    "stoa_tenants",
+    "stoa_catalog",
+    "stoa_api_spec",
+    "stoa_subscription",
+    "stoa_cache_load",
+    "stoa_cache_get",
+    "stoa_cache_invalidate",
+    "stoa_create_api",
+    "stoa_platform_info",
+    "stoa_metrics",
+    "stoa_logs",
+    "stoa_alerts",
+    "stoa_uac",
+    "stoa_security",
+)
+
+
 class TestEndpointLlmValidation:
     """Strict V1 validation for optional endpoint.llm metadata."""
+
+    @pytest.mark.parametrize("name", RESERVED_TOOL_NAMES)
+    def test_reserved_tool_name_rejected(self, name: str) -> None:
+        doc = _minimal_contract()
+        doc["endpoints"][0]["llm"] = _endpoint_llm(tool_name=name)
+        result = validate_uac_contract(doc)
+        assert not result.valid
+        assert result.errors == [f"endpoints[0].llm.tool_name '{name}' is reserved"]
+
+    @pytest.mark.parametrize(
+        "name",
+        ["stoa_custom", "stoa_", "STOA_custom", "Stoa_Tools", " stoa_custom", "\tstoa_custom", "stoa _custom"],
+    )
+    def test_whole_stoa_prefix_rejected(self, name: str) -> None:
+        doc = _minimal_contract()
+        doc["endpoints"][0]["llm"] = _endpoint_llm(tool_name=name)
+        assert validate_uac_contract_strict(doc) == [f"endpoints[0].llm.tool_name '{name}' is reserved"]
+
+    @pytest.mark.parametrize("name", ["stoa", "stoa-custom", "stoacustom", "my_stoa_tool", "list_orders"])
+    def test_names_outside_the_prefix_allowed(self, name: str) -> None:
+        doc = _minimal_contract()
+        doc["endpoints"][0]["llm"] = _endpoint_llm(tool_name=name)
+        assert validate_uac_contract_strict(doc) == []
+
+    def test_every_gateway_platform_tool_is_reserved(self) -> None:
+        """The gateway source is the reference: a new platform tool must be covered here."""
+        tools = Path(__file__).resolve().parents[2] / "stoa-gateway/src/mcp/tools"
+        source = "".join(path.read_text(encoding="utf-8") for path in sorted(tools.glob("*.rs")))
+        names = set(re.findall(r'"(stoa_[a-z_]+)"', source))
+        assert set(RESERVED_TOOL_NAMES) <= names
+        assert all(is_reserved_tool_name(name) for name in names)
 
     def test_legacy_endpoint_without_llm_still_valid(self) -> None:
         result = validate_uac_contract(_minimal_contract())
@@ -437,6 +490,12 @@ class TestEndpointLlmValidation:
 
 class TestStrictWrapper:
     """Test the flat error list wrapper."""
+
+    @pytest.mark.parametrize("name", RESERVED_TOOL_NAMES)
+    def test_strict_rejects_reserved_tool_name(self, name: str) -> None:
+        doc = _minimal_contract()
+        doc["endpoints"].append({**doc["endpoints"][0], "path": "/orders", "llm": _endpoint_llm(tool_name=name)})
+        assert validate_uac_contract_strict(doc) == [f"endpoints[1].llm.tool_name '{name}' is reserved"]
 
     def test_strict_returns_empty_for_valid(self) -> None:
         errors = validate_uac_contract_strict(_minimal_contract())

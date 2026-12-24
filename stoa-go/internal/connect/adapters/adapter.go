@@ -53,6 +53,7 @@ type Credential struct {
 	AuthType   string `json:"auth_type"` // key-auth, oauth2, basic-auth
 	Key        string `json:"key"`
 	Secret     string `json:"secret,omitempty"`
+	TenantID   string `json:"-"` // tenant the credential was read for
 }
 
 // SyncResult carries the per-call outcome of GatewayAdapter.SyncRoutes.

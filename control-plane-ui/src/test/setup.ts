@@ -51,6 +51,8 @@ i18n.use(initReactI18next).init({
           errorSnapshots: 'Error Snapshots',
           executions: 'Executions',
           observability: 'Observability',
+          gateways: 'Gateways',
+          gatewaysOverview: 'Gateway overview',
           gatewayHealth: 'Gateway Health',
           liveCalls: 'Live Calls',
           securityGuardrails: 'Security & Guardrails',

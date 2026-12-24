@@ -41,6 +41,7 @@ changes are covered by the version sections below and by the per-component
 - Accessibility improvements across the Console and the Developer Portal, including form labels bound to their controls (#2870, #2895).
 
 ### Fixed
+- The `stoa-platform` chart ships the current gateway authorization policy instead of an outdated copy. Behind the chart, `tenant-admin` and `devops` callers now need `stoa:audit` for audit tools, and `devops` needs `stoa:execute` for subscription tools.
 - The gateway starts again after a write to its audit queue failed halfway, for example on a full disk. The partial line no longer corrupts the next event.
 - The control plane writes mutating requests to the PostgreSQL audit trail whether or not OpenSearch is connected, and once the request is finished. OpenSearch is best-effort.
 - The Keycloak login form now prompts for a username when the realm disables email login (CAB-3276).

@@ -423,3 +423,43 @@ func TestRegressionUpdateKeepsTheNameOfTheAPI(t *testing.T) {
 		}
 	}
 }
+
+// TestRegressionUnreadableSpecIsNotSent checks that an update cannot erase the
+// specification of an API: the control plane does not check it on that route.
+func TestRegressionUnreadableSpecIsNotSent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		spec string
+		sent bool
+	}{
+		"openapi 3, YAML": {"openapi: 3.0.3\npaths: {}", true},
+		"swagger 2, JSON": {`{"swagger":"2.0","paths":{}}`, true},
+		"none":            {"", true},
+		"broken YAML":     {"openapi: [", false},
+		"broken JSON":     {`{"openapi":`, false},
+		"not an object":   {"just a text", false},
+		"empty document":  {"---", false},
+		"no version":      {"paths: {}", false},
+		"other version":   {"openapi: 4.0.0", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			updated := false
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+				updated = updated || r.Method == http.MethodPut
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer srv.Close()
+
+			err := New(testutil.NewTestClientWithURL(srv.URL).WithTenant("acme")).CreateOrUpdate(&types.Resource{
+				Kind: "API", Metadata: types.Metadata{Name: "orders"},
+				Spec: map[string]any{"upstream": map[string]any{"url": "https://backend.example.com"}, "catalog": map[string]any{"openapiSpec": tc.spec}},
+			})
+			if updated != tc.sent || (err == nil) != tc.sent {
+				t.Errorf("updated = %v, want %v: %v", updated, tc.sent, err)
+			}
+		})
+	}
+}

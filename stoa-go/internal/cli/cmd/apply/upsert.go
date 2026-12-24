@@ -135,7 +135,8 @@ func sameValue(a, b any) bool {
 }
 
 // find returns the existing resource, or nil. Without a known identifier, it
-// reads the collection until it meets the resource.
+// reads the collection. A resource to update must be the only one with its keys:
+// some kinds accept duplicates.
 func find(c *client.Client, target collection, body map[string]any) (map[string]any, error) {
 	if target.id != "" {
 		status, answer, err := call(c, http.MethodGet, target.path+"/"+target.id, nil)
@@ -152,6 +153,7 @@ func find(c *client.Client, target collection, body map[string]any) (map[string]
 	if target.list != "" {
 		path = target.list
 	}
+	var found map[string]any
 	for page, seen := 1, 0; ; page++ {
 		status, answer, err := call(c, http.MethodGet, fmt.Sprintf("%s?page=%d&page_size=100", path, page), nil)
 		if err != nil {
@@ -176,11 +178,14 @@ func find(c *client.Client, target collection, body map[string]any) (map[string]
 		for _, item := range append(list.Items, list.Tools...) {
 			ended := item["status"] == "revoked" || item["status"] == "rejected" || item["status"] == "expired"
 			if !ended && !slices.ContainsFunc(target.keys, func(key string) bool { return !sameValue(item[key], body[key]) }) {
-				return item, nil
+				if found != nil && target.update != "" {
+					return nil, fmt.Errorf("several existing resources have the same %s: nothing was changed", strings.Join(target.keys, " and "))
+				}
+				found = item
 			}
 		}
 		if seen += len(list.Items); len(list.Items) == 0 || seen >= list.Total {
-			return nil, nil
+			return found, nil
 		}
 	}
 }

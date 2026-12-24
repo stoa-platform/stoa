@@ -288,3 +288,19 @@ func TestRegressionApplyTenantReportsWhatIsSaved(t *testing.T) {
 		})
 	}
 }
+
+// TestRegressionApplyRefusesHomonyms checks that no webhook is changed when
+// several have the name of the manifest, even on different pages.
+func TestRegressionApplyRefusesHomonyms(t *testing.T) {
+	api := &fakeCollection{key: "name"}
+	for i := range 130 {
+		api.items = append(api.items, map[string]any{"id": fmt.Sprintf("id-%d", i), "name": fmt.Sprintf("other-%d", i)})
+	}
+	api.items[0]["name"], api.items[129]["name"] = "sample", "sample"
+	c := client.NewWithConfig(testutil.NewContractServer(t, api.ServeHTTP).URL, "acme", "test")
+
+	err := applyResource(c, "test.yaml", types.Resource{Kind: "Webhook", Metadata: types.Metadata{Name: "sample"}, Spec: map[string]any{"description": "new"}})
+	if err == nil || !strings.Contains(err.Error(), "several existing resources") || len(api.writes) != 0 {
+		t.Errorf("applyResource() error = %v, writes %v", err, api.writes)
+	}
+}

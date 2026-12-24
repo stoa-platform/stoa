@@ -387,7 +387,12 @@ function FormField({ name, property, value, onChange, isRequired, error }: FormF
   );
 }
 
-export function TryItForm({
+// One instance per tool: changing tool stops the running invocation and drops its form and response
+export function TryItForm(props: TryItFormProps) {
+  return <ToolForm key={props.toolName} {...props} />;
+}
+
+function ToolForm({
   schema,
   toolName,
   onInvoke,

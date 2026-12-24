@@ -132,11 +132,17 @@ export const toolsService = {
    *
    * @param name - Tool name to invoke
    * @param args - Arguments matching the tool's inputSchema
+   * @param signal - Aborts the HTTP request
    */
-  async invokeTool(name: string, args: Record<string, unknown>): Promise<MCPToolInvocation> {
+  async invokeTool(
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<MCPToolInvocation> {
     const response = await mcpClient.post<MCPToolInvocation>(
       `/mcp/v1/tools/${encodeURIComponent(name)}/invoke`,
-      { arguments: args }
+      { arguments: args },
+      { signal }
     );
     return response.data;
   },

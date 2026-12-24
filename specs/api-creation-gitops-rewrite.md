@@ -148,7 +148,7 @@ Si pendant l'exécution une question type *« et si on en profitait pour... »* 
 | Phase | Livrable | Critère de fin | Durée cible |
 |---|---|---|---|
 | 0 | **Cette spec validée** | Christophe valide v1.0 | ½ jour |
-| 1 | `docs/internal/specs/audits/2026-04-26-api-creation-current-state/` | **DONE** — audit livré | — |
+| 1 | Audit de l'état courant de la création d'API (2026-04-26) | **DONE** — audit livré | — |
 | 2 | Backlog Linear `label:api-creation-rewrite-backlog` | ≥ 14 tickets, **dont B10 (in-scope partiel) et B11 (out-of-scope deferred)** | 1 jour |
 | 3 | Décisions Phase 3 + scaffold | (a) format helper CLI catalogue YAML défini ; (b) interface `CatalogGitClient` figée ; (c) migration Alembic mergeable (ajout `catalog_content_hash` uniquement) ; (d) PR scaffold avec `NotImplementedError` partout, CI verte | 1 jour |
 | 4 | Implémentation `gitops_writer.create_api()` + reconciler asyncio + helper CLI | Le POST avec flag ON écrit dans `stoa-catalog` via le mode configuré: `direct` compatibilité ou `pull_request` canonique (branche + PR + merge + tag release), puis projette. Le reconciler boucle. Le helper produit un `api.yaml` valide. | 2-3 jours |
@@ -784,7 +784,6 @@ psql -c "SELECT api_id FROM api_catalog WHERE tenant_id='demo' AND api_id='banki
 - Format UAC : [`uac/README.md`](./uac/README.md)
 - Démo client/prospect (cycle séparé) : [`client-prospect-demo-scope.md`](./client-prospect-demo-scope.md)
 - Flow déploiement runtime (cycle séparé) : [`api-deployment-flow.md`](./api-deployment-flow.md)
-- Audit Phase 1 : `docs/internal/specs/audits/2026-04-26-api-creation-current-state/`
 - Diagnostic SQL terrain : §0 de cette spec
 
 ## 11. Sortie de ce rewrite

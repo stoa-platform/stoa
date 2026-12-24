@@ -1,6 +1,6 @@
 //! UAC contract administration and startup restoration.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::sync::Arc;
 
@@ -11,8 +11,11 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use serde::Deserialize;
+use serde_json::Value;
 use tracing::warn;
 
+use crate::mcp::tools::validation::ValidationErrors;
 use crate::state::AppState;
 use crate::uac::binders::{mcp::McpBinder, rest::RestBinder, BindingOutput, ProtocolBinder};
 use crate::uac::registry::ContractRegistry;
@@ -22,6 +25,10 @@ use crate::uac::UacContractSpec;
 /// can be tested with injected failures.
 #[async_trait]
 pub(crate) trait ContractBinders: Send + Sync {
+    /// Report a tool that `bind_mcp` would refuse, without binding anything.
+    fn check_mcp(&self, _contract: &UacContractSpec) -> Result<(), ValidationErrors> {
+        Ok(())
+    }
     async fn bind_rest(&self, contract: &UacContractSpec) -> Result<usize, String>;
     async fn bind_mcp(&self, contract: &UacContractSpec) -> Result<usize, String>;
     async fn unbind_rest(&self, key: &str) -> Result<usize, String>;
@@ -50,6 +57,9 @@ impl RealBinders {
 
 #[async_trait]
 impl ContractBinders for RealBinders {
+    fn check_mcp(&self, contract: &UacContractSpec) -> Result<(), ValidationErrors> {
+        self.mcp.check(contract)
+    }
     async fn bind_rest(&self, contract: &UacContractSpec) -> Result<usize, String> {
         match self.rest.bind(contract).await? {
             BindingOutput::Routes(r) => Ok(r.len()),
@@ -124,37 +134,81 @@ fn expand_contract(contract: &mut UacContractSpec, llm_enabled: bool) -> usize {
     count
 }
 
+/// The contract to bind, and its declarative form if they differ.
+type Restorable = (UacContractSpec, Option<UacContractSpec>);
+
+fn prepare_restore(stored: &Value, binders: &RealBinders, llm: bool) -> Result<Restorable, String> {
+    let mut declarative = UacContractSpec::deserialize(stored).map_err(|e| e.to_string())?;
+    validate_contract(&mut declarative).map_err(|errors| errors.join("; "))?;
+    let mut contract = declarative.clone();
+    let expanded = expand_contract(&mut contract, llm) > 0;
+    binders.check_mcp(&contract).map_err(|e| e.to_string())?;
+    Ok((contract, expanded.then_some(declarative)))
+}
+
 /// Restore pushed contracts and rebuild their bindings before serving requests.
+/// A contract that cannot be served is set aside but stays in the snapshot. So is every
+/// tenant's claim to a shared tool name, because the snapshot has no order of arrival.
 pub async fn restore_contracts(state: &AppState) -> io::Result<()> {
     let registry = &state.contract_registry;
     let _mutation = registry.bindings.write().await;
-    let mut contracts = registry.read_snapshot().await?;
-    let mut keys = HashSet::with_capacity(contracts.len());
-    for contract in &mut contracts {
-        validate_contract(contract).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidData, "invalid contract in snapshot")
-        })?;
-        if !keys.insert(contract.canonical_key()) {
+    let binders = RealBinders::from_state(state);
+    let quarantine = |key: String, stored: Value, reason: &str, error: &str| {
+        tracing::error!(contract = %key, reason, error, "Stored contract quarantined");
+        crate::metrics::CONTRACT_QUARANTINE_TOTAL
+            .with_label_values(&[reason])
+            .inc();
+        registry.quarantined.write().insert(key, stored);
+    };
+
+    let mut keys = HashSet::new();
+    let mut pending = Vec::new();
+    let mut claims: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let entries = registry.read_entries().await?;
+    for (index, stored) in entries.into_iter().enumerate() {
+        let key = match (stored["tenant_id"].as_str(), stored["name"].as_str()) {
+            (Some(tenant), Some(name)) => format!("{tenant}:{name}"),
+            _ => format!("#{index}"),
+        };
+        if !keys.insert(key.clone()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "duplicate contract in snapshot",
             ));
         }
+        match prepare_restore(&stored, &binders, state.config.llm_enabled) {
+            Ok((contract, declarative)) => {
+                let tools = McpBinder::generate_tool_definitions(&contract);
+                for tool in &tools {
+                    let tenants = claims.entry(tool.name.clone()).or_default();
+                    tenants.insert(contract.tenant_id.clone());
+                }
+                pending.push((key, stored, contract, declarative, tools));
+            }
+            Err(error) => quarantine(key, stored, "invalid", &error),
+        }
     }
 
-    let binders = RealBinders::from_state(state);
-    for declarative in contracts {
-        let mut contract = declarative.clone();
-        let expanded = expand_contract(&mut contract, state.config.llm_enabled) > 0;
-        binders
-            .bind_rest(&contract)
-            .await
-            .map_err(io::Error::other)?;
-        binders
-            .bind_mcp(&contract)
-            .await
-            .map_err(io::Error::other)?;
-        registry.upsert_bound(contract, expanded.then_some(declarative));
+    claims.retain(|_, tenants| tenants.len() > 1);
+    for (tool, tenants) in &claims {
+        tracing::error!(audit = true, severity = "CRITICAL", %tool, tenant_ids = ?tenants,
+            "Tenants claim the same MCP tool name; their contracts are quarantined");
+    }
+    for (key, stored, contract, declarative, tools) in pending {
+        if tools.iter().any(|tool| claims.contains_key(&tool.name)) {
+            quarantine(key, stored, "collision", "tool name collision");
+            continue;
+        }
+        let mut bound = binders.bind_rest(&contract).await;
+        if bound.is_ok() {
+            bound = binders.bind_mcp(&contract).await;
+        }
+        if let Err(error) = bound {
+            binders.unbind_rest(&key).await.map_err(io::Error::other)?;
+            quarantine(key, stored, "invalid", &error);
+        } else {
+            registry.upsert_bound(contract, declarative);
+        }
     }
     Ok(())
 }
@@ -177,6 +231,14 @@ pub(crate) async fn perform_upsert(
     let key = contract.canonical_key();
     let _mutation = registry.bindings.write().await;
     let previous = registry.get(&key);
+    if let Err(error) = binders.check_mcp(&contract) {
+        let mut status = StatusCode::BAD_REQUEST;
+        if error.is_collision() {
+            status = StatusCode::CONFLICT;
+        }
+        let body = serde_json::json!({"status": "error", "errors": [error.to_string()]});
+        return (status, Json(body)).into_response();
+    }
 
     // ── bind-first ────────────────────────────────────────────
     let routes_count = match binders.bind_rest(&contract).await {
@@ -298,6 +360,13 @@ pub(crate) async fn perform_delete(
     // restore REST bindings (GW-1 P1-2 partial-state extension).
     let old_contract = match registry.get(&key) {
         Some(c) => c,
+        None if registry.quarantined.read().contains_key(&key) => {
+            if let Err(error) = registry.persist_change(&key, None).await {
+                return storage_failure_response(&error);
+            }
+            registry.quarantined.write().remove(&key);
+            return Json(serde_json::json!({"status": "deleted"})).into_response();
+        }
         None => return (StatusCode::NOT_FOUND, "Contract not found").into_response(),
     };
 

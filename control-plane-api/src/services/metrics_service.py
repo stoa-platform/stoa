@@ -98,11 +98,13 @@ class MetricsService:
         if not daily_calls:
             daily_calls = self._generate_empty_daily_calls(7)
 
+        rest_calls_included = True
         if subscription_ids:
             try:
                 buckets = await self._loki.rest_counts(tenant_id, subscription_ids)
             except Exception as exc:
                 logger.warning("REST usage unavailable (%s)", type(exc).__name__)
+                rest_calls_included = False
             else:
                 for stats, days in ((today_stats, 1), (week_stats, 7), (month_stats, 30)):
                     for _, ok, errors in buckets[-days:]:
@@ -125,6 +127,7 @@ class MetricsService:
             this_month=month_stats,
             top_tools=top_tools,
             daily_calls=daily_calls,
+            rest_calls_included=rest_calls_included,
         )
 
     async def _get_period_stats(
@@ -249,6 +252,9 @@ class MetricsService:
             except (KeyError, ValueError) as e:
                 logger.debug(f"Error parsing call entry: {e}")
                 continue
+
+        if calls_raw and not all_calls:
+            raise ConnectionError("Loki answered without a usable call")
 
         # Apply pagination
         total = len(all_calls)
@@ -434,6 +440,8 @@ class MetricsService:
                 logger.debug(f"Error parsing activity entry: {e}")
                 continue
 
+        if activities_raw and not activities:
+            raise ConnectionError("Loki answered without a usable activity")
         return activities
 
     # ===== Helper Methods =====

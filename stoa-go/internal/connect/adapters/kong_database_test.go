@@ -214,12 +214,12 @@ func TestRegressionKongDatabaseRemovalAndPublicationInOneSync(t *testing.T) {
 				"routes":   {"r1": {"id": "r1", "name": "stoa-orders-route", "service": map[string]string{"name": "stoa-orders"}, "tags": tags}},
 			}, plugins: map[string]string{
 				"/plugins":             `{"name":"key-auth","enabled":true}`,
-				"/services/s1/plugins": `{"name":"acl","enabled":true,"config":{"allow":["acme"]}}`,
+				"/services/s1/plugins": `{"name":"acl","enabled":true,"config":{"allow":["stoa-tenant-acme"]}}`,
 			}}
 			server := httptest.NewServer(fake)
 			defer server.Close()
 			published := tc.published
-			published.ID, published.Name, published.PathPrefix, published.Activated = "cat-1", "orders", "/orders", true
+			published.ID, published.TenantID, published.Name, published.PathPrefix, published.Activated = "cat-1", "acme", "orders", "/orders", true
 			result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL,
 				[]Route{{APICatalogID: "cat-1", DeploymentID: "d1", Generation: 2, Removing: true}, published})
 			if err != nil {

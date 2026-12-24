@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import type { MCPTool, ToolSubscription, ToolUsageSummary } from '../types';
+import type { MCPTool, ToolUsageSummary } from '../types';
 
 // Mock tool data
 export const mockTool: MCPTool = {
@@ -71,15 +71,6 @@ export const mockTools: MCPTool[] = [
   },
 ];
 
-export const mockSubscription: ToolSubscription = {
-  id: 'sub-123',
-  userId: 'user-456',
-  toolName: 'stoa_list_apis',
-  subscribedAt: '2024-01-15T10:30:00Z',
-  status: 'active',
-  usageCount: 42,
-};
-
 export const mockUsageSummary: ToolUsageSummary = {
   period: 'week',
   startDate: '2024-01-08',
@@ -118,10 +109,6 @@ export const mockMcpGatewayService = {
     .fn()
     .mockResolvedValue({ name: mockTool.name, inputSchema: mockTool.inputSchema }),
   getToolTags: vi.fn().mockResolvedValue(['platform', 'apis', 'payments', 'search']),
-  getMySubscriptions: vi.fn().mockResolvedValue([mockSubscription]),
-  subscribeTool: vi.fn().mockResolvedValue(mockSubscription),
-  unsubscribeTool: vi.fn().mockResolvedValue(undefined),
-  updateSubscription: vi.fn().mockResolvedValue(mockSubscription),
   getMyUsage: vi.fn().mockResolvedValue(mockUsageSummary),
   getToolUsage: vi.fn().mockResolvedValue(mockUsageSummary),
   getServerInfo: vi.fn().mockResolvedValue({

@@ -347,6 +347,5 @@ S3_BUCKET=stoa-backups AWS_REGION=eu-west-1 \
 
 ## Related Runbooks
 
-- [Vault Restore](vault-restore.md)
 - [AWX Restore](awx-restore.md)
 - [Database Connection Issues](database-connection.md)

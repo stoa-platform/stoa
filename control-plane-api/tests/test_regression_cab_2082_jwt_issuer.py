@@ -61,7 +61,7 @@ def mock_settings():
         m.keycloak_internal_url = "https://auth.gostoa.dev"
         m.KEYCLOAK_REALM = "stoa"
         m.KEYCLOAK_CLIENT_ID = "control-plane-api"
-        m.gateway_api_keys_list = []
+        m.operator_api_keys_list = []
         m.LOG_DEBUG_AUTH_TOKENS = False
         m.LOG_DEBUG_AUTH_PAYLOAD = False
         yield m

@@ -955,7 +955,10 @@ pub(crate) mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_string("accepted"))
             .mount(&server)
             .await;
-        let mut state = crate::state::AppState::new(crate::config::Config::default());
+        let mut state = crate::state::AppState::new(crate::config::Config {
+            poc_outbound_allowed_origins: vec![server.uri()],
+            ..Default::default()
+        });
         state.jwt_validator = Some(Arc::new(validator));
         // Route registered through /admin/apis: no contract_key, owned by tenant-a,
         // with a jwt_validation policy attached to its id.
@@ -1046,6 +1049,7 @@ pub(crate) mod tests {
             .await;
         let mut state = crate::state::AppState::new(crate::config::Config {
             control_plane_url: Some(server.uri()),
+            poc_outbound_allowed_origins: vec![server.uri()],
             ..Default::default()
         });
         state.jwt_validator = Some(Arc::new(validator));

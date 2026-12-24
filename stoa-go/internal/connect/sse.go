@@ -181,6 +181,10 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 	} else {
 		batch := []adapters.Route{route}
 		if _, ok := adapter.(*adapters.KongAdapter); ok {
+			// Kong finds its entities by the id of the API. An adapter that finds
+			// them by name could change the API of another tenant.
+			nameLikeRouteTable(&route, event.DesiredState)
+			batch[0] = route
 			switch {
 			case route.Removing:
 				batch, syncErr = a.reconcileRemoval(ctx, event.APICatalogID, route)
@@ -195,6 +199,9 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 		} else {
 			results, syncErr = syncer.Sync(ctx, adminURL, batch)
 		}
+	}
+	if syncErr == nil && len(results) > 0 && results[0].Status == "failed" {
+		syncErr = errors.New(results[0].Error) // reported for this route only
 	}
 
 	if syncErr == nil && slices.ContainsFunc(results, func(r SyncedRouteResult) bool { return r.Status == "failed" }) {
@@ -211,6 +218,24 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 
 	for _, result := range results {
 		a.ackRouteResult(ctx, result)
+	}
+}
+
+// nameLikeRouteTable gives a route received as an event the id, name and path
+// that the polled route table gives it: the desired state has none of them.
+func nameLikeRouteTable(route *adapters.Route, desiredState json.RawMessage) {
+	var state struct {
+		APIName string `json:"api_name"`
+	}
+	_ = json.Unmarshal(desiredState, &state) // already decoded once
+	if route.ID == "" {
+		route.ID = route.APICatalogID
+	}
+	if route.Name == "" {
+		route.Name = state.APIName
+	}
+	if route.PathPrefix == "" && route.APIID != "" {
+		route.PathPrefix = "/apis/" + route.APIID
 	}
 }
 

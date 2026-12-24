@@ -8,13 +8,15 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
 // KongAdapter implements GatewayAdapter for Kong (DB-less mode, port 8001).
 type KongAdapter struct {
-	client *http.Client
-	cfg    AdapterConfig
+	client   *http.Client
+	cfg      AdapterConfig
+	configMu sync.Mutex // the polling and the events both read, update and load /config
 }
 
 // NewKongAdapter creates a new Kong adapter.
@@ -238,6 +240,9 @@ func (k *KongAdapter) RemovePolicy(ctx context.Context, adminURL string, apiName
 func (k *KongAdapter) syncRoutesPerService(ctx context.Context, adminURL string, routes []Route) (SyncResult, error) {
 	result := SyncResult{FailedRoutes: map[string]string{}}
 	for _, route := range routes {
+		if route.Removing {
+			result.FailedRoutes[route.DeploymentID] = "routes cannot be removed from a kong with a database"
+		}
 		if !route.Activated {
 			continue
 		}

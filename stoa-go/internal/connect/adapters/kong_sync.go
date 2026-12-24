@@ -20,6 +20,8 @@ import (
 // So does a current configuration that cannot be used: loading a new one over it
 // would erase what others have made.
 func (k *KongAdapter) SyncRoutes(ctx context.Context, adminURL string, routes []Route) (SyncResult, error) {
+	k.configMu.Lock()
+	defer k.configMu.Unlock()
 	result := SyncResult{FailedRoutes: map[string]string{}}
 
 	var current struct {

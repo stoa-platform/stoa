@@ -83,6 +83,10 @@ jobs:
             FEATURES=
             NO_DEFAULT_FEATURES=true
             CACHEBUST=${{ github.sha }}
+          # Only pushes to main write this cache. Pull requests (forks included)
+          # and merge groups can restore it from the default branch, never write it.
+          cache-from: type=gha,scope=stoa-gateway-companion
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=stoa-gateway-companion,ignore-error=true' || '' }}
 
   # === Docker: build + push GHCR (AMD64 only) ===
   # Note: does NOT depend on ci — flaky integration tests must not block deploy.

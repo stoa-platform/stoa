@@ -2,7 +2,7 @@
 
 Scope: criterion 1 of CAB-2612, based on `main` at
 `93ed7df1bcb6144ee058eb3c0965aa51437da653`.
-The [32-control inventory](controls-truth-inventory.md) retains its dated
+The [32-control inventory](../../ci/controls-truth-inventory.md) retains its dated
 2026-11-09 observations. They are not a statement of current service health.
 
 ## Enforced checks

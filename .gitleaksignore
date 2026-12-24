@@ -28,9 +28,7 @@ stoa-gateway/tests/fixtures/signing.rs:private-key:2
 tests/fixtures/council/conformance-diff.patch:financial-data:10
 tests/load/README.md:hardcoded-client-secret:134
 
-# Demo refund amounts and documented demo client settings.
-docs/internal/demo/demo-stable-2026-04-25.md:hardcoded-client-secret:22
-docs/internal/demo/demo-stable-2026-04-25.md:hardcoded-client-secret:58
+# Demo refund amounts.
 examples/agent-roles/scripts/agent_demo_client.py:financial-data:24
 examples/agent-roles/scripts/agent_demo_client.py:financial-data:25
 examples/agent-roles/scripts/agent_demo_client.py:financial-data:27

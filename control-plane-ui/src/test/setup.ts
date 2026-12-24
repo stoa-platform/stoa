@@ -116,6 +116,7 @@ i18n.use(initReactI18next).init({
           title: 'Dashboard',
           welcome: 'Welcome to STOA Control Plane',
           hello: 'Hello, {{name}}!',
+          metricsUnavailable: 'Metrics unavailable: no data received from Prometheus.',
           quickActions: {
             apis: 'APIs',
             apisDesc: 'Manage API definitions and deployments',
@@ -167,6 +168,7 @@ i18n.use(initReactI18next).init({
           connected: 'Connected',
           disconnected: 'Disconnected',
           unknown: 'Unknown',
+          unavailable: 'Unavailable',
           active: 'Active',
           suspended: 'Suspended',
           pending: 'Pending',

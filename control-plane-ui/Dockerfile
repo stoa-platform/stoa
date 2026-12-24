@@ -131,7 +131,8 @@ ENV VITE_KEYCLOAK_URL="" \
     VITE_MCP_GATEWAY_URL="" \
     VITE_PORTAL_URL="" \
     VITE_GRAFANA_URL="" \
-    VITE_ARGOCD_URL=""
+    VITE_ARGOCD_URL="" \
+    VITE_ENABLE_ADVANCED_SCREENS=""
 
 # Entrypoint scripts (run in alphabetical order at container startup):
 # 15-extract-dns-resolver.envsh — exports DNS_RESOLVER from /etc/resolv.conf

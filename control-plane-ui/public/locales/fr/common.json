@@ -166,6 +166,11 @@
     "pending": "En attente",
     "blocked": "Bloqué"
   },
+  "screenNotAvailable": {
+    "title": "Écran non disponible",
+    "description": "Cet écran ne fait pas partie de cette console, ou l'adresse est incorrecte.",
+    "backToDashboard": "Retour au tableau de bord"
+  },
   "login": {
     "invitationOnly": "Access is by invitation only. Ask an administrator for access.",
     "title": "STOA Control Plane",

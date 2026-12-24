@@ -115,6 +115,7 @@ func TestReadCredentials(t *testing.T) {
 func TestReadCredentialsNoData(t *testing.T) {
 	vaultServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"errors":[]}`))
 	}))
 	defer vaultServer.Close()
 
@@ -237,5 +238,51 @@ func TestRegressionExpiredTokenLogsInAgain(t *testing.T) {
 	}
 	if len(adapter.injectedCreds) != 1 {
 		t.Errorf("injected credentials = %d, want 1", len(adapter.injectedCreds))
+	}
+}
+
+func TestRegressionReadCredentialsTellsEmptyFromUnreadable(t *testing.T) {
+	list := func(items string) string { return `{"data":{"data":{"credentials":` + items + `}}}` }
+	const valid = `{"consumer_id":"c1","auth_type":"key-auth","key":"k1"}`
+	for name, tc := range map[string]struct {
+		status, creds int
+		body          string
+		failed        bool
+	}{
+		"never written":    {status: 404, body: `{"errors":[]}`},
+		"deleted":          {status: 404, body: `{"data":{"data":null,"metadata":{"deletion_time":"2026-01-01T00:00:00Z"}}}`},
+		"empty secret":     {status: 200, body: `{"data":{"data":{}}}`},
+		"empty list":       {status: 200, body: list(`[]`)},
+		"null list":        {status: 200, body: list(`null`)},
+		"valid":            {status: 200, body: list(`[` + valid + `]`), creds: 1},
+		"unknown mount":    {status: 404, body: `{"errors":["no handler for route \"stoa/data/consumers/acme\""]}`, failed: true},
+		"not a vault":      {status: 404, body: `not found`, failed: true},
+		"forbidden":        {status: 403, body: `{"errors":["permission denied"]}`, failed: true},
+		"list is a string": {status: 200, body: list(`"oops"`), failed: true},
+		"no list":          {status: 200, body: `{"data":{"data":{"consumers":[]}}}`, failed: true},
+		"unreadable entry": {status: 200, body: list(`[` + valid + `,{"consumer_id":"c2"}]`), creds: 1, failed: true},
+		"entry not a map":  {status: 200, body: list(`["oops",` + valid + `]`), creds: 1, failed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			vc, err := NewVaultClient(VaultConfig{Addr: server.URL, Token: "test-token", Path: "stoa"})
+			if err != nil {
+				t.Fatalf("create vault client: %v", err)
+			}
+
+			creds, err := vc.ReadCredentials(context.Background(), "acme")
+			if len(creds) != tc.creds || (err != nil) != tc.failed {
+				t.Fatalf("got %d credentials, error %v", len(creds), err)
+			}
+			for _, cred := range creds {
+				if cred.TenantID != "acme" {
+					t.Errorf("credential read for tenant %q", cred.TenantID)
+				}
+			}
+		})
 	}
 }

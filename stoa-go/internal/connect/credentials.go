@@ -2,6 +2,7 @@ package connect
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"time"
@@ -49,7 +50,9 @@ func (a *Agent) RunCredentialSync(ctx context.Context, vc *VaultClient, adapter 
 
 	// 2. Fetch credentials from Vault
 	creds, err := vc.ReadCredentials(ctx, tenantID)
-	if err != nil {
+	if errors.Is(err, errUnreadableEntries) {
+		log.Printf("credential-sync: %v", err) // the readable ones are still injected
+	} else if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "vault read failed")
 		log.Printf("credential-sync: vault read error: %v", err)

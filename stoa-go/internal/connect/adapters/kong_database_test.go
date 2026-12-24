@@ -116,8 +116,8 @@ func TestRegressionKongDatabaseSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("each failure belongs to its route: %v", err)
 	}
-	for id, message := range map[string]string{"d1": "schema violation", "d2": "database is down", "d3": "already taken", "d8": "already taken"} {
-		if !strings.Contains(result.FailedRoutes[id], message) || strings.Contains(result.FailedRoutes[id], "must-not-be-logged") {
+	for id, message := range map[string]string{"d1": "HTTP 400", "d2": "HTTP 500", "d3": "already taken", "d8": "already taken"} {
+		if !strings.Contains(result.FailedRoutes[id], message) || strings.Contains(result.FailedRoutes[id], "schema violation") || strings.Contains(result.FailedRoutes[id], "database is down") {
 			t.Errorf("%s: want %q, got %q", id, message, result.FailedRoutes[id])
 		}
 	}

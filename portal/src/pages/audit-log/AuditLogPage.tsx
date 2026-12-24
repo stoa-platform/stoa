@@ -4,6 +4,7 @@
 
 import { useState } from 'react';
 import { FileText, Search, Filter } from 'lucide-react';
+import { LoadError } from '../../components/common/LoadError';
 import { useAuditLog } from '../../hooks/useAuditLog';
 import { useAuth } from '../../contexts/AuthContext';
 import type { AuditLogFilters, AuditAction } from '../../types';
@@ -26,7 +27,7 @@ export function AuditLogPage() {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [filters, setFilters] = useState<AuditLogFilters>({ page: 1, limit: 25 });
   const [searchInput, setSearchInput] = useState('');
-  const { data, isLoading } = useAuditLog(filters);
+  const { data, isLoading, isError, refetch } = useAuditLog(filters);
 
   if (authLoading || !isAuthenticated) {
     return null;
@@ -119,6 +120,15 @@ export function AuditLogPage() {
                   <tr>
                     <td colSpan={5} className="px-4 py-8 text-center text-muted">
                       Loading audit log...
+                    </td>
+                  </tr>
+                ) : isError ? (
+                  <tr>
+                    <td colSpan={5} className="p-4">
+                      <LoadError
+                        message="Could not load the audit log."
+                        onRetry={() => refetch()}
+                      />
                     </td>
                   </tr>
                 ) : entries.length === 0 ? (

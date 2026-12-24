@@ -68,6 +68,9 @@ Tooling copies in OpenBao are refreshed by the owner with put-secret.
 | `shared/keycloak/clients` | `OBSERVABILITY_CLIENT_SECRET` | Grafana/Prometheus OIDC | 90 days | `rotate-secrets.sh oidc-clients` |
 | `k8s/opensearch` | `ADMIN_PASSWORD` | OpenSearch admin | 90 days | `rotate-secrets.sh opensearch` |
 
+control-plane-api also reads `OPERATOR_API_KEYS`, the comma-separated keys accepted in
+`X-Operator-Key`. Use keys distinct from `GATEWAY_API_KEYS`; see `docs/admin/configuration.md`.
+
 ### Tier 1b — VPS Services
 
 | Vault Path | Secret | VPS | Rotation | Script |

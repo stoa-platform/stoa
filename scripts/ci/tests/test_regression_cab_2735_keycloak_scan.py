@@ -113,17 +113,17 @@ def test_regression_cab_2735_high_gate_tolerates_only_listed_ids(tmp_path: Path)
 
 
 def test_regression_cab_2735_keycloak_sqlite_libs_is_patched() -> None:
-    """sqlite-libs 3.34.1-12.el9_9 is installed on a full rootfs copy and copied with its rpm database."""
+    """sqlite-libs 3.34.1-13.el9_9 is installed on a full rootfs copy and copied with its rpm database."""
     dockerfile = (ROOT / "keycloak/Dockerfile").read_text()
     stage = dockerfile.split(" AS sqlite-update\n", 1)[1].split("\nFROM ", 1)[0]
-    assert "ARG SQLITE_LIBS_VERSION=3.34.1-12.el9_9" in stage
+    assert "ARG SQLITE_LIBS_VERSION=3.34.1-13.el9_9" in stage
     # Upgrade on a copy of the whole Keycloak rootfs, never on an empty one
     # (an empty installroot would replace /var/lib/rpm and hide the other packages).
     assert re.search(r"^COPY --from=quay\.io/keycloak/keycloak:\S+ / /mnt/rootfs$", stage, flags=re.M)
     assert "--installroot /mnt/rootfs" in stage
     runtime = dockerfile.rsplit("\nFROM ", 1)[1]
     assert sorted(re.findall(r"^COPY --from=sqlite-update (.+)$", runtime, flags=re.M)) == [
-        "/mnt/glibc-out/ /",
+        "/mnt/patched-out/ /",
         "/mnt/rootfs/usr/lib64/libsqlite3.so.0.8.6 /usr/lib64/libsqlite3.so.0.8.6",
         "/mnt/rootfs/var/lib/rpm/ /var/lib/rpm/",
     ]
@@ -138,6 +138,21 @@ def test_regression_cab_3035_keycloak_glibc_accepts_newer_ubi_releases() -> None
     check = stage.split("for p in glibc glibc-common glibc-langpack-en; do", 1)[1].split("done;", 1)[0]
     assert "rpm --root /mnt/rootfs -q" in check and '"$p"' in check
     assert "rpm.vercmp" in check and "GLIBC_MIN_VERSION" in check and "-ge 0" in check
+
+
+def test_regression_cve_2026_149235_keycloak_nss_is_patched() -> None:
+    """Every NSPR/NSS package is upgraded, checked against its floor, and copied to the runtime image."""
+    stage = (ROOT / "keycloak/Dockerfile").read_text().split(" AS sqlite-update\n", 1)[1].split("\nFROM ", 1)[0]
+    packages = "nspr nss nss-softokn nss-softokn-freebl nss-sysinit nss-util"
+    assert "ARG NSPR_MIN_VERSION=4.39.0-8.el9_8" in stage
+    assert "ARG NSS_MIN_VERSION=3.124.0-8.el9_8" in stage
+    assert packages in stage.split("dnf upgrade", 1)[1].split(";", 1)[0]
+    check = stage.split(f"for p in {packages}; do", 1)[1].split("done;", 1)[0]
+    assert "rpm --root /mnt/rootfs -q" in check and '"$p"' in check
+    assert "NSPR_MIN_VERSION" in check and "NSS_MIN_VERSION" in check
+    assert "rpm.vercmp" in check and "-ge 0" in check
+    file_list = stage.split("%{FILENAMES}", 1)[1].split("/tmp/patched-files", 1)[0]
+    assert packages in file_list
 
 
 def test_regression_cab_3048_keycloak_guava_is_patched_and_blocking() -> None:

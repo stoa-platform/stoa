@@ -5,6 +5,7 @@ package auth
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -181,6 +182,10 @@ func newLogoutCmd() *cobra.Command {
 		Short: "Log out from STOA Platform",
 		Long: `Remove stored authentication credentials.
 
+Deletes the user and admin tokens of the current context from the OS keychain,
+then clears the deprecated ~/.stoa/tokens file. Tokens provided through
+STOA_API_KEY or STOA_ADMIN_KEY are not affected.
+
 Example:
   stoactl auth logout`,
 		Args: cobra.NoArgs,
@@ -193,6 +198,40 @@ func runLogout(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to clear token cache: %w", err)
 	}
 
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("failed to load config: %w", err)
+	}
+	// Without a current context, no keychain entry can be resolved either.
+	if ctx, err := cfg.GetCurrentContext(); err == nil {
+		if err := removeKeychainTokens(keyring.NewOSKeyring(), ctx.Name); err != nil {
+			return err
+		}
+	}
+
 	output.Success("Logged out successfully.")
 	return nil
+}
+
+// removeKeychainTokens deletes the user and admin entries of a context. The
+// client reads the keychain before the token file, so an entry left behind
+// would keep the user authenticated.
+func removeKeychainTokens(store keyring.TokenStore, contextName string) error {
+	var errs []error
+	for _, entry := range []string{contextName, keyring.AdminContext(contextName)} {
+		err := store.Delete(entry)
+		if err == nil {
+			_ = config.AppendAuditLog("keyring.Delete", entry, "success")
+			continue
+		}
+		_ = config.AppendAuditLog("keyring.Delete", entry, "failure")
+		// An unreachable keychain (headless host) serves no token to the client
+		// either. Fail only when the entry is still there to be used.
+		if data, getErr := store.Get(entry); getErr != nil {
+			output.Warn("could not reach %s to remove %q: %v", store.Name(), entry, err)
+		} else if data != nil {
+			errs = append(errs, fmt.Errorf("token %q is still stored in %s: %w", entry, store.Name(), err))
+		}
+	}
+	return errors.Join(errs...)
 }

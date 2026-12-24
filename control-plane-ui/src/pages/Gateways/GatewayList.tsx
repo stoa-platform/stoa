@@ -194,7 +194,7 @@ export function GatewayList() {
     staleTime: 10_000,
   });
 
-  const gateways: GatewayInstance[] = gatewaysData?.items ?? [];
+  const gateways = useMemo<GatewayInstance[]>(() => gatewaysData?.items ?? [], [gatewaysData]);
   const error = queryError
     ? (queryError as { response?: { data?: { detail?: string } } }).response?.data?.detail ||
       (queryError as Error).message ||

@@ -25,6 +25,7 @@ import { apiService } from '../../services/api';
 import { CardSkeleton } from '@stoa/shared/components/Skeleton';
 import { StatCard } from '@stoa/shared/components/StatCard';
 import { ScoreGauge } from '@stoa/shared/components/ScoreGauge';
+import { errorDetail } from '../../utils/errors';
 
 const AUTO_REFRESH_INTERVAL = 30_000;
 const ACTIVE_TENANT_KEY = 'stoa-active-tenant';
@@ -273,8 +274,8 @@ export function SecurityPostureDashboard() {
       scansResult,
     ].every((r) => r.status === 'rejected');
     if (allFailed) {
-      const err: any = findingsResult.status === 'rejected' ? findingsResult.reason : null;
-      setError(err?.response?.data?.detail || 'Failed to load security data');
+      const err: unknown = findingsResult.status === 'rejected' ? findingsResult.reason : null;
+      setError(errorDetail(err) || 'Failed to load security data');
     } else {
       setError(null);
     }

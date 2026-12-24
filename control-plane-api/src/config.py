@@ -44,6 +44,9 @@ SENSITIVE_DEBUG_FLAGS_IN_PROD: tuple[str, ...] = (
     "LOG_DEBUG_HTTP_HEADERS",
 )
 
+# Default of INTERNAL_AUDIT_HMAC_SECRET. Public, so it counts as "not set".
+INTERNAL_AUDIT_HMAC_SECRET_PLACEHOLDER: Final[str] = "REPLACE_FROM_VAULT"
+
 # Fail-closed ENVIRONMENT alias map.
 # `ENVIRONMENT` drives four security-relevant gates (sensitive debug flags,
 # auth bypass, git provider validation, CORS localhost stripping) which
@@ -600,10 +603,13 @@ class Settings(BaseSettings):
     # Gateway Auto-Registration (ADR-028)
     # Comma-separated list of valid API keys for gateway self-registration
     GATEWAY_API_KEYS: str = ""
+    # Comma-separated keys accepted in X-Operator-Key (ADR-042), which grants cpi-admin.
+    # Empty disables the header. A key also listed in GATEWAY_API_KEYS is ignored here.
+    OPERATOR_API_KEYS: SecretStr = Field(default=SecretStr(""), exclude=True)
     INTERNAL_AUDIT_HMAC_SECRET: SecretStr = Field(
-        default=SecretStr("REPLACE_FROM_VAULT"),
+        default=SecretStr(INTERNAL_AUDIT_HMAC_SECRET_PLACEHOLDER),
         exclude=True,
-        description="Shared HMAC secret for /v1/internal/audit/emit; sourced from Vault in deployed envs.",
+        description="Shared HMAC secret for /v1/internal/audit/emit; production refuses to start without it.",
     )
     TELEMETRY_INTERNAL_API_KEY: SecretStr = Field(
         default=SecretStr(""),
@@ -839,6 +845,13 @@ class Settings(BaseSettings):
             return []
         return [key.strip() for key in self.GATEWAY_API_KEYS.split(",") if key.strip()]
 
+    @property
+    def operator_api_keys_list(self) -> list[str]:
+        """Return OPERATOR_API_KEYS as a list, without the keys that gateways hold."""
+        keys = (key.strip() for key in self.OPERATOR_API_KEYS.get_secret_value().split(","))
+        gateway_keys = self.gateway_api_keys_list
+        return [key for key in keys if key and key not in gateway_keys]
+
     @model_validator(mode="before")
     @classmethod
     def _derive_urls_from_base_domain(cls, data: object) -> object:
@@ -1037,6 +1050,19 @@ class Settings(BaseSettings):
             joined,
             self.ENVIRONMENT,
         )
+        return self
+
+    @model_validator(mode="after")
+    def _report_operator_keys_shared_with_gateways(self) -> "Settings":
+        """Log the misconfiguration; ``operator_api_keys_list`` already ignores these keys."""
+        operator_keys = {key.strip() for key in self.OPERATOR_API_KEYS.get_secret_value().split(",")}
+        shared = operator_keys.intersection(self.gateway_api_keys_list)
+        if shared:
+            _logger.error(
+                "%d key(s) of OPERATOR_API_KEYS are also in GATEWAY_API_KEYS and are ignored for "
+                "X-Operator-Key. Issue separate operator keys.",
+                len(shared),
+            )
         return self
 
     @model_validator(mode="after")

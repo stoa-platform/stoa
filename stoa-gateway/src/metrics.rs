@@ -12,8 +12,8 @@ use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use prometheus::{
     core::Collector, proto::MetricFamily, register_counter_vec, register_gauge, register_gauge_vec,
-    register_histogram_vec, register_int_counter, CounterVec, Gauge, GaugeVec, HistogramVec,
-    IntCounter, IntCounterVec, IntGaugeVec, Opts,
+    register_histogram_vec, register_int_counter, register_int_counter_vec, CounterVec, Gauge,
+    GaugeVec, HistogramVec, IntCounter, IntCounterVec, IntGaugeVec, Opts,
 };
 
 // === HTTP Metrics (all requests) ===
@@ -132,6 +132,18 @@ pub static MCP_SSE_CONNECTIONS_ACTIVE: Lazy<Gauge> = Lazy::new(|| {
         "Number of active SSE connections"
     )
     .expect("Failed to create stoa_mcp_sse_connections_active metric")
+});
+
+// === Audit Forwarding Metrics ===
+
+/// Audit events that will never reach the Control Plane, by reason.
+pub static AUDIT_GAPS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    register_int_counter_vec!(
+        "stoa_audit_gaps_total",
+        "Audit events that cannot be forwarded to the Control Plane",
+        &["reason"]
+    )
+    .expect("Failed to create stoa_audit_gaps_total metric")
 });
 
 // === Session Metrics ===
@@ -1537,6 +1549,7 @@ pub fn init_all_metrics() {
     Lazy::force(&MCP_SSE_CONNECTION_DURATION);
     Lazy::force(&MCP_SSE_CONNECTIONS_ACTIVE);
     Lazy::force(&MCP_SESSIONS_ACTIVE);
+    Lazy::force(&AUDIT_GAPS_TOTAL);
     Lazy::force(&MCP_WS_IGNORED_IDENTITY_HEADERS_TOTAL);
     Lazy::force(&MCP_WS_CONNECTIONS_ACTIVE);
     Lazy::force(&WS_PROXY_CONNECTIONS_ACTIVE);

@@ -216,6 +216,11 @@ pub struct Config {
     #[serde(default = "default_audit_spool_high_water_pct")]
     pub audit_spool_high_water_pct: u8,
 
+    /// Key shared with the Control Plane to sign forwarded audit events. Forwarding is
+    /// off without it. Env: STOA_AUDIT_EMIT_HMAC_SECRET
+    #[serde(default, skip_serializing)]
+    pub audit_emit_hmac_secret: Option<String>,
+
     // === Admin API ===
     /// None enforces strong administrative JWTs in prod; false is an explicit override.
     /// Env: STOA_ADMIN_REQUIRE_STRONG_AUTH
@@ -1225,6 +1230,7 @@ impl fmt::Debug for Config {
                 "audit_spool_high_water_pct",
                 &self.audit_spool_high_water_pct,
             )
+            .field("audit_emit_hmac_secret", &r(&self.audit_emit_hmac_secret))
             .field("admin_api_token", &r(&self.admin_api_token))
             .field("gitlab_url", &self.gitlab_url)
             .field("gitlab_api_url", &self.gitlab_api_url)

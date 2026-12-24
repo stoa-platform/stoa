@@ -188,8 +188,11 @@ func TestRegressionCallToolRefusesAnAmbiguousName(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/v1/admin/mcp/servers":
-					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": tc.total,
-						"servers": []map[string]any{{"id": "srv-1", "name": "petstore"}, {"id": "srv-2", "name": "weather"}}})
+					servers := []map[string]any{{"id": "srv-1", "name": "petstore"}, {"id": "srv-2", "name": "weather"}}
+					if page := r.URL.Query().Get("page"); page != "" && page != "1" {
+						servers = nil
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": tc.total, "servers": servers})
 				case "/v1/mcp/servers/srv-1":
 					_, _ = w.Write([]byte(`{"tools":[{"name":"list-pets"}]}`))
 				case "/v1/mcp/servers/srv-2":

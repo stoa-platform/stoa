@@ -20397,24 +20397,59 @@
         "description": "Operations dashboard metrics response.",
         "properties": {
           "active_alerts": {
-            "title": "Active Alerts",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Alerts"
           },
           "error_rate": {
-            "title": "Error Rate",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Rate"
           },
           "p95_latency_ms": {
-            "title": "P95 Latency Ms",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P95 Latency Ms"
           },
           "requests_per_minute": {
-            "title": "Requests Per Minute",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requests Per Minute"
           },
           "uptime": {
-            "title": "Uptime",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uptime"
           }
         },
         "required": [

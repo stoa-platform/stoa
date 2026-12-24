@@ -34,6 +34,8 @@ spec:
               value: "info"
             - name: STOA_LOG_FORMAT
               value: "json"
+            - name: STOA_AUDIT_SPOOL_DIR
+              value: "/var/lib/stoa-gateway/audit-spool"
             - name: STOA_GATEWAY_MODE
               value: "edge-mcp"
             - name: STOA_AUTO_REGISTER
@@ -84,6 +86,9 @@ spec:
           securityContext:
             privileged: false
             allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: audit-spool
+              mountPath: /var/lib/stoa-gateway
           livenessProbe:
             httpGet:
               path: /health/live
@@ -96,3 +101,9 @@ spec:
               port: 8080
             initialDelaySeconds: 5
             periodSeconds: 5
+      volumes:
+        # Audit events not sent yet are lost when the pod is deleted. The limit must
+        # exceed STOA_AUDIT_SPOOL_CAPACITY_BYTES (64 MiB), or a full queue evicts the pod.
+        - name: audit-spool
+          emptyDir:
+            sizeLimit: 128Mi

@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -14,6 +15,13 @@ spec = importlib.util.spec_from_file_location('licences', SCRIPT)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 POLICY = json.loads(SCRIPT.with_name('licences-policy.json').read_text())
+
+
+class DependencyReview(unittest.TestCase):
+    def test_workflow_uses_the_policy_allow_list(self):
+        workflow = (SCRIPT.parents[2] / '.github/workflows/dependency-review.yml').read_text()
+        lists = re.findall(r'^ +(allow|deny)-licenses: (.+)$', workflow, re.M)
+        self.assertEqual(lists, [('allow', ', '.join(POLICY['allowed']))])
 
 
 class Expressions(unittest.TestCase):

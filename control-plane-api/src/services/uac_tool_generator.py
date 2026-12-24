@@ -8,11 +8,16 @@ import json
 import re
 import uuid
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.contract import Contract, McpGeneratedTool
 from src.schemas.uac import UacContractSpec, UacEndpointSpec
+from src.services.uac_validator import is_reserved_tool_name
+
+
+class ToolNameError(ValueError):
+    """A contract cannot publish its tools under the names it asks for."""
 
 
 class UacToolGenerator:
@@ -26,19 +31,27 @@ class UacToolGenerator:
         contract: Contract,
         uac_spec: UacContractSpec,
     ) -> list[McpGeneratedTool]:
-        """Generate MCP tools from a UAC spec (idempotent — replaces existing)."""
+        """Generate MCP tools from a UAC spec (idempotent — replaces existing).
+
+        Raises:
+            ToolNameError: before any write, so the current tools stay in place.
+        """
+        if uac_spec.tenant_id != contract.tenant_id:
+            raise ToolNameError("The specification does not belong to the tenant of this contract")
+        names = [self._build_tool_name(uac_spec.tenant_id, uac_spec.name, ep) for ep in uac_spec.endpoints]
+        await self._check_tool_names(contract, names)
+
         await self.db.execute(delete(McpGeneratedTool).where(McpGeneratedTool.contract_id == contract.id))
 
         tools: list[McpGeneratedTool] = []
-        for endpoint in uac_spec.endpoints:
-            tool_name = self._build_tool_name(uac_spec.tenant_id, uac_spec.name, endpoint)
+        for endpoint, tool_name in zip(uac_spec.endpoints, names, strict=True):
             description = self._build_description(endpoint, uac_spec.display_name or uac_spec.name)
             input_schema = self._build_input_schema(endpoint)
 
             tool = McpGeneratedTool(
                 id=uuid.uuid4(),
                 contract_id=contract.id,
-                tenant_id=uac_spec.tenant_id,
+                tenant_id=contract.tenant_id,
                 tool_name=tool_name,
                 description=description,
                 input_schema=json.dumps(input_schema) if input_schema else None,
@@ -55,6 +68,29 @@ class UacToolGenerator:
 
         await self.db.flush()
         return tools
+
+    async def _check_tool_names(self, contract: Contract, names: list[str]) -> None:
+        """Refuse the names that the gateway would refuse: reserved, repeated or already owned."""
+        seen: set[str] = set()
+        for name in names:
+            if is_reserved_tool_name(name):
+                raise ToolNameError(f"Tool name '{name}' is reserved")
+            if name in seen:
+                raise ToolNameError(f"Tool name '{name}' is used by several endpoints")
+            seen.add(name)
+
+        # A disabled tool still holds its name inside its own tenant (unique index).
+        result = await self.db.execute(
+            select(McpGeneratedTool.tool_name).where(
+                McpGeneratedTool.tool_name.in_(names),
+                McpGeneratedTool.contract_id != contract.id,
+                or_(McpGeneratedTool.tenant_id == contract.tenant_id, McpGeneratedTool.enabled.is_(True)),
+            )
+        )
+        taken = sorted(result.scalars().all())
+        if taken:
+            # Never say which tenant or contract holds the name.
+            raise ToolNameError(f"Tool name '{taken[0]}' is already in use")
 
     async def get_tools_for_contract(self, contract_id: uuid.UUID) -> list[McpGeneratedTool]:
         """List all generated tools for a contract."""
@@ -93,7 +129,7 @@ class UacToolGenerator:
         contract_name: str,
         endpoint: UacEndpointSpec,
     ) -> str:
-        """Build MCP tool name: {tenant}:{contract}:{operation}."""
+        """Build MCP tool name: endpoint.llm.tool_name, else {tenant}:{contract}:{operation}."""
         if endpoint.llm and endpoint.llm.tool_name:
             return endpoint.llm.tool_name
 

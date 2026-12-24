@@ -10,6 +10,8 @@ Provides REST API for:
 - Token binding status (DPoP / mTLS)
 """
 
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel as _BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -138,7 +140,7 @@ async def ingest_findings(
     """Bulk ingest findings from a scanner. Requires cpi-admin or devops role."""
     count = await security_scanner_service.ingest_findings(
         tenant_id,
-        request.scan_id,
+        str(request.scan_id),
         request.scanner.value,
         request.findings,
         db,
@@ -151,12 +153,12 @@ async def ingest_findings(
 @require_tenant_access
 async def resolve_finding(
     tenant_id: str,
-    finding_id: str,
+    finding_id: UUID,
     user: User = Depends(_require_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """Mark a finding as resolved."""
-    resolved = await security_scanner_service.resolve_finding(tenant_id, finding_id, db)
+    resolved = await security_scanner_service.resolve_finding(tenant_id, str(finding_id), db)
     if not resolved:
         raise HTTPException(status_code=404, detail="Finding not found")
     await db.commit()

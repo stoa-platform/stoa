@@ -1,16 +1,11 @@
-import { RowAction } from '@stoa/shared/components/RowAction';
-import { useState, useEffect, useCallback, useRef, Fragment } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { apiService } from '../services/api';
-import type { APITransactionSummary, APITransactionStats, TransactionStatus } from '../types';
+import type { APITransactionSummary, APITransactionStats } from '../types';
 import {
   Activity,
   CheckCircle2,
-  XCircle,
-  AlertCircle,
   Loader2,
   RefreshCw,
-  ChevronRight,
-  ChevronDown,
   TrendingUp,
   AlertTriangle,
   Timer,
@@ -23,79 +18,6 @@ import { observabilityPath } from '../utils/navigation';
 import { clsx } from 'clsx';
 import { SubNav } from '../components/SubNav';
 import { observabilityTabs } from '../components/subNavGroups';
-
-// =============================================================================
-// STATUS CONFIGURATIONS
-// =============================================================================
-
-const statusConfig: Record<
-  TransactionStatus,
-  { icon: typeof CheckCircle2; color: string; bg: string; label: string }
-> = {
-  success: {
-    icon: CheckCircle2,
-    color: 'text-green-500',
-    bg: 'bg-green-100 dark:bg-green-900/30',
-    label: 'Success',
-  },
-  error: {
-    icon: XCircle,
-    color: 'text-red-500',
-    bg: 'bg-red-100 dark:bg-red-900/30',
-    label: 'Error',
-  },
-  timeout: {
-    icon: AlertCircle,
-    color: 'text-orange-500',
-    bg: 'bg-orange-100 dark:bg-orange-900/30',
-    label: 'Timeout',
-  },
-  pending: {
-    icon: Loader2,
-    color: 'text-blue-500',
-    bg: 'bg-blue-100 dark:bg-blue-900/30',
-    label: 'Pending',
-  },
-};
-
-const methodColors: Record<string, string> = {
-  GET: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
-  POST: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400',
-  PUT: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400',
-  PATCH: 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400',
-  DELETE: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400',
-};
-
-// =============================================================================
-// UTILITY FUNCTIONS
-// =============================================================================
-
-function formatDuration(ms?: number): string {
-  if (ms == null) return '-';
-  if (ms < 1000) return `${ms}ms`;
-  return `${(ms / 1000).toFixed(2)}s`;
-}
-
-function formatTime(isoString?: string): string {
-  if (!isoString) return '-';
-  const date = new Date(isoString);
-  return date.toLocaleTimeString('fr-FR', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-}
-
-function getStatusCodeColor(code: number): string {
-  if (code >= 200 && code < 300)
-    return 'text-green-600 bg-green-50 dark:bg-green-900/20 dark:text-green-400';
-  if (code >= 300 && code < 400)
-    return 'text-blue-600 bg-blue-50 dark:bg-blue-900/20 dark:text-blue-400';
-  if (code >= 400 && code < 500)
-    return 'text-orange-600 bg-orange-50 dark:bg-orange-900/20 dark:text-orange-400';
-  if (code >= 500) return 'text-red-600 bg-red-50 dark:bg-red-900/20 dark:text-red-400';
-  return 'text-neutral-600 bg-neutral-50 dark:bg-neutral-700 dark:text-neutral-400';
-}
 
 // =============================================================================
 // STATS CARD COMPONENT
@@ -146,132 +68,16 @@ function StatsCard({
 }
 
 // =============================================================================
-// TRANSACTION ROW COMPONENT
-// =============================================================================
-
-function TransactionRow({
-  transaction,
-  isExpanded,
-  onToggle,
-}: {
-  transaction: APITransactionSummary;
-  isExpanded: boolean;
-  onToggle: () => void;
-}) {
-  const config = statusConfig[transaction.status];
-  const StatusIcon = config.icon;
-
-  return (
-    <tr
-      className={clsx(
-        'hover:bg-neutral-50 dark:hover:bg-neutral-700 cursor-pointer transition-colors',
-        isExpanded && 'bg-blue-50 dark:bg-blue-900/20'
-      )}
-      onClick={onToggle}
-    >
-      <td className="px-4 py-3">
-        <div className="flex items-center gap-2">
-          {isExpanded ? (
-            <ChevronDown className="h-4 w-4 text-muted" />
-          ) : (
-            <ChevronRight className="h-4 w-4 text-muted" />
-          )}
-          <code className="text-xs font-mono text-neutral-500 dark:text-neutral-400">
-            {transaction.trace_id.slice(0, 8)}...
-          </code>
-        </div>
-      </td>
-      <td className="px-4 py-3">
-        <span
-          className={clsx(
-            'px-2 py-1 rounded text-xs font-bold',
-            methodColors[transaction.method] ||
-              'bg-neutral-100 text-neutral-700 dark:bg-neutral-700 dark:text-neutral-300'
-          )}
-        >
-          {transaction.method}
-        </span>
-      </td>
-      <td className="px-4 py-3">
-        <div className="flex flex-col">
-          <span className="font-medium text-neutral-900 dark:text-white">
-            <RowAction onActivate={onToggle} aria-expanded={isExpanded}>
-              {transaction.api_name}
-            </RowAction>
-          </span>
-          <span className="text-xs text-neutral-500 dark:text-neutral-400 truncate max-w-[200px]">
-            {transaction.path}
-          </span>
-        </div>
-      </td>
-      <td className="px-4 py-3">
-        <div className="flex items-center gap-2">
-          <span
-            className={clsx(
-              'px-2 py-1 rounded text-xs font-bold',
-              getStatusCodeColor(transaction.status_code)
-            )}
-          >
-            {transaction.status_code}
-          </span>
-          {transaction.status_text && transaction.status_code >= 400 && (
-            <span className="text-xs text-neutral-500 dark:text-neutral-400">
-              {transaction.status_text}
-            </span>
-          )}
-        </div>
-      </td>
-      <td className="px-4 py-3">
-        <div className="flex items-center gap-2">
-          <div className={clsx('flex items-center gap-1.5', config.color)}>
-            <StatusIcon
-              className={clsx('h-4 w-4', transaction.status === 'pending' && 'animate-spin')}
-            />
-            <span className="text-sm font-medium">{config.label}</span>
-          </div>
-          {transaction.error_source && (
-            <span
-              className={clsx(
-                'px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide',
-                transaction.error_source === 'auth' || transaction.error_source === 'rbac'
-                  ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400'
-                  : transaction.error_source === 'rate-limiter'
-                    ? 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400'
-                    : transaction.error_source === 'gateway'
-                      ? 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400'
-                      : 'bg-neutral-100 text-neutral-600 dark:bg-neutral-700 dark:text-neutral-400'
-              )}
-            >
-              {transaction.error_source}
-            </span>
-          )}
-        </div>
-      </td>
-      <td className="px-4 py-3">
-        <div className="flex items-center gap-1 text-sm text-neutral-600 dark:text-neutral-400">
-          <Timer className="h-4 w-4" />
-          {formatDuration(transaction.total_duration_ms)}
-        </div>
-      </td>
-      <td className="px-4 py-3 text-sm text-neutral-500 dark:text-neutral-400">
-        {formatTime(transaction.started_at)}
-      </td>
-    </tr>
-  );
-}
-
-// =============================================================================
 // MAIN COMPONENT
 // =============================================================================
 
 export function APIMonitoring() {
   const navigate = useNavigate();
-  const [transactions, setTransactions] = useState<APITransactionSummary[]>([]);
+  const [, setTransactions] = useState<APITransactionSummary[]>([]);
   const [stats, setStats] = useState<APITransactionStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [demoMode, setDemoMode] = useState(false);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const mountedRef = useRef(true);
 
@@ -436,65 +242,6 @@ export function APIMonitoring() {
           />
         </div>
       )}
-
-      {/* Transactions Table */}
-      <div className="bg-white dark:bg-neutral-800 rounded-lg shadow-sm border border-neutral-100 dark:border-neutral-700 overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead className="bg-neutral-50 dark:bg-neutral-700 border-b border-neutral-200 dark:border-neutral-600">
-              <tr>
-                <th className="px-4 py-3 text-left text-xs font-semibold text-neutral-600 dark:text-neutral-400 uppercase tracking-wider">
-                  Trace ID
-                </th>
-                <th className="px-4 py-3 text-left text-xs font-semibold text-neutral-600 dark:text-neutral-400 uppercase tracking-wider">
-                  Method
-                </th>
-                <th className="px-4 py-3 text-left text-xs font-semibold text-neutral-600 dark:text-neutral-400 uppercase tracking-wider">
-                  API / Path
-                </th>
-                <th className="px-4 py-3 text-left text-xs font-semibold text-neutral-600 dark:text-neutral-400 uppercase tracking-wider">
-                  Status
-                </th>
-                <th className="px-4 py-3 text-left text-xs font-semibold text-neutral-600 dark:text-neutral-400 uppercase tracking-wider">
-                  Result
-                </th>
-                <th className="px-4 py-3 text-left text-xs font-semibold text-neutral-600 dark:text-neutral-400 uppercase tracking-wider">
-                  Duration
-                </th>
-                <th className="px-4 py-3 text-left text-xs font-semibold text-neutral-600 dark:text-neutral-400 uppercase tracking-wider">
-                  Time
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-neutral-100 dark:divide-neutral-700">
-              {transactions.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={7}
-                    className="px-4 py-12 text-center text-neutral-500 dark:text-neutral-400"
-                  >
-                    <Activity className="h-12 w-12 mx-auto mb-4 text-neutral-300 dark:text-neutral-600" />
-                    <p className="text-lg font-medium">No transactions found</p>
-                    <p className="text-sm">Try adjusting your filters or wait for new requests</p>
-                  </td>
-                </tr>
-              ) : (
-                transactions.map((transaction) => (
-                  <Fragment key={transaction.id}>
-                    <TransactionRow
-                      transaction={transaction}
-                      isExpanded={expandedId === transaction.id}
-                      onToggle={() =>
-                        setExpandedId(expandedId === transaction.id ? null : transaction.id)
-                      }
-                    />
-                  </Fragment>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
     </div>
   );
 }

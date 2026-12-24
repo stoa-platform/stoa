@@ -11423,17 +11423,17 @@ export interface components {
          */
         BusinessMetrics: {
             /** Active Tenants */
-            active_tenants: number;
+            active_tenants: number | null;
             /** Apdex Score */
-            apdex_score: number;
+            apdex_score: number | null;
             /** New Tenants 30D */
-            new_tenants_30d: number;
+            new_tenants_30d: number | null;
             /** Tenant Growth */
-            tenant_growth: number;
+            tenant_growth: number | null;
             /** Total Calls */
-            total_calls: number;
+            total_calls: number | null;
             /** Total Tokens */
-            total_tokens: number;
+            total_tokens: number | null;
         };
         /** CAGenerateResponse */
         CAGenerateResponse: {

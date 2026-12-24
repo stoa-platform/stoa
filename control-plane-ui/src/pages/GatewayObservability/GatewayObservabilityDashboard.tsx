@@ -10,7 +10,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { config } from '../../config';
 import { observabilityPath } from '../../utils/navigation';
-import { isScreenEnabled } from '../../advancedScreens';
+import { canUseExpertMode, isScreenEnabled } from '../../advancedScreens';
 import type { AggregatedMetrics } from '../../types';
 import { SubNav } from '../../components/SubNav';
 import { observabilityTabs } from '../../components/subNavGroups';
@@ -119,7 +119,7 @@ function APDEXGauge({ score }: { score: number | null }) {
 
 export function GatewayObservabilityDashboard() {
   const navigate = useNavigate();
-  const { isReady } = useAuth();
+  const { isReady, hasRole } = useAuth();
   const [metrics, setMetrics] = useState<AggregatedMetrics | null>(null);
   const [apdexScore, setApdexScore] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -168,7 +168,7 @@ export function GatewayObservabilityDashboard() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          {isScreenEnabled('/observability/grafana') && (
+          {canUseExpertMode(hasRole) && isScreenEnabled('/observability/grafana') && (
             <button
               onClick={() =>
                 navigate(

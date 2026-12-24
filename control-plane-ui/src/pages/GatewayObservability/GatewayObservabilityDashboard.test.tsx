@@ -353,6 +353,18 @@ describe('GatewayObservabilityDashboard', () => {
     expect(screen.queryByRole('link', { name: 'Expert Mode' })).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['cpi-admin', 1],
+    ['devops', 1],
+    ['tenant-admin', 0],
+    ['viewer', 0],
+  ] as const)('offers Grafana Expert to operators only (%s)', async (role, count) => {
+    vi.spyOn(config.features, 'enableAdvancedScreens', 'get').mockReturnValue(true);
+    mockUseAuth.mockReturnValue(createAuthMock(role));
+    await renderSettledDashboard();
+    expect(screen.queryAllByRole('button', { name: 'Grafana Expert' })).toHaveLength(count);
+  });
+
   it('opens the Gateway Overview dashboard from Grafana Expert', async () => {
     vi.spyOn(config.features, 'enableAdvancedScreens', 'get').mockReturnValue(true);
     const navigate = vi.fn();

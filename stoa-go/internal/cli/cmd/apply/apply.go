@@ -215,7 +215,8 @@ func applyTool(c *client.Client, resource types.Resource) error {
 		output.Info("  created MCP server %q (id=%s)", serverName, serverID)
 	}
 
-	return c.AddToolToServer(serverID, resource.Metadata.Name, spec)
+	target := collection{path: "/v1/admin/mcp/servers/" + serverID + "/tools", list: "/v1/mcp/servers/" + serverID, keys: []string{"name"}}
+	return createOrUpdate(c, target, client.ToolPayload(resource.Metadata.Name, spec))
 }
 
 // decodeToolSpec converts a raw resource.Spec (typically map[string]any from YAML)

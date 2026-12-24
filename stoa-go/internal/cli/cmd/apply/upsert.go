@@ -140,6 +140,7 @@ func find(c *client.Client, target collection, body map[string]any) (map[string]
 		}
 		var list struct {
 			Items []map[string]any `json:"items"`
+			Tools []map[string]any `json:"tools"` // detail of an MCP server
 			Total int              `json:"total"`
 		}
 		if strings.HasPrefix(strings.TrimSpace(string(answer)), "[") { // no pagination
@@ -150,7 +151,7 @@ func find(c *client.Client, target collection, body map[string]any) (map[string]
 		if err != nil {
 			return nil, fmt.Errorf("cannot read the existing resources: %w", err)
 		}
-		for _, item := range list.Items {
+		for _, item := range append(list.Items, list.Tools...) {
 			ended := item["status"] == "revoked" || item["status"] == "rejected" || item["status"] == "expired"
 			if !ended && !slices.ContainsFunc(target.keys, func(key string) bool { return !sameValue(item[key], body[key]) }) {
 				if found != nil && target.update != "" {

@@ -144,3 +144,63 @@ func TestRegressionKongWithDatabaseKeepsGlobalError(t *testing.T) {
 		t.Errorf("want a global error only, got %v, %v", result, err)
 	}
 }
+
+func TestRegressionKongRemovalAndPublicationInOneSync(t *testing.T) {
+	const config = `
+services:
+- {id: s1, name: stoa-orders, host: old.internal, tags: [stoa-managed, stoa-route-cat-1]}
+routes:
+- {id: rt1, name: stoa-orders-route, service: s1, paths: [/orders], tags: [stoa-managed, stoa-route-cat-1]}
+plugins:
+- {id: p1, name: key-auth, service: s1}
+- {id: p2, name: acl, route: rt1}
+- {id: p3, name: rate-limiting, service: s1}
+`
+	removal := Route{APICatalogID: "cat-1", DeploymentID: "d1", Generation: 2, Removing: true}
+	published := func(deploymentID string, generation int) Route {
+		return Route{ID: "cat-1", DeploymentID: deploymentID, Generation: generation, Name: "orders",
+			PathPrefix: "/orders", BackendURL: "http://new.internal", Activated: true}
+	}
+	for name, tc := range map[string]struct {
+		routes []Route
+		kept   bool
+	}{
+		"newer publication":                {[]Route{published("d1", 3), removal}, true},
+		"newer publication, removal first": {[]Route{removal, published("d1", 3)}, true},
+		// Generations start again at 1 with a new deployment.
+		"publication by a new deployment": {[]Route{published("d2", 1), removal}, true},
+		"older publication":               {[]Route{published("d1", 1), removal}, false},
+		"same generation":                 {[]Route{published("d1", 2), removal}, false},
+		"last route":                      {[]Route{removal}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			seed, err := parseKongConfig(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fake := &fakeDBLess{config: seed}
+			server := httptest.NewServer(fake)
+			defer server.Close()
+
+			result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, tc.routes)
+			if err != nil || len(result.FailedRoutes) != 0 {
+				t.Fatalf("sync: %v, %v", result, err)
+			}
+			services, routes, plugins := fake.config.entities("services"), fake.config.entities("routes"), fake.config.entities("plugins")
+			if !tc.kept {
+				if len(services)+len(routes)+len(plugins) != 0 {
+					t.Errorf("the API should be removed: %v", fake.config)
+				}
+				return
+			}
+			if len(services) != 1 || services[0]["id"] != "s1" || services[0]["host"] != "new.internal" ||
+				len(routes) != 1 || routes[0]["id"] != "rt1" {
+				t.Errorf("the API should be updated in place: %v", fake.config)
+			}
+			before, _ := parseKongConfig(config)
+			if got, want := fmt.Sprint(plugins), fmt.Sprint(before.entities("plugins")); got != want {
+				t.Errorf("plugins: got %s, want %s", got, want)
+			}
+		})
+	}
+}

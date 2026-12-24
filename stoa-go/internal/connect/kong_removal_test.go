@@ -29,7 +29,7 @@ routes:
 		`{"id":"dep-2","api_catalog_id":"cat-2","sync_status":"error","desired_state":{}}]}`
 )
 
-// kongFixture is a control plane without any live route and a Kong gateway.
+// kongFixture is a control plane, without any live route by default, and a Kong gateway.
 type kongFixture struct {
 	agent        *Agent
 	adminURL     string
@@ -37,11 +37,12 @@ type kongFixture struct {
 	kongWrites   int
 	acks         []SyncedRouteResult
 	configStatus int
+	routes       string // live routes, as JSON
 }
 
 func newKongFixture(t *testing.T, kongConfig string) *kongFixture {
 	t.Helper()
-	f := &kongFixture{kongConfig: kongConfig, configStatus: http.StatusOK}
+	f := &kongFixture{kongConfig: kongConfig, configStatus: http.StatusOK, routes: `[]`}
 	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			f.kongWrites++
@@ -61,7 +62,7 @@ func newKongFixture(t *testing.T, kongConfig string) *kongFixture {
 	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/internal/gateways/routes":
-			_, _ = io.WriteString(w, `[]`)
+			_, _ = io.WriteString(w, f.routes)
 		case "/v1/internal/gateways/own/config":
 			w.WriteHeader(f.configStatus)
 			_, _ = io.WriteString(w, configAnswer)
@@ -123,5 +124,22 @@ func TestRegressionKongRouteSyncNeedsRemovals(t *testing.T) {
 	f.poll()
 	if _, _, ok := f.agent.state.streamContext(context.Background()); ok || len(f.acks) != 0 {
 		t.Errorf("a cycle that cannot read the removals is not a complete sync: %+v", f.acks)
+	}
+}
+
+func TestRegressionKongRepublicationKeepsPlugins(t *testing.T) {
+	f := newKongFixture(t, publishedKongConfig+`
+plugins:
+- {id: p1, name: key-auth, service: s1}
+- {id: p2, name: acl, route: r1}
+`)
+	// Published again after the removals were read.
+	f.routes = `[{"id":"cat-1","deployment_id":"dep-1","name":"orders","path_prefix":"/apis/orders",` +
+		`"backend_url":"http://new.internal","activated":true,"generation":3}]`
+	f.poll()
+	for _, want := range []string{"new.internal", `"r1"`, `"s1"`, "key-auth", "acl"} {
+		if !strings.Contains(f.kongConfig, want) {
+			t.Errorf("%s is missing after the publication: %s", want, f.kongConfig)
+		}
 	}
 }

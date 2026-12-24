@@ -199,7 +199,7 @@ func (c *cpClient) FetchConfig(ctx context.Context, gatewayID string) (*GatewayC
 	span.SetAttributes(attribute.Int("http.status_code", status))
 
 	if status != http.StatusOK {
-		return nil, spanFail(span, fmt.Errorf("config request failed (%d): %s", status, string(body)), "fetch config rejected")
+		return nil, spanFail(span, fmt.Errorf("fetch config rejected: %w", &adapters.PolicyError{HTTPStatus: status}), "fetch config rejected")
 	}
 
 	var cfg GatewayConfigResponse

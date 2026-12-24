@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 )
 
 // SyncRoutes writes the active routes and removes the ones that are not active.
@@ -38,6 +39,7 @@ func (k *KongAdapter) SyncRoutes(ctx context.Context, adminURL string, routes []
 		return result, fmt.Errorf("encode kong config: %w", err)
 	}
 
+	retired := map[string]bool{}
 	for _, route := range routes { // first, because it can free a name
 		if route.Activated {
 			continue
@@ -50,10 +52,15 @@ func (k *KongAdapter) SyncRoutes(ctx context.Context, adminURL string, routes []
 			result.FailedRoutes[route.DeploymentID] = "the route to remove has no id"
 			continue
 		}
+		// Retiring also drops the plugins, which apply does not write back.
+		if slices.ContainsFunc(routes, func(other Route) bool { return other.ID == id && replaces(other, route) }) {
+			continue
+		}
 		config.retire(id)
+		retired[id] = true
 	}
 	for _, route := range routes {
-		if !route.Activated {
+		if !route.Activated || retired[route.ID] {
 			continue
 		}
 		if err := config.apply(route); err != nil {
@@ -72,4 +79,11 @@ func (k *KongAdapter) SyncRoutes(ctx context.Context, adminURL string, routes []
 		return SyncResult{FailedRoutes: map[string]string{}}, fmt.Errorf("load kong config: %w", err)
 	}
 	return result, nil
+}
+
+// replaces tells whether an active route is more recent than the removal of the
+// same API. Generations only compare within a deployment: a new one starts again
+// at 1, and only exists once the previous one is gone.
+func replaces(active, removal Route) bool {
+	return active.Activated && (active.DeploymentID != removal.DeploymentID || active.Generation > removal.Generation)
 }

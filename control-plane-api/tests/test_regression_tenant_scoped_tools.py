@@ -91,3 +91,25 @@ def test_regression_mcp_server_of_another_tenant(app_with_tenant_admin: FastAPI)
 )
 def test_regression_client_owner_comes_before_its_name(attributes: dict, expected: bool) -> None:
     assert client_belongs_to_tenant({"clientId": "acme-corp-app", "attributes": attributes}, "acme") is expected
+
+
+def test_regression_personal_service_accounts_are_not_applications(app_with_tenant_admin: FastAPI) -> None:
+    account = {
+        "id": ID,
+        "clientId": "sa-acme-owner-desktop",
+        "attributes": {"tenant_id": "acme", "owner_user_id": "someone-else", "service_account_type": "mcp"},
+    }
+    application = {"id": "app-1", "clientId": "acme-app", "attributes": {"tenant_id": "acme"}}
+    url = "/v1/tenants/acme/applications"
+    with patch("src.routers.applications.keycloak_service") as keycloak:
+        keycloak.get_clients = AsyncMock(return_value=[account, application])
+        keycloak.get_client_by_id = AsyncMock(return_value=account)
+        keycloak.regenerate_client_secret = AsyncMock()
+        keycloak.delete_client = AsyncMock()
+        client = TestClient(app_with_tenant_admin)
+        assert [item["id"] for item in client.get(url).json()["items"]] == ["app-1"]
+        assert client.get(f"{url}/{ID}").status_code == 404
+        assert client.post(f"{url}/{ID}/regenerate-secret").status_code == 404
+        assert client.delete(f"{url}/{ID}").status_code == 404
+    keycloak.regenerate_client_secret.assert_not_awaited()
+    keycloak.delete_client.assert_not_awaited()

@@ -49,6 +49,15 @@ def client_belongs_to_tenant(client: dict, tenant_id: str) -> bool:
     return bool(client.get("clientId", "").startswith(f"{tenant_id}-"))
 
 
+def is_personal_service_account(client: dict) -> bool:
+    """Tell the MCP service account of a user from an application of the tenant.
+
+    Only its owner may manage it, through the service account routes.
+    """
+    kind = client.get("attributes", {}).get("service_account_type")
+    return bool(kind == "mcp" or kind == ["mcp"])
+
+
 class KeycloakService:
     """Service for Keycloak operations"""
 

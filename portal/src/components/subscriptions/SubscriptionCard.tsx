@@ -197,7 +197,7 @@ export const SubscriptionCard = memo(function SubscriptionCard({
           </div>
           <div className="flex items-center justify-between">
             <span className="text-2xl font-bold text-neutral-900 dark:text-white">
-              {subscription.usage.callsToday?.toLocaleString() || 0}
+              {subscription.usage.callsToday?.toLocaleString() ?? '—'}
             </span>
             {subscription.usage.dailyLimit > 0 && (
               <span className="text-sm text-neutral-500 dark:text-neutral-400">

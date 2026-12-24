@@ -3,8 +3,6 @@
 //! Transforms a UAC contract into REST routes registered in the RouteRegistry.
 //! Each endpoint in the contract becomes a proxied route with the path pattern:
 //! `/apis/{tenant_id}/{contract_name}{endpoint_path}`
-//!
-//! Only declared paths are served: the route registry matches the whole path.
 
 use std::sync::Arc;
 
@@ -313,6 +311,31 @@ mod tests {
         assert_eq!(registry.count(), 2);
         assert!(registry.get("uac:acme:payments:0").is_some());
         assert!(registry.get("uac:acme:payments:1").is_some());
+    }
+
+    #[tokio::test]
+    async fn regression_placeholder_cannot_reach_another_contract() {
+        let registry = Arc::new(RouteRegistry::new());
+        let binder = RestBinder::new(registry.clone());
+        let contract = |name: &str, path: &str, public| {
+            let mut spec = sample_contract();
+            spec.name = name.to_string();
+            spec.endpoints.truncate(1);
+            spec.endpoints[0].path = path.to_string();
+            spec.public = public;
+            spec
+        };
+        let no_slash = contract("shop", "{x}/orders", true);
+        assert!(no_slash.validate()[0].contains("must start with '/'"));
+        for spec in [no_slash, contract("{any}", "/orders", true)] {
+            binder.bind(&spec).await.unwrap();
+        }
+        let path = "/apis/acme/shop-private/orders";
+        assert!(registry.find_by_path(path).is_none());
+
+        let private = contract("shop-private", "/orders", false);
+        binder.bind(&private).await.unwrap();
+        assert!(!registry.find_by_path(path).unwrap().public);
     }
 
     #[tokio::test]

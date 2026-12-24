@@ -12,7 +12,8 @@ spec:
       securityContext: &pod {runAsNonRoot: true, runAsUser: 101, runAsGroup: 101, fsGroup: 101, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: gateway
-          image: ghcr.io/stoa-platform/stoa-gateway@sha256:06fd4289ef6ad5d0ff59ceb7e3bbdc7d43c1f64bb299bd36f76f079157791b69
+          # stoa-gateway 0.9.65. The bootstrap needs a gateway that knows public routes.
+          image: ghcr.io/stoa-platform/stoa-gateway@sha256:c340c50db71e1a8f15e36ebffef96978e3ea83a0826f13c0e871187f3405d539
           securityContext: &container {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           env:
             - {name: STOA_ADMIN_API_TOKEN, valueFrom: {secretKeyRef: {name: demo-admin, key: token}}}

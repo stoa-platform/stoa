@@ -25,6 +25,7 @@ import { useNavigate } from 'react-router-dom';
 import { Button } from '@stoa/shared/components/Button';
 import { useMarketplace, useFeaturedItems } from '../../hooks/useMarketplace';
 import { useUniverses, useAPITags } from '../../hooks/useAPIs';
+import { LoadError } from '../../components/common/LoadError';
 import { useFavorites } from '../../hooks/useFavorites';
 import { useAuth } from '../../contexts/AuthContext';
 import { apiCatalogService } from '../../services/apiCatalog';
@@ -134,7 +135,11 @@ export function DiscoverPage() {
 
   const { data, isLoading, isError, refetch } = useMarketplace(filters);
   const { data: featuredItems } = useFeaturedItems();
-  const { data: favoritesData } = useFavorites();
+  const {
+    data: favoritesData,
+    isError: favoritesFailed,
+    refetch: refetchFavorites,
+  } = useFavorites();
   const { data: universes = [] } = useUniverses();
   const { data: availableTags = [] } = useAPITags();
 
@@ -311,7 +316,12 @@ export function DiscoverPage() {
               </button>
             )}
           </div>
-          {previewFavorites.length === 0 ? (
+          {favoritesFailed ? (
+            <LoadError
+              message="Could not load your favorites."
+              onRetry={() => refetchFavorites()}
+            />
+          ) : previewFavorites.length === 0 ? (
             <p className="text-sm text-muted italic">
               No favorites yet — bookmark items from their detail pages
             </p>

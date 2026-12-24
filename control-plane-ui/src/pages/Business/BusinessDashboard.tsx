@@ -44,8 +44,6 @@ interface TopAPI {
   name: string;
   displayName: string;
   calls: number;
-  growth: number;
-  tenants: number;
 }
 
 function formatNumber(num: number): string {
@@ -183,7 +181,6 @@ function ModeAdoptionBar({ modes }: { modes: GatewayModeAdoption[] }) {
 
 function TopAPIItem({ api, rank, maxCalls }: { api: TopAPI; rank: number; maxCalls: number }) {
   const barWidth = Math.round((api.calls / maxCalls) * 100);
-  const isGrowthPositive = api.growth > 0;
 
   return (
     <div className="flex items-center gap-4 py-3">
@@ -193,30 +190,15 @@ function TopAPIItem({ api, rank, maxCalls }: { api: TopAPI; rank: number; maxCal
           <span className="text-sm font-medium text-neutral-900 dark:text-white truncate">
             {api.displayName}
           </span>
-          <div className="flex items-center gap-2">
-            <span className="text-sm text-neutral-600 dark:text-neutral-300">
-              {formatNumber(api.calls)} calls
-            </span>
-            <span
-              className={`text-xs flex items-center gap-0.5 ${isGrowthPositive ? 'text-green-600' : 'text-red-600'}`}
-            >
-              {isGrowthPositive ? (
-                <TrendingUp className="h-3 w-3" />
-              ) : (
-                <TrendingDown className="h-3 w-3" />
-              )}
-              {Math.abs(api.growth).toFixed(0)}%
-            </span>
-          </div>
+          <span className="text-sm text-neutral-600 dark:text-neutral-300">
+            {formatNumber(api.calls)} calls
+          </span>
         </div>
-        <div className="flex items-center gap-3">
-          <div className="flex-1 bg-neutral-200 dark:bg-neutral-700 rounded-full h-1.5">
-            <div
-              className="bg-blue-500 h-1.5 rounded-full transition-all duration-300"
-              style={{ width: `${barWidth}%` }}
-            />
-          </div>
-          <span className="text-xs text-muted">{api.tenants} tenants</span>
+        <div className="bg-neutral-200 dark:bg-neutral-700 rounded-full h-1.5">
+          <div
+            className="bg-blue-500 h-1.5 rounded-full transition-all duration-300"
+            style={{ width: `${barWidth}%` }}
+          />
         </div>
       </div>
     </div>
@@ -313,8 +295,6 @@ export function BusinessDashboard() {
             name: api.tool_name,
             displayName: api.display_name,
             calls: api.calls,
-            growth: 0, // Not yet provided by API
-            tenants: 0, // Not yet provided by API
           }))
         );
       } else {
@@ -525,31 +505,6 @@ export function BusinessDashboard() {
                 {topAPIs.slice(4, 8).map((api, idx) => (
                   <TopAPIItem key={api.name} api={api} rank={idx + 5} maxCalls={maxAPICalls} />
                 ))}
-              </div>
-            </div>
-          </div>
-
-          {/* Engagement Insights */}
-          <div className="bg-gradient-to-r from-blue-50 to-purple-50 dark:from-blue-900/20 dark:to-purple-900/20 rounded-lg p-6 border border-blue-100 dark:border-blue-800/50">
-            <div className="flex items-start gap-4">
-              <div className="p-2 bg-blue-100 dark:bg-blue-900/50 rounded-lg">
-                <TrendingUp className="h-5 w-5 text-blue-600" />
-              </div>
-              <div>
-                <h3 className="font-semibold text-neutral-900 dark:text-white">Growth Insights</h3>
-                <p className="text-sm text-neutral-600 dark:text-neutral-300 mt-1">
-                  Platform usage is up <span className="font-semibold text-green-600">18.2%</span>{' '}
-                  this month. The <span className="font-semibold">Code Assistant</span> tool saw the
-                  highest growth at <span className="font-semibold text-green-600">156%</span>,
-                  indicating strong demand for AI-powered development tools.
-                </p>
-                <button
-                  onClick={() => navigate(observabilityPath(grafanaUrl))}
-                  className="inline-flex items-center gap-1 mt-3 text-sm text-blue-600 dark:text-blue-400 hover:underline"
-                >
-                  View detailed analytics in Grafana
-                  <ExternalLink className="h-3 w-3" />
-                </button>
               </div>
             </div>
           </div>

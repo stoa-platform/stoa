@@ -44,3 +44,8 @@ export const ADVANCED_SCREENS: readonly string[] = [
 export function isScreenEnabled(href: string): boolean {
   return config.features?.enableAdvancedScreens || !ADVANCED_SCREENS.includes(href.split('?')[0]);
 }
+
+/** True when GrafanaEmbed shows its content to this user, instead of its "limited to operators" notice. */
+export function canUseExpertMode(hasRole: (role: string) => boolean): boolean {
+  return hasRole('cpi-admin') || hasRole('devops');
+}

@@ -17,6 +17,7 @@ import { useAuth as useOidcAuth, hasAuthParams } from 'react-oidc-context';
 import type { User, UserPermissionsResponse } from '../types';
 import { apiClient, setAccessToken } from '../services/api';
 import { config } from '../config';
+import { decodeJwtPayload } from '../utils/jwt';
 
 interface AuthContextType {
   user: User | null;
@@ -159,6 +160,16 @@ function filterSystemRoles(roles: string[]): string[] {
   );
 }
 
+interface TokenClaims {
+  tenant_id?: string;
+  tenantId?: string;
+  'tenant-id'?: string;
+  organization?: string;
+  org?: string;
+  realm_access?: { roles?: string[] };
+  resource_access?: Record<string, { tenant_id?: string } | undefined>;
+}
+
 function extractUserFromToken(oidcUser: {
   profile?: Record<string, unknown>;
   access_token?: string;
@@ -173,8 +184,8 @@ function extractUserFromToken(oidcUser: {
   let roles: string[] = [];
 
   if (oidcUser.access_token) {
-    try {
-      const payload = JSON.parse(atob(oidcUser.access_token.split('.')[1]));
+    const payload = decodeJwtPayload(oidcUser.access_token) as TokenClaims | null;
+    if (payload) {
       // Try multiple possible claim locations for tenant_id
       tenantId =
         payload.tenant_id ||
@@ -185,7 +196,7 @@ function extractUserFromToken(oidcUser: {
 
       // Extract roles from realm_access
       roles = filterSystemRoles(payload.realm_access?.roles || []);
-    } catch {
+    } else {
       console.warn('[AuthContext] Failed to decode access_token');
     }
   }

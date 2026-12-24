@@ -164,7 +164,7 @@ func TestRegressionApplyTenantAndAPITwice(t *testing.T) {
 				return
 			}
 			w.WriteHeader(update)
-			_, _ = w.Write([]byte(`{"display_name":"Payments_ API!"}`))
+			_, _ = w.Write([]byte(`{"id":"acme-corp","status":"active","display_name":"Payments_ API!"}`))
 		})
 		c := client.NewWithConfig(server.URL, "acme", "test")
 		if err := applyResource(c, "test.yaml", tc.resource); err != nil || last != tc.want {
@@ -222,6 +222,74 @@ func TestRegressionApplyToolTwice(t *testing.T) {
 	}
 }
 
+// TestRegressionApplyGatewayOfAnother refuses an update when the gateway with
+// this name has another owner or type: the API ignores both fields and would
+// give the address of one gateway to the other.
+func TestRegressionApplyGatewayOfAnother(t *testing.T) {
+	for name, tc := range map[string]struct {
+		spec map[string]any
+		want string // field in the error, empty when the update is right
+	}{
+		"same":         {map[string]any{"tenant_id": "acme", "gateway_type": "kong"}, ""},
+		"other tenant": {map[string]any{"tenant_id": "beta", "gateway_type": "kong"}, "tenant_id"},
+		"no tenant":    {map[string]any{"gateway_type": "kong"}, "tenant_id"},
+		"other type":   {map[string]any{"tenant_id": "acme", "gateway_type": "stoa"}, "gateway_type"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := &fakeCollection{key: "name", duplicate: http.StatusBadRequest, items: []map[string]any{
+				{"id": "id-0", "name": "edge", "tenant_id": "acme", "gateway_type": "kong", "base_url": "http://old.example.com"},
+			}}
+			c := client.NewWithConfig(testutil.NewContractServer(t, api.ServeHTTP).URL, "acme", "test")
+			tc.spec["base_url"] = "http://new.example.com"
+			err := applyResource(c, "test.yaml", types.Resource{Kind: "Gateway", Metadata: types.Metadata{Name: "edge"}, Spec: tc.spec})
+			if tc.want == "" {
+				if err != nil || api.items[0]["base_url"] != "http://new.example.com" {
+					t.Errorf("applyResource() error = %v, gateway %v", err, api.items[0])
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "cannot change them: "+tc.want) {
+				t.Errorf("applyResource() error = %v, want one about %s", err, tc.want)
+			}
+			if api.items[0]["base_url"] != "http://old.example.com" {
+				t.Errorf("the gateway was changed: %v", api.items[0])
+			}
+		})
+	}
+}
+
+// TestRegressionApplyTenantReportsWhatIsSaved covers two answers of the tenant
+// routes that are a success without being one.
+func TestRegressionApplyTenantReportsWhatIsSaved(t *testing.T) {
+	for name, tc := range map[string]struct{ status, saved, want string }{
+		"saved":     {"active", "new@example.com", ""},
+		"not saved": {"active", "old@example.com", "did not save: owner_email"},
+		"archived":  {"archived", "new@example.com", "already exists"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := testutil.NewContractServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodPost:
+					w.WriteHeader(http.StatusConflict)
+					_, _ = w.Write([]byte("already exists"))
+				case http.MethodPut:
+					if tc.status == "archived" {
+						t.Error("an archived tenant must not be updated")
+					}
+					fallthrough
+				default:
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": "acme", "status": tc.status, "owner_email": tc.saved})
+				}
+			})
+			tenant := types.Resource{Kind: "Tenant", Metadata: types.Metadata{Name: "acme"}, Spec: map[string]any{"owner_email": "new@example.com"}}
+			err := applyResource(client.NewWithConfig(server.URL, "acme", "test"), "test.yaml", tenant)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("applyResource() error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // TestRegressionApplyRefusesHomonyms checks that no webhook is changed when
 // several have the name of the manifest, even on different pages.
 func TestRegressionApplyRefusesHomonyms(t *testing.T) {
@@ -253,5 +321,76 @@ func TestRegressionApplyAPIUsesTheTenantOfTheFlag(t *testing.T) {
 		if err := applyResource(client.NewWithConfig(server.URL, "acme", "test"), "test.yaml", api); err != nil || path != want {
 			t.Errorf("--tenant %q: error = %v, path %s, want %s", flag, err, path, want)
 		}
+	}
+}
+
+// TestRegressionApplyDoesNotSendCredentialsToANewAddress: the API keeps the
+// credentials that an update does not name, and would send them there.
+func TestRegressionApplyDoesNotSendCredentialsToANewAddress(t *testing.T) {
+	webhook := func(fields map[string]any) map[string]any {
+		return merged(map[string]any{"id": "id-0", "name": "sample", "url": "https://old.example.com", "has_secret": false, "headers": nil}, fields)
+	}
+	gateway := func(auth map[string]any) map[string]any {
+		return map[string]any{"id": "id-0", "name": "sample", "base_url": "https://old.example.com", "auth_config": auth}
+	}
+	headers, auth := map[string]any{"X-Key": "placeholder"}, map[string]any{"type": "basic"}
+	for name, tc := range map[string]struct {
+		kind           string
+		existing, spec map[string]any
+		want           string // credential in the error, empty when the update is right
+	}{
+		"webhook without credentials": {"Webhook", webhook(nil), map[string]any{"url": "https://new.example.com"}, ""},
+		"webhook with headers":        {"Webhook", webhook(map[string]any{"headers": headers}), map[string]any{"url": "https://new.example.com"}, "headers"},
+		"webhook with a secret":       {"Webhook", webhook(map[string]any{"has_secret": true}), map[string]any{"url": "https://new.example.com"}, "secret"},
+		"webhook, headers removed":    {"Webhook", webhook(map[string]any{"headers": headers}), map[string]any{"url": "https://new.example.com", "headers": map[string]any{}}, ""},
+		"webhook, null headers":       {"Webhook", webhook(map[string]any{"headers": headers}), map[string]any{"url": "https://new.example.com", "headers": nil}, "headers"},
+		"webhook, same address":       {"Webhook", webhook(map[string]any{"headers": headers}), map[string]any{"url": "https://old.example.com"}, ""},
+		"gateway":                     {"Gateway", gateway(auth), map[string]any{"base_url": "https://new.example.com"}, "auth_config"},
+		"gateway, other endpoints":    {"Gateway", gateway(auth), map[string]any{"base_url": "https://old.example.com", "endpoints": map[string]any{"admin_url": "https://new.example.com"}}, "auth_config"},
+		"gateway, new credentials":    {"Gateway", gateway(auth), map[string]any{"base_url": "https://new.example.com", "auth_config": auth}, ""},
+		"gateway without credentials": {"Gateway", gateway(map[string]any{}), map[string]any{"base_url": "https://new.example.com"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := &fakeCollection{key: "name", duplicate: http.StatusBadRequest, items: []map[string]any{tc.existing}}
+			c := client.NewWithConfig(testutil.NewContractServer(t, api.ServeHTTP).URL, "acme", "test")
+			before := fmt.Sprint(tc.existing)
+			err := applyResource(c, "test.yaml", types.Resource{Kind: tc.kind, Metadata: types.Metadata{Name: "sample"}, Spec: tc.spec})
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("applyResource() error = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.HasSuffix(err.Error(), ": "+tc.want) || fmt.Sprint(api.items[0]) != before {
+				t.Errorf("applyResource() error = %v, want one about %s, resource %v", err, tc.want, api.items[0])
+			}
+		})
+	}
+}
+
+func merged(base, fields map[string]any) map[string]any {
+	maps.Copy(base, fields)
+	return base
+}
+
+// TestRegressionApplyUpdatesAnArchivedPlan: only the name of an archived tenant is
+// reserved, an archived plan can be put back into service.
+func TestRegressionApplyUpdatesAnArchivedPlan(t *testing.T) {
+	plan := map[string]any{"id": "id-1", "slug": "gold", "name": "Gold", "status": "archived"}
+	server := testutil.NewContractServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte("already exists"))
+		case http.MethodPut:
+			_ = json.NewDecoder(r.Body).Decode(&plan)
+			_ = json.NewEncoder(w).Encode(plan)
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{plan}, "total": 1, "page": 1, "page_size": 100})
+		}
+	})
+	manifest := types.Resource{Kind: "Plan", Metadata: types.Metadata{Name: "gold"}, Spec: map[string]any{"slug": "gold", "name": "Gold", "status": "active"}}
+	if err := applyResource(client.NewWithConfig(server.URL, "acme", "test"), "test.yaml", manifest); err != nil || plan["status"] != "active" {
+		t.Errorf("applyResource() error = %v, plan %v", err, plan)
 	}
 }

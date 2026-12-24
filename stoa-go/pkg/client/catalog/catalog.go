@@ -58,7 +58,7 @@ func (s *Service) apisPath(tenantOverride, suffix string) (string, error) {
 // flat payload, so we translate here.
 type apiCreatePayload struct {
 	Name        string   `json:"name"`
-	DisplayName string   `json:"display_name"`
+	DisplayName string   `json:"display_name,omitempty"`
 	Version     string   `json:"version,omitempty"`
 	Description string   `json:"description,omitempty"`
 	BackendURL  string   `json:"backend_url"`
@@ -252,6 +252,11 @@ func (s *Service) CreateOrUpdate(resource *types.Resource) error {
 	// and the display name, so one of them must be the one of the manifest.
 	if payload.Name != apiID(payload.Name) && current.DisplayName != payload.Name && current.DisplayName != payload.DisplayName {
 		return fmt.Errorf("%w; the existing API %q can be another one: use %q as metadata.name to update it", refusal, current.DisplayName, apiID(payload.Name))
+	}
+	// The API also writes a display name over the name that gateway bindings
+	// refer to, so it is only sent when it changed.
+	if payload.DisplayName == current.DisplayName {
+		payload.DisplayName = ""
 	}
 
 	update, err := s.doer.Do("PUT", path, payload)

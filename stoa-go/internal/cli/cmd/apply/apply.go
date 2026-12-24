@@ -43,6 +43,9 @@ Examples:
   # Apply a consumer
   stoactl apply -f consumer.yaml
 
+  # Apply every document of a file, separated by "---"
+  stoactl apply -f onboarding.yaml
+
   # Apply multiple resources from a directory
   stoactl apply -f ./manifests/
 
@@ -101,47 +104,19 @@ func runApply(cmd *cobra.Command, args []string) error {
 }
 
 func applyFile(c *client.Client, path string) error {
-	data, err := os.ReadFile(path)
+	resources, err := readResources(path)
 	if err != nil {
-		return fmt.Errorf("failed to read %s: %w", path, err)
+		return err
 	}
-
-	var resource types.Resource
-	if err := yaml.Unmarshal(data, &resource); err != nil {
-		return fmt.Errorf("failed to parse %s: %w", path, err)
-	}
-
-	// Validate resource
-	if resource.APIVersion == "" || resource.Kind == "" {
-		return fmt.Errorf("invalid resource in %s: missing apiVersion or kind", path)
-	}
-
-	if resource.Metadata.Name == "" {
-		return fmt.Errorf("invalid resource in %s: missing metadata.name", path)
-	}
-
-	if resource.Kind == "Tenant" {
-		var name any
-		var present bool
-		switch spec := resource.Spec.(type) {
-		case map[string]any:
-			name, present = spec["name"]
-		case map[any]any: // YAML mappings with non-string keys
-			name, present = spec["name"]
-		}
-		if present && name != resource.Metadata.Name {
-			return fmt.Errorf("invalid Tenant in %s: spec.name must be a string matching metadata.name %q", path, resource.Metadata.Name)
+	for _, resource := range resources {
+		if err := applyResource(c, path, resource); err != nil {
+			return err
 		}
 	}
+	return nil
+}
 
-	// Validate apiVersion — accept legacy versions with a deprecation warning
-	if !types.IsAcceptedAPIVersion(resource.APIVersion) {
-		return fmt.Errorf("unsupported apiVersion %q in %s (expected %s)", resource.APIVersion, path, types.CanonicalAPIVersion)
-	}
-	if resource.APIVersion != types.CanonicalAPIVersion {
-		output.Warn("apiVersion %q is deprecated, use %q instead", resource.APIVersion, types.CanonicalAPIVersion)
-	}
-
+func applyResource(c *client.Client, path string, resource types.Resource) error {
 	// Dry run
 	if dryRun {
 		if err := c.ValidateResource(&resource); err != nil {
@@ -205,8 +180,6 @@ func applyFile(c *client.Client, path string) error {
 		if err := applyTool(c, resource); err != nil {
 			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
 		}
-	default:
-		return fmt.Errorf("unsupported resource kind: %s (supported: API, Tenant, Gateway, Subscription, Consumer, Contract, MCPServer, ServiceAccount, Plan, Webhook, Tool)", resource.Kind)
 	}
 
 	output.Success("%s/%s configured", resource.Kind, resource.Metadata.Name)

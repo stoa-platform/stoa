@@ -124,7 +124,8 @@ export function PlatformMetricsDashboard() {
   const navigate = useNavigate();
   const { isReady } = useAuth();
   const [timeRange, setTimeRange] = useState<TimeRange>('1h');
-  const [topApis, setTopApis] = useState<TopAPI[]>([]);
+  // null means unavailable, unlike an empty list.
+  const [topApis, setTopApis] = useState<TopAPI[] | null>([]);
   const [loading, setLoading] = useState(true);
   const [lastRefresh, setLastRefresh] = useState<Date>(new Date());
 
@@ -147,9 +148,10 @@ export function PlatformMetricsDashboard() {
   // CP API data
   const loadApiData = useCallback(async () => {
     try {
-      const apis = await apiService.getTopAPIs(5).catch(() => []);
-      setTopApis(apis);
+      setTopApis(await apiService.getTopAPIs(5));
       setLastRefresh(new Date());
+    } catch {
+      setTopApis(null);
     } finally {
       setLoading(false);
     }
@@ -572,7 +574,7 @@ export function PlatformMetricsDashboard() {
               </a>
             }
           >
-            {topApis.length > 0 ? (
+            {topApis && topApis.length > 0 ? (
               <ResponsiveContainer width="100%" height={250}>
                 <BarChart data={topApis} layout="vertical" barCategoryGap="20%">
                   <CartesianGrid {...CHART_GRID_STYLE} horizontal={false} />
@@ -614,7 +616,9 @@ export function PlatformMetricsDashboard() {
                 </BarChart>
               </ResponsiveContainer>
             ) : (
-              <ChartEmptyState message="No API data available" />
+              <ChartEmptyState
+                message={topApis ? 'No API data available' : 'API usage is unavailable'}
+              />
             )}
           </ChartCard>
         </>

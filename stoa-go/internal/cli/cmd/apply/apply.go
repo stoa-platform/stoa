@@ -117,9 +117,8 @@ func applyFile(c *client.Client, path string) error {
 func applyResource(c *client.Client, path string, resource types.Resource) error {
 	// Dry run
 	if dryRun {
-		if err := c.ValidateResource(&resource); err != nil {
-			output.Error("Validation failed for %s: %v", path, err)
-			return err
+		if err := validate(c, resource); err != nil {
+			return fmt.Errorf("validation failed for %s/%s in %s: %w", resource.Kind, resource.Metadata.Name, path, err)
 		}
 		output.Info("%s/%s validated (dry run)", resource.Kind, resource.Metadata.Name)
 		return nil
@@ -187,19 +186,27 @@ func tenantFromResource(c *client.Client, resource types.Resource) string {
 	return c.TenantID()
 }
 
-// applyTool registers a Tool CRD under its parent MCP server.
-// Parent server is resolved from (in order): metadata.labels["mcp-server"],
-// spec.apiRef.name + "-mcp", or an explicit error. If the server does not
-// exist, it is auto-created to match `stoactl bridge --apply` semantics.
-func applyTool(c *client.Client, resource types.Resource) error {
+// resolveTool reads the spec of a Tool CRD and the name of its parent MCP
+// server, from (in order): metadata.labels["mcp-server"], spec.apiRef.name +
+// "-mcp", or an explicit error.
+func resolveTool(resource types.Resource) (types.ToolSpec, string, error) {
 	spec, err := decodeToolSpec(resource.Spec)
 	if err != nil {
-		return err
+		return spec, "", err
 	}
-
 	serverName := mcpServerForTool(resource, spec)
 	if serverName == "" {
-		return fmt.Errorf("cannot resolve parent MCP server: add metadata.labels[\"mcp-server\"] or spec.apiRef.name")
+		return spec, "", fmt.Errorf("cannot resolve parent MCP server: add metadata.labels[\"mcp-server\"] or spec.apiRef.name")
+	}
+	return spec, serverName, nil
+}
+
+// applyTool registers a Tool CRD under its parent MCP server. If the server
+// does not exist, it is auto-created to match `stoactl bridge --apply` semantics.
+func applyTool(c *client.Client, resource types.Resource) error {
+	spec, serverName, err := resolveTool(resource)
+	if err != nil {
+		return err
 	}
 
 	desc := "Auto-created by stoactl apply"

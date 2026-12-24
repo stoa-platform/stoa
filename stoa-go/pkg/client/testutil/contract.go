@@ -32,20 +32,32 @@ func NewContractServer(t *testing.T, next http.HandlerFunc) *httptest.Server {
 	return server
 }
 
+type apiSchema struct {
+	Paths      map[string]map[string]json.RawMessage `json:"paths"`
+	Components struct {
+		Schemas map[string]struct {
+			Required []string `json:"required"`
+		} `json:"schemas"`
+	} `json:"components"`
+}
+
 func controlPlanePaths(t *testing.T) map[string]map[string]json.RawMessage {
+	t.Helper()
+	return readSchema(t).Paths
+}
+
+func readSchema(t *testing.T) apiSchema {
 	t.Helper()
 	_, file, _, _ := runtime.Caller(0)
 	raw, err := os.ReadFile(filepath.Join(filepath.Dir(file), "../../../../control-plane-api/openapi-snapshot.json"))
 	if err != nil {
 		t.Fatalf("read the API schema: %v", err)
 	}
-	var schema struct {
-		Paths map[string]map[string]json.RawMessage `json:"paths"`
-	}
+	var schema apiSchema
 	if err := json.Unmarshal(raw, &schema); err != nil || len(schema.Paths) == 0 {
 		t.Fatalf("parse the API schema: %d paths, error %v", len(schema.Paths), err)
 	}
-	return schema.Paths
+	return schema
 }
 
 // matchOperation finds the path template that serves a request. As several
@@ -75,4 +87,33 @@ func matchTemplate(template, path string) bool {
 		}
 	}
 	return true
+}
+
+// RequiredFields returns the fields that the Control Plane API requires in the
+// body of a POST request on this path, according to its OpenAPI schema.
+func RequiredFields(t *testing.T, path string) []string {
+	t.Helper()
+	paths := controlPlanePaths(t)
+	template, ok := matchOperation(paths, http.MethodPost, path)
+	if !ok {
+		t.Fatalf("POST %s is not served by the Control Plane API", path)
+	}
+	var operation struct {
+		RequestBody struct {
+			Content map[string]struct {
+				Schema struct {
+					Ref string `json:"$ref"`
+				} `json:"schema"`
+			} `json:"content"`
+		} `json:"requestBody"`
+	}
+	if err := json.Unmarshal(paths[template]["post"], &operation); err != nil {
+		t.Fatalf("parse the operation of %s: %v", template, err)
+	}
+	name := strings.TrimPrefix(operation.RequestBody.Content["application/json"].Schema.Ref, "#/components/schemas/")
+	required := readSchema(t).Components.Schemas[name].Required
+	if len(required) == 0 {
+		t.Fatalf("no required field found for POST %s (schema %q)", template, name)
+	}
+	return required
 }

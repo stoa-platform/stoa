@@ -22,6 +22,7 @@ from ..auth import User
 from ..auth.rbac import require_role
 from ..database import get_db
 from ..models.tenant import Tenant, TenantStatus
+from ..schemas.error_detail import unavailable as unavailable_response
 from ..services.prometheus_client import prometheus_client
 
 logger = logging.getLogger(__name__)
@@ -162,7 +163,7 @@ async def get_business_metrics(
 @router.get(
     "/top-apis",
     response_model=list[TopAPI],
-    responses={503: {"description": "Usage metrics are unavailable"}},
+    responses=unavailable_response("Usage metrics are unavailable"),
 )
 async def get_top_apis(
     limit: int = Query(default=10, ge=1, le=50, description="Number of top APIs"),
@@ -189,7 +190,8 @@ async def get_top_apis(
         result = await prometheus_client.query(
             f"topk({limit}, sum by (tool) (increase(stoa_mcp_tools_calls_total[30d])))"
         )
-        samples = result.get("result") if result else None
+        # Another result type has another sample format: an empty one does not mean "no calls".
+        samples = result.get("result") if result and result.get("resultType") == "vector" else None
         if not isinstance(samples, list):
             raise unavailable
 
@@ -199,8 +201,8 @@ async def get_top_apis(
             if raw_value is None or not isinstance(item.get("metric"), dict):
                 continue
 
-            tool_name = item["metric"].get("tool", "unknown")
-            if not isinstance(tool_name, str):
+            tool_name = item["metric"].get("tool")
+            if not isinstance(tool_name, str) or not tool_name.strip():
                 continue
 
             apis.append(

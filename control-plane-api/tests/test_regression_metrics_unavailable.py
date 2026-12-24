@@ -114,7 +114,10 @@ MALFORMED_SAMPLES = (
     "sample",
 )
 # The value is usable, but nothing tells which tool it belongs to.
-UNNAMED_SAMPLES = ({"value": [0, "9"]}, {"metric": None, "value": [0, "9"]}, {"metric": {"tool": 5}, "value": [0, "9"]})
+UNNAMED_SAMPLES = (
+    {"value": [0, "9"]},
+    *({"metric": metric, "value": [0, "9"]} for metric in (None, {}, {"tool": 5}, {"tool": ""}, {"tool": " "})),
+)
 
 
 @pytest.mark.parametrize("sample", MALFORMED_SAMPLES)
@@ -142,6 +145,8 @@ def test_regression_top_apis_skip_malformed_sample(client: TestClient, prometheu
         {},
         {"resultType": "vector"},
         {"resultType": "vector", "result": None},
+        {"resultType": "matrix", "result": []},
+        {"result": []},
         *({"resultType": "vector", "result": [sample]} for sample in (*MALFORMED_SAMPLES, *UNNAMED_SAMPLES)),
     ],
 )
@@ -154,7 +159,8 @@ def test_regression_top_apis_without_usable_sample_are_unavailable(
 
 def test_regression_top_apis_contract_declares_503(app: FastAPI) -> None:
     operation = app.openapi()["paths"]["/v1/business/top-apis"]["get"]
-    assert "503" in operation["responses"]
+    content = operation["responses"]["503"]["content"]
+    assert content["application/json"]["schema"]["$ref"].endswith("/ErrorDetail")
 
 
 @pytest.mark.parametrize(

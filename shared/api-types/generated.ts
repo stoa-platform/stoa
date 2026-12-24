@@ -13883,6 +13883,14 @@ export interface components {
             percentage: number;
         };
         /**
+         * ErrorDetail
+         * @description Error answer of FastAPI.
+         */
+        ErrorDetail: {
+            /** Detail */
+            detail: string;
+        };
+        /**
          * ErrorSnapshot
          * @description Complete error snapshot for time-travel debugging.
          *
@@ -28226,7 +28234,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
             };
         };
     };

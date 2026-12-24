@@ -24,16 +24,18 @@ KEYS="
   VITE_REQUIRE_SANDBOX_CONFIRMATION VITE_TEST_GATEWAY_URL
 "
 
-# Escape a value for a double-quoted JS string (control characters are dropped).
-js_escape() {
-  tr -d '\000-\037' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/</\\u003c/g'
-}
-
+# A value that cannot be escaped stops the container (set -e): published empty, it would
+# silently send the portal to the default URLs. One command per step, so that none can fail
+# unseen in the middle of a pipe.
 {
   echo "window.__STOA_RUNTIME__ = {"
   for key in $KEYS; do
-    value=$(printenv "$key" | js_escape) || value=""
+    value=$(printenv "$key") || value="" # not set
+    # Escape for a double-quoted JS string (control characters are dropped)
+    value=$(printf '%s' "$value" | tr -d '\000-\037')
+    value=$(printf '%s' "$value" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/</\\u003c/g')
     printf '  %s: "%s",\n' "$key" "$value"
   done
   echo "};"
-} > /tmp/runtime-config.js
+} > /tmp/runtime-config.js.tmp
+mv /tmp/runtime-config.js.tmp /tmp/runtime-config.js

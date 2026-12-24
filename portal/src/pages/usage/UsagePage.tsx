@@ -137,9 +137,27 @@ export function UsagePage() {
 
         {/* Error banner */}
         {error && (
-          <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg flex items-center gap-3">
+          <div
+            role="alert"
+            className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg flex items-center gap-3"
+          >
             <AlertTriangle className="w-5 h-5 text-red-500 dark:text-red-400" />
             <span className="text-red-700 dark:text-red-300">{error}</span>
+          </div>
+        )}
+
+        {summary?.rest_calls_included === false && (
+          <div
+            role="status"
+            data-testid="usage-partial"
+            className="mb-6 p-4 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg flex items-center gap-3 text-amber-800 dark:text-amber-300"
+          >
+            <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
+            <span>
+              {i18nEnabled
+                ? t('partialData')
+                : 'REST calls are unavailable right now: these totals cover MCP calls only.'}
+            </span>
           </div>
         )}
 
@@ -241,6 +259,8 @@ export function UsagePage() {
           {(['today', 'week', 'month'] as const).map((period) => (
             <button
               key={period}
+              type="button"
+              aria-pressed={selectedPeriod === period}
               onClick={() => setSelectedPeriod(period)}
               className={`
                 px-4 py-2 rounded-lg text-sm font-medium transition-colors

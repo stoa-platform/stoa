@@ -9,7 +9,7 @@ Endpoints:
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.dependencies import User, get_current_user
@@ -59,8 +59,8 @@ async def register_oauth_client(
 
 @router.get("/", response_model=OAuthClientListResponse)
 async def list_oauth_clients(
-    page: int = 1,
-    page_size: int = 20,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     status: str | None = None,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),

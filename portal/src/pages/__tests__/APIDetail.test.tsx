@@ -46,8 +46,13 @@ vi.mock('../../config', () => ({
     features: {
       enableSubscriptions: true,
       enableAPITesting: true,
+      enableMCPTools: true,
     },
   },
+}));
+
+vi.mock('../../components/apis/ApiToolTrial', () => ({
+  ApiToolTrial: ({ api }: { api: { id: string } }) => <div>Tool trial of {api.id}</div>,
 }));
 
 // Mock SubscribeModal as stub
@@ -126,6 +131,15 @@ describe('APIDetail', () => {
         mockUseAPI.mockReturnValue({ data: { ...mockAPIData, authType: null, tags: ['api-key'] } });
         renderWithProviders(<APIDetail />, { route: '/apis/api-1' });
         expect(screen.getByTestId('api-auth-type')).toHaveTextContent('API Key');
+      });
+
+      it('offers the tool trial only to the roles that can execute tools', async () => {
+        renderWithProviders(<APIDetail />, { route: '/apis/api-1' });
+        const tab = screen.queryByRole('button', { name: 'Try as a tool' });
+        if (role === 'viewer') return expect(tab).not.toBeInTheDocument();
+
+        await userEvent.click(tab!);
+        expect(screen.getByText('Tool trial of api-1')).toBeInTheDocument();
       });
 
       describe('Loading State', () => {

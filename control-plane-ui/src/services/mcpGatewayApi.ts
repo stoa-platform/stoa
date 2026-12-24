@@ -14,13 +14,8 @@
 
 import { apiService } from './api';
 import { path } from './http';
-import type {
-  MCPTool,
-  ListToolsResponse,
-  ToolUsageSummary,
-  ToolSubscription,
-  ToolSubscriptionCreate,
-} from '../types';
+import type { Schemas } from '@stoa/shared/api-types';
+import type { MCPTool, ListToolsResponse, ToolUsageSummary } from '../types';
 
 /**
  * MCP Tools Service
@@ -96,25 +91,16 @@ class MCPToolsService {
   }
 
   // ==========================================================================
-  // Subscriptions (via Control-Plane-API - already uses this path)
+  // Subscriptions to MCP servers
   // ==========================================================================
 
   /**
    * Get user's MCP server subscriptions.
    * Endpoint: GET /v1/mcp/subscriptions
    */
-  async getMySubscriptions(): Promise<ToolSubscription[]> {
-    const { data } = await apiService.get('/v1/mcp/subscriptions');
-    return data.items || [];
-  }
-
-  /**
-   * Subscribe to an MCP server.
-   * Endpoint: POST /v1/mcp/subscriptions
-   */
-  async subscribeTool(subscription: ToolSubscriptionCreate): Promise<ToolSubscription> {
-    const { data } = await apiService.post('/v1/mcp/subscriptions', subscription);
-    return data;
+  async getMySubscriptions(): Promise<Schemas['MCPSubscriptionResponse'][]> {
+    const { data } = await apiService.get('/v1/mcp/subscriptions', { params: { page_size: 100 } });
+    return data.items;
   }
 
   /**
@@ -125,35 +111,16 @@ class MCPToolsService {
     await apiService.delete(path('v1', 'mcp', 'subscriptions', subscriptionId));
   }
 
-  /**
-   * Update subscription settings.
-   * Endpoint: PATCH /v1/mcp/subscriptions/{id}
-   */
-  async updateSubscription(
-    subscriptionId: string,
-    update: Partial<ToolSubscriptionCreate>
-  ): Promise<ToolSubscription> {
-    const { data } = await apiService.patch(
-      path('v1', 'mcp', 'subscriptions', subscriptionId),
-      update
-    );
-    return data;
-  }
-
   // ==========================================================================
   // Usage & Metrics
   // ==========================================================================
 
   /**
-   * Get usage summary for the current user.
-   * Endpoint: GET /v1/usage/me (from usage router)
+   * Get usage summary for the current user (today, this week and this month).
+   * Endpoint: GET /v1/usage/me
    */
-  async getMyUsage(params?: {
-    period?: 'day' | 'week' | 'month';
-    startDate?: string;
-    endDate?: string;
-  }): Promise<ToolUsageSummary> {
-    const { data } = await apiService.get('/v1/usage/me', { params });
+  async getMyUsage(): Promise<Schemas['UsageSummary']> {
+    const { data } = await apiService.get('/v1/usage/me');
     return data;
   }
 
@@ -171,26 +138,6 @@ class MCPToolsService {
     const { data } = await apiService.get(path('v1', 'usage', 'tools', toolName), {
       params,
     });
-    return data;
-  }
-
-  /**
-   * Get usage history (time series data for charts).
-   */
-  async getUsageHistory(params?: {
-    period?: 'day' | 'week' | 'month';
-    groupBy?: 'hour' | 'day' | 'week';
-    toolName?: string;
-  }): Promise<{
-    dataPoints: Array<{
-      timestamp: string;
-      calls: number;
-      successRate: number;
-      avgLatencyMs: number;
-      costUnits: number;
-    }>;
-  }> {
-    const { data } = await apiService.get('/v1/usage/history', { params });
     return data;
   }
 

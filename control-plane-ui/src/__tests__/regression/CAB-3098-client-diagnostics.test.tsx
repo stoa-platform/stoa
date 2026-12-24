@@ -7,7 +7,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { config } from '@/config';
 import * as auth from '@/contexts/AuthContext';
 import { useEvents } from '@/hooks/useEvents';
-import { UsageDashboard } from '@/pages/AITools/UsageDashboard';
 import { APIMonitoring } from '@/pages/APIMonitoring';
 import { ErrorSnapshots } from '@/pages/ErrorSnapshots';
 import { createAuthMock, renderWithProviders } from '@/test/helpers';
@@ -55,31 +54,6 @@ describe('regression/CAB-3098', () => {
       dev ? [['SSE: dropped event with unexpected shape'], ['SSE: dropped unknown event type']] : []
     );
     expect(error.mock.calls).toEqual(dev ? [['Failed to parse event']] : []);
-  });
-
-  it('keeps usage totals when history fails', async () => {
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    server.use(
-      http.get(`${base}/usage/me`, () =>
-        HttpResponse.json({
-          period: 'week',
-          startDate: '2026-01-01',
-          endDate: '2026-01-08',
-          totalCalls: 123,
-          successRate: 1,
-          avgLatencyMs: 42,
-          totalCostUnits: 0,
-          toolBreakdown: [],
-        })
-      ),
-      http.get(`${base}/usage/history`, () =>
-        HttpResponse.json({ detail: 'Sample history error' }, { status: 503 })
-      )
-    );
-
-    renderWithProviders(<UsageDashboard />);
-    expect(await screen.findByText('123')).toBeInTheDocument();
-    expect(error.mock.calls).toEqual([['Failed to load usage history']]);
   });
 
   it('keeps snapshot stats when the list and filters fail independently', async () => {

@@ -589,6 +589,13 @@ pub struct Config {
     #[serde(default)]
     pub quota_enforcement_enabled: bool,
 
+    /// Longest time an accepted subscription or consumer key is reused before
+    /// the control plane is asked again, so the longest delay before a
+    /// revocation applies. From 5 to 300 seconds, default 10.
+    /// Env: STOA_SUBSCRIPTION_CACHE_TTL_SECS
+    #[serde(default = "default_subscription_cache_ttl_secs")]
+    pub subscription_cache_ttl_secs: u64,
+
     /// Quota sync interval in seconds (for background reset check)
     /// Env: STOA_QUOTA_SYNC_INTERVAL_SECS
     #[serde(default = "default_quota_sync_interval")]
@@ -1309,6 +1316,10 @@ impl fmt::Debug for Config {
             .field("dpop", &self.dpop)
             .field("sender_constraint", &self.sender_constraint)
             .field("quota_enforcement_enabled", &self.quota_enforcement_enabled)
+            .field(
+                "subscription_cache_ttl_secs",
+                &self.subscription_cache_ttl_secs,
+            )
             .field("quota_sync_interval_secs", &self.quota_sync_interval_secs)
             .field(
                 "quota_default_rate_per_minute",

@@ -330,7 +330,7 @@ async def create_subscription(
 
     # Get server
     server = await server_repo.get_by_id(body.server_id)
-    if not server:
+    if not server or not _is_visible_to_user(server, user.roles, user.tenant_id):
         raise HTTPException(status_code=404, detail="Server not found")
 
     if server.status != MCPServerStatus.ACTIVE:

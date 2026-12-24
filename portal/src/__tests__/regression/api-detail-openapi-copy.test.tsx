@@ -12,6 +12,7 @@ const spec = {
   paths: {},
 };
 
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ hasScope: () => false }) }));
 vi.mock('../../hooks/useAPIs', () => ({
   useAPI: () => ({ data: mockAPI() }),
   useOpenAPISpec: () => ({ data: spec }),

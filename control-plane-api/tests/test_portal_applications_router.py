@@ -829,8 +829,8 @@ class TestAdminListsAllApplications:
         assert call_kwargs["is_admin"] is True
 
     @patch("src.routers.portal_applications.PortalApplicationRepository")
-    def test_tenant_admin_list_passes_is_admin_true(self, mock_repo_cls, app_with_tenant_admin):
-        """tenant-admin triggers is_admin=True on list_by_owner."""
+    def test_tenant_admin_list_is_limited_to_the_tenant(self, mock_repo_cls, app_with_tenant_admin):
+        """tenant-admin sees the applications of its tenant, not those of every tenant."""
         mock_repo = AsyncMock()
         mock_repo.list_by_owner.return_value = ([], 0)
         mock_repo_cls.return_value = mock_repo
@@ -840,7 +840,7 @@ class TestAdminListsAllApplications:
 
         assert resp.status_code == 200
         call_kwargs = mock_repo.list_by_owner.call_args[1]
-        assert call_kwargs["is_admin"] is True
+        assert (call_kwargs["is_admin"], call_kwargs["tenant_id"]) == (False, "acme")
 
     @patch("src.routers.portal_applications.PortalApplicationRepository")
     def test_viewer_list_passes_is_admin_false(self, mock_repo_cls, app_with_viewer):

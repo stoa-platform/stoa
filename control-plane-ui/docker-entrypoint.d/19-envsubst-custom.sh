@@ -11,6 +11,14 @@ envsubst '${API_BACKEND_URL} ${LOGS_BACKEND_URL} ${GRAFANA_BACKEND_URL} ${PROMET
 
 # 2. Runtime config for the SPA — overrides Vite build-time defaults
 #    These env vars come from K8s deployment.yaml or docker-compose.yml
+#    The advanced screens flag accepts only "true" or "false". Any other value hides the screens.
+case "${VITE_ENABLE_ADVANCED_SCREENS:-}" in
+  "" | true | false) ;;
+  *)
+    echo "VITE_ENABLE_ADVANCED_SCREENS must be true or false: using false" >&2
+    VITE_ENABLE_ADVANCED_SCREENS=false
+    ;;
+esac
 cat > /usr/share/nginx/html/runtime-config.js <<EOF
 window.__STOA_RUNTIME__ = {
   VITE_KEYCLOAK_URL: "${VITE_KEYCLOAK_URL:-}",

@@ -979,6 +979,10 @@ class ApiService {
     return platformClient.getBusinessMetrics();
   }
 
+  async getMetricScalar(query: string): Promise<number | null> {
+    return platformClient.getMetricScalar(query);
+  }
+
   async getTopAPIs(limit = 10): Promise<TopAPI[]> {
     return platformClient.getTopAPIs(limit);
   }

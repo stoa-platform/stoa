@@ -19,6 +19,10 @@ changes are covered by the version sections below and by the per-component
 - Rework the README first screen: the existing logo, a one-line pitch aligned with the repository description (access control, credential brokering, audit logging), and plainer wording. The local starting point remains the local demo runbook.
 - Add a short "Your first contribution" path to `CONTRIBUTING.md`, a first-response target to `SUPPORT.md`, and replace expired or wrong Discord invite links with `discord.gostoa.dev`.
 - Clarify the public README with the API and agent gateway positioning, a focused access-control quickstart, deployment limits, and current CAB/Labs links.
+- The control plane reads the keys accepted in `X-Operator-Key` from the new `OPERATOR_API_KEYS` variable, separate from `GATEWAY_API_KEYS`. Set it before upgrading if you run the STOA operator or the gateway telemetry probe, and give them one of these keys.
+- The control plane requires `INTERNAL_AUDIT_HMAC_SECRET` in production and does not start without a private value. Add it to the control-plane secrets before upgrading. In other environments the internal audit ingest route answers 503 until it is set.
+- The control plane keeps an incoming `X-Correlation-ID` when it is 1 to 36 visible ASCII characters without spaces, and otherwise generates a UUID. The response header always carries the value recorded in the audit trail.
+- The PostgreSQL audit trail stores the request path up to 1024 characters and the resource id up to 255, with a NUL character written as `%00`.
 - Remove the deprecated configuration value for per-operation tool expansion. Use `STOA_TOOL_EXPANSION_MODE=per-op` to enable it (CAB-2729).
 
 ### Added
@@ -36,6 +40,7 @@ changes are covered by the version sections below and by the per-component
 - Accessibility improvements across the Console and the Developer Portal, including form labels bound to their controls (#2870, #2895).
 
 ### Fixed
+- The control plane writes mutating requests to the PostgreSQL audit trail whether or not OpenSearch is connected, and once the request is finished. OpenSearch is best-effort.
 - The Keycloak login form now prompts for a username when the realm disables email login (CAB-3276).
 - The gateway now distributes round-robin requests evenly across healthy backends when it skips an unhealthy backend.
 - The Developer Portal now shows an alert when copying credentials fails after service account creation.

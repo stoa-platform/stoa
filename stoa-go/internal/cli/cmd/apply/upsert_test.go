@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stoa-platform/stoa-go/internal/cli/cmdflags"
 	"github.com/stoa-platform/stoa-go/pkg/client"
 	"github.com/stoa-platform/stoa-go/pkg/client/testutil"
 	"github.com/stoa-platform/stoa-go/pkg/types"
@@ -163,7 +164,7 @@ func TestRegressionApplyTenantAndAPITwice(t *testing.T) {
 				return
 			}
 			w.WriteHeader(update)
-			_, _ = w.Write([]byte(`{"id":"acme-corp","status":"active"}`))
+			_, _ = w.Write([]byte(`{"id":"acme-corp","status":"active","display_name":"Payments_ API!"}`))
 		})
 		c := client.NewWithConfig(server.URL, "acme", "test")
 		if err := applyResource(c, "test.yaml", tc.resource); err != nil || last != tc.want {
@@ -303,4 +304,71 @@ func TestRegressionApplyRefusesHomonyms(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "several existing resources") || len(api.writes) != 0 {
 		t.Errorf("applyResource() error = %v, writes %v", err, api.writes)
 	}
+}
+
+// TestRegressionApplyAPIUsesTheTenantOfTheFlag: --tenant wins over the tenant
+// of the manifest, as for the other kinds.
+func TestRegressionApplyAPIUsesTheTenantOfTheFlag(t *testing.T) {
+	defer func(previous string) { cmdflags.TenantOverride = previous }(cmdflags.TenantOverride)
+	for flag, want := range map[string]string{"": "/v1/tenants/manifest/apis", "acme": "/v1/tenants/acme/apis"} {
+		cmdflags.TenantOverride = flag
+		var path string
+		server := testutil.NewContractServer(t, func(w http.ResponseWriter, r *http.Request) {
+			path = r.URL.Path
+			w.WriteHeader(http.StatusCreated)
+		})
+		api := types.Resource{Kind: "API", Metadata: types.Metadata{Name: "payments", Namespace: "manifest"}, Spec: map[string]any{"upstream": map[string]any{"url": "https://backend.example.com"}}}
+		if err := applyResource(client.NewWithConfig(server.URL, "acme", "test"), "test.yaml", api); err != nil || path != want {
+			t.Errorf("--tenant %q: error = %v, path %s, want %s", flag, err, path, want)
+		}
+	}
+}
+
+// TestRegressionApplyDoesNotSendCredentialsToANewAddress: the API keeps the
+// credentials that an update does not name, and would send them there.
+func TestRegressionApplyDoesNotSendCredentialsToANewAddress(t *testing.T) {
+	webhook := func(fields map[string]any) map[string]any {
+		return merged(map[string]any{"id": "id-0", "name": "sample", "url": "https://old.example.com", "has_secret": false, "headers": nil}, fields)
+	}
+	gateway := func(auth map[string]any) map[string]any {
+		return map[string]any{"id": "id-0", "name": "sample", "base_url": "https://old.example.com", "auth_config": auth}
+	}
+	headers, auth := map[string]any{"X-Key": "placeholder"}, map[string]any{"type": "basic"}
+	for name, tc := range map[string]struct {
+		kind           string
+		existing, spec map[string]any
+		want           string // credential in the error, empty when the update is right
+	}{
+		"webhook without credentials": {"Webhook", webhook(nil), map[string]any{"url": "https://new.example.com"}, ""},
+		"webhook with headers":        {"Webhook", webhook(map[string]any{"headers": headers}), map[string]any{"url": "https://new.example.com"}, "headers"},
+		"webhook with a secret":       {"Webhook", webhook(map[string]any{"has_secret": true}), map[string]any{"url": "https://new.example.com"}, "secret"},
+		"webhook, headers removed":    {"Webhook", webhook(map[string]any{"headers": headers}), map[string]any{"url": "https://new.example.com", "headers": map[string]any{}}, ""},
+		"webhook, null headers":       {"Webhook", webhook(map[string]any{"headers": headers}), map[string]any{"url": "https://new.example.com", "headers": nil}, "headers"},
+		"webhook, same address":       {"Webhook", webhook(map[string]any{"headers": headers}), map[string]any{"url": "https://old.example.com"}, ""},
+		"gateway":                     {"Gateway", gateway(auth), map[string]any{"base_url": "https://new.example.com"}, "auth_config"},
+		"gateway, other endpoints":    {"Gateway", gateway(auth), map[string]any{"base_url": "https://old.example.com", "endpoints": map[string]any{"admin_url": "https://new.example.com"}}, "auth_config"},
+		"gateway, new credentials":    {"Gateway", gateway(auth), map[string]any{"base_url": "https://new.example.com", "auth_config": auth}, ""},
+		"gateway without credentials": {"Gateway", gateway(map[string]any{}), map[string]any{"base_url": "https://new.example.com"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := &fakeCollection{key: "name", duplicate: http.StatusBadRequest, items: []map[string]any{tc.existing}}
+			c := client.NewWithConfig(testutil.NewContractServer(t, api.ServeHTTP).URL, "acme", "test")
+			before := fmt.Sprint(tc.existing)
+			err := applyResource(c, "test.yaml", types.Resource{Kind: tc.kind, Metadata: types.Metadata{Name: "sample"}, Spec: tc.spec})
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("applyResource() error = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.HasSuffix(err.Error(), ": "+tc.want) || fmt.Sprint(api.items[0]) != before {
+				t.Errorf("applyResource() error = %v, want one about %s, resource %v", err, tc.want, api.items[0])
+			}
+		})
+	}
+}
+
+func merged(base, fields map[string]any) map[string]any {
+	maps.Copy(base, fields)
+	return base
 }

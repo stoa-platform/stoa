@@ -128,6 +128,7 @@ func applyResource(c *client.Client, path string, resource types.Resource) error
 	var err error
 	switch resource.Kind {
 	case "API":
+		resource.Metadata.Namespace = tenantFromResource(c, resource) // --tenant wins
 		err = c.CreateOrUpdateAPI(&resource)
 	case "MCPServer":
 		spec, _ := resource.Spec.(map[string]any)

@@ -27,6 +27,8 @@ type collection struct {
 	id        string   // identifier in the URL, when it is known without a lookup
 	fixed     []string // fields that the update route ignores without an error
 	saved     []string // fields to check in the answer of the update route
+	address   []string // fields that tell where the API connects
+	auth      []string // credentials that it sends there
 }
 
 func collectionFor(resource types.Resource, tenant string) collection {
@@ -36,7 +38,8 @@ func collectionFor(resource types.Resource, tenant string) collection {
 		id := strings.ReplaceAll(strings.ToLower(resource.Metadata.Name), " ", "-")
 		return collection{path: "/v1/tenants", update: http.MethodPut, id: id, saved: []string{"owner_email"}}
 	case "Gateway":
-		return collection{path: "/v1/admin/gateways", keys: []string{"name"}, update: http.MethodPut, fixed: []string{"gateway_type", "tenant_id"}}
+		return collection{path: "/v1/admin/gateways", keys: []string{"name"}, update: http.MethodPut, fixed: []string{"gateway_type", "tenant_id"},
+			address: []string{"base_url", "target_gateway_url", "endpoints"}, auth: []string{"auth_config"}}
 	case "Consumer":
 		return collection{path: "/v1/consumers/" + tenant, keys: []string{"external_id"}, update: http.MethodPut}
 	case "Plan":
@@ -44,7 +47,8 @@ func collectionFor(resource types.Resource, tenant string) collection {
 	case "Contract":
 		return collection{path: "/v1/tenants/" + tenant + "/contracts", keys: []string{"name"}, update: http.MethodPatch}
 	case "Webhook":
-		return collection{path: "/tenants/" + tenant + "/webhooks", keys: []string{"name"}, update: http.MethodPatch, lookFirst: true}
+		return collection{path: "/tenants/" + tenant + "/webhooks", keys: []string{"name"}, update: http.MethodPatch, lookFirst: true,
+			address: []string{"url"}, auth: []string{"secret", "headers"}}
 	case "ServiceAccount":
 		return collection{path: "/v1/service-accounts", keys: []string{"name"}, lookFirst: true}
 	default: // Subscription
@@ -100,6 +104,9 @@ func updateExisting(c *client.Client, target collection, existing, body map[stri
 	if err := compare(existing, body, target.fixed, "it exists with other values and the API cannot change them"); err != nil {
 		return err
 	}
+	if err := checkCredentials(target, existing, body); err != nil {
+		return err
+	}
 	status, answer, err := call(c, target.update, fmt.Sprintf("%s/%v", target.path, existing["id"]), body)
 	if err != nil {
 		return err
@@ -113,6 +120,24 @@ func updateExisting(c *client.Client, target collection, existing, body map[stri
 	}
 	sent := slices.DeleteFunc(slices.Clone(target.saved), func(field string) bool { return body[field] == nil })
 	return compare(updated, body, sent, "the API accepted the update but did not save")
+}
+
+// checkCredentials refuses a new address when the resource has credentials that
+// the manifest does not give: the API would keep them and send them there.
+func checkCredentials(target collection, existing, body map[string]any) error {
+	if !slices.ContainsFunc(target.address, func(field string) bool {
+		return body[field] != nil && !sameValue(existing[field], body[field])
+	}) {
+		return nil
+	}
+	kept := slices.DeleteFunc(slices.Clone(target.auth), func(field string) bool {
+		value, _ := existing[field].(map[string]any)
+		return body[field] != nil || (existing["has_"+field] != true && len(value) == 0)
+	})
+	if len(kept) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the address changes: the manifest must also give the credentials to send there: %s", strings.Join(kept, ", "))
 }
 
 // compare returns an error that starts with the message and names the fields

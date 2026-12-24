@@ -2986,7 +2986,7 @@ export interface paths {
          *
          *     Data Sources (CAB-840):
          *     - Loki for activity logs
-         *     - Falls back to empty list if Loki unavailable
+         *     - Returns 503 if Loki unavailable
          */
         get: operations["get_dashboard_activity"];
         put?: never;
@@ -3016,7 +3016,7 @@ export interface paths {
          *
          *     Data Sources (CAB-840):
          *     - PostgreSQL for tool/subscription counts
-         *     - Prometheus for API call metrics and trends
+         *     - Prometheus for API call metrics and trends (null if unavailable)
          */
         get: operations["get_dashboard_stats"];
         put?: never;
@@ -9136,7 +9136,7 @@ export interface paths {
          *
          *     Data Sources (CAB-840):
          *     - Prometheus for metrics
-         *     - Falls back to empty data if Prometheus unavailable
+         *     - Returns 503 if Prometheus unavailable
          */
         get: operations["get_my_usage_summary"];
         put?: never;
@@ -9165,7 +9165,7 @@ export interface paths {
          *
          *     Data Sources (CAB-840):
          *     - Loki for call logs
-         *     - Falls back to empty list if Loki unavailable
+         *     - Returns 503 if Loki unavailable
          */
         get: operations["get_my_calls"];
         put?: never;
@@ -12919,9 +12919,9 @@ export interface components {
             active_subscriptions: number;
             /**
              * Api Calls This Week
-             * @description API calls this week
+             * @description API calls this week, null when unavailable
              */
-            api_calls_this_week: number;
+            api_calls_this_week: number | null;
             /**
              * Calls Trend
              * @description Calls trend percentage

@@ -19,8 +19,9 @@ FastAPI Middleware (AuditMiddleware) → dual-write:
   └── OpenSearch: audit-* index (search/analytics)
 ```
 
-- **PostgreSQL** = retained mutation-audit records (append-only, indexed)
-- **OpenSearch** = analytics, full-text search, dashboards
+- **PostgreSQL** = retained mutation-audit records (append-only, indexed). Written first, once the request is finished, whether or not OpenSearch is connected
+- **OpenSearch** = analytics, full-text search, dashboards. Best-effort: an outage leaves the PostgreSQL records complete, but reads (GET) are not recorded meanwhile
+- `AUDIT_ENABLED=false` turns both off
 - **Retention**: `audit_events` is append-only (CAB-2226, ADR-068): `AuditService.purge_before()` deliberately raises `NotImplementedError`. Bulk retention is an archive/partition break-glass procedure that requires security sign-off per execution; it is not configurable from the application. The retention period and authority for archival or redaction must be defined for the deployment; this repository does not establish those decisions.
 - **PII redaction mechanism**: `AuditService.erase_user_pii()` never mutates `audit_events`; it records a DPO-approved pseudonymization entry, and the redacted view returns `actor_email`, `client_ip` and `user_agent` as NULL for the covered events.
 
@@ -138,7 +139,7 @@ Each audit event records:
 | `status_code` | HTTP status | `200`, `403`, `500` |
 | `client_ip` | Source address as seen by the API process (`request.client.host`; behind a proxy this may be the proxy address), truncated before write: IPv4 to its /24 network, IPv6 to its /48 network; an IPv6 address that embeds an IPv4 address (IPv4-mapped, IPv4-compatible, NAT64, Teredo client, 6to4) is truncated as that IPv4 address; a value that is not an IP address is not written | `203.0.113.0` |
 | `user_agent` | Browser/client, recorded only when `outcome` is not `success` (NULL on successful calls) | `Mozilla/5.0...` |
-| `correlation_id` | Request trace ID | `uuid-...` |
+| `correlation_id` | Request trace ID, returned in the `X-Correlation-ID` response header. The caller's value is kept when it is 1 to 36 visible ASCII characters without spaces; otherwise the API generates a UUID | `uuid-...` |
 | `duration_ms` | Request latency | `42` |
 | `created_at` | UTC timestamp (immutable) | `2026-04-04T10:30:00Z` |
 

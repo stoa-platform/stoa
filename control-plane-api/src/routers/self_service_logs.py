@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 
 from ..auth import User, get_current_user
 from ..core.pii import PIIMasker
+from ..schemas.error_detail import unavailable
 from ..schemas.logs import (
     LogLevel,
     LogQueryParams,
@@ -28,7 +29,7 @@ router = APIRouter(
     responses={
         401: {"description": "Not authenticated"},
         403: {"description": "Not authorized"},
-        503: {"description": "Call logs temporarily unavailable"},
+        **unavailable("Call logs temporarily unavailable"),
     },
 )
 

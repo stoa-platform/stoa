@@ -24,6 +24,7 @@ from ..auth import User, get_current_user
 from ..auth.rbac import decide_tenant_access
 from ..database import get_db
 from ..repositories.subscription import SubscriptionRepository
+from ..schemas.error_detail import unavailable
 from ..schemas.usage import (
     ActiveSubscription,
     CallStatus,
@@ -60,9 +61,7 @@ def _usage_tenant(user: User) -> str:
 # ============================================================
 
 
-@router.get(
-    "/me", response_model=UsageSummary, responses={503: {"description": "Usage metrics temporarily unavailable"}}
-)
+@router.get("/me", response_model=UsageSummary, responses=unavailable("Usage metrics temporarily unavailable"))
 async def get_my_usage_summary(current_user: User = Depends(get_current_user), db=Depends(get_db)) -> UsageSummary:
     """
     Retourne le résumé d'usage pour l'utilisateur connecté.
@@ -98,7 +97,7 @@ async def get_my_usage_summary(current_user: User = Depends(get_current_user), d
 @router.get(
     "/me/calls",
     response_model=UsageCallsResponse,
-    responses={503: {"description": "Call history temporarily unavailable"}},
+    responses=unavailable("Call history temporarily unavailable"),
 )
 async def get_my_calls(
     limit: int = Query(default=20, ge=1, le=100, description="Number of calls to return"),
@@ -180,7 +179,7 @@ async def get_my_active_subscriptions(
 @dashboard_router.get(
     "/stats",
     response_model=DashboardStats,
-    responses={503: {"description": "Dashboard stats temporarily unavailable"}},
+    responses=unavailable("Dashboard stats temporarily unavailable"),
 )
 async def get_dashboard_stats(current_user: User = Depends(get_current_user), db=Depends(get_db)) -> DashboardStats:
     """
@@ -219,7 +218,7 @@ async def get_dashboard_stats(current_user: User = Depends(get_current_user), db
 @dashboard_router.get(
     "/activity",
     response_model=DashboardActivityResponse,
-    responses={503: {"description": "Activity feed temporarily unavailable"}},
+    responses=unavailable("Activity feed temporarily unavailable"),
 )
 async def get_dashboard_activity(
     limit: int = Query(default=5, ge=1, le=20, description="Number of activities to return"),

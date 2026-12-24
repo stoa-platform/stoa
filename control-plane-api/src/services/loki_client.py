@@ -75,6 +75,8 @@ class LokiClient:
                 result = response.json()
                 if result["status"] != "success" or result["data"]["resultType"] != "matrix":
                     raise ValueError("Invalid Loki range response")
+                if not isinstance(result["data"]["result"], list):
+                    raise ValueError("Invalid Loki range response")
                 for series in result["data"]["result"]:
                     index = int(int(series["metric"]["code"]) >= 400)
                     for stamp, value in series["values"]:
@@ -128,7 +130,10 @@ class LokiClient:
                     result = data.get("data")
                     if not isinstance(result, dict) or not isinstance(result.get("result"), list):
                         raise ValueError("Loki answered without a result")
-                    return self._extract_log_entries(result)
+                    entries = self._extract_log_entries(result)
+                    if result["result"] and not entries:
+                        raise ValueError("Loki answered without a usable entry")
+                    return entries
                 return None
         except httpx.TimeoutException:
             logger.warning(f"Loki query timeout: {logql[:50]}...")

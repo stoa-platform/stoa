@@ -177,7 +177,7 @@ class PrometheusClient:
         )
         query = self._sum_increase_query(MCP_TOOL_CALLS_METRIC, label_sets, time_range)
         result = await self._require(self.query(query))
-        return self._extract_scalar(result, default=0)
+        return self._extract_count(result)
 
     async def get_success_count(
         self,
@@ -194,7 +194,7 @@ class PrometheusClient:
         )
         query = self._sum_increase_query(MCP_TOOL_CALLS_METRIC, label_sets, time_range)
         result = await self._require(self.query(query))
-        return self._extract_scalar(result, default=0)
+        return self._extract_count(result)
 
     async def get_error_count(
         self,
@@ -211,7 +211,7 @@ class PrometheusClient:
         )
         query = self._sum_increase_query(MCP_TOOL_CALLS_METRIC, label_sets, time_range)
         result = await self._require(self.query(query))
-        return self._extract_scalar(result, default=0)
+        return self._extract_count(result)
 
     async def get_avg_latency_ms(
         self,
@@ -574,6 +574,19 @@ class PrometheusClient:
                 for labels in label_sets
             ]
         )
+
+    def _extract_count(self, result: dict[str, Any]) -> int:
+        """Return a count: 0 without any series, and an error when the answer has no usable value."""
+        samples = result["result"]
+        if not samples:
+            return 0
+        try:
+            value = float(samples[0]["value"][1])
+        except (IndexError, KeyError, TypeError, ValueError):
+            value = math.nan
+        if result.get("resultType") != "vector" or not math.isfinite(value):
+            raise ConnectionError("Prometheus answered without a usable count")
+        return int(value)
 
     def _extract_scalar(self, result: dict | None, default: int = 0) -> int:
         """Extract scalar value from Prometheus result."""

@@ -7,13 +7,12 @@ endpoints that inject tenant_id filtering into PromQL queries.
 - tenant-admin/devops/viewer: tenant_id label injected into every PromQL query
 """
 
-import re
-
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ..auth.dependencies import User
-from ..auth.rbac import require_role
+from ..auth.rbac import decide_tenant_access, require_role
 from ..services.prometheus_client import PrometheusClient
+from ..services.promql_scope import scope_to_tenant
 
 router = APIRouter(prefix="/v1/metrics", tags=["Metrics"])
 
@@ -23,37 +22,15 @@ _READ_ROLES = ["cpi-admin", "tenant-admin", "devops", "viewer"]
 _prometheus = PrometheusClient()
 
 
-def _inject_tenant_filter(promql: str, tenant_id: str) -> str:
-    """Inject tenant_id label matcher into a PromQL query.
-
-    Handles common patterns:
-    - metric_name{...} → metric_name{..., tenant_id="X"}
-    - metric_name → metric_name{tenant_id="X"}
-    - sum(metric_name{...}) → sum(metric_name{..., tenant_id="X"})
-    """
-    tenant_filter = f'tenant_id="{tenant_id}"'
-
-    def _add_to_selector(match: re.Match) -> str:
-        name = match.group(1)
-        existing = match.group(2).strip()
-        if existing:
-            return f"{name}{{{existing}, {tenant_filter}}}"
-        return f"{name}{{{tenant_filter}}}"
-
-    # Match metric_name{existing_labels} or metric_name{}
-    result = re.sub(r"(\b[a-zA-Z_:][a-zA-Z0-9_:]*)\{([^}]*)\}", _add_to_selector, promql)
-
-    # If no braces were found, try to add to bare metric names in common positions
-    if result == promql and "{" not in promql:
-        # Simple case: bare metric like "up" or "stoa_mcp_tools_calls_total"
-        result = re.sub(
-            r"(\b[a-zA-Z_:][a-zA-Z0-9_:]*\b)(?!\s*\()",
-            rf"\1{{{tenant_filter}}}",
-            promql,
-            count=1,
-        )
-
-    return result
+def _scoped_query(promql: str, user: User) -> str:
+    """Return the query as is for a cpi-admin, and limited to the caller's tenant for everyone else."""
+    if "cpi-admin" in user.roles:
+        return promql
+    tenant_id = decide_tenant_access(user, mode="filter")
+    try:
+        return scope_to_tenant(promql, str(tenant_id))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 @router.get("/query")
@@ -65,9 +42,7 @@ async def prometheus_query(
 
     Tenant isolation: non-admin users have tenant_id injected into the PromQL.
     """
-    promql = query
-    if "cpi-admin" not in user.roles and user.tenant_id:
-        promql = _inject_tenant_filter(query, user.tenant_id)
+    promql = _scoped_query(query, user)
 
     result = await _prometheus.query(promql)
     if result is None:
@@ -90,9 +65,7 @@ async def prometheus_query_range(
     """
     from datetime import UTC, datetime
 
-    promql = query
-    if "cpi-admin" not in user.roles and user.tenant_id:
-        promql = _inject_tenant_filter(query, user.tenant_id)
+    promql = _scoped_query(query, user)
 
     start_dt = datetime.fromtimestamp(start, tz=UTC)
     end_dt = datetime.fromtimestamp(end, tz=UTC)

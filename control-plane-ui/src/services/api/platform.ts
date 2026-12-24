@@ -87,6 +87,9 @@ export interface TopAPI {
   calls: number;
 }
 
+/** Recording rule for the platform Apdex. */
+export const PLATFORM_APDEX_QUERY = 'slo:apdex:platform_score';
+
 export const platformClient = {
   // Status
   async getStatus(): Promise<PlatformStatusResponse> {
@@ -134,6 +137,17 @@ export const platformClient = {
   async getBusinessMetrics(): Promise<BusinessMetrics> {
     const { data } = await httpClient.get('/v1/business/metrics');
     return data;
+  },
+
+  /**
+   * Read one value from Prometheus. Returns null when it has no data, unlike
+   * /v1/business/metrics, which answers 0.92 or 0 in that case.
+   */
+  async getMetricScalar(query: string): Promise<number | null> {
+    const { data } = await httpClient.get('/v1/metrics/query', { params: { query } });
+    const raw = data?.data?.result?.[0]?.value?.[1];
+    const value = raw == null ? NaN : Number(raw);
+    return Number.isFinite(value) ? value : null;
   },
 
   async getTopAPIs(limit = 10): Promise<TopAPI[]> {

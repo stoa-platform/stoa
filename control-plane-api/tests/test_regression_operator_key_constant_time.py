@@ -29,7 +29,7 @@ class _Settings:
     keycloak_internal_url = "https://auth.test"
     KEYCLOAK_REALM = "stoa"
     KEYCLOAK_CLIENT_ID = "control-plane-api"
-    gateway_api_keys_list = [OTHER_KEY, OPERATOR_KEY]
+    operator_api_keys_list = [OTHER_KEY, OPERATOR_KEY]
     LOG_DEBUG_AUTH_TOKENS = False
     LOG_DEBUG_AUTH_PAYLOAD = False
     LOG_DEBUG_AUTH_HEADERS = False
@@ -92,7 +92,7 @@ async def test_unknown_operator_key_sharing_a_prefix_is_rejected(monkeypatch):
     # Falls through to the bearer path: no credentials -> 401, exactly as before.
     assert resp.status_code == 401
     # Every configured key was compared in constant time (no `in` shortcut).
-    assert len(calls) >= len(_Settings.gateway_api_keys_list)
+    assert len(calls) >= len(_Settings.operator_api_keys_list)
 
 
 @pytest.mark.asyncio

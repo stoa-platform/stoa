@@ -647,7 +647,7 @@ export interface paths {
         };
         /**
          * List Deployments
-         * @description List all gateway deployments.
+         * @description List deployments owned by the effective tenant.
          */
         get: operations["admin_list_deployments"];
         put?: never;
@@ -2258,8 +2258,8 @@ export interface paths {
          * List Applications
          * @description List user's applications.
          *
-         *     Returns all applications owned by the current user across all tenants
-         *     they have access to.
+         *     Returns the applications owned by the current user, plus those of their
+         *     tenant for a tenant-admin. A cpi-admin gets all applications.
          */
         get: operations["list_applications"];
         put?: never;
@@ -2986,7 +2986,7 @@ export interface paths {
          *
          *     Data Sources (CAB-840):
          *     - Loki for activity logs
-         *     - Falls back to empty list if Loki unavailable
+         *     - Returns 503 if Loki unavailable
          */
         get: operations["get_dashboard_activity"];
         put?: never;
@@ -3016,7 +3016,7 @@ export interface paths {
          *
          *     Data Sources (CAB-840):
          *     - PostgreSQL for tool/subscription counts
-         *     - Prometheus for API call metrics and trends
+         *     - Prometheus for API call metrics and trends (null if unavailable)
          */
         get: operations["get_dashboard_stats"];
         put?: never;
@@ -3100,7 +3100,7 @@ export interface paths {
          * Reindex Docs
          * @description Trigger full re-embed pipeline: fetch llms-full.txt, chunk, embed, index to OpenSearch.
          *
-         *     Admin endpoint, gated by DOCS_REINDEX_ENABLED config flag.
+         *     Requires the cpi-admin role and the DOCS_REINDEX_ENABLED config flag.
          */
         post: operations["reindex_docs"];
         delete?: never;
@@ -3194,6 +3194,8 @@ export interface paths {
         /**
          * Receive Deployment Result
          * @description Receive deployment result notification from gateway adapters.
+         *
+         *     Requires a role that can deploy, in the tenant of the result.
          *
          *     This endpoint is called by gateway adapters after completing
          *     deployment, rollback, or other gateway operations.
@@ -7469,6 +7471,7 @@ export interface paths {
         put?: never;
         /**
          * Create Deployment
+         * @deprecated
          * @description Deploy an API to an environment.
          *
          *     Creates a deployment record, emits a deploy-request Kafka event,
@@ -9136,7 +9139,7 @@ export interface paths {
          *
          *     Data Sources (CAB-840):
          *     - Prometheus for metrics
-         *     - Falls back to empty data if Prometheus unavailable
+         *     - Returns 503 if Prometheus unavailable
          */
         get: operations["get_my_usage_summary"];
         put?: never;
@@ -9165,7 +9168,7 @@ export interface paths {
          *
          *     Data Sources (CAB-840):
          *     - Loki for call logs
-         *     - Falls back to empty list if Loki unavailable
+         *     - Returns 503 if Loki unavailable
          */
         get: operations["get_my_calls"];
         put?: never;
@@ -11423,17 +11426,17 @@ export interface components {
          */
         BusinessMetrics: {
             /** Active Tenants */
-            active_tenants: number;
+            active_tenants: number | null;
             /** Apdex Score */
-            apdex_score: number;
+            apdex_score: number | null;
             /** New Tenants 30D */
-            new_tenants_30d: number;
+            new_tenants_30d: number | null;
             /** Tenant Growth */
-            tenant_growth: number;
+            tenant_growth: number | null;
             /** Total Calls */
-            total_calls: number;
+            total_calls: number | null;
             /** Total Tokens */
-            total_tokens: number;
+            total_tokens: number | null;
         };
         /** CAGenerateResponse */
         CAGenerateResponse: {
@@ -12919,9 +12922,9 @@ export interface components {
             active_subscriptions: number;
             /**
              * Api Calls This Week
-             * @description API calls this week
+             * @description API calls this week, null when unavailable
              */
-            api_calls_this_week: number;
+            api_calls_this_week: number | null;
             /**
              * Calls Trend
              * @description Calls trend percentage
@@ -13272,8 +13275,11 @@ export interface components {
             error?: string | null;
             /** Message */
             message?: string | null;
-            /** Status */
-            status: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "success" | "failed" | "rollback";
             /** Tenant Id */
             tenant_id: string;
         };
@@ -13352,6 +13358,12 @@ export interface components {
             spec_hash?: string | null;
             status: components["schemas"]["DeploymentStatusEnum"];
         };
+        /**
+         * DeploymentSyncStatus
+         * @description Synchronization status of a gateway deployment.
+         * @enum {string}
+         */
+        DeploymentSyncStatus: "pending" | "syncing" | "synced" | "drifted" | "error" | "deleting";
         /**
          * DeprecateContractRequest
          * @description Request to deprecate a contract with sunset information.
@@ -16565,7 +16577,10 @@ export interface components {
             findings: {
                 [key: string]: unknown;
             }[];
-            /** Scan Id */
+            /**
+             * Scan Id
+             * Format: uuid
+             */
             scan_id: string;
             scanner: components["schemas"]["ScannerType"];
         };
@@ -17891,6 +17906,12 @@ export interface components {
             updated_at: string;
         };
         /**
+         * MasterAccountStatus
+         * @description Master account lifecycle status.
+         * @enum {string}
+         */
+        MasterAccountStatus: "active" | "suspended" | "disabled";
+        /**
          * MasterAccountStatusEnum
          * @description Master account lifecycle status.
          * @enum {string}
@@ -18355,15 +18376,15 @@ export interface components {
          */
         OperationsMetrics: {
             /** Active Alerts */
-            active_alerts: number;
+            active_alerts: number | null;
             /** Error Rate */
-            error_rate: number;
+            error_rate: number | null;
             /** P95 Latency Ms */
-            p95_latency_ms: number;
+            p95_latency_ms: number | null;
             /** Requests Per Minute */
-            requests_per_minute: number;
+            requests_per_minute: number | null;
             /** Uptime */
-            uptime: number;
+            uptime: number | null;
         };
         /** PIIConfigResponse */
         PIIConfigResponse: {
@@ -18842,6 +18863,12 @@ export interface components {
             tool: string;
         };
         /**
+         * PolicyType
+         * @description Supported gateway policy types.
+         * @enum {string}
+         */
+        PolicyType: "cors" | "rate_limit" | "jwt_validation" | "ip_filter" | "logging" | "caching" | "transform";
+        /**
          * PortalAPIResponse
          * @description API response for Portal catalog.
          */
@@ -18907,6 +18934,12 @@ export interface components {
             /** Total */
             total: number;
         };
+        /**
+         * PortalAppStatus
+         * @description Status of a portal application.
+         * @enum {string}
+         */
+        PortalAppStatus: "active" | "suspended";
         /**
          * PortalMCPServersResponse
          * @description Paginated MCP servers list response.
@@ -20798,6 +20831,12 @@ export interface components {
              */
             updated_at: string;
         };
+        /**
+         * SubAccountStatus
+         * @description Sub-account lifecycle status.
+         * @enum {string}
+         */
+        SubAccountStatus: "active" | "suspended" | "revoked";
         /**
          * SubAccountStatusEnum
          * @description Sub-account lifecycle status.
@@ -24246,7 +24285,9 @@ export interface operations {
     telemetry_status: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "x-internal-api-key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -24261,6 +24302,15 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -25010,7 +25060,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Filter by sync status */
-                sync_status?: string | null;
+                sync_status?: components["schemas"]["DeploymentSyncStatus"] | null;
                 gateway_instance_id?: string | null;
                 /** @description Filter by gateway environment (dev/staging/prod) */
                 environment?: string | null;
@@ -27125,7 +27175,7 @@ export interface operations {
                 /** @description Filter by tenant */
                 tenant_id?: string | null;
                 /** @description Filter by type */
-                policy_type?: string | null;
+                policy_type?: components["schemas"]["PolicyType"] | null;
                 /** @description Filter by environment */
                 environment?: string | null;
             };
@@ -27651,7 +27701,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
-                status?: string | null;
+                status?: components["schemas"]["PortalAppStatus"] | null;
                 /** @description Filter by environment */
                 environment?: string | null;
             };
@@ -37172,7 +37222,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Filter by status */
-                status?: string | null;
+                status?: components["schemas"]["MasterAccountStatus"] | null;
                 page?: number;
                 page_size?: number;
             };
@@ -37412,7 +37462,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Filter by status */
-                status?: string | null;
+                status?: components["schemas"]["SubAccountStatus"] | null;
                 page?: number;
                 page_size?: number;
             };

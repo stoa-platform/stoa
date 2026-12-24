@@ -367,6 +367,7 @@
     "createNewContract": "新建契约"
   },
   "a11y": {
+    "mainNavigation": "主导航",
     "skipToMain": "跳至主要内容"
   },
   "tokenUsage": {

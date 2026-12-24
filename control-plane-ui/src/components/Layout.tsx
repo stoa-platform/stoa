@@ -513,29 +513,37 @@ export function Layout({ children }: LayoutProps) {
     const commands: CommandItem[] = [
       ...navigationCommands,
       // Quick actions
-      {
-        id: 'action-new-api',
-        label: t('commandPalette.createNewApi'),
-        description: t('commandPalette.createNewApiDesc'),
-        icon: <Plus className="h-4 w-4" />,
-        section: 'Actions',
-        shortcut: ['N'],
-        keywords: ['new', 'create', 'add', 'api'],
-        onSelect: () => {
-          navigate('/apis');
-        },
-      },
-      {
-        id: 'action-new-tenant',
-        label: t('commandPalette.createNewTenant'),
-        description: t('commandPalette.createNewTenantDesc'),
-        icon: <Plus className="h-4 w-4" />,
-        section: 'Actions',
-        keywords: ['new', 'create', 'add', 'tenant'],
-        onSelect: () => {
-          navigate('/tenants');
-        },
-      },
+      ...(hasPermission('apis:create')
+        ? [
+            {
+              id: 'action-new-api',
+              label: t('commandPalette.createNewApi'),
+              description: t('commandPalette.createNewApiDesc'),
+              icon: <Plus className="h-4 w-4" />,
+              section: 'Actions',
+              shortcut: ['N'],
+              keywords: ['new', 'create', 'add', 'api'],
+              onSelect: () => {
+                navigate('/apis');
+              },
+            },
+          ]
+        : []),
+      ...(hasPermission('tenants:create')
+        ? [
+            {
+              id: 'action-new-tenant',
+              label: t('commandPalette.createNewTenant'),
+              description: t('commandPalette.createNewTenantDesc'),
+              icon: <Plus className="h-4 w-4" />,
+              section: 'Actions',
+              keywords: ['new', 'create', 'add', 'tenant'],
+              onSelect: () => {
+                navigate('/tenants');
+              },
+            },
+          ]
+        : []),
       // User actions
       {
         id: 'user-logout',
@@ -562,7 +570,51 @@ export function Layout({ children }: LayoutProps) {
     ];
 
     setCommandItems(commands);
-  }, [navigationCommands, navigate, logout, setCommandItems, resolvedTheme, toggleTheme, t]);
+  }, [
+    navigationCommands,
+    navigate,
+    logout,
+    setCommandItems,
+    resolvedTheme,
+    toggleTheme,
+    hasPermission,
+    t,
+  ]);
+
+  const renderNavItem = (item: NavItem) => {
+    const isActive =
+      location.pathname === item.href ||
+      (!item.exact && item.href !== '/' && location.pathname.startsWith(`${item.href}/`));
+
+    return (
+      <li key={item.href}>
+        <Link
+          to={item.href}
+          aria-current={isActive ? 'page' : undefined}
+          onMouseEnter={() => routePrefetchMap[item.href]?.()}
+          className={clsx(
+            'flex items-center gap-3 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors',
+            isActive
+              ? 'bg-primary-600 text-white'
+              : 'text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-white'
+          )}
+        >
+          <item.icon className="h-4 w-4 flex-shrink-0" />
+          <span className="truncate">{t(item.name)}</span>
+          {item.badge && (
+            <span className="ml-auto rounded-full bg-accent-500/20 px-1.5 py-0.5 text-[10px] font-bold text-accent-600 dark:text-accent-400">
+              {item.badge}
+            </span>
+          )}
+          {!item.badge && item.shortcut && (
+            <span className="ml-auto text-xs text-neutral-500 hidden xl:block">
+              g{item.shortcut[1]}
+            </span>
+          )}
+        </Link>
+      </li>
+    );
+  };
 
   return (
     <div className="min-h-screen bg-neutral-100 dark:bg-neutral-900 transition-colors">
@@ -613,13 +665,18 @@ export function Layout({ children }: LayoutProps) {
           </button>
         </div>
 
-        <nav className="mt-2 px-3 overflow-y-auto" style={{ maxHeight: 'calc(100vh - 180px)' }}>
+        <nav
+          aria-label={t('a11y.mainNavigation')}
+          className="mt-2 px-3 overflow-y-auto"
+          style={{ maxHeight: 'calc(100vh - 180px)' }}
+        >
           <div className="space-y-1">
             {filteredSections.map((section) => {
-              const isCollapsed = !!collapsedSections[section.title];
+              const { title } = section;
+              const isCollapsed = !!collapsedSections[title];
               return (
                 <div
-                  key={section.title}
+                  key={title}
                   className={clsx(
                     'rounded-lg',
                     section.accent &&
@@ -627,7 +684,9 @@ export function Layout({ children }: LayoutProps) {
                   )}
                 >
                   <button
-                    onClick={() => toggleSection(section.title)}
+                    type="button"
+                    aria-expanded={!isCollapsed}
+                    onClick={() => toggleSection(title)}
                     className={clsx(
                       'flex items-center w-full px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wider transition-colors rounded hover:bg-neutral-200/50 dark:hover:bg-neutral-800/50',
                       section.accent
@@ -642,7 +701,7 @@ export function Layout({ children }: LayoutProps) {
                       )}
                     />
                     {section.accent ? '\u26A1 ' : ''}
-                    {t(section.title)}
+                    {t(title)}
                   </button>
                   <div
                     className={clsx(
@@ -651,43 +710,7 @@ export function Layout({ children }: LayoutProps) {
                     )}
                   >
                     <div className="overflow-hidden">
-                      <ul className="space-y-0.5 pb-1">
-                        {section.items.map((item) => {
-                          const isActive =
-                            location.pathname === item.href ||
-                            (!item.exact &&
-                              item.href !== '/' &&
-                              location.pathname.startsWith(`${item.href}/`));
-
-                          return (
-                            <li key={item.href}>
-                              <Link
-                                to={item.href}
-                                onMouseEnter={() => routePrefetchMap[item.href]?.()}
-                                className={clsx(
-                                  'flex items-center gap-3 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors',
-                                  isActive
-                                    ? 'bg-primary-600 text-white'
-                                    : 'text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-white'
-                                )}
-                              >
-                                <item.icon className="h-4 w-4 flex-shrink-0" />
-                                <span className="truncate">{t(item.name)}</span>
-                                {item.badge && (
-                                  <span className="ml-auto rounded-full bg-accent-500/20 px-1.5 py-0.5 text-[10px] font-bold text-accent-600 dark:text-accent-400">
-                                    {item.badge}
-                                  </span>
-                                )}
-                                {!item.badge && item.shortcut && (
-                                  <span className="ml-auto text-xs text-neutral-500 hidden xl:block">
-                                    g{item.shortcut[1]}
-                                  </span>
-                                )}
-                              </Link>
-                            </li>
-                          );
-                        })}
-                      </ul>
+                      <ul className="space-y-0.5 pb-1">{section.items.map(renderNavItem)}</ul>
                     </div>
                   </div>
                 </div>

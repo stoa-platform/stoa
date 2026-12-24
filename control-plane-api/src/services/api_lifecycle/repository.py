@@ -256,6 +256,7 @@ def _gateway_target_from_model(gateway: GatewayInstance) -> GatewayTarget:
         tenant_id=gateway.tenant_id,
         enabled=bool(gateway.enabled),
         public_url=gateway.public_url,
+        status=str(getattr(gateway.status, "value", gateway.status)),
     )
 
 

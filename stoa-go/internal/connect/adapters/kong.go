@@ -232,124 +232,9 @@ func (k *KongAdapter) RemovePolicy(ctx context.Context, adminURL string, apiName
 	return nil
 }
 
-// SyncRoutes pushes CP routes to Kong via declarative config merge (POST /config).
-// Kong DB-less mode: GET current state → merge stoa-managed services/routes → POST /config.
-//
-// Kong's declarative reload is atomic (all-or-nothing). Per-route failure
-// tracking is therefore unavailable, and SyncResult.FailedRoutes is always
-// empty — callers must consult the returned error for a global signal.
-func (k *KongAdapter) SyncRoutes(ctx context.Context, adminURL string, routes []Route) (SyncResult, error) {
-	result := SyncResult{FailedRoutes: map[string]string{}}
-
-	// 1. Get current declarative config
-	configBody, err := k.doGet(ctx, adminURL+"/config")
-	if err != nil {
-		// If /config is not available (Kong with DB), fall back to per-service CRUD
-		return k.syncRoutesPerService(ctx, adminURL, routes)
-	}
-
-	var currentConfig map[string]interface{}
-	if err := json.Unmarshal(configBody, &currentConfig); err != nil {
-		return result, fmt.Errorf("decode kong config: %w", err)
-	}
-
-	// 2. Build new services/routes from CP routes, keeping non-stoa services
-	var services []map[string]interface{}
-	var kongRoutes []map[string]interface{}
-
-	// Preserve non-stoa-managed services
-	if existing, ok := currentConfig["services"].([]interface{}); ok {
-		for _, s := range existing {
-			svc, ok := s.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			tags, _ := svc["tags"].([]interface{})
-			if !containsTag(tags, "stoa-managed") {
-				services = append(services, svc)
-			}
-		}
-	}
-	// Preserve non-stoa-managed routes
-	if existing, ok := currentConfig["routes"].([]interface{}); ok {
-		for _, r := range existing {
-			rt, ok := r.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			tags, _ := rt["tags"].([]interface{})
-			if !containsTag(tags, "stoa-managed") {
-				kongRoutes = append(kongRoutes, rt)
-			}
-		}
-	}
-
-	// 3. Add stoa-managed services and routes from CP
-	for _, route := range routes {
-		if !route.Activated {
-			continue
-		}
-		svcName := "stoa-" + route.Name
-		services = append(services, map[string]interface{}{
-			"name":    svcName,
-			"url":     route.BackendURL,
-			"tags":    []string{"stoa-managed", "stoa-route-" + route.ID},
-			"enabled": true,
-		})
-
-		methods := route.Methods
-		if len(methods) == 0 {
-			methods = nil // Kong treats nil as "all methods"
-		}
-
-		kongRoutes = append(kongRoutes, map[string]interface{}{
-			"name":    svcName + "-route",
-			"service": map[string]interface{}{"name": svcName},
-			"paths":   []string{route.PathPrefix},
-			"methods": methods,
-			"tags":    []string{"stoa-managed", "stoa-route-" + route.ID},
-		})
-	}
-
-	// 4. Rebuild config and POST
-	newConfig := map[string]interface{}{
-		"_format_version": "3.0",
-		"services":        services,
-		"routes":          kongRoutes,
-	}
-
-	// Preserve plugins from current config
-	if plugins, ok := currentConfig["plugins"]; ok {
-		newConfig["plugins"] = plugins
-	}
-
-	data, err := json.Marshal(newConfig)
-	if err != nil {
-		return result, fmt.Errorf("marshal kong config: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, adminURL+"/config", strings.NewReader(string(data)))
-	if err != nil {
-		return result, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	k.setAuth(req)
-
-	resp, err := k.client.Do(req)
-	if err != nil {
-		return result, fmt.Errorf("post kong config: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return result, fmt.Errorf("kong config reload failed (%d): %s", resp.StatusCode, string(body))
-	}
-
-	return result, nil
-}
-
 // syncRoutesPerService falls back to per-service CRUD when /config is not available.
+// A write that Kong refuses is reported in FailedRoutes, by its HTTP status only.
+// It cannot remove a route: a removal or a deactivation is reported as failed.
 func (k *KongAdapter) syncRoutesPerService(ctx context.Context, adminURL string, routes []Route) (SyncResult, error) {
 	result := SyncResult{FailedRoutes: map[string]string{}}
 	for _, route := range routes {
@@ -362,24 +247,23 @@ func (k *KongAdapter) syncRoutesPerService(ctx context.Context, adminURL string,
 			"tags":    []string{"stoa-managed"},
 			"enabled": true,
 		}
-		data, err := json.Marshal(svcPayload)
-		if err != nil {
-			return result, fmt.Errorf("marshal service: %w", err)
-		}
-
+		// The error of call is not used for a refusal: it quotes the answer of Kong.
 		svcURL := fmt.Sprintf("%s/services/stoa-%s", adminURL, route.Name)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, svcURL, strings.NewReader(string(data)))
-		if err != nil {
-			return result, err
+		status, err := k.call(ctx, http.MethodPut, svcURL, svcPayload, nil)
+		if status != 0 && err != nil {
+			result.FailedRoutes[route.DeploymentID] = fmt.Sprintf("write kong service: request refused (HTTP %d)", status)
+			continue
 		}
-		req.Header.Set("Content-Type", "application/json")
-		k.setAuth(req)
-
-		resp, err := k.client.Do(req)
 		if err != nil {
-			return result, fmt.Errorf("upsert kong service: %w", err)
+			// Without a partial result, which would report the other routes as applied.
+			return SyncResult{FailedRoutes: map[string]string{}}, fmt.Errorf("upsert kong service: %w", err)
 		}
-		_ = resp.Body.Close()
+	}
+	// Last, because a global error above must not come with a partial result.
+	for _, route := range routes {
+		if !route.Activated {
+			result.FailedRoutes[route.DeploymentID] = "removing a route is not supported on a kong with a database"
+		}
 	}
 	return result, nil
 }

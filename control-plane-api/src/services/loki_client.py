@@ -12,6 +12,7 @@ from uuid import UUID
 import httpx
 
 from ..config import settings
+from .prometheus_client import failure_reason
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +43,7 @@ class LokiClient:
                 else:
                     logger.warning(f"Loki health check failed: {response.status_code}")
         except Exception as e:
-            logger.warning(f"Loki connectivity check failed: {e}")
+            logger.warning("Loki connectivity check failed: %s", failure_reason(e))
 
     async def disconnect(self):
         """Cleanup (no-op for stateless client)."""
@@ -130,6 +131,8 @@ class LokiClient:
                     result = data.get("data")
                     if not isinstance(result, dict) or not isinstance(result.get("result"), list):
                         raise ValueError("Loki answered without a result")
+                    if result.get("resultType") != "streams":
+                        raise ValueError("Loki answered without log streams")
                     entries = self._extract_log_entries(result)
                     if result["result"] and not entries:
                         raise ValueError("Loki answered without a usable entry")
@@ -139,7 +142,7 @@ class LokiClient:
             logger.warning(f"Loki query timeout: {logql[:50]}...")
             return None
         except Exception as e:
-            logger.warning(f"Loki query error: {e}")
+            logger.warning("Loki query error: %s", failure_reason(e))
             return None
 
     # ===== Specific Query Methods =====

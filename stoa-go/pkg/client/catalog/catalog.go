@@ -180,7 +180,10 @@ func checkOpenAPISpec(text string) error {
 	if strings.HasPrefix(strings.TrimSpace(text), "{") {
 		err = json.Unmarshal([]byte(text), &spec)
 	} else {
-		err = yaml.Unmarshal([]byte(text), &spec)
+		documents := yaml.NewDecoder(strings.NewReader(text))
+		if err = documents.Decode(&spec); err == nil && documents.Decode(new(yaml.Node)) != io.EOF {
+			return fmt.Errorf("the OpenAPI specification must be a single YAML document")
+		}
 	}
 	if err != nil || spec == nil {
 		return fmt.Errorf("the OpenAPI specification is not a JSON or YAML object")
@@ -232,14 +235,30 @@ func (s *Service) CreateOrUpdate(resource *types.Resource) error {
 		return refusal
 	}
 
-	update, err := s.doer.Do("PUT", path+"/"+apiID(payload.Name), payload)
+	path += "/" + apiID(payload.Name)
+	existing, err := s.doer.Do("GET", path, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = existing.Body.Close() }()
+	if existing.StatusCode == http.StatusNotFound {
+		return refusal
+	}
+	var current types.API
+	if err := json.NewDecoder(existing.Body).Decode(&current); err != nil || existing.StatusCode != http.StatusOK {
+		return fmt.Errorf("%w; then cannot read the existing API (%d)", refusal, existing.StatusCode)
+	}
+	// Several names give the same identifier. The API only returns the identifier
+	// and the display name, so one of them must be the one of the manifest.
+	if payload.Name != apiID(payload.Name) && current.DisplayName != payload.Name && current.DisplayName != payload.DisplayName {
+		return fmt.Errorf("%w; the existing API %q can be another one: use %q as metadata.name to update it", refusal, current.DisplayName, apiID(payload.Name))
+	}
+
+	update, err := s.doer.Do("PUT", path, payload)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = update.Body.Close() }()
-	if update.StatusCode == http.StatusNotFound {
-		return refusal
-	}
 	if update.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(update.Body)
 		return fmt.Errorf("API error (%d): %s", update.StatusCode, string(body))

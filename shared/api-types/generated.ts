@@ -3104,7 +3104,7 @@ export interface paths {
          * Reindex Docs
          * @description Trigger full re-embed pipeline: fetch llms-full.txt, chunk, embed, index to OpenSearch.
          *
-         *     Admin endpoint, gated by DOCS_REINDEX_ENABLED config flag.
+         *     Requires the cpi-admin role and the DOCS_REINDEX_ENABLED config flag.
          */
         post: operations["reindex_docs"];
         delete?: never;
@@ -3198,6 +3198,8 @@ export interface paths {
         /**
          * Receive Deployment Result
          * @description Receive deployment result notification from gateway adapters.
+         *
+         *     Requires a role that can deploy, in the tenant of the result.
          *
          *     This endpoint is called by gateway adapters after completing
          *     deployment, rollback, or other gateway operations.

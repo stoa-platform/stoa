@@ -4,8 +4,10 @@
 
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { config } from '../config';
+import { useAuth } from '../contexts/AuthContext';
+import { createAuthMock } from '../test/helpers';
 import { SubNav } from './SubNav';
 import {
   apiCatalogTabs,
@@ -14,6 +16,8 @@ import {
   gatewayTabs,
   observabilityTabs,
 } from './subNavGroups';
+
+vi.mock('../contexts/AuthContext', () => ({ useAuth: vi.fn() }));
 
 function renderSubNav(tabs: typeof apiCatalogTabs, initialPath = '/') {
   return render(
@@ -24,6 +28,10 @@ function renderSubNav(tabs: typeof apiCatalogTabs, initialPath = '/') {
 }
 
 describe('SubNav', () => {
+  beforeEach(() => {
+    vi.mocked(useAuth).mockReturnValue(createAuthMock('cpi-admin'));
+  });
+
   it('renders all tabs with labels', () => {
     renderSubNav(apiCatalogTabs);
     expect(screen.getByText('APIs')).toBeInTheDocument();
@@ -103,6 +111,28 @@ describe('SubNav', () => {
       expect(
         Object.fromEntries(links.map((link) => [link.textContent, link.getAttribute('href')]))
       ).toEqual(enabled ? { ...available, ...advanced } : available);
+    });
+  });
+
+  describe('tab of the expert screen', () => {
+    const initial = config.features.enableAdvancedScreens;
+    afterEach(() => {
+      config.features.enableAdvancedScreens = initial;
+    });
+
+    it.each(
+      (['cpi-admin', 'devops', 'tenant-admin', 'viewer'] as const).flatMap((role) =>
+        [false, true].map((enabled) => ({ role, enabled }))
+      )
+    )('$role, enabled: $enabled', ({ role, enabled }) => {
+      vi.mocked(useAuth).mockReturnValue(createAuthMock(role));
+      config.features.enableAdvancedScreens = enabled;
+      renderSubNav(observabilityTabs);
+      const isOperator = role === 'cpi-admin' || role === 'devops';
+      expect(screen.queryAllByRole('link', { name: 'Expert Mode' })).toHaveLength(
+        enabled && isOperator ? 1 : 0
+      );
+      expect(screen.getByRole('link', { name: 'Live Calls' })).toBeVisible();
     });
   });
 

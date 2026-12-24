@@ -68,18 +68,32 @@ async function openGateway(page: Page, advancedScreens: boolean, role: string) {
     route.fulfill({ json: { logs: [], total: 0, limit: 50, has_more: false, query_time_ms: 1 } }),
   );
   await page.route('**/grafana/**', (route) =>
-    route.fulfill({ contentType: 'text/html', body: '<p>grafana content</p>' }),
+    route.fulfill({
+      contentType: 'text/html',
+      body: `<p>grafana content of ${new URL(route.request().url()).pathname}</p>`,
+    }),
   );
   await signInAs(page, role);
   await page.goto('/gateway');
   await expect(page.getByRole('button', { name: 'Gateway metrics' })).toBeVisible();
 }
 
+/** Screen and embedded address behind each button. VITE_BASE_DOMAIN is "localhost" here. */
 const EMBEDDED = {
-  Prometheus: '/observability/grafana',
-  'View Alerts': '/observability/grafana',
-  'View Benchmarks': '/observability/benchmarks',
-};
+  Prometheus: ['/observability/grafana', 'https://prometheus.localhost'],
+  'View Alerts': ['/observability/grafana', 'https://prometheus.localhost/alerts'],
+  'View Benchmarks': ['/observability/benchmarks', '/grafana/d/gateway-arena/gateway-arena-leaderboard'],
+} as const;
+
+async function expectEmbedded(page: Page, name: keyof typeof EMBEDDED) {
+  await expect
+    .poll(() => {
+      const url = new URL(page.url());
+      return [url.pathname, url.searchParams.get('url')];
+    })
+    .toEqual([...EMBEDDED[name]]);
+}
+
 const link = (page: Page, name: string) => page.getByRole('button', { name });
 
 test('the gateway overview hides the links to screens that are not available @regression', async ({ page }) => {
@@ -91,20 +105,21 @@ test('the gateway overview hides the links to screens that are not available @re
   await link(page, 'Gateway metrics').click();
   await expect(page).toHaveURL(/\/observability(\?|$)/);
   await expect(page.getByText('HEALTHY', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Expert Mode' })).toHaveCount(0);
 });
 
 test('an operator opens the Grafana dashboard of the benchmarks @regression', async ({ page }) => {
   await openGateway(page, true, 'devops');
   await link(page, 'View Benchmarks').click();
-  await expect(page).toHaveURL((url) => url.pathname === EMBEDDED['View Benchmarks']);
-  await expect(page.frameLocator('main iframe').getByText('grafana content')).toBeVisible();
+  await expectEmbedded(page, 'View Benchmarks');
+  await expect(page.frameLocator('main iframe').getByText(`grafana content of ${EMBEDDED['View Benchmarks'][1]}`)).toBeVisible();
 });
 
 for (const name of ['Prometheus', 'View Alerts'] as const) {
   test(`an operator reaches the Prometheus screen from ${name} @regression`, async ({ page }) => {
     await openGateway(page, true, 'devops');
     await link(page, name).click();
-    await expect(page).toHaveURL((url) => url.pathname === EMBEDDED[name]);
+    await expectEmbedded(page, name);
     // Prometheus itself is on another origin and is not mocked: the screen names it, up or down.
     await expect(page.getByRole('main').getByText(/Prometheus/).first()).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Grafana Expert Mode' })).toHaveCount(0);
@@ -120,4 +135,6 @@ test('a tenant administrator only gets the advanced links that open @regression'
   await link(page, 'Logs Explorer').click();
   await expect(page).toHaveURL((url) => url.pathname === '/logs');
   await expect(page.getByRole('heading', { name: 'Gateway Logs' })).toBeVisible();
+  await expect(page.getByRole('main').getByRole('link', { name: 'Live Calls' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Expert Mode' })).toHaveCount(0);
 });

@@ -173,12 +173,29 @@ spec:
               properties:
                 phase:
                   type: string
-                  description: 'Gateway health: online, offline, degraded, maintenance'
+                  description: 'Gateway health: online, offline, degraded, maintenance; error when the registration failed'
                   enum:
                     - online
                     - offline
                     - degraded
                     - maintenance
+                    - error
+                cpGatewayId:
+                  type: string
+                  description: ID of the gateway in the Control Plane API
+                gatewayResourceId:
+                  type: string
+                  description: Resource ID assigned by the gateway
+                syncStatus:
+                  type: string
+                  description: Synchronization status
+                  enum:
+                    - pending
+                    - syncing
+                    - synced
+                    - drifted
+                    - error
+                    - deleting
                 lastHealthCheck:
                   type: string
                   format: date-time
@@ -189,6 +206,6 @@ spec:
                   description: Last health check result payload
                 error:
                   type: string
-                  description: Error message if health check failed
+                  description: Error message if the registration or the health check failed
       subresources:
         status: {}

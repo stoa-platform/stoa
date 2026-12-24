@@ -19,6 +19,8 @@ Expected delta, and nothing else:
 - ``stoa-platform`` in all four scenarios: CAB-3270 makes the
   ``gateway-openapi-sync-manual`` hook Job filter the gateway API by
   ``apiVersion`` as well as ``apiName``, like the CronJob.
+- ``stoa-platform`` in all four scenarios: the ``stoa-gateway`` Deployment gets an
+  ``emptyDir`` for its audit queue and ``STOA_AUDIT_SPOOL_DIR`` set to that folder.
 - ``stoa-observability`` default, ``values-dev.yaml`` and ``values-prod.yaml``:
   identical to main
 - ``stoa-stack`` does not exist on main. Its default render equals
@@ -48,13 +50,13 @@ CONTROL_PLANE_ENVIRONMENT = re.compile(
 )
 
 # SHA-256 of the normalized main render with the CAB-2628 liveness change
-# and the CAB-3270 hook Job apiVersion filter.
+# the CAB-3270 hook Job apiVersion filter and the audit queue volume.
 # Staging and prod still use main's "dev" control-plane label for hashing.
 EXPECTED_SHA256 = {
-    "stoa-platform--default": "ee9e01bf62aca8251da0aa44fceb4ebba26cf4e752f8194beab4cf0980090679",
-    "stoa-platform--values-dev": "86f1064cb07269b86e0c8ff1fdc561156335c8ace66d6acc662a32eaba8a127e",
-    "stoa-platform--values-staging": "6cdc7c9542498eaf6d0458c57396bfd5fd1b2c1ff006b0dcfd0b42c38631ef41",
-    "stoa-platform--values-prod": "c8f1d5b50ededd45341edf3e7527b9f58258c46c75f0989d230e0abb9c8bd123",
+    "stoa-platform--default": "f7afc076d291444ca8b67fe9513f46688b4df49127e6f00a2e5425ad3b533bf5",
+    "stoa-platform--values-dev": "a986ebe7afedd1c1f367f3ba5fdc03cbf94232a5754753273428083f706860d1",
+    "stoa-platform--values-staging": "054b45076a84f0214bfb0c6d971a1c5e58391b72799d02dff808ab140e53a8d3",
+    "stoa-platform--values-prod": "0c288fa60869f9349416608176241c80d41b34793799665e94e3241446128f4b",
     "stoa-observability--default": "0e5f8e5a4ecba43f43404a219637e6d6f5ea394081de6a8f0ae045e534af9da7",
     "stoa-observability--values-dev": "a7518f140a9e6178c1cd626bbcfb2095a71d511c0e692d5f0630377bbf9192de",
     "stoa-observability--values-prod": "6044a25eac9f0c634f268fafe884ff9a271fb9e1c917b3fa058e25c59a756b1e",

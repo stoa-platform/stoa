@@ -58,7 +58,9 @@ test('advanced screens come back with the runtime flag, without a rebuild', asyn
     }),
   );
   await open(page, 'cpi-admin', '/deployments');
-  await expect(page.locator('main h1, main h2').first()).toBeVisible();
+  // This text comes after the traces are loaded: the title alone shows up before a crash.
+  await expect(page.getByText('No pipeline traces yet')).toBeVisible();
+  await expect(page.locator('body')).not.toContainText('Something went wrong');
   await expect(notAvailable(page)).toHaveCount(0);
 });
 

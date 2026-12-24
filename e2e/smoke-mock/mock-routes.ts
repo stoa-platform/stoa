@@ -19,8 +19,7 @@ const MOCK_USER_INFO = {
   email: 'parzival@high-five.io',
   name: 'Parzival',
   preferred_username: 'parzival',
-  realm_access: { roles: ['tenant-admin'] },
-  resource_access: { 'control-plane-ui': { roles: ['tenant-admin'] } },
+  tenant_id: 'tenant-1',
 };
 
 const NO_GATEWAY = { total_gateways: 0, online: 0, offline: 0, degraded: 0, maintenance: 0, health_percentage: 0 };
@@ -35,6 +34,8 @@ const EMPTY_ANSWERS: [path: string, body: object][] = [
   ['mcp/tools?*', { tools: [] }],
   ['mcp/tools/tags', { tags: [] }],
   ['gateway/admin/skills', []],
+  ['traces?*', { traces: [], total: 0 }],
+  ['traces/stats', { total: 0, by_status: {}, avg_duration_ms: 0, success_rate: 0 }],
   [
     'platform/status',
     {
@@ -63,11 +64,6 @@ export async function setupMockRoutes(page: Page): Promise<void> {
         end_session_endpoint: 'http://localhost:4173/auth/realms/stoa/protocol/openid-connect/logout',
       }),
     }),
-  );
-
-  // Mock Keycloak userinfo
-  await page.route('**/auth/realms/stoa/protocol/openid-connect/userinfo', (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(MOCK_USER_INFO) }),
   );
 
   // Mock Keycloak certs (empty — we don't validate tokens in mock mode)
@@ -158,7 +154,6 @@ const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('b
 export async function injectMockAuth(page: Page, role: Role = 'tenant-admin'): Promise<void> {
   const profile = {
     ...MOCK_USER_INFO,
-    tenant_id: 'tenant-1',
     realm_access: { roles: [role] },
     resource_access: { 'control-plane-ui': { roles: [role] } },
   };
@@ -171,6 +166,11 @@ export async function injectMockAuth(page: Page, role: Role = 'tenant-admin'): P
     expires_at: 9999999999,
   });
 
+  await page.route('**/auth/realms/stoa/protocol/openid-connect/userinfo', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(profile) }),
+  );
+
+  // One script only: Playwright does not guarantee the order of several init scripts.
   await page.addInitScript((data: { key: string; value: string }) => {
     sessionStorage.setItem(data.key, data.value);
   }, { key: 'oidc.user:http://localhost:4173/auth/realms/stoa:control-plane-ui', value: oidcData });

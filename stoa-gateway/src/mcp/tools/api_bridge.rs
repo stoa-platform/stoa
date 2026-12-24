@@ -163,7 +163,9 @@ pub async fn discover_api_tools(
         })
         .into_public();
 
-        registry.register(Arc::new(tool));
+        if !registry.register_if_absent(Arc::new(tool)) {
+            continue;
+        }
         count += 1;
         info!(api = %tool_name, "Registered API as MCP tool");
     }
@@ -257,7 +259,9 @@ pub async fn discover_expanded_api_tools_with_credentials(
             }
         }
 
-        registry.register(Arc::new(dyn_tool));
+        if !registry.register_if_absent(Arc::new(dyn_tool)) {
+            continue;
+        }
         count += 1;
         info!(tool = %tool.name, method = %tool.http_method, "Registered expanded tool");
     }
@@ -573,6 +577,26 @@ mod tests {
             registry.get("existing").unwrap().description(),
             "pre-registered"
         );
+    }
+
+    #[tokio::test]
+    async fn regression_catalog_counts_only_accepted_tools() {
+        let mock = MockServer::start().await;
+        let api = |id: &str| serde_json::json!({"id": id, "name": id, "backend_url": "http://b"});
+        Mock::given(method("GET"))
+            .and(path("/v1/internal/catalog/apis"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "apis": [api("invalid name"), api("valid")]
+            })))
+            .mount(&mock)
+            .await;
+
+        let registry = ToolRegistry::new();
+        let count = discover_api_tools(&registry, &mock.uri(), &Client::new(), None, None)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(registry.names(), ["valid"]);
     }
 
     #[tokio::test]

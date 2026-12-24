@@ -18355,15 +18355,15 @@ export interface components {
          */
         OperationsMetrics: {
             /** Active Alerts */
-            active_alerts: number;
+            active_alerts: number | null;
             /** Error Rate */
-            error_rate: number;
+            error_rate: number | null;
             /** P95 Latency Ms */
-            p95_latency_ms: number;
+            p95_latency_ms: number | null;
             /** Requests Per Minute */
-            requests_per_minute: number;
+            requests_per_minute: number | null;
             /** Uptime */
-            uptime: number;
+            uptime: number | null;
         };
         /** PIIConfigResponse */
         PIIConfigResponse: {

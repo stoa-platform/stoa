@@ -53,6 +53,14 @@ type Credential struct {
 	AuthType   string `json:"auth_type"` // key-auth, oauth2, basic-auth
 	Key        string `json:"key"`
 	Secret     string `json:"secret,omitempty"`
+	TenantID   string `json:"-"` // tenant the credential was read for
+}
+
+// CredentialPruner is implemented by the adapters that can revoke credentials.
+type CredentialPruner interface {
+	// PruneCredentials removes what InjectCredentials created for the tenant
+	// and that is not in creds anymore. An empty list revokes everything.
+	PruneCredentials(ctx context.Context, adminURL, tenantID string, creds []Credential) error
 }
 
 // SyncResult carries the per-call outcome of GatewayAdapter.SyncRoutes.

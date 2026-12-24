@@ -1163,6 +1163,9 @@ async fn prometheus_metrics(axum::extract::State(state): axum::extract::State<Ap
     use prometheus::{core::Collector, Encoder, IntGauge};
     // Sync OTel spans counter before scrape (CAB-1831)
     metrics::sync_otel_spans_gauge();
+    // Materialize any elapsed Open -> HalfOpen breaker transitions before scrape
+    state.cp_circuit_breaker.sync_state();
+    state.circuit_breakers.sync_all();
     let encoder = prometheus::TextEncoder::new();
     let mut metric_families = prometheus::gather();
     // Export independently of the optional policy families, including in standalone mode.

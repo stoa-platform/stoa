@@ -250,6 +250,16 @@ pub static CIRCUIT_BREAKER_STATE: Lazy<GaugeVec> = Lazy::new(|| {
     .expect("Failed to create stoa_circuit_breaker_state metric")
 });
 
+/// Counter of circuit breaker state transitions per upstream.
+pub static CIRCUIT_BREAKER_TRANSITIONS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    register_int_counter_vec!(
+        "stoa_circuit_breaker_transitions_total",
+        "Total circuit breaker state transitions per upstream",
+        &["upstream", "from", "to"]
+    )
+    .expect("Failed to create stoa_circuit_breaker_transitions_total metric")
+});
+
 // === mTLS Metrics (CAB-864) ===
 
 /// Counter of mTLS certificate validation outcomes.
@@ -1161,12 +1171,100 @@ pub fn update_rate_limit_buckets(count: usize) {
 
 // === Circuit Breaker metrics helpers ===
 
+const MAX_CIRCUIT_BREAKER_UPSTREAMS: usize = 128;
+const MAX_UPSTREAM_LABEL_LEN: usize = 64;
+
+static CIRCUIT_BREAKER_UPSTREAMS: Lazy<Mutex<HashSet<String>>> =
+    Lazy::new(|| Mutex::new(HashSet::new()));
+
+fn normalize_circuit_breaker_upstream(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "unknown".to_string();
+    }
+    // Never expose raw URLs (scheme, host, credentials, path, or query) in /metrics.
+    if trimmed.contains("://") {
+        return "url_upstream".to_string();
+    }
+    // Strip leading tenant/namespace qualifiers (e.g. "tenant-acme:billing" or "acme/orders").
+    let candidate = trimmed
+        .rsplit([':', '/'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(trimmed);
+
+    let lower = candidate.to_ascii_lowercase();
+    if lower.starts_with("tenant-")
+        || lower.starts_with("tenant_")
+        || (lower.len() >= 8 && lower.chars().all(|c| c.is_ascii_hexdigit() || c == '-'))
+        || lower.chars().all(|c| c.is_ascii_digit())
+    {
+        return "other".to_string();
+    }
+
+    let mut sanitized: String = lower
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    sanitized = sanitized.trim_matches('_').to_string();
+    if sanitized.len() > MAX_UPSTREAM_LABEL_LEN {
+        sanitized.truncate(MAX_UPSTREAM_LABEL_LEN);
+    }
+    if sanitized.is_empty() {
+        "unknown".to_string()
+    } else {
+        sanitized
+    }
+}
+
+/// Sanitize and cardinality-bound a circuit breaker upstream label for Prometheus.
+///
+/// Strips raw URLs, tenant prefixes, and UUID/numeric IDs, and caps distinct
+/// exported label values to `MAX_CIRCUIT_BREAKER_UPSTREAMS` (overflow maps to `"other"`).
+pub fn sanitize_circuit_breaker_upstream(upstream: &str) -> String {
+    let normalized = normalize_circuit_breaker_upstream(upstream);
+    let mut tracked = CIRCUIT_BREAKER_UPSTREAMS.lock();
+    if tracked.contains(&normalized) {
+        return normalized;
+    }
+    if tracked.len() < MAX_CIRCUIT_BREAKER_UPSTREAMS {
+        tracked.insert(normalized.clone());
+        normalized
+    } else {
+        "other".to_string()
+    }
+}
+
+/// Return a cached Prometheus gauge handle for a circuit breaker upstream.
+///
+/// Caching the handle on `CircuitBreaker` keeps gauge updates inside the
+/// state write lock free of label-map lookups.
+pub fn circuit_breaker_state_gauge(upstream: &str) -> Gauge {
+    let label = sanitize_circuit_breaker_upstream(upstream);
+    CIRCUIT_BREAKER_STATE.with_label_values(&[label.as_str()])
+}
+
 /// Update circuit breaker state for an upstream.
 /// State values: 0 = closed, 1 = open, 2 = half_open
 pub fn update_circuit_breaker_state(upstream: &str, state: f64) {
+    let label = sanitize_circuit_breaker_upstream(upstream);
     CIRCUIT_BREAKER_STATE
-        .with_label_values(&[upstream])
+        .with_label_values(&[label.as_str()])
         .set(state);
+}
+
+/// Record a circuit breaker state transition for an upstream.
+/// `from` and `to` use the bounded state label strings (`closed`, `open`, `half_open`).
+pub fn record_circuit_breaker_transition(upstream: &str, from: &str, to: &str) {
+    let label = sanitize_circuit_breaker_upstream(upstream);
+    CIRCUIT_BREAKER_TRANSITIONS_TOTAL
+        .with_label_values(&[label.as_str(), from, to])
+        .inc();
 }
 
 // === Quota metrics helpers ===
@@ -1584,6 +1682,7 @@ pub fn init_all_metrics() {
     Lazy::force(&RATE_LIMIT_HITS);
     Lazy::force(&RATE_LIMIT_BUCKETS);
     Lazy::force(&CIRCUIT_BREAKER_STATE);
+    Lazy::force(&CIRCUIT_BREAKER_TRANSITIONS_TOTAL);
     Lazy::force(&GUARDRAILS_PII_DETECTED);
     Lazy::force(&GUARDRAILS_INJECTION_BLOCKED);
     Lazy::force(&GUARDRAILS_CONTENT_FILTERED);

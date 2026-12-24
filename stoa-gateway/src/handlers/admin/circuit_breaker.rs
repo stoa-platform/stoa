@@ -201,6 +201,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_circuit_breaker_reset_by_name_reports_half_open_after_timeout() {
+        use std::time::Duration;
+
+        use crate::resilience::CircuitBreakerConfig;
+
+        let state = create_test_state(Some("secret"));
+        let cb = state.circuit_breakers.get_or_create_with_config(
+            "elapsed-upstream",
+            CircuitBreakerConfig {
+                failure_threshold: 1,
+                reset_timeout: Duration::from_millis(15),
+                ..Default::default()
+            },
+        );
+        cb.record_failure();
+        tokio::time::sleep(Duration::from_millis(25)).await;
+
+        let app = build_full_admin_router(state);
+        let response = app
+            .oneshot(auth_req("POST", "/circuit-breakers/elapsed-upstream/reset"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(data["name"], "elapsed-upstream");
+        assert_eq!(data["previous_state"], "half_open");
+        assert_eq!(data["new_state"], "closed");
+    }
+
+    #[tokio::test]
     async fn test_circuit_breaker_reset_by_name_not_found_carries_name() {
         let state = create_test_state(Some("secret"));
         let app = build_full_admin_router(state);

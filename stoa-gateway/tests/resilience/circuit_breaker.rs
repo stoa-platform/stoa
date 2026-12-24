@@ -130,30 +130,75 @@ async fn test_cb_rejects_when_open() {
 #[tokio::test]
 async fn test_cb_half_open_recovery() {
     let state = state_with_low_cb_threshold();
-    state
-        .route_registry
-        .upsert(failing_route("r1", "/apis/broken"));
+    state.route_registry.upsert(failing_route(
+        "r1-recovery-metrics",
+        "/apis/broken-recovery",
+    ));
     let router = stoa_gateway::build_router(state.clone());
+
+    let upstream = "r1-recovery-metrics";
+    let closed_to_open_before = stoa_gateway::metrics::CIRCUIT_BREAKER_TRANSITIONS_TOTAL
+        .with_label_values(&[upstream, "closed", "open"])
+        .get();
+    let open_to_half_open_before = stoa_gateway::metrics::CIRCUIT_BREAKER_TRANSITIONS_TOTAL
+        .with_label_values(&[upstream, "open", "half_open"])
+        .get();
+    let half_open_to_open_before = stoa_gateway::metrics::CIRCUIT_BREAKER_TRANSITIONS_TOTAL
+        .with_label_values(&[upstream, "half_open", "open"])
+        .get();
 
     // Open the CB
     for _ in 0..5 {
-        proxy_get(&router, "/apis/broken/test").await;
+        proxy_get(&router, "/apis/broken-recovery/test").await;
     }
 
     // Verify CB is open
-    let (status, _) = proxy_get(&router, "/apis/broken/test").await;
+    let (status, _) = proxy_get(&router, "/apis/broken-recovery/test").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 
     // Wait for reset_timeout (1s configured above)
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
 
     // CB should be half-open now — allows the request through (will still fail at backend)
-    let (status, _) = proxy_get(&router, "/apis/broken/test").await;
+    let (status, _) = proxy_get(&router, "/apis/broken-recovery/test").await;
     // Half-open allows the request but backend is still down → 502
     assert!(
         status == StatusCode::BAD_GATEWAY || status == StatusCode::GATEWAY_TIMEOUT,
         "Half-open should allow request through, got {}",
         status
+    );
+
+    // Verify transitions and final gauge after the failed half-open probe
+    assert_eq!(
+        stoa_gateway::metrics::CIRCUIT_BREAKER_TRANSITIONS_TOTAL
+            .with_label_values(&[upstream, "closed", "open"])
+            .get()
+            - closed_to_open_before,
+        1,
+        "expected exactly one closed -> open transition"
+    );
+    assert_eq!(
+        stoa_gateway::metrics::CIRCUIT_BREAKER_TRANSITIONS_TOTAL
+            .with_label_values(&[upstream, "open", "half_open"])
+            .get()
+            - open_to_half_open_before,
+        1,
+        "expected exactly one open -> half_open transition"
+    );
+    assert_eq!(
+        stoa_gateway::metrics::CIRCUIT_BREAKER_TRANSITIONS_TOTAL
+            .with_label_values(&[upstream, "half_open", "open"])
+            .get()
+            - half_open_to_open_before,
+        1,
+        "expected exactly one half_open -> open transition"
+    );
+    assert_eq!(
+        stoa_gateway::metrics::CIRCUIT_BREAKER_STATE
+            .with_label_values(&[upstream])
+            .get(),
+        1.0,
+        "gauge should be back at 1 (open) after failed half-open probe"
     );
 }
 

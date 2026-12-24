@@ -113,6 +113,8 @@ MALFORMED_SAMPLES = (
     None,
     "sample",
 )
+# A number of calls cannot be negative.
+NEGATIVE_SAMPLES = tuple({"metric": {"tool": "broken"}, "value": [0, value]} for value in ("-1", "-0.5"))
 # The value is usable, but nothing tells which tool it belongs to.
 UNNAMED_SAMPLES = (
     {"value": [0, "9"]},
@@ -130,7 +132,7 @@ def test_regression_business_malformed_sample_is_unknown(
     assert (data["apdex_score"], data["total_tokens"], data["total_calls"]) == (None, None, None)
 
 
-@pytest.mark.parametrize("sample", (*MALFORMED_SAMPLES, *UNNAMED_SAMPLES))
+@pytest.mark.parametrize("sample", (*MALFORMED_SAMPLES, *NEGATIVE_SAMPLES, *UNNAMED_SAMPLES))
 def test_regression_top_apis_skip_malformed_sample(client: TestClient, prometheus: AsyncMock, sample: object) -> None:
     valid = [{"metric": {"tool": "used"}, "value": [0, "7"]}, {"metric": {"tool": "unused"}, "value": [0, "0"]}]
     prometheus.return_value = {"resultType": "vector", "result": [sample, *valid]}
@@ -147,14 +149,24 @@ def test_regression_top_apis_skip_malformed_sample(client: TestClient, prometheu
         {"resultType": "vector", "result": None},
         {"resultType": "matrix", "result": []},
         {"result": []},
-        *({"resultType": "vector", "result": [sample]} for sample in (*MALFORMED_SAMPLES, *UNNAMED_SAMPLES)),
+        *(
+            {"resultType": "vector", "result": [sample]}
+            for sample in (*MALFORMED_SAMPLES, *NEGATIVE_SAMPLES, *UNNAMED_SAMPLES)
+        ),
     ],
 )
 def test_regression_top_apis_without_usable_sample_are_unavailable(
     client: TestClient, prometheus: AsyncMock, answer: dict
 ) -> None:
     prometheus.return_value = answer
-    assert client.get("/v1/business/top-apis").status_code == 503
+    response = client.get("/v1/business/top-apis")
+    assert (response.status_code, response.json()) == (503, {"detail": "Usage metrics are unavailable"})
+
+
+def test_regression_top_apis_without_calls_are_an_empty_list(client: TestClient, prometheus: AsyncMock) -> None:
+    prometheus.return_value = EMPTY
+    response = client.get("/v1/business/top-apis")
+    assert (response.status_code, response.json()) == (200, [])
 
 
 def test_regression_top_apis_contract_declares_503(app: FastAPI) -> None:

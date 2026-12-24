@@ -198,7 +198,7 @@ async def get_top_apis(
         apis = []
         for item in samples:
             raw_value = _sample_value(item)
-            if raw_value is None or not isinstance(item.get("metric"), dict):
+            if raw_value is None or raw_value < 0 or not isinstance(item.get("metric"), dict):
                 continue
 
             tool_name = item["metric"].get("tool")

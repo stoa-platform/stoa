@@ -34,6 +34,7 @@ class FakeControlPlane:
         self.apis: list[dict] = []
         self.deployments: dict[str, dict] = {}
         self.calls: list[str] = []
+        self.failures: list[str] = []
 
     def add_gateway(self, name: str, tenant_id: str | None = None) -> None:
         self.gateways.append({"id": f"id-{name}", "name": name, "tenant_id": tenant_id})
@@ -42,7 +43,7 @@ class FakeControlPlane:
         self, tenant_id: str, name: str, version: str = "1.0.0", status="ready", display_name=None
     ) -> str:
         slug = f"{name}-{version}".lower().replace(" ", "-")
-        catalog_id = f"{tenant_id}/{slug}"
+        catalog_id = f"{tenant_id}.{slug}"
         self.apis.append(
             {
                 "id": catalog_id,
@@ -58,7 +59,12 @@ class FakeControlPlane:
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         assert_in_contract(request)
-        self.calls.append(f"{request.method} {request.url.path}")
+        call = f"{request.method} {request.url.path}"
+        self.calls.append(call)
+        for failure in self.failures:
+            if failure in call:
+                self.failures.remove(failure)
+                return httpx.Response(503)
         path, params = request.url.path, request.url.params
         if path == "/v1/admin/gateways":
             return httpx.Response(200, json={"items": self.gateways, "total": len(self.gateways)})
@@ -89,9 +95,20 @@ class FakeControlPlane:
         return {"items": chunk, "total": len(items), "page": page, "page_size": size}
 
     def _deployments(self, request: httpx.Request) -> httpx.Response:
-        assert request.method == "POST" and request.url.path == "/v1/admin/deployments"
-        body = json.loads(request.content)
-        gateway_id = body["gateway_instance_ids"][0]
-        deployment_id = f"{body['api_catalog_id']}@{gateway_id}"
-        self.deployments[deployment_id] = {"id": deployment_id, "sync_status": "pending"}
-        return httpx.Response(201, json=[self.deployments[deployment_id]])
+        if request.method == "POST" and request.url.path == "/v1/admin/deployments":
+            body = json.loads(request.content)
+            deployment_id = f"{body['api_catalog_id']}@{body['gateway_instance_ids'][0]}"
+            # The real API also answers with the same row for the same API and gateway.
+            deployment = {"id": deployment_id, "sync_status": "pending"}
+            return httpx.Response(
+                201, json=[self.deployments.setdefault(deployment_id, deployment)]
+            )
+        deployment_id = request.url.path.removeprefix("/v1/admin/deployments/").removesuffix(
+            "/sync"
+        )
+        if deployment_id not in self.deployments:
+            return httpx.Response(404)
+        if request.method == "DELETE":
+            del self.deployments[deployment_id]
+            return httpx.Response(204)
+        return httpx.Response(200, json=self.deployments[deployment_id])

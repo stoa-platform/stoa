@@ -36,6 +36,8 @@ import {
 } from '../../components/consumers/SubscribeWithPlanModal';
 import { config } from '../../config';
 import { ChatCompletionsEnrichment } from '../../components/apis/ChatCompletionsEnrichment';
+import { ApiToolTrial } from '../../components/apis/ApiToolTrial';
+import { useAuth } from '../../contexts/AuthContext';
 import { OpenAPISummary } from '../../components/apis/OpenAPISummary';
 import {
   CHAT_COMPLETIONS_API_NAME,
@@ -57,7 +59,7 @@ const chatCompletionsCustomPlans: CustomPlan[] = CHAT_COMPLETIONS_PLANS.map((p) 
   ],
 }));
 
-type TabType = 'overview' | 'endpoints' | 'openapi';
+type TabType = 'overview' | 'endpoints' | 'openapi' | 'tools';
 
 const methodColors: Record<string, string> = {
   GET: 'bg-green-100 dark:bg-green-900/30 text-green-800 dark:text-green-400',
@@ -83,6 +85,11 @@ export function APIDetail() {
   const { data: api, isLoading, isError, error } = useAPI(id);
   const { data: openApiSpec, isLoading: specLoading } = useOpenAPISpec(id);
   const subscribeMutation = useSubscribe();
+  const { hasScope } = useAuth();
+  const canTryTools =
+    config.features.enableMCPTools &&
+    config.features.enableAPITesting &&
+    hasScope('stoa:tools:execute');
   const authType =
     api?.authType ||
     (api?.tags?.some((tag) => ['api-key', 'apikey'].includes(tag.toLowerCase()))
@@ -232,6 +239,7 @@ export function APIDetail() {
       { id: 'endpoints', label: 'Endpoints', icon: Code2 },
       { id: 'openapi', label: 'OpenAPI Spec', icon: FileJson },
     ];
+  if (canTryTools) tabs.push({ id: 'tools', label: 'Try as a tool', icon: PlayCircle });
 
   return (
     <div className="space-y-6">
@@ -579,6 +587,9 @@ export function APIDetail() {
             )}
           </div>
         )}
+
+        {/* MCP Tools Tab: one trial per API, so a confirmation never carries over */}
+        {activeTab === 'tools' && canTryTools && <ApiToolTrial key={api.id} api={api} />}
 
         {/* OpenAPI Spec Tab */}
         {activeTab === 'openapi' && (

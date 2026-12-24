@@ -43,6 +43,8 @@ describe('regression/try it under a CSP without unsafe-eval', () => {
     ['unknown item type', field({ type: 'array', items: { type: 'nope' } })],
     ['invalid pattern', field({ type: 'string', pattern: '[' })],
     ['malformed required', { ...field({ type: 'string' }), required: 'data' }],
+    ['duplicate required', { ...field({ type: 'string' }), required: ['data', 'data'] }],
+    ['duplicate type', field({ type: ['string', 'string'] })],
   ])('refuses an invalid schema: %s', async (_name, schema) => {
     submit(schema);
     expect(await screen.findByText(/input schema is invalid/)).toBeInTheDocument();

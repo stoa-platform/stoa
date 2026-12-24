@@ -25,7 +25,12 @@ import { config } from '../config';
 export function HomePage() {
   const { user } = useAuth();
   const { data: stats, isLoading: statsLoading } = useDashboardStats();
-  const { data: activity, isLoading: activityLoading } = useDashboardActivity();
+  const {
+    data: activity,
+    isLoading: activityLoading,
+    isError: activityError,
+    refetch: refetchActivity,
+  } = useDashboardActivity();
 
   const isLoading = statsLoading || activityLoading;
 
@@ -60,7 +65,12 @@ export function HomePage() {
       {/* Recent Activity */}
       <PermissionGate scope="stoa:subscriptions:read">
         <div data-testid="home-activity">
-          <RecentActivity activity={activity ?? []} isLoading={isLoading} />
+          <RecentActivity
+            activity={activity ?? []}
+            isLoading={isLoading}
+            isUnavailable={activityError && !activity}
+            onRetry={() => refetchActivity()}
+          />
         </div>
       </PermissionGate>
 

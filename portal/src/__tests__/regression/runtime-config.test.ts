@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -47,6 +47,12 @@ describe('regression/runtime config', () => {
       expect(readFileSync(`${dir}/runtime-config.js`, 'utf8')).not.toContain('</script');
     }
   );
+
+  it.each(['tr', 'sed'])('stops instead of publishing an empty value when %s fails', (command) => {
+    writeFileSync(`${dir}/bin/${command}`, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    expect(() => render({ VITE_API_URL: 'https://api.acme.test' })).toThrow();
+    expect(existsSync(`${dir}/runtime-config.js`)).toBe(false);
+  });
 
   it('emits every key the portal reads, and nothing else', () => {
     const source = readFileSync(path.join(portal, 'src/config.ts'), 'utf8');

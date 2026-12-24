@@ -6,13 +6,15 @@
 //! Flow: JWT validated → extract `azp` → check subscription cache → call CP API if miss.
 
 use super::validation_cache::{Cached, ValidationExpiry};
-use moka::sync::Cache;
+use moka::{future::Cache as AsyncCache, sync::Cache};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tracing::debug;
 
-/// Maximum revocation delay for JWT and API key subscription checks.
-pub const SUBSCRIPTION_CACHE_TTL: Duration = Duration::from_secs(300);
+/// Default maximum revocation delay for JWT and API key subscription checks.
+/// The control plane does not push revocations, so accepted entries expire fast.
+pub const DEFAULT_SUBSCRIPTION_CACHE_TTL: Duration = Duration::from_secs(10);
 
 /// Cached subscription info returned by the Control Plane API.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,11 +31,13 @@ pub struct SubscriptionInfo {
     pub security_profile: String,
 }
 
-/// Subscription validator with moka cache (5-min TTL, 10k entries).
+/// Subscription validator with a short-lived moka cache (10k entries).
 ///
 /// Reuses the shared `reqwest::Client` from AppState (Council adjustment #6).
 pub struct SubscriptionValidator {
     cache: Cache<String, Cached<SubscriptionInfo>>,
+    in_flight: AsyncCache<String, Cached<SubscriptionInfo>>,
+    cache_ttl: Duration,
     control_plane_url: String,
     gateway_key: Option<String>,
     http_client: reqwest::Client,
@@ -49,10 +53,19 @@ impl SubscriptionValidator {
 
         Self {
             cache,
+            // Share concurrent lookups without retaining completed ones.
+            in_flight: AsyncCache::new(0),
+            cache_ttl: DEFAULT_SUBSCRIPTION_CACHE_TTL,
             control_plane_url,
             gateway_key: None,
             http_client,
         }
+    }
+
+    /// Set the longest time an accepted subscription is reused.
+    pub fn with_cache_ttl(mut self, ttl: Duration) -> Self {
+        self.cache_ttl = ttl;
+        self
     }
 
     pub fn with_api_key(mut self, key: String) -> Self {
@@ -83,13 +96,24 @@ impl SubscriptionValidator {
         }
 
         let entry = self
-            .validate_with_control_plane(oauth_client_id, api_id)
-            .await?;
-        if !entry.is_live() {
+            .in_flight
+            .try_get_with(cache_key.clone(), async {
+                // Another lookup may have finished since the first cache check.
+                if let Some(entry) = self.cache.get(&cache_key).filter(|e| e.is_live()) {
+                    return Ok(entry);
+                }
+                let entry = self
+                    .validate_with_control_plane(oauth_client_id, api_id)
+                    .await?;
+                if entry.cacheable && entry.is_live() {
+                    self.cache.insert(cache_key.clone(), entry.clone());
+                }
+                Ok(entry)
+            })
+            .await
+            .map_err(SubscriptionError::from_shared)?;
+        if !entry.is_live() || !entry.value.valid {
             return Err(SubscriptionError::NoActiveSubscription);
-        }
-        if entry.cacheable {
-            self.cache.insert(cache_key, entry.clone());
         }
         Ok(entry.value)
     }
@@ -114,6 +138,7 @@ impl SubscriptionValidator {
         if let Some(key) = &self.gateway_key {
             request = request.header("X-Gateway-Key", key);
         }
+        let asked_at = Instant::now();
         let response = request
             .json(&serde_json::json!({
                 "oauth_client_id": oauth_client_id,
@@ -159,7 +184,7 @@ impl SubscriptionValidator {
                     .unwrap_or("oauth2_public")
                     .to_string(),
             };
-            Cached::from_response(info, &cp_resp)
+            Cached::from_response(info, &cp_resp, asked_at, self.cache_ttl)
                 .map_err(|reason| SubscriptionError::ParseError(reason.into()))
         } else if status.as_u16() == 403 || status.as_u16() == 404 {
             Err(SubscriptionError::NoActiveSubscription)
@@ -188,7 +213,7 @@ impl SubscriptionValidator {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum SubscriptionError {
     #[error("No active subscription")]
     NoActiveSubscription,
@@ -209,12 +234,65 @@ pub enum SubscriptionError {
     ConfigError(String),
 }
 
+impl SubscriptionError {
+    // Moka shares errors across waiters. Only copy messages for concurrent callers.
+    fn from_shared(error: Arc<Self>) -> Self {
+        Arc::try_unwrap(error).unwrap_or_else(|shared| shared.as_ref().clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn cached(info: SubscriptionInfo) -> Cached<SubscriptionInfo> {
-        Cached::from_response(info, &serde_json::json!({"expires_at": null})).unwrap()
+        let body = serde_json::json!({"expires_at": null});
+        let ttl = DEFAULT_SUBSCRIPTION_CACHE_TTL;
+        Cached::from_response(info, &body, Instant::now(), ttl).unwrap()
+    }
+
+    #[tokio::test]
+    async fn regression_revocation_applies_after_the_cache_ttl() {
+        use serde_json::json;
+        use wiremock::{matchers::path_regex, Mock, MockServer, ResponseTemplate};
+
+        assert!(DEFAULT_SUBSCRIPTION_CACHE_TTL <= Duration::from_secs(10));
+        let server = MockServer::start().await;
+        let accepted = json!({"valid": true, "tenant_id": "demo", "api_id": "orders",
+            "oauth_client_id": "caller", "subscription_id": "sub", "expires_at": null});
+        for body in [accepted, json!({"valid": false})] {
+            Mock::given(path_regex("validate-(subscription|key)$"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(body)
+                        .set_delay(Duration::from_millis(50)),
+                )
+                .up_to_n_times(2)
+                .mount(&server)
+                .await;
+        }
+        let ttl = Duration::from_secs(1);
+        let oauth =
+            SubscriptionValidator::new(server.uri(), reqwest::Client::new()).with_cache_ttl(ttl);
+        let keys = crate::auth::api_key::ApiKeyValidator::new(&crate::config::Config {
+            control_plane_url: Some(server.uri()),
+            subscription_cache_ttl_secs: ttl.as_secs(),
+            ..Default::default()
+        });
+
+        // Concurrent and repeated calls share one lookup per validator.
+        let burst = futures::future::join_all((0..20).map(|_| oauth.validate("caller", "orders")));
+        assert!(burst.await.iter().all(Result::is_ok));
+        assert!(keys.validate("consumer").await.is_ok());
+        assert!(oauth.validate("caller", "orders").await.is_ok());
+        assert!(keys.validate("consumer").await.is_ok());
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+
+        // The control plane now refuses both; accepted entries must not outlive the TTL.
+        tokio::time::sleep(ttl).await;
+        assert!(oauth.validate("caller", "orders").await.is_err());
+        assert!(keys.validate("consumer").await.is_err());
+        assert_eq!(server.received_requests().await.unwrap().len(), 4);
     }
 
     #[tokio::test]

@@ -24,6 +24,7 @@ import {
 import { config as portalConfig } from '../../config';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '../../services/api';
+import { isSafeForCredentials, UNSAFE_EXPORT_MESSAGE } from '../../utils/credentialUrl';
 
 interface ServiceAccount {
   id: string;
@@ -492,7 +493,10 @@ function NewAccountCreatedModal({
     }
   };
 
+  const canExport = isSafeForCredentials(portalConfig.mcp.baseUrl);
+
   const handleDownloadConfig = () => {
+    if (!canExport) return;
     const config = {
       mcpServers: {
         [`stoa-${account.name}`]: {
@@ -603,7 +607,8 @@ function NewAccountCreatedModal({
           <button
             type="button"
             onClick={handleDownloadConfig}
-            className="inline-flex items-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700"
+            disabled={!canExport}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Download className="h-4 w-4" />
             Download MCP Config
@@ -612,6 +617,11 @@ function NewAccountCreatedModal({
         {copyFailed && (
           <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-400">
             Could not copy to the clipboard. Please try again.
+          </p>
+        )}
+        {!canExport && (
+          <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-400">
+            {UNSAFE_EXPORT_MESSAGE}
           </p>
         )}
 

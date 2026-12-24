@@ -108,6 +108,7 @@ All settings via `STOA_*` env vars or `config.yaml`. See `.env.example` for the 
 Key variables:
 - `STOA_KEYCLOAK_URL` / `STOA_KEYCLOAK_REALM` — Authentication
 - `STOA_CONTROL_PLANE_URL` — Control Plane API for tool sync
+- `STOA_SUBSCRIPTION_CACHE_TTL_SECS` — Longest delay before a revoked subscription or consumer key is refused (default 10, from 5 to 300). Past it, calls are refused while the control plane is unreachable
 - `STOA_GATEWAY_MODE` — Deployment mode (edge-mcp, sidecar, proxy, shadow)
 - `STOA_MCP_AUDIENCE` — Audience required on MCP tokens. No default; the gateway refuses to start in `prod` without it
 - `STOA_KEYCLOAK_CLIENT_KEY_PATH` / `STOA_KEYCLOAK_CLIENT_KEY_ID` — Service identity using `private_key_jwt` (RFC 7523). Mount the key file from a Kubernetes Secret; its content is never logged

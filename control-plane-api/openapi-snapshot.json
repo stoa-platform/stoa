@@ -42523,7 +42523,7 @@
     },
     "/v1/docs/admin/reindex": {
       "post": {
-        "description": "Trigger full re-embed pipeline: fetch llms-full.txt, chunk, embed, index to OpenSearch.\n\nAdmin endpoint, gated by DOCS_REINDEX_ENABLED config flag.",
+        "description": "Trigger full re-embed pipeline: fetch llms-full.txt, chunk, embed, index to OpenSearch.\n\nRequires the cpi-admin role and the DOCS_REINDEX_ENABLED config flag.",
         "operationId": "reindex_docs",
         "responses": {
           "200": {
@@ -42537,6 +42537,11 @@
             "description": "Successful Response"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Reindex Docs",
         "tags": [
           "Docs Search"
@@ -42672,7 +42677,7 @@
     },
     "/v1/events/deployment-result": {
       "post": {
-        "description": "Receive deployment result notification from gateway adapters.\n\nThis endpoint is called by gateway adapters after completing\ndeployment, rollback, or other gateway operations.\n\nThe result is published to Kafka for:\n- Real-time UI updates via SSE\n- Audit logging\n- Metrics collection",
+        "description": "Receive deployment result notification from gateway adapters.\n\nRequires a role that can deploy, in the tenant of the result.\n\nThis endpoint is called by gateway adapters after completing\ndeployment, rollback, or other gateway operations.\n\nThe result is published to Kafka for:\n- Real-time UI updates via SSE\n- Audit logging\n- Metrics collection",
         "operationId": "receive_deployment_result",
         "requestBody": {
           "content": {
@@ -42706,6 +42711,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Receive Deployment Result",
         "tags": [
           "Events"

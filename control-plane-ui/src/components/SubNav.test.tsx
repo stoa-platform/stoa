@@ -4,7 +4,7 @@
 
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
 import { config } from '../config';
 import { SubNav } from './SubNav';
 import {
@@ -62,22 +62,48 @@ describe('SubNav', () => {
     expect(nav).toBeInTheDocument();
   });
 
-  it.each([
-    { enabled: false, consumers: 2, applications: 2, observability: 2 },
-    { enabled: true, consumers: 3, applications: 3, observability: 4 },
-  ])('filters the tabs of advanced screens (enabled: $enabled)', ({ enabled, ...expected }) => {
-    config.features.enableAdvancedScreens = enabled;
+  describe('tabs of advanced screens', () => {
+    const initial = config.features.enableAdvancedScreens;
+    afterEach(() => {
+      config.features.enableAdvancedScreens = initial;
+    });
+
     const groups = {
-      consumers: consumersTabs,
-      applications: applicationsTabs,
-      observability: observabilityTabs,
+      consumers: {
+        tabs: consumersTabs,
+        available: { Consumers: '/consumers', 'Credential Mappings': '/credential-mappings' },
+        advanced: { Certificates: '/certificates' },
+      },
+      applications: {
+        tabs: applicationsTabs,
+        available: { Applications: '/applications', Webhooks: '/webhooks' },
+        advanced: { 'Security Profiles': '/security-posture' },
+      },
+      observability: {
+        tabs: observabilityTabs,
+        available: {
+          'Gateway Health': '/observability',
+          'Live Calls': '/observability/live-calls',
+        },
+        advanced: {
+          'Security & Guardrails': '/observability/security',
+          'Expert Mode': '/observability/grafana',
+        },
+      },
     };
-    for (const [name, tabs] of Object.entries(groups)) {
-      const { unmount } = renderSubNav(tabs);
-      expect(screen.getAllByRole('link')).toHaveLength(expected[name as keyof typeof expected]);
-      unmount();
-    }
-    config.features.enableAdvancedScreens = false;
+
+    it.each(
+      Object.entries(groups).flatMap(([name, group]) =>
+        [false, true].map((enabled) => ({ name, enabled, ...group }))
+      )
+    )('$name, enabled: $enabled', ({ tabs, available, advanced, enabled }) => {
+      config.features.enableAdvancedScreens = enabled;
+      renderSubNav(tabs);
+      const links = screen.getAllByRole('link');
+      expect(
+        Object.fromEntries(links.map((link) => [link.textContent, link.getAttribute('href')]))
+      ).toEqual(enabled ? { ...available, ...advanced } : available);
+    });
   });
 
   describe('tab group definitions', () => {

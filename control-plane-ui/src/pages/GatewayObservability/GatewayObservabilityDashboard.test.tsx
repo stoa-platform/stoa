@@ -347,6 +347,7 @@ describe('GatewayObservabilityDashboard', () => {
   });
 
   it('offers no Grafana link while the expert screen is disabled', async () => {
+    vi.spyOn(config.features, 'enableAdvancedScreens', 'get').mockReturnValue(false);
     await renderSettledDashboard();
     expect(screen.queryByRole('button', { name: 'Grafana Expert' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Expert Mode' })).not.toBeInTheDocument();

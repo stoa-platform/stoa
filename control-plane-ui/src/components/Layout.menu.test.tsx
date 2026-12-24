@@ -123,6 +123,35 @@ describe('console menu', () => {
     expect(actions.map((command) => command.id)).toEqual(expected);
   });
 
+  it.each<[string, Partial<ReturnType<typeof createAuthMock>>]>([
+    ['nobody is signed in', { user: null as never }],
+    ['the role is unknown', { hasRole: () => false }],
+  ])('only shows the screens without a permission when %s', (_case, override) => {
+    useAuth.mockReturnValue({
+      ...createAuthMock('viewer'),
+      hasPermission: () => false,
+      ...override,
+    });
+    renderWithProviders(<Layout>content</Layout>);
+    const nav = screen.getByRole('navigation', { name: 'Main navigation' });
+    expect(readMenu(nav)).toEqual([['/'], ['/observability', '/observability/live-calls']]);
+    expect(paletteCommands().filter((command) => command.section === 'Actions')).toEqual([]);
+  });
+
+  it('removes menus and palette commands when permissions are withdrawn', () => {
+    useAuth.mockReturnValue(createAuthMock('cpi-admin'));
+    const { rerender } = renderWithProviders(<Layout>content</Layout>);
+    const nav = screen.getByRole('navigation', { name: 'Main navigation' });
+    expect(readMenu(nav)).toEqual(CPI_ADMIN);
+
+    useAuth.mockReturnValue(createAuthMock('viewer'));
+    rerender(<Layout>content</Layout>);
+    expect(readMenu(nav)).toEqual(READER);
+    const commands = paletteCommands().map((command) => command.id);
+    expect(commands).not.toContain('nav-/tenants');
+    expect(commands).not.toContain('action-new-tenant');
+  });
+
   it('names a promoted sub-menu so that it makes sense without its parent', () => {
     const nav = renderAs('viewer');
     expect(within(nav).getByRole('link', { name: 'Gateway overview' })).toBeInTheDocument();

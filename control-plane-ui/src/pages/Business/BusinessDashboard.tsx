@@ -243,8 +243,8 @@ export function BusinessDashboard() {
 
     try {
       // Each source is independent: a failed one is null and keeps the others.
-      // Prometheus values are read directly, because /v1/business/metrics replaces
-      // a missing Apdex with 0.92 and missing totals with 0.
+      // Prometheus values are read directly, so that they do not depend on the
+      // tenant figures of /v1/business/metrics.
       const [modeStats, tenantMetrics, topAPIsData, apdexScore, totalTokens, totalCalls] =
         await Promise.all([
           orNull(apiService.getGatewayModeStats()),

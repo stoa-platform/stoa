@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -25,8 +26,25 @@ func (f *fakeKongDatabase) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		_, _ = fmt.Fprintf(w, `{"message":%q,"fields":{"key":"must-not-be-logged"}}`, message)
 	}
-	if strings.HasSuffix(r.URL.Path, "/plugins") {
-		_, _ = fmt.Fprintf(w, `{"data":[%s]}`, f.plugins[r.URL.Path])
+	if r.URL.Path == "/plugins" { // with the plugins of every scope
+		data := []map[string]interface{}{}
+		for _, path := range slices.Sorted(maps.Keys(f.plugins)) {
+			var plugins []map[string]interface{}
+			_ = json.Unmarshal([]byte("["+f.plugins[path]+"]"), &plugins)
+			for _, plugin := range plugins {
+				if scope := strings.Split(path, "/"); len(scope) == 4 { // /services/id/plugins
+					plugin[strings.TrimSuffix(scope[1], "s")] = map[string]interface{}{"id": scope[2]}
+				}
+				data = append(data, plugin)
+			}
+		}
+		// One by page, to check that all of them are read.
+		page, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		answer := map[string]interface{}{"data": data[min(page, len(data)):min(page+1, len(data))]}
+		if page+1 < len(data) {
+			answer["next"] = fmt.Sprint("/plugins?offset=", page+1)
+		}
+		_ = json.NewEncoder(w).Encode(answer)
 		return
 	}
 	kind, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
@@ -46,7 +64,7 @@ func (f *fakeKongDatabase) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		data := []interface{}{}
 		for _, entity := range entities {
 			tags, _ := entity["tags"].([]interface{})
-			if !slices.ContainsFunc(strings.Split(r.URL.Query().Get("tags"), ","), func(tag string) bool { return !containsTag(tags, tag) }) {
+			if wanted := r.URL.Query().Get("tags"); wanted == "" || !slices.ContainsFunc(strings.Split(wanted, ","), func(tag string) bool { return !containsTag(tags, tag) }) {
 				data = append(data, entity)
 			}
 		}
@@ -87,8 +105,7 @@ func TestRegressionKongDatabaseSync(t *testing.T) {
 	host := func(name string) map[string]interface{} {
 		return map[string]interface{}{"host": name + ".internal", "retries": 9}
 	}
-	fake := &fakeKongDatabase{entities: map[string]map[string]map[string]interface{}{"services": {}, "routes": {}},
-		plugins: map[string]string{"/plugins": `{"name":"key-auth","enabled":true}`}}
+	fake := &fakeKongDatabase{entities: map[string]map[string]map[string]interface{}{"services": {}, "routes": {}}}
 	for kind, seeds := range map[string][]map[string]interface{}{
 		"services": {
 			entity("billing", host("billing")),
@@ -117,6 +134,10 @@ func TestRegressionKongDatabaseSync(t *testing.T) {
 		{ID: "r8", DeploymentID: "d8", Name: "unlisted", PathPrefix: "/h", BackendURL: "http://twin.internal", Activated: true},
 		{ID: "r4", DeploymentID: "d4", Name: "legacy", PathPrefix: "/d", BackendURL: "https://d.internal/v1", Methods: []string{"PUT", "GET"}, Activated: true},
 		{ID: "r7", DeploymentID: "d7", Name: "renamed", PathPrefix: "/g", BackendURL: "http://g.internal", Activated: true},
+	}
+	public := false // the protection has its own tests
+	for i := range routes {
+		routes[i].RequireAuth = &public
 	}
 	result, err := adapter.SyncRoutes(context.Background(), server.URL, routes)
 	if err != nil {
@@ -167,7 +188,11 @@ func TestRegressionKongDatabasePublishesOnlyProtectedRoutes(t *testing.T) {
 		"no plugin, required":      {nil, &yes, false},
 		"no plugin, not required":  {nil, &no, true},
 		"service plugin":           {map[string]string{service: `{"name":"jwt","enabled":true,"service":{"id":"s"}}`}, &yes, true},
-		"global plugin":            {map[string]string{global: `{"name":"key-auth","enabled":true,"service":null}`}, &yes, true},
+		"global plugin":            {map[string]string{global: `{"name":"key-auth","enabled":true,"service":null}`}, &yes, false},
+		"global plugin and groups": {map[string]string{global: `{"name":"key-auth","enabled":true}`, service: `{"name":"acl","enabled":true,"config":{"allow":["acme"]}}`}, &yes, true},
+		"groups that are refused":  {map[string]string{global: `{"name":"key-auth","enabled":true}`, service: `{"name":"acl","enabled":true,"config":{"deny":["beta"]}}`}, &yes, false},
+		"groups of every api":      {map[string]string{global: `{"name":"key-auth","enabled":true},{"name":"acl","enabled":true,"config":{"allow":["acme"]}}`}, &yes, false},
+		"groups without a plugin":  {map[string]string{service: `{"name":"acl","enabled":true,"config":{"allow":["acme"]}}`}, &yes, false},
 		"plugin of another one":    {map[string]string{global: `{"name":"key-auth","enabled":true,"service":{"id":"other"}}`}, &yes, false},
 		"plugin of a consumer":     {map[string]string{service: `{"name":"key-auth","enabled":true,"consumer":{"id":"c"}}`}, &yes, false},
 		"plugin of a route":        {map[string]string{global: `{"name":"key-auth","enabled":true,"route":{"id":"r"}}`}, &yes, false},
@@ -175,7 +200,7 @@ func TestRegressionKongDatabasePublishesOnlyProtectedRoutes(t *testing.T) {
 		"other plugin":             {map[string]string{service: `{"name":"rate-limiting","enabled":true}`}, &yes, false},
 		"anonymous fallback":       {map[string]string{service: `{"name":"key-auth","enabled":true,"config":{"anonymous":"guest"}}`}, &yes, false},
 		"global plugin replaced":   {map[string]string{service: `{"name":"key-auth","enabled":true,"config":{"anonymous":"guest"}}`, global: `{"name":"key-auth","enabled":true}`}, &yes, false},
-		"other global plugin kept": {map[string]string{service: `{"name":"key-auth","enabled":true,"config":{"anonymous":"guest"}}`, global: `{"name":"jwt","enabled":true}`}, &yes, true},
+		"other global plugin kept": {map[string]string{service: `{"name":"key-auth","enabled":true,"config":{"anonymous":"guest"}},{"name":"acl","enabled":true,"config":{"allow":["acme"]}}`, global: `{"name":"jwt","enabled":true}`}, &yes, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := &fakeKongDatabase{plugins: tc.plugins, entities: map[string]map[string]map[string]interface{}{"services": {}, "routes": {}}}
@@ -198,6 +223,7 @@ func TestRegressionKongDatabasePublishesOnlyProtectedRoutes(t *testing.T) {
 // route that was moved to another service comes back to the one that was checked.
 func TestRegressionKongDatabaseChecksTheExistingRoute(t *testing.T) {
 	const strict, open = `{"name":"key-auth","enabled":true}`, `{"name":"key-auth","enabled":true,"config":{"anonymous":"guest"}}`
+	const acl = `{"name":"acl","enabled":true,"config":{"allow":["acme"]}}`
 	for name, tc := range map[string]struct {
 		route, service, global string // plugins
 		published              bool
@@ -206,15 +232,17 @@ func TestRegressionKongDatabaseChecksTheExistingRoute(t *testing.T) {
 		"open route, protected service":  {open, strict, "", false},
 		"protected route, open service":  {strict, open, "", true},
 		"protected route only":           {strict, "", "", true},
-		"disabled plugin of the route":   {`{"name":"key-auth","enabled":false,"config":{"anonymous":"guest"}}`, "", strict, true},
-		"other plugin type on the route": {`{"name":"jwt","enabled":true,"config":{"anonymous":"guest"}}`, "", strict, true},
+		"disabled plugin of the route":   {`{"name":"key-auth","enabled":false,"config":{"anonymous":"guest"}}`, acl, strict, true},
+		"other plugin type on the route": {`{"name":"jwt","enabled":true,"config":{"anonymous":"guest"}}`, acl, strict, true},
+		"open route and service":         {strict, strict, `{"name":"key-auth","enabled":true,"route":{"id":"rt"},"service":{"id":"s"},"config":{"anonymous":"guest"}}`, false},
+		"plugin for the other service":   {"", "", `{"name":"key-auth","enabled":true,"route":{"id":"rt"},"service":{"id":"other"}}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tags := []interface{}{"stoa-managed", "stoa-route-r1"}
 			fake := &fakeKongDatabase{
 				plugins: map[string]string{"/routes/rt/plugins": tc.route, "/services/s/plugins": tc.service, "/plugins": tc.global},
 				entities: map[string]map[string]map[string]interface{}{
-					"services": {"s": {"id": "s", "name": "stoa-a", "tags": tags}},
+					"services": {"s": {"id": "s", "name": "stoa-a", "host": "old.internal", "tags": tags}},
 					"routes": {"rt": {"id": "rt", "name": "stoa-a-route", "tags": tags, "methods": nil,
 						"paths": []interface{}{"/a"}, "service": map[string]interface{}{"id": "other"}}},
 				},
@@ -227,13 +255,83 @@ func TestRegressionKongDatabaseChecksTheExistingRoute(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := "map[id:other]"
+			want, host := "map[id:other]", "old.internal" // the service may be in use
 			if tc.published {
-				want = "map[id:s]"
+				want, host = "map[id:s]", "a.internal"
+			}
+			if got := fake.entities["services"]["s"]["host"]; got != host {
+				t.Errorf("host of the service: %v, want %s", got, host)
 			}
 			if got := fmt.Sprint(fake.entities["routes"]["rt"]["service"]); got != want || (result.FailedRoutes["d1"] == "") != tc.published {
 				t.Errorf("service of the route: %s, want %s: %v", got, want, result.FailedRoutes)
 			}
 		})
+	}
+}
+
+// Two tenants can have an API with the same id, which gives the same path.
+func TestRegressionKongDatabaseRefusesATakenPath(t *testing.T) {
+	public := false
+	route := func(id string, methods ...string) Route {
+		return Route{ID: id, DeploymentID: "d-" + id, Name: id, PathPrefix: "/apis/orders", BackendURL: "http://" + id + ".internal", Methods: methods, Activated: true, RequireAuth: &public}
+	}
+	taken := func(path string, methods ...interface{}) map[string]interface{} {
+		return map[string]interface{}{"id": "by-hand", "name": "by-hand", "paths": []interface{}{path}, "methods": methods}
+	}
+	for name, tc := range map[string]struct {
+		existing map[string]interface{}
+		routes   []Route
+		failed   string
+	}{
+		"in one sync":          {nil, []Route{route("a", "GET"), route("b", "GET", "POST")}, "d-b"},
+		"every method":         {nil, []Route{route("a"), route("b", "GET")}, "d-b"},
+		"other methods":        {nil, []Route{route("a", "GET"), route("b", "POST")}, ""},
+		"route of kong":        {taken("/apis/orders/"), []Route{route("a", "GET")}, "d-a"},
+		"other path of kong":   {taken("/apis/orders-v2"), []Route{route("a", "GET")}, ""},
+		"other method of kong": {taken("/apis/orders", "PUT"), []Route{route("a", "GET")}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeKongDatabase{entities: map[string]map[string]map[string]interface{}{"services": {}, "routes": {}}}
+			if tc.existing != nil {
+				fake.entities["routes"]["by-hand"] = tc.existing
+			}
+			server := httptest.NewServer(fake)
+			defer server.Close()
+			for range 2 { // a route does not conflict with itself
+				result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, tc.routes)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.failed == "" && len(result.FailedRoutes) != 0 || tc.failed != "" && (len(result.FailedRoutes) != 1 || !strings.Contains(result.FailedRoutes[tc.failed], "already taken")) {
+					t.Errorf("failed routes: %v, want %q", result.FailedRoutes, tc.failed)
+				}
+			}
+		})
+	}
+}
+
+// Without the plugins of Kong, no route can be checked.
+func TestRegressionKongDatabaseNeedsThePlugins(t *testing.T) {
+	writes := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writes++
+		}
+		status := http.StatusBadRequest // /config
+		if r.URL.Path == "/plugins" {
+			status = http.StatusForbidden
+		}
+		if r.URL.Path == "/routes" {
+			_, _ = w.Write([]byte(`{"data":[]}`))
+			return
+		}
+		w.WriteHeader(status)
+	}))
+	defer server.Close()
+	result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{
+		{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", BackendURL: "http://a.internal", Activated: true},
+	})
+	if err == nil || writes != 0 || len(result.FailedRoutes) != 0 {
+		t.Errorf("want a global error and no write, got %v, %d writes, %v", err, writes, result)
 	}
 }

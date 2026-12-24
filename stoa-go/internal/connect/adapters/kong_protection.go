@@ -22,23 +22,51 @@ func requiresAuth(route Route) bool {
 // service or the whole gateway. The entities are the ones that Kong has now, or
 // nil when the publication creates them: then only a global plugin can apply.
 func checkKongProtection(name string, plugins []map[string]interface{}, service, route map[string]interface{}) error {
-	protocols := kongTexts(route["protocols"])
-	if len(protocols) == 0 {
-		protocols = []string{"http", "https"} // the default of Kong
+	if kongAuthenticationRank(plugins, service, route) < 0 {
+		return fmt.Errorf("%s requires authentication, and no authentication plugin of kong protects it", name)
 	}
+	return nil
+}
+
+// checkKongTenantProtection also refuses a route that the consumers of every
+// tenant could call. This is what a plugin of the whole gateway allows, unless an
+// acl plugin of the route or of its service lists the groups that have access.
+func checkKongTenantProtection(name string, plugins []map[string]interface{}, service, route map[string]interface{}) error {
+	if err := checkKongProtection(name, plugins, service, route); err != nil {
+		return err
+	}
+	acl, rank := effectiveKongPlugin("acl", plugins, service, route)
+	if kongAuthenticationRank(plugins, service, route) > 0 ||
+		(rank > 0 && kongPluginCovers(acl, kongProtocols(route)) && len(kongTexts(kongPluginConfig(acl)["allow"])) > 0) {
+		return nil
+	}
+	return fmt.Errorf("%s requires authentication, and the plugin of the whole kong accepts every tenant: add an acl plugin that lists the allowed groups to its service", name)
+}
+
+// kongAuthenticationRank returns the rank of the most specific plugin that
+// refuses the requests without a credential, or -1.
+func kongAuthenticationRank(plugins []map[string]interface{}, service, route map[string]interface{}) int {
+	best := -1
 	for _, kind := range kongAuthPlugins {
-		plugin := effectiveKongPlugin(kind, plugins, service, route)
-		if plugin != nil && kongPluginCovers(plugin, protocols) && !kongAllowsAnonymous(plugin) {
-			return nil
+		plugin, rank := effectiveKongPlugin(kind, plugins, service, route)
+		if plugin != nil && kongPluginCovers(plugin, kongProtocols(route)) && !kongAllowsAnonymous(plugin) {
+			best = max(best, rank)
 		}
 	}
-	return fmt.Errorf("%s requires authentication, and no authentication plugin of kong protects it", name)
+	return best
+}
+
+func kongProtocols(route map[string]interface{}) []string {
+	if protocols := kongTexts(route["protocols"]); len(protocols) > 0 {
+		return protocols
+	}
+	return []string{"http", "https"} // the default of Kong
 }
 
 // effectiveKongPlugin returns the plugin of a type that Kong runs for a route,
-// whoever calls it. Kong runs one plugin per type, the most
+// whoever calls it, and its rank. Kong runs one plugin per type, the most
 // specific: route and service (3), route (2), service (1), whole gateway (0).
-func effectiveKongPlugin(kind string, plugins []map[string]interface{}, service, route map[string]interface{}) map[string]interface{} {
+func effectiveKongPlugin(kind string, plugins []map[string]interface{}, service, route map[string]interface{}) (map[string]interface{}, int) {
 	var effective map[string]interface{}
 	effectiveRank := -1
 	for _, plugin := range plugins {
@@ -58,7 +86,7 @@ func effectiveKongPlugin(kind string, plugins []map[string]interface{}, service,
 			effective, effectiveRank = plugin, rank
 		}
 	}
-	return effective
+	return effective, effectiveRank
 }
 
 // refersToKong tells whether a reference is the one of an entity. The Admin API

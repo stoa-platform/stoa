@@ -194,7 +194,7 @@ func TestRegressionKongWithDatabaseReportsRefusedWrites(t *testing.T) {
 					return
 				}
 				if r.URL.Path == "/plugins" {
-					_, _ = w.Write([]byte(`{"data":[{"name":"key-auth","enabled":true}]}`))
+					_, _ = w.Write([]byte(`{"data":[{"name":"key-auth","service":{"id":"new"}}]}`))
 					return
 				}
 				if r.Method == http.MethodGet { // nothing exists yet
@@ -215,8 +215,8 @@ func TestRegressionKongWithDatabaseReportsRefusedWrites(t *testing.T) {
 			defer server.Close()
 
 			result, err := NewKongAdapter(AdapterConfig{Token: "tok"}).SyncRoutes(context.Background(), server.URL, []Route{
-				{ID: "r1", DeploymentID: "d1", Name: "a", BackendURL: "http://a.internal", Activated: true},
-				{ID: "r2", DeploymentID: "d2", Name: "b", BackendURL: "http://b.internal", Activated: true},
+				{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", BackendURL: "http://a.internal", Activated: true},
+				{ID: "r2", DeploymentID: "d2", Name: "b", PathPrefix: "/b", BackendURL: "http://b.internal", Activated: true},
 			})
 			if err != nil {
 				t.Fatalf("sync: %v", err)

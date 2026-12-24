@@ -67,9 +67,9 @@ func newKongFixture(t *testing.T, kongConfig string) *kongFixture {
 		case r.Method == http.MethodPost && f.kongRefusal != "":
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, f.kongRefusal)
-		case r.Method == http.MethodGet && r.URL.Path == "/services": // none yet
+		case r.Method == http.MethodGet && (r.URL.Path == "/services" || r.URL.Path == "/routes" || r.URL.Path == "/plugins"): // none yet
 			_, _ = io.WriteString(w, `{"data":[]}`)
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/services/"):
+		case r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/services/") || strings.HasPrefix(r.URL.Path, "/routes/")):
 			w.WriteHeader(http.StatusNotFound)
 		case r.Method == http.MethodPost && r.URL.Path == "/services" && f.kongServiceStatus != 0:
 			w.WriteHeader(f.kongServiceStatus)

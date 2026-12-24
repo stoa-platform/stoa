@@ -12,5 +12,6 @@
   "viewPeriod": "View period:",
   "today": "Today",
   "thisWeek": "This Week",
-  "thisMonth": "This Month"
+  "thisMonth": "This Month",
+  "partialData": "REST calls are unavailable right now: these totals cover MCP calls only."
 }

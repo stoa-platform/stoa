@@ -236,6 +236,31 @@ func (a *Agent) confirmDeactivation(ctx context.Context, catalogID string, inact
 	return nil
 }
 
+// currentPublication returns the route to publish for a publication received as an
+// event. The event can have waited while its deployment was removed or changed, and
+// publishing it would then bring a removed route back: the control plane must still
+// list the deployment as active on the same gateway, and what it lists is written.
+//
+// On error the received route is returned, to acknowledge it. The errors are
+// acknowledged and logged: they do not quote any response.
+func (a *Agent) currentPublication(ctx context.Context, catalogID string, published adapters.Route) (adapters.Route, error) {
+	if catalogID == "" || published.ID != catalogID || published.APICatalogID != catalogID {
+		return published, errors.New("the publication does not identify a single API")
+	}
+	current, err := a.FetchRoutes(ctx)
+	if err != nil {
+		return published, errors.New("the current routes could not be read")
+	}
+	i := slices.IndexFunc(current, func(r adapters.Route) bool {
+		return r.DeploymentID == published.DeploymentID && r.GatewayInstanceID == published.GatewayInstanceID &&
+			r.ID == catalogID && r.Activated && r.Generation >= published.Generation
+	})
+	if i < 0 {
+		return published, errors.New("the publication is not confirmed by the control plane")
+	}
+	return current[i], nil
+}
+
 // statesActivation tells whether a desired state says if the route is active. A
 // missing or null field would otherwise read as inactive, and remove the route.
 func statesActivation(desiredState json.RawMessage) bool {

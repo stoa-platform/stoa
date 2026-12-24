@@ -132,6 +132,10 @@ pub(super) fn default_otel_sample_rate() -> f64 {
     1.0 // Sample all traces by default
 }
 
+pub(super) fn default_subscription_cache_ttl_secs() -> u64 {
+    crate::auth::subscription::DEFAULT_SUBSCRIPTION_CACHE_TTL.as_secs()
+}
+
 pub(super) fn default_quota_sync_interval() -> u64 {
     60
 }
@@ -451,6 +455,7 @@ impl Default for Config {
             dpop: crate::auth::dpop::DpopConfig::default(),
             sender_constraint: SenderConstraintConfig::default(),
             quota_enforcement_enabled: false,
+            subscription_cache_ttl_secs: default_subscription_cache_ttl_secs(),
             quota_sync_interval_secs: default_quota_sync_interval(),
             quota_default_rate_per_minute: default_quota_rate_per_minute(),
             quota_default_daily_limit: default_quota_daily_limit(),

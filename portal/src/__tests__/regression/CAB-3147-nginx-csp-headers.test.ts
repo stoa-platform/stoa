@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -355,5 +356,26 @@ describe('regression/CAB-3147 portal nginx CSP and security headers', () => {
         `${label}: Content-Security-Policy should stay aligned with server block`
       ).toBe(serverCsp);
     }
+  });
+
+  it('allows only the inline scripts of index.html, by hash', () => {
+    const html = readFileSync(path.resolve(currentDir, '../../../index.html'), 'utf8');
+    const hashes = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(
+      ([, code]) => `'sha256-${createHash('sha256').update(code).digest('base64')}'`
+    );
+    const csp = findHeader(parsed.serverAddHeaders, 'Content-Security-Policy')?.value ?? '';
+
+    expect(hashes).toHaveLength(2);
+    expect(parseCspDirectives(csp).get('script-src')).toEqual(["'self'", ...hashes]);
+  });
+
+  it('turns off unused browser features and hides the nginx version', () => {
+    for (const { pattern, addHeaders } of parsed.locations.filter((l) => l.addHeaders.length)) {
+      expect(findHeader(addHeaders, 'Permissions-Policy')?.value, pattern).toBe(
+        'camera=(), microphone=(), geolocation=(), payment=()'
+      );
+      expect(findHeader(addHeaders, 'Content-Type'), pattern).toBeUndefined(); // sent twice
+    }
+    expect(parsed.serverDirectives).toContain('server_tokens off');
   });
 });

@@ -3,6 +3,8 @@
  * Converts external links into internal iframe routes with deep-link support.
  */
 
+import { config } from '../config';
+
 /** Build a path to the product Observability page, or Grafana expert mode with a target URL. */
 export function observabilityPath(targetUrl?: string): string {
   if (!targetUrl) return '/observability';
@@ -16,7 +18,11 @@ export function logsPath(targetUrl?: string): string {
 }
 
 /** Allowed hostnames for embedded iframe URLs. */
-const ALLOWED_HOSTS = ['grafana.gostoa.dev', 'prometheus.gostoa.dev', 'localhost'];
+const allowedHosts = () => [
+  `grafana.${config.app.baseDomain}`,
+  `prometheus.${config.app.baseDomain}`,
+  'localhost',
+];
 
 /** Allowed schemes for absolute embed URLs (CAB-3118). */
 const ALLOWED_PROTOCOLS = ['https:', 'http:'];
@@ -32,7 +38,7 @@ export function isAllowedEmbedUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
     if (!ALLOWED_PROTOCOLS.includes(parsed.protocol)) return false;
-    return ALLOWED_HOSTS.some(
+    return allowedHosts().some(
       (host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`)
     );
   } catch {

@@ -98,7 +98,7 @@ async def seed_demo(
         )
     except Exception as e:
         logger.exception("Failed to seed demo tenant")
-        raise HTTPException(status_code=500, detail=f"Seed failed: {e}") from e
+        raise HTTPException(status_code=500, detail="Seed failed") from e
 
 
 @router.post("/reset", response_model=DemoSeedResponse)
@@ -126,4 +126,4 @@ async def reset_demo(
         )
     except Exception as e:
         logger.exception("Failed to reset demo tenant")
-        raise HTTPException(status_code=500, detail=f"Reset failed: {e}") from e
+        raise HTTPException(status_code=500, detail="Reset failed") from e

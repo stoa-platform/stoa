@@ -1,6 +1,5 @@
 //! Shared lifetime rules for positive control-plane validations.
 
-use super::subscription::SUBSCRIPTION_CACHE_TTL;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use moka::Expiry;
 use serde_json::Value;
@@ -29,8 +28,16 @@ pub(super) struct Cached<T> {
 }
 
 impl<T> Cached<T> {
-    pub fn from_response(value: T, response: &Value) -> Result<Self, &'static str> {
-        Self::at(value, response, Instant::now(), Utc::now())
+    /// `asked_at` is taken before the request: the control plane may read the
+    /// subscription just before a revocation and answer after it.
+    pub fn from_response(
+        value: T,
+        response: &Value,
+        asked_at: Instant,
+        max_ttl: Duration,
+    ) -> Result<Self, &'static str> {
+        let now = Utc::now() - asked_at.elapsed();
+        Self::at(value, response, asked_at, now, max_ttl)
     }
 
     fn at(
@@ -38,6 +45,7 @@ impl<T> Cached<T> {
         response: &Value,
         start: Instant,
         now: DateTime<Utc>,
+        max_ttl: Duration,
     ) -> Result<Self, &'static str> {
         let subscription = timestamp(&response["expires_at"])?;
         let grace = timestamp(&response["key_expires_at"])?;
@@ -45,11 +53,8 @@ impl<T> Cached<T> {
             return Err("missing_grace_expiry");
         }
         let expires_at = subscription.into_iter().chain(grace).min();
-        let ttl = expires_at.map_or(SUBSCRIPTION_CACHE_TTL, |end| {
-            (end - now)
-                .to_std()
-                .unwrap_or_default()
-                .min(SUBSCRIPTION_CACHE_TTL)
+        let ttl = expires_at.map_or(max_ttl, |end| {
+            (end - now).to_std().unwrap_or_default().min(max_ttl)
         });
         Ok(Self {
             value,
@@ -104,7 +109,7 @@ mod tests {
             json!({"expires_at": late, "using_previous_key": true, "key_expires_at": early}),
             json!({"expires_at": early, "using_previous_key": true, "key_expires_at": late}),
         ] {
-            let entry = Cached::at((), &body, start, now).unwrap();
+            let entry = Cached::at((), &body, start, now, Duration::from_secs(300)).unwrap();
             let limit = Duration::from_secs(12);
             assert_eq!(
                 ValidationExpiry.expire_after_create(&(), &entry, start),
@@ -120,9 +125,11 @@ mod tests {
     fn regression_ttl_is_a_non_sliding_upper_bound() {
         let start = Instant::now();
         let now = Utc::now();
+        let ttl = Duration::from_secs(10);
         for end in [None, Some(now + Duration::from_secs(600))] {
-            let entry = Cached::at((), &json!({"expires_at": end}), start, now).unwrap();
-            assert!(!entry.live_at(start + SUBSCRIPTION_CACHE_TTL, now));
+            let entry = Cached::at((), &json!({"expires_at": end}), start, now, ttl).unwrap();
+            assert!(entry.live_at(start + Duration::from_secs(9), now));
+            assert!(!entry.live_at(start + ttl, now));
         }
     }
 }

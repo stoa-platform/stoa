@@ -248,6 +248,9 @@ export function DiscoverPage() {
           {/* View mode toggle */}
           <div className="flex items-center border border-neutral-200 dark:border-neutral-700 rounded-lg overflow-hidden">
             <button
+              type="button"
+              aria-label="Grid view"
+              aria-pressed={viewMode === 'grid'}
               onClick={() => setViewMode('grid')}
               className={`p-2 ${
                 viewMode === 'grid'
@@ -259,6 +262,9 @@ export function DiscoverPage() {
               <Grid3X3 className="h-4 w-4" />
             </button>
             <button
+              type="button"
+              aria-label="Grouped by category"
+              aria-pressed={viewMode === 'grouped'}
               onClick={() => setViewMode('grouped')}
               className={`p-2 ${
                 viewMode === 'grouped'
@@ -603,6 +609,8 @@ export function DiscoverPage() {
                 return (
                   <section key={group.name} className="space-y-3">
                     <button
+                      type="button"
+                      aria-expanded={!isCollapsed}
                       onClick={() => toggleCategory(group.name)}
                       className="flex items-center gap-2 w-full text-left group"
                     >

@@ -56,15 +56,18 @@ async function getFallbackStats(): Promise<DashboardStats> {
 
   // Extract API calls this week
   let apiCallsThisWeek: number | null = null;
+  let restCallsIncluded: boolean | undefined;
   if (usageResponse.status === 'fulfilled') {
     const data = usageResponse.value.data;
     apiCallsThisWeek = data?.this_week?.total_calls ?? null;
+    restCallsIncluded = data?.rest_calls_included;
   }
 
   return {
     tools_available: toolsAvailable,
     active_subscriptions: activeSubscriptions,
     api_calls_this_week: apiCallsThisWeek,
+    rest_calls_included: restCallsIncluded,
   };
 }
 
@@ -87,37 +90,32 @@ async function getRecentActivity(limit: number = 5): Promise<RecentActivityItem[
 }
 
 /**
- * Fallback: derive activity from recent calls
+ * Fallback: derive activity from recent calls.
+ * Throws when they cannot be read either: an outage is not an empty history.
  */
 async function getFallbackActivity(limit: number): Promise<RecentActivityItem[]> {
-  try {
-    const response = await apiClient.get('/v1/usage/me/calls', { params: { limit } });
-    const calls = response.data?.calls || [];
+  const response = await apiClient.get('/v1/usage/me/calls', { params: { limit } });
+  const calls = response.data?.calls || [];
 
-    return calls.map(
-      (call: {
-        id: string;
-        tool_id: string;
-        tool_name?: string;
-        timestamp: string;
-        status: string;
-        latency_ms?: number;
-      }) => ({
-        id: call.id,
-        type: 'api.call' as const,
-        title: `API call to ${call.tool_name || call.tool_id}`,
-        description:
-          call.status === 'success'
-            ? `Completed in ${call.latency_ms}ms`
-            : `Failed: ${call.status}`,
-        tool_id: call.tool_id,
-        tool_name: call.tool_name,
-        timestamp: call.timestamp,
-      })
-    );
-  } catch {
-    return [];
-  }
+  return calls.map(
+    (call: {
+      id: string;
+      tool_id: string;
+      tool_name?: string;
+      timestamp: string;
+      status: string;
+      latency_ms?: number;
+    }) => ({
+      id: call.id,
+      type: 'api.call' as const,
+      title: `API call to ${call.tool_name || call.tool_id}`,
+      description:
+        call.status === 'success' ? `Completed in ${call.latency_ms}ms` : `Failed: ${call.status}`,
+      tool_id: call.tool_id,
+      tool_name: call.tool_name,
+      timestamp: call.timestamp,
+    })
+  );
 }
 
 /**

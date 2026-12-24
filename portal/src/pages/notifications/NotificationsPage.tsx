@@ -7,6 +7,7 @@ import { Bell, CheckCheck, Mail, MailOpen, ExternalLink } from 'lucide-react';
 import { useNotifications, useMarkAsRead, useMarkAllAsRead } from '../../hooks/useNotifications';
 import { useAuth } from '../../contexts/AuthContext';
 import type { Notification } from '../../types';
+import { safeHref } from '../../utils/safeHref';
 
 const TYPE_LABELS: Record<string, string> = {
   api_update: 'API Update',
@@ -54,9 +55,9 @@ function NotificationRow({
           <time className="text-xs text-muted">
             {new Date(notification.created_at).toLocaleString()}
           </time>
-          {notification.link && (
+          {safeHref(notification.link) && (
             <a
-              href={notification.link}
+              href={safeHref(notification.link)}
               className="text-xs text-primary-600 dark:text-primary-400 hover:underline inline-flex items-center gap-1"
             >
               View details <ExternalLink className="w-3 h-3" />

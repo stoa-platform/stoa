@@ -174,26 +174,6 @@ class MCPToolsService {
     return data;
   }
 
-  /**
-   * Get usage history (time series data for charts).
-   */
-  async getUsageHistory(params?: {
-    period?: 'day' | 'week' | 'month';
-    groupBy?: 'hour' | 'day' | 'week';
-    toolName?: string;
-  }): Promise<{
-    dataPoints: Array<{
-      timestamp: string;
-      calls: number;
-      successRate: number;
-      avgLatencyMs: number;
-      costUnits: number;
-    }>;
-  }> {
-    const { data } = await apiService.get('/v1/usage/history', { params });
-    return data;
-  }
-
   // ==========================================================================
   // Server Info
   // ==========================================================================

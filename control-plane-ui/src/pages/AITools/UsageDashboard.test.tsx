@@ -18,19 +18,16 @@ const mockUsageData = {
 };
 
 const mockGetMyUsage = vi.fn().mockResolvedValue(mockUsageData);
-const mockGetUsageHistory = vi.fn().mockResolvedValue({ dataPoints: [] });
 
 vi.mock('../../services/mcpGatewayApi', () => ({
   mcpGatewayService: {
     getMyUsage: (...args: unknown[]) => mockGetMyUsage(...args),
-    getUsageHistory: (...args: unknown[]) => mockGetUsageHistory(...args),
     setAuthToken: vi.fn(),
     clearAuthToken: vi.fn(),
   },
 }));
 
 vi.mock('../../components/tools', () => ({
-  UsageChart: ({ title }: { title?: string }) => <div data-testid="usage-chart">{title}</div>,
   UsageStatsCard: ({ title }: { title?: string }) => (
     <div data-testid="usage-stats-card">{title}</div>
   ),
@@ -46,7 +43,6 @@ describe('UsageDashboard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetMyUsage.mockResolvedValue(mockUsageData);
-    mockGetUsageHistory.mockResolvedValue({ dataPoints: [] });
     vi.mocked(useAuth).mockReturnValue(createAuthMock('cpi-admin'));
   });
 
@@ -60,7 +56,7 @@ describe('UsageDashboard', () => {
     expect(await screen.findByText('Last 7 days')).toBeInTheDocument();
   });
 
-  it('refetches usage and history with the selected period and grouping', async () => {
+  it('refetches usage with the selected period', async () => {
     renderWithProviders(<UsageDashboard />);
     const weekSelector = await screen.findByRole('combobox', { name: 'Period' });
     expect(weekSelector).toHaveValue('week');
@@ -69,12 +65,10 @@ describe('UsageDashboard', () => {
     const daySelector = await screen.findByRole('combobox', { name: 'Period' });
     expect(daySelector).toHaveValue('day');
     expect(mockGetMyUsage).toHaveBeenLastCalledWith({ period: 'day' });
-    expect(mockGetUsageHistory).toHaveBeenLastCalledWith({ period: 'day', groupBy: 'hour' });
 
     fireEvent.change(daySelector, { target: { value: 'month' } });
     expect(await screen.findByRole('combobox', { name: 'Period' })).toHaveValue('month');
     expect(mockGetMyUsage).toHaveBeenLastCalledWith({ period: 'month' });
-    expect(mockGetUsageHistory).toHaveBeenLastCalledWith({ period: 'month', groupBy: 'day' });
   });
 
   it('renders stats cards', async () => {
@@ -84,12 +78,8 @@ describe('UsageDashboard', () => {
     });
   });
 
-  it('shows error message when every usage endpoint fails (allSettled)', async () => {
-    // After P1-1 (allSettled), a single-endpoint failure no longer clobbers
-    // the other slice. The error banner only renders when EVERY endpoint
-    // in the fan-out rejects.
+  it('shows an error when the usage request fails', async () => {
     mockGetMyUsage.mockRejectedValue(new Error('Network error'));
-    mockGetUsageHistory.mockRejectedValue(new Error('Network error'));
     renderWithProviders(<UsageDashboard />);
     await waitFor(() => {
       expect(screen.getByText(/failed|error/i)).toBeInTheDocument();

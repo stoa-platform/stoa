@@ -9,24 +9,15 @@ import {
   BarChart3,
 } from 'lucide-react';
 import { mcpGatewayService } from '../../services/mcpGatewayApi';
-import { UsageChart, UsageStatsCard } from '../../components/tools';
+import { UsageStatsCard } from '../../components/tools';
 import { CardSkeleton } from '@stoa/shared/components/Skeleton';
 import type { ToolUsageSummary } from '../../types';
 
 type PeriodType = 'day' | 'week' | 'month';
 
-interface DataPoint {
-  timestamp: string;
-  calls: number;
-  successRate: number;
-  avgLatencyMs: number;
-  costUnits: number;
-}
-
 export function UsageDashboard() {
   // State
   const [usage, setUsage] = useState<ToolUsageSummary | null>(null);
-  const [history, setHistory] = useState<DataPoint[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [period, setPeriod] = useState<PeriodType>('week');
@@ -37,28 +28,10 @@ export function UsageDashboard() {
       setLoading(true);
       setError(null);
 
-      // P1-1: allSettled — each slice independent.
-      const [usageResult, historyResult] = await Promise.allSettled([
-        mcpGatewayService.getMyUsage({ period }),
-        mcpGatewayService.getUsageHistory({
-          period,
-          groupBy: period === 'day' ? 'hour' : 'day',
-        }),
-      ]);
-
-      if (usageResult.status === 'fulfilled') {
-        setUsage(usageResult.value);
-      } else {
+      try {
+        setUsage(await mcpGatewayService.getMyUsage({ period }));
+      } catch (err) {
         console.error('Failed to load usage');
-      }
-      if (historyResult.status === 'fulfilled') {
-        setHistory(historyResult.value.dataPoints || []);
-      } else {
-        console.error('Failed to load usage history');
-      }
-
-      if (usageResult.status === 'rejected' && historyResult.status === 'rejected') {
-        const err = usageResult.reason;
         setError(err instanceof Error ? err.message : 'Failed to load usage data');
       }
       setLoading(false);
@@ -161,21 +134,6 @@ export function UsageDashboard() {
               color="purple"
             />
           </div>
-
-          {/* Charts */}
-          {history.length > 0 && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <UsageChart data={history} metric="calls" title="API Calls" height={200} />
-              <UsageChart data={history} metric="successRate" title="Success Rate" height={200} />
-              <UsageChart
-                data={history}
-                metric="avgLatencyMs"
-                title="Average Latency (ms)"
-                height={200}
-              />
-              <UsageChart data={history} metric="costUnits" title="Cost Units" height={200} />
-            </div>
-          )}
 
           {/* Tool Breakdown */}
           {usage.toolBreakdown && usage.toolBreakdown.length > 0 && (

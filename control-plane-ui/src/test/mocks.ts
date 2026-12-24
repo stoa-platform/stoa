@@ -124,7 +124,6 @@ export const mockMcpGatewayService = {
   updateSubscription: vi.fn().mockResolvedValue(mockSubscription),
   getMyUsage: vi.fn().mockResolvedValue(mockUsageSummary),
   getToolUsage: vi.fn().mockResolvedValue(mockUsageSummary),
-  getUsageHistory: vi.fn().mockResolvedValue({ dataPoints: [] }),
   getServerInfo: vi.fn().mockResolvedValue({
     name: 'STOA MCP Gateway',
     version: '1.0.0',

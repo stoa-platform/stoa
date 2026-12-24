@@ -116,7 +116,7 @@ func (k *KongAdapter) writeRoute(ctx context.Context, adminURL string, route Rou
 		maps.Copy(service, fields)
 	}
 	if requiresAuth(route) {
-		if err := checkKongTenantProtection(name, state.plugins, service, existing); err != nil {
+		if err := checkKongTenantProtection(name, route.TenantID, state.plugins, service, existing); err != nil {
 			return err
 		}
 	}
@@ -137,9 +137,11 @@ func (k *KongAdapter) writeRoute(ctx context.Context, adminURL string, route Rou
 	return nil
 }
 
-// checkKongPath refuses a route whose requests another one of Kong already takes.
-// The path only holds the id of the API in its tenant, so two tenants can have
-// the same: one would get the requests, and the credentials, of the other.
+// checkKongPath refuses a route that would share requests with another one of Kong.
+// The path only holds the id of the API in its tenant, so two tenants can have the
+// same: one would get the requests, and the credentials, of the other. So it would
+// with a path below the other, because Kong takes the longest one. Only the route
+// of "/" can be there: it is for the requests that no other route takes.
 func checkKongPath(route Route, existing map[string]interface{}, routes []map[string]interface{}) error {
 	path := strings.TrimRight(route.PathPrefix, "/")
 	if path == "" {
@@ -153,7 +155,10 @@ func checkKongPath(route Route, existing map[string]interface{}, routes []map[st
 		if len(methods) > 0 && len(route.Methods) > 0 && !slices.ContainsFunc(methods, func(method string) bool { return slices.Contains(route.Methods, method) }) {
 			continue
 		}
-		if slices.ContainsFunc(kongTexts(other["paths"]), func(taken string) bool { return strings.TrimRight(taken, "/") == path }) {
+		if slices.ContainsFunc(kongTexts(other["paths"]), func(taken string) bool {
+			taken = strings.TrimRight(taken, "/")
+			return taken != "" && (strings.HasPrefix(path+"/", taken+"/") || strings.HasPrefix(taken+"/", path+"/"))
+		}) {
 			return fmt.Errorf("the path %s is already taken by another route of kong", route.PathPrefix)
 		}
 	}

@@ -419,7 +419,9 @@ export function APITestingSandbox() {
               )}
               <div className="flex justify-between">
                 <dt className="text-neutral-500 dark:text-neutral-400">Endpoints</dt>
-                <dd className="text-neutral-900 dark:text-white">{api.endpoints?.length || 0}</dd>
+                <dd className="text-neutral-900 dark:text-white">
+                  {api.endpoints?.length ?? api.endpointCount ?? '—'}
+                </dd>
               </div>
             </dl>
           </div>

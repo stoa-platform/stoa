@@ -155,7 +155,8 @@ export function GatewayObservabilityDashboard() {
     return () => clearInterval(interval);
   }, [isReady, loadData]);
 
-  const statusCfg = overallStatusConfig[metrics?.overall_status || 'unknown'];
+  const statusCfg =
+    overallStatusConfig[metrics?.overall_status ?? 'unknown'] ?? overallStatusConfig.unknown;
 
   return (
     <div className="space-y-6">
@@ -183,6 +184,7 @@ export function GatewayObservabilityDashboard() {
           )}
           <button
             onClick={loadData}
+            disabled={!isReady}
             className="flex items-center gap-2 border border-neutral-300 dark:border-neutral-600 text-neutral-700 dark:text-neutral-300 px-3 py-2 rounded-lg text-sm hover:bg-neutral-50 dark:hover:bg-neutral-700"
           >
             <RefreshCw className="h-4 w-4" />

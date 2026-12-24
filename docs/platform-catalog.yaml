@@ -34,6 +34,7 @@ services:
       - DATABASE_PASSWORD
       - KEYCLOAK_CLIENT_SECRET
       - GATEWAY_API_KEYS
+      - OPERATOR_API_KEYS
       - OPENSEARCH_PASSWORD
     exposedTo:
       - control-plane-ui

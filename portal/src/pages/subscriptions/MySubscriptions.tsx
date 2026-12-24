@@ -32,6 +32,7 @@ import { useToastActions } from '@stoa/shared/components/Toast';
 import { Button } from '@stoa/shared/components/Button';
 import { useSubscriptions, useRevokeSubscription } from '../../hooks/useSubscriptions';
 import { ExportConfigModal } from '../../components/subscriptions/ExportConfigModal';
+import { LoadError } from '../../components/common/LoadError';
 import { mcpServersService } from '../../services/mcpServers';
 import { apiSubscriptionsService } from '../../services/apiSubscriptions';
 import type { APISubscriptionResponse } from '../../services/apiSubscriptions';
@@ -138,7 +139,12 @@ export function MySubscriptions() {
   } = useSubscriptions();
 
   // API subscriptions (classic — approved/rejected by tenant admin in Console)
-  const { data: apiSubsData, isLoading: apiSubsLoading } = useQuery({
+  const {
+    data: apiSubsData,
+    isLoading: apiSubsLoading,
+    isError: apiSubsError,
+    refetch: refetchApiSubs,
+  } = useQuery({
     queryKey: ['api-subscriptions'],
     queryFn: () => apiSubscriptionsService.listMySubscriptions(),
     enabled: isReady,
@@ -255,11 +261,17 @@ export function MySubscriptions() {
   const activeToolCount = toolSubscriptions.filter(
     (s: MCPSubscription) => s.status === 'active'
   ).length;
-  const totalActiveCount = activeServerCount + activeToolCount;
-  const totalUsage = toolSubscriptions.reduce(
-    (acc: number, s: MCPSubscription) => acc + (s.usage_count || 0),
-    0
-  );
+  // A failed list, or a subscription without a count, makes the total unknown (—), not 0
+  const serverCountLabel = serverSubsError ? '—' : activeServerCount;
+  const totalActiveLabel =
+    serverSubsError || toolSubsError ? '—' : activeServerCount + activeToolCount;
+  const usageKnown =
+    !toolSubsError && toolSubscriptions.every((s: MCPSubscription) => s.usage_count != null);
+  const totalUsageLabel = usageKnown
+    ? toolSubscriptions
+        .reduce((acc: number, s: MCPSubscription) => acc + (s.usage_count ?? 0), 0)
+        .toLocaleString()
+    : '—';
 
   const activeApiCount = apiSubscriptions.filter((s) => s.status === 'active').length;
   const pendingApiCount = apiSubscriptions.filter((s) => s.status === 'pending').length;
@@ -322,7 +334,7 @@ export function MySubscriptions() {
                 </div>
                 <div>
                   <p className="text-2xl font-bold text-neutral-900 dark:text-white">
-                    {totalActiveCount}
+                    {totalActiveLabel}
                   </p>
                   <p className="text-sm text-neutral-500 dark:text-neutral-400">
                     Active Subscriptions
@@ -341,7 +353,7 @@ export function MySubscriptions() {
                 </div>
                 <div>
                   <p className="text-2xl font-bold text-neutral-900 dark:text-white">
-                    {activeServerCount}
+                    {serverCountLabel}
                   </p>
                   <p className="text-sm text-neutral-500 dark:text-neutral-400">
                     Server Subscriptions
@@ -360,7 +372,7 @@ export function MySubscriptions() {
                 </div>
                 <div>
                   <p className="text-2xl font-bold text-neutral-900 dark:text-white">
-                    {totalUsage.toLocaleString()}
+                    {totalUsageLabel}
                   </p>
                   <p className="text-sm text-neutral-500 dark:text-neutral-400">Total API Calls</p>
                 </div>
@@ -568,13 +580,6 @@ export function MySubscriptions() {
                           <ExternalLink className="h-3 w-3" />
                           View Details
                         </Link>
-                        <button
-                          className="inline-flex items-center gap-1 text-sm text-green-600 hover:text-green-700 font-medium"
-                          title="Configure with Claude.ai"
-                        >
-                          <Download className="h-3 w-3" />
-                          Get Config
-                        </button>
                       </div>
                     )}
                   </div>
@@ -700,6 +705,11 @@ export function MySubscriptions() {
         <>
           {apiSubsLoading ? (
             <ServerCardSkeletonGrid count={3} />
+          ) : apiSubsError ? (
+            <LoadError
+              message="Could not load your API subscriptions."
+              onRetry={() => refetchApiSubs()}
+            />
           ) : filteredApiSubs.length === 0 ? (
             <div className="text-center py-12">
               <CreditCard className="h-12 w-12 text-neutral-300 dark:text-neutral-600 mx-auto mb-4" />

@@ -49,7 +49,3 @@ Every plan in `challenged` / `validated` / `rejected` state **must** reference a
 ## Template
 
 See `_template.md`.
-
-## Canonical example
-
-`2026-04-19-dev-tools-gateway.md` — first retroactive application, resulting in `rejected` (Decision Gate log #7).

@@ -68,8 +68,9 @@ pub struct ApiRoute {
     /// Load balancing strategy (default: round_robin)
     #[serde(default)]
     pub load_balancer: LbStrategy,
-    /// Backend URL is admin-managed (registered via /admin/apis) — skip SSRF check (CAB-1893).
-    /// Only URLs from untrusted sources (OAuth2 token endpoints, consumer-provided) need SSRF validation.
+    /// Backend URL is admin-managed (registered via /admin/apis or a contract).
+    /// Its address goes through the outbound policy, where an internal origin
+    /// must be allowlisted. Other routes never reach a literal internal address.
     #[serde(default)]
     pub trusted_backend: bool,
     /// Allows anonymous access under the default access rule for published REST
@@ -182,8 +183,8 @@ impl RouteRegistry {
 
     /// Find the best matching route for a request path.
     ///
-    /// Uses longest-prefix matching: if multiple routes match,
-    /// the one with the longest `path_prefix` wins.
+    /// Uses longest-prefix matching on whole path segments: if multiple
+    /// routes match, the one with the longest `path_prefix` wins.
     ///
     /// Returns `Arc<ApiRoute>` — one atomic increment instead of cloning
     /// 7+ String fields per request. (CAB-1332)
@@ -193,7 +194,7 @@ impl RouteRegistry {
         let mut best_len = 0;
 
         for route in table.values() {
-            if path.starts_with(&route.path_prefix) && route.path_prefix.len() > best_len {
+            if route.path_prefix.len() > best_len && matches_prefix(path, &route.path_prefix) {
                 best = Some(route);
                 best_len = route.path_prefix.len();
             }
@@ -201,6 +202,12 @@ impl RouteRegistry {
 
         best.map(Arc::clone)
     }
+}
+
+/// Whether `prefix` covers `path` up to a segment boundary.
+fn matches_prefix(path: &str, prefix: &str) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || prefix.ends_with('/'))
 }
 
 #[cfg(test)]
@@ -298,6 +305,26 @@ mod tests {
         let found = reg.find_by_path("/apis/acme/payments");
         assert!(found.is_some());
         assert_eq!(found.unwrap().id, "r2");
+    }
+
+    #[test]
+    fn regression_find_by_path_matches_whole_segments() {
+        let reg = RouteRegistry::new();
+        reg.upsert(make_route("short", "/apis"));
+        reg.upsert(make_route("pay", "/apis/acme/pay"));
+        reg.upsert(make_route("files", "/files/"));
+        for (path, expected) in [
+            ("/apis/acme/pay", Some("pay")),
+            ("/apis/acme/pay/1", Some("pay")),
+            ("/apis/acme/payments", Some("short")),
+            ("/apis/acme/pay.b", Some("short")),
+            ("/files/a", Some("files")),
+            ("/apis@b", None),
+            ("/apis:1", None),
+        ] {
+            let found = reg.find_by_path(path);
+            assert_eq!(found.as_ref().map(|r| r.id.as_str()), expected, "{path}");
+        }
     }
 
     #[test]

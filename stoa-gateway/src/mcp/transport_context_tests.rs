@@ -2179,6 +2179,21 @@ async fn decision_journal_write_failure_prevents_execution() {
 }
 
 #[tokio::test]
+async fn a_full_audit_queue_fails_readiness() {
+    let fixture = Fixture::new(|cfg| {
+        cfg.audit_emit_hmac_secret = Some("unit-test-key".into());
+        cfg.audit_spool_high_water_pct = 0;
+    })
+    .await;
+    let ready = Request::get("/ready").body(Body::empty()).unwrap();
+    let router = crate::build_router(fixture.state.clone());
+    let response = router.oneshot(ready).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(body, "NOT READY: audit queue is above its high-water mark");
+}
+
+#[tokio::test]
 async fn rest_tool_denials_precede_execution() {
     let fixture = Fixture::new(|_| {}).await;
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));

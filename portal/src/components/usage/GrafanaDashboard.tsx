@@ -15,15 +15,13 @@ export function GrafanaDashboard({
 }: GrafanaDashboardProps) {
   const [hasError, setHasError] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
-  const { accessToken, user } = useAuth();
+  const { user } = useAuth();
 
-  // CAB-2032: Inject auth token + tenant scope into Grafana URL
+  // CAB-2032: tenant scope. The session is Grafana's own: a token in the address
+  // would end up in access logs, history and Referer headers.
   const iframeUrl = useMemo(() => {
     if (!url) return '';
     const params = new URLSearchParams();
-    if (accessToken) {
-      params.set('auth_token', accessToken);
-    }
     if (user?.tenant_id) {
       params.set('var-tenant_id', user.tenant_id);
     }
@@ -31,7 +29,7 @@ export function GrafanaDashboard({
     if (!paramStr) return url;
     const separator = url.includes('?') ? '&' : '?';
     return `${url}${separator}${paramStr}`;
-  }, [url, accessToken, user?.tenant_id]);
+  }, [url, user?.tenant_id]);
 
   if (!url) {
     return (

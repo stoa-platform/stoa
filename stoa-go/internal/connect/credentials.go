@@ -43,11 +43,8 @@ func (a *Agent) RunCredentialSync(ctx context.Context, vc *VaultClient, adapter 
 	defer span.End()
 
 	// 1. Check token health and renew if needed
-	ttl := vc.TokenTTL(ctx)
-	if ttl > 0 && ttl < 300 { // Renew if < 5 min remaining
-		if err := vc.RenewToken(ctx); err != nil {
-			log.Printf("credential-sync: vault token renewal warning: %v", err)
-		}
+	if err := vc.KeepTokenAlive(ctx); err != nil {
+		log.Printf("credential-sync: vault token renewal warning: %v", err)
 	}
 
 	// 2. Fetch credentials from Vault

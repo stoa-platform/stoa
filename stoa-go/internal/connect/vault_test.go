@@ -3,8 +3,10 @@ package connect
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 )
 
@@ -130,5 +132,110 @@ func TestReadCredentialsNoData(t *testing.T) {
 	}
 	if len(creds) != 0 {
 		t.Errorf("expected 0 credentials, got %d", len(creds))
+	}
+}
+
+// vaultWithToken serves lookup-self with the given data and counts renewals.
+func vaultWithToken(t *testing.T, status int, data map[string]interface{}) (*VaultClient, *atomic.Int32) {
+	t.Helper()
+	var renewals atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/auth/token/lookup-self":
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": data})
+		case "/v1/auth/token/renew-self":
+			renewals.Add(1)
+			_, _ = w.Write([]byte(`{"auth":{"client_token":"test-token","lease_duration":3600,"renewable":true}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	vc, err := NewVaultClient(VaultConfig{Addr: server.URL, Token: "test-token", Path: "stoa"})
+	if err != nil {
+		t.Fatalf("create vault client: %v", err)
+	}
+	return vc, &renewals
+}
+
+func TestRegressionTokenTTLReadsVaultResponse(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		data   map[string]interface{}
+		want   int
+	}{
+		{"remaining ttl", http.StatusOK, map[string]interface{}{"ttl": 240}, 240},
+		{"expired or non-expiring token", http.StatusOK, map[string]interface{}{"ttl": 0}, 0},
+		{"missing ttl", http.StatusOK, map[string]interface{}{}, 0},
+		{"unreadable ttl", http.StatusOK, map[string]interface{}{"ttl": "soon"}, 0},
+		{"lookup refused", http.StatusForbidden, nil, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			vc, _ := vaultWithToken(t, tc.status, tc.data)
+			if got := vc.TokenTTL(context.Background()); got != tc.want {
+				t.Errorf("TokenTTL() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRegressionCredentialSyncRenewsExpiringToken(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ttl  int
+		want int32
+	}{
+		{"about to expire", 120, 1},
+		{"still valid", 3600, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vc, renewals := vaultWithToken(t, http.StatusOK, map[string]interface{}{"ttl": tc.ttl})
+			agent := New(Config{ControlPlaneURL: "http://localhost", GatewayAPIKey: "key"})
+			agent.RunCredentialSync(context.Background(), vc, &mockSyncAdapter{}, "http://gateway:8001", "tenant-a")
+			if got := renewals.Load(); got != tc.want {
+				t.Errorf("token renewals = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// A token past its max TTL can no longer be looked up or renewed: only a new
+// AppRole login brings the sync back.
+func TestRegressionExpiredTokenLogsInAgain(t *testing.T) {
+	var logins atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/v1/auth/approle/login":
+			token := fmt.Sprintf("token-%d", logins.Add(1))
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"auth": map[string]interface{}{"client_token": token}})
+		case r.Header.Get("X-Vault-Token") != "token-2":
+			w.WriteHeader(http.StatusForbidden)
+		case r.URL.Path == "/v1/stoa/data/consumers/tenant-a":
+			_, _ = w.Write([]byte(`{"data":{"data":{"credentials":[{"consumer_id":"c1","auth_type":"key-auth","key":"k1"}]}}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	vc, err := NewVaultClient(VaultConfig{Addr: server.URL, RoleID: "role", SecretID: "id", Path: "stoa"})
+	if err != nil {
+		t.Fatalf("create vault client: %v", err)
+	}
+	adapter := &mockSyncAdapter{}
+	agent := New(Config{ControlPlaneURL: "http://localhost", GatewayAPIKey: "key"})
+	agent.RunCredentialSync(context.Background(), vc, adapter, "http://gateway:8001", "tenant-a")
+
+	if got := logins.Load(); got != 2 {
+		t.Errorf("approle logins = %d, want 2", got)
+	}
+	if len(adapter.injectedCreds) != 1 {
+		t.Errorf("injected credentials = %d, want 1", len(adapter.injectedCreds))
 	}
 }

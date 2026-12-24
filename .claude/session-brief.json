@@ -1,7 +1,29 @@
 {
-  "generated_at": "2026-12-24T18:34:04Z",
+  "generated_at": "2026-04-16T08:03:14Z",
   "project": "stoa",
-  "sessions": [],
+  "sessions": [
+    {
+      "instance_id": "t21295-dfda",
+      "role": "interactive",
+      "ticket": "CAB-1930",
+      "step": "merged",
+      "pr": 2371
+    },
+    {
+      "instance_id": "t23494-8715",
+      "role": "interactive",
+      "ticket": "CAB-2066",
+      "step": "merged",
+      "pr": 2377
+    },
+    {
+      "instance_id": "t26584-e931",
+      "role": "interactive",
+      "ticket": "CAB-1917",
+      "step": "claimed",
+      "pr": null
+    }
+  ],
   "tickets": [
     {
       "id": "CAB-1582",
@@ -77,5 +99,66 @@
     }
   ],
   "claims": [],
-  "recent_milestones": []
+  "recent_milestones": [
+    {
+      "ticket": "CAB-1917",
+      "step": "claimed",
+      "pr": null,
+      "created_at": "2026-04-16T08:03:04Z"
+    },
+    {
+      "ticket": "CAB-2066",
+      "step": "merged",
+      "pr": 2377,
+      "created_at": "2026-04-16T07:46:23Z"
+    },
+    {
+      "ticket": "CAB-2066",
+      "step": "merged",
+      "pr": 156,
+      "created_at": "2026-04-16T07:29:37Z"
+    },
+    {
+      "ticket": "CAB-2066",
+      "step": "paused",
+      "pr": null,
+      "created_at": "2026-04-16T07:28:40Z"
+    },
+    {
+      "ticket": "CAB-2066",
+      "step": "paused",
+      "pr": null,
+      "created_at": "2026-04-16T07:27:39Z"
+    },
+    {
+      "ticket": "CAB-2066",
+      "step": "pr-created",
+      "pr": 2377,
+      "created_at": "2026-04-16T07:26:08Z"
+    },
+    {
+      "ticket": "CAB-2066",
+      "step": "coding",
+      "pr": null,
+      "created_at": "2026-04-16T07:25:03Z"
+    },
+    {
+      "ticket": "CAB-2066",
+      "step": "merged",
+      "pr": 2375,
+      "created_at": "2026-04-16T07:16:38Z"
+    },
+    {
+      "ticket": "CAB-2066",
+      "step": "paused",
+      "pr": null,
+      "created_at": "2026-04-16T07:15:01Z"
+    },
+    {
+      "ticket": "CAB-2066",
+      "step": "paused",
+      "pr": null,
+      "created_at": "2026-04-16T07:12:11Z"
+    }
+  ]
 }

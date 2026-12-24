@@ -80,6 +80,9 @@ class UsageSummary(BaseModel):
         default_factory=list,
         description="Call counts for the last 7 days"
     )
+    rest_calls_included: bool = Field(
+        default=True, description="False when REST calls could not be counted: the totals cover MCP calls only"
+    )
 
     model_config = ConfigDict(
         json_schema_extra={
@@ -208,7 +211,7 @@ class DashboardStats(BaseModel):
     """Dashboard statistics for home page"""
     tools_available: int = Field(..., ge=0, description="Number of tools available")
     active_subscriptions: int = Field(..., ge=0, description="Number of active subscriptions")
-    api_calls_this_week: int = Field(..., ge=0, description="API calls this week")
+    api_calls_this_week: int | None = Field(..., ge=0, description="API calls this week, null when unavailable")
     tools_trend: float | None = Field(None, description="Tools trend percentage")
     subscriptions_trend: float | None = Field(None, description="Subscriptions trend percentage")
     calls_trend: float | None = Field(None, description="Calls trend percentage")

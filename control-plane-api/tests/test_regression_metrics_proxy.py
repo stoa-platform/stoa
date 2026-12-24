@@ -9,7 +9,6 @@ Validates:
 
 from unittest.mock import AsyncMock, patch
 
-import pytest
 from fastapi.testclient import TestClient
 
 from src.routers.metrics_proxy import _inject_tenant_filter
@@ -68,9 +67,12 @@ class TestMetricsProxyTenantIsolation:
 
     @patch(PROMETHEUS_PATH)
     def test_query_injects_tenant(self, mock_prom, app_with_tenant_admin):
-        mock_prom.query = AsyncMock(return_value={
-            "resultType": "vector", "result": [],
-        })
+        mock_prom.query = AsyncMock(
+            return_value={
+                "resultType": "vector",
+                "result": [],
+            }
+        )
 
         client = TestClient(app_with_tenant_admin)
         resp = client.get("/v1/metrics/query?query=stoa_calls_total")
@@ -82,14 +84,15 @@ class TestMetricsProxyTenantIsolation:
 
     @patch(PROMETHEUS_PATH)
     def test_query_range_injects_tenant(self, mock_prom, app_with_tenant_admin):
-        mock_prom.query_range = AsyncMock(return_value={
-            "resultType": "matrix", "result": [],
-        })
+        mock_prom.query_range = AsyncMock(
+            return_value={
+                "resultType": "matrix",
+                "result": [],
+            }
+        )
 
         client = TestClient(app_with_tenant_admin)
-        resp = client.get(
-            "/v1/metrics/query_range?query=stoa_calls_total&start=1000&end=2000&step=60s"
-        )
+        resp = client.get("/v1/metrics/query_range?query=stoa_calls_total&start=1000&end=2000&step=60s")
         assert resp.status_code == 200
 
         call_args = mock_prom.query_range.call_args[0][0]
@@ -101,9 +104,12 @@ class TestMetricsProxyCpiAdmin:
 
     @patch(PROMETHEUS_PATH)
     def test_query_no_tenant_injection(self, mock_prom, app_with_cpi_admin):
-        mock_prom.query = AsyncMock(return_value={
-            "resultType": "vector", "result": [],
-        })
+        mock_prom.query = AsyncMock(
+            return_value={
+                "resultType": "vector",
+                "result": [],
+            }
+        )
 
         client = TestClient(app_with_cpi_admin)
         resp = client.get("/v1/metrics/query?query=stoa_calls_total")
@@ -115,10 +121,9 @@ class TestMetricsProxyCpiAdmin:
         assert "tenant_id" not in call_args
 
     @patch(PROMETHEUS_PATH)
-    def test_prometheus_unavailable_returns_empty(self, mock_prom, app_with_cpi_admin):
+    def test_prometheus_unavailable_returns_503(self, mock_prom, app_with_cpi_admin):
         mock_prom.query = AsyncMock(return_value=None)
 
         client = TestClient(app_with_cpi_admin)
         resp = client.get("/v1/metrics/query?query=up")
-        assert resp.status_code == 200
-        assert resp.json()["data"]["result"] == []
+        assert resp.status_code == 503

@@ -4,7 +4,8 @@
 //! binders to generate REST routes and MCP tools.
 
 use parking_lot::RwLock;
-use std::collections::HashMap;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -22,6 +23,8 @@ struct RegisteredContract {
 /// Thread-safe registry of UAC contracts.
 pub struct ContractRegistry {
     contracts: RwLock<HashMap<String, RegisteredContract>>,
+    /// Stored entries that are not served. Every later snapshot keeps them as is.
+    pub(crate) quarantined: RwLock<HashMap<String, Value>>,
     state_path: Option<PathBuf>,
     /// Writers hold this through binding and persistence. REST readers capture route policy under it.
     pub(crate) bindings: AsyncRwLock<()>,
@@ -42,6 +45,7 @@ impl ContractRegistry {
     pub(crate) fn with_state_path(state_path: Option<PathBuf>) -> Self {
         Self {
             contracts: RwLock::new(HashMap::new()),
+            quarantined: RwLock::new(HashMap::new()),
             state_path,
             bindings: AsyncRwLock::new(()),
         }
@@ -61,6 +65,7 @@ impl ContractRegistry {
             .consumer_quotas()
             .unwrap_or_else(|_| Some(HashMap::new()))
             .map(Arc::new);
+        self.quarantined.write().remove(&bound.canonical_key());
         self.contracts
             .write()
             .insert(
@@ -125,7 +130,13 @@ impl ContractRegistry {
         self.contracts.read().len()
     }
 
+    #[cfg(test)]
     pub(crate) async fn read_snapshot(&self) -> io::Result<Vec<UacContractSpec>> {
+        Ok(serde_json::from_value(self.read_entries().await?.into())?)
+    }
+
+    /// Read each stored contract as is, so one bad entry cannot hide the others.
+    pub(crate) async fn read_entries(&self) -> io::Result<Vec<Value>> {
         let Some(path) = self.state_path.clone() else {
             return Ok(Vec::new());
         };
@@ -167,16 +178,20 @@ impl ContractRegistry {
             .iter()
             .filter(|(entry_key, _)| entry_key.as_str() != key)
             .map(|(_, entry)| entry.declarative.as_ref().unwrap_or(&entry.bound).clone())
-            .collect::<Vec<_>>();
-        specs.extend(replacement);
-        specs.sort_by_cached_key(UacContractSpec::canonical_key);
+            .chain(replacement)
+            .map(|spec| Ok((spec.canonical_key(), serde_json::to_value(spec)?)))
+            .collect::<io::Result<BTreeMap<_, _>>>()?;
+        let mut kept = self.quarantined.read().clone();
+        kept.remove(key);
+        specs.extend(kept);
+        let specs: Vec<Value> = specs.into_values().collect();
         tokio::task::spawn_blocking(move || write_snapshot(&path, &specs))
             .await
             .map_err(io::Error::other)?
     }
 }
 
-fn write_snapshot(path: &Path, specs: &[UacContractSpec]) -> io::Result<()> {
+fn write_snapshot(path: &Path, specs: &[Value]) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())

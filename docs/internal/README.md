@@ -1,22 +1,17 @@
-# Internal and Historical Documentation
+# Internal Documentation
 
-This directory collects maintainer-only contracts, dated plans, decision logs,
-audit artifacts, performance baselines, and component working reports relocated
-from the repository root and top-level component directories.
-
-Nothing was deleted during relocation (`git mv` only). Files encrypted with
-`git-crypt` (`audit/`, `context-packs/`, `learning/`, `file-map.json`,
-`stoa-impact.db`) retain their original encrypted blobs and `.gitattributes`
-filters.
+This directory keeps the few maintainer files that scripts, contribution rules
+or other pages still read. Earlier dated plans, bug reports and other working
+notes remain available in the git history.
 
 ## Contents
 
-| Path | Category | Review note |
-|------|----------|-------------|
-| `DEVELOPER.md` | Archived dev guide | Consolidated into root [`DEVELOPMENT.md`](../../DEVELOPMENT.md) |
-| `audit/`, `specs/audits/` | Audits and runtime verification | Encrypted artifacts (`audit/`) and verification specs; plaintext audit reports are archived privately |
-| `plans/`, `decisions/`, `archive/` | Dated plans, decisions, archives | Review historical records and internal tracking identifiers |
-| `baselines/gateway.json`, `BENCHMARKS_FREEZE_*.md`, `PROD_BASELINE_*.md`, `SMOKE_TEST_*.md` | Dated baselines and snapshots | Keep active baseline or prune stale snapshots |
-| `context-packs/`, `learning/`, `file-map.json`, `stoa-impact.db` | Impact-analysis database and artifacts | Encrypted via `git-crypt`; decide long-term hosting |
-| `control-plane-api/`, `control-plane-ui/`, `stoa-gateway/` | Component bug reports and fix plans | Working artifacts; decide whether to archive externally |
-| `infra/`, `ci/`, `templates/`, `tests/` | Internal infrastructure notes, templates, and test plans | Review internal naming before further publication |
+| Path | Used by |
+|------|---------|
+| `plans/README.md`, `plans/_template.md`, `decisions/_template-plan-validation.md` | Plan registry, see [`AGENTS.md`](../../AGENTS.md) |
+| `decisions/DECISIONS.md` | Log of notable technical decisions |
+| `ci/cab-2618-required-checks.md` | [CI controls inventory](../ci/controls-truth-inventory.md) |
+| `control-plane-ui/BACKEND-GAPS-CAB-2159.md`, `control-plane-ui/REWRITE-BUGS.md` | Console regression test `CAB-2164-ui-3-cleanup.test.ts` |
+| `baselines/gateway.json` | `scripts/ci/perf-gate.sh` and `scripts/ci/perf-baseline.sh` |
+| `stoa-impact.db`, `file-map.json`, `context-packs/`, `learning/` | Impact analysis scripts in `docs/scripts/`; encrypted with `git-crypt` |
+| `audit/` | Encrypted with `git-crypt` |

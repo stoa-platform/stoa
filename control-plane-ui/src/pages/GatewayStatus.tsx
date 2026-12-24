@@ -4,7 +4,8 @@ import { useGatewayPlatformInfo } from '../hooks/useGatewayStatus';
 import { useGatewayHealthSummary, useGatewayInstances } from '../hooks/usePlatformMetrics';
 import { config } from '../config';
 import { observabilityPath, logsPath } from '../utils/navigation';
-import { isScreenEnabled } from '../advancedScreens';
+import { canUseExpertMode, isScreenEnabled } from '../advancedScreens';
+import { useAuth } from '../contexts/AuthContext';
 import { SubNav } from '../components/SubNav';
 import { gatewayTabs } from '../components/subNavGroups';
 import { SloMetricTile } from '../components/gateway/SloMetricTile';
@@ -310,6 +311,7 @@ function HealthBadge({ status }: { status: string }) {
 
 export default function GatewayStatus() {
   const navigate = useNavigate();
+  const expertMode = canUseExpertMode(useAuth().hasRole);
   const platform = useGatewayPlatformInfo();
   const healthSummary = useGatewayHealthSummary();
   const gatewayInstances = useGatewayInstances();
@@ -521,7 +523,7 @@ export default function GatewayStatus() {
               <BarChart3 className="w-4 h-4 mr-2 text-orange-500" />
               Gateway metrics
             </button>
-            {isScreenEnabled('/observability/grafana') && (
+            {expertMode && isScreenEnabled('/observability/grafana') && (
               <button
                 onClick={() => navigate(observabilityPath(config.services.prometheus.url))}
                 className="flex items-center w-full p-2 rounded-md hover:bg-neutral-50 dark:hover:bg-neutral-700 text-sm text-neutral-700 dark:text-neutral-300 text-left"
@@ -586,7 +588,7 @@ export default function GatewayStatus() {
               </p>
             </div>
           ) : null}
-          {isScreenEnabled('/observability/grafana') && (
+          {expertMode && isScreenEnabled('/observability/grafana') && (
             <button
               onClick={() =>
                 navigate(observabilityPath(`${config.services.prometheus.url}/alerts`))
@@ -600,7 +602,7 @@ export default function GatewayStatus() {
       </div>
 
       {/* Gateway Arena */}
-      {isScreenEnabled('/observability/benchmarks') && (
+      {expertMode && isScreenEnabled('/observability/benchmarks') && (
         <div className="bg-white dark:bg-neutral-800 rounded-lg border border-neutral-200 dark:border-neutral-700 shadow-sm p-5">
           <div className="flex items-center justify-between">
             <div className="flex items-center">

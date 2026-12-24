@@ -43,7 +43,8 @@ pub struct ApiRoute {
     pub name: String,
     /// Tenant that owns this API
     pub tenant_id: String,
-    /// URL path prefix (e.g. "/apis/acme/payments")
+    /// URL path prefix (e.g. "/apis/acme/payments"). For a route generated from
+    /// a contract, the complete path template of one declared endpoint.
     pub path_prefix: String,
     /// Backend URL to proxy to (e.g. "https://backend.acme.com/v1")
     pub backend_url: String,
@@ -81,6 +82,66 @@ pub struct ApiRoute {
     /// Caller authentication currently accepts a valid bearer JWT.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub require_auth: bool,
+}
+
+impl ApiRoute {
+    /// Number of bytes of `path` that this route covers, 0 when it does not match.
+    fn matched_len(&self, path: &str) -> usize {
+        if self.contract_key.is_some() {
+            return if matches_template(path, &self.path_prefix) {
+                path.len()
+            } else {
+                0
+            };
+        }
+        if matches_prefix(path, &self.path_prefix) {
+            self.path_prefix.len()
+        } else {
+            0
+        }
+    }
+
+    /// Part of `path_prefix` that the backend URL replaces. The rest of the
+    /// request path is appended to the backend URL.
+    pub fn base_path(&self) -> &str {
+        if self.contract_key.is_some() {
+            split_template(&self.path_prefix).0
+        } else {
+            &self.path_prefix
+        }
+    }
+}
+
+/// Split a path template before its first segment with a placeholder.
+pub fn split_template(template: &str) -> (&str, &str) {
+    let end = template
+        .find('{')
+        .and_then(|brace| template[..brace].rfind('/'))
+        .unwrap_or(template.len());
+    template.split_at(end)
+}
+
+/// Whether `path` has exactly the segments that `template` declares.
+fn matches_template(path: &str, template: &str) -> bool {
+    let mut actual = path.split('/');
+    template.split('/').all(|declared| {
+        actual
+            .next()
+            .is_some_and(|segment| matches_segment(segment, declared))
+    }) && actual.next().is_none()
+}
+
+/// `{name}` stands for at least one character, with optional literal text around it.
+fn matches_segment(segment: &str, declared: &str) -> bool {
+    match (declared.find('{'), declared.rfind('}')) {
+        (Some(open), Some(close)) if open < close => {
+            let (before, after) = (&declared[..open], &declared[close + 1..]);
+            segment.len() > before.len() + after.len()
+                && segment.starts_with(before)
+                && segment.ends_with(after)
+        }
+        _ => segment == declared,
+    }
 }
 
 /// Snapshot of the full route table (immutable once created).
@@ -183,8 +244,10 @@ impl RouteRegistry {
 
     /// Find the best matching route for a request path.
     ///
-    /// Uses longest-prefix matching on whole path segments: if multiple
-    /// routes match, the one with the longest `path_prefix` wins.
+    /// A contract route matches only the path its endpoint declares, where a
+    /// `{name}` placeholder stands for one non-empty segment. Other routes use
+    /// longest-prefix matching on whole path segments. The route that covers
+    /// most of the path wins; literal segments win over placeholders.
     ///
     /// Returns `Arc<ApiRoute>` — one atomic increment instead of cloning
     /// 7+ String fields per request. (CAB-1332)
@@ -194,9 +257,12 @@ impl RouteRegistry {
         let mut best_len = 0;
 
         for route in table.values() {
-            if route.path_prefix.len() > best_len && matches_prefix(path, &route.path_prefix) {
+            let len = route.matched_len(path);
+            // `{` sorts after the characters used in literal segments.
+            let wins_tie = |best: &Arc<ApiRoute>| route.path_prefix < best.path_prefix;
+            if len > best_len || (len > 0 && len == best_len && best.is_some_and(wins_tie)) {
                 best = Some(route);
-                best_len = route.path_prefix.len();
+                best_len = len;
             }
         }
 
@@ -305,6 +371,46 @@ mod tests {
         let found = reg.find_by_path("/apis/acme/payments");
         assert!(found.is_some());
         assert_eq!(found.unwrap().id, "r2");
+    }
+
+    #[test]
+    fn regression_contract_routes_match_declared_paths_only() {
+        let reg = RouteRegistry::new();
+        for path in [
+            "/orders",
+            "/orders/{id}",
+            "/orders/search",
+            "/orders/{id}/lines/{line}",
+            "/reports/{name}.csv",
+        ] {
+            let mut route = make_route(path, &format!("/apis/acme/shop{path}"));
+            route.contract_key = Some("acme:shop".into());
+            reg.upsert(route);
+        }
+        for (path, expected) in [
+            ("/orders", Some("/orders")),
+            ("/orders/42", Some("/orders/{id}")),
+            ("/orders/search", Some("/orders/search")),
+            ("/orders/42/lines/7", Some("/orders/{id}/lines/{line}")),
+            ("/reports/may.csv", Some("/reports/{name}.csv")),
+            ("", None),
+            ("/orders/", None),
+            ("/orders/42/", None),
+            ("/orders/42/lines", None),
+            ("/orders/42/lines/7/audit", None),
+            ("/orders/search/all", None),
+            ("/reports/.csv", None),
+            ("/reports/may.json", None),
+            ("/internal", None),
+        ] {
+            let found = reg.find_by_path(&format!("/apis/acme/shop{path}"));
+            assert_eq!(found.as_ref().map(|r| r.id.as_str()), expected, "{path}");
+        }
+        // A broader route published on purpose still serves its own prefix.
+        reg.upsert(make_route("broad", "/apis/acme"));
+        let id = |path| reg.find_by_path(path).unwrap().id.clone();
+        assert_eq!(id("/apis/acme/shop/orders/42"), "/orders/{id}");
+        assert_eq!(id("/apis/acme/shop/internal"), "broad");
     }
 
     #[test]

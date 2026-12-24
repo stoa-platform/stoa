@@ -3,10 +3,12 @@
 //! Transforms a UAC contract into REST routes registered in the RouteRegistry.
 //! Each endpoint in the contract becomes a proxied route with the path pattern:
 //! `/apis/{tenant_id}/{contract_name}{endpoint_path}`
+//!
+//! Only declared paths are served: the route registry matches the whole path.
 
 use std::sync::Arc;
 
-use crate::routes::{ApiRoute, PolicyEntry, PolicyRegistry, RouteRegistry};
+use crate::routes::{split_template, ApiRoute, PolicyEntry, PolicyRegistry, RouteRegistry};
 use crate::uac::schema::UacContractSpec;
 
 use super::{BindingOutput, ProtocolBinder};
@@ -61,12 +63,21 @@ impl RestBinder {
                     .clone()
                     .unwrap_or_else(|| format!("{}-{}", contract.name, i));
 
+                // The proxy appends the path from the first placeholder on, so drop
+                // the same template when the backend URL repeats it.
+                let (_, tail) = split_template(&endpoint.path);
+                let backend_url = endpoint
+                    .backend_url
+                    .strip_suffix(tail)
+                    .unwrap_or(&endpoint.backend_url)
+                    .to_string();
+
                 ApiRoute {
                     id: route_id,
                     name,
                     tenant_id: contract.tenant_id.clone(),
                     path_prefix,
-                    backend_url: endpoint.backend_url.clone(),
+                    backend_url,
                     methods: endpoint.methods.clone(),
                     spec_hash: contract
                         .spec_hash

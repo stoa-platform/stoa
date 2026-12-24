@@ -137,7 +137,8 @@ fn record_proxy_status(code: u16) {
 
 /// Dynamic proxy handler — catch-all fallback route.
 ///
-/// 1. Look up request path in RouteRegistry (longest prefix match)
+/// 1. Look up request path in RouteRegistry (declared path for a contract
+///    route, longest prefix match otherwise)
 /// 2. If found + activated: proxy to backend_url
 /// 3. If found but not activated: 503
 /// 4. If not found: 404
@@ -536,8 +537,8 @@ async fn proxy_route(
         None
     };
 
-    // Build target URL: replace path_prefix with backend
-    let remaining_path = path.strip_prefix(&route.path_prefix).unwrap_or("");
+    // Build target URL: replace the literal part of the route path with the backend
+    let remaining_path = path.strip_prefix(route.base_path()).unwrap_or("");
     let Some(target_url) =
         super::target_url::assemble(&selected_backend, remaining_path, request.uri().query())
     else {
@@ -2006,6 +2007,67 @@ mod tests {
                 let got = send("/apis/t/pay", "/v1", &format!("/apis/t/pay/{tail}")).await;
                 assert_eq!(got, (400, vec![]), "{tail}");
             }
+        }
+
+        #[tokio::test]
+        async fn regression_contract_serves_declared_paths_only() {
+            use crate::uac::binders::{rest::RestBinder, ProtocolBinder};
+
+            let backend = ping_backend().await;
+            let state = state_allowing(backend.uri());
+            let base = backend.uri();
+            let contract = serde_json::from_value(serde_json::json!({
+                "name": "shop", "tenant_id": "demo", "version": "1",
+                "status": "published", "public": true,
+                "endpoints": [
+                    {"path": "/orders", "methods": ["POST"],
+                     "backend_url": format!("{base}/v1/orders")},
+                    // The two backend URL styles in use: with and without the template.
+                    {"path": "/orders/{id}", "methods": ["GET"],
+                     "backend_url": format!("{base}/v1/orders")},
+                    {"path": "/orders/{id}/lines", "methods": ["GET"],
+                     "backend_url": format!("{base}/v1/orders/{{id}}/lines")}
+                ]
+            }))
+            .unwrap();
+            RestBinder::new(state.route_registry.clone())
+                .bind(&contract)
+                .await
+                .unwrap();
+
+            for (method, path, expected) in [
+                ("POST", "/orders", 200),
+                ("GET", "/orders/42?full=1", 200),
+                ("GET", "/orders/a%20b/lines", 200),
+                ("GET", "/orders/42/internal", 404),
+                ("GET", "/orders/42/lines/../../admin", 404),
+                ("GET", "/orders/42%2Finternal", 404),
+                ("POST", "/orders/", 404),
+                ("GET", "/admin", 404),
+                ("GET", "/orders/..", 400),
+                ("DELETE", "/orders/42", 405),
+            ] {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(format!("/apis/demo/shop{path}"))
+                    .body(Body::empty())
+                    .unwrap();
+                let response = dynamic_proxy(State(state.clone()), request).await;
+                assert_eq!(response.status().as_u16(), expected, "{method} {path}");
+            }
+            let received = backend.received_requests().await.unwrap();
+            let targets: Vec<_> = received
+                .iter()
+                .map(|r| &r.url[url::Position::BeforePath..])
+                .collect();
+            assert_eq!(
+                targets,
+                [
+                    "/v1/orders",
+                    "/v1/orders/42?full=1",
+                    "/v1/orders/a%20b/lines"
+                ]
+            );
         }
 
         #[tokio::test]

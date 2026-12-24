@@ -14,6 +14,7 @@
 
 import { apiService } from './api';
 import { path } from './http';
+import type { Schemas } from '@stoa/shared/api-types';
 import type {
   MCPTool,
   ListToolsResponse,
@@ -145,15 +146,11 @@ class MCPToolsService {
   // ==========================================================================
 
   /**
-   * Get usage summary for the current user.
-   * Endpoint: GET /v1/usage/me (from usage router)
+   * Get usage summary for the current user (today, this week and this month).
+   * Endpoint: GET /v1/usage/me
    */
-  async getMyUsage(params?: {
-    period?: 'day' | 'week' | 'month';
-    startDate?: string;
-    endDate?: string;
-  }): Promise<ToolUsageSummary> {
-    const { data } = await apiService.get('/v1/usage/me', { params });
+  async getMyUsage(): Promise<Schemas['UsageSummary']> {
+    const { data } = await apiService.get('/v1/usage/me');
     return data;
   }
 

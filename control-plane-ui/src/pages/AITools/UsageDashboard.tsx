@@ -1,60 +1,49 @@
 import { useState, useEffect } from 'react';
-import {
-  Activity,
-  TrendingUp,
-  Clock,
-  DollarSign,
-  AlertCircle,
-  Calendar,
-  BarChart3,
-} from 'lucide-react';
+import { Activity, TrendingUp, Clock, AlertCircle, Calendar, BarChart3 } from 'lucide-react';
 import { mcpGatewayService } from '../../services/mcpGatewayApi';
-import { UsageStatsCard } from '../../components/tools';
+import { UsageChart, UsageStatsCard } from '../../components/tools';
 import { CardSkeleton } from '@stoa/shared/components/Skeleton';
-import type { ToolUsageSummary } from '../../types';
+import type { Schemas } from '@stoa/shared/api-types';
 
-type PeriodType = 'day' | 'week' | 'month';
+type PeriodType = 'today' | 'this_week' | 'this_month';
+
+const PERIODS: { value: PeriodType; label: string }[] = [
+  { value: 'today', label: 'Today' },
+  { value: 'this_week', label: 'Last 7 days' },
+  { value: 'this_month', label: 'Last 30 days' },
+];
 
 export function UsageDashboard() {
-  // State
-  const [usage, setUsage] = useState<ToolUsageSummary | null>(null);
+  const [usage, setUsage] = useState<Schemas['UsageSummary'] | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [period, setPeriod] = useState<PeriodType>('week');
+  const [failed, setFailed] = useState(false);
+  const [period, setPeriod] = useState<PeriodType>('this_week');
 
-  // Load data
   useEffect(() => {
-    async function loadUsage() {
-      setLoading(true);
-      setError(null);
-
-      try {
-        setUsage(await mcpGatewayService.getMyUsage({ period }));
-      } catch (err) {
+    let cancelled = false;
+    mcpGatewayService
+      .getMyUsage()
+      .then((summary) => {
+        if (!cancelled) setUsage(summary);
+      })
+      .catch(() => {
         console.error('Failed to load usage');
-        setError(err instanceof Error ? err.message : 'Failed to load usage data');
-      }
-      setLoading(false);
-    }
-
-    loadUsage();
-  }, [period]);
-
-  const periodOptions: { value: PeriodType; label: string }[] = [
-    { value: 'day', label: 'Last 24 hours' },
-    { value: 'week', label: 'Last 7 days' },
-    { value: 'month', label: 'Last 30 days' },
-  ];
+        if (!cancelled) setFailed(true);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   if (loading) {
     return (
       <div className="space-y-6">
-        <div className="flex items-center justify-between">
-          <div className="h-8 w-48 bg-neutral-200 rounded animate-pulse" />
-          <div className="h-10 w-36 bg-neutral-200 rounded animate-pulse" />
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          {[1, 2, 3, 4].map((i) => (
+        <div className="h-8 w-48 bg-neutral-200 rounded animate-pulse" />
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {[1, 2, 3].map((i) => (
             <CardSkeleton key={i} className="h-24" />
           ))}
         </div>
@@ -63,6 +52,11 @@ export function UsageDashboard() {
     );
   }
 
+  const stats = usage?.[period];
+  const hasCalls = stats !== undefined && stats.total_calls > 0;
+  const dailyCalls = usage?.daily_calls ?? [];
+  const topTools = usage?.top_tools ?? [];
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -70,7 +64,7 @@ export function UsageDashboard() {
         <div>
           <h1 className="text-2xl font-bold text-neutral-900 dark:text-white">Usage Dashboard</h1>
           <p className="text-sm text-neutral-500 dark:text-neutral-400 mt-1">
-            Monitor your AI tool usage and costs
+            Monitor your AI tool usage
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -83,7 +77,7 @@ export function UsageDashboard() {
               onChange={(e) => setPeriod(e.target.value as PeriodType)}
               className="border border-neutral-300 dark:border-neutral-600 rounded-lg px-3 py-2 text-sm bg-white dark:bg-neutral-700 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
-              {periodOptions.map((opt) => (
+              {PERIODS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   {opt.label}
                 </option>
@@ -94,53 +88,58 @@ export function UsageDashboard() {
       </div>
 
       {/* Error */}
-      {error && (
-        <div className="flex items-center gap-2 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg text-red-700 dark:text-red-400">
+      {failed && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg text-red-700 dark:text-red-400"
+        >
           <AlertCircle className="h-5 w-5 flex-shrink-0" />
-          <span className="text-sm">{error}</span>
+          <span className="text-sm">Usage data is unavailable. Try again later.</span>
         </div>
       )}
 
-      {usage ? (
+      {stats ? (
         <>
           {/* Stats Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             <UsageStatsCard
               title="Total Calls"
-              value={usage.totalCalls.toLocaleString()}
-              subtitle={`${usage.period}`}
+              value={stats.total_calls.toLocaleString()}
+              subtitle={PERIODS.find((option) => option.value === period)?.label}
               icon={<Activity className="h-5 w-5" />}
               color="blue"
             />
             <UsageStatsCard
               title="Success Rate"
-              value={`${(usage.successRate * 100).toFixed(1)}%`}
+              value={hasCalls ? `${stats.success_rate.toFixed(1)}%` : '—'}
               subtitle="Successful invocations"
               icon={<TrendingUp className="h-5 w-5" />}
               color="green"
             />
             <UsageStatsCard
               title="Avg Latency"
-              value={`${usage.avgLatencyMs.toFixed(0)}ms`}
+              value={hasCalls ? `${stats.avg_latency_ms}ms` : '—'}
               subtitle="Response time"
               icon={<Clock className="h-5 w-5" />}
               color="orange"
             />
-            <UsageStatsCard
-              title="Total Cost"
-              value={`$${usage.totalCostUnits.toFixed(4)}`}
-              subtitle="Cost units"
-              icon={<DollarSign className="h-5 w-5" />}
-              color="purple"
-            />
           </div>
 
+          {dailyCalls.length > 0 && (
+            <UsageChart
+              data={dailyCalls.map(({ date, calls }) => ({ timestamp: date, calls }))}
+              metric="calls"
+              title="API Calls (last 7 days)"
+              height={200}
+            />
+          )}
+
           {/* Tool Breakdown */}
-          {usage.toolBreakdown && usage.toolBreakdown.length > 0 && (
+          {topTools.length > 0 && (
             <div className="bg-white dark:bg-neutral-800 rounded-lg border border-neutral-200 dark:border-neutral-700">
               <div className="px-6 py-4 border-b border-neutral-200 dark:border-neutral-700">
                 <h3 className="text-lg font-medium text-neutral-900 dark:text-white">
-                  Usage by Tool
+                  Most used tools (last 30 days)
                 </h3>
               </div>
               <div className="overflow-x-auto">
@@ -154,42 +153,30 @@ export function UsageDashboard() {
                         Calls
                       </th>
                       <th className="px-6 py-3 text-right text-xs font-medium text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
-                        Success
-                      </th>
-                      <th className="px-6 py-3 text-right text-xs font-medium text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
-                        Errors
+                        Success Rate
                       </th>
                       <th className="px-6 py-3 text-right text-xs font-medium text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
                         Avg Latency
                       </th>
-                      <th className="px-6 py-3 text-right text-xs font-medium text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
-                        Cost
-                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-200 dark:divide-neutral-700">
-                    {usage.toolBreakdown.map((tool) => (
+                    {topTools.map((tool) => (
                       <tr
-                        key={tool.toolName}
+                        key={tool.tool_id}
                         className="hover:bg-neutral-50 dark:hover:bg-neutral-700"
                       >
                         <td className="px-6 py-4 text-sm font-medium text-neutral-900 dark:text-white">
-                          {tool.toolName}
+                          {tool.tool_name}
                         </td>
                         <td className="px-6 py-4 text-sm text-neutral-600 dark:text-neutral-300 text-right">
-                          {tool.totalCalls.toLocaleString()}
-                        </td>
-                        <td className="px-6 py-4 text-sm text-green-600 text-right">
-                          {tool.successCount.toLocaleString()}
-                        </td>
-                        <td className="px-6 py-4 text-sm text-red-600 text-right">
-                          {tool.errorCount.toLocaleString()}
+                          {tool.call_count.toLocaleString()}
                         </td>
                         <td className="px-6 py-4 text-sm text-neutral-600 dark:text-neutral-300 text-right">
-                          {tool.avgLatencyMs.toFixed(0)}ms
+                          {tool.call_count > 0 ? `${tool.success_rate.toFixed(1)}%` : '—'}
                         </td>
-                        <td className="px-6 py-4 text-sm text-purple-600 text-right">
-                          ${tool.totalCostUnits.toFixed(4)}
+                        <td className="px-6 py-4 text-sm text-neutral-600 dark:text-neutral-300 text-right">
+                          {tool.call_count > 0 ? `${tool.avg_latency_ms}ms` : '—'}
                         </td>
                       </tr>
                     ))}
@@ -198,14 +185,8 @@ export function UsageDashboard() {
               </div>
             </div>
           )}
-
-          {/* Period Info */}
-          <div className="text-sm text-neutral-500 dark:text-neutral-400 text-center">
-            Showing data from {new Date(usage.startDate).toLocaleDateString()} to{' '}
-            {new Date(usage.endDate).toLocaleDateString()}
-          </div>
         </>
-      ) : (
+      ) : failed ? null : (
         <div className="text-center py-12 bg-white dark:bg-neutral-800 rounded-lg border border-neutral-200 dark:border-neutral-700">
           <BarChart3 className="h-12 w-12 text-neutral-300 dark:text-neutral-600 mx-auto mb-4" />
           <h3 className="text-lg font-medium text-neutral-900 dark:text-white mb-2">

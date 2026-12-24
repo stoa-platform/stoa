@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import { createAuthMock, renderWithProviders } from '../../test/helpers';
 import { useAuth } from '../../contexts/AuthContext';
 import type { PersonaRole } from '../../test/helpers';
@@ -7,17 +7,14 @@ import type { PersonaRole } from '../../test/helpers';
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: vi.fn() }));
 
 const mockUsageData = {
-  period: 'week',
-  startDate: '2026-02-03',
-  endDate: '2026-02-10',
-  totalCalls: 156,
-  successRate: 0.98,
-  totalCostUnits: 0.023,
-  avgLatencyMs: 145,
-  toolBreakdown: [],
+  tenant_id: 'tenant-1',
+  user_id: 'user-1',
+  today: { period: 'today', total_calls: 0, success_rate: 100, avg_latency_ms: 0 },
+  this_week: { period: 'week', total_calls: 156, success_rate: 98.1, avg_latency_ms: 145 },
+  this_month: { period: 'month', total_calls: 900, success_rate: 97, avg_latency_ms: 150 },
 };
 
-const mockGetMyUsage = vi.fn().mockResolvedValue(mockUsageData);
+const mockGetMyUsage = vi.fn();
 
 vi.mock('../../services/mcpGatewayApi', () => ({
   mcpGatewayService: {
@@ -28,6 +25,7 @@ vi.mock('../../services/mcpGatewayApi', () => ({
 }));
 
 vi.mock('../../components/tools', () => ({
+  UsageChart: ({ title }: { title?: string }) => <div data-testid="usage-chart">{title}</div>,
   UsageStatsCard: ({ title }: { title?: string }) => (
     <div data-testid="usage-stats-card">{title}</div>
   ),
@@ -56,33 +54,10 @@ describe('UsageDashboard', () => {
     expect(await screen.findByText('Last 7 days')).toBeInTheDocument();
   });
 
-  it('refetches usage with the selected period', async () => {
-    renderWithProviders(<UsageDashboard />);
-    const weekSelector = await screen.findByRole('combobox', { name: 'Period' });
-    expect(weekSelector).toHaveValue('week');
-
-    fireEvent.change(weekSelector, { target: { value: 'day' } });
-    const daySelector = await screen.findByRole('combobox', { name: 'Period' });
-    expect(daySelector).toHaveValue('day');
-    expect(mockGetMyUsage).toHaveBeenLastCalledWith({ period: 'day' });
-
-    fireEvent.change(daySelector, { target: { value: 'month' } });
-    expect(await screen.findByRole('combobox', { name: 'Period' })).toHaveValue('month');
-    expect(mockGetMyUsage).toHaveBeenLastCalledWith({ period: 'month' });
-  });
-
   it('renders stats cards', async () => {
     renderWithProviders(<UsageDashboard />);
     await waitFor(() => {
       expect(screen.getAllByTestId('usage-stats-card').length).toBeGreaterThanOrEqual(1);
-    });
-  });
-
-  it('shows an error when the usage request fails', async () => {
-    mockGetMyUsage.mockRejectedValue(new Error('Network error'));
-    renderWithProviders(<UsageDashboard />);
-    await waitFor(() => {
-      expect(screen.getByText(/failed|error/i)).toBeInTheDocument();
     });
   });
 

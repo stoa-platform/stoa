@@ -16,7 +16,7 @@ from ..repositories.subscription import SubscriptionRepository
 from ..repositories.tenant import TenantRepository
 from ..schemas.pagination import PaginatedResponse
 from ..services.api_key import APIKeyService
-from ..services.keycloak_service import client_belongs_to_tenant, keycloak_service
+from ..services.keycloak_service import client_belongs_to_tenant, is_personal_service_account, keycloak_service
 
 logger = logging.getLogger(__name__)
 
@@ -115,10 +115,16 @@ def _kc_client_to_response(client: dict, tenant_id: str) -> AdminApplicationResp
     )
 
 
+async def _list_tenant_applications(tenant_id: str) -> list[dict]:
+    """List the KC clients of a tenant, without the personal service accounts of its users."""
+    clients = await keycloak_service.get_clients(tenant_id)
+    return [c for c in clients if not is_personal_service_account(c)]
+
+
 async def _get_tenant_client(app_id: str, tenant_id: str) -> dict:
     """Get a KC client by UUID, verify tenant ownership, or raise 404."""
     client = await keycloak_service.get_client_by_id(app_id)
-    if not client or not client_belongs_to_tenant(client, tenant_id):
+    if not client or not client_belongs_to_tenant(client, tenant_id) or is_personal_service_account(client):
         raise HTTPException(status_code=404, detail="Application not found")
     return client
 
@@ -132,7 +138,7 @@ async def list_applications(
     user: User = Depends(get_current_user),
 ):
     """List all applications for a tenant (paginated)."""
-    clients = await keycloak_service.get_clients(tenant_id)
+    clients = await _list_tenant_applications(tenant_id)
     items = [_kc_client_to_response(c, tenant_id) for c in clients]
     total = len(items)
     start = (page - 1) * page_size
@@ -169,7 +175,7 @@ async def create_application(
     tenant = await repo.get_by_id(tenant_id)
     if tenant:
         _, max_apps = get_tenant_limits(tenant)
-        current_apps = await keycloak_service.get_clients(tenant_id)
+        current_apps = await _list_tenant_applications(tenant_id)
         if len(current_apps) >= max_apps:
             raise HTTPException(status_code=429, detail=f"Application limit reached ({max_apps})")
 

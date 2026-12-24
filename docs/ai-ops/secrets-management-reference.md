@@ -68,6 +68,9 @@ the Keychain item or token file above.
 | `stoa/k8s/anthropic` | `anthropic-api-key` | control-plane-api | ANTHROPIC_API_KEY |
 | `stoa/dev/env` | `postgresql-credentials` | control-plane-api | DEV_PG_* (5 keys) |
 
+control-plane-api also reads `OPERATOR_API_KEYS`, the comma-separated keys accepted in
+`X-Operator-Key`. Use keys distinct from `GATEWAY_API_KEYS`; see `docs/admin/configuration.md`.
+
 ## GitHub Actions Secrets
 
 | Secret | Used By | Purpose |

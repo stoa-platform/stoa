@@ -83,16 +83,8 @@ export interface MCPPropertySchema {
 
 // MCP Tool invocation result
 export interface MCPToolInvocation {
-  toolName: string;
-  status: 'success' | 'error';
-  result?: unknown;
-  error?: {
-    code: string;
-    message: string;
-    details?: unknown;
-  };
-  executionTimeMs: number;
-  timestamp: string;
+  content: { type: 'text'; text: string }[];
+  isError?: boolean;
 }
 
 // MCP Server Info

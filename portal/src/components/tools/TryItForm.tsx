@@ -34,6 +34,7 @@ import {
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
 import type { MCPInputSchema, MCPPropertySchema } from '../../types';
+import { UnsupportedRuleError, validateWithoutEval } from './validateWithoutEval';
 
 const INVOKE_TIMEOUT_MS = 30_000;
 const MAX_RESPONSE_CHARS = 100_000;
@@ -386,7 +387,12 @@ function FormField({ name, property, value, onChange, isRequired, error }: FormF
   );
 }
 
-export function TryItForm({
+// One instance per tool: changing tool stops the running invocation and drops its form and response
+export function TryItForm(props: TryItFormProps) {
+  return <ToolForm key={props.toolName} {...props} />;
+}
+
+function ToolForm({
   schema,
   toolName,
   onInvoke,
@@ -401,6 +407,7 @@ export function TryItForm({
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const [invoking, setInvoking] = useState(false);
+  const copyAttempt = useRef(0);
   const stopInvocation = useRef<((reason?: string) => void) | null>(null);
   const isLoading = isLoadingProp || invoking;
 
@@ -468,9 +475,10 @@ export function TryItForm({
     e.preventDefault();
     setError(null);
     setResponse(null);
+    resetCopy();
 
     // Filter out empty values
-    const cleanedData = Object.fromEntries(
+    let cleanedData = Object.fromEntries(
       Object.entries(formData).filter(([, v]) => v !== undefined && v !== '')
     );
 
@@ -497,16 +505,21 @@ export function TryItForm({
           setError('This tool cannot be tested: its input schema is invalid.');
           return;
         }
-        // The page CSP forbids the code ajv generates: use the basic checks, the server has the rest
-        const basic = Object.entries(properties)
-          .map(([name, property]) => [
-            name,
-            validateField(cleanedData[name], property, requiredFields.includes(name)),
-          ])
-          .filter(([, message]) => message);
-        if (basic.length > 0) {
-          setFieldErrors(Object.fromEntries(basic));
-          setError('Validation failed — check highlighted fields above');
+        // The page CSP forbids the code ajv generates
+        try {
+          const result = validateWithoutEval(schema, cleanedData, ajv.formats);
+          if (!result.valid) {
+            setFieldErrors(result.fieldErrors);
+            setError('Validation failed — check highlighted fields above');
+            return;
+          }
+          cleanedData = result.data;
+        } catch (schemaError) {
+          setError(
+            schemaError instanceof UnsupportedRuleError
+              ? `This tool cannot be tested here: its input schema uses the unsupported rule "${schemaError.message}".`
+              : 'This tool cannot be tested: its input schema is invalid.'
+          );
           return;
         }
         valid = true;
@@ -532,16 +545,26 @@ export function TryItForm({
     await invoke(cleanedData);
   };
 
+  // Also makes any copy still in progress stale, so it cannot report on a later response
+  const resetCopy = () => {
+    copyAttempt.current += 1;
+    setCopied(false);
+    setCopyFailed(false);
+  };
+
   const handleCopyResponse = async () => {
     if (response === null || response === undefined) return;
+    resetCopy();
+    const attempt = copyAttempt.current;
+    const isCurrent = () => attempt === copyAttempt.current;
     try {
       await navigator.clipboard.writeText(JSON.stringify(response, null, 2));
-      setCopyFailed(false);
+      if (!isCurrent()) return;
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setTimeout(() => isCurrent() && setCopied(false), 2000);
     } catch {
       console.error('Failed to copy');
-      setCopyFailed(true);
+      if (isCurrent()) setCopyFailed(true);
     }
   };
 
@@ -550,6 +573,7 @@ export function TryItForm({
     setFieldErrors({});
     setResponse(null);
     setError(null);
+    resetCopy();
   };
 
   const responseText = JSON.stringify(response, null, 2) ?? '';
@@ -662,11 +686,21 @@ export function TryItForm({
           {showResponse && (
             <div className="relative">
               {(truncated || copyFailed) && (
-                <p role="status" className="px-4 py-2 text-sm text-amber-700 dark:text-amber-400">
-                  {copyFailed
-                    ? 'Could not copy the response. Select the text and copy it manually.'
-                    : 'Only the first 100,000 characters are shown. Copy gives the full response.'}
-                </p>
+                <div role="status" className="px-4 py-2 text-sm text-amber-700 dark:text-amber-400">
+                  {truncated && (
+                    <p>
+                      Only the first 100,000 characters are shown.
+                      {!copyFailed && ' Copy gives the full response.'}
+                    </p>
+                  )}
+                  {copyFailed && (
+                    <p>
+                      {truncated
+                        ? 'Could not copy the response. Only the part shown can be copied manually.'
+                        : 'Could not copy the response. Select the text and copy it manually.'}
+                    </p>
+                  )}
+                </div>
               )}
               <pre className="p-4 bg-neutral-900 text-neutral-100 text-sm font-mono overflow-x-auto max-h-96">
                 {truncated ? responseText.slice(0, MAX_RESPONSE_CHARS) : responseText}

@@ -853,7 +853,9 @@ struct ToolDecision<'a> {
     state: &'a AppState,
     auth: &'a AuthContext,
     request: &'a ToolsCallRequest,
+    request_id: &'a str,
     policy_version: Option<u64>,
+    approval_gated: bool,
 }
 
 #[derive(Serialize)]
@@ -888,10 +890,11 @@ impl ToolDecision<'_> {
         use crate::audit::decision_journal::{args_sha256, DecisionRecord};
         use crate::audit::AuditDecision;
 
-        let Some(journal) = &self.state.decision_journal else {
-            return Ok(None);
-        };
         let decision_id = uuid::Uuid::new_v4();
+        let forwarded = self.forward(decision_id, reason).await?;
+        let Some(journal) = &self.state.decision_journal else {
+            return Ok(forwarded.then_some(DecisionMeta { decision_id }));
+        };
         let auth = self.auth;
         journal
             .append(DecisionRecord {
@@ -919,6 +922,59 @@ impl ToolDecision<'_> {
             })
             .await?;
         Ok(Some(DecisionMeta { decision_id }))
+    }
+
+    /// Queue denials and approval-gated calls for the Control Plane audit log (ADR-070).
+    async fn forward(&self, id: uuid::Uuid, reason: Option<&str>) -> std::io::Result<bool> {
+        use crate::audit::{emitter::declare_gap, AuditDecision, AuditEvent};
+
+        let Some(forwarder) = &self.state.audit_forwarder else {
+            return Ok(false);
+        };
+        if reason.is_none() && !self.approval_gated {
+            return Ok(false);
+        }
+        let auth = self.auth;
+        let permissions = self.state.tool_permissions.as_ref();
+        let Some(tenant_id) = permissions.and_then(|p| p.tenant_uuid(&auth.tenant_id)) else {
+            declare_gap("tenant_unverified", &format!("decision {id}"));
+            // The call is already denied; an allowed one must not run without its record.
+            return match reason {
+                Some(_) => Ok(false),
+                None => Err(std::io::Error::other("tenant has no verified identity")),
+            };
+        };
+        // Callers choose these values. Keep what the audit table can store.
+        let clean =
+            |text: &str| -> String { text.chars().filter(|c| !c.is_control()).take(255).collect() };
+        let event = AuditEvent {
+            idempotency_key: id,
+            source: "stoa-gateway".into(),
+            event_type: "TOOL_CALL_DECISION".into(),
+            decision: match reason {
+                Some(_) => AuditDecision::Deny,
+                None => AuditDecision::Allow,
+            },
+            reason: reason.unwrap_or("approved").into(),
+            tenant_id,
+            actor_id: auth.user_id.as_deref().and_then(|user| user.parse().ok()),
+            session_id: None,
+            resource_type: "mcp_tool".into(),
+            resource_id: clean(&self.request.name),
+            tool_call_id: id,
+            approval_id: None,
+            policy_version: self.policy_version.map(|version| version.to_string()),
+            correlation_id: self.request_id.parse().unwrap_or(id),
+            occurred_at: chrono::Utc::now(),
+            details: serde_json::json!({
+                "client": clean(&auth.consumer_id),
+                "user": auth.user_id.as_deref().map(clean),
+                "request_id": clean(self.request_id),
+                "approval_gated": self.approval_gated,
+            }),
+        };
+        forwarder.record(event).await?;
+        Ok(true)
     }
 
     async fn deny(
@@ -1058,7 +1114,9 @@ async fn mcp_tools_call_inner(
         state: &state,
         auth: &auth,
         request: &request,
+        request_id: &request_id,
         policy_version: None,
+        approval_gated: false,
     };
     let t_auth = start.elapsed();
     let deployment_mode = state.config.gateway_mode.to_string();
@@ -1644,6 +1702,7 @@ async fn mcp_tools_call_inner(
 
     let mut approval = None;
     if tool.requires_human_approval() {
+        decision.approval_gated = true;
         approval = elicitation::request_approval(
             &state,
             &headers,

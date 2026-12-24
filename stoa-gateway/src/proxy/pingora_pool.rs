@@ -20,9 +20,12 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use pingora_core::connectors::http::Connector as HttpConnector;
 use pingora_core::upstreams::peer::HttpPeer;
+use pingora_core::ErrorType;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, error, info};
+
+use super::dynamic::{UPSTREAM_CONNECT_TIMEOUT, UPSTREAM_REQUEST_TIMEOUT};
 
 /// Shared Pingora connection pool.
 ///
@@ -44,8 +47,27 @@ impl PingoraPool {
 
     /// Send an HTTP request through the Pingora connection pool.
     ///
-    /// Returns an axum Response, or an error status on failure.
+    /// Returns an axum Response, or an error status on failure. The response body
+    /// is buffered, so the total bound also applies to upstreams that stream it.
     pub async fn send_request(
+        &self,
+        url: String,
+        method: Method,
+        headers: HeaderMap,
+        body: Option<Bytes>,
+    ) -> Response {
+        let exchange = self.exchange(url, method.clone(), headers, body);
+        // On expiry the session is dropped, which closes its connection instead of pooling it.
+        match tokio::time::timeout(UPSTREAM_REQUEST_TIMEOUT, exchange).await {
+            Ok(response) => response,
+            Err(_) => {
+                error!(%method, status = 504, "Pingora pool: upstream request timed out");
+                (StatusCode::GATEWAY_TIMEOUT, "Gateway timeout").into_response()
+            }
+        }
+    }
+
+    async fn exchange(
         &self,
         url: String,
         method: Method,
@@ -65,13 +87,18 @@ impl PingoraPool {
         let (mut session, reused) = match self.connector.get_http_session(&peer).await {
             Ok(s) => s,
             Err(e) => {
+                let (status, message) = if *e.etype() == ErrorType::ConnectTimedout {
+                    (StatusCode::GATEWAY_TIMEOUT, "Gateway timeout")
+                } else {
+                    (StatusCode::BAD_GATEWAY, "Failed to connect to upstream")
+                };
                 error!(
                     %method,
-                    status = 502,
+                    status = status.as_u16(),
                     error = e.reason_str(),
                     "Pingora pool: failed to get HTTP session"
                 );
-                return (StatusCode::BAD_GATEWAY, "Failed to connect to upstream").into_response();
+                return (status, message).into_response();
             }
         };
 
@@ -234,7 +261,10 @@ fn parse_peer_parts(url: &str) -> Option<(String, bool, String)> {
 /// Parse a URL into a Pingora HttpPeer.
 fn parse_peer(url: &str) -> Option<HttpPeer> {
     let (addr, tls, sni) = parse_peer_parts(url)?;
-    Some(HttpPeer::new(addr, tls, sni))
+    let mut peer = HttpPeer::new(addr, tls, sni);
+    // Covers TCP and TLS together, like reqwest's connect timeout.
+    peer.options.total_connection_timeout = Some(UPSTREAM_CONNECT_TIMEOUT);
+    Some(peer)
 }
 
 /// Extract the path component from a URL.
@@ -281,6 +311,37 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), 16).await;
         assert_eq!(body.unwrap().as_ref(), b"ok");
+    }
+
+    /// An upstream that goes silent, before its response or halfway through the
+    /// body, must yield a 504 after 30 s: not a hang, not a truncated 200.
+    #[tokio::test]
+    async fn regression_stalled_upstream_returns_504_after_30s() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for sent in ["", "HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\nhalf"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/", listener.local_addr().unwrap());
+            let request = tokio::spawn(async move {
+                PingoraPool::new()
+                    .send_request(url, Method::GET, HeaderMap::new(), None)
+                    .await
+            });
+            let (mut upstream, _) = listener.accept().await.unwrap();
+            assert!(upstream.read(&mut [0; 1024]).await.unwrap() > 0);
+            upstream.write_all(sent.as_bytes()).await.unwrap();
+
+            // The request is in flight. From here an idle runtime skips to its next timer.
+            tokio::time::pause();
+            let paused_at = tokio::time::Instant::now();
+            let response = tokio::time::timeout(Duration::from_secs(120), request)
+                .await
+                .unwrap_or_else(|_| panic!("still pending after 120 s, upstream sent {sent:?}"))
+                .unwrap();
+            let waited = paused_at.elapsed().as_secs();
+            tokio::time::resume();
+            assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT, "{sent:?}");
+            assert!((25..=30).contains(&waited), "{waited} s, {sent:?}");
+        }
     }
 
     #[test]

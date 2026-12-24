@@ -69,6 +69,11 @@ thread_local! {
 
 use crate::routes::registry::UpstreamHttpVersion;
 
+/// Bounds on every upstream exchange, shared by the reqwest clients and the Pingora pool.
+pub(super) const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Covers the whole exchange, from the connection to the last byte of the body.
+pub(super) const UPSTREAM_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Per-HTTP-version proxy clients (CAB-1832).
 ///
 /// Three clients cover all upstream scenarios without per-upstream overhead:
@@ -86,8 +91,8 @@ impl ProxyClients {
         let base = || {
             tls.builder()
                 .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(30))
-                .connect_timeout(Duration::from_secs(5))
+                .timeout(UPSTREAM_REQUEST_TIMEOUT)
+                .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
                 .pool_max_idle_per_host(256)
                 .pool_idle_timeout(Duration::from_secs(90))
                 .tcp_keepalive(Duration::from_secs(60))

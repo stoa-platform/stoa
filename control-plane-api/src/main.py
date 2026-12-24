@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from slowapi.errors import RateLimitExceeded
 from starlette.responses import Response
 
+from .auth.internal_hmac import ensure_internal_audit_hmac_secret
 from .config import settings
 from .consumers.deployment_consumer import deployment_consumer
 from .consumers.promotion_deploy_consumer import promotion_deploy_consumer
@@ -207,6 +208,7 @@ async def lifespan(app: FastAPI):
     )
     # Refuses to start only when BACKEND_ENCRYPTION_KEY_REQUIRED is set.
     ensure_backend_encryption_key()
+    ensure_internal_audit_hmac_secret()
     if not settings.audit_demo_fallback_enabled:
         logger.info(
             "Audit demo fallback disabled",
@@ -254,8 +256,10 @@ async def lifespan(app: FastAPI):
 
     # Initialize OpenSearch (CAB-307)
     try:
-        await setup_opensearch(app)
-        logger.info("OpenSearch connected")
+        if await setup_opensearch(app):
+            logger.info("OpenSearch connected")
+        else:
+            logger.warning("OpenSearch not connected; the PostgreSQL audit trail does not depend on it")
     except Exception as e:
         logger.warning("Failed to connect OpenSearch", error=str(e))
 
@@ -793,7 +797,7 @@ if settings.LOG_HTTP_MIDDLEWARE_ENABLED:
 # Must be added before app startup, connects to storage in lifespan
 add_error_snapshot_middleware(app)
 
-# Audit middleware (CAB-307) - registered at init, lazy-connects to OpenSearch at request time
+# Audit middleware (CAB-307) - mutations go to PostgreSQL; OpenSearch is best-effort, looked up at request time
 app.add_middleware(AuditMiddleware)
 
 # Security headers (CAB-2587). Added last so this is the outermost user

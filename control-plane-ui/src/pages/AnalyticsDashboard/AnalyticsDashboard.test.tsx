@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 import { AnalyticsDashboard } from './AnalyticsDashboard';
 import { createAuthMock } from '../../test/helpers';
 import { useAuth } from '../../contexts/AuthContext';
+import { apiService } from '../../services/api';
 import type { PersonaRole } from '../../test/helpers';
 
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: vi.fn() }));
@@ -171,6 +172,24 @@ describe('AnalyticsDashboard', () => {
       expect(screen.getByText('No usage data')).toBeInTheDocument();
       expect(screen.getByText('No errors')).toBeInTheDocument();
     });
+  });
+
+  it('regression: replaces an older ranking when tool usage becomes unavailable', async () => {
+    vi.mocked(apiService.getTopAPIs)
+      .mockResolvedValueOnce([{ tool_name: 'orders', display_name: 'Orders', calls: 7 }])
+      .mockRejectedValueOnce(new Error('503'))
+      .mockResolvedValueOnce([]);
+    render(<AnalyticsDashboard />);
+    expect(await screen.findByText('Orders')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Refresh'));
+    expect(await screen.findByText('Tool usage is unavailable')).toBeInTheDocument();
+    expect(screen.queryByText('Orders')).not.toBeInTheDocument();
+    expect(screen.queryByText('No usage data')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Refresh'));
+    expect(await screen.findByText('No usage data')).toBeInTheDocument();
+    expect(screen.queryByText('Tool usage is unavailable')).not.toBeInTheDocument();
   });
 
   it('shows all time range options', () => {

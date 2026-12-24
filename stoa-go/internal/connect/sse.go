@@ -3,9 +3,11 @@ package connect
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -94,6 +96,9 @@ func (a *Agent) newSSEDispatcher(adapter adapters.GatewayAdapter, adminURL strin
 	})
 	if _, ok := adapter.(*adapters.EnvoyAdapter); ok {
 		d.Register("sync-policy", func(ctx context.Context, _ []byte) { a.RunSync(ctx, adapter, adminURL) })
+	}
+	switch adapter.(type) {
+	case *adapters.EnvoyAdapter, *adapters.KongAdapter:
 		d.Register("undeploy", func(ctx context.Context, data []byte) { a.handleSyncDeployment(ctx, adapter, adminURL, data) })
 	}
 	d.Register("heartbeat", func(ctx context.Context, data []byte) {
@@ -124,6 +129,11 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 	if event.GatewayInstanceID != "" && event.GatewayInstanceID != a.state.GatewayID() {
 		return
 	}
+	if _, ok := adapter.(*adapters.KongAdapter); ok && event.GatewayInstanceID == "" {
+		log.Printf("sse-stream: refused deployment %s: it does not name its gateway", event.DeploymentID)
+		span.SetStatus(codes.Error, "deployment without a gateway")
+		return
+	}
 	log.Printf("sse-stream: received deployment %s (status=%s)", event.DeploymentID, event.SyncStatus)
 
 	var route adapters.Route
@@ -152,6 +162,7 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 	}
 	route.DeploymentID = event.DeploymentID
 	route.Generation = event.Generation
+	route.GatewayInstanceID = event.GatewayInstanceID
 	if route.APICatalogID == "" {
 		route.APICatalogID = event.APICatalogID
 	}
@@ -168,9 +179,27 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 		syncErr = err
 		results = routeSyncResults([]adapters.Route{route}, outcome, err)
 	} else {
-		results, syncErr = syncer.Sync(ctx, adminURL, []adapters.Route{route})
+		batch := []adapters.Route{route}
+		if _, ok := adapter.(*adapters.KongAdapter); ok {
+			switch {
+			case route.Removing:
+				batch, syncErr = a.reconcileRemoval(ctx, event.APICatalogID, route)
+			case !statesActivation(event.DesiredState):
+				syncErr = errors.New("the deployment does not tell whether the route is active")
+			case !route.Activated:
+				syncErr = a.confirmDeactivation(ctx, event.APICatalogID, route)
+			}
+		}
+		if syncErr != nil {
+			results = routeSyncResults([]adapters.Route{route}, adapters.SyncResult{}, syncErr)
+		} else {
+			results, syncErr = syncer.Sync(ctx, adminURL, batch)
+		}
 	}
 
+	if syncErr == nil && slices.ContainsFunc(results, func(r SyncedRouteResult) bool { return r.Status == "failed" }) {
+		syncErr = errors.New("the gateway refused a route") // the details are acknowledged
+	}
 	if syncErr != nil {
 		span.RecordError(syncErr)
 		span.SetStatus(codes.Error, "sync failed")

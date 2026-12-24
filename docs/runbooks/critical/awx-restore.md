@@ -239,6 +239,5 @@ If restore fails, revert to pre-restore backup:
 
 ## Related Runbooks
 
-- [Vault Restore](vault-restore.md)
 - [Database Connection Issues](database-connection.md)
 - [AWX Unreachable](../medium/awx-unreachable.md)

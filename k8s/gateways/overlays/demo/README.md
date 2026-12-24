@@ -19,7 +19,9 @@ The Job upserts two stable route IDs through the namespace-only admin Service.
 The bootstrap sidecar repeats the same idempotent upserts, including after a
 process/container restart; readiness checks the actual registry. This avoids a
 cluster API token or a controller that recreates Jobs. Replay the Job explicitly
-by deleting it and reapplying the overlay. Admin has no public Service port or
+by deleting it and reapplying the overlay. Both routes are declared `public`:
+Ingress authenticates the caller and the edge drops its credentials, so the
+gateway only sees anonymous calls. Admin has no public Service port or
 Ingress rule. Echo only returns explicit fields; weather is static and fictional.
 No user-supplied URL is fetched. Images are pinned; there is one gateway replica
 so the shared key bucket cannot be multiplied by scaling. Public health shares
@@ -61,7 +63,12 @@ client burst cannot withdraw the endpoint.
    do not put it in command arguments, logs, shell tracing, or evidence files.
 4. Before DevOps publishes DNS/tunnel, run the four proofs below. Remove temporary
    secret files securely under the operator's normal secret-handling procedure.
-5. Roll back using `kubectl delete namespace demo`. DevOps separately removes any
+5. To upgrade the gateway, change its digest in `workloads.yaml` and repeat the
+   route checks below: readiness covers route registration, not the answers of
+   the routes. Delete the `demo-bootstrap` Job before applying, because its Pod
+   template is immutable and changes with `bootstrap.py`. The single replica is
+   recreated, so the demo is briefly unavailable.
+6. Roll back using `kubectl delete namespace demo`. DevOps separately removes any
    DNS/tunnel publication. No shared namespace or platform Secret is modified.
 
 ## Required deployment proofs

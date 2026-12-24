@@ -3,11 +3,15 @@
 
 import { fireEvent, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { config } from '../config';
+import { useAuth } from '../contexts/AuthContext';
 import { useGatewayPlatformInfo } from '../hooks/useGatewayStatus';
 import { useGatewayHealthSummary, useGatewayInstances } from '../hooks/usePlatformMetrics';
-import { mockGatewayInstance, renderWithProviders } from '../test/helpers';
+import { createAuthMock, mockGatewayInstance, renderWithProviders } from '../test/helpers';
 import type { GatewayInstance, GatewayInstanceStatus } from '../types';
 import GatewayStatus from './GatewayStatus';
+
+vi.mock('../contexts/AuthContext', () => ({ useAuth: vi.fn() }));
 
 vi.mock('../hooks/useGatewayStatus', () => ({
   useGatewayPlatformInfo: vi.fn(),
@@ -60,6 +64,8 @@ function renderGatewayStatus() {
 describe('GatewayStatus', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    config.features.enableAdvancedScreens = false;
+    vi.mocked(useAuth).mockReturnValue(createAuthMock('cpi-admin'));
     vi.mocked(useGatewayPlatformInfo).mockReturnValue({
       isLoading: false,
       error: null,
@@ -138,5 +144,32 @@ describe('GatewayStatus', () => {
 
     expect(screen.getByText('No gateways registered yet.')).toBeVisible();
     expect(screen.queryByTestId('gateway-cards-grid')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['cpi-admin', true],
+    ['devops', true],
+    ['tenant-admin', false],
+    ['viewer', false],
+  ] as const)('shows only the advanced links that open for %s', (role, isOperator) => {
+    vi.mocked(useAuth).mockReturnValue(createAuthMock(role));
+    config.features.enableAdvancedScreens = true;
+
+    renderGatewayStatus();
+
+    expect(screen.getByRole('button', { name: 'Gateway metrics' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Logs Explorer' })).toBeVisible();
+    for (const name of ['Prometheus', 'View Alerts', 'View Benchmarks']) {
+      expect(screen.queryAllByRole('button', { name })).toHaveLength(isOperator ? 1 : 0);
+    }
+  });
+
+  it('hides the links to advanced screens while they are disabled', () => {
+    renderGatewayStatus();
+
+    expect(screen.getByRole('button', { name: 'Gateway metrics' })).toBeVisible();
+    for (const name of ['Prometheus', 'Logs Explorer', 'View Alerts', 'View Benchmarks']) {
+      expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+    }
   });
 });

@@ -194,6 +194,19 @@ stoaGateway:
     captureSource: inline
     minSamples: 10
 
+  # Audit events waiting for the Control Plane (ADR-070). The gateway does not send
+  # them before it stops, so they are only as safe as this volume.
+  auditSpool:
+    # More than STOA_AUDIT_SPOOL_CAPACITY_BYTES (64 MiB by default), or a full queue
+    # evicts the pod.
+    size: 128Mi
+    persistence:
+      # false: emptyDir, lost when the pod is deleted (rollout, scale-down, eviction).
+      # true: one persistent volume per pod. The Deployment becomes a StatefulSet.
+      # Events of a pod removed by a scale-down wait until that pod is back.
+      enabled: false
+      storageClassName: '' # empty uses the cluster default
+
   # Ingress (Phase 2: CAB-1109)
   ingress:
     enabled: false

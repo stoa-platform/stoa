@@ -407,3 +407,43 @@ func TestRegressionKongDatabaseNeedsThePlugins(t *testing.T) {
 		t.Errorf("want a global error and no write, got %v, %d writes, %v", err, writes, result)
 	}
 }
+
+// A removal is only done when Kong tells everything that is left to remove.
+func TestRegressionKongDatabaseRemovalNeedsTheWholeList(t *testing.T) {
+	const route = `{"id":"rt","name":"stoa-a-route","tags":["stoa-managed","stoa-route-r1"]}`
+	for name, tc := range map[string]struct {
+		pages   []string // of the routes
+		deleted string
+		fails   bool
+	}{
+		"nothing left":  {[]string{`{"data":[]}`}, "", false},
+		"no list":       {[]string{`{}`}, "", true},
+		"null list":     {[]string{`{"data":null}`}, "", true},
+		"no id":         {[]string{`{"data":[{"tags":["stoa-managed","stoa-route-r1"]}]}`}, "", true},
+		"second page":   {[]string{`{"data":[],"next":"/routes?offset=1"}`, `{"data":[` + route + `]}`}, "/routes/rt", false},
+		"no second one": {[]string{`{"data":[` + route + `],"next":"/routes?offset=1"}`, `{}`}, "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			deleted := ""
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/config":
+					w.WriteHeader(http.StatusBadRequest)
+				case r.Method == http.MethodDelete:
+					deleted += r.URL.Path
+					w.WriteHeader(http.StatusNoContent)
+				case r.URL.Path == "/routes":
+					page, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+					_, _ = w.Write([]byte(tc.pages[page]))
+				default:
+					_, _ = w.Write([]byte(`{"data":[]}`))
+				}
+			}))
+			defer server.Close()
+			result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{{APICatalogID: "r1", DeploymentID: "d1", Removing: true}})
+			if err != nil || deleted != tc.deleted || (result.FailedRoutes["d1"] != "") != tc.fails {
+				t.Errorf("deleted %q, want %q; failures %v, want one: %v; %v", deleted, tc.deleted, result.FailedRoutes, tc.fails, err)
+			}
+		})
+	}
+}

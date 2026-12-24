@@ -199,7 +199,11 @@ export function UsagePage() {
           {/* Left Column - Chart & Calls Table */}
           <div className="lg:col-span-2 space-y-6">
             {/* Usage Chart */}
-            <UsageChart data={summary?.daily_calls ?? []} isLoading={summaryLoading} />
+            {summaryError && !summary ? (
+              renderLoadError('usage-summary-error', 'Usage data unavailable.', refetchAll)
+            ) : (
+              <UsageChart data={summary?.daily_calls ?? []} isLoading={summaryLoading} />
+            )}
 
             {/* Calls Table */}
             {callsError && !callsResponse ? (
@@ -212,7 +216,9 @@ export function UsagePage() {
           {/* Right Column - Top Tools & Subscriptions */}
           <div className="space-y-6">
             {/* Top Tools */}
-            <TopTools tools={summary?.top_tools ?? []} isLoading={summaryLoading} />
+            {(summary || summaryLoading) && (
+              <TopTools tools={summary?.top_tools ?? []} isLoading={summaryLoading} />
+            )}
 
             {/* Active Subscriptions */}
             {subsError && subscriptions === undefined ? (

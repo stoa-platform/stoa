@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,7 +37,9 @@ func (f *fakeDBLess) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		text, _ := yaml.Marshal(map[string]interface{}(f.config))
+		current := map[string]interface{}{"_format_version": "3.0"} // Kong always gives it
+		maps.Copy(current, f.config)
+		text, _ := yaml.Marshal(current)
 		_ = json.NewEncoder(w).Encode(map[string]string{"config": string(text)})
 		return
 	}
@@ -219,6 +222,7 @@ func TestRegressionKongWithDatabaseRefusalThenGlobalError(t *testing.T) {
 
 func TestRegressionKongRemovalAndPublicationInOneSync(t *testing.T) {
 	const config = `
+_format_version: '3.0'
 services:
 - {id: s1, name: stoa-orders, host: old.internal, tags: [stoa-managed, stoa-route-cat-1]}
 routes:
@@ -279,6 +283,7 @@ plugins:
 
 func TestRegressionKongRemovalRefusesContradictoryIDs(t *testing.T) {
 	const config = `
+_format_version: '3.0'
 services:
 - {id: s1, name: stoa-a, host: a.internal, tags: [stoa-managed, stoa-route-cat-1]}
 - {id: s2, name: stoa-b, host: b.internal, tags: [stoa-managed, stoa-route-cat-2]}
@@ -328,6 +333,16 @@ func TestRegressionKongUnusableConfigIsNotOverwritten(t *testing.T) {
 		"not a string":  `{"config":{"key":"must-not-be-logged"}}`,
 		"invalid JSON":  `must-not-be-logged`,
 		"JSON list":     `[]`,
+
+		"no version":            text("services: []"),
+		"empty version":         text("{_format_version: '', services: []}"),
+		"unrelated mapping":     text("message: must-not-be-logged"),
+		"routes not a list":     text("{_format_version: '3.0', routes: must-not-be-logged}"),
+		"routes as a mapping":   text("{_format_version: '3.0', routes: {r: {name: must-not-be-logged}}}"),
+		"route not a mapping":   text("{_format_version: '3.0', routes: [must-not-be-logged]}"),
+		"service without id":    text("{_format_version: '3.0', services: [{name: must-not-be-logged}]}"),
+		"route tags not a list": text("{_format_version: '3.0', routes: [{id: r, tags: must-not-be-logged}]}"),
+		"plugins not a list":    text("{_format_version: '3.0', plugins: must-not-be-logged}"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := &fakeDBLess{answer: answer}
@@ -374,6 +389,7 @@ func TestRegressionKongConfigErrorsOmitRemoteMessage(t *testing.T) {
 
 func TestRegressionKongSupersededRemovalNeedsItsPublication(t *testing.T) {
 	seed, err := parseKongConfig(`
+_format_version: '3.0'
 services:
 - {id: s1, name: stoa-orders, host: old.internal, tags: [stoa-managed, stoa-route-cat-1]}
 plugins:
@@ -406,6 +422,7 @@ plugins:
 // one of its deployment: they always differ, so that is not a contradiction.
 func TestRegressionKongInactiveRouteHasItsOwnDeploymentID(t *testing.T) {
 	seed, err := parseKongConfig(`
+_format_version: '3.0'
 services:
 - {id: s1, name: stoa-a, host: a.internal, tags: [stoa-managed, stoa-route-cat-1]}
 - {id: s2, name: stoa-b, host: b.internal, tags: [stoa-managed, stoa-route-cat-2]}

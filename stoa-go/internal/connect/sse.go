@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -196,6 +197,9 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 		}
 	}
 
+	if syncErr == nil && slices.ContainsFunc(results, func(r SyncedRouteResult) bool { return r.Status == "failed" }) {
+		syncErr = errors.New("the gateway refused a route") // the details are acknowledged
+	}
 	if syncErr != nil {
 		span.RecordError(syncErr)
 		span.SetStatus(codes.Error, "sync failed")

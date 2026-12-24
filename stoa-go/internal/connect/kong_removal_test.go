@@ -21,6 +21,7 @@ import (
 
 const (
 	publishedKongConfig = `
+_format_version: "3.0"
 services:
 - {id: s1, name: stoa-orders, host: orders.internal, tags: [stoa-managed, stoa-route-cat-1]}
 - {id: s2, name: partner, host: partner.internal}
@@ -139,6 +140,24 @@ func TestRegressionKongWithDatabaseReportsFailedRemoval(t *testing.T) {
 				t.Errorf("nothing should be written: %d writes", f.kongWrites)
 			}
 		})
+	}
+}
+
+// A Kong with a database cannot remove the route: the event must not be reported as applied.
+func TestRegressionKongWithDatabaseReportsFailedDeactivation(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+	f := newKongFixture(t, "")
+	f.routes = strings.Replace(liveOrders("dep-1", 2, "http://orders.internal"), `"activated":true`, `"activated":false`, 1)
+	d := f.agent.newSSEDispatcher(adapters.NewKongAdapter(adapters.AdapterConfig{}), f.adminURL)
+	d.Dispatch(context.Background(), rawEvent{Type: "sync-deployment", Data: []byte(
+		`{"deployment_id":"dep-1","api_catalog_id":"cat-1","gateway_instance_id":"own","desired_generation":2,"desired_state":{"activated":false}}`)})
+	if f.kongWrites != 0 || len(f.acks) != 1 || f.acks[0].Status != "failed" {
+		t.Errorf("want no write and one failure, got %d writes, %+v", f.kongWrites, f.acks)
+	}
+	if strings.Contains(logs.String(), "deployment dep-1 applied") {
+		t.Errorf("a refused route is logged as applied: %s", logs.String())
 	}
 }
 

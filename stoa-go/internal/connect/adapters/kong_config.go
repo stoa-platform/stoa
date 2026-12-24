@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -17,7 +18,7 @@ import (
 type kongConfig map[string]interface{}
 
 // errKongConfig does not quote the text, which can hold credentials.
-var errKongConfig = errors.New("the kong config is empty or not a YAML mapping")
+var errKongConfig = errors.New("the kong config is empty or not a declarative configuration")
 
 // parseKongConfig reads the YAML text that GET /config returns. Kong always gives
 // at least the format version, so an empty configuration is an error.
@@ -34,7 +35,40 @@ func parseKongConfig(text string) (kongConfig, error) {
 	if err := document.Decode(&config); err != nil {
 		return nil, errKongConfig
 	}
+	if !usableKongConfig(config) {
+		return nil, errKongConfig
+	}
 	return config, nil
+}
+
+// usableKongConfig tells whether the document has the structure that is read
+// here. An entity that cannot be read would look like one that does not exist:
+// its removal would be reported as done.
+func usableKongConfig(config kongConfig) bool {
+	if version, _ := config["_format_version"].(string); version == "" {
+		return false
+	}
+	for kind, value := range config {
+		if strings.HasPrefix(kind, "_") || value == nil { // a setting, or no entity
+			continue
+		}
+		list, ok := value.([]interface{})
+		if !ok || len(config.entities(kind)) != len(list) {
+			return false
+		}
+		if kind != "services" && kind != "routes" {
+			continue
+		}
+		for _, entity := range config.entities(kind) {
+			if id, _ := entity["id"].(string); id == "" {
+				return false
+			}
+			if _, ok := entity["tags"].([]interface{}); !ok && entity["tags"] != nil {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // keepDatesAsText stops YAML from turning a value such as 2026-01-01, a string

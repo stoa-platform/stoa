@@ -234,7 +234,7 @@ func (k *KongAdapter) RemovePolicy(ctx context.Context, adminURL string, apiName
 
 // syncRoutesPerService falls back to per-service CRUD when /config is not available.
 // A write that Kong refuses is reported in FailedRoutes, by its HTTP status only.
-// It cannot remove a route, and reports a removal as failed.
+// It cannot remove a route: a removal or a deactivation is reported as failed.
 func (k *KongAdapter) syncRoutesPerService(ctx context.Context, adminURL string, routes []Route) (SyncResult, error) {
 	result := SyncResult{FailedRoutes: map[string]string{}}
 	for _, route := range routes {
@@ -261,7 +261,7 @@ func (k *KongAdapter) syncRoutesPerService(ctx context.Context, adminURL string,
 	}
 	// Last, because a global error above must not come with a partial result.
 	for _, route := range routes {
-		if route.Removing {
+		if !route.Activated {
 			result.FailedRoutes[route.DeploymentID] = "removing a route is not supported on a kong with a database"
 		}
 	}

@@ -33,6 +33,6 @@ describe('regression/try-it-json-draft', () => {
     await user.click(invoke);
 
     expect(onInvoke).toHaveBeenCalledTimes(1);
-    expect(onInvoke).toHaveBeenCalledWith({ data: { n: 2 } });
+    expect(onInvoke).toHaveBeenCalledWith({ data: { n: 2 } }, expect.any(AbortSignal));
   });
 });

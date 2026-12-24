@@ -52,7 +52,8 @@ const ERROR_CATEGORY_COLORS: Record<string, string> = {
 export function AnalyticsDashboard() {
   const { user, isReady } = useAuth();
   const [timeRange, setTimeRange] = useState<TimeRange>('24h');
-  const [topApis, setTopApis] = useState<TopAPI[]>([]);
+  // null means unavailable: an older ranking must not pass for the current one.
+  const [topApis, setTopApis] = useState<TopAPI[] | null>([]);
   const [errorCategories, setErrorCategories] = useState<ErrorCategory[]>([]);
   const [loading, setLoading] = useState(true);
   const [_error, setError] = useState<string | null>(null);
@@ -150,8 +151,8 @@ export function AnalyticsDashboard() {
 
   // API data
   const loadApiData = useCallback(async () => {
-    // P1-1: allSettled — each slice independent. Preserve prior data on
-    // partial failure instead of blanking both slices.
+    // P1-1: allSettled — each slice independent. A failure of one slice
+    // leaves the other one unchanged.
     const [apisResult, taxonomyResult] = await Promise.allSettled([
       apiService.getTopAPIs(10),
       apiService
@@ -167,6 +168,7 @@ export function AnalyticsDashboard() {
     if (apisResult.status === 'fulfilled') {
       setTopApis(apisResult.value);
     } else {
+      setTopApis(null);
       console.error('Failed to load top APIs');
     }
     if (taxonomyResult.status === 'fulfilled') {
@@ -538,6 +540,10 @@ export function AnalyticsDashboard() {
                     </div>
                   ))}
                 </div>
+              ) : topApis === null ? (
+                <p role="status" className="py-8 text-center text-sm text-muted">
+                  Tool usage is unavailable
+                </p>
               ) : topApis.length > 0 ? (
                 <div className="space-y-3">
                   {topApis.map((api, i) => {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stoa-platform/stoa-go/internal/cli/cmdflags"
 	"github.com/stoa-platform/stoa-go/pkg/client"
 	"github.com/stoa-platform/stoa-go/pkg/client/testutil"
 	"github.com/stoa-platform/stoa-go/pkg/types"
@@ -163,6 +164,7 @@ func TestRegressionApplyTenantAndAPITwice(t *testing.T) {
 				return
 			}
 			w.WriteHeader(update)
+			_, _ = w.Write([]byte(`{"display_name":"Payments_ API!"}`))
 		})
 		c := client.NewWithConfig(server.URL, "acme", "test")
 		if err := applyResource(c, "test.yaml", tc.resource); err != nil || last != tc.want {
@@ -188,5 +190,23 @@ func TestRegressionApplyRefusesHomonyms(t *testing.T) {
 	err := applyResource(c, "test.yaml", types.Resource{Kind: "Webhook", Metadata: types.Metadata{Name: "sample"}, Spec: map[string]any{"description": "new"}})
 	if err == nil || !strings.Contains(err.Error(), "several existing resources") || len(api.writes) != 0 {
 		t.Errorf("applyResource() error = %v, writes %v", err, api.writes)
+	}
+}
+
+// TestRegressionApplyAPIUsesTheTenantOfTheFlag: --tenant wins over the tenant
+// of the manifest, as for the other kinds.
+func TestRegressionApplyAPIUsesTheTenantOfTheFlag(t *testing.T) {
+	defer func(previous string) { cmdflags.TenantOverride = previous }(cmdflags.TenantOverride)
+	for flag, want := range map[string]string{"": "/v1/tenants/manifest/apis", "acme": "/v1/tenants/acme/apis"} {
+		cmdflags.TenantOverride = flag
+		var path string
+		server := testutil.NewContractServer(t, func(w http.ResponseWriter, r *http.Request) {
+			path = r.URL.Path
+			w.WriteHeader(http.StatusCreated)
+		})
+		api := types.Resource{Kind: "API", Metadata: types.Metadata{Name: "payments", Namespace: "manifest"}, Spec: map[string]any{"upstream": map[string]any{"url": "https://backend.example.com"}}}
+		if err := applyResource(client.NewWithConfig(server.URL, "acme", "test"), "test.yaml", api); err != nil || path != want {
+			t.Errorf("--tenant %q: error = %v, path %s, want %s", flag, err, path, want)
+		}
 	}
 }

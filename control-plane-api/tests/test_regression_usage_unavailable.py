@@ -30,7 +30,14 @@ UNUSABLE = [
     {"status": "success", "data": {}},
     *({"status": "success", "data": {"result": result}} for result in (None, {}, [{}], ["series"])),
 ]
-UNUSABLE_COUNTS = [{"metric": {}}, {"value": None}, {"value": [0]}, {"value": [0, "NaN"]}, {"value": [0, "+Inf"]}]
+UNUSABLE_COUNTS = [
+    {"metric": {}},
+    {"value": None},
+    {"value": [0]},
+    {"value": [0, "NaN"]},
+    {"value": [0, "+Inf"]},
+    {"value": [0, "-1"]},
+]
 
 
 @pytest.fixture
@@ -131,6 +138,75 @@ def test_regression_a_count_without_usable_value_is_not_zero(
     )
     assert client.get("/v1/usage/me").status_code == 503
     assert client.get("/v1/dashboard/stats").json()["api_calls_this_week"] is None
+
+
+@pytest.mark.parametrize("wrong", [NO_DAYS, {"status": "success", "data": {"result": []}}])
+def test_regression_an_empty_answer_of_another_type_is_not_zero(
+    client: TestClient, prometheus: Route, wrong: dict
+) -> None:
+    prometheus.mock(return_value=httpx.Response(200, json=wrong))
+    assert client.get("/v1/usage/me").status_code == 503
+    assert client.get("/v1/dashboard/stats").json()["api_calls_this_week"] is None
+
+
+def _days(*series: object, kind: str = "matrix") -> dict:
+    return {"status": "success", "data": {"resultType": kind, "result": list(series)}}
+
+
+@pytest.mark.parametrize(
+    ("days", "status"),
+    [
+        (NO_DAYS, 200),
+        (_days(kind="vector"), 503),
+        *((_days(series), 503) for series in ({}, None, {"values": []}, {"values": [[0, "NaN"]]}, {"values": [[0]]})),
+        (_days(None, {"values": [None, [0, "4"]]}), 200),
+    ],
+)
+def test_regression_an_unusable_daily_history_is_not_a_week_of_zeros(
+    client: TestClient, prometheus: Route, days: dict, status: int
+) -> None:
+    prometheus.mock(
+        side_effect=lambda r: httpx.Response(200, json=days if r.url.path.endswith("/query_range") else ZERO)
+    )
+    assert client.get("/v1/usage/me").status_code == status
+
+
+def test_regression_one_malformed_day_keeps_the_others(client: TestClient, prometheus: Route) -> None:
+    days = _days(None, {"values": [None, [0, "4"]]})
+    prometheus.mock(
+        side_effect=lambda r: httpx.Response(200, json=days if r.url.path.endswith("/query_range") else ZERO)
+    )
+    assert client.get("/v1/usage/me").json()["daily_calls"] == [{"date": "1970-01-01", "calls": 4}]
+
+
+@pytest.mark.parametrize("tools", [_days(), _days({"value": [0, "many"]}, kind="vector")])
+def test_regression_unusable_top_tools_are_not_an_empty_list(
+    client: TestClient, prometheus: Route, tools: dict
+) -> None:
+    prometheus.mock(
+        side_effect=lambda r: (
+            httpx.Response(200, json=tools) if "topk" in r.url.params["query"] else _prometheus_zero(r)
+        )
+    )
+    assert client.get("/v1/usage/me").status_code == 503
+
+
+@pytest.mark.parametrize("path", [*FROM_LOKI, "/v1/logs/calls/req-1"])
+@pytest.mark.parametrize("line", ["not json", "{}", "[1]", "3"])
+def test_regression_unreadable_log_lines_are_not_an_empty_history(
+    client: TestClient, loki: Route, path: str, line: str
+) -> None:
+    loki.respond(json=_days({"stream": {}, "values": [[str(time.time_ns()), line]]}, kind="streams"))
+    assert client.get(path).status_code == 503
+
+
+@pytest.mark.parametrize("path", ["/v1/usage/me/calls", "/v1/dashboard/activity"])
+def test_regression_log_lines_of_another_shape_are_not_an_empty_history(
+    client: TestClient, loki: Route, path: str
+) -> None:
+    line = json.dumps({"request_id": {}, "event_id": {}})
+    loki.respond(json=_days({"stream": {}, "values": [[str(time.time_ns()), line]]}, kind="streams"))
+    assert client.get(path).status_code == 503
 
 
 def test_regression_one_malformed_log_entry_keeps_the_others(client: TestClient, loki: Route) -> None:

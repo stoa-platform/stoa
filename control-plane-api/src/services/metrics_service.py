@@ -253,6 +253,9 @@ class MetricsService:
                 logger.debug(f"Error parsing call entry: {e}")
                 continue
 
+        if calls_raw and not all_calls:
+            raise ConnectionError("Loki answered without a usable call")
+
         # Apply pagination
         total = len(all_calls)
         paginated = all_calls[offset : offset + limit]
@@ -437,6 +440,8 @@ class MetricsService:
                 logger.debug(f"Error parsing activity entry: {e}")
                 continue
 
+        if activities_raw and not activities:
+            raise ConnectionError("Loki answered without a usable activity")
         return activities
 
     # ===== Helper Methods =====

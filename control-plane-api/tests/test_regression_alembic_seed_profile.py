@@ -1,19 +1,29 @@
 # Copyright 2026 STOA Platform Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import os
+import subprocess
+import sys
+from collections.abc import AsyncIterator
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
-from sqlalchemy.engine import Connection
+from sqlalchemy import text
+from sqlalchemy.engine import Connection, make_url
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 
 @pytest.mark.parametrize(
     ("migration_name", "table"),
     [
+        ("048_seed_chat_completions_api", "api_catalog"),
         ("057_seed_gateway_instances", "gateway_instances"),
+        ("074_seed_realdata_apis", "api_catalog"),
         ("075_seed_traffic_seeder_apis", "api_catalog"),
+        ("079_update_gateway_dns_urls", "gateway_instances"),
     ],
 )
 @pytest.mark.parametrize(
@@ -39,11 +49,84 @@ def test_regression_alembic_seed_profile(
 
     migration.upgrade()
 
-    if seed_expected:
-        assert any(
-            str(call.args[0]).lstrip().lower().startswith(f"insert into {table}")
-            for call in connection.execute.call_args_list
-        )
+    statements = [str(call.args[0]).lstrip().lower() for call in connection.execute.call_args_list]
+    inserted = [statement for statement in statements if statement.startswith("insert")]
+    assert any(statement.startswith(f"insert into {table}") for statement in inserted) is seed_expected
+    assert bool(inserted) is seed_expected
+
+
+SEEDED_TABLES = ("api_catalog", "gateway_instances", "plans", "gateway_deployments", "api_gateway_assignments")
+
+
+def _alembic_upgrade(url: str, profile: str, revision: str = "head") -> None:
+    subprocess.run(  # noqa: S603 - Fixed command.
+        [sys.executable, "-m", "alembic", "upgrade", revision],
+        cwd=Path(__file__).resolve().parents[1],
+        env=os.environ | {"DATABASE_URL": url, "STOA_DB_SEED_PROFILE": profile},
+        check=True,
+        capture_output=True,
+    )
+
+
+@pytest.fixture
+async def empty_database() -> AsyncIterator[str]:
+    """Create a database of its own: the migrations need an empty one."""
+    url = make_url(os.environ["DATABASE_URL"])
+    name = f"seed_profile_{uuid4().hex}"
+    admin = create_async_engine(url, isolation_level="AUTOCOMMIT")
+    async with admin.connect() as connection:
+        await connection.execute(text(f'CREATE DATABASE "{name}"'))
+    try:
+        yield url.set(database=name).render_as_string(hide_password=False)
+    finally:
+        async with admin.connect() as connection:
+            await connection.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))
+        await admin.dispose()
+
+
+async def _count_rows(connection: AsyncConnection) -> dict[str, int]:
+    return {
+        table: await connection.scalar(text(f"SELECT count(*) FROM {table}"))  # noqa: S608 - Fixed table names.
+        for table in SEEDED_TABLES
+    }
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("profile", ["none", "full"])
+async def test_regression_seed_profile_on_an_empty_database(empty_database: str, profile: str) -> None:
+    _alembic_upgrade(empty_database, profile)
+    engine = create_async_engine(empty_database)
+    async with engine.connect() as connection:
+        rows = await _count_rows(connection)
+    await engine.dispose()
+    if profile == "none":
+        assert rows == dict.fromkeys(SEEDED_TABLES, 0)
     else:
-        assert connection.execute.call_count == 0
-        get_bind.assert_not_called()
+        assert rows["api_catalog"] == 13
+        assert rows["gateway_instances"] == 11
+
+
+@pytest.mark.integration
+async def test_regression_none_profile_keeps_existing_rows(empty_database: str) -> None:
+    """An existing database keeps its own API and gateway, and still gets the URL corrections."""
+    _alembic_upgrade(empty_database, "none", "073_chat_source")
+    engine = create_async_engine(empty_database)
+    async with engine.begin() as connection:
+        await connection.execute(
+            text(
+                "INSERT INTO api_catalog (id, tenant_id, api_id, metadata) "
+                "VALUES (gen_random_uuid(), 'acme', 'orders', '{}')"
+            )
+        )
+        await connection.execute(
+            text(
+                "INSERT INTO gateway_instances (id, name, display_name, gateway_type, environment, base_url) "
+                "VALUES (gen_random_uuid(), 'kong-vps', 'Kong', 'kong', 'production', 'http://198.51.100.10:8001')"
+            )
+        )
+    _alembic_upgrade(empty_database, "none")
+    async with engine.connect() as connection:
+        rows = await _count_rows(connection)
+        assert (rows["api_catalog"], rows["gateway_instances"]) == (1, 1)
+        assert await connection.scalar(text("SELECT base_url FROM gateway_instances")) == "https://kong.gostoa.dev"
+    await engine.dispose()

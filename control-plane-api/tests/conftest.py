@@ -49,6 +49,8 @@ os.environ["STOA_ENABLE_KAFKA_CONSUMERS"] = "false"
 os.environ.setdefault("GIT_PROVIDER", "gitlab")
 os.environ.setdefault("GITLAB_TOKEN", "test-token")
 os.environ.setdefault("GITLAB_PROJECT_ID", "1")
+# Same reason: production refuses to start while this one is unset.
+os.environ.setdefault("INTERNAL_AUDIT_HMAC_SECRET", "test-value")
 
 # Create mock services that will be patched into src.main
 _mock_kafka_service = MagicMock()
@@ -204,6 +206,13 @@ class SubscriptionStatus(str, Enum):
 def anyio_backend() -> str:
     """Use asyncio backend for anyio."""
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def _keep_tests_off_the_audit_table() -> Generator[None, None, None]:
+    """AuditMiddleware writes every mutation to DATABASE_URL. Tests of that write restore it."""
+    with patch("src.opensearch.audit_middleware.AuditMiddleware._write_pg_audit", AsyncMock()):
+        yield
 
 
 # ============== User Fixtures (RBAC Testing) ==============

@@ -135,13 +135,20 @@ async fn test_proxy_timeout() {
         .body(Body::empty())
         .expect("valid request");
 
+    let started = std::time::Instant::now();
     let response = router.oneshot(request).await.expect("should not panic");
+    let elapsed = started.elapsed();
     // Connection timeout → 504 Gateway Timeout or 502 Bad Gateway
     assert!(
         response.status() == StatusCode::GATEWAY_TIMEOUT
             || response.status() == StatusCode::BAD_GATEWAY,
         "Expected 504/502, got {}",
         response.status()
+    );
+    // One 5 s connect timeout and no retry, whichever HTTP client is compiled in.
+    assert!(
+        elapsed < std::time::Duration::from_secs(10),
+        "Connect timeout not enforced: took {elapsed:?}"
     );
 }
 

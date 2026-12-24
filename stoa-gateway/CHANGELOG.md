@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.9.68](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.67...stoa-gateway-v0.9.68) (2026-12-24)
+
+
+### Features
+
+* **gateway:** add a durable queue for control plane audit events ([afadce0](https://github.com/stoa-platform/stoa/commit/afadce08ad35434e14f00345ec300c7f154a2971))
+* **gateway:** add a durable queue for control plane audit events ([5bbbcb0](https://github.com/stoa-platform/stoa/commit/5bbbcb00280ace7bb50bbedd1aafdab59d1c6174))
+* **gateway:** add a signed client for control plane audit events ([4be573c](https://github.com/stoa-platform/stoa/commit/4be573c00633320b96abf0a2570ff566d9da5f09))
+* **gateway:** add a signed client for control plane audit events ([ab9f79e](https://github.com/stoa-platform/stoa/commit/ab9f79e98bc6c4870475a45d5f2f0f7b34cfb890))
+* **gateway:** forward audited tool decisions to the control plane ([182ae9d](https://github.com/stoa-platform/stoa/commit/182ae9d1eb91ef360dc3e4c4aaec555db26a7d81))
+* **gateway:** forward audited tool decisions to the control plane ([5e9950a](https://github.com/stoa-platform/stoa/commit/5e9950a732f6cbc3b9e4d50cd4b8e1eb27170221))
+
+
+### Bug Fixes
+
+* **gateway:** build dynamic route targets from URL segments ([c15ccca](https://github.com/stoa-platform/stoa/commit/c15ccca57327beab44509aa140556dcf0caeb64f))
+* **gateway:** build dynamic route targets from URL segments ([3f06f67](https://github.com/stoa-platform/stoa/commit/3f06f67d5fa727790e2cbb39397650ac429ed5e8))
+* **gateway:** enforce one owner per MCP tool name ([45bcc3f](https://github.com/stoa-platform/stoa/commit/45bcc3f3bbe1247e41faa43785da90a1d265e1d9))
+* **gateway:** enforce one owner per MCP tool name (CAB-3314) ([078844d](https://github.com/stoa-platform/stoa/commit/078844dfdd997e310e8c5e281d214f9a59989661))
+* **gateway:** keep one tenant from filling the audit queue ([20aa945](https://github.com/stoa-platform/stoa/commit/20aa9459cc660db0ae56429b692ce672cd23b105))
+* **gateway:** keep one tenant from filling the audit queue ([19fbd03](https://github.com/stoa-platform/stoa/commit/19fbd03950852c54f84a85c36af608cac6fc6b74))
+* **gateway:** let discovery register vacant tool names only ([6cc7e17](https://github.com/stoa-platform/stoa/commit/6cc7e1776d179b6f45ad3cf01664a8482d75c77c))
+* **gateway:** let discovery register vacant tool names only ([afa6842](https://github.com/stoa-platform/stoa/commit/afa68422710caa07df31f15a46ee2cbf5798cc29))
+* **gateway:** make the audit queue safe to turn on ([f5dd468](https://github.com/stoa-platform/stoa/commit/f5dd468cbc10b0401b5669d1037a9730c5d06007))
+* **gateway:** quarantine unusable contracts at startup ([1edb0e8](https://github.com/stoa-platform/stoa/commit/1edb0e870011d23521067124c5800807024c8a68))
+* **gateway:** quarantine unusable contracts at startup ([d11db09](https://github.com/stoa-platform/stoa/commit/d11db091925dbc37efc2f06fe087e7629c36622a))
+* **gateway:** replace contract tools atomically in the MCP binder ([75c289e](https://github.com/stoa-platform/stoa/commit/75c289e1c83055de9b92c1fb47fb37c581d05c9e))
+* **gateway:** replace contract tools atomically in the MCP binder ([1fbc3cb](https://github.com/stoa-platform/stoa/commit/1fbc3cb455d7c51e7d008a295aafee218c341b02))
+* **gateway:** reserve the uac namespace of each tenant ([88df837](https://github.com/stoa-platform/stoa/commit/88df83791db94267efb154bed5ecbaaeb0dc6b8d))
+* **gateway:** reserve the whole stoa_ prefix for platform tools ([7f59aad](https://github.com/stoa-platform/stoa/commit/7f59aadcb7eecf57d1e8e4ffead44466c6dbd9ae))
+* **gateway:** resolve composition steps in the tenant scope ([fa5fdfb](https://github.com/stoa-platform/stoa/commit/fa5fdfbcac63b1c18740191655940ae83b8b8f8e))
+* **gateway:** resolve composition steps in the tenant scope ([1c44c40](https://github.com/stoa-platform/stoa/commit/1c44c4078de390cd5c363c24a2cf3a5b8329e248))
+* **gateway:** restore the audit queue file after a failed write ([ade8bda](https://github.com/stoa-platform/stoa/commit/ade8bda6b1bba90e316237498d67718d6c9b4f81))
+* **gateway:** return backend redirects to the caller ([bf00b06](https://github.com/stoa-platform/stoa/commit/bf00b06e18862ec244ea25f962e4e0d1b2d3a0d3))
+* **gateway:** return backend redirects to the caller ([8aa2408](https://github.com/stoa-platform/stoa/commit/8aa24084009b39e458dbc8b9380619fb695125d6))
+* **gateway:** scope Kubernetes tool changes to their namespace ([29f8295](https://github.com/stoa-platform/stoa/commit/29f8295ea64ffdfa93e0de75cb1dc611d54f17c9))
+* **gateway:** scope Kubernetes tool changes to their namespace ([70fde31](https://github.com/stoa-platform/stoa/commit/70fde31d2850188910ff988c6b2650570d74a7b2))
+
 ## [0.9.67](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.66...stoa-gateway-v0.9.67) (2026-12-23)
 
 

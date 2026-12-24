@@ -2563,6 +2563,8 @@ export interface paths {
          *     - apdex_score: Platform APDEX score (from Prometheus)
          *     - total_tokens: Total tokens consumed (from Prometheus)
          *     - total_calls: Total API calls (from Prometheus)
+         *
+         *     A metric is null when its source is unreachable or has no data for it.
          */
         get: operations["get_business_metrics"];
         put?: never;
@@ -2586,7 +2588,9 @@ export interface paths {
          *
          *     Requires cpi-admin or admin role.
          *
-         *     Returns top N tools by invocation count over the last 30 days.
+         *     Returns top N tools by invocation count over the last 30 days, or 503 when
+         *     Prometheus is unavailable or gives no usable answer. An empty list means that
+         *     no tool was called.
          */
         get: operations["get_top_apis"];
         put?: never;
@@ -2986,7 +2990,7 @@ export interface paths {
          *
          *     Data Sources (CAB-840):
          *     - Loki for activity logs
-         *     - Falls back to empty list if Loki unavailable
+         *     - Returns 503 if Loki unavailable
          */
         get: operations["get_dashboard_activity"];
         put?: never;
@@ -3016,7 +3020,7 @@ export interface paths {
          *
          *     Data Sources (CAB-840):
          *     - PostgreSQL for tool/subscription counts
-         *     - Prometheus for API call metrics and trends
+         *     - Prometheus for API call metrics and trends (null if unavailable)
          */
         get: operations["get_dashboard_stats"];
         put?: never;
@@ -4676,6 +4680,8 @@ export interface paths {
          *     - requests_per_minute: Current request rate
          *     - active_alerts: Number of firing alerts
          *     - uptime: Platform availability percentage
+         *
+         *     A metric is null when Prometheus is unreachable or has no data for it.
          */
         get: operations["get_operations_metrics"];
         put?: never;
@@ -9136,7 +9142,7 @@ export interface paths {
          *
          *     Data Sources (CAB-840):
          *     - Prometheus for metrics
-         *     - Falls back to empty data if Prometheus unavailable
+         *     - Returns 503 if Prometheus unavailable
          */
         get: operations["get_my_usage_summary"];
         put?: never;
@@ -9165,7 +9171,7 @@ export interface paths {
          *
          *     Data Sources (CAB-840):
          *     - Loki for call logs
-         *     - Falls back to empty list if Loki unavailable
+         *     - Returns 503 if Loki unavailable
          */
         get: operations["get_my_calls"];
         put?: never;
@@ -12919,9 +12925,9 @@ export interface components {
             active_subscriptions: number;
             /**
              * Api Calls This Week
-             * @description API calls this week
+             * @description API calls this week, null when unavailable
              */
-            api_calls_this_week: number;
+            api_calls_this_week: number | null;
             /**
              * Calls Trend
              * @description Calls trend percentage
@@ -13875,6 +13881,14 @@ export interface components {
              * @default 0
              */
             percentage: number;
+        };
+        /**
+         * ErrorDetail
+         * @description Error answer of FastAPI.
+         */
+        ErrorDetail: {
+            /** Detail */
+            detail: string;
         };
         /**
          * ErrorSnapshot
@@ -23355,6 +23369,12 @@ export interface components {
              */
             daily_calls?: components["schemas"]["DailyCallStat"][];
             /**
+             * Rest Calls Included
+             * @description False when REST calls could not be counted: the totals cover MCP calls only
+             * @default true
+             */
+            rest_calls_included: boolean;
+            /**
              * Tenant Id
              * @description User's tenant ID
              */
@@ -28215,6 +28235,15 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Usage metrics are unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
         };
     };
     health_check: {
@@ -28910,6 +28939,15 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Activity feed temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
         };
     };
     get_dashboard_stats: {
@@ -28928,6 +28966,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DashboardStats"];
+                };
+            };
+            /** @description Dashboard stats temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
         };
@@ -30126,6 +30173,15 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Call logs temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
         };
     };
     export_my_logs: {
@@ -30179,6 +30235,15 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Call logs temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
         };
     };
     get_log_by_request_id: {
@@ -30224,6 +30289,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Call logs temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
         };
@@ -40234,6 +40308,15 @@ export interface operations {
                     "application/json": components["schemas"]["UsageSummary"];
                 };
             };
+            /** @description Usage metrics temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
         };
     };
     get_my_calls: {
@@ -40274,6 +40357,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Call history temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
         };

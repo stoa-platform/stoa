@@ -19,6 +19,18 @@ logger = logging.getLogger(__name__)
 _SCHEMA_PATH = Path(__file__).parent.parent / "schemas" / "uac_contract_v1_schema.json"
 _SCHEMA: dict | None = None
 
+# Mirror is_reserved_tool_name in stoa-gateway/src/mcp/tools/stoa_tools.rs.
+_RESERVED_TOOL_PREFIX = "stoa_"
+
+
+def is_reserved_tool_name(name: str) -> bool:
+    """Tell whether a tool name belongs to the platform.
+
+    The gateway reserves the exact prefix. Case and whitespace variants are
+    refused here too, because they would pass for platform tools.
+    """
+    return "".join(name.split()).casefold().startswith(_RESERVED_TOOL_PREFIX)
+
 
 def _load_schema() -> dict:
     """Load and cache the UAC v1.0 JSON Schema."""
@@ -131,7 +143,7 @@ def _check_endpoint_uniqueness(document: dict, result: UacValidationResult) -> N
         if path in seen:
             overlap = seen[path] & set(methods)
             if overlap:
-                result.add_error(f"endpoints[{i}]: duplicate method(s) {sorted(overlap)} " f"for path '{path}'")
+                result.add_error(f"endpoints[{i}]: duplicate method(s) {sorted(overlap)} for path '{path}'")
             seen[path].update(methods)
         else:
             seen[path] = set(methods)
@@ -143,7 +155,7 @@ def _check_naming_conventions(document: dict, result: UacValidationResult) -> No
         op_id = ep.get("operation_id")
         if op_id and not op_id.replace("_", "").replace("-", "").isalnum():
             result.add_warning(
-                f"endpoints[{i}].operation_id '{op_id}' contains " f"non-alphanumeric characters beyond _ and -"
+                f"endpoints[{i}].operation_id '{op_id}' contains non-alphanumeric characters beyond _ and -"
             )
 
 
@@ -164,6 +176,8 @@ def _check_endpoint_llm_rules(document: dict, result: UacValidationResult) -> No
 
         tool_name = llm.get("tool_name")
         if tool_name:
+            if is_reserved_tool_name(tool_name):
+                result.add_error(f"endpoints[{i}].llm.tool_name '{tool_name}' is reserved")
             if tool_name in tool_names:
                 result.add_error(
                     f"endpoints[{i}].llm.tool_name duplicate tool_name '{tool_name}' "
@@ -173,9 +187,7 @@ def _check_endpoint_llm_rules(document: dict, result: UacValidationResult) -> No
                 tool_names[tool_name] = i
 
         if llm.get("side_effects") == "destructive" and llm.get("requires_human_approval") is not True:
-            result.add_error(
-                f"endpoints[{i}].llm destructive side_effects requires requires_human_approval=true"
-            )
+            result.add_error(f"endpoints[{i}].llm destructive side_effects requires requires_human_approval=true")
 
 
 def _check_published_readiness(document: dict, result: UacValidationResult) -> None:

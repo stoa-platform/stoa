@@ -6,13 +6,8 @@ import { apiClient } from './api';
 import type { FavoritesResponse, FavoriteType } from '../types';
 
 async function getFavorites(): Promise<FavoritesResponse> {
-  try {
-    const response = await apiClient.get<FavoritesResponse>('/v1/portal/favorites');
-    return response.data;
-  } catch {
-    console.warn('Favorites endpoint not available, using fallback');
-    return { favorites: [], total: 0 };
-  }
+  const response = await apiClient.get<FavoritesResponse>('/v1/portal/favorites');
+  return response.data;
 }
 
 async function addFavorite(itemType: FavoriteType, itemId: string): Promise<void> {

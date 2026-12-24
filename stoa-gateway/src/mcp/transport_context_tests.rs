@@ -977,21 +977,28 @@ async fn catalog_bridge_classifies_coarse_and_expanded_tools() {
     }
 }
 
+/// Swap a global fixture tool for the one under test. Fails loudly if the registry refuses it.
+fn replace_tool(fixture: &Fixture, tool: impl crate::mcp::tools::Tool + 'static) {
+    let registry = &fixture.state.tool_registry;
+    registry.unregister(tool.name());
+    registry.try_register(Arc::new(tool)).unwrap();
+}
+
 #[tokio::test]
 async fn write_operations_require_write_scope() {
     let fixture = Fixture::new(|_| {}).await;
     for method in ["POST", "PUT", "PATCH", "DELETE"] {
-        fixture
-            .state
-            .tool_registry
-            .register(Arc::new(DynamicTool::new(
+        replace_tool(
+            &fixture,
+            DynamicTool::new(
                 "echo_tool",
                 "write",
                 format!("{}/backend", fixture.server.uri()),
                 method,
                 empty_schema(),
                 "tenant-a",
-            )));
+            ),
+        );
         let token = fixture.token(json!({"scope": "stoa:read"}));
         for batch in [false, true] {
             assert_eq!(
@@ -1025,17 +1032,17 @@ async fn tool_call_requires_available_and_valid_signed_permissions() {
     }
     for permissions in [None, Some(json!({"invalid": "entries"}))] {
         let fixture = Fixture::new(|_| {}).await;
-        fixture
-            .state
-            .tool_registry
-            .register(Arc::new(DynamicTool::new(
+        replace_tool(
+            &fixture,
+            DynamicTool::new(
                 "echo_tool",
                 "permission validation test",
                 format!("{}/backend", fixture.server.uri()),
                 "GET",
                 empty_schema(),
                 "tenant-a",
-            )));
+            ),
+        );
         let mut claims = policy::claims("tenant-a", json!([]));
         match permissions {
             None => {
@@ -1091,17 +1098,17 @@ async fn dynamic_tool_upstream_never_receives_user_token() {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
             .mount(&fixture.server)
             .await;
-        fixture
-            .state
-            .tool_registry
-            .register(Arc::new(DynamicTool::new(
+        replace_tool(
+            &fixture,
+            DynamicTool::new(
                 "echo_tool",
                 "upstream forwarding test",
                 format!("{}/backend", fixture.server.uri()),
                 "GET",
                 empty_schema(),
                 "tenant-a",
-            )));
+            ),
+        );
         let token = fixture.token(json!({}));
         for batch in [false, true] {
             assert!(fixture
@@ -2172,6 +2179,21 @@ async fn decision_journal_write_failure_prevents_execution() {
 }
 
 #[tokio::test]
+async fn a_full_audit_queue_fails_readiness() {
+    let fixture = Fixture::new(|cfg| {
+        cfg.audit_emit_hmac_secret = Some("unit-test-key".into());
+        cfg.audit_spool_high_water_pct = 0;
+    })
+    .await;
+    let ready = Request::get("/ready").body(Body::empty()).unwrap();
+    let router = crate::build_router(fixture.state.clone());
+    let response = router.oneshot(ready).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(body, "NOT READY: audit queue is above its high-water mark");
+}
+
+#[tokio::test]
 async fn rest_tool_denials_precede_execution() {
     let fixture = Fixture::new(|_| {}).await;
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2674,15 +2696,15 @@ async fn a2a_policy_probe(
     let fixture = Fixture::new(|config| config.a2a_enabled = true).await;
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let origin = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    fixture
-        .state
-        .tool_registry
-        .register(Arc::new(A2aPolicyProbe {
+    replace_tool(
+        &fixture,
+        A2aPolicyProbe {
             action,
             owner,
             calls: calls.clone(),
             origin: origin.clone(),
-        }));
+        },
+    );
     let token = fixture.token(json!({"scope": "stoa:read"}));
     let (status, response) =
         a2a_probe_request(&fixture, Some(&token), "echo_tool", spoof_source).await;
@@ -3822,7 +3844,7 @@ async fn tool_4xx_and_validation_errors_do_not_trip_breaker() {
         "tenant-a",
     )
     .with_path_pattern("/orders/{id}");
-    fixture.state.tool_registry.register(Arc::new(tool));
+    replace_tool(&fixture, tool);
     Mock::given(path("/orders/42"))
         .respond_with(ResponseTemplate::new(422))
         .expect(2)
@@ -3904,7 +3926,7 @@ async fn regression_fallback_targets_require_tenant_tool_permission() {
         for (name, path) in [("echo_tool", "/primary"), ("fallback_tool", "/fallback")] {
             let url = format!("{}{path}", fixture.server.uri());
             let tool = DynamicTool::new(name, "probe", url, "GET", empty_schema(), "tenant-a");
-            fixture.state.tool_registry.register(Arc::new(tool));
+            replace_tool(&fixture, tool);
         }
         fixture
             .state
@@ -4056,7 +4078,7 @@ async fn regression_fallback_targets_require_sub_account_allowlist() {
         for (name, path) in [("echo_tool", "/primary"), ("fallback_tool", "/fallback")] {
             let url = format!("{}{path}", fixture.server.uri());
             let tool = DynamicTool::new(name, "probe", url, "GET", empty_schema(), "tenant-a");
-            fixture.state.tool_registry.register(Arc::new(tool));
+            replace_tool(&fixture, tool);
         }
         fixture
             .state
@@ -4369,7 +4391,7 @@ async fn regression_a2a_dynamic_tool_lookup_is_tenant_scoped() {
                 empty_schema(),
                 owner,
             );
-            fixture.state.tool_registry.register(Arc::new(tool));
+            replace_tool(&fixture, tool);
             fixture
                 .state
                 .tool_registry
@@ -4535,7 +4557,7 @@ mod human_approval {
         let url = format!("{}/echo_tool", f.server.uri());
         let tool = DynamicTool::new("echo_tool", "probe", url, "GET", empty_schema(), "tenant-a")
             .with_human_approval(required);
-        f.state.tool_registry.register(Arc::new(tool));
+        replace_tool(&f, tool);
         let route = Mock::given(path("/echo_tool")).respond_with(ResponseTemplate::new(200));
         route.expect(hits).mount(&f.server).await;
         f

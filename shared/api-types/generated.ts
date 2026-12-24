@@ -647,7 +647,7 @@ export interface paths {
         };
         /**
          * List Deployments
-         * @description List all gateway deployments.
+         * @description List deployments owned by the effective tenant.
          */
         get: operations["admin_list_deployments"];
         put?: never;
@@ -2258,8 +2258,8 @@ export interface paths {
          * List Applications
          * @description List user's applications.
          *
-         *     Returns all applications owned by the current user across all tenants
-         *     they have access to.
+         *     Returns the applications owned by the current user, plus those of their
+         *     tenant for a tenant-admin. A cpi-admin gets all applications.
          */
         get: operations["list_applications"];
         put?: never;
@@ -3104,7 +3104,7 @@ export interface paths {
          * Reindex Docs
          * @description Trigger full re-embed pipeline: fetch llms-full.txt, chunk, embed, index to OpenSearch.
          *
-         *     Admin endpoint, gated by DOCS_REINDEX_ENABLED config flag.
+         *     Requires the cpi-admin role and the DOCS_REINDEX_ENABLED config flag.
          */
         post: operations["reindex_docs"];
         delete?: never;
@@ -3198,6 +3198,8 @@ export interface paths {
         /**
          * Receive Deployment Result
          * @description Receive deployment result notification from gateway adapters.
+         *
+         *     Requires a role that can deploy, in the tenant of the result.
          *
          *     This endpoint is called by gateway adapters after completing
          *     deployment, rollback, or other gateway operations.
@@ -7475,6 +7477,7 @@ export interface paths {
         put?: never;
         /**
          * Create Deployment
+         * @deprecated
          * @description Deploy an API to an environment.
          *
          *     Creates a deployment record, emits a deploy-request Kafka event,
@@ -13359,6 +13362,12 @@ export interface components {
             status: components["schemas"]["DeploymentStatusEnum"];
         };
         /**
+         * DeploymentSyncStatus
+         * @description Synchronization status of a gateway deployment.
+         * @enum {string}
+         */
+        DeploymentSyncStatus: "pending" | "syncing" | "synced" | "drifted" | "error" | "deleting";
+        /**
          * DeprecateContractRequest
          * @description Request to deprecate a contract with sunset information.
          * @example {
@@ -16579,7 +16588,10 @@ export interface components {
             findings: {
                 [key: string]: unknown;
             }[];
-            /** Scan Id */
+            /**
+             * Scan Id
+             * Format: uuid
+             */
             scan_id: string;
             scanner: components["schemas"]["ScannerType"];
         };
@@ -17905,6 +17917,12 @@ export interface components {
             updated_at: string;
         };
         /**
+         * MasterAccountStatus
+         * @description Master account lifecycle status.
+         * @enum {string}
+         */
+        MasterAccountStatus: "active" | "suspended" | "disabled";
+        /**
          * MasterAccountStatusEnum
          * @description Master account lifecycle status.
          * @enum {string}
@@ -18856,6 +18874,12 @@ export interface components {
             tool: string;
         };
         /**
+         * PolicyType
+         * @description Supported gateway policy types.
+         * @enum {string}
+         */
+        PolicyType: "cors" | "rate_limit" | "jwt_validation" | "ip_filter" | "logging" | "caching" | "transform";
+        /**
          * PortalAPIResponse
          * @description API response for Portal catalog.
          */
@@ -18921,6 +18945,12 @@ export interface components {
             /** Total */
             total: number;
         };
+        /**
+         * PortalAppStatus
+         * @description Status of a portal application.
+         * @enum {string}
+         */
+        PortalAppStatus: "active" | "suspended";
         /**
          * PortalMCPServersResponse
          * @description Paginated MCP servers list response.
@@ -20812,6 +20842,12 @@ export interface components {
              */
             updated_at: string;
         };
+        /**
+         * SubAccountStatus
+         * @description Sub-account lifecycle status.
+         * @enum {string}
+         */
+        SubAccountStatus: "active" | "suspended" | "revoked";
         /**
          * SubAccountStatusEnum
          * @description Sub-account lifecycle status.
@@ -25030,7 +25066,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Filter by sync status */
-                sync_status?: string | null;
+                sync_status?: components["schemas"]["DeploymentSyncStatus"] | null;
                 gateway_instance_id?: string | null;
                 /** @description Filter by gateway environment (dev/staging/prod) */
                 environment?: string | null;
@@ -27145,7 +27181,7 @@ export interface operations {
                 /** @description Filter by tenant */
                 tenant_id?: string | null;
                 /** @description Filter by type */
-                policy_type?: string | null;
+                policy_type?: components["schemas"]["PolicyType"] | null;
                 /** @description Filter by environment */
                 environment?: string | null;
             };
@@ -27671,7 +27707,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
-                status?: string | null;
+                status?: components["schemas"]["PortalAppStatus"] | null;
                 /** @description Filter by environment */
                 environment?: string | null;
             };
@@ -37246,7 +37282,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Filter by status */
-                status?: string | null;
+                status?: components["schemas"]["MasterAccountStatus"] | null;
                 page?: number;
                 page_size?: number;
             };
@@ -37486,7 +37522,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Filter by status */
-                status?: string | null;
+                status?: components["schemas"]["SubAccountStatus"] | null;
                 page?: number;
                 page_size?: number;
             };

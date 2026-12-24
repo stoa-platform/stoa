@@ -2294,6 +2294,59 @@ async fn a_full_audit_queue_stops_audited_calls() {
 }
 
 #[tokio::test]
+async fn one_tenants_denials_leave_the_gateway_available_to_others() {
+    use crate::auth::jwt::tests::policy;
+
+    let fixture = audited_fixture(|cfg| {
+        cfg.audit_spool_capacity_bytes = 32 * 1024;
+        cfg.rate_limit_default = Some(1);
+        cfg.policy_boot_tenants = vec!["tenant-a".into()];
+    })
+    .await;
+    let mut claims = policy::claims(
+        "tenant-b",
+        json!([{"mcp_server": "test-server", "tool": "echo_tool", "allowed": true}]),
+    );
+    claims["tenant_uuid"] = json!("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+    let slow = ResponseTemplate::new(202).set_delay(Duration::from_secs(60));
+    for (route, response) in [
+        ("/health", ResponseTemplate::new(200)),
+        (AUDIT_EMIT, slow),
+        (
+            "/v1/tenants/tenant-b/tool-permissions/artifact",
+            ResponseTemplate::new(200).set_body_raw(policy::sign(&claims), "application/jose"),
+        ),
+    ] {
+        let mock = Mock::given(path(route)).respond_with(response);
+        mock.mount(&fixture.server).await;
+    }
+    // Not every background task: the memory monitor measures the whole test process.
+    let forwarder = fixture.state.audit_forwarder.clone().unwrap();
+    tokio::spawn(forwarder.run());
+    let noisy = fixture.token(json!({}));
+    let quiet = fixture.token(json!({"tenant_id": "tenant-b"}));
+    // One call each: it loads the tenant's signed policy and uses up its rate limit.
+    for token in [&noisy, &quiet] {
+        assert_eq!(tool_call(&fixture, token, "echo_tool").await, 200);
+    }
+
+    let mut statuses = Vec::new();
+    for _ in 0..60 {
+        statuses.push(tool_call(&fixture, &noisy, "echo_tool").await);
+    }
+    // Refusals are recorded first; one that cannot be recorded is not hidden.
+    assert_eq!((statuses[0], statuses[59]), (429, 503));
+
+    let other_tenant = tool_call(&fixture, &quiet, "echo_tool").await;
+    let ready = Request::get("/ready").body(Body::empty()).unwrap();
+    let router = crate::build_router(fixture.state.clone());
+    let response = router.oneshot(ready).await.unwrap();
+    let ready = to_bytes(response.into_body(), 1024).await.unwrap();
+    let ready = String::from_utf8_lossy(&ready);
+    assert_eq!((other_tenant, &*ready), (429, "READY"));
+}
+
+#[tokio::test]
 async fn a_denial_without_a_verified_tenant_is_declared_as_a_gap() {
     let gaps = crate::metrics::AUDIT_GAPS_TOTAL.with_label_values(&["tenant_unverified"]);
     let before = gaps.get();

@@ -201,7 +201,8 @@ pub struct Config {
     #[serde(default = "default_audit_spool_dir")]
     pub audit_spool_dir: PathBuf,
 
-    /// Maximum audit spool bytes before append declares a gap.
+    /// Maximum audit spool bytes before append declares a gap. One tenant may hold a
+    /// quarter of the part below the high-water mark.
     /// Env: STOA_AUDIT_SPOOL_CAPACITY_BYTES
     #[serde(default = "default_audit_spool_capacity_bytes")]
     pub audit_spool_capacity_bytes: u64,

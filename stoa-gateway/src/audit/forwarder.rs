@@ -3,19 +3,27 @@
 
 //! Durable queue between tool decisions and the Control Plane audit log.
 
-use std::{io, sync::Arc, time::Duration};
+use std::{collections::HashMap, io, sync::Arc, time::Duration};
 
+use parking_lot::Mutex;
 use reqwest::Client;
+use uuid::Uuid;
 
 use super::{emitter::declare_gap, AuditEmitter, AuditEvent, AuditSpool, SpoolConfig};
 use crate::{config::Config, metrics};
 
 const IDLE_DELAY: Duration = Duration::from_secs(1);
 const MAX_DELAY: Duration = Duration::from_secs(60);
+/// One tenant may hold one part in this many of the space below the high-water mark, so
+/// that it can neither fail readiness nor block audited calls of the others.
+const TENANT_SHARES: u64 = 4;
 
 pub struct AuditForwarder {
     spool: AuditSpool,
     emitter: AuditEmitter,
+    /// One write at a time per tenant: a burst from one must not hold up the others,
+    /// readiness, or the threads used for blocking work.
+    turns: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl AuditForwarder {
@@ -29,25 +37,38 @@ impl AuditForwarder {
             .normalized_control_plane_url()
             .ok_or("Audit forwarding requires STOA_CONTROL_PLANE_URL")?;
         let emitter = AuditEmitter::new(client.clone(), url, secret)?;
+        let capacity_bytes = config.audit_spool_capacity_bytes;
+        let high_water_pct = u64::from(config.audit_spool_high_water_pct);
         let spool = AuditSpool::open(SpoolConfig {
             dir: config.audit_spool_dir.clone(),
-            capacity_bytes: config.audit_spool_capacity_bytes,
+            capacity_bytes,
+            tenant_capacity_bytes: capacity_bytes.saturating_mul(high_water_pct)
+                / (100 * TENANT_SHARES),
             segment_bytes: config.audit_spool_segment_bytes,
             high_water_pct: config.audit_spool_high_water_pct,
         })
         .map_err(|err| err.to_string())?;
-        Ok(Some(Arc::new(Self { spool, emitter })))
+        Ok(Some(Arc::new(Self {
+            spool,
+            emitter,
+            turns: Mutex::default(),
+        })))
     }
 
     /// Store the event on disk. The caller must not act on the decision if this fails.
     pub async fn record(self: &Arc<Self>, event: AuditEvent) -> io::Result<()> {
         let this = Arc::clone(self);
-        tokio::task::spawn_blocking(move || this.spool.append(event))
-            .await?
-            .map_err(|err| {
-                declare_gap("queue_unavailable", &err.to_string());
-                io::Error::other(err)
-            })
+        let turn = Arc::clone(self.turns.lock().entry(event.tenant_id).or_default());
+        let turn = turn.lock_owned().await;
+        tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            this.spool.append(event)
+        })
+        .await?
+        .map_err(|err| {
+            declare_gap("queue_unavailable", &err.to_string());
+            io::Error::other(err)
+        })
     }
 
     pub fn queued(&self) -> usize {
@@ -140,6 +161,39 @@ mod tests {
             .await
             .unwrap();
         task.abort();
+    }
+
+    #[test]
+    fn a_burst_from_one_tenant_does_not_delay_the_others() {
+        // With one blocking thread, writes happen in the order they are submitted.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            audit_emit_hmac_secret: Some("unit-test-key".into()),
+            control_plane_url: Some("http://cp".into()),
+            audit_spool_dir: dir.path().into(),
+            ..Config::default()
+        };
+        let forwarder = AuditForwarder::from_config(&config, &Client::new())
+            .unwrap()
+            .unwrap();
+        let other = AuditEvent {
+            tenant_id: Uuid::from_u128(9),
+            ..event()
+        };
+        let burst = futures::future::join_all((0..20).map(|_| forwarder.record(event())));
+        let both = futures::future::join(burst, forwarder.record(other));
+        let (burst, other) = runtime.block_on(both);
+        assert!(other.is_ok() && burst.iter().all(Result::is_ok));
+
+        let queue = forwarder.spool.drain_oldest(100);
+        assert_eq!(queue.len(), 21);
+        let is_other = |(_, e): &(_, AuditEvent)| e.tenant_id == Uuid::from_u128(9);
+        assert_eq!(queue.iter().position(is_other), Some(1));
     }
 
     #[test]

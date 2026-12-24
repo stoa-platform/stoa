@@ -41,9 +41,9 @@ type MCPToolCallResponse struct {
 	IsError bool            `json:"isError" yaml:"isError"`
 }
 
-// MCPHealthResponse is the response from the MCP health endpoint.
-// CP API returns status/version/uptime; gateway /mcp/health returns
-// status/protocolVersion/tools/activeSessions.
+// MCPHealthResponse is the health of the MCP subsystem. Seen from the Control
+// Plane API it is the state of the registered gateways; gateway /mcp/health
+// returns status/protocolVersion/tools/activeSessions.
 type MCPHealthResponse struct {
 	Status          string `json:"status" yaml:"status"`
 	Version         string `json:"version,omitempty" yaml:"version,omitempty"`
@@ -51,4 +51,6 @@ type MCPHealthResponse struct {
 	ProtocolVersion string `json:"protocolVersion,omitempty" yaml:"protocolVersion,omitempty"`
 	Tools           int    `json:"tools,omitempty" yaml:"tools,omitempty"`
 	ActiveSessions  int    `json:"activeSessions,omitempty" yaml:"activeSessions,omitempty"`
+	GatewaysOnline  int    `json:"gatewaysOnline,omitempty" yaml:"gatewaysOnline,omitempty"`
+	GatewaysTotal   int    `json:"gatewaysTotal,omitempty" yaml:"gatewaysTotal,omitempty"`
 }

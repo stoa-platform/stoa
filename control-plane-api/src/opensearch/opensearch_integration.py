@@ -144,8 +144,8 @@ async def get_audit_logger() -> AuditLogger:
     return service.audit_logger
 
 
-async def setup_opensearch(app: FastAPI) -> None:
-    """Setup OpenSearch integration for FastAPI app."""
+async def setup_opensearch(app: FastAPI) -> bool:
+    """Setup OpenSearch integration for FastAPI app. Return whether it is connected."""
     get_settings()
     service = OpenSearchService.get_instance()
 
@@ -155,7 +155,7 @@ async def setup_opensearch(app: FastAPI) -> None:
         logger.info("OpenSearch service connected")
     except Exception as e:
         logger.warning(f"OpenSearch connection failed (non-fatal): {e}")
-        return  # Continue without OpenSearch
+        return False  # Continue without OpenSearch
 
     # Add health check endpoint
     @app.get("/health/opensearch", include_in_schema=False)
@@ -164,3 +164,4 @@ async def setup_opensearch(app: FastAPI) -> None:
 
     if service.audit_logger:
         logger.info("Audit logger ready — middleware uses lazy lookup via OpenSearchService")
+    return True

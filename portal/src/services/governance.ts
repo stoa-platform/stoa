@@ -126,8 +126,6 @@ export const governanceService = {
     return {
       pending_approvals: pendingResponse.total,
       apis_by_status: apisByStatus,
-      total_subscriptions: 0,
-      active_subscriptions: 0,
     };
   },
 

@@ -31,6 +31,10 @@ class UnsafeOutboundURLError(ValueError):
     """The URL must not be fetched by the server."""
 
 
+class UnresolvedHostError(UnsafeOutboundURLError):
+    """The host did not resolve, so its address could not be checked. A later attempt can succeed."""
+
+
 def _is_public_ip(raw: str) -> bool:
     ip = ipaddress.ip_address(raw.split("%", 1)[0])  # drop an IPv6 zone id
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
@@ -74,7 +78,7 @@ async def ensure_public_http_url(url: str) -> str:
         try:
             addresses = await _resolve(host, port)
         except OSError as exc:
-            raise UnsafeOutboundURLError("host does not resolve") from exc
+            raise UnresolvedHostError("host does not resolve") from exc
 
     if not addresses or not all(_is_public_ip(address) for address in addresses):
         raise UnsafeOutboundURLError("URL targets a non-public address")

@@ -10093,6 +10093,20 @@
         "title": "ErrorCategoryStat",
         "type": "object"
       },
+      "ErrorDetail": {
+        "description": "Error answer of FastAPI.",
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "ErrorDetail",
+        "type": "object"
+      },
       "ErrorSnapshot": {
         "description": "Complete error snapshot for time-travel debugging.\n\nCaptures the full context of an error including:\n- Request/response data (with PII masked)\n- Routing and policy information\n- Backend state and health\n- Related log entries\n- Environment information",
         "example": {
@@ -31820,6 +31834,12 @@
             "title": "Daily Calls",
             "type": "array"
           },
+          "rest_calls_included": {
+            "default": true,
+            "description": "False when REST calls could not be counted: the totals cover MCP calls only",
+            "title": "Rest Calls Included",
+            "type": "boolean"
+          },
           "tenant_id": {
             "description": "User's tenant ID",
             "title": "Tenant Id",
@@ -40926,7 +40946,7 @@
     },
     "/v1/business/metrics": {
       "get": {
-        "description": "Get business analytics metrics.\n\nRequires cpi-admin or admin role.\n\nReturns:\n- active_tenants: Number of active tenants in the platform\n- new_tenants_30d: Tenants created in the last 30 days\n- tenant_growth: Growth rate percentage\n- apdex_score: Platform APDEX score (from Prometheus)\n- total_tokens: Total tokens consumed (from Prometheus)\n- total_calls: Total API calls (from Prometheus)",
+        "description": "Get business analytics metrics.\n\nRequires cpi-admin or admin role.\n\nReturns:\n- active_tenants: Number of active tenants in the platform\n- new_tenants_30d: Tenants created in the last 30 days\n- tenant_growth: Growth rate percentage\n- apdex_score: Platform APDEX score (from Prometheus)\n- total_tokens: Total tokens consumed (from Prometheus)\n- total_calls: Total API calls (from Prometheus)\n\nA metric is null when its source is unreachable or has no data for it.",
         "operationId": "get_business_metrics",
         "responses": {
           "200": {
@@ -40953,7 +40973,7 @@
     },
     "/v1/business/top-apis": {
       "get": {
-        "description": "Get top APIs/tools by usage.\n\nRequires cpi-admin or admin role.\n\nReturns top N tools by invocation count over the last 30 days.",
+        "description": "Get top APIs/tools by usage.\n\nRequires cpi-admin or admin role.\n\nReturns top N tools by invocation count over the last 30 days, or 503 when\nPrometheus is unavailable or gives no usable answer. An empty list means that\nno tool was called.",
         "operationId": "get_top_apis",
         "parameters": [
           {
@@ -40995,6 +41015,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "Usage metrics are unavailable"
           }
         },
         "security": [
@@ -42237,6 +42267,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "Activity feed temporarily unavailable"
           }
         },
         "security": [
@@ -42264,6 +42304,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "Dashboard stats temporarily unavailable"
           }
         },
         "security": [
@@ -44338,6 +44388,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "Call logs temporarily unavailable"
           }
         },
         "security": [
@@ -44435,6 +44495,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "Call logs temporarily unavailable"
           }
         },
         "security": [
@@ -44490,6 +44560,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "Call logs temporarily unavailable"
           }
         },
         "security": [
@@ -46461,7 +46541,7 @@
     },
     "/v1/operations/metrics": {
       "get": {
-        "description": "Get real-time operations metrics from Prometheus.\n\nRequires admin, cpi-admin, or devops role.\n\nReturns platform-wide metrics:\n- error_rate: 5-minute error rate percentage\n- p95_latency_ms: 95th percentile latency\n- requests_per_minute: Current request rate\n- active_alerts: Number of firing alerts\n- uptime: Platform availability percentage",
+        "description": "Get real-time operations metrics from Prometheus.\n\nRequires admin, cpi-admin, or devops role.\n\nReturns platform-wide metrics:\n- error_rate: 5-minute error rate percentage\n- p95_latency_ms: 95th percentile latency\n- requests_per_minute: Current request rate\n- active_alerts: Number of firing alerts\n- uptime: Platform availability percentage\n\nA metric is null when Prometheus is unreachable or has no data for it.",
         "operationId": "get_operations_metrics",
         "responses": {
           "200": {
@@ -62813,6 +62893,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "Usage metrics temporarily unavailable"
           }
         },
         "security": [
@@ -62953,6 +63043,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            },
+            "description": "Call history temporarily unavailable"
           }
         },
         "security": [

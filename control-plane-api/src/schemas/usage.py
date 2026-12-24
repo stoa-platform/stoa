@@ -80,6 +80,9 @@ class UsageSummary(BaseModel):
         default_factory=list,
         description="Call counts for the last 7 days"
     )
+    rest_calls_included: bool = Field(
+        default=True, description="False when REST calls could not be counted: the totals cover MCP calls only"
+    )
 
     model_config = ConfigDict(
         json_schema_extra={

@@ -35,7 +35,7 @@ class _Settings:
     keycloak_internal_url = "https://auth.test"
     KEYCLOAK_REALM = "stoa"
     KEYCLOAK_CLIENT_ID = "control-plane-api"
-    gateway_api_keys_list = [OPERATOR_KEY]
+    operator_api_keys_list = [OPERATOR_KEY]
     LOG_DEBUG_AUTH_TOKENS = False
     LOG_DEBUG_AUTH_PAYLOAD = False
     LOG_DEBUG_AUTH_HEADERS = False

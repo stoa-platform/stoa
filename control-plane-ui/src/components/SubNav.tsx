@@ -9,15 +9,18 @@
  * react-refresh/only-export-components warnings).
  */
 
-import { type ComponentType } from 'react';
+import { type ComponentType, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { clsx } from 'clsx';
-import { isScreenEnabled } from '../advancedScreens';
+import { canUseExpertMode, isScreenEnabled } from '../advancedScreens';
+import { useAuth } from '../contexts/AuthContext';
 
 export interface SubNavTab {
   label: string;
   href: string;
   icon: ComponentType<{ className?: string }>;
+  /** The screen only shows a notice to other roles: see canUseExpertMode. */
+  expertOnly?: boolean;
 }
 
 export interface SubNavProps {
@@ -30,6 +33,10 @@ export interface SubNavProps {
  */
 function isTabActive(pathname: string, href: string): boolean {
   return pathname === href || pathname === href + '/';
+}
+
+function ExpertOnly({ children }: { children: ReactNode }) {
+  return canUseExpertMode(useAuth().hasRole) ? children : null;
 }
 
 export function SubNav({ tabs }: SubNavProps) {
@@ -45,7 +52,7 @@ export function SubNav({ tabs }: SubNavProps) {
         {visibleTabs.map((tab) => {
           const active = isTabActive(location.pathname, tab.href);
           const Icon = tab.icon;
-          return (
+          const link = (
             <Link
               key={tab.href}
               to={tab.href}
@@ -61,6 +68,7 @@ export function SubNav({ tabs }: SubNavProps) {
               {tab.label}
             </Link>
           );
+          return tab.expertOnly ? <ExpertOnly key={tab.href}>{link}</ExpertOnly> : link;
         })}
       </div>
     </nav>

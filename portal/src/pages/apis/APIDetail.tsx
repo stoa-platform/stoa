@@ -43,6 +43,7 @@ import {
 } from '../../data/chatCompletionsConfig';
 import type { CustomPlan } from '../../components/subscriptions/SubscribeModal';
 import type { APIEndpoint } from '../../types';
+import { safeHref } from '../../utils/safeHref';
 
 /** Map Chat Completions plans to the SubscribeModal custom plan format. */
 const chatCompletionsCustomPlans: CustomPlan[] = CHAT_COMPLETIONS_PLANS.map((p) => ({
@@ -300,9 +301,9 @@ export function APIDetail() {
                 Try this API
               </Link>
             )}
-            {api.documentation && (
+            {safeHref(api.documentation) && (
               <a
-                href={api.documentation}
+                href={safeHref(api.documentation)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center justify-center gap-2 px-4 py-2 border border-neutral-300 dark:border-neutral-600 text-neutral-700 dark:text-neutral-200 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors"
@@ -362,12 +363,14 @@ export function APIDetail() {
 
       {/* Tabs */}
       <div className="border-b border-neutral-200 dark:border-neutral-700">
-        <nav className="flex gap-8">
+        <nav className="flex gap-8" aria-label="API sections">
           {tabs.map((tab) => {
             const Icon = tab.icon;
             return (
               <button
                 key={tab.id}
+                type="button"
+                aria-current={activeTab === tab.id ? 'true' : undefined}
                 onClick={() => setActiveTab(tab.id)}
                 className={`flex items-center gap-2 py-3 border-b-2 text-sm font-medium transition-colors ${
                   activeTab === tab.id
@@ -442,6 +445,8 @@ export function APIDetail() {
                 return (
                   <div key={endpointId} className="p-4">
                     <button
+                      type="button"
+                      aria-expanded={isExpanded}
                       onClick={() => toggleEndpoint(endpointId)}
                       className="w-full flex items-center justify-between text-left"
                     >

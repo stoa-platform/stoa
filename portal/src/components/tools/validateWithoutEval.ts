@@ -90,6 +90,13 @@ function isSchemaList(value: unknown, formats: Formats): boolean {
   return Array.isArray(value) && value.length > 0 && value.every((s) => isSchema(s, formats));
 }
 
+// 0.3 / 0.1 is 2.9999999999999996: allow for the rounding of decimals
+function isMultiple(value: number, step: number): boolean {
+  const ratio = value / step;
+  const gap = Math.abs(ratio - Math.round(ratio));
+  return gap <= Number.EPSILON * Math.max(1, Math.abs(ratio)) * 2;
+}
+
 function isEqual(a: unknown, b: unknown): boolean {
   if (Array.isArray(a) && Array.isArray(b)) {
     return a.length === b.length && a.every((item, i) => isEqual(item, b[i]));
@@ -184,7 +191,7 @@ function check(schema: unknown, input: unknown, formats: Formats, coercing: bool
     fail(over(value, rule('maximum')), `Maximum value is ${schema.maximum}`);
     fail(low !== undefined && value <= (low as number), `Must be greater than ${low}`);
     fail(high !== undefined && value >= (high as number), `Must be less than ${high}`);
-    fail(step !== undefined && !Number.isInteger(value / step), `Must be a multiple of ${step}`);
+    fail(step !== undefined && !isMultiple(value, step), `Must be a multiple of ${step}`);
   } else if (Array.isArray(value)) {
     let items: unknown[] = value;
     if (schema.items !== undefined) {
@@ -243,7 +250,9 @@ function check(schema: unknown, input: unknown, formats: Formats, coercing: bool
 /** Returns the data with form text converted to the declared types, and one message per field. */
 export function validateWithoutEval(schema: unknown, data: Json, formats: Formats) {
   if (!isSchema(schema, formats)) throw new Error('Invalid schema');
-  const result = check(schema, data, formats, true);
+  let result = check(schema, data, formats, true);
+  // A nested form can convert a value after the outer rules have read it as text
+  if (result.errors.length === 0) result = check(schema, result.value, formats, false);
   const fieldErrors: Record<string, string> = {};
   for (const { path, message } of result.errors) {
     const [field = '', ...rest] = path;

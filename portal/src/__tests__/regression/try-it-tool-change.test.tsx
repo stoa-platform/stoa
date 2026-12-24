@@ -2,17 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { act, fireEvent, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { http, HttpResponse } from 'msw';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TryItForm } from '../../components/tools/TryItForm';
-import { mcpClient } from '../../services/mcpClient';
 import { toolsService } from '../../services/tools';
 import { renderWithProviders } from '../../test/helpers';
+import { server } from '../../test/mocks/server';
 import type { MCPInputSchema } from '../../types';
 
 const schema: MCPInputSchema = { type: 'object', properties: { city: { type: 'string' } } };
 
 describe('regression/try it tool change', () => {
-  afterEach(() => vi.restoreAllMocks());
+  beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
+  afterEach(() => server.resetHandlers());
+  afterAll(() => server.close());
 
   it('stops the invocation and forgets its result when the tool changes', async () => {
     let answer: (value: unknown) => void = () => undefined;
@@ -35,15 +38,26 @@ describe('regression/try it tool change', () => {
     expect(screen.getByRole('button', { name: 'Invoke Tool' })).toBeEnabled();
   });
 
-  it('passes the abort signal to the HTTP request', async () => {
-    const post = vi.spyOn(mcpClient, 'post').mockResolvedValue({ data: {} });
-    const { signal } = new AbortController();
-    await toolsService.invokeTool('weather', { city: 'Paris' }, signal);
-
-    expect(post).toHaveBeenCalledWith(
-      '/mcp/v1/tools/weather/invoke',
-      { arguments: { city: 'Paris' } },
-      { signal }
+  it('calls the invocation route of the gateway and reads its answer', async () => {
+    let body: unknown;
+    server.use(
+      http.post('*/mcp/v1/tools/invoke', async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({ content: [{ type: 'text', text: '21 degrees' }] });
+      })
     );
+    const answer = await toolsService.invokeTool('weather', { city: 'Paris' });
+
+    expect(body).toEqual({ tool: 'weather', arguments: { city: 'Paris' } });
+    expect(answer.content[0].text).toBe('21 degrees');
+  });
+
+  it('aborts the HTTP request with the signal', async () => {
+    server.use(http.post('*/mcp/v1/tools/invoke', () => new Promise<never>(() => undefined)));
+    const controller = new AbortController();
+    const answer = toolsService.invokeTool('weather', {}, controller.signal);
+    controller.abort();
+
+    await expect(answer).rejects.toMatchObject({ code: 'ERR_CANCELED' });
   });
 });

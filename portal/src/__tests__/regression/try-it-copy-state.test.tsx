@@ -32,17 +32,36 @@ describe('regression/try it copy state', () => {
     vi.restoreAllMocks();
   });
 
-  it.each([
-    ['a new invocation', false],
-    ['a reset', true],
-  ])('clears a copy failure on %s', async (_name, reset) => {
+  it('clears a copy failure on a new invocation', async () => {
     await renderResponse();
     click('Copy response');
     expect(await screen.findByText(/Could not copy/)).toBeInTheDocument();
 
-    if (reset) click('Reset');
     click('Invoke Tool');
     await screen.findByRole('button', { name: 'Copy response' });
+    expect(screen.queryByText(/Could not copy/)).not.toBeInTheDocument();
+  });
+
+  it('clears the copy failure and the response on a reset', async () => {
+    await renderResponse('a'.repeat(200_000));
+    click('Copy response');
+    expect(await screen.findByText(/Could not copy/)).toBeInTheDocument();
+
+    click('Reset');
+    expect(screen.queryByText(/Could not copy/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Cop(y|ied) response/ })).not.toBeInTheDocument();
+  });
+
+  it('ignores a copy that fails after a reset', async () => {
+    let fail: (reason: Error) => void = () => undefined;
+    writeText.mockReturnValue(new Promise((_, reject) => (fail = reject)));
+    await renderResponse();
+    click('Copy response');
+    click('Reset');
+    await act(async () => fail(new Error('denied')));
+    click('Invoke Tool');
+    await screen.findByRole('button', { name: 'Copy response' });
+
     expect(screen.queryByText(/Could not copy/)).not.toBeInTheDocument();
   });
 

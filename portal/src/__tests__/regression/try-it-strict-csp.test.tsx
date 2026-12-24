@@ -81,6 +81,19 @@ describe('regression/try it under a CSP without unsafe-eval', () => {
       'a',
       /allowed forms/,
     ],
+    [
+      'outer rule on a converted value',
+      { minimum: 10, anyOf: [{ type: 'integer' }, { type: 'null' }] },
+      '5',
+      /Minimum value is 10/,
+    ],
+    [
+      'second rule on a converted value',
+      { allOf: [{ maximum: 3 }, { type: 'integer' }] },
+      '5',
+      /Maximum value is 3/,
+    ],
+    ['decimal step', { anyOf: [{ type: 'number', multipleOf: 0.1 }] }, '0.35', /allowed forms/],
   ])('rejects invalid input: %s', async (_name, property, input, message) => {
     submit(field(property), input);
     expect(await screen.findByText(message)).toBeInTheDocument();
@@ -92,6 +105,13 @@ describe('regression/try it under a CSP without unsafe-eval', () => {
     ['nested object', address, '{"city":"Paris","zip":75001}', { city: 'Paris', zip: 75001 }],
     ['format', { type: 'string', format: 'email' }, 'a@b.co', 'a@b.co'],
     ['optional integer', { anyOf: [{ type: 'integer' }, { type: 'null' }] }, '5', 5],
+    ['decimal step', { anyOf: [{ type: 'number', multipleOf: 0.1 }] }, '0.3', 0.3],
+    [
+      'outer rule on a converted value',
+      { minimum: 10, anyOf: [{ type: 'integer' }, { type: 'null' }] },
+      '12',
+      12,
+    ],
     ['one of', { oneOf: [{ type: 'integer' }, { type: 'string' }] }, '5', '5'],
   ])('invokes with valid input: %s', async (_name, property, input, expected) => {
     submit(field(property, true), input);

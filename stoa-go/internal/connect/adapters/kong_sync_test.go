@@ -85,7 +85,7 @@ routes:
 	defer server.Close()
 	adapter := NewKongAdapter(AdapterConfig{})
 	routes := []Route{
-		{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", BackendURL: "http://a.internal", Activated: true},
+		{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", TenantID: "acme", BackendURL: "http://a.internal", Activated: true},
 		{ID: "r2", DeploymentID: "d2", Name: "nohost", PathPrefix: "/b", Activated: true},
 		{ID: "r4", DeploymentID: "d4", Name: "off", PathPrefix: "/off", BackendURL: "http://off.internal"},
 	}
@@ -139,7 +139,7 @@ func TestRegressionKongDBLessSyncReportsRefusals(t *testing.T) {
 	defer server.Close()
 
 	result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{
-		{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", BackendURL: "http://a.internal", Activated: true},
+		{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", TenantID: "acme", BackendURL: "http://a.internal", Activated: true},
 	})
 	if err == nil || strings.Contains(err.Error(), "must-not-be-logged") || len(result.FailedRoutes) != 0 {
 		t.Errorf("want a global error without Kong's details, got %v, %v", result, err)
@@ -194,7 +194,7 @@ func TestRegressionKongWithDatabaseReportsRefusedWrites(t *testing.T) {
 					return
 				}
 				if r.URL.Path == "/plugins" {
-					_, _ = w.Write([]byte(`{"data":[{"name":"key-auth","service":{"id":"new"}}]}`))
+					_, _ = w.Write([]byte(`{"data":[{"name":"key-auth","service":{"id":"new"}},{"name":"acl","service":{"id":"new"},"config":{"allow":["stoa-tenant-acme"]}}]}`))
 					return
 				}
 				if r.Method == http.MethodGet { // nothing exists yet
@@ -215,8 +215,8 @@ func TestRegressionKongWithDatabaseReportsRefusedWrites(t *testing.T) {
 			defer server.Close()
 
 			result, err := NewKongAdapter(AdapterConfig{Token: "tok"}).SyncRoutes(context.Background(), server.URL, []Route{
-				{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", BackendURL: "http://a.internal", Activated: true},
-				{ID: "r2", DeploymentID: "d2", Name: "b", PathPrefix: "/b", BackendURL: "http://b.internal", Activated: true},
+				{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", TenantID: "acme", BackendURL: "http://a.internal", Activated: true},
+				{ID: "r2", DeploymentID: "d2", Name: "b", PathPrefix: "/b", TenantID: "acme", BackendURL: "http://b.internal", Activated: true},
 			})
 			if err != nil {
 				t.Fatalf("sync: %v", err)
@@ -390,7 +390,7 @@ func TestRegressionKongUnusableConfigIsNotOverwritten(t *testing.T) {
 			defer server.Close()
 
 			result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{
-				{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", BackendURL: "http://a.internal", Activated: true},
+				{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", TenantID: "acme", BackendURL: "http://a.internal", Activated: true},
 				{APICatalogID: "r2", DeploymentID: "d2", Removing: true},
 			})
 			// A global error without FailedRoutes fails every route.
@@ -418,7 +418,7 @@ func TestRegressionKongConfigErrorsOmitRemoteMessage(t *testing.T) {
 			defer server.Close()
 
 			_, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{
-				{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", BackendURL: "http://a.internal", Activated: true},
+				{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", TenantID: "acme", BackendURL: "http://a.internal", Activated: true},
 			})
 			if err == nil || strings.Contains(err.Error(), "remote-marker") || !strings.Contains(err.Error(), "HTTP 500") {
 				t.Errorf("want the HTTP status only, got %v", err)

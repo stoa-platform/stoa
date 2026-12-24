@@ -17,7 +17,8 @@ let dir: string;
 
 /** Runs the real entrypoint, with its absolute paths moved to a temporary folder. */
 function render(env: Record<string, string>): Record<string, string> {
-  const script = entrypoint.replaceAll('/etc/nginx', dir).replaceAll('/tmp/', `${dir}/`);
+  // /tmp/ first: the temporary folder may itself be under /tmp
+  const script = entrypoint.replaceAll('/tmp/', `${dir}/`).replaceAll('/etc/nginx', dir);
   const bin = { PATH: `${dir}/bin:${process.env.PATH}` };
   execFileSync('sh', ['-c', script], { env: { ...bin, ...env } as unknown as NodeJS.ProcessEnv });
   const target: { __STOA_RUNTIME__?: Record<string, string> } = {};

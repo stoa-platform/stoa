@@ -2,22 +2,28 @@
 # SPDX-License-Identifier: Apache-2.0
 """Usage endpoints must not report 0 calls when Prometheus or Loki is down."""
 
+import time
 from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from respx import MockRouter
+from respx import MockRouter, Route
 
 from src.routers import usage
 from src.services.loki_client import loki_client
 from src.services.prometheus_client import prometheus_client
 
-FROM_LOKI = ("/v1/usage/me/calls", "/v1/dashboard/activity", "/v1/logs/calls")
+FROM_LOKI = {"/v1/usage/me/calls": "calls", "/v1/dashboard/activity": "activity", "/v1/logs/calls": "logs"}
 ZERO = {"status": "success", "data": {"resultType": "vector", "result": [{"metric": {}, "value": [0, "0"]}]}}
+NO_DAYS = {"status": "success", "data": {"resultType": "matrix", "result": []}}
 NO_LOGS = {"status": "success", "data": {"resultType": "streams", "result": []}}
+
+# Answers that claim to be successful but carry no result.
+UNUSABLE = [{"status": "success"}, {"status": "success", "data": {}}, {"status": "success", "data": {"result": None}}]
 
 
 @pytest.fixture
@@ -32,18 +38,22 @@ def client(app_with_tenant_admin: FastAPI, mock_db_session: AsyncMock) -> Iterat
     usage._dashboard_cache._cache.clear()
 
 
-@pytest.fixture
-def prometheus(respx_mock: MockRouter) -> MockRouter:
-    return respx_mock.route(url__startswith=f"{prometheus_client._base_url}/api/v1/")
+def _prometheus_zero(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, json=NO_DAYS if request.url.path.endswith("/query_range") else ZERO)
 
 
 @pytest.fixture
-def loki(respx_mock: MockRouter) -> MockRouter:
+def prometheus(respx_mock: MockRouter) -> Route:
+    route = respx_mock.route(url__startswith=f"{prometheus_client._base_url}/api/v1/")
+    return route.mock(side_effect=_prometheus_zero)
+
+
+@pytest.fixture
+def loki(respx_mock: MockRouter) -> Route:
     return respx_mock.route(url__startswith=f"{loki_client._base_url}/loki/api/v1/")
 
 
-def test_regression_usage_summary_tells_zero_from_unavailable(client: TestClient, prometheus: MockRouter) -> None:
-    prometheus.respond(json=ZERO)
+def test_regression_usage_summary_tells_zero_from_unavailable(client: TestClient, prometheus: Route) -> None:
     response = client.get("/v1/usage/me")
     assert (response.status_code, response.json()["today"]["total_calls"]) == (200, 0)
 
@@ -51,19 +61,59 @@ def test_regression_usage_summary_tells_zero_from_unavailable(client: TestClient
     assert client.get("/v1/usage/me").status_code == 503
 
 
+def test_regression_usage_summary_tells_when_rest_calls_are_missing(
+    client: TestClient, mock_db_session: AsyncMock, prometheus: Route, loki: Route
+) -> None:
+    mock_db_session.scalars = AsyncMock(return_value=[uuid4()])
+    series = [
+        {"metric": {"code": code}, "values": [[time.time(), count]]} for code, count in (("200", "3"), ("500", "1"))
+    ]
+    loki.respond(json={"status": "success", "data": {"resultType": "matrix", "result": series}})
+    data = client.get("/v1/usage/me").json()
+    assert (data["today"]["total_calls"], data["today"]["success_rate"], data["rest_calls_included"]) == (4, 75.0, True)
+    assert data["daily_calls"][-1]["calls"] == 4
+
+    for answer in ({"status_code": 503}, *({"json": payload} for payload in UNUSABLE)):
+        loki.respond(**answer)
+        data = client.get("/v1/usage/me").json()
+        assert (data["today"]["total_calls"], data["rest_calls_included"]) == (0, False)
+
+
+@pytest.mark.parametrize("payload", UNUSABLE)
+def test_regression_an_answer_without_result_is_not_zero(
+    client: TestClient, prometheus: Route, loki: Route, payload: dict
+) -> None:
+    prometheus.mock(return_value=httpx.Response(200, json=payload))
+    loki.respond(json=payload)
+    assert client.get("/v1/usage/me").status_code == 503
+    assert client.get("/v1/dashboard/stats").json()["api_calls_this_week"] is None
+    for path in FROM_LOKI:
+        assert client.get(path).status_code == 503
+
+
 @pytest.mark.parametrize(("status", "calls"), [(200, 0), (503, None)])
 def test_regression_dashboard_keeps_database_counts(
-    client: TestClient, prometheus: MockRouter, status: int, calls: int | None
+    client: TestClient, prometheus: Route, status: int, calls: int | None
 ) -> None:
-    prometheus.respond(status, json=ZERO)
+    prometheus.mock(return_value=httpx.Response(status, json=ZERO))
     data = client.get("/v1/dashboard/stats").json()
     assert (data["tools_available"], data["active_subscriptions"]) == (3, 3)
     assert (data["api_calls_this_week"], data["calls_trend"]) == (calls, None)
 
 
-@pytest.mark.parametrize("path", FROM_LOKI)
-def test_regression_call_logs_tell_empty_from_unavailable(client: TestClient, loki: MockRouter, path: str) -> None:
+@pytest.mark.parametrize(("path", "items"), FROM_LOKI.items())
+def test_regression_call_logs_tell_empty_from_unavailable(
+    client: TestClient, loki: Route, path: str, items: str
+) -> None:
     loki.respond(json=NO_LOGS)
-    assert client.get(path).status_code == 200
+    response = client.get(path)
+    assert (response.status_code, response.json()[items]) == (200, [])
+
     loki.mock(side_effect=httpx.ConnectError("down"))
     assert client.get(path).status_code == 503
+
+
+def test_regression_the_contract_declares_503(app: FastAPI) -> None:
+    paths = app.openapi()["paths"]
+    for path in ("/v1/usage/me", "/v1/dashboard/stats", "/v1/logs/calls/export", *FROM_LOKI):
+        assert "503" in paths[path]["get"]["responses"], path

@@ -31758,6 +31758,12 @@
             "title": "Daily Calls",
             "type": "array"
           },
+          "rest_calls_included": {
+            "default": true,
+            "description": "False when REST calls could not be counted: the totals cover MCP calls only",
+            "title": "Rest Calls Included",
+            "type": "boolean"
+          },
           "tenant_id": {
             "description": "User's tenant ID",
             "title": "Tenant Id",
@@ -42138,6 +42144,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "Activity feed temporarily unavailable"
           }
         },
         "security": [
@@ -42165,6 +42174,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "503": {
+            "description": "Dashboard stats temporarily unavailable"
           }
         },
         "security": [
@@ -44227,6 +44239,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "Call logs temporarily unavailable"
           }
         },
         "security": [
@@ -44324,6 +44339,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "Call logs temporarily unavailable"
           }
         },
         "security": [
@@ -44379,6 +44397,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "Call logs temporarily unavailable"
           }
         },
         "security": [
@@ -62671,6 +62692,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "503": {
+            "description": "Usage metrics temporarily unavailable"
           }
         },
         "security": [
@@ -62811,6 +62835,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "Call history temporarily unavailable"
           }
         },
         "security": [

@@ -125,7 +125,10 @@ class LokiClient:
                 response.raise_for_status()
                 data = response.json()
                 if data.get("status") == "success":
-                    return self._extract_log_entries(data.get("data", {}))
+                    result = data.get("data")
+                    if not isinstance(result, dict) or not isinstance(result.get("result"), list):
+                        raise ValueError("Loki answered without a result")
+                    return self._extract_log_entries(result)
                 return None
         except httpx.TimeoutException:
             logger.warning(f"Loki query timeout: {logql[:50]}...")

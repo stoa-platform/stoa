@@ -28,6 +28,7 @@ router = APIRouter(
     responses={
         401: {"description": "Not authenticated"},
         403: {"description": "Not authorized"},
+        503: {"description": "Call logs temporarily unavailable"},
     },
 )
 

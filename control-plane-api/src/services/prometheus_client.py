@@ -31,6 +31,14 @@ def _prometheus_timestamp(value: datetime) -> str:
     return str(value.timestamp())
 
 
+def _result_data(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return the data of a successful answer. One without a result list is a failure, not an empty result."""
+    data = payload.get("data")
+    if not isinstance(data, dict) or not isinstance(data.get("result"), list):
+        raise ValueError("Prometheus answered without a result")
+    return data
+
+
 class PrometheusClient:
     """Service for Prometheus PromQL queries."""
 
@@ -85,7 +93,7 @@ class PrometheusClient:
                 response.raise_for_status()
                 data = response.json()
                 if data.get("status") == "success":
-                    return cast(dict[str, Any], data.get("data", {}))
+                    return _result_data(data)
                 logger.warning(f"Prometheus query failed: {data}")
                 return None
         except httpx.TimeoutException:
@@ -128,7 +136,7 @@ class PrometheusClient:
                 response.raise_for_status()
                 data = response.json()
                 if data.get("status") == "success":
-                    return cast(dict[str, Any], data.get("data", {}))
+                    return _result_data(data)
                 return None
         except Exception as e:
             logger.warning(f"Prometheus range query error: {e}")

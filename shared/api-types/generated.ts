@@ -23355,6 +23355,12 @@ export interface components {
              */
             daily_calls?: components["schemas"]["DailyCallStat"][];
             /**
+             * Rest Calls Included
+             * @description False when REST calls could not be counted: the totals cover MCP calls only
+             * @default true
+             */
+            rest_calls_included: boolean;
+            /**
              * Tenant Id
              * @description User's tenant ID
              */
@@ -28910,6 +28916,13 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Activity feed temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     get_dashboard_stats: {
@@ -28929,6 +28942,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["DashboardStats"];
                 };
+            };
+            /** @description Dashboard stats temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -30126,6 +30146,13 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Call logs temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     export_my_logs: {
@@ -30179,6 +30206,13 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Call logs temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     get_log_by_request_id: {
@@ -30225,6 +30259,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Call logs temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -40234,6 +40275,13 @@ export interface operations {
                     "application/json": components["schemas"]["UsageSummary"];
                 };
             };
+            /** @description Usage metrics temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     get_my_calls: {
@@ -40275,6 +40323,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Call history temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

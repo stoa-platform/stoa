@@ -18,7 +18,9 @@ def test_regression_loki_default_windows_are_utc() -> None:
     try:
         with patch.dict(os.environ, TZ="Europe/Paris"), respx.mock() as router:
             time.tzset()
-            route = router.get(path="/loki/api/v1/query_range").respond(200, json={"status": "success"})
+            route = router.get(path="/loki/api/v1/query_range").respond(
+                200, json={"status": "success", "data": {"resultType": "streams", "result": []}}
+            )
             for query, days in ((client.get_recent_calls, 7), (client.get_recent_activity, 30)):
                 with patch.object(client, "query_range", wraps=client.query_range) as query_range:
                     before = time.time_ns()

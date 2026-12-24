@@ -206,6 +206,13 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+@pytest.fixture(autouse=True)
+def _keep_tests_off_the_audit_table() -> Generator[None, None, None]:
+    """AuditMiddleware writes every mutation to DATABASE_URL. Tests of that write restore it."""
+    with patch("src.opensearch.audit_middleware.AuditMiddleware._write_pg_audit", AsyncMock()):
+        yield
+
+
 # ============== User Fixtures (RBAC Testing) ==============
 
 

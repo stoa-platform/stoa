@@ -10,7 +10,7 @@
 
 <p align="center">
   <img src="docs/assets/agent-roles-demo.gif" alt="Terminal recording: the gateway allows a 50 EUR refund, then refuses one above the cap, one for another customer, and one after the agent's access is revoked" width="900"><br>
-  <sub>Agent roles preview, recorded in November 2026. For the commands that work with the current version, see the <a href="examples/agent-roles/README.md">example README</a>.</sub>
+  <sub>Agent roles preview, recorded in November 2026. The decision IDs and the journal line it shows are not in the current version. For the commands that work today, see the <a href="examples/agent-roles/README.md">example README</a>.</sub>
 </p>
 
 <p align="center">

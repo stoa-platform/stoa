@@ -330,8 +330,7 @@ export function ToolDetail() {
             ) : (
               <div className="text-center py-8 text-neutral-500 dark:text-neutral-400">
                 <Clock className="h-12 w-12 mx-auto mb-4 text-neutral-300 dark:text-neutral-600" />
-                <p>No usage data available yet.</p>
-                <p className="text-sm mt-1">Start using this tool to see usage statistics.</p>
+                <p>Usage for this tool is unavailable.</p>
               </div>
             )}
           </div>

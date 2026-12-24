@@ -1,4 +1,5 @@
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Activity,
@@ -99,7 +100,7 @@ function mapTransaction(tx: MonitoringTransaction): TraceEntry {
     id: tx.id,
     route: tx.path || tx.api_name,
     method: tx.method,
-    mode: tx.deployment_mode || 'edge-mcp',
+    mode: tx.deployment_mode || 'unknown',
     statusCode: tx.status_code,
     durationMs: tx.total_duration_ms,
     timestamp: tx.started_at,
@@ -139,37 +140,35 @@ async function fetchTransactions(
   statusFilter?: string,
   routeFilter?: string
 ): Promise<TraceEntry[]> {
-  try {
-    const rangeMinutes = timeRange ? TIME_RANGE_MINUTES[timeRange] || '60' : undefined;
-    const statusCodeNum = statusFilter ? parseInt(statusFilter, 10) : undefined;
-    const data = await apiService.getTransactions(
-      limit,
-      undefined,
-      rangeMinutes,
-      serviceType || undefined,
-      statusCodeNum && !isNaN(statusCodeNum) ? statusCodeNum : undefined,
-      routeFilter || undefined
-    );
-    const transactions = data.transactions || [];
-    return transactions.map(mapTransaction);
-  } catch {
-    return [];
-  }
+  const rangeMinutes = timeRange ? TIME_RANGE_MINUTES[timeRange] || '60' : undefined;
+  const statusCodeNum = statusFilter ? parseInt(statusFilter, 10) : undefined;
+  const data = await apiService.getTransactions(
+    limit,
+    undefined,
+    rangeMinutes,
+    serviceType || undefined,
+    statusCodeNum && !isNaN(statusCodeNum) ? statusCodeNum : undefined,
+    routeFilter || undefined
+  );
+  return (data.transactions || []).map(mapTransaction);
 }
 
 // ─── Dashboard Component ───
 
 export function CallFlowDashboard() {
+  const { t } = useTranslation();
+  const unavailable = t('common.unavailable');
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [timeRange, setTimeRange] = useState<TimeRange>('1h');
   const [autoRefresh, setAutoRefresh] = useState(DEFAULT_REFRESH);
   const [traces, setTraces] = useState<TraceEntry[]>([]);
+  const [tracesFailed, setTracesFailed] = useState(false);
   const [serviceType, setServiceType] = useState<string>(searchParams.get('serviceType') || '');
   const [routeFilter, setRouteFilter] = useState<string>(searchParams.get('route') || '');
   const [statusFilter, setStatusFilter] = useState<string>(searchParams.get('status') || '');
   const [latencyFilter, setLatencyFilter] = useState<string>(searchParams.get('latency') || '');
-  const tracesRef = useRef(false);
+  const latestTraces = useRef(0);
 
   const refreshMs = autoRefresh > 0 ? autoRefresh * 1000 : 0;
   const rangeCfg = RANGE_CONFIG[timeRange];
@@ -231,10 +230,6 @@ export function CallFlowDashboard() {
     `sum(increase(stoa_mcp_tools_calls_total[${timeRange}]))`,
     refreshMs
   );
-  const fallbackLatency = usePrometheusQuery(
-    `sum(rate(stoa_mcp_tool_duration_seconds_sum[5m])) / sum(rate(stoa_mcp_tool_duration_seconds_count[5m]))`,
-    refreshMs
-  );
   const fallbackErrors = usePrometheusQuery(
     `sum(increase(stoa_mcp_tools_calls_total{status="error"}[${timeRange}]))`,
     refreshMs
@@ -248,18 +243,26 @@ export function CallFlowDashboard() {
 
   // ─── Fetch live traces ───
 
-  useEffect(() => {
-    tracesRef.current = true;
-    fetchTransactions(50, serviceType, timeRange, statusFilter, routeFilter).then(setTraces);
+  const loadTraces = useCallback(async () => {
+    const id = ++latestTraces.current;
+    let next: TraceEntry[] | null = null;
+    try {
+      next = await fetchTransactions(50, serviceType, timeRange, statusFilter, routeFilter);
+    } catch {
+      console.error('Failed to load live calls');
+    }
+    // Ignore the answer to an older filter
+    if (id !== latestTraces.current) return;
+    setTraces(next ?? []);
+    setTracesFailed(next === null);
   }, [serviceType, timeRange, statusFilter, routeFilter]);
 
   useEffect(() => {
+    void loadTraces();
     if (!refreshMs) return;
-    const interval = setInterval(() => {
-      fetchTransactions(50, serviceType, timeRange, statusFilter, routeFilter).then(setTraces);
-    }, refreshMs);
+    const interval = setInterval(loadTraces, refreshMs);
     return () => clearInterval(interval);
-  }, [refreshMs, serviceType, timeRange, statusFilter, routeFilter]);
+  }, [refreshMs, loadTraces]);
 
   // ─── Derived values ───
 
@@ -275,18 +278,14 @@ export function CallFlowDashboard() {
   const p50Ms = p50Val !== null ? p50Val * 1000 : null;
   const p99Ms = p99Val !== null ? p99Val * 1000 : null;
 
-  // Fallback to avg latency if percentile histograms unavailable
-  const fallbackLatencyVal = scalarValue(fallbackLatency.data);
-  const displayP50 = p50Ms ?? (fallbackLatencyVal !== null ? fallbackLatencyVal * 1000 : null);
-  const displayP99 = p99Ms ?? displayP50;
-
   const activeModesVal = scalarValue(activeModes.data);
 
-  const errorRateVal =
-    totalRequestsVal && totalErrorsVal && totalRequestsVal > 0
-      ? (totalErrorsVal / totalRequestsVal) * 100
-      : 0;
-  const successRateVal = totalRequestsVal && totalRequestsVal > 0 ? 100 - errorRateVal : null;
+  // Traffic without a 5xx series is a real 0. A failed error query leaves the rate unknown.
+  const errorsKnown = !(useServiceGraph ? totalErrors : fallbackErrors).error;
+  const successRateVal =
+    errorsKnown && totalRequestsVal && totalRequestsVal > 0
+      ? 100 - ((totalErrorsVal ?? 0) / totalRequestsVal) * 100
+      : null;
 
   const prometheusAvailable = !totalRequests.error && !fallbackRequests.error;
   const loading = totalRequests.loading && fallbackRequests.loading;
@@ -474,11 +473,10 @@ export function CallFlowDashboard() {
     topRoutesCalls.refetch();
     trafficHeatmap.refetch();
     fallbackRequests.refetch();
-    fallbackLatency.refetch();
     fallbackErrors.refetch();
     fallbackTrend.refetch();
     requestsTrend.refetch();
-    fetchTransactions(50, serviceType, timeRange, statusFilter, routeFilter).then(setTraces);
+    void loadTraces();
   }, [
     totalRequests,
     totalErrors,
@@ -496,18 +494,15 @@ export function CallFlowDashboard() {
     topRoutesCalls,
     trafficHeatmap,
     fallbackRequests,
-    fallbackLatency,
     fallbackErrors,
     fallbackTrend,
     requestsTrend,
-    serviceType,
-    statusFilter,
-    routeFilter,
-    timeRange,
+    loadTraces,
   ]);
 
-  const liveTracesEmptyMessage =
-    activeFilterCount > 0
+  const liveTracesEmptyMessage = tracesFailed
+    ? 'Live calls could not be loaded. Refresh to try again.'
+    : activeFilterCount > 0
       ? 'No trace spans found for this filter — metrics (Prometheus) and traces (OpenSearch) may not cover the same time window'
       : (totalRequestsVal ?? 0) > 0
         ? METRICS_TRACES_SPLIT_MESSAGE
@@ -606,11 +601,11 @@ export function CallFlowDashboard() {
                   ? totalRequestsVal >= 1000
                     ? `${(totalRequestsVal / 1000).toFixed(1)}K`
                     : Math.round(totalRequestsVal).toString()
-                  : '--'
+                  : '—'
               }
               icon={Zap}
               colorClass="text-blue-600"
-              subtitle={`Over ${rangeCfg.label}`}
+              subtitle={totalRequestsVal !== null ? `Over ${rangeCfg.label}` : unavailable}
               sparkline={
                 requestsTrend.data && requestsTrend.data.length >= 2 ? (
                   <SparklineChart
@@ -637,34 +632,34 @@ export function CallFlowDashboard() {
             <StatCard
               label="P50 Latency (5m)"
               value={
-                displayP50 !== null
-                  ? displayP50 < 1
-                    ? Math.round(displayP50 * 1000).toString()
-                    : Math.round(displayP50).toString()
-                  : '--'
+                p50Ms !== null
+                  ? p50Ms < 1
+                    ? Math.round(p50Ms * 1000).toString()
+                    : Math.round(p50Ms).toString()
+                  : '—'
               }
-              unit={displayP50 !== null && displayP50 < 1 ? 'µs' : 'ms'}
+              unit={p50Ms === null ? undefined : p50Ms < 1 ? 'µs' : 'ms'}
               icon={Gauge}
-              colorClass={latencyColorClass(displayP50)}
-              subtitle="Median response time"
+              colorClass={latencyColorClass(p50Ms)}
+              subtitle={p50Ms !== null ? 'Median response time' : unavailable}
             />
             <StatCard
               label="P99 Latency (5m)"
               value={
-                displayP99 !== null
-                  ? displayP99 < 1
-                    ? Math.round(displayP99 * 1000).toString()
-                    : Math.round(displayP99).toString()
-                  : '--'
+                p99Ms !== null
+                  ? p99Ms < 1
+                    ? Math.round(p99Ms * 1000).toString()
+                    : Math.round(p99Ms).toString()
+                  : '—'
               }
-              unit={displayP99 !== null && displayP99 < 1 ? 'µs' : 'ms'}
+              unit={p99Ms === null ? undefined : p99Ms < 1 ? 'µs' : 'ms'}
               icon={Timer}
-              colorClass={latencyColorClass(displayP99)}
-              subtitle="Tail latency"
+              colorClass={latencyColorClass(p99Ms)}
+              subtitle={p99Ms !== null ? 'Tail latency' : unavailable}
             />
             <StatCard
               label="Success Rate"
-              value={successRateVal !== null ? `${successRateVal.toFixed(2)}%` : '--'}
+              value={successRateVal !== null ? `${successRateVal.toFixed(2)}%` : '—'}
               icon={CheckCircle}
               colorClass={
                 successRateVal === null
@@ -676,17 +671,23 @@ export function CallFlowDashboard() {
                       : 'text-red-600'
               }
               subtitle={
-                totalRequestsVal && totalRequestsVal > 0
-                  ? `${Math.round(totalErrorsVal || 0)} server errors (5xx)`
-                  : 'No requests in this period'
+                successRateVal !== null
+                  ? `${Math.round(totalErrorsVal ?? 0)} server errors (5xx)`
+                  : totalRequestsVal === 0
+                    ? 'No requests in this period'
+                    : unavailable
               }
             />
             <StatCard
               label="Active Modes"
-              value={activeModesVal !== null ? Math.round(activeModesVal).toString() : '--'}
+              value={activeModesVal !== null ? Math.round(activeModesVal).toString() : '—'}
               icon={Network}
               colorClass="text-blue-600"
-              subtitle="Gateway / Link / Connect jobs reporting traffic"
+              subtitle={
+                activeModesVal !== null
+                  ? 'Gateway / Link / Connect jobs reporting traffic'
+                  : unavailable
+              }
             />
           </div>
 

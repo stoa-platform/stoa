@@ -121,6 +121,9 @@ function logMarketplaceError(context: string, error: unknown): void {
   }
 }
 
+/** Undated items sort last. */
+const time = (date?: string) => (date ? new Date(date).getTime() : 0);
+
 export const marketplaceService = {
   getItems: async (
     filters?: MarketplaceFilters
@@ -161,9 +164,9 @@ export const marketplaceService = {
 
       // Sort (CAB-1906) — sorts in-place on the filtered copy
       if (filters?.sortBy === 'updated_at') {
-        filtered.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+        filtered.sort((a, b) => time(b.updatedAt) - time(a.updatedAt));
       } else if (filters?.sortBy === 'created_at') {
-        filtered.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        filtered.sort((a, b) => time(b.createdAt) - time(a.createdAt));
       } else {
         filtered.sort((a, b) => a.displayName.localeCompare(b.displayName));
       }

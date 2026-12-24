@@ -172,7 +172,7 @@ export function RequestBuilder({
       {/* Full URL Preview */}
       <div className="text-xs text-neutral-500 dark:text-neutral-400">
         <span className="font-medium">Full URL:</span>{' '}
-        <code className="bg-neutral-100 dark:bg-neutral-700 px-2 py-0.5 rounded break-all">
+        <code className="bg-neutral-100 dark:bg-neutral-700 text-neutral-800 dark:text-neutral-100 px-2 py-0.5 rounded break-all">
           {buildRequestUrl(
             baseUrl + maskPath(path),
             queryParams.map((p) => (isSensitiveName(p.key) ? { ...p, value: '***' } : p))

@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from src.models.webhook import WebhookDelivery
-from src.services import outbound_url
+from src.services import outbound_url, webhook_service
 from src.services.webhook_service import INVALID_URL_MESSAGE, WebhookService
 
 PUBLIC_IP = "93.184.215.14"
@@ -62,6 +62,16 @@ async def test_regression_checked_address_is_used_and_redirects_stop(monkeypatch
     assert [(r.url.host, r.headers["host"]) for r in sent] == [(PUBLIC_IP, "hook.example.com")]
     assert sent[0].extensions["sni_hostname"] == "hook.example.com"
     assert delivery.response_status_code == 302
+
+
+async def test_regression_dns_failure_is_retried(monkeypatch, sent) -> None:
+    sleep = AsyncMock()
+    monkeypatch.setattr(webhook_service.asyncio, "sleep", sleep)
+    monkeypatch.setattr(outbound_url, "_resolve", AsyncMock(side_effect=[OSError, [PUBLIC_IP]]))
+    delivery = await _deliver("https://hook.example.com/", max_attempts=2)
+    assert [r.url.host for r in sent] == [PUBLIC_IP]
+    assert delivery.attempt_count == 2
+    sleep.assert_awaited_once_with(webhook_service.RETRY_DELAYS[0])
 
 
 async def test_regression_retry_is_bound_to_its_webhook() -> None:

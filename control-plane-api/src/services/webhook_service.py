@@ -29,7 +29,7 @@ from src.models.webhook import (
     WebhookEventType,
 )
 from src.services.kafka_service import Topics, kafka_service
-from src.services.outbound_url import UnsafeOutboundURLError, public_client
+from src.services.outbound_url import UnresolvedHostError, UnsafeOutboundURLError, public_client
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +38,7 @@ MAX_RETRY_ATTEMPTS = 5
 RETRY_DELAYS = [60, 300, 900, 3600, 7200]  # 1min, 5min, 15min, 1h, 2h
 
 INVALID_URL_MESSAGE = "The webhook URL must be a public http(s) address"
+UNRESOLVED_HOST_MESSAGE = "The webhook host does not resolve"
 
 # Keep deliveries alive while they run, including during retry backoff.
 _background_deliveries: set[asyncio.Task[None]] = set()
@@ -331,6 +332,12 @@ class WebhookService:
                         logger.warning(
                             f"Webhook {webhook.id} returned {response.status_code}, attempt {delivery.attempt_count}/{delivery.max_attempts}"
                         )
+
+                except UnresolvedHostError:
+                    delivery.error_message = UNRESOLVED_HOST_MESSAGE  # type: ignore[assignment]
+                    logger.warning(
+                        f"Webhook {webhook.id} host does not resolve, attempt {delivery.attempt_count}/{delivery.max_attempts}"
+                    )
 
                 except UnsafeOutboundURLError:
                     delivery.error_message = INVALID_URL_MESSAGE  # type: ignore[assignment]

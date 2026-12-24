@@ -116,3 +116,22 @@ func TestRegressionSSEEventWithoutActivationIsNotPublishedOnEnvoy(t *testing.T) 
 		}
 	}
 }
+
+// TestRegressionSSEEventIsNamedForKongOnly: with the name of the event, an adapter
+// that finds an API by its name could change the one of another tenant.
+func TestRegressionSSEEventIsNamedForKongOnly(t *testing.T) {
+	controlPlane := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer controlPlane.Close()
+	agent := New(Config{ControlPlaneURL: controlPlane.URL, GatewayAPIKey: "key"})
+	agent.state.SetGatewayID("gw-1")
+	adapter := &mockSyncAdapter{}
+	agent.newSSEDispatcher(adapter, "http://gateway.internal").Dispatch(context.Background(), rawEvent{Type: "sync-deployment", Data: []byte(
+		`{"deployment_id":"dep","api_catalog_id":"cat-1","gateway_instance_id":"gw-1","sync_status":"pending",` +
+			`"desired_state":{"api_name":"orders","api_id":"orders-v1","tenant_id":"acme","activated":true}}`)})
+	if len(adapter.syncedRoutes) != 1 {
+		t.Fatalf("want one route, got %+v", adapter.syncedRoutes)
+	}
+	if route := adapter.syncedRoutes[0]; route.ID != "" || route.Name != "" || route.PathPrefix != "" {
+		t.Errorf("the event was completed for another gateway than Kong: %+v", route)
+	}
+}

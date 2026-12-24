@@ -372,6 +372,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_soap_backend_redirects_are_not_followed() {
+        let fixture = Fixture::new().await;
+        let other = MockServer::start().await;
+        for status in [302, 307, 308] {
+            Mock::given(path("/backend"))
+                .respond_with(
+                    ResponseTemplate::new(status).insert_header("location", other.uri().as_str()),
+                )
+                .with_priority(1)
+                .up_to_n_times(1)
+                .mount(&fixture.server)
+                .await;
+            let token = fixture.token(json!({}));
+            let response = fixture.post("tenant-a", Some(&token), &[]).await;
+            assert_eq!(response.status(), status);
+        }
+        assert_eq!(fixture.backend_requests().await.len(), 3);
+        assert!(other.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn regression_soap_requires_verified_identity_and_matching_route_tenant() {
         let fixture = Fixture::new().await;
         let cases =

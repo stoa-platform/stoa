@@ -236,7 +236,7 @@ git commit -s -S -m "feat(gateway): add rate limiting per tenant"
 
 Push the branch to your fork and open a pull request against `main`. Fill in
 [`.github/PULL_REQUEST_TEMPLATE.md`](../../.github/PULL_REQUEST_TEMPLATE.md);
-the "Linear Ticket" section is for maintainers, link the GitHub issue instead.
+link the GitHub issue in the "Related Issue" section.
 Write the title as a conventional commit: pull requests are squash-merged, the
 title becomes the commit subject and the body its message (repository merge
 settings, read 2026-11-05), and release-please builds the changelog from them

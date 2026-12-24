@@ -24,11 +24,11 @@ class TestExtractScalar:
         assert _extract_scalar(result) == 0.05
 
     def test_empty_result_returns_default(self):
-        assert _extract_scalar(None) == 0.0
+        assert _extract_scalar(None) is None
         assert _extract_scalar(None, default=1.0) == 1.0
 
     def test_empty_result_dict_returns_default(self):
-        assert _extract_scalar({}) == 0.0
+        assert _extract_scalar({}) is None
 
     def test_empty_vector_list_returns_default(self):
         result = {"resultType": "vector", "result": []}
@@ -64,8 +64,8 @@ class TestExtractScalar:
 
 
 class TestGetOperationsMetrics:
-    def test_metrics_prometheus_disabled_returns_defaults(self, client_as_cpi_admin):
-        """When Prometheus is disabled, all metrics should return safe defaults."""
+    def test_metrics_prometheus_disabled_returns_null(self, client_as_cpi_admin):
+        """When Prometheus is disabled, all metrics are unknown."""
         with patch("src.routers.operations.prometheus_client") as mock_client:
             mock_client.is_enabled = False
 
@@ -73,11 +73,7 @@ class TestGetOperationsMetrics:
 
         assert response.status_code == 200
         data = response.json()
-        assert data["error_rate"] == 0.0
-        assert data["p95_latency_ms"] == 0.0
-        assert data["requests_per_minute"] == 0.0
-        assert data["active_alerts"] == 0
-        assert data["uptime"] == 100.0
+        assert set(data.values()) == {None}
 
     def test_metrics_prometheus_enabled_returns_computed_values(self, client_as_cpi_admin):
         """When Prometheus is enabled, endpoint should query and return real metrics."""
@@ -109,8 +105,8 @@ class TestGetOperationsMetrics:
         assert data["active_alerts"] == 3
         assert data["uptime"] == 99.95  # 0.9995 * 100 = 99.95
 
-    def test_metrics_prometheus_exception_returns_defaults(self, client_as_cpi_admin):
-        """When Prometheus raises an exception, endpoint returns safe defaults."""
+    def test_metrics_prometheus_exception_returns_null(self, client_as_cpi_admin):
+        """When Prometheus raises an exception, all metrics are unknown."""
         with patch("src.routers.operations.prometheus_client") as mock_client:
             mock_client.is_enabled = True
             mock_client.query = AsyncMock(side_effect=Exception("Prometheus unreachable"))
@@ -119,10 +115,7 @@ class TestGetOperationsMetrics:
 
         assert response.status_code == 200
         data = response.json()
-        # Graceful degradation: all zero / 100% uptime
-        assert data["error_rate"] == 0.0
-        assert data["active_alerts"] == 0
-        assert data["uptime"] == 100.0
+        assert set(data.values()) == {None}
 
     def test_metrics_requires_auth(self, client_as_no_tenant_user):
         """Viewer role should be forbidden (403) from operations metrics."""

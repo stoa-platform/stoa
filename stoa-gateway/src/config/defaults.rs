@@ -386,6 +386,7 @@ impl Default for Config {
             audit_spool_capacity_bytes: default_audit_spool_capacity_bytes(),
             audit_spool_segment_bytes: default_audit_spool_segment_bytes(),
             audit_spool_high_water_pct: default_audit_spool_high_water_pct(),
+            audit_emit_hmac_secret: None,
             admin_api_token: None,
             gitlab_url: None,
             gitlab_api_url: None,

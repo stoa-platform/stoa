@@ -2563,6 +2563,8 @@ export interface paths {
          *     - apdex_score: Platform APDEX score (from Prometheus)
          *     - total_tokens: Total tokens consumed (from Prometheus)
          *     - total_calls: Total API calls (from Prometheus)
+         *
+         *     A metric is null when its source is unreachable or has no data for it.
          */
         get: operations["get_business_metrics"];
         put?: never;
@@ -2586,7 +2588,9 @@ export interface paths {
          *
          *     Requires cpi-admin or admin role.
          *
-         *     Returns top N tools by invocation count over the last 30 days.
+         *     Returns top N tools by invocation count over the last 30 days, or 503 when
+         *     Prometheus is unavailable or gives no usable answer. An empty list means that
+         *     no tool was called.
          */
         get: operations["get_top_apis"];
         put?: never;
@@ -4676,6 +4680,8 @@ export interface paths {
          *     - requests_per_minute: Current request rate
          *     - active_alerts: Number of firing alerts
          *     - uptime: Platform availability percentage
+         *
+         *     A metric is null when Prometheus is unreachable or has no data for it.
          */
         get: operations["get_operations_metrics"];
         put?: never;
@@ -28214,6 +28220,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Usage metrics are unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

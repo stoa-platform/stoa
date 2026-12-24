@@ -109,12 +109,17 @@ MALFORMED_SAMPLES = (
     {"metric": {}, "value": "12"},
     {"metric": {}, "value": [0, "not-a-number"]},
     {"metric": {}, "value": [0, "NaN"]},
+    {"metric": {}, "value": [0, True]},
+    None,
+    "sample",
 )
+# The value is usable, but nothing tells which tool it belongs to.
+UNNAMED_SAMPLES = ({"value": [0, "9"]}, {"metric": None, "value": [0, "9"]}, {"metric": {"tool": 5}, "value": [0, "9"]})
 
 
 @pytest.mark.parametrize("sample", MALFORMED_SAMPLES)
 def test_regression_business_malformed_sample_is_unknown(
-    client: TestClient, prometheus: AsyncMock, sample: dict
+    client: TestClient, prometheus: AsyncMock, sample: object
 ) -> None:
     prometheus.return_value = {"resultType": "vector", "result": [sample]}
     assert _extract_scalar(prometheus.return_value) is None
@@ -122,13 +127,34 @@ def test_regression_business_malformed_sample_is_unknown(
     assert (data["apdex_score"], data["total_tokens"], data["total_calls"]) == (None, None, None)
 
 
-@pytest.mark.parametrize("sample", MALFORMED_SAMPLES)
-def test_regression_top_apis_skip_malformed_sample(client: TestClient, prometheus: AsyncMock, sample: dict) -> None:
+@pytest.mark.parametrize("sample", (*MALFORMED_SAMPLES, *UNNAMED_SAMPLES))
+def test_regression_top_apis_skip_malformed_sample(client: TestClient, prometheus: AsyncMock, sample: object) -> None:
     valid = [{"metric": {"tool": "used"}, "value": [0, "7"]}, {"metric": {"tool": "unused"}, "value": [0, "0"]}]
     prometheus.return_value = {"resultType": "vector", "result": [sample, *valid]}
     response = client.get("/v1/business/top-apis")
     assert response.status_code == 200
     assert [(api["tool_name"], api["calls"]) for api in response.json()] == [("used", 7), ("unused", 0)]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {},
+        {"resultType": "vector"},
+        {"resultType": "vector", "result": None},
+        *({"resultType": "vector", "result": [sample]} for sample in (*MALFORMED_SAMPLES, *UNNAMED_SAMPLES)),
+    ],
+)
+def test_regression_top_apis_without_usable_sample_are_unavailable(
+    client: TestClient, prometheus: AsyncMock, answer: dict
+) -> None:
+    prometheus.return_value = answer
+    assert client.get("/v1/business/top-apis").status_code == 503
+
+
+def test_regression_top_apis_contract_declares_503(app: FastAPI) -> None:
+    operation = app.openapi()["paths"]["/v1/business/top-apis"]["get"]
+    assert "503" in operation["responses"]
 
 
 @pytest.mark.parametrize(

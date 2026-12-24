@@ -48,10 +48,11 @@ class TopAPI(BaseModel):
     calls: int  # Number of calls
 
 
-def _sample_value(sample: dict) -> float | None:
+def _sample_value(sample: object) -> float | None:
     """Return the value of a Prometheus sample, or None when it is missing, malformed or not finite."""
-    value = sample.get("value")
-    if not isinstance(value, list | tuple) or len(value) < 2:
+    value = sample.get("value") if isinstance(sample, dict) else None
+    # float() accepts a boolean, but true is not a count of 1.
+    if not isinstance(value, list | tuple) or len(value) < 2 or isinstance(value[1], bool):
         return None
     try:
         number = float(value[1])
@@ -158,7 +159,11 @@ async def get_business_metrics(
     )
 
 
-@router.get("/top-apis", response_model=list[TopAPI])
+@router.get(
+    "/top-apis",
+    response_model=list[TopAPI],
+    responses={503: {"description": "Usage metrics are unavailable"}},
+)
 async def get_top_apis(
     limit: int = Query(default=10, ge=1, le=50, description="Number of top APIs"),
     current_user: User = Depends(require_role(["cpi-admin", "admin"])),
@@ -169,7 +174,8 @@ async def get_top_apis(
     Requires cpi-admin or admin role.
 
     Returns top N tools by invocation count over the last 30 days, or 503 when
-    Prometheus is unavailable. An empty list means that no tool was called.
+    Prometheus is unavailable or gives no usable answer. An empty list means that
+    no tool was called.
     """
     logger.info(f"Fetching top {limit} APIs for user={current_user.id}")
 
@@ -183,15 +189,18 @@ async def get_top_apis(
         result = await prometheus_client.query(
             f"topk({limit}, sum by (tool) (increase(stoa_mcp_tools_calls_total[30d])))"
         )
-        if result is None:
+        samples = result.get("result") if result else None
+        if not isinstance(samples, list):
             raise unavailable
 
         apis = []
-        for item in result.get("result", []):
-            tool_name = item.get("metric", {}).get("tool", "unknown")
+        for item in samples:
             raw_value = _sample_value(item)
+            if raw_value is None or not isinstance(item.get("metric"), dict):
+                continue
 
-            if raw_value is None:
+            tool_name = item["metric"].get("tool", "unknown")
+            if not isinstance(tool_name, str):
                 continue
 
             apis.append(
@@ -201,6 +210,9 @@ async def get_top_apis(
                     calls=int(raw_value),
                 )
             )
+        if samples and not apis:
+            logger.warning("Top APIs unavailable: no usable sample out of %d", len(samples))
+            raise unavailable
     except HTTPException:
         raise
     except Exception as e:

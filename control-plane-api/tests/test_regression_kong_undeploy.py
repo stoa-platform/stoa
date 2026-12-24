@@ -69,9 +69,11 @@ async def _deployment(db: AsyncSession, **topology: str) -> GatewayDeployment:
     return deployment
 
 
-async def _acknowledge(db: AsyncSession, deployment: GatewayDeployment, status: str) -> None:
+async def _acknowledge(
+    db: AsyncSession, deployment: GatewayDeployment, status: str, generation: int | None = None
+) -> None:
     result = SyncedRouteResult(
-        deployment_id=str(deployment.id), status=status, generation=deployment.desired_generation
+        deployment_id=str(deployment.id), status=status, generation=generation or deployment.desired_generation
     )
     payload = RouteSyncAckPayload(sync_timestamp=datetime.now(UTC).isoformat(), synced_routes=[result])
     await route_sync_ack(deployment.gateway_instance_id, payload, x_gateway_key=KEY, db=db)
@@ -111,6 +113,14 @@ async def test_regression_deploying_again_cancels_a_removal(db: AsyncSession) ->
     (again,) = await service.deploy_api(deployment.api_catalog_id, [deployment.gateway_instance_id])
     assert (again.id, again.sync_status) == (deployment.id, DeploymentSyncStatus.PENDING)
     assert again.desired_generation == removal + 1
+    await db.commit()
+
+    # The agent confirms the old removal late: the new deployment must survive it.
+    deployment_id = again.id
+    await _acknowledge(db, again, "removed", generation=removal)
+    kept = await service.deploy_repo.get_by_id(deployment_id)
+    assert kept is not None
+    assert (kept.sync_status, kept.desired_generation) == (DeploymentSyncStatus.PENDING, removal + 1)
 
 
 @pytest.mark.parametrize(

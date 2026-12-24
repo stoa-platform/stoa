@@ -389,6 +389,7 @@ class TestLokiClient:
         mock_response.json.return_value = {
             "status": "success",
             "data": {
+                "resultType": "streams",
                 "result": [
                     {
                         "stream": {"job": "mcp-gateway"},

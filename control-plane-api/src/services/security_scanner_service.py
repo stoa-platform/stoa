@@ -239,7 +239,7 @@ class SecurityScannerService:
         # Update scan record
         await db.execute(
             update(SecurityScan)
-            .where(SecurityScan.id == uuid.UUID(scan_id))
+            .where(SecurityScan.id == uuid.UUID(scan_id), SecurityScan.tenant_id == tenant_id)
             .values(
                 findings_count=count,
                 status="completed",
@@ -250,11 +250,11 @@ class SecurityScannerService:
         await db.flush()
         return count
 
-    async def resolve_finding(self, finding_id: str, db: AsyncSession) -> bool:
-        """Mark a finding as resolved."""
+    async def resolve_finding(self, tenant_id: str, finding_id: str, db: AsyncSession) -> bool:
+        """Mark a finding of this tenant as resolved."""
         result = await db.execute(
             update(SecurityFinding)
-            .where(SecurityFinding.id == uuid.UUID(finding_id))
+            .where(SecurityFinding.id == uuid.UUID(finding_id), SecurityFinding.tenant_id == tenant_id)
             .values(status="resolved", resolved_at=datetime.now(UTC))
         )
         return result.rowcount > 0

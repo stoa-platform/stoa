@@ -156,7 +156,7 @@ async def resolve_finding(
     db: AsyncSession = Depends(get_db),
 ):
     """Mark a finding as resolved."""
-    resolved = await security_scanner_service.resolve_finding(finding_id, db)
+    resolved = await security_scanner_service.resolve_finding(tenant_id, finding_id, db)
     if not resolved:
         raise HTTPException(status_code=404, detail="Finding not found")
     await db.commit()

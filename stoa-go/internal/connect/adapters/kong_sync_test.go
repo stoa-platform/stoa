@@ -192,8 +192,12 @@ func TestRegressionKongWithDatabaseReportsRefusedWrites(t *testing.T) {
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
+				if r.URL.Path == "/plugins" {
+					_, _ = w.Write([]byte(`{"data":[{"name":"key-auth","enabled":true}]}`))
+					return
+				}
 				if r.Method == http.MethodGet { // nothing exists yet
-					if r.URL.Path != "/services" && r.URL.Path != "/routes" {
+					if !strings.HasSuffix(r.URL.Path, "/plugins") && r.URL.Path != "/services" && r.URL.Path != "/routes" {
 						w.WriteHeader(http.StatusNotFound)
 					}
 					_, _ = w.Write([]byte(`{"data":[]}`))

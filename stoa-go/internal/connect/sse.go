@@ -137,7 +137,7 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 	}
 	log.Printf("sse-stream: received deployment %s (status=%s)", event.DeploymentID, event.SyncStatus)
 
-	route := adapters.Route{Activated: true} // unless told otherwise, as in the route table
+	var route adapters.Route
 	if event.SyncStatus == "deleting" && len(event.DesiredState) == 0 {
 		event.DesiredState = json.RawMessage(`{}`)
 	}

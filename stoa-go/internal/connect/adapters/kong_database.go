@@ -65,7 +65,56 @@ func (k *KongAdapter) writeRoute(ctx context.Context, adminURL string, route Rou
 	if err := k.write(ctx, adminURL+"/services", name, route.ID, service); err != nil {
 		return err
 	}
+	// The service alone is not reachable: the route waits for its protection.
+	if route.RequireAuth == nil || *route.RequireAuth {
+		if err := k.checkProtected(ctx, adminURL, name); err != nil {
+			return err
+		}
+	}
 	return k.write(ctx, adminURL+"/routes", name+"-route", route.ID, kongRouteFields(route, map[string]string{"name": name}))
+}
+
+// kongAuthPlugins refuse the requests without a valid credential.
+var kongAuthPlugins = []string{
+	"basic-auth", "hmac-auth", "jwt", "key-auth", "key-auth-enc", "ldap-auth", "ldap-auth-advanced",
+	"mtls-auth", "oauth2", "oauth2-introspection", "openid-connect", "vault-auth",
+}
+
+// checkProtected refuses a service that anonymous requests could reach. STOA does
+// not install the plugin: it must be enabled for the service or for the whole
+// gateway, for every consumer and without an anonymous fallback.
+func (k *KongAdapter) checkProtected(ctx context.Context, adminURL, name string) error {
+	replaced := map[string]bool{} // a plugin of the service replaces the global one
+	for _, pluginsURL := range []string{adminURL + "/services/" + url.PathEscape(name) + "/plugins", adminURL + "/plugins"} {
+		var page struct {
+			Data []struct {
+				Name          string      `json:"name"`
+				Enabled       bool        `json:"enabled"`
+				Service       interface{} `json:"service"`
+				Route         interface{} `json:"route"`
+				Consumer      interface{} `json:"consumer"`
+				ConsumerGroup interface{} `json:"consumer_group"`
+				Config        struct {
+					Anonymous interface{} `json:"anonymous"`
+				} `json:"config"`
+			} `json:"data"`
+		}
+		if status, err := k.call(ctx, http.MethodGet, pluginsURL+"?size=1000", nil, &page); err != nil {
+			return kongEntityError("read the plugins of", name, status)
+		}
+		global := pluginsURL == adminURL+"/plugins"
+		for _, plugin := range page.Data {
+			if !plugin.Enabled || !slices.Contains(kongAuthPlugins, plugin.Name) || replaced[plugin.Name] ||
+				plugin.Route != nil || plugin.Consumer != nil || plugin.ConsumerGroup != nil || (global && plugin.Service != nil) {
+				continue
+			}
+			if plugin.Config.Anonymous == nil || plugin.Config.Anonymous == "" {
+				return nil
+			}
+			replaced[plugin.Name] = true
+		}
+	}
+	return fmt.Errorf("%s requires authentication, and no authentication plugin of kong protects it", name)
 }
 
 // owned lists the entities that were made here for an API. They are found by

@@ -408,10 +408,10 @@ function ToolForm({
   const [copyFailed, setCopyFailed] = useState(false);
   const [invoking, setInvoking] = useState(false);
   const copyAttempt = useRef(0);
-  const stopInvocation = useRef<((reason?: string) => void) | null>(null);
+  const stopInvocation = useRef<((reason: string) => void) | null>(null);
   const isLoading = isLoadingProp || invoking;
 
-  useEffect(() => () => stopInvocation.current?.(), []);
+  useEffect(() => () => stopInvocation.current?.('Stopped waiting.'), []);
 
   // Settles on result, cancel or timeout, even if the tool ignores the abort signal
   const invoke = async (args: Record<string, unknown>) => {
@@ -422,7 +422,8 @@ function ToolForm({
     try {
       const stopped = new Promise<never>((_, reject) => {
         stopInvocation.current = (reason) => {
-          reject(new Error(reason ?? 'Invocation cancelled.')); // first: names the outcome
+          // First: names the outcome. The gateway may go on with a call it already received
+          reject(new Error(`${reason} The tool may still have run.`));
           controller.abort();
         };
         timer = setTimeout(
@@ -643,7 +644,7 @@ function ToolForm({
           {invoking && (
             <button
               type="button"
-              onClick={() => stopInvocation.current?.()}
+              onClick={() => stopInvocation.current?.('You stopped waiting for the response.')}
               className="px-4 py-2 border border-neutral-300 dark:border-neutral-600 text-neutral-700 dark:text-neutral-300 rounded-lg font-medium"
             >
               Cancel

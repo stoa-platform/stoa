@@ -34,12 +34,16 @@ function isNumber(value: unknown): value is number {
 const isCount = (v: unknown) => Number.isInteger(v) && (v as number) >= 0;
 const isBoolean = (v: unknown) => typeof v === 'boolean';
 const isFilledArray = (v: unknown) => Array.isArray(v) && v.length > 0;
+const isUnique = (v: unknown[]) => new Set(v).size === v.length;
 const has = (object: object, key: string) => Object.prototype.hasOwnProperty.call(object, key);
 const anything = () => true;
 
 // Every keyword accepted in a schema, with the shape its value must have
 const KEYWORDS: Record<string, (value: unknown, formats: Formats) => boolean> = {
-  type: (v) => isFilledArray([v].flat()) && [v].flat().every((t) => has(TYPES, String(t))),
+  type: (v) => {
+    const types = [v].flat();
+    return isFilledArray(types) && isUnique(types) && types.every((t) => has(TYPES, String(t)));
+  },
   nullable: isBoolean,
   enum: isFilledArray,
   const: anything,
@@ -57,7 +61,7 @@ const KEYWORDS: Record<string, (value: unknown, formats: Formats) => boolean> = 
   maxItems: isCount,
   uniqueItems: isBoolean,
   properties: (v, formats) => isObject(v) && Object.values(v).every((s) => isSchema(s, formats)),
-  required: (v) => Array.isArray(v) && v.every((name) => typeof name === 'string'),
+  required: (v) => Array.isArray(v) && isUnique(v) && v.every((name) => typeof name === 'string'),
   additionalProperties: isSchema,
   minProperties: isCount,
   maxProperties: isCount,

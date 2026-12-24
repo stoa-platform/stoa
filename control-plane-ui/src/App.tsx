@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { EnvironmentProvider } from './contexts/EnvironmentContext';
 import { Layout } from './components/Layout';
+import { AdvancedScreensGuard, ScreenNotAvailable } from './components/ScreenNotAvailable';
 import { FloatingChat } from '@stoa/shared/components/FloatingChat';
 import { useChatService } from '@stoa/shared/hooks/useChatService';
 import { config } from './config';
@@ -313,14 +314,11 @@ function ProtectedRoutes() {
                 <Route path="/ai-tools/:toolName" element={<ToolDetail />} />
                 <Route path="/applications" element={<Applications />} />
                 <Route path="/consumers" element={<Consumers />} />
-                <Route path="/certificates" element={<CertificatesPage />} />
                 <Route path="/subscriptions" element={<Subscriptions />} />
-                <Route path="/deployments" element={<Deployments />} />
                 <Route
                   path="/monitoring"
                   element={<Navigate to="/observability/live-calls" replace />}
                 />
-                <Route path="/errors" element={<ErrorSnapshots />} />
                 <Route path="/mcp-servers" element={<MCPServersUnified />} />
                 <Route path="/external-mcp-servers/:id" element={<ExternalMCPServerDetail />} />
                 <Route
@@ -337,7 +335,6 @@ function ProtectedRoutes() {
                   element={<Navigate to="/api-deployments" replace />}
                 />
                 <Route path="/gateway" element={<GatewayStatus />} />
-                <Route path="/gateways/modes" element={<GatewayModes />} />
                 <Route path="/gateways/:id" element={<GatewayDetailPage />} />
                 <Route path="/gateways" element={<GatewayRegistry />} />
                 <Route path="/drift" element={<DriftDetection />} />
@@ -353,28 +350,11 @@ function ProtectedRoutes() {
                   path="/gateway-guardrails"
                   element={<Navigate to="/observability/security" replace />}
                 />
-                <Route path="/operations" element={<OperationsDashboard />} />
-                <Route path="/my-usage" element={<TenantDashboard />} />
-                <Route path="/chat-settings" element={<TenantChatSettings />} />
                 <Route path="/tool-permissions" element={<ToolPermissionsMatrix />} />
-                <Route path="/chat-usage" element={<ChatUsageDashboard />} />
-                <Route path="/business" element={<BusinessDashboard />} />
-                <Route path="/admin/prospects" element={<AdminProspects />} />
-                <Route path="/admin/access-requests" element={<AdminAccessRequests />} />
-                <Route path="/admin/users" element={<AdminUsers />} />
-                <Route path="/admin/settings" element={<AdminSettings />} />
-                <Route path="/admin/roles" element={<AdminRoles />} />
                 {/* Native observability dashboards (replace iframe embeds) */}
                 <Route path="/observability" element={<GatewayObservability />} />
                 <Route path="/observability/live-calls" element={<CallFlowDashboard />} />
                 <Route path="/observability/live-calls/trace/:traceId" element={<TraceDetail />} />
-                <Route path="/observability/security" element={<GatewayGuardrails />} />
-                <Route path="/observability/platform" element={<PlatformMetrics />} />
-                <Route path="/observability/grafana" element={<GrafanaEmbed />} />
-                <Route path="/observability/benchmarks" element={<GrafanaEmbed />} />
-                <Route path="/identity" element={<IdentityEmbed />} />
-                {/* CAB-2004: Gateway Logs (Loki-backed, replaces Prometheus metrics) */}
-                <Route path="/logs" element={<LogExplorerPage />} />
                 {/* CAB-1764: Skeleton pages removed from nav, redirected */}
                 <Route path="/shadow-discovery" element={<Navigate to="/" replace />} />
                 <Route path="/token-optimizer" element={<Navigate to="/" replace />} />
@@ -387,19 +367,7 @@ function ProtectedRoutes() {
                   element={<Navigate to="/apis?tab=backends" replace />}
                 />
                 <Route path="/backend-apis/:id" element={<BackendApiDetail />} />
-                <Route path="/eu-catalog" element={<EUApiCatalog />} />
-                <Route path="/saas-api-keys" element={<SaasApiKeysList />} />
-                <Route path="/federation/accounts" element={<FederationAccountsList />} />
-                <Route path="/federation/accounts/:id" element={<FederationAccountDetail />} />
                 <Route path="/skills" element={<SkillsList />} />
-                <Route path="/executions" element={<ExecutionViewDashboard />} />
-                <Route path="/audience-governance" element={<AudienceGovernance />} />
-                <Route path="/diagnostics" element={<DiagnosticsPage />} />
-                {/* Wave 1: Dashboard pages */}
-                <Route path="/security-posture" element={<SecurityPostureDashboard />} />
-                <Route path="/analytics" element={<AnalyticsDashboard />} />
-                <Route path="/hegemon" element={<HegemonDashboard />} />
-                <Route path="/proxy-owner" element={<ProxyOwnerDashboard />} />
                 <Route
                   path="/api-traffic"
                   element={<Navigate to="/observability/live-calls" replace />}
@@ -409,7 +377,6 @@ function ProtectedRoutes() {
                   element={<Navigate to="/observability/live-calls" replace />}
                 />
                 <Route path="/call-flow/trace/:traceId" element={<LegacyCallFlowTraceRedirect />} />
-                <Route path="/llm-cost" element={<LLMCostDashboard />} />
                 <Route path="/webhooks" element={<Webhooks />} />
                 <Route path="/credential-mappings" element={<CredentialMappings />} />
                 <Route path="/contracts" element={<Contracts />} />
@@ -418,6 +385,42 @@ function ProtectedRoutes() {
                   path="/internal-apis"
                   element={<Navigate to="/apis?tab=platform" replace />}
                 />
+                {/* Every route listed in ADVANCED_SCREENS, with its detail pages */}
+                <Route element={<AdvancedScreensGuard />}>
+                  <Route path="/operations" element={<OperationsDashboard />} />
+                  <Route path="/security-posture" element={<SecurityPostureDashboard />} />
+                  <Route path="/llm-cost" element={<LLMCostDashboard />} />
+                  <Route path="/proxy-owner" element={<ProxyOwnerDashboard />} />
+                  <Route path="/federation/accounts" element={<FederationAccountsList />} />
+                  <Route path="/observability/security" element={<GatewayGuardrails />} />
+                  <Route path="/audience-governance" element={<AudienceGovernance />} />
+                  <Route path="/hegemon" element={<HegemonDashboard />} />
+                  <Route path="/admin/prospects" element={<AdminProspects />} />
+                  <Route path="/admin/access-requests" element={<AdminAccessRequests />} />
+                  <Route path="/admin/users" element={<AdminUsers />} />
+                  <Route path="/admin/roles" element={<AdminRoles />} />
+                  <Route path="/identity" element={<IdentityEmbed />} />
+                  <Route path="/admin/settings" element={<AdminSettings />} />
+                  <Route path="/certificates" element={<CertificatesPage />} />
+                  <Route path="/deployments" element={<Deployments />} />
+                  <Route path="/errors" element={<ErrorSnapshots />} />
+                  <Route path="/gateways/modes" element={<GatewayModes />} />
+                  <Route path="/my-usage" element={<TenantDashboard />} />
+                  <Route path="/chat-settings" element={<TenantChatSettings />} />
+                  <Route path="/chat-usage" element={<ChatUsageDashboard />} />
+                  <Route path="/business" element={<BusinessDashboard />} />
+                  <Route path="/observability/platform" element={<PlatformMetrics />} />
+                  <Route path="/observability/grafana" element={<GrafanaEmbed />} />
+                  <Route path="/observability/benchmarks" element={<GrafanaEmbed />} />
+                  <Route path="/logs" element={<LogExplorerPage />} />
+                  <Route path="/eu-catalog" element={<EUApiCatalog />} />
+                  <Route path="/saas-api-keys" element={<SaasApiKeysList />} />
+                  <Route path="/executions" element={<ExecutionViewDashboard />} />
+                  <Route path="/diagnostics" element={<DiagnosticsPage />} />
+                  <Route path="/analytics" element={<AnalyticsDashboard />} />
+                  <Route path="/federation/accounts/:id" element={<FederationAccountDetail />} />
+                </Route>
+                <Route path="*" element={<ScreenNotAvailable />} />
               </Routes>
             </Suspense>
           )}

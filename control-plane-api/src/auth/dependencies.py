@@ -125,9 +125,9 @@ async def get_keycloak_public_key() -> str:
 
 
 def _operator_key_is_configured(operator_key: str) -> bool:
-    """Compare the presented operator key with every configured key in constant time."""
+    """Compare the presented key with every operator key in constant time (none configured: refused)."""
     presented = operator_key.encode("utf-8")
-    return any(hmac.compare_digest(presented, key.encode("utf-8")) for key in settings.gateway_api_keys_list)
+    return any(hmac.compare_digest(presented, key.encode("utf-8")) for key in settings.operator_api_keys_list)
 
 
 async def get_current_user(
@@ -136,12 +136,13 @@ async def get_current_user(
 ) -> User:
     """Validate JWT token and return current user.
 
-    Supports service-to-service auth via X-Operator-Key header (ADR-042).
+    Supports operator auth via the X-Operator-Key header (ADR-042), checked
+    against OPERATOR_API_KEYS. Gateway keys are not accepted here.
     """
     if _demo_auth_bypass_enabled(request):
         return _demo_bypass_user(request)
 
-    # Service-to-service auth for internal operators (ADR-042)
+    # Operator auth (ADR-042)
     operator_key = request.headers.get("X-Operator-Key")
     if operator_key and _operator_key_is_configured(operator_key):
         # CAB-2146: fingerprint the key so the rate-limit bucket is per-operator.

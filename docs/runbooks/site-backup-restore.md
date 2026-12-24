@@ -42,8 +42,9 @@ The gateway also has a durable audit write-ahead log (WAL), configured in
 [gateway configuration](../../stoa-gateway/src/config.rs) and recovered by
 [the audit spool](../../stoa-gateway/src/audit/spool.rs). Preserve the complete
 spool, including acknowledgement records, at a quiesced checkpoint using the
-site storage procedure. The chart does not provide a dedicated persistent volume
-for it. Do not treat its temporary volume as a backup or replay only selected
+site storage procedure. By default the chart keeps it in a temporary volume;
+`stoaGateway.auditSpool.persistence.enabled` gives each pod a persistent one. Do
+not treat the temporary volume as a backup or replay only selected
 segments; reconcile pending events and duplicates with the audit sink on restore.
 
 ### Root and signing keys: mandatory offline custody

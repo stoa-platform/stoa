@@ -20,7 +20,7 @@ fn failing_route(id: &str, prefix: &str) -> ApiRoute {
         tenant_id: "acme".to_string(),
         path_prefix: prefix.to_string(),
         // 127.0.0.1:1 — port 1 is always closed → instant "connection refused" (502).
-        // trusted_backend=true bypasses SSRF filter (which blocks loopback).
+        // The test state allowlists this origin in the outbound policy.
         // Previous: 192.0.2.1 (TEST-NET-1) — non-routable, fast-fail on cloud VMs
         // but silently dropped on some bare-metal hosts → 504 timeout instead of 502.
         backend_url: "http://127.0.0.1:1".to_string(),
@@ -46,6 +46,7 @@ fn state_with_low_cb_threshold() -> AppState {
         cb_reset_timeout_secs: 1,
         cb_success_threshold: 1,
         auto_register: false,
+        poc_outbound_allowed_origins: vec!["http://127.0.0.1:1".to_string()],
         ..Config::default()
     };
     AppState::new(config)

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A source that is down must not look like a source that reports 0."""
 
+import logging
 from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -82,3 +83,18 @@ def test_regression_lists_tell_empty_from_unavailable(client: TestClient, promet
     response = client.get(path)
     assert response.status_code == 503
     assert "unavailable" in response.json()["detail"]
+
+
+def test_regression_operations_log_omits_exception_text(
+    client: TestClient, prometheus: AsyncMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    marker = "distinctive-marker-5e1f"
+    prometheus.side_effect = ConnectionError(f"cannot reach {marker}")
+    with caplog.at_level(logging.DEBUG):
+        assert client.get("/v1/operations/metrics").status_code == 200
+    # caplog.text is the formatted output, so it would include a traceback too.
+    assert marker not in caplog.text
+    records = [record for record in caplog.records if record.name == "src.routers.operations"]
+    warnings = [record.getMessage() for record in records if record.levelno == logging.WARNING]
+    assert warnings
+    assert all("ConnectionError" in message for message in warnings)

@@ -124,6 +124,13 @@ pub struct Config {
     /// refuses to start with `environment: prod`. Env: STOA_MCP_AUDIENCE.
     #[serde(default)]
     pub mcp_audience: Option<String>,
+
+    /// Answer `initialize`, `ping` and the client lifecycle notifications
+    /// without a bearer token, for MCP clients that attach their token only
+    /// after the handshake. Default: false, so these methods return 401 like
+    /// every other MCP method. Env: STOA_MCP_ANONYMOUS_HANDSHAKE.
+    #[serde(default)]
+    pub mcp_anonymous_handshake: bool,
     /// Optional Envoy authorization listener; no implicit audience.
     pub ext_authz_grpc_addr: Option<std::net::SocketAddr>,
     pub ext_authz_audience: Option<String>,
@@ -1199,6 +1206,7 @@ impl fmt::Debug for Config {
             .field("jwt_issuer", &self.jwt_issuer)
             .field("keycloak_url", &self.keycloak_url)
             .field("mcp_audience", &self.mcp_audience)
+            .field("mcp_anonymous_handshake", &self.mcp_anonymous_handshake)
             .field("mcp_server_id", &self.mcp_server_id)
             .field("keycloak_client_key_path", &self.keycloak_client_key_path)
             .field("keycloak_client_key_id", &self.keycloak_client_key_id)

@@ -17,8 +17,6 @@ import {
   RefreshCw,
   ChevronRight,
   ChevronDown,
-  Search,
-  Filter,
   TrendingUp,
   AlertTriangle,
   Timer,
@@ -541,9 +539,6 @@ export function APIMonitoring() {
   const [demoMode, setDemoMode] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<TransactionStatus | 'all'>('all');
-  const [apiFilter, setApiFilter] = useState<string>('all');
   const mountedRef = useRef(true);
 
   const fetchData = useCallback(async () => {
@@ -588,24 +583,6 @@ export function APIMonitoring() {
     const interval = setInterval(fetchData, 10000);
     return () => clearInterval(interval);
   }, [autoRefresh, fetchData]);
-
-  // Filter transactions
-  const filteredTransactions = transactions.filter((txn) => {
-    if (statusFilter !== 'all' && txn.status !== statusFilter) return false;
-    if (apiFilter !== 'all' && txn.api_name !== apiFilter) return false;
-    if (searchTerm) {
-      const search = searchTerm.toLowerCase();
-      return (
-        txn.trace_id.toLowerCase().includes(search) ||
-        txn.api_name.toLowerCase().includes(search) ||
-        txn.path.toLowerCase().includes(search)
-      );
-    }
-    return true;
-  });
-
-  // Get unique APIs for filter
-  const uniqueApis = [...new Set(transactions.map((t) => t.api_name))];
 
   if (loading) {
     return (
@@ -726,55 +703,6 @@ export function APIMonitoring() {
         </div>
       )}
 
-      {/* Filters */}
-      <div className="bg-white dark:bg-neutral-800 rounded-lg shadow-sm border border-neutral-100 dark:border-neutral-700 p-4">
-        <div className="flex flex-wrap items-center gap-4">
-          {/* Search */}
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted" />
-            <input
-              aria-label="Search by trace ID, API, or path..."
-              type="text"
-              placeholder="Search by trace ID, API, or path..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-10 pr-4 py-2 border border-neutral-300 dark:border-neutral-600 rounded-lg text-sm bg-white dark:bg-neutral-700 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-            />
-          </div>
-
-          {/* Status Filter */}
-          <div className="flex items-center gap-2">
-            <Filter className="h-4 w-4 text-muted" />
-            <select
-              aria-label="Status"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as TransactionStatus | 'all')}
-              className="border border-neutral-300 dark:border-neutral-600 rounded-lg px-3 py-2 text-sm bg-white dark:bg-neutral-700 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="all">All Statuses</option>
-              <option value="success">Success</option>
-              <option value="error">Error</option>
-              <option value="timeout">Timeout</option>
-            </select>
-          </div>
-
-          {/* API Filter */}
-          <select
-            aria-label="API"
-            value={apiFilter}
-            onChange={(e) => setApiFilter(e.target.value)}
-            className="border border-neutral-300 dark:border-neutral-600 rounded-lg px-3 py-2 text-sm bg-white dark:bg-neutral-700 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-          >
-            <option value="all">All APIs</option>
-            {uniqueApis.map((api) => (
-              <option key={api} value={api}>
-                {api}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
       {/* Transactions Table */}
       <div className="bg-white dark:bg-neutral-800 rounded-lg shadow-sm border border-neutral-100 dark:border-neutral-700 overflow-hidden">
         <div className="overflow-x-auto">
@@ -805,7 +733,7 @@ export function APIMonitoring() {
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-100 dark:divide-neutral-700">
-              {filteredTransactions.length === 0 ? (
+              {transactions.length === 0 ? (
                 <tr>
                   <td
                     colSpan={7}
@@ -817,7 +745,7 @@ export function APIMonitoring() {
                   </td>
                 </tr>
               ) : (
-                filteredTransactions.map((transaction) => (
+                transactions.map((transaction) => (
                   <Fragment key={transaction.id}>
                     <TransactionRow
                       transaction={transaction}
@@ -834,27 +762,6 @@ export function APIMonitoring() {
               )}
             </tbody>
           </table>
-        </div>
-      </div>
-
-      {/* Info Banner */}
-      <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4">
-        <div className="flex items-start gap-3">
-          <Activity className="h-5 w-5 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
-          <div>
-            <h4 className="text-sm font-semibold text-blue-800 dark:text-blue-300">
-              E2E Transaction Monitoring
-            </h4>
-            <p className="text-sm text-blue-700 dark:text-blue-400 mt-1">
-              This page shows the complete journey of API requests through your infrastructure:
-              Gateway ingress → Authentication → Rate limiting → Backend request → Response
-              transformation. Click on any transaction to see the detailed span breakdown.
-            </p>
-            <p className="text-xs text-blue-600 dark:text-blue-500 mt-2">
-              Note: Full distributed tracing with OpenTelemetry will provide even more detailed
-              insights when enabled.
-            </p>
-          </div>
         </div>
       </div>
     </div>

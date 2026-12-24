@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Trash2, Send, Loader2 } from 'lucide-react';
 import { config } from '../../config';
-import { buildRequestUrl, isSensitiveName, supportsBody, verbs } from './http';
+import { buildRequestUrl, isSensitiveName, maskPath, supportsBody, verbs } from './http';
 import '../../i18n';
 
 export interface Header {
@@ -174,7 +174,7 @@ export function RequestBuilder({
         <span className="font-medium">Full URL:</span>{' '}
         <code className="bg-neutral-100 dark:bg-neutral-700 text-neutral-800 dark:text-neutral-100 px-2 py-0.5 rounded break-all">
           {buildRequestUrl(
-            baseUrl + path,
+            baseUrl + maskPath(path),
             queryParams.map((p) => (isSensitiveName(p.key) ? { ...p, value: '***' } : p))
           )}
         </code>

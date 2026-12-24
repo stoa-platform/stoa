@@ -6,9 +6,18 @@ import type { RequestConfig } from './RequestBuilder';
 export const verbs = ['GET', 'PUT', 'POST', 'DELETE', 'OPTIONS', 'HEAD', 'PATCH', 'TRACE'] as const;
 const maxDecodePasses = 5;
 const SENSITIVE_NAME =
-  /^cookie$|auth|token|session|tenant|api[-_]?key|secret|csrf|xsrf|passw(?:or)?d|credential/i;
+  /^(?:set-)?cookie$|auth|token|session|tenant|api[-_]?key|secret|csrf|xsrf|passw(?:or)?d|credential/i;
 
 export const isSensitiveName = (name: string) => SENSITIVE_NAME.test(name.trim());
+
+/** Display only: hides sensitive values in the query or fragment of a path. */
+export function maskPath(path: string) {
+  return path.replace(/([?&#])([^=&#]*)=[^&#]*/g, (match, separator: string, key: string) => {
+    // URLSearchParams decodes the key and, unlike decodeURIComponent, accepts a stray "%".
+    const [name = ''] = new URLSearchParams(key).keys();
+    return isSensitiveName(name) ? `${separator}${key}=***` : match;
+  });
+}
 
 export function supportsBody(method: (typeof verbs)[number]) {
   return !['GET', 'HEAD', 'TRACE'].includes(method);

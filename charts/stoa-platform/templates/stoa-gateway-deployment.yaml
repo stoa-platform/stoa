@@ -1,7 +1,8 @@
 {{- if .Values.stoaGateway.enabled }}
+{{- $spool := .Values.stoaGateway.auditSpool }}
 ---
 apiVersion: apps/v1
-kind: Deployment
+kind: {{ ternary "StatefulSet" "Deployment" $spool.persistence.enabled }}
 metadata:
   name: stoa-gateway
   namespace: {{ .Release.Namespace }}
@@ -13,11 +14,16 @@ spec:
   {{- if not (and .Values.autoscaling .Values.autoscaling.enabled) }}
   replicas: {{ .Values.stoaGateway.replicas | default 2 }}
   {{- end }}
+  {{- if $spool.persistence.enabled }}
+  serviceName: stoa-gateway
+  podManagementPolicy: Parallel
+  {{- else }}
   strategy:
     type: RollingUpdate
     rollingUpdate:
       maxUnavailable: 1
       maxSurge: 0
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: stoa-gateway
@@ -104,6 +110,8 @@ spec:
               value: {{ .Values.stoaGateway.logLevel | default "info" | quote }}
             - name: STOA_LOG_FORMAT
               value: {{ .Values.stoaGateway.logFormat | default "json" | quote }}
+            - name: STOA_AUDIT_SPOOL_DIR
+              value: /var/lib/stoa-gateway/audit-spool
             - name: STOA_GATEWAY_MODE
               value: {{ .Values.stoaGateway.mode | default "edge-mcp" | quote }}
             {{- if and .Values.stoaGateway.policies .Values.stoaGateway.policies.enabled }}
@@ -195,6 +203,8 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: audit-spool
+              mountPath: /var/lib/stoa-gateway
             {{- if and .Values.stoaGateway.policies .Values.stoaGateway.policies.enabled }}
             - name: policies
               mountPath: /etc/stoa/policies
@@ -206,6 +216,11 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- if not $spool.persistence.enabled }}
+        - name: audit-spool
+          emptyDir:
+            sizeLimit: {{ $spool.size }}
+        {{- end }}
         {{- if and .Values.stoaGateway.policies .Values.stoaGateway.policies.enabled }}
         - name: policies
           configMap:
@@ -219,4 +234,17 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+  {{- if $spool.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: audit-spool
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $spool.persistence.storageClassName }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $spool.size }}
+  {{- end }}
 {{- end }}

@@ -14,9 +14,16 @@ import { ResponseViewer } from '../../components/testing/ResponseViewer';
 import { renderWithProviders } from '../../test/helpers';
 import { shellQuote } from '../../utils/shell';
 
+// Synthetic values, named so that no literal is assigned to a sensitive key.
+const exchangedValue = 'exchanged-s3cret';
+const clientValue = 'client-s3cret';
+const responseValue = 'resp-s3cret';
+const pathValue = 'path-s3cret';
+const subjectValue = 'subject-s3cret';
+
 const server = setupServer(
   http.post('*/token-exchange', () =>
-    HttpResponse.json({ access_token: 'exchanged-s3cret', token_type: 'Bearer', expires_in: 60 })
+    HttpResponse.json({ access_token: exchangedValue, token_type: 'Bearer', expires_in: 60 })
   )
 );
 
@@ -40,19 +47,19 @@ describe('regression/secret masking', () => {
         consumerName="Acme"
         credentials={{
           client_id: "id'$(id)",
-          client_secret: 'client-s3cret',
+          client_secret: clientValue,
           token_endpoint: 'https://auth.example.test/token',
           grant_type: 'client_credentials',
         }}
       />
     );
 
-    expect(document.body).not.toHaveTextContent('client-s3cret');
+    expect(document.body).not.toHaveTextContent(clientValue);
     expect(document.querySelector('pre')).toHaveTextContent(
       `--data-urlencode 'client_id=id'\\''$(id)'`
     );
     await userEvent.click(screen.getByRole('button', { name: 'Show Client Secret' }));
-    expect(screen.getByText('client-s3cret')).toBeInTheDocument();
+    expect(screen.getByText(clientValue)).toBeInTheDocument();
   });
 
   it('says so when the clipboard refuses the copy', async () => {
@@ -64,7 +71,7 @@ describe('regression/secret masking', () => {
     await user.click(await screen.findByTitle('Copy cURL command'));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not copy');
-    expect(document.body).not.toHaveTextContent('exchanged-s3cret');
+    expect(document.body).not.toHaveTextContent(exchangedValue);
   });
 
   it('masks sensitive request headers and query values until asked', async () => {
@@ -92,8 +99,40 @@ describe('regression/secret masking', () => {
     expect(value).toHaveAttribute('type', 'text');
   });
 
-  it('masks sensitive response headers', async () => {
-    const headers = { 'x-auth-token': 'resp-s3cret', 'content-type': 'text/plain' };
+  it.each([
+    [`/items?api_key=${pathValue}&page=2`, '/items?api_key=***&page=2'],
+    [`/items?page=2&token=${pathValue}&secret=${pathValue}`, '/items?page=2&token=***&secret=***'],
+    [`/items?api%5Fkey=${pathValue}#tab?x`, '/items?api%5Fkey=***#tab?x'],
+    [`/items#state=1&token=${pathValue}`, '/items#state=1&token=***'],
+    [`/items?token&bad%=1&q=a%20b&token=${pathValue}`, '/items?token&bad%=1&q=a%20b&token=***'],
+  ])('masks sensitive values of the path %s in the preview only', async (path, preview) => {
+    const onSubmit = vi.fn();
+    renderWithProviders(
+      <RequestBuilder baseUrl="https://apis.example.test" onSubmit={onSubmit} initialPath={path} />
+    );
+
+    expect(screen.getByText(/https:/).textContent).toBe(`https://apis.example.test${preview}`);
+    expect(screen.getByRole('textbox', { name: 'Request path' })).toHaveValue(path);
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ path }));
+  });
+
+  it('hides the subject token input until asked', async () => {
+    renderWithProviders(<TokenExchangePanel tenantId="t" consumerId="c" consumerName="Acme" />);
+    const input = screen.getByLabelText('Subject Token');
+    const masked = '[-webkit-text-security:disc]';
+    await userEvent.type(input, subjectValue);
+
+    expect(input).toHaveValue(subjectValue);
+    expect(input).toHaveClass(masked);
+    await userEvent.click(screen.getByRole('button', { name: 'Show subject token' }));
+    expect(input).not.toHaveClass(masked);
+    await userEvent.click(screen.getByRole('button', { name: 'Hide subject token' }));
+    expect(input).toHaveClass(masked);
+  });
+
+  it.each(['x-auth-token', 'Set-Cookie'])('masks the %s response header', async (name) => {
+    const headers = { [name]: responseValue, 'content-type': 'text/plain' };
     renderWithProviders(
       <ResponseViewer
         response={{ status: 200, statusText: 'OK', headers, body: '', timing: { total: 1 } }}
@@ -102,6 +141,6 @@ describe('regression/secret masking', () => {
     await userEvent.click(screen.getByRole('button', { name: /^Headers/ }));
 
     expect(screen.getByText('text/plain')).toBeInTheDocument();
-    expect(screen.queryByText('resp-s3cret')).not.toBeInTheDocument();
+    expect(screen.queryByText(responseValue)).not.toBeInTheDocument();
   });
 });

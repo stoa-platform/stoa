@@ -3,6 +3,7 @@
  */
 
 import { Star, Trash2, ExternalLink } from 'lucide-react';
+import { LoadError } from '../../components/common/LoadError';
 import { useFavorites, useRemoveFavorite } from '../../hooks/useFavorites';
 import { useAuth } from '../../contexts/AuthContext';
 import type { Favorite } from '../../types';
@@ -63,7 +64,7 @@ function FavoriteCard({
 
 export function FavoritesPage() {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
-  const { data, isLoading } = useFavorites();
+  const { data, isLoading, isError, refetch } = useFavorites();
   const removeFavorite = useRemoveFavorite();
 
   if (authLoading || !isAuthenticated) {
@@ -89,6 +90,8 @@ export function FavoritesPage() {
         {/* List */}
         {isLoading ? (
           <div className="text-center py-8 text-muted">Loading favorites...</div>
+        ) : isError ? (
+          <LoadError message="Could not load your favorites." onRetry={() => refetch()} />
         ) : favorites.length === 0 ? (
           <div className="text-center py-16">
             <Star className="w-12 h-12 text-neutral-300 dark:text-neutral-600 mx-auto mb-4" />

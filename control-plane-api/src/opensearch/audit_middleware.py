@@ -2,7 +2,8 @@
 STOA Platform - Audit Trail Middleware
 ======================================
 
-FastAPI middleware to capture and log audit events to OpenSearch.
+FastAPI middleware to record audit events: mutating requests in PostgreSQL, and
+every request in OpenSearch when it is connected.
 
 Features:
 - Automatic capture of API calls
@@ -35,6 +36,9 @@ from fastapi import Request, Response
 from opensearchpy import AsyncOpenSearch
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.types import Receive, Scope, Send
+
+from src.config import settings
 
 logger = logging.getLogger("stoa.audit")
 
@@ -341,7 +345,14 @@ def parse_server_timing(header: str) -> dict[str, float]:
 
 
 class AuditMiddleware(BaseHTTPMiddleware):
-    """FastAPI middleware for automatic audit logging."""
+    """FastAPI middleware for automatic audit logging.
+
+    Mutating requests are written to PostgreSQL, the audit trail of record,
+    whatever the state of OpenSearch. OpenSearch is best-effort and also gets reads.
+    """
+
+    # Scope key carrying the event from ``dispatch`` to the end of the request
+    _EVENT_KEY = "stoa.audit_event"
 
     # Paths to skip auditing
     SKIP_PATHS = {
@@ -392,19 +403,63 @@ class AuditMiddleware(BaseHTTPMiddleware):
         except Exception:
             return None
 
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Run the request, then write its audit event.
+
+        Request-scoped sessions commit after the response is sent. A route that
+        records its own audit event holds the tenant's audit-chain lock until
+        that commit, so writing before the request is over would wait forever.
+        """
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            event = scope.pop(self._EVENT_KEY, None)
+            if event:
+                await self._write(event)
+
+    async def _write(self, event: AuditEvent) -> None:
+        """Write mutations to PostgreSQL first, then the event to OpenSearch if it is connected."""
+        if event.request["method"] in self.MODIFICATION_METHODS:
+            try:
+                await self._write_pg_audit(
+                    tenant_id=event.tenant_id or "platform",
+                    actor_id=event.actor.get("id"),
+                    actor_email=event.actor.get("email"),
+                    actor_type=event.actor.get("type", "user"),
+                    action=event.event_type,
+                    method=event.request["method"],
+                    path=event.request["path"],
+                    resource_type=event.resource.get("type", "unknown"),
+                    resource_id=event.resource.get("id"),
+                    outcome=event.outcome,
+                    status_code=event.response["status_code"],
+                    client_ip=event.actor.get("ip_address"),
+                    user_agent=event.actor.get("user_agent"),
+                    correlation_id=event.correlation_id,
+                    duration_ms=round(event.response["latency_ms"]),
+                )
+            except Exception as e:
+                logger.error(f"Failed to write audit event to PG: {e}")
+
+        if self.audit_logger:
+            try:
+                await self.audit_logger.log(event)
+            except Exception as e:
+                logger.error(f"Failed to log audit event to OpenSearch: {e}")
+
     async def dispatch(
         self,
         request: Request,
         call_next: RequestResponseEndpoint,
     ) -> Response:
-        """Process request and log audit event."""
+        """Process request and collect its audit event."""
 
-        # Skip if audit logger not yet initialized (OpenSearch not connected)
-        if not self.audit_logger:
+        # Skip non-auditable paths, and everything when audit is turned off
+        if request.url.path in self.skip_paths or not settings.opensearch_audit.audit_enabled:
             return await call_next(request)
 
-        # Skip non-auditable paths
-        if request.url.path in self.skip_paths:
+        # Reads only go to OpenSearch: nothing to record when it is not connected
+        if request.method not in self.MODIFICATION_METHODS and not self.audit_logger:
             return await call_next(request)
 
         # Generate/extract correlation ID
@@ -436,7 +491,7 @@ class AuditMiddleware(BaseHTTPMiddleware):
             event_type, category = self._classify_request(request)
 
             # Build audit event
-            event = AuditEvent(
+            request.scope[self._EVENT_KEY] = AuditEvent(
                 timestamp=datetime.now(UTC),
                 event_type=event_type,
                 event_category=category,
@@ -463,36 +518,6 @@ class AuditMiddleware(BaseHTTPMiddleware):
                 tags=self._get_tags(request),
             )
 
-            # Log to OpenSearch (non-blocking)
-            try:
-                await self.audit_logger.log(event)
-            except Exception as e:
-                logger.error(f"Failed to log audit event to OpenSearch: {e}")
-
-            # Dual-write mutating requests to PostgreSQL (CAB-1475)
-            if request.method in self.MODIFICATION_METHODS:
-                try:
-                    resource = self._extract_resource(request)
-                    await self._write_pg_audit(
-                        tenant_id=actor.get("tenant_id") or "platform",
-                        actor_id=actor.get("id"),
-                        actor_email=actor.get("email"),
-                        actor_type=actor.get("type", "user"),
-                        action=event_type,
-                        method=request.method,
-                        path=request.url.path,
-                        resource_type=resource.get("type", "unknown"),
-                        resource_id=resource.get("id"),
-                        outcome=outcome,
-                        status_code=response.status_code,
-                        client_ip=actor.get("ip_address"),
-                        user_agent=actor.get("user_agent"),
-                        correlation_id=correlation_id,
-                        duration_ms=round(latency_ms),
-                    )
-                except Exception as e:
-                    logger.warning(f"Failed to dual-write audit event to PG: {e}")
-
         # Add correlation ID to response
         response.headers["X-Correlation-ID"] = correlation_id
 
@@ -517,7 +542,7 @@ class AuditMiddleware(BaseHTTPMiddleware):
         correlation_id: str | None,
         duration_ms: int | None,
     ) -> None:
-        """Write audit event to PostgreSQL (separate session, non-blocking)."""
+        """Write audit event to PostgreSQL in its own session."""
         from ..database import get_async_session_factory
         from ..services.audit_service import AuditService
 
@@ -693,6 +718,8 @@ class AuditMiddleware(BaseHTTPMiddleware):
 
     async def _hash_body(self, request: Request) -> str | None:
         """Create a hash of the request body for audit (no sensitive data)."""
+        if not self.audit_logger:  # only OpenSearch stores it
+            return None
         try:
             body = await request.body()
             if body:

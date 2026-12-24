@@ -195,7 +195,7 @@ function PropertyRow({ name, property, isRequired, depth = 0 }: PropertyRowProps
           {property.default !== undefined && (
             <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
               Default:{' '}
-              <code className="bg-neutral-100 dark:bg-neutral-700 px-1 rounded">
+              <code className="bg-neutral-100 dark:bg-neutral-700 text-neutral-800 dark:text-neutral-100 px-1 rounded">
                 {JSON.stringify(property.default)}
               </code>
             </p>

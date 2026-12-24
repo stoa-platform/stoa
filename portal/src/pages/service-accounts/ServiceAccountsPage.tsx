@@ -21,6 +21,7 @@ import {
   EyeOff,
   Download,
 } from 'lucide-react';
+import { config as portalConfig } from '../../config';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '../../services/api';
 
@@ -495,7 +496,7 @@ function NewAccountCreatedModal({
     const config = {
       mcpServers: {
         [`stoa-${account.name}`]: {
-          url: 'https://mcp.gostoa.dev/mcp/sse',
+          url: `${portalConfig.mcp.baseUrl}/mcp/sse`,
           transport: 'sse',
           headers: {
             Authorization: `Basic ${btoa(`${account.client_id}:${account.client_secret}`)}`,

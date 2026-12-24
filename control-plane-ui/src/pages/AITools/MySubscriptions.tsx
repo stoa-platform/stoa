@@ -1,26 +1,22 @@
 import { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import {
-  Wrench,
-  ExternalLink,
-  AlertCircle,
-  RefreshCw,
-  Clock,
-  Activity,
-  Trash2,
-} from 'lucide-react';
+import { Wrench, AlertCircle, RefreshCw, Clock, Activity, Trash2 } from 'lucide-react';
 import { mcpGatewayService } from '../../services/mcpGatewayApi';
 import { EmptyState } from '@stoa/shared/components/EmptyState';
 import { CardSkeleton } from '@stoa/shared/components/Skeleton';
-import type { ToolSubscription, MCPTool } from '../../types';
+import type { Schemas } from '@stoa/shared/api-types';
+
+type Subscription = Schemas['MCPSubscriptionResponse'];
+
+const CANCELLABLE = ['active', 'pending'];
 
 export function MySubscriptions() {
   const navigate = useNavigate();
 
   // State
-  const [subscriptions, setSubscriptions] = useState<ToolSubscription[]>([]);
-  const [tools, setTools] = useState<Map<string, MCPTool>>(new Map());
+  const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [unsubscribing, setUnsubscribing] = useState<string | null>(null);
 
@@ -31,25 +27,11 @@ export function MySubscriptions() {
         setLoading(true);
         setError(null);
 
-        const subs = await mcpGatewayService.getMySubscriptions();
-        setSubscriptions(subs);
-
-        // Load tool details for each subscription
-        const toolMap = new Map<string, MCPTool>();
-        await Promise.all(
-          subs.map(async (sub) => {
-            try {
-              const tool = await mcpGatewayService.getTool(sub.toolName);
-              toolMap.set(sub.toolName, tool);
-            } catch {
-              // Tool might have been deleted
-            }
-          })
-        );
-        setTools(toolMap);
+        setSubscriptions(await mcpGatewayService.getMySubscriptions());
       } catch {
         console.error('Failed to load subscriptions');
         setError('Failed to load subscriptions');
+        setLoadFailed(true);
       } finally {
         setLoading(false);
       }
@@ -59,13 +41,18 @@ export function MySubscriptions() {
   }, []);
 
   // Handlers
-  const handleUnsubscribe = async (subscription: ToolSubscription) => {
+  const handleUnsubscribe = async (subscription: Subscription) => {
     try {
       setUnsubscribing(subscription.id);
+      setError(null);
       await mcpGatewayService.unsubscribeTool(subscription.id);
-      setSubscriptions((prev) => prev.filter((s) => s.id !== subscription.id));
+      // The API keeps a cancelled subscription, as revoked
+      setSubscriptions((prev) =>
+        prev.map((s) => (s.id === subscription.id ? { ...s, status: 'revoked' as const } : s))
+      );
     } catch {
       console.error('Failed to unsubscribe');
+      setError('Failed to cancel the subscription');
     } finally {
       setUnsubscribing(null);
     }
@@ -74,6 +61,8 @@ export function MySubscriptions() {
   const statusColors: Record<string, string> = {
     active: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
     suspended: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-400',
+    revoked: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400',
+    expired: 'bg-neutral-100 text-neutral-800 dark:bg-neutral-700 dark:text-neutral-300',
     pending: 'bg-neutral-100 text-neutral-800 dark:bg-neutral-700 dark:text-neutral-300',
   };
 
@@ -100,7 +89,7 @@ export function MySubscriptions() {
         <div>
           <h1 className="text-2xl font-bold text-neutral-900 dark:text-white">My Subscriptions</h1>
           <p className="text-sm text-neutral-500 dark:text-neutral-400 mt-1">
-            Manage your subscribed AI tools
+            Manage your MCP server subscriptions
           </p>
         </div>
         <Link
@@ -114,7 +103,10 @@ export function MySubscriptions() {
 
       {/* Error */}
       {error && (
-        <div className="flex items-center gap-2 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg text-red-700 dark:text-red-400">
+        <div
+          role="alert"
+          className="flex items-center gap-2 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg text-red-700 dark:text-red-400"
+        >
           <AlertCircle className="h-5 w-5 flex-shrink-0" />
           <span className="text-sm">{error}</span>
         </div>
@@ -127,7 +119,7 @@ export function MySubscriptions() {
             <thead className="bg-neutral-50 dark:bg-neutral-700 border-b border-neutral-200 dark:border-neutral-600">
               <tr>
                 <th className="px-6 py-3 text-left text-xs font-medium text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
-                  Tool
+                  Server
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
                   Status
@@ -145,7 +137,7 @@ export function MySubscriptions() {
             </thead>
             <tbody className="divide-y divide-neutral-200 dark:divide-neutral-700">
               {subscriptions.map((sub) => {
-                const tool = tools.get(sub.toolName);
+                const name = sub.server?.display_name ?? sub.server_id;
                 return (
                   <tr key={sub.id} className="hover:bg-neutral-50 dark:hover:bg-neutral-700">
                     <td className="px-6 py-4">
@@ -154,17 +146,10 @@ export function MySubscriptions() {
                           <Wrench className="h-5 w-5 text-blue-600" />
                         </div>
                         <div>
-                          <button
-                            onClick={() =>
-                              navigate(`/ai-tools/${encodeURIComponent(sub.toolName)}`)
-                            }
-                            className="font-medium text-neutral-900 dark:text-white hover:text-blue-600"
-                          >
-                            {sub.toolName}
-                          </button>
-                          {tool && (
+                          <p className="font-medium text-neutral-900 dark:text-white">{name}</p>
+                          {sub.server?.description && (
                             <p className="text-sm text-neutral-500 dark:text-neutral-400 line-clamp-1 max-w-xs">
-                              {tool.description}
+                              {sub.server.description}
                             </p>
                           )}
                         </div>
@@ -180,32 +165,23 @@ export function MySubscriptions() {
                     <td className="px-6 py-4">
                       <div className="flex items-center gap-2 text-sm text-neutral-600 dark:text-neutral-300">
                         <Activity className="h-4 w-4 text-muted" />
-                        <span>{sub.usageCount} calls</span>
-                        {sub.usageLimit && (
-                          <span className="text-muted">/ {sub.usageLimit} limit</span>
-                        )}
+                        <span>{sub.usage_count ?? 0} calls</span>
                       </div>
                     </td>
                     <td className="px-6 py-4">
                       <div className="flex items-center gap-2 text-sm text-neutral-500 dark:text-neutral-400">
                         <Clock className="h-4 w-4" />
-                        {new Date(sub.subscribedAt).toLocaleDateString()}
+                        {new Date(sub.created_at).toLocaleDateString()}
                       </div>
                     </td>
                     <td className="px-6 py-4 text-right">
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          onClick={() => navigate(`/ai-tools/${encodeURIComponent(sub.toolName)}`)}
-                          className="p-2 text-muted hover:text-neutral-600 transition-colors"
-                          title="View details"
-                        >
-                          <ExternalLink className="h-4 w-4" />
-                        </button>
+                      {CANCELLABLE.includes(sub.status) && (
                         <button
                           onClick={() => handleUnsubscribe(sub)}
                           disabled={unsubscribing === sub.id}
                           className="p-2 text-red-400 hover:text-red-600 transition-colors disabled:opacity-50"
                           title="Unsubscribe"
+                          aria-label={`Unsubscribe from ${name}`}
                         >
                           {unsubscribing === sub.id ? (
                             <RefreshCw className="h-4 w-4 animate-spin" />
@@ -213,7 +189,7 @@ export function MySubscriptions() {
                             <Trash2 className="h-4 w-4" />
                           )}
                         </button>
-                      </div>
+                      )}
                     </td>
                   </tr>
                 );
@@ -221,12 +197,12 @@ export function MySubscriptions() {
             </tbody>
           </table>
         </div>
-      ) : (
+      ) : loadFailed ? null : (
         <div className="bg-white dark:bg-neutral-800 rounded-lg border border-neutral-200 dark:border-neutral-700">
           <EmptyState
             variant="subscriptions"
             title="No subscriptions yet"
-            description="Subscribe to AI tools from the catalog to start using them."
+            description="Servers you subscribe to appear here."
             action={{ label: 'Browse Tool Catalog', onClick: () => navigate('/ai-tools') }}
           />
         </div>
@@ -236,12 +212,12 @@ export function MySubscriptions() {
       {subscriptions.length > 0 && (
         <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4">
           <h4 className="font-medium text-blue-900 dark:text-blue-400 mb-2">
-            Using Subscribed Tools
+            Using Subscribed Servers
           </h4>
           <p className="text-sm text-blue-700 dark:text-blue-300">
-            Subscribed tools are automatically available in your MCP client (Claude Desktop, Cursor,
-            etc.). Configure your client to connect to the STOA MCP Gateway to start using these
-            tools. Visit any tool's "Quick Start" tab for setup instructions.
+            Configure your MCP client (Claude Desktop, Cursor, etc.) to connect to the STOA MCP
+            Gateway to use the tools of your subscribed servers. Visit any tool's "Quick Start" tab
+            for setup instructions.
           </p>
         </div>
       )}

@@ -56,7 +56,7 @@ from src.services.credential_resolver import (
     AgentManagedGatewayError,
     create_adapter_with_credentials,
 )
-from src.services.uac_tool_generator import UacToolGenerator
+from src.services.uac_tool_generator import ToolNameError, UacToolGenerator
 from src.services.uac_transformer import fetch_contract_spec
 
 logger = get_logger(__name__)
@@ -1015,7 +1015,10 @@ async def generate_mcp_tools(
             raise HTTPException(status_code=422, detail="Invalid or inaccessible contract specification") from exc
 
     generator = UacToolGenerator(db)
-    tools = await generator.generate_tools(contract, spec)
+    try:
+        tools = await generator.generate_tools(contract, spec)
+    except ToolNameError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     return McpToolsGenerateResponse(
         generated=len(tools),

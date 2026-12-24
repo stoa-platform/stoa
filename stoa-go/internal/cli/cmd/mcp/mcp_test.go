@@ -176,19 +176,27 @@ func TestRegressionCallToolRefusesAnAmbiguousName(t *testing.T) {
 		total   int
 		status  int
 		other   string
+		tenants [2]string // of the selected server and of the other one
 		invoked bool
 	}{
-		"other tools":           {2, http.StatusOK, `{"tools":[{"name":"forecast"}]}`, true},
-		"same tool":             {2, http.StatusOK, `{"tools":[{"name":"list-pets"}]}`, false},
-		"unreadable server":     {2, http.StatusForbidden, `{}`, false},
-		"servers not all given": {3, http.StatusOK, `{"tools":[]}`, false},
+		"other tools":                    {2, http.StatusOK, `{"tools":[{"name":"forecast"}]}`, [2]string{}, true},
+		"same tool":                      {2, http.StatusOK, `{"tools":[{"name":"list-pets"}]}`, [2]string{}, false},
+		"same tool, readable tenant":     {2, http.StatusOK, `{"tools":[{"name":"list-pets"}]}`, [2]string{"acme", "globex"}, false},
+		"servers not all given":          {3, http.StatusOK, `{"tools":[]}`, [2]string{}, false},
+		"unreadable server":              {2, http.StatusForbidden, `{}`, [2]string{}, false},
+		"unreadable, same tenant":        {2, http.StatusForbidden, `{}`, [2]string{"acme", "acme"}, false},
+		"unreadable, without a tenant":   {2, http.StatusForbidden, `{}`, [2]string{"acme", ""}, false},
+		"unreadable, other tenant":       {2, http.StatusForbidden, `{}`, [2]string{"acme", "globex"}, true},
+		"shared server and other tenant": {2, http.StatusForbidden, `{}`, [2]string{"", "globex"}, true},
+		"other tenant, other failure":    {2, http.StatusInternalServerError, `{}`, [2]string{"acme", "globex"}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			invoked := false
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/v1/admin/mcp/servers":
-					servers := []map[string]any{{"id": "srv-1", "name": "petstore"}, {"id": "srv-2", "name": "weather"}}
+					servers := []map[string]any{
+						{"id": "srv-1", "name": "petstore", "tenant_id": tc.tenants[0]}, {"id": "srv-2", "name": "weather", "tenant_id": tc.tenants[1]}}
 					if page := r.URL.Query().Get("page"); page != "" && page != "1" {
 						servers = nil
 					}

@@ -5,6 +5,7 @@ package mcp
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -332,7 +333,9 @@ func callToolOnServer(c *client.Client, serverName, toolName string, input json.
 }
 
 // checkOnlyServer returns an error unless it is sure that no other server has a
-// tool with this name.
+// tool with this name. The server of another tenant does not count when its tools
+// cannot be read: the gateway only looks for the tools of the tenant of the caller
+// and for those of the servers without a tenant.
 func checkOnlyServer(c *client.Client, serverID, toolName string) error {
 	servers, err := c.ListMCPServers()
 	if err != nil {
@@ -341,11 +344,20 @@ func checkOnlyServer(c *client.Client, serverID, toolName string) error {
 	if servers.TotalCount > len(servers.Servers) {
 		return fmt.Errorf("cannot check that '%s' is the tool of a single server: only %d of %d servers are listed", toolName, len(servers.Servers), servers.TotalCount)
 	}
+	tenant := c.TenantID()
+	for _, server := range servers.Servers {
+		if server.ID == serverID && server.TenantID != "" {
+			tenant = server.TenantID // the caller could read its tools
+		}
+	}
 	for _, other := range servers.Servers {
 		if other.ID == serverID {
 			continue
 		}
 		tools, err := c.ListTools(other.ID)
+		if errors.Is(err, client.ErrForbidden) && other.TenantID != "" && tenant != "" && other.TenantID != tenant {
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("cannot check that '%s' is the tool of a single server: failed to list the tools of %s: %w", toolName, other.Name, err)
 		}

@@ -208,7 +208,7 @@ async def get_gateway_tools(
         raise HTTPException(status_code=502, detail=f"Gateway returned {e.response.status_code}")
     except Exception as e:
         logger.error("Failed to proxy tools for gateway %s: %s", gateway_id, e)
-        raise HTTPException(status_code=502, detail=f"Gateway error: {e!s}")
+        raise HTTPException(status_code=502, detail="Gateway error")
 
 
 @router.put("/{gateway_id}", response_model=GatewayInstanceResponse)

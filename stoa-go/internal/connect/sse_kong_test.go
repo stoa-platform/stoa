@@ -15,7 +15,7 @@ import (
 
 func TestRegressionSSEEventKeepsTheOtherKongRoutes(t *testing.T) {
 	// A Kong without a database gives back what was loaded last. JSON is YAML.
-	config := `{"_format_version":"3.0","consumers":[{"id":"c1","username":"alice"}],
+	config := `{"_format_version":"3.0","consumers":[{"id":"c1","username":"alice"}],"plugins":[{"id":"p1","name":"key-auth"}],
 "services":[{"id":"s1","name":"stoa-first","tags":["stoa-managed","stoa-route-cat-1"]},{"id":"s2","name":"billing"}],
 "routes":[{"id":"r1","name":"stoa-first-route","service":"s1","tags":["stoa-managed","stoa-route-cat-1"]},{"id":"r2","name":"billing-route","service":"s2"}]}`
 	addIDs := strings.NewReplacer( // Kong gives an id to the new entities
@@ -94,6 +94,21 @@ func TestRegressionSSEEventKeepsTheOtherKongRoutes(t *testing.T) {
 		}
 		if got := strings.Join(acks, ", "); got != "dep "+step.ack {
 			t.Errorf("%s %s: got ack %q, want %q", step.event, step.catalogID, got, step.ack)
+		}
+	}
+}
+
+// The control plane requires authentication: an event must not publish a route
+// that no plugin of Kong protects.
+func TestRegressionSSEEventNeedsAProtectedRoute(t *testing.T) {
+	for plugins, want := range map[string]string{"": "failed", "plugins: [{id: p1, name: key-auth}]": "applied"} {
+		f := newKongFixture(t, publishedKongConfig+plugins)
+		before := f.kongConfig
+		f.agent.newSSEDispatcher(adapters.NewKongAdapter(adapters.AdapterConfig{}), f.adminURL).Dispatch(context.Background(), rawEvent{
+			Type: "sync-deployment", Data: []byte(`{"deployment_id":"dep-9","api_catalog_id":"cat-9","gateway_instance_id":"own","sync_status":"pending",` +
+				`"desired_state":{"api_name":"new","api_id":"new-v1","backend_url":"http://new.internal","tenant_id":"acme","activated":true}}`)})
+		if got := f.ack("dep-9").Status; got != want || (f.kongConfig == before) != (want == "failed") {
+			t.Errorf("plugins %q: got ack %q, want %q, configuration %s", plugins, got, want, f.kongConfig)
 		}
 	}
 }

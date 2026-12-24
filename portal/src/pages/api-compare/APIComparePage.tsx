@@ -56,7 +56,12 @@ export function APIComparePage() {
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300 rounded-lg border border-primary-200 dark:border-primary-700"
               >
                 {apiNames[id] || id}
-                <button onClick={() => removeApiId(id)} className="hover:text-red-500">
+                <button
+                  type="button"
+                  aria-label={`Remove ${apiNames[id] || id}`}
+                  onClick={() => removeApiId(id)}
+                  className="hover:text-red-500"
+                >
                   <X className="w-3.5 h-3.5" />
                 </button>
               </span>

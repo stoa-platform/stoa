@@ -456,7 +456,7 @@ func TestRegressionKongPollingIgnoresRoutesOfAnotherGateway(t *testing.T) {
 		"empty gateway": {`"gateway_instance_id":"",`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newKongFixture(t, publishedKongConfig)
+			f := newKongFixture(t, publishedKongConfig+orderPlugins)
 			f.routes = strings.Replace(liveOrders("dep-9", 1, "http://new.internal"), `"gateway_instance_id":"own",`, tc.gateway, 1)
 			f.poll()
 			if got := strings.Contains(f.kongConfig, "new.internal"); got != tc.published {

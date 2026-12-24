@@ -647,7 +647,7 @@ export interface paths {
         };
         /**
          * List Deployments
-         * @description List all gateway deployments.
+         * @description List deployments owned by the effective tenant.
          */
         get: operations["admin_list_deployments"];
         put?: never;
@@ -2258,8 +2258,8 @@ export interface paths {
          * List Applications
          * @description List user's applications.
          *
-         *     Returns all applications owned by the current user across all tenants
-         *     they have access to.
+         *     Returns the applications owned by the current user, plus those of their
+         *     tenant for a tenant-admin. A cpi-admin gets all applications.
          */
         get: operations["list_applications"];
         put?: never;
@@ -2563,6 +2563,8 @@ export interface paths {
          *     - apdex_score: Platform APDEX score (from Prometheus)
          *     - total_tokens: Total tokens consumed (from Prometheus)
          *     - total_calls: Total API calls (from Prometheus)
+         *
+         *     A metric is null when its source is unreachable or has no data for it.
          */
         get: operations["get_business_metrics"];
         put?: never;
@@ -2586,7 +2588,9 @@ export interface paths {
          *
          *     Requires cpi-admin or admin role.
          *
-         *     Returns top N tools by invocation count over the last 30 days.
+         *     Returns top N tools by invocation count over the last 30 days, or 503 when
+         *     Prometheus is unavailable or gives no usable answer. An empty list means that
+         *     no tool was called.
          */
         get: operations["get_top_apis"];
         put?: never;
@@ -2986,7 +2990,7 @@ export interface paths {
          *
          *     Data Sources (CAB-840):
          *     - Loki for activity logs
-         *     - Falls back to empty list if Loki unavailable
+         *     - Returns 503 if Loki unavailable
          */
         get: operations["get_dashboard_activity"];
         put?: never;
@@ -3016,7 +3020,7 @@ export interface paths {
          *
          *     Data Sources (CAB-840):
          *     - PostgreSQL for tool/subscription counts
-         *     - Prometheus for API call metrics and trends
+         *     - Prometheus for API call metrics and trends (null if unavailable)
          */
         get: operations["get_dashboard_stats"];
         put?: never;
@@ -4676,6 +4680,8 @@ export interface paths {
          *     - requests_per_minute: Current request rate
          *     - active_alerts: Number of firing alerts
          *     - uptime: Platform availability percentage
+         *
+         *     A metric is null when Prometheus is unreachable or has no data for it.
          */
         get: operations["get_operations_metrics"];
         put?: never;
@@ -7469,6 +7475,7 @@ export interface paths {
         put?: never;
         /**
          * Create Deployment
+         * @deprecated
          * @description Deploy an API to an environment.
          *
          *     Creates a deployment record, emits a deploy-request Kafka event,
@@ -9136,7 +9143,7 @@ export interface paths {
          *
          *     Data Sources (CAB-840):
          *     - Prometheus for metrics
-         *     - Falls back to empty data if Prometheus unavailable
+         *     - Returns 503 if Prometheus unavailable
          */
         get: operations["get_my_usage_summary"];
         put?: never;
@@ -9165,7 +9172,7 @@ export interface paths {
          *
          *     Data Sources (CAB-840):
          *     - Loki for call logs
-         *     - Falls back to empty list if Loki unavailable
+         *     - Returns 503 if Loki unavailable
          */
         get: operations["get_my_calls"];
         put?: never;
@@ -12919,9 +12926,9 @@ export interface components {
             active_subscriptions: number;
             /**
              * Api Calls This Week
-             * @description API calls this week
+             * @description API calls this week, null when unavailable
              */
-            api_calls_this_week: number;
+            api_calls_this_week: number | null;
             /**
              * Calls Trend
              * @description Calls trend percentage
@@ -13352,6 +13359,12 @@ export interface components {
             spec_hash?: string | null;
             status: components["schemas"]["DeploymentStatusEnum"];
         };
+        /**
+         * DeploymentSyncStatus
+         * @description Synchronization status of a gateway deployment.
+         * @enum {string}
+         */
+        DeploymentSyncStatus: "pending" | "syncing" | "synced" | "drifted" | "error" | "deleting";
         /**
          * DeprecateContractRequest
          * @description Request to deprecate a contract with sunset information.
@@ -13875,6 +13888,14 @@ export interface components {
              * @default 0
              */
             percentage: number;
+        };
+        /**
+         * ErrorDetail
+         * @description Error answer of FastAPI.
+         */
+        ErrorDetail: {
+            /** Detail */
+            detail: string;
         };
         /**
          * ErrorSnapshot
@@ -16565,7 +16586,10 @@ export interface components {
             findings: {
                 [key: string]: unknown;
             }[];
-            /** Scan Id */
+            /**
+             * Scan Id
+             * Format: uuid
+             */
             scan_id: string;
             scanner: components["schemas"]["ScannerType"];
         };
@@ -17891,6 +17915,12 @@ export interface components {
             updated_at: string;
         };
         /**
+         * MasterAccountStatus
+         * @description Master account lifecycle status.
+         * @enum {string}
+         */
+        MasterAccountStatus: "active" | "suspended" | "disabled";
+        /**
          * MasterAccountStatusEnum
          * @description Master account lifecycle status.
          * @enum {string}
@@ -18842,6 +18872,12 @@ export interface components {
             tool: string;
         };
         /**
+         * PolicyType
+         * @description Supported gateway policy types.
+         * @enum {string}
+         */
+        PolicyType: "cors" | "rate_limit" | "jwt_validation" | "ip_filter" | "logging" | "caching" | "transform";
+        /**
          * PortalAPIResponse
          * @description API response for Portal catalog.
          */
@@ -18907,6 +18943,12 @@ export interface components {
             /** Total */
             total: number;
         };
+        /**
+         * PortalAppStatus
+         * @description Status of a portal application.
+         * @enum {string}
+         */
+        PortalAppStatus: "active" | "suspended";
         /**
          * PortalMCPServersResponse
          * @description Paginated MCP servers list response.
@@ -20798,6 +20840,12 @@ export interface components {
              */
             updated_at: string;
         };
+        /**
+         * SubAccountStatus
+         * @description Sub-account lifecycle status.
+         * @enum {string}
+         */
+        SubAccountStatus: "active" | "suspended" | "revoked";
         /**
          * SubAccountStatusEnum
          * @description Sub-account lifecycle status.
@@ -23355,6 +23403,12 @@ export interface components {
              */
             daily_calls?: components["schemas"]["DailyCallStat"][];
             /**
+             * Rest Calls Included
+             * @description False when REST calls could not be counted: the totals cover MCP calls only
+             * @default true
+             */
+            rest_calls_included: boolean;
+            /**
              * Tenant Id
              * @description User's tenant ID
              */
@@ -25010,7 +25064,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Filter by sync status */
-                sync_status?: string | null;
+                sync_status?: components["schemas"]["DeploymentSyncStatus"] | null;
                 gateway_instance_id?: string | null;
                 /** @description Filter by gateway environment (dev/staging/prod) */
                 environment?: string | null;
@@ -27125,7 +27179,7 @@ export interface operations {
                 /** @description Filter by tenant */
                 tenant_id?: string | null;
                 /** @description Filter by type */
-                policy_type?: string | null;
+                policy_type?: components["schemas"]["PolicyType"] | null;
                 /** @description Filter by environment */
                 environment?: string | null;
             };
@@ -27651,7 +27705,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
-                status?: string | null;
+                status?: components["schemas"]["PortalAppStatus"] | null;
                 /** @description Filter by environment */
                 environment?: string | null;
             };
@@ -28213,6 +28267,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Usage metrics are unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
         };
@@ -28910,6 +28973,15 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Activity feed temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
         };
     };
     get_dashboard_stats: {
@@ -28928,6 +29000,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DashboardStats"];
+                };
+            };
+            /** @description Dashboard stats temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
         };
@@ -30126,6 +30207,15 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Call logs temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
         };
     };
     export_my_logs: {
@@ -30179,6 +30269,15 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Call logs temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
         };
     };
     get_log_by_request_id: {
@@ -30224,6 +30323,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Call logs temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
         };
@@ -37172,7 +37280,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Filter by status */
-                status?: string | null;
+                status?: components["schemas"]["MasterAccountStatus"] | null;
                 page?: number;
                 page_size?: number;
             };
@@ -37412,7 +37520,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Filter by status */
-                status?: string | null;
+                status?: components["schemas"]["SubAccountStatus"] | null;
                 page?: number;
                 page_size?: number;
             };
@@ -40234,6 +40342,15 @@ export interface operations {
                     "application/json": components["schemas"]["UsageSummary"];
                 };
             };
+            /** @description Usage metrics temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
         };
     };
     get_my_calls: {
@@ -40274,6 +40391,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Call history temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
         };

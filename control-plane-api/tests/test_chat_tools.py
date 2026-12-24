@@ -99,26 +99,26 @@ class TestExecuteToolDispatcher:
         mock_fn.return_value = '{"total":0,"apis":[]}'
         inp = {"search": "test"}
         await execute_tool("list_apis", inp, session)
-        mock_fn.assert_awaited_once_with(session, inp)
+        mock_fn.assert_awaited_once_with(session, inp, user_roles=None)
 
     @patch("src.services.chat_tools._exec_get_api_detail", new_callable=AsyncMock)
     async def test_dispatches_get_api_detail(self, mock_fn, session):
         mock_fn.return_value = '{"id":"1"}'
         inp = {"tenant_id": "t1", "api_id": "a1"}
         await execute_tool("get_api_detail", inp, session)
-        mock_fn.assert_awaited_once_with(session, inp)
+        mock_fn.assert_awaited_once_with(session, inp, scope=None, user_roles=None)
 
     @patch("src.services.chat_tools._exec_list_gateway_instances", new_callable=AsyncMock)
     async def test_dispatches_list_gateway_instances(self, mock_fn, session):
         mock_fn.return_value = '{"total":0,"instances":[]}'
         await execute_tool("list_gateway_instances", {}, session)
-        mock_fn.assert_awaited_once_with(session)
+        mock_fn.assert_awaited_once_with(session, scope=None)
 
     @patch("src.services.chat_tools._exec_list_deployments", new_callable=AsyncMock)
     async def test_dispatches_list_deployments(self, mock_fn, session):
         mock_fn.return_value = '{"total":0,"deployments":[]}'
         await execute_tool("list_deployments", {}, session)
-        mock_fn.assert_awaited_once_with(session)
+        mock_fn.assert_awaited_once_with(session, scope=None)
 
     @patch("src.services.chat_tools._exec_search_docs", new_callable=AsyncMock)
     async def test_dispatches_search_docs(self, mock_fn, session):
@@ -319,7 +319,7 @@ class TestListDeploymentsHandler:
             mock_list = AsyncMock(return_value=([], 0))
             MockRepo.return_value.list_all = mock_list
             await execute_tool("list_deployments", {}, session)
-        mock_list.assert_awaited_once_with(page=1, page_size=50)
+        mock_list.assert_awaited_once_with(tenant_id=None, page=1, page_size=50)
 
 
 class TestSearchDocsHandler:

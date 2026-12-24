@@ -79,6 +79,7 @@ routes:
 - {id: rt4, name: stoa-off-route, service: s4, paths: [/off], tags: [stoa-managed, stoa-route-r4]}
 - {id: rt6, name: stoa-unlisted-route, service: s6, paths: [/unlisted], tags: [stoa-managed, stoa-route-r6]}
 `)
+	seed["plugins"] = []interface{}{map[string]interface{}{"id": "p1", "name": "key-auth"}}
 	fake := &fakeDBLess{config: seed}
 	server := httptest.NewServer(fake)
 	defer server.Close()
@@ -113,7 +114,7 @@ routes:
 }
 
 func TestRegressionKongDBLessSyncOneAtATime(t *testing.T) {
-	fake := &fakeDBLess{config: kongConfig{}}
+	fake := &fakeDBLess{config: kongConfig{"plugins": []interface{}{map[string]interface{}{"id": "p1", "name": "key-auth"}}}}
 	server := httptest.NewServer(fake)
 	defer server.Close()
 	adapter := NewKongAdapter(AdapterConfig{})
@@ -149,7 +150,7 @@ func TestRegressionKongDBLessSyncReportsRefusals(t *testing.T) {
 }
 
 func TestRegressionKongRemovalWithoutIDFails(t *testing.T) {
-	server := httptest.NewServer(&fakeDBLess{config: kongConfig{"_format_version": "3.0"}})
+	server := httptest.NewServer(&fakeDBLess{config: kongConfig{"plugins": []interface{}{map[string]interface{}{"id": "p1", "name": "key-auth"}}, "_format_version": "3.0"}})
 	defer server.Close()
 
 	result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{{DeploymentID: "d1", Removing: true}})
@@ -412,7 +413,7 @@ func TestRegressionKongConfigErrorsOmitRemoteMessage(t *testing.T) {
 					_, _ = w.Write([]byte(`{"message":"remote-marker"}`))
 					return
 				}
-				_, _ = w.Write([]byte(`{"config":"_format_version: '3.0'"}`))
+				_, _ = w.Write([]byte(`{"config":"{_format_version: '3.0', plugins: [{id: p1, name: key-auth}]}"}`))
 			}))
 			defer server.Close()
 

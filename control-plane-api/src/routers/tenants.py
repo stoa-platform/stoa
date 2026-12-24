@@ -23,7 +23,7 @@ from ..schemas.tenant_dr import ImportResult, TenantExportResponse, TenantImport
 from ..services.cache_service import tenant_cache
 from ..services.git_provider import GitProvider, get_git_provider, git_provider_factory
 from ..services.kafka_service import Topics, kafka_service
-from ..services.keycloak_service import keycloak_service
+from ..services.keycloak_service import is_personal_service_account, keycloak_service
 from ..services.tenant_dr_service import TenantExportService, TenantImportService
 from ..services.tenant_provisioning_service import deprovision_tenant, provision_tenant
 from ..tenant_id import is_valid_new_tenant_id
@@ -92,7 +92,7 @@ async def get_tenant_usage(
         logger.warning("Failed to count APIs for tenant %s", tenant_id)
     try:
         apps = await keycloak_service.get_clients(tenant_id)
-        app_count = len(apps)
+        app_count = sum(not is_personal_service_account(app) for app in apps)
     except Exception:
         logger.warning("Failed to count applications for tenant %s", tenant_id)
 
@@ -388,7 +388,7 @@ async def create_tenant(
         raise
     except Exception as e:
         logger.error(f"Failed to create tenant {tenant_data.name}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to create tenant: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to create tenant")
 
 
 @router.put("/{tenant_id}", response_model=TenantResponse)
@@ -452,7 +452,7 @@ async def update_tenant(
         raise
     except Exception as e:
         logger.error(f"Failed to update tenant {tenant_id}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to update tenant: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to update tenant")
 
 
 @router.delete("/{tenant_id}")
@@ -504,4 +504,4 @@ async def delete_tenant(tenant_id: str, user: User = Depends(get_current_user), 
         raise
     except Exception as e:
         logger.error(f"Failed to delete tenant {tenant_id}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to delete tenant: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to delete tenant")

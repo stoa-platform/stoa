@@ -519,7 +519,12 @@ class ChatService:
                         continue
 
                     raw_result = await execute_tool(
-                        tc["tool_name"], tc["input"], self.session, user_roles=user_roles, user_id=user_id
+                        tc["tool_name"],
+                        tc["input"],
+                        self.session,
+                        user_roles=user_roles,
+                        user_id=user_id,
+                        tenant_id=tenant_id,
                     )
                     result = sanitize_tool_output(raw_result, user_roles=user_roles)
                     tool_results.append(
@@ -634,7 +639,9 @@ class ChatService:
             yield {"event": "error", "data": {"error": "Access denied"}}
             return
 
-        raw_result = await execute_tool(tool_name, tool_input, self.session, user_roles=user_roles, user_id=user_id)
+        raw_result = await execute_tool(
+            tool_name, tool_input, self.session, user_roles=user_roles, user_id=user_id, tenant_id=tenant_id
+        )
         result = sanitize_tool_output(raw_result, user_roles=user_roles)
 
         await self._audit(

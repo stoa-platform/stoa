@@ -95,6 +95,8 @@ export function EnvironmentProvider({ children }: { children: ReactNode }) {
           })
         );
 
+        // The console always needs one active environment, so an empty list keeps the defaults
+        if (mapped.length === 0) throw new Error('No environment returned');
         setEnvironments(mapped);
         setError(null);
       } catch (err) {

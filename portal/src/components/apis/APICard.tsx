@@ -32,6 +32,7 @@ const dateFormatOptions: Intl.DateTimeFormatOptions = {
 export const APICard = memo(function APICard({ api, onMouseEnter }: APICardProps) {
   // Memoize the formatted date to avoid recalculating on each render
   const formattedDate = useMemo(() => {
+    if (!api.updatedAt) return '—';
     return new Date(api.updatedAt).toLocaleDateString('en-US', dateFormatOptions);
   }, [api.updatedAt]);
 

@@ -11,13 +11,14 @@ type MCPServerSummary struct {
 	DisplayName string `json:"display_name" yaml:"displayName"`
 	Category    string `json:"category" yaml:"category"`
 	Status      string `json:"status" yaml:"status"`
+	TenantID    string `json:"tenant_id,omitempty" yaml:"tenantId,omitempty"`
 	ToolCount   int    `json:"tool_count" yaml:"toolCount"`
 }
 
 // MCPServerListResponse is the response from listing MCP servers
 type MCPServerListResponse struct {
 	Servers    []MCPServerSummary `json:"servers" yaml:"servers"`
-	TotalCount int               `json:"total_count" yaml:"totalCount"`
+	TotalCount int                `json:"total_count" yaml:"totalCount"`
 }
 
 // MCPToolSummary represents a tool in list responses

@@ -5,6 +5,7 @@ package client
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -329,6 +330,9 @@ func (c *Client) listMCPServersPage(page int) (*types.MCPServerListResponse, err
 	return &result, nil
 }
 
+// ErrForbidden is returned when the API does not let the caller read a server.
+var ErrForbidden = errors.New("API error")
+
 // ListTools lists tools for a specific MCP server
 func (c *Client) ListTools(serverID string) (*types.MCPToolListResponse, error) {
 	resp, err := c.do("GET", "/v1/mcp/servers/"+url.PathEscape(serverID), nil)
@@ -339,6 +343,9 @@ func (c *Client) ListTools(serverID string) (*types.MCPToolListResponse, error) 
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode == http.StatusForbidden {
+			return nil, fmt.Errorf("%w (%d): %s", ErrForbidden, resp.StatusCode, string(body))
+		}
 		return nil, fmt.Errorf("API error (%d): %s", resp.StatusCode, string(body))
 	}
 

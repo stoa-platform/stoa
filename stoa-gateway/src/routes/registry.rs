@@ -10,6 +10,7 @@
 use arc_swap::ArcSwap;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -131,17 +132,48 @@ fn matches_template(path: &str, template: &str) -> bool {
     }) && actual.next().is_none()
 }
 
-/// `{name}` stands for at least one character, with optional literal text around it.
+/// Text before and after the first `{name}` placeholder of `template`.
+fn split_placeholder(template: &str) -> Option<(&str, &str)> {
+    let (before, rest) = template.split_once('{')?;
+    let (_, after) = rest.split_once('}')?;
+    Some((before, after))
+}
+
+/// Each `{name}` stands for at least one character; the text around it is literal.
 fn matches_segment(segment: &str, declared: &str) -> bool {
-    match (declared.find('{'), declared.rfind('}')) {
-        (Some(open), Some(close)) if open < close => {
-            let (before, after) = (&declared[..open], &declared[close + 1..]);
-            segment.len() > before.len() + after.len()
-                && segment.starts_with(before)
-                && segment.ends_with(after)
+    let Some((before, mut declared)) = split_placeholder(declared) else {
+        return segment == declared;
+    };
+    let Some(mut value) = segment.strip_prefix(before) else {
+        return false;
+    };
+    // The earliest match of each literal leaves the most text for the next ones.
+    while let Some((literal, rest)) = split_placeholder(declared) {
+        let mut chars = value.chars();
+        if chars.next().is_none() {
+            return false;
         }
-        _ => segment == declared,
+        let Some((_, after)) = chars.as_str().split_once(literal) else {
+            return false;
+        };
+        (value, declared) = (after, rest);
     }
+    value.len() > declared.len() && value.ends_with(declared)
+}
+
+/// Rank of each segment of `template`, from left to right. A literal segment
+/// ranks highest, then the one with the most literal text.
+fn specificity(template: &str) -> impl Iterator<Item = (bool, usize, Reverse<usize>)> + '_ {
+    template.split('/').map(|mut segment| {
+        let (mut literal, mut placeholders) = (0, 0);
+        while let Some((before, after)) = split_placeholder(segment) {
+            literal += before.len();
+            placeholders += 1;
+            segment = after;
+        }
+        literal += segment.len();
+        (placeholders == 0, literal, Reverse(placeholders))
+    })
 }
 
 /// Snapshot of the full route table (immutable once created).
@@ -258,8 +290,12 @@ impl RouteRegistry {
 
         for route in table.values() {
             let len = route.matched_len(path);
-            // `{` sorts after the characters used in literal segments.
-            let wins_tie = |best: &Arc<ApiRoute>| route.path_prefix < best.path_prefix;
+            let wins_tie = |best: &Arc<ApiRoute>| {
+                specificity(&route.path_prefix)
+                    .cmp(specificity(&best.path_prefix))
+                    .then_with(|| best.path_prefix.cmp(&route.path_prefix))
+                    .is_gt()
+            };
             if len > best_len || (len > 0 && len == best_len && best.is_some_and(wins_tie)) {
                 best = Some(route);
                 best_len = len;
@@ -411,6 +447,56 @@ mod tests {
         let id = |path| reg.find_by_path(path).unwrap().id.clone();
         assert_eq!(id("/apis/acme/shop/orders/42"), "/orders/{id}");
         assert_eq!(id("/apis/acme/shop/internal"), "broad");
+    }
+
+    #[test]
+    fn regression_composite_segments_keep_their_literal_text() {
+        for (segment, declared, expected) in [
+            ("2026-12", "{year}-{month}", true),
+            ("2026-12-24", "{year}-{month}", true),
+            ("202612", "{year}-{month}", false),
+            ("-12", "{year}-{month}", false),
+            ("2026-", "{year}-{month}", false),
+            ("-", "{year}-{month}", false),
+            ("", "{year}", false),
+            ("v1.2-rc", "v{major}.{minor}-rc", true),
+            ("v1-rc", "v{major}.{minor}-rc", false),
+            ("v1.-rc", "v{major}.{minor}-rc", false),
+            ("ab", "{a}{b}", true),
+            ("a", "{a}{b}", false),
+            ("é-à", "{a}-{b}", true),
+        ] {
+            assert_eq!(
+                matches_segment(segment, declared),
+                expected,
+                "{segment} against {declared}"
+            );
+        }
+    }
+
+    #[test]
+    fn regression_most_specific_contract_path_wins() {
+        let methods = |name: &str| vec![format!("METHOD-{name}")];
+        for (path, winner, loser) in [
+            ("/x/~me", "/x/~me", "/x/{id}"),
+            ("/x/état", "/x/état", "/x/{id}"),
+            ("/x/|a", "/x/|a", "/x/{id}"),
+            ("/x/2026-12", "/x/{year}-{month}", "/x/{id}"),
+            ("/x/~may.csv", "/x/~{name}.csv", "/x/{name}.csv"),
+            ("/x/~me/y", "/x/~me/{b}", "/x/{a}/y"),
+        ] {
+            for order in [[winner, loser], [loser, winner]] {
+                let reg = RouteRegistry::new();
+                for template in order {
+                    let mut route = make_route(template, template);
+                    route.contract_key = Some("acme:shop".into());
+                    route.methods = methods(template);
+                    reg.upsert(route);
+                }
+                let found = reg.find_by_path(path).unwrap();
+                assert_eq!(found.methods, methods(winner), "{path}");
+            }
+        }
     }
 
     #[test]

@@ -49,21 +49,31 @@ func (k *KongAdapter) syncRoutesPerService(ctx context.Context, adminURL string,
 }
 
 func (k *KongAdapter) writeRoute(ctx context.Context, adminURL string, route Route) error {
-	service, err := kongServiceFields(route)
+	fields, err := kongServiceFields(route)
 	if err != nil {
 		return err
 	}
 	name := "stoa-" + route.Name
-	if err := k.write(ctx, adminURL+"/services", name, route.ID, service); err != nil {
+	service, err := k.find(ctx, adminURL+"/services", name, route.ID)
+	if err != nil {
+		return err
+	}
+	serviceID, err := k.write(ctx, adminURL+"/services", name, route.ID, service, fields)
+	if err != nil {
+		return err
+	}
+	existing, err := k.find(ctx, adminURL+"/routes", name+"-route", route.ID)
+	if err != nil {
 		return err
 	}
 	// The service alone is not reachable: the route waits for its protection.
 	if route.RequireAuth == nil || *route.RequireAuth {
-		if err := k.checkProtected(ctx, adminURL, name); err != nil {
+		if err := k.checkProtected(ctx, adminURL, name, serviceID, existing); err != nil {
 			return err
 		}
 	}
-	return k.write(ctx, adminURL+"/routes", name+"-route", route.ID, kongRouteFields(route, map[string]string{"name": name}))
+	_, err = k.write(ctx, adminURL+"/routes", name+"-route", route.ID, existing, kongRouteFields(route, map[string]string{"id": serviceID}))
+	return err
 }
 
 // kongAuthPlugins refuse the requests without a valid credential.
@@ -72,12 +82,24 @@ var kongAuthPlugins = []string{
 	"mtls-auth", "oauth2", "oauth2-introspection", "openid-connect", "vault-auth",
 }
 
-// checkProtected refuses a service that anonymous requests could reach. STOA does
-// not install the plugin: it must be enabled for the service or for the whole
-// gateway, for every consumer and without an anonymous fallback.
-func (k *KongAdapter) checkProtected(ctx context.Context, adminURL, name string) error {
-	replaced := map[string]bool{} // a plugin of the service replaces the global one
-	for _, pluginsURL := range []string{adminURL + "/services/" + url.PathEscape(name) + "/plugins", adminURL + "/plugins"} {
+// checkProtected refuses a route that anonymous requests could reach. STOA does
+// not install the plugin: it must be enabled for the route, its service or the
+// whole gateway, for every consumer and without an anonymous fallback.
+func (k *KongAdapter) checkProtected(ctx context.Context, adminURL, name, serviceID string, route map[string]interface{}) error {
+	type scope struct {
+		url              string
+		ofRoute, ofOwner bool // what its plugins may be attached to
+	}
+	// By priority: a plugin replaces the one of the same type in the next scopes.
+	scopes := []scope{
+		{adminURL + "/services/" + url.PathEscape(serviceID) + "/plugins", false, true},
+		{adminURL + "/plugins", false, false},
+	}
+	if route != nil {
+		scopes = slices.Insert(scopes, 0, scope{fmt.Sprintf("%s/routes/%v/plugins", adminURL, route["id"]), true, true})
+	}
+	replaced := map[string]bool{}
+	for _, scope := range scopes {
 		var page struct {
 			Data []struct {
 				Name          string      `json:"name"`
@@ -91,13 +113,13 @@ func (k *KongAdapter) checkProtected(ctx context.Context, adminURL, name string)
 				} `json:"config"`
 			} `json:"data"`
 		}
-		if status, err := k.call(ctx, http.MethodGet, pluginsURL+"?size=1000", nil, &page); err != nil {
+		if status, err := k.call(ctx, http.MethodGet, scope.url+"?size=1000", nil, &page); err != nil {
 			return kongEntityError("read the plugins of", name, status)
 		}
-		global := pluginsURL == adminURL+"/plugins"
 		for _, plugin := range page.Data {
 			if !plugin.Enabled || !slices.Contains(kongAuthPlugins, plugin.Name) || replaced[plugin.Name] ||
-				plugin.Route != nil || plugin.Consumer != nil || plugin.ConsumerGroup != nil || (global && plugin.Service != nil) {
+				plugin.Consumer != nil || plugin.ConsumerGroup != nil ||
+				(plugin.Route != nil && !scope.ofRoute) || (plugin.Service != nil && !scope.ofOwner) {
 				continue
 			}
 			if plugin.Config.Anonymous == nil || plugin.Config.Anonymous == "" {
@@ -119,44 +141,54 @@ func (k *KongAdapter) owned(ctx context.Context, kindURL, routeID string) ([]map
 	return page.Data, status, err
 }
 
-// write creates an entity, or updates it when its fields changed: each write
-// makes Kong rebuild its router.
-func (k *KongAdapter) write(ctx context.Context, kindURL, name, routeID string, fields map[string]interface{}) error {
-	fields["name"] = name
-	fields["tags"] = []string{kongManagedTag, kongRouteTagPrefix + routeID}
+// find returns the entity of an API, or nil.
+func (k *KongAdapter) find(ctx context.Context, kindURL, name, routeID string) (map[string]interface{}, error) {
 	existing, status, err := k.owned(ctx, kindURL, routeID)
 	if err != nil {
-		return kongEntityError("find", name, status)
+		return nil, kongEntityError("find", name, status)
 	}
-	if len(existing) == 0 {
-		var entity map[string]interface{}
-		status, err := k.call(ctx, http.MethodGet, kindURL+"/"+url.PathEscape(name), nil, &entity)
-		if status == http.StatusNotFound {
-			if status, err := k.call(ctx, http.MethodPost, kindURL, fields, nil); err != nil {
-				return kongEntityError("create", name, status)
-			}
-			return nil
+	if len(existing) > 0 {
+		return existing[0], nil
+	}
+	var entity map[string]interface{}
+	status, err = k.call(ctx, http.MethodGet, kindURL+"/"+url.PathEscape(name), nil, &entity)
+	if status == http.StatusNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, kongEntityError("read", name, status)
+	}
+	// An earlier version did not name the API in the tags.
+	if tags, _ := entity["tags"].([]interface{}); len(tags) != 1 || tags[0] != kongManagedTag {
+		return nil, fmt.Errorf("the name %s is already taken in kong", name)
+	}
+	return entity, nil
+}
+
+// write creates an entity, or updates it when its fields changed: each write
+// makes Kong rebuild its router. It returns the id that Kong gave to the entity.
+func (k *KongAdapter) write(ctx context.Context, kindURL, name, routeID string, entity, fields map[string]interface{}) (string, error) {
+	fields["name"] = name
+	fields["tags"] = []string{kongManagedTag, kongRouteTagPrefix + routeID}
+	action, method, entityURL := "create", http.MethodPost, kindURL
+	if entity != nil {
+		if sameKongFields(entity, fields) {
+			return fmt.Sprint(entity["id"]), nil
 		}
-		if err != nil {
-			return kongEntityError("read", name, status)
-		}
-		// An earlier version did not name the API in the tags.
-		if tags, _ := entity["tags"].([]interface{}); len(tags) != 1 || tags[0] != kongManagedTag {
-			return fmt.Errorf("the name %s is already taken in kong", name)
-		}
-		existing = append(existing, entity)
+		action, method, entityURL = "update", http.MethodPatch, fmt.Sprintf("%s/%v", kindURL, entity["id"])
 	}
-	if sameKongFields(existing[0], fields) {
-		return nil
+	var written struct {
+		ID string `json:"id"`
 	}
-	if status, err := k.call(ctx, http.MethodPatch, fmt.Sprintf("%s/%v", kindURL, existing[0]["id"]), fields, nil); err != nil {
-		return kongEntityError("update", name, status)
+	status, err := k.call(ctx, method, entityURL, fields, &written)
+	if err != nil || written.ID == "" {
+		return "", kongEntityError(action, name, status)
 	}
-	return nil
+	return written.ID, nil
 }
 
 // sameKongFields tells whether the entity already has the fields. Kong may give
-// a list back in another order, and refers to the service by id.
+// a list back in another order.
 func sameKongFields(entity, fields map[string]interface{}) bool {
 	text := func(value interface{}) string {
 		data, _ := json.Marshal(value)
@@ -168,7 +200,7 @@ func sameKongFields(entity, fields map[string]interface{}) bool {
 		return string(data)
 	}
 	for name, value := range fields {
-		if name != "service" && text(entity[name]) != text(value) {
+		if text(entity[name]) != text(value) {
 			return false
 		}
 	}

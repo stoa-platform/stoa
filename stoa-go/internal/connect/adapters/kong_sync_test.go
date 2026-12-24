@@ -208,8 +208,8 @@ func TestRegressionKongWithDatabaseReportsRefusedWrites(t *testing.T) {
 				written = append(written, r.Method+" "+entity.Name+" "+r.Header.Get("Kong-Admin-Token"))
 				if entity.Name == "stoa-a" {
 					w.WriteHeader(tc.status)
-					_, _ = w.Write([]byte(`{"message":"remote-marker"}`))
 				}
+				_, _ = w.Write([]byte(`{"id":"new","message":"remote-marker"}`))
 			}))
 			defer server.Close()
 

@@ -96,7 +96,12 @@ class FakeControlPlane:
             body = json.loads(request.content)
             deployment_id = f"{body['api_catalog_id']}@{body['gateway_instance_ids'][0]}"
             # The real API also answers with the same row for the same API and gateway.
-            deployment = {"id": deployment_id, "sync_status": "synced"}
+            tenant_id = body["api_catalog_id"].split(".")[0]
+            deployment = {
+                "id": deployment_id,
+                "sync_status": "synced",
+                "desired_state": {"tenant_id": tenant_id},
+            }
             return httpx.Response(
                 201, json=[self.deployments.setdefault(deployment_id, deployment)]
             )

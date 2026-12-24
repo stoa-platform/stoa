@@ -240,3 +240,29 @@ async def test_other_changes_only_sync(control_plane):
     status = {"gatewayResourceId": V1_ON_ONE}
     await update(body(**START), body(**START, policies=[{"name": "limit"}]), status)
     assert control_plane.calls == [f"POST /v1/admin/deployments/{V1_ON_ONE}/sync"]
+
+
+@pytest.mark.parametrize("action", ["resume", "timer", "update"])
+async def test_regression_retry_stays_in_the_tenant_of_the_deployment(control_plane, action):
+    """The API left the catalog, and another tenant has the only one with its name."""
+    binding = body(**{**START, "tenant": None})
+    status = {"gatewayResourceId": V1_ON_ONE, "syncStatus": "error"}
+    control_plane.deployments[V1_ON_ONE]["desired_state"] = {"tenant_id": "tenant-a"}
+    control_plane.apis = [api for api in control_plane.apis if api["tenant_id"] == "tenant-b"]
+    gateway_binding._refused.add("b1")
+    old = body(**{**START, "tenant": None, "gateway": "two"})
+    if action == "timer":  # does not raise
+        await call(action, binding, status)
+    else:
+        with pytest.raises(kopf.PermanentError):
+            await call(action, binding, status, old=old)
+    assert list(control_plane.deployments) == [V1_ON_ONE]
+    assert status["gatewayResourceId"] == V1_ON_ONE
+    assert (status["syncStatus"], status["syncError"]) == ("error", "API not found in catalog")
+
+
+async def test_regression_unknown_tenant_is_not_guessed(control_plane):
+    status = {"gatewayResourceId": V1_ON_ONE, "syncStatus": "error"}
+    with pytest.raises(kopf.PermanentError, match="set the label"):
+        await call("resume", body(**{**START, "tenant": None}), status)
+    assert list(control_plane.deployments) == [V1_ON_ONE]

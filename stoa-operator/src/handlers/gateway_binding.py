@@ -98,10 +98,30 @@ async def _resolve_catalog_id(api_ref: dict, tenant_id: str | None) -> str:
     return found.pop()
 
 
-async def _deploy(spec: dict, labels: Mapping[str, str] | None) -> str:
-    """Deploy the API of a binding on its gateway and return the deployment id."""
+async def _deployed_tenant(deployment_id: str) -> str | None:
+    """Tenant of the API of a deployment, or None when the deployment is gone."""
+    try:
+        deployment = await cp_client.get_deployment(deployment_id)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            return None
+        raise
+    tenant_id = (deployment.get("desired_state") or {}).get("tenant_id")
+    if not tenant_id:
+        raise kopf.PermanentError(f"Tenant of the deployment unknown: set the label {TENANT_LABEL}")
+    return tenant_id
+
+
+async def _deploy(spec: dict, labels: Mapping[str, str] | None, old_id: str) -> str:
+    """Deploy the API of a binding on its gateway and return the deployment id.
+
+    Without a tenant in the references, a binding stays in the one of its deployment:
+    an API of another tenant can have the same name.
+    """
     gateway = await _resolve_gateway(spec.get("gatewayRef", {}).get("name", "unknown"))
     tenant_id = _resolve_tenant(labels, gateway)
+    if not tenant_id and old_id:
+        tenant_id = await _deployed_tenant(old_id)
     catalog_id = await _resolve_catalog_id(spec.get("apiRef", {}), tenant_id)
     deployments = await cp_client.create_deployment(catalog_id, [gateway["id"]])
     return deployments[0].get("id", "") if deployments else ""
@@ -117,7 +137,7 @@ async def _redeploy(spec: dict, labels: Mapping[str, str] | None, uid: str, old_
         held = _held.setdefault(uid, set())
         if old_id:
             held.add(old_id)
-        new_id = await _deploy(spec, labels)
+        new_id = await _deploy(spec, labels, old_id)
         if not new_id:
             raise kopf.TemporaryError("Deployment not created", delay=30)
         held.add(new_id)

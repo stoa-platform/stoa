@@ -14,6 +14,7 @@ import type {
   ExternalMCPServerUpdate,
   ExternalMCPHealthStatus,
 } from '../../types';
+import { errorDetail, errorMessage } from '../../utils/errors';
 
 const healthStatusConfig: Record<
   ExternalMCPHealthStatus,
@@ -78,10 +79,10 @@ export function ExternalMCPServersList() {
       if (!mountedRef.current) return;
       setServers(response.servers);
       setError(null);
-    } catch (err: any) {
+    } catch (err) {
       console.error('Failed to load external MCP servers');
       if (!mountedRef.current) return;
-      setError(err.message || 'Failed to load servers');
+      setError(errorMessage(err) || 'Failed to load servers');
     } finally {
       setLoading(false);
     }
@@ -93,8 +94,8 @@ export function ExternalMCPServersList() {
         await externalMcpServersService.createServer(data as ExternalMCPServerCreate);
         setShowCreateModal(false);
         await loadServers();
-      } catch (err: any) {
-        throw new Error(err.response?.data?.detail || err.message || 'Failed to create server');
+      } catch (err) {
+        throw new Error(errorDetail(err) || errorMessage(err) || 'Failed to create server');
       }
     },
     []
@@ -115,8 +116,8 @@ export function ExternalMCPServersList() {
         } else {
           toast.error('Connection failed', result.error ?? undefined);
         }
-      } catch (err: any) {
-        toast.error('Test failed', err.message);
+      } catch (err) {
+        toast.error('Test failed', errorMessage(err));
       } finally {
         setTestingServerId(null);
       }
@@ -134,8 +135,8 @@ export function ExternalMCPServersList() {
           'Tools synchronized',
           `Synced ${result.synced_count} tools${result.removed_count > 0 ? `. Removed ${result.removed_count} obsolete.` : ''}`
         );
-      } catch (err: any) {
-        toast.error('Sync failed', err.message);
+      } catch (err) {
+        toast.error('Sync failed', errorMessage(err));
       } finally {
         setSyncingServerId(null);
       }
@@ -177,8 +178,8 @@ export function ExternalMCPServersList() {
         await externalMcpServersService.deleteServer(server.id);
         toast.success('Server deleted', `${server.display_name} has been removed`);
         await loadServers();
-      } catch (err: any) {
-        toast.error('Delete failed', err.message);
+      } catch (err) {
+        toast.error('Delete failed', errorMessage(err));
       }
     },
     [toast, confirm]

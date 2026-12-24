@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 )
 
 const (
@@ -79,4 +82,64 @@ func (k *KongAdapter) refreshCredential(ctx context.Context, adminURL, path stri
 		return err
 	}
 	return fmt.Errorf("another consumer has the same %s credential", cred.AuthType)
+}
+
+// PruneCredentials deletes the stoa-* consumers of the tenant that have no
+// credential left in creds, and the retired credentials of the others. It leaves
+// alone the consumers that STOA did not create and those of another tenant. An
+// earlier version did not write the tenant: such a consumer is only reported.
+func (k *KongAdapter) PruneCredentials(ctx context.Context, adminURL, tenantID string, creds []Credential) error {
+	authTypes := []string{"key-auth", "basic-auth", "oauth2"}
+	wanted, unclear := map[string]map[string]bool{}, map[string]bool{}
+	for _, cred := range creds {
+		name := kongConsumerPrefix + cred.ConsumerID
+		unclear[name] = unclear[name] || !slices.Contains(authTypes, cred.AuthType)
+		if wanted[name] == nil {
+			wanted[name] = map[string]bool{}
+		}
+		wanted[name][cred.AuthType+"/"+cred.Key] = true
+	}
+
+	consumers, err := k.list(ctx, adminURL, "/consumers?size=1000&tags="+kongManagedTag)
+	if err != nil {
+		// Without a database, Kong 3.9 answers 500 once a consumer has no tags.
+		consumers, err = k.list(ctx, adminURL, "/consumers?size=1000")
+	}
+	if err != nil {
+		return fmt.Errorf("list kong consumers: %w", err)
+	}
+	var errs []error
+	for _, consumer := range consumers {
+		if !slices.Contains(consumer.Tags, kongManagedTag) || !strings.HasPrefix(consumer.Username, kongConsumerPrefix) || unclear[consumer.Username] {
+			continue
+		}
+		if !slices.Contains(consumer.Tags, kongTenantTagPrefix+tenantID) {
+			if !slices.ContainsFunc(consumer.Tags, func(tag string) bool { return strings.HasPrefix(tag, kongTenantTagPrefix) }) {
+				log.Printf("kong: consumer %s has no tenant: remove it by hand if it is retired", consumer.Username)
+			}
+			continue
+		}
+		path := "/consumers/" + consumer.ID
+		if wanted[consumer.Username] == nil {
+			if _, err := k.call(ctx, http.MethodDelete, adminURL+path, nil, nil); err != nil {
+				errs = append(errs, fmt.Errorf("delete kong consumer %s: %w", consumer.Username, err))
+			}
+			continue
+		}
+		for _, authType := range authTypes {
+			existing, err := k.list(ctx, adminURL, path+"/"+authType)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("list %s of kong consumer %s: %w", authType, consumer.Username, err))
+			}
+			for _, cred := range existing {
+				if wanted[consumer.Username][authType+"/"+cred.Key+cred.Username+cred.ClientID] {
+					continue
+				}
+				if _, err := k.call(ctx, http.MethodDelete, adminURL+path+"/"+authType+"/"+cred.ID, nil, nil); err != nil {
+					errs = append(errs, fmt.Errorf("delete %s of kong consumer %s: %w", authType, consumer.Username, err))
+				}
+			}
+		}
+	}
+	return errors.Join(errs...)
 }

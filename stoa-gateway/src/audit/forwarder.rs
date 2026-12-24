@@ -164,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn a_burst_from_one_tenant_does_not_delay_the_others() {
+    fn regression_a_burst_from_one_tenant_does_not_delay_the_others() {
         // With one blocking thread, writes happen in the order they are submitted.
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()

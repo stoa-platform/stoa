@@ -2294,7 +2294,7 @@ async fn a_full_audit_queue_stops_audited_calls() {
 }
 
 #[tokio::test]
-async fn one_tenants_denials_leave_the_gateway_available_to_others() {
+async fn regression_one_tenants_denials_leave_the_gateway_available_to_others() {
     use crate::auth::jwt::tests::policy;
 
     let fixture = audited_fixture(|cfg| {

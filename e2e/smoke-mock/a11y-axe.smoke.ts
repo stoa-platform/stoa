@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { setupMockRoutes, injectMockAuth } from './mock-routes';
+import { CONSOLE_PAGES } from './console-pages';
 import { scanPage } from '../fixtures/axe-helper';
 
 /**
@@ -10,31 +11,19 @@ import { scanPage } from '../fixtures/axe-helper';
  * Violations are always attached as JSON for tracking, even on pass.
  */
 
-const CONSOLE_PAGES = [
-  { name: 'Operations Dashboard', path: '/operations' },
-  { name: 'My Usage', path: '/my-usage' },
-  { name: 'Business Analytics', path: '/business' },
-  { name: 'Deployments', path: '/deployments' },
-  { name: 'Gateway Status', path: '/gateway' },
-  { name: 'AI Tool Catalog', path: '/ai-tools' },
-  { name: 'Applications', path: '/applications' },
-  { name: 'External MCP Servers', path: '/external-mcp-servers' },
-  { name: 'MCP Error Snapshots', path: '/mcp/errors' },
-  { name: 'Observability', path: '/observability' },
-];
-
 test.beforeEach(async ({ page }) => {
   await setupMockRoutes(page);
-  await injectMockAuth(page);
+  await injectMockAuth(page, 'cpi-admin');
 });
 
-for (const { name, path } of CONSOLE_PAGES) {
+for (const [path, name] of CONSOLE_PAGES) {
   test(`a11y: ${name} has no critical WCAG violations`, async ({ page }, testInfo) => {
     await page.goto(path);
 
     // Wait for the app to render (Keycloak init + route resolution)
     await page.waitForLoadState('networkidle');
-    await expect(page.locator('body')).not.toContainText('Application error');
+    await expect(page.locator('main h1, main h2').first()).toBeVisible();
+    await expect(page.locator('body')).not.toContainText('Something went wrong');
 
     const result = await scanPage(page);
 

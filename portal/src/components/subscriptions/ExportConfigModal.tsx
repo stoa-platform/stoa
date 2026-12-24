@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { config as portalConfig } from '../../config';
 import type { MCPSubscription } from '../../types';
+import { isSafeForCredentials, UNSAFE_EXPORT_MESSAGE } from '../../utils/credentialUrl';
 
 interface ExportConfigModalProps {
   subscription: MCPSubscription;
@@ -45,9 +46,11 @@ export function ExportConfigModal({ subscription, isOpen, onClose }: ExportConfi
 
   const serverName = `stoa-${toolSlug}`;
 
+  const canExport = isSafeForCredentials(portalConfig.mcp.baseUrl);
+
   // Build MCP config using OAuth2 client credentials
   const buildConfig = () => {
-    if (clientId.trim() && clientSecret.trim()) {
+    if (canExport && clientId.trim() && clientSecret.trim()) {
       const bytes = new TextEncoder().encode(`${clientId}:${clientSecret}`);
       const encoded = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(''));
       return {
@@ -288,6 +291,12 @@ export function ExportConfigModal({ subscription, isOpen, onClose }: ExportConfi
               </div>
             )}
           </div>
+
+          {!canExport && (
+            <p role="alert" className="px-6 pb-4 text-sm text-red-700 dark:text-red-400">
+              {UNSAFE_EXPORT_MESSAGE}
+            </p>
+          )}
 
           {copyFailed && (
             <p role="alert" className="px-6 pb-4 text-sm text-red-700 dark:text-red-400">

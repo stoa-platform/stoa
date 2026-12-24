@@ -98,6 +98,7 @@ export function Webhooks() {
   const toast = useToastActions();
   const queryClient = useQueryClient();
   const [selectedTenantId, setSelectedTenantId] = useState('');
+  const [tenantDraft, setTenantDraft] = useState('');
 
   const tenantId = user?.tenant_id || selectedTenantId;
   const isAdmin = user?.roles?.includes('cpi-admin');
@@ -246,23 +247,29 @@ export function Webhooks() {
           <p className="text-neutral-600 dark:text-neutral-400 mb-4">
             As a platform administrator, enter the tenant ID to manage webhooks for:
           </p>
-          <div className="flex gap-3">
+          <form
+            className="flex gap-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setSelectedTenantId(tenantDraft.trim());
+            }}
+          >
             <input
               aria-label="Enter tenant ID (e.g., acme, team-alpha)"
               type="text"
-              value={selectedTenantId}
-              onChange={(e) => setSelectedTenantId(e.target.value)}
+              value={tenantDraft}
+              onChange={(e) => setTenantDraft(e.target.value)}
               placeholder="Enter tenant ID (e.g., acme, team-alpha)"
               className="flex-1 px-4 py-2 border border-neutral-300 dark:bg-neutral-800 dark:border-neutral-600 dark:text-white rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
             />
             <button
-              onClick={() => {}}
-              disabled={!selectedTenantId}
+              type="submit"
+              disabled={!tenantDraft.trim()}
               className="px-6 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors font-medium disabled:opacity-50"
             >
               Load Webhooks
             </button>
-          </div>
+          </form>
         </div>
       </div>
     );

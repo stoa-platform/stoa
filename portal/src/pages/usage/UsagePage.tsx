@@ -146,6 +146,21 @@ export function UsagePage() {
           </div>
         )}
 
+        {summary?.rest_calls_included === false && (
+          <div
+            role="status"
+            data-testid="usage-partial"
+            className="mb-6 p-4 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg flex items-center gap-3 text-amber-800 dark:text-amber-300"
+          >
+            <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
+            <span>
+              {i18nEnabled
+                ? t('partialData')
+                : 'REST calls are unavailable right now: these totals cover MCP calls only.'}
+            </span>
+          </div>
+        )}
+
         {/* Stats Cards Row */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
           <StatCard

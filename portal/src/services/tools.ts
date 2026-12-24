@@ -52,8 +52,11 @@ export const toolsService = {
    * @param params - Optional filters (tag, tenant_id) and pagination (cursor, limit)
    */
   async listTools(params?: ListToolsParams): Promise<ListToolsResponse> {
-    const response = await mcpClient.get<ListToolsResponse>('/mcp/v1/tools', { params });
-    return response.data;
+    // The gateway answers with a bare array
+    const { data } = await mcpClient.get<ListToolsResponse | MCPTool[]>('/mcp/v1/tools', {
+      params,
+    });
+    return Array.isArray(data) ? { tools: data } : data;
   },
 
   /**

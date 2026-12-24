@@ -85,6 +85,7 @@ impl ProxyClients {
     pub(crate) fn new(tls: &super::upstream_tls::UpstreamTls) -> Self {
         let base = || {
             tls.builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(30))
                 .connect_timeout(Duration::from_secs(5))
                 .pool_max_idle_per_host(256)
@@ -1805,6 +1806,99 @@ mod tests {
             let text = check_route("mock://upstream.invalid".into(), StatusCode::BAD_GATEWAY).await;
             assert!(text.contains("upstream.retry"));
         }
+    }
+
+    /// Call a credentialed admin route whose backend always answers `reply`.
+    /// Returns the final response and the number of backend requests.
+    async fn call_backend(
+        method: Method,
+        version: UpstreamHttpVersion,
+        reply: wiremock::ResponseTemplate,
+    ) -> (Response, usize) {
+        use wiremock::{matchers::any, Mock, MockServer};
+
+        let backend = MockServer::start().await;
+        Mock::given(any()).respond_with(reply).mount(&backend).await;
+        let state = AppState::new(crate::config::Config {
+            poc_outbound_allowed_origins: vec![backend.uri()],
+            ..Default::default()
+        });
+        let mut route = admin_ping_route(backend.uri());
+        route.methods = vec![];
+        route.upstream_http_version = version;
+        state.credential_store.upsert(route_credential(&route.id));
+        let mut request = Request::new(Body::empty());
+        *request.method_mut() = method;
+        *request.uri_mut() = route.path_prefix.parse().unwrap();
+        request.extensions_mut().insert(identified_user());
+        route.public = true;
+        state.route_registry.upsert(route);
+        let response = dynamic_proxy(State(state), request).await;
+        (response, backend.received_requests().await.unwrap().len())
+    }
+
+    #[tokio::test]
+    async fn regression_backend_redirects_are_returned_to_the_caller() {
+        use UpstreamHttpVersion::{Auto, H1, H2};
+
+        let other = ping_backend().await;
+        for version in [H1, Auto, H2] {
+            for (method, status) in [(Method::GET, 302), (Method::GET, 307), (Method::POST, 308)] {
+                let reply = wiremock::ResponseTemplate::new(status)
+                    .insert_header("location", other.uri().as_str());
+                let (response, calls) = call_backend(method, version, reply).await;
+                assert_eq!(response.status(), status, "{version:?}");
+                assert_eq!(response.headers()["location"], other.uri().as_str());
+                assert_eq!(calls, 1, "{version:?} {status}");
+            }
+        }
+        assert!(other.received_requests().await.unwrap().is_empty());
+    }
+
+    /// The HTTP client itself never repeats a request that got a response:
+    /// 502 and 503 are only retried by the bounded loop for idempotent methods.
+    #[tokio::test]
+    async fn transient_statuses_are_retried_only_for_idempotent_methods() {
+        for (method, status, expected) in [
+            (Method::GET, 502, 3),
+            (Method::GET, 503, 3),
+            (Method::POST, 502, 1),
+            (Method::POST, 503, 1),
+            (Method::PATCH, 503, 1),
+            (Method::GET, 500, 1),
+        ] {
+            let reply = wiremock::ResponseTemplate::new(status);
+            let (response, calls) =
+                call_backend(method.clone(), UpstreamHttpVersion::Auto, reply).await;
+            assert_eq!(response.status(), status);
+            assert_eq!(calls, expected, "{method} {status}");
+        }
+    }
+
+    /// A redirect answered to a retry is returned as is, like the first response.
+    #[tokio::test]
+    async fn regression_retried_request_does_not_follow_redirects() {
+        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+
+        let other = ping_backend().await;
+        let backend = MockServer::start().await;
+        let redirect = ResponseTemplate::new(302).insert_header("location", other.uri().as_str());
+        Mock::given(any())
+            .respond_with(redirect)
+            .mount(&backend)
+            .await;
+        let clients = ProxyClients::new(&Default::default());
+        let response = retry_forward(
+            &Method::GET,
+            &backend.uri(),
+            &HeaderMap::new(),
+            None,
+            None,
+            select_proxy_client(&clients, UpstreamHttpVersion::H1),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert!(other.received_requests().await.unwrap().is_empty());
     }
 
     mod upstream_target {

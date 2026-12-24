@@ -14,6 +14,12 @@ const (
 	serviceName = "stoactl"
 )
 
+// AdminContext returns the keyring entry that holds the admin service account
+// token of a context.
+func AdminContext(context string) string {
+	return context + "-admin"
+}
+
 // TokenData represents token data stored in the keyring
 type TokenData struct {
 	AccessToken  string `json:"access_token"`

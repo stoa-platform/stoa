@@ -11,6 +11,7 @@
 import { useState } from 'react';
 import { ArrowRightLeft, Copy, Check, AlertCircle, Loader2, Terminal } from 'lucide-react';
 import { consumersService } from '../../services/consumers';
+import { SecretText } from '../common/SecretText';
 import { decodeJwtPayload } from '../../utils/jwt';
 
 interface TokenExchangePanelProps {
@@ -21,6 +22,7 @@ interface TokenExchangePanelProps {
 
 export function TokenExchangePanel({ tenantId, consumerId }: TokenExchangePanelProps) {
   const [subjectToken, setSubjectToken] = useState('');
+  const [subjectVisible, setSubjectVisible] = useState(false);
   const [audience, setAudience] = useState('');
   const [scope, setScope] = useState('');
   const [exchangedToken, setExchangedToken] = useState<string | null>(null);
@@ -29,9 +31,17 @@ export function TokenExchangePanel({ tenantId, consumerId }: TokenExchangePanelP
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
 
   const copyToClipboard = async (value: string, field: string) => {
-    await navigator.clipboard.writeText(value);
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      setCopiedField(null);
+      setCopyFailed(true);
+      return;
+    }
+    setCopyFailed(false);
     setCopiedField(field);
     setTimeout(() => setCopiedField(null), 2000);
   };
@@ -63,8 +73,8 @@ export function TokenExchangePanel({ tenantId, consumerId }: TokenExchangePanelP
   };
 
   const curlSnippet = exchangedToken
-    ? `curl -H "Authorization: Bearer ${exchangedToken}" \\
-  \${STOA_GATEWAY_URL}/mcp/v1/tools`
+    ? `curl -H "Authorization: Bearer $STOA_ACCESS_TOKEN" \\
+  "$STOA_GATEWAY_URL/mcp/v1/tools"`
     : '';
 
   return (
@@ -76,19 +86,31 @@ export function TokenExchangePanel({ tenantId, consumerId }: TokenExchangePanelP
 
       {/* Subject Token Input */}
       <div>
-        <label
-          htmlFor="subject-token"
-          className="block text-sm text-neutral-600 dark:text-neutral-400 mb-1"
-        >
-          Subject Token
-        </label>
+        <div className="flex items-center justify-between mb-1">
+          <label
+            htmlFor="subject-token"
+            className="block text-sm text-neutral-600 dark:text-neutral-400"
+          >
+            Subject Token
+          </label>
+          <button
+            type="button"
+            onClick={() => setSubjectVisible(!subjectVisible)}
+            aria-label={`${subjectVisible ? 'Hide' : 'Show'} subject token`}
+            className="text-xs font-medium underline text-neutral-600 dark:text-neutral-400"
+          >
+            {subjectVisible ? 'Hide' : 'Show'}
+          </button>
+        </div>
         <textarea
           id="subject-token"
           value={subjectToken}
           onChange={(e) => setSubjectToken(e.target.value)}
           placeholder="Paste your access token here..."
           rows={3}
-          className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm font-mono text-neutral-700 dark:text-neutral-300 placeholder-neutral-400 dark:placeholder-neutral-500 focus:ring-2 focus:ring-primary-500 focus:border-transparent resize-none"
+          autoComplete="off"
+          spellCheck={false}
+          className={`w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm font-mono text-neutral-700 dark:text-neutral-300 placeholder-neutral-400 dark:placeholder-neutral-500 focus:ring-2 focus:ring-primary-500 focus:border-transparent resize-none ${subjectVisible ? '' : '[-webkit-text-security:disc]'}`}
         />
       </div>
 
@@ -150,6 +172,12 @@ export function TokenExchangePanel({ tenantId, consumerId }: TokenExchangePanelP
         </div>
       )}
 
+      {copyFailed && (
+        <p role="alert" className="text-sm text-red-700 dark:text-red-400">
+          Could not copy. Show the value and copy it manually.
+        </p>
+      )}
+
       {/* Result */}
       {exchangedToken && (
         <div className="space-y-3 pt-2 border-t border-neutral-200 dark:border-neutral-700">
@@ -167,7 +195,7 @@ export function TokenExchangePanel({ tenantId, consumerId }: TokenExchangePanelP
             </div>
             <div className="flex items-start gap-2">
               <div className="flex-1 px-3 py-2 bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg font-mono text-xs text-neutral-700 dark:text-neutral-300 break-all max-h-20 overflow-y-auto">
-                {exchangedToken}
+                <SecretText value={exchangedToken} label="exchanged token" />
               </div>
               <button
                 onClick={() => copyToClipboard(exchangedToken, 'token')}

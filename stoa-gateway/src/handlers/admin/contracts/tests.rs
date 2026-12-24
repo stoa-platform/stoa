@@ -796,7 +796,7 @@ mod transactional {
         }
 
         #[tokio::test]
-        async fn regression_invalid_later_entry_before_binding_earlier_valid_contract() {
+        async fn regression_invalid_later_entry_without_blocking_earlier_valid_contract() {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("contracts.json");
             let first = valid_contract("catalog", "demo");
@@ -808,17 +808,121 @@ mod transactional {
                 contract_state_path: Some(path),
                 ..Default::default()
             });
-            let err = restore_contracts(&state).await.unwrap_err();
+            restore_contracts(&state).await.unwrap();
 
-            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-            assert_eq!(err.to_string(), "invalid contract in snapshot");
             assert!(state
                 .route_registry
                 .find_by_path("/apis/demo/catalog/tx")
-                .is_none());
-            assert_eq!(state.route_registry.count(), 0);
-            assert_eq!(state.contract_registry.count(), 0);
+                .is_some());
+            assert_eq!(state.route_registry.count(), 1);
+            assert_eq!(state.contract_registry.count(), 1);
         }
+    }
+
+    fn named_tool_contract(tenant: &str, tool: &str) -> UacContractSpec {
+        let mut spec = valid_contract("catalog", tenant);
+        let llm = json!({
+            "summary": "Look up", "intent": "Look up an item.", "tool_name": tool,
+            "side_effects": "read", "safe_for_agents": true,
+            "requires_human_approval": false, "examples": [{"input": {}}]
+        });
+        spec.endpoints[0].llm = Some(serde_json::from_value(llm).unwrap());
+        spec
+    }
+
+    fn state_with_snapshot(dir: &tempfile::TempDir, stored: &[Value]) -> crate::state::AppState {
+        let path = dir.path().join("contracts.json");
+        std::fs::write(&path, serde_json::to_string(stored).unwrap()).unwrap();
+        crate::state::AppState::new(crate::config::Config {
+            contract_state_path: Some(path),
+            ..Default::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn regression_restore_quarantines_only_invalid_contracts() {
+        let mut bad_tool = valid_contract("orders", "demo");
+        bad_tool.endpoints[0].operation_id = Some("bad name".into());
+        let stored = [
+            json!({"tenant_id": "demo", "name": "odd", "status": "from-a-newer-version"}),
+            json!(named_tool_contract("demo", "stoa_custom")),
+            json!(bad_tool),
+            json!(valid_contract("catalog", "other")),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_with_snapshot(&dir, &stored);
+        let tools = state.tool_registry.count();
+        let metric = crate::metrics::CONTRACT_QUARANTINE_TOTAL.with_label_values(&["invalid"]);
+        let before = metric.get();
+        super::super::restore_contracts(&state).await.unwrap();
+        assert!(metric.get() >= before + 3.0);
+        let registry = &state.contract_registry;
+        assert_eq!((registry.count(), state.route_registry.count()), (1, 1));
+        assert_eq!(state.tool_registry.count(), tools + 1);
+        assert!(state.tool_registry.exists("uac:other:catalog:tx"));
+        // Later writes keep a quarantined contract as stored until it is replaced.
+        let binders = super::super::RealBinders::from_state(&state);
+        for (name, kept) in [("new", 3), ("orders", 2)] {
+            let spec = valid_contract(name, "demo");
+            perform_upsert(registry.clone(), &binders, false, spec).await;
+            let saved = registry.read_entries().await.unwrap();
+            let found = stored[..3].iter().filter(|spec| saved.contains(spec));
+            assert_eq!(found.count(), kept);
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_restore_quarantines_both_sides_of_a_tenant_collision() {
+        let stored = ["tenant-a", "tenant-b"].map(|t| json!(named_tool_contract(t, "lookup")));
+        let healthy = json!(named_tool_contract("tenant-c", "search"));
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_with_snapshot(&dir, &[&stored[..], &[healthy]].concat());
+        let metric = crate::metrics::CONTRACT_QUARANTINE_TOTAL.with_label_values(&["collision"]);
+        let before = metric.get();
+        let log_path = dir.path().join("gateway.log");
+        let log_file = Arc::new(std::fs::File::create(&log_path).unwrap());
+        let subscriber = tracing_subscriber::fmt().with_writer(log_file);
+        let guard = tracing::subscriber::set_default(subscriber.with_ansi(false).finish());
+        super::super::restore_contracts(&state).await.unwrap();
+        drop(guard);
+        let logs = std::fs::read_to_string(log_path).unwrap();
+        let audit = logs.lines().find(|l| l.contains("CRITICAL")).unwrap();
+        assert!(audit.contains("tenant-a") && audit.contains("tenant-b"));
+        assert!(metric.get() >= before + 2.0);
+        assert!(!state.tool_registry.exists("lookup"));
+        assert!(state.tool_registry.exists("search"));
+        let registry = &state.contract_registry;
+        assert_eq!((registry.count(), state.route_registry.count()), (1, 1));
+        let saved = registry.read_entries().await.unwrap();
+        assert!(stored.iter().all(|spec| saved.contains(spec)));
+        // An operator can still delete a quarantined contract.
+        let binders = super::super::RealBinders::from_state(&state);
+        let response = perform_delete(registry.clone(), &binders, "tenant-a:catalog".into()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let saved = registry.read_entries().await.unwrap();
+        assert!(!saved.contains(&stored[0]) && saved.contains(&stored[1]));
+    }
+
+    #[tokio::test]
+    async fn upsert_reports_refused_tool_names_as_client_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_with_snapshot(&dir, &[]);
+        let binders = super::super::RealBinders::from_state(&state);
+        for (tenant, tool, expected) in [
+            ("tenant-a", "lookup", StatusCode::CREATED),
+            ("tenant-b", "lookup", StatusCode::CONFLICT),
+            ("tenant-b", "stoa_custom", StatusCode::BAD_REQUEST),
+            ("tenant-b", "uac:tenant-a:x:y", StatusCode::BAD_REQUEST),
+        ] {
+            let spec = named_tool_contract(tenant, tool);
+            let registry = state.contract_registry.clone();
+            let response = perform_upsert(registry, &binders, false, spec).await;
+            assert_eq!(response.status(), expected, "{tool}");
+            let body = read_body_json(response).await.to_string();
+            assert!(expected != StatusCode::CONFLICT || !body.contains("tenant-a"));
+        }
+        assert_eq!(state.route_registry.count(), 1);
+        assert_eq!(state.contract_registry.count(), 1);
     }
 
     #[tokio::test]

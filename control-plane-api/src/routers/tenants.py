@@ -424,7 +424,8 @@ async def update_tenant(
         settings_keys = {"owner_email", "max_apis", "max_applications"}
         settings_updates = {k: updates[k] for k in settings_keys if k in updates}
         if settings_updates:
-            settings = tenant.settings or {}
+            # A copy: SQLAlchemy does not see a change made in place on a JSON column.
+            settings = dict(tenant.settings or {})
             settings.update(settings_updates)
             tenant.settings = settings
 

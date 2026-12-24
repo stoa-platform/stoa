@@ -48,7 +48,7 @@ See the main [STOA Contributing Guide](https://github.com/stoa-platform/stoa/blo
 
 ### Prerequisites
 
-- Go 1.22+
+- Go 1.26.12+ (see `go.mod`)
 - Make
 - Docker (for release builds)
 

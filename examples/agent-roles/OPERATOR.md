@@ -12,9 +12,11 @@ unset STOA_POC_DECISIONS_EXPORT_DIR
 ./scripts/run_demo.sh
 ```
 
-The `make demo` target requires caller-visible `decision_id` values and a
-gateway-written `decisions.ndjson` journal. Both are unavailable with the
-current gateway.
+`make demo` builds its own images and runs a shorter preview with the same
+variable unset. With `STOA_POC_DECISIONS_EXPORT_DIR` set to an existing private
+directory (mode `0700`), it also exports the decision journal and matches each
+`decision_id` against it. The current gateway provides neither, so that check
+fails.
 
 ## Local `stoactl` installation demo
 
@@ -137,7 +139,9 @@ The Compose file reserves `STOA_POC_DECISIONS_DIR`,
 journal support. The current gateway ignores these settings. The export helper
 expects journal files under `/tmp/stoa-poc-floors/decisions` in the `role-floors`
 volume. `export_decisions.sh`, `run_observability.sh --rotation-proof`, and the
-`run_demo.sh --show` report require a gateway that writes the journal.
+`run_demo.sh --show` report require a gateway that writes the journal. The
+gateway's `STOA_DECISIONS_DIR` setting does not cover the `/mcp/poc` route used
+by these scripts.
 
 The `stoactl decisions report` and `stoactl decisions mark-unexpected` commands
 require a compatible CLI and an existing `decisions.ndjson` export.

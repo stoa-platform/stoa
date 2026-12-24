@@ -56,7 +56,7 @@ func NewAdmin() (*Client, error) {
 	}
 
 	store := keyring.NewOSKeyring()
-	tokenData, err := store.Get(ctx.Name + "-admin")
+	tokenData, err := store.Get(keyring.AdminContext(ctx.Name))
 	if err == nil && tokenData != nil && tokenData.ExpiresAt > time.Now().Unix() {
 		c.token = tokenData.AccessToken
 		return c, nil

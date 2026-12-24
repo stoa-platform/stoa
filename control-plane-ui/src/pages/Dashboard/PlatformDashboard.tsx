@@ -6,16 +6,7 @@
  * Follows TenantDashboard patterns: Prometheus hooks + shared StatCard.
  */
 import { useState } from 'react';
-import {
-  RefreshCw,
-  Activity,
-  AlertTriangle,
-  Clock,
-  Radio,
-  Server,
-  TrendingUp,
-  Zap,
-} from 'lucide-react';
+import { RefreshCw, Activity, AlertTriangle, Clock, Radio, Server, TrendingUp } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { CardSkeleton } from '@stoa/shared/components/Skeleton';
 import { StatCard } from '@stoa/shared/components/StatCard';
@@ -33,6 +24,7 @@ import { useGatewayHealthSummary, useGatewayInstances } from '../../hooks/usePla
 import { useTranslation } from 'react-i18next';
 
 const AUTO_REFRESH_INTERVAL = 15_000;
+const NO_DATA = '—';
 
 function formatNumber(num: number): string {
   if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
@@ -144,8 +136,9 @@ export function PlatformDashboard() {
   const p95Val = scalarValue(p95Latency.data);
 
   const healthData = healthSummary.data;
-  const gatewaysOnline = healthData?.online ?? 0;
-  const gatewaysTotal = healthData?.total_gateways ?? 0;
+  const gatewaysOnline = healthData?.online;
+  const gatewaysTotal = healthData?.total_gateways;
+  const gatewaysKnown = gatewaysOnline != null && gatewaysTotal != null;
 
   const topApisCalls = groupByLabel(topApisQuery.data, 'tool');
   const topApisLat = groupByLabel(topApisLatency.data, 'tool');
@@ -157,24 +150,20 @@ export function PlatformDashboard() {
     .map(([tool, calls]) => ({
       name: tool,
       calls,
-      latencyMs: (topApisLat[tool] || 0) * 1000,
-      errors: topApisErr[tool] || 0,
+      latencyMs: tool in topApisLat ? topApisLat[tool] * 1000 : null,
+      // A tool without an error series had no error, unless the query itself failed.
+      errors: topApisErrors.data ? (topApisErr[tool] ?? 0) : null,
     }));
   const maxApiCalls = topApisList[0]?.calls || 1;
 
-  const prometheusAvailable = !totalRequests.error;
   const isLoading =
     (totalRequests.loading && !totalRequests.data) ||
     (healthSummary.isLoading && !healthSummary.data);
 
-  // Demo mode: show sample data when Prometheus is unreachable
-  const isDemoMode = !prometheusAvailable && !totalRequests.loading;
-
-  const demoKPIs = {
-    totalRequests: 12_847,
-    errorRate: 0.023,
-    p95Latency: 0.142,
-  };
+  // The metrics proxy answers with an empty result when Prometheus is down, so an
+  // absent value means "unknown", exactly like a failed query. A real 0 is not null.
+  const metricsUnavailable = totalReqVal === null && !totalRequests.loading;
+  const missing = (loading: boolean) => (loading ? t('common.loading') : t('common.unavailable'));
 
   const handleRefresh = () => {
     totalRequests.refetch();
@@ -188,11 +177,6 @@ export function PlatformDashboard() {
     healthSummary.refetch();
     gatewayInstances.refetch();
   };
-
-  // Displayed values (real or demo)
-  const displayTotalReq = isDemoMode ? demoKPIs.totalRequests : totalReqVal;
-  const displayErrorRate = isDemoMode ? demoKPIs.errorRate : errorRateVal;
-  const displayP95 = isDemoMode ? demoKPIs.p95Latency : p95Val;
 
   return (
     <div className="space-y-6">
@@ -225,12 +209,18 @@ export function PlatformDashboard() {
         </div>
       </div>
 
-      {/* Demo mode banner */}
-      {isDemoMode && (
-        <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 px-4 py-3 rounded-lg flex items-center gap-2">
-          <Zap className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-          <span className="text-sm text-blue-700 dark:text-blue-300">
-            Sample Data — Connect Prometheus to see live metrics
+      {metricsUnavailable && (
+        <div
+          role="status"
+          data-testid="dashboard-metrics-unavailable"
+          className="bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 px-4 py-3 rounded-lg flex items-center gap-2"
+        >
+          <AlertTriangle
+            className="h-4 w-4 text-yellow-700 dark:text-yellow-400"
+            aria-hidden="true"
+          />
+          <span className="text-sm text-yellow-800 dark:text-yellow-300">
+            {t('dashboard.metricsUnavailable')}
           </span>
         </div>
       )}
@@ -258,49 +248,49 @@ export function PlatformDashboard() {
           >
             <StatCard
               label={`Requests (${timeRange})`}
-              value={displayTotalReq !== null ? formatNumber(displayTotalReq) : '--'}
+              value={totalReqVal !== null ? formatNumber(totalReqVal) : NO_DATA}
               icon={Activity}
               colorClass="text-blue-600"
-              subtitle="Total tool calls"
+              subtitle={totalReqVal !== null ? 'Total tool calls' : missing(totalRequests.loading)}
               data-testid="dashboard-requests-count"
             />
             <StatCard
               label="Error Rate (5m)"
-              value={displayErrorRate !== null ? `${(displayErrorRate * 100).toFixed(2)}%` : '--'}
+              value={errorRateVal !== null ? `${(errorRateVal * 100).toFixed(2)}%` : NO_DATA}
               icon={AlertTriangle}
-              colorClass={
-                displayErrorRate !== null ? getErrorRateColor(displayErrorRate) : undefined
-              }
-              subtitle="5xx + tool errors"
+              colorClass={errorRateVal !== null ? getErrorRateColor(errorRateVal) : undefined}
+              subtitle={errorRateVal !== null ? '5xx + tool errors' : missing(errorRate.loading)}
               data-testid="dashboard-error-rate-count"
             />
             <StatCard
               label="Latency P95 (5m)"
-              value={displayP95 !== null ? Math.round(displayP95 * 1000).toString() : '--'}
-              unit="ms"
+              value={p95Val !== null ? Math.round(p95Val * 1000).toString() : NO_DATA}
+              unit={p95Val !== null ? 'ms' : undefined}
               icon={Clock}
-              colorClass={displayP95 !== null ? getLatencyColor(displayP95 * 1000) : undefined}
-              subtitle="Response time"
+              colorClass={p95Val !== null ? getLatencyColor(p95Val * 1000) : undefined}
+              subtitle={p95Val !== null ? 'Response time' : missing(p95Latency.loading)}
               data-testid="dashboard-latency-count"
             />
             <StatCard
               label="Gateways"
-              value={`${gatewaysOnline}/${gatewaysTotal}`}
+              value={gatewaysKnown ? `${gatewaysOnline}/${gatewaysTotal}` : NO_DATA}
               icon={Radio}
               data-testid="dashboard-gateways-count"
               colorClass={
-                gatewaysTotal === 0
+                !gatewaysKnown || gatewaysTotal === 0
                   ? 'text-neutral-500'
                   : gatewaysOnline === gatewaysTotal
                     ? 'text-green-600'
                     : 'text-yellow-600'
               }
               subtitle={
-                gatewaysTotal === 0
-                  ? 'No gateways registered'
-                  : gatewaysOnline === gatewaysTotal
-                    ? 'All online'
-                    : `${gatewaysTotal - gatewaysOnline} degraded/offline`
+                !gatewaysKnown
+                  ? missing(healthSummary.isLoading)
+                  : gatewaysTotal === 0
+                    ? 'No gateways registered'
+                    : gatewaysOnline === gatewaysTotal
+                      ? 'All online'
+                      : `${gatewaysTotal - gatewaysOnline} degraded/offline`
               }
             />
           </div>
@@ -435,6 +425,11 @@ export function PlatformDashboard() {
                     );
                   })}
                 </div>
+              ) : !gatewayInstances.data ? (
+                <div className="flex flex-col items-center justify-center py-8 text-muted">
+                  <Server className="h-8 w-8 mb-2" />
+                  <p className="text-sm">{missing(gatewayInstances.isLoading)}</p>
+                </div>
               ) : (
                 <div className="flex flex-col items-center justify-center py-8 text-muted">
                   <Server className="h-8 w-8 mb-2" />
@@ -470,11 +465,11 @@ export function PlatformDashboard() {
                               {formatNumber(api.calls)} calls
                             </span>
                             <span className="text-xs text-muted w-16 text-right">
-                              {Math.round(api.latencyMs)}ms
+                              {api.latencyMs !== null ? `${Math.round(api.latencyMs)}ms` : NO_DATA}
                             </span>
-                            {api.errors > 0 && (
+                            {api.errors !== 0 && (
                               <span className="text-xs text-red-500 w-12 text-right">
-                                {formatNumber(api.errors)} err
+                                {api.errors !== null ? formatNumber(api.errors) : NO_DATA} err
                               </span>
                             )}
                           </div>
@@ -493,7 +488,7 @@ export function PlatformDashboard() {
                 <div className="flex flex-col items-center justify-center py-8 text-muted">
                   <Activity className="h-8 w-8 mb-2" />
                   <p className="text-sm">
-                    {isDemoMode ? 'Connect Prometheus for live data' : 'No API traffic yet'}
+                    {totalReqVal === null ? missing(topApisQuery.loading) : 'No API traffic yet'}
                   </p>
                 </div>
               )}

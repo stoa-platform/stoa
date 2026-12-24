@@ -27,6 +27,9 @@ WORKDIR /app/portal
 # Build arguments - Override with --build-arg during docker build
 # Example: docker build --build-arg VITE_BASE_DOMAIN=staging.example.com .
 
+# Leave the *_URL arguments empty: they are set at container startup, or derived from
+# VITE_BASE_DOMAIN (see docker-entrypoint.d/19-envsubst-custom.sh).
+
 # Core Configuration
 ARG VITE_BASE_DOMAIN=gostoa.dev
 ARG VITE_ENVIRONMENT=production
@@ -35,21 +38,21 @@ ARG APP_VERSION=
 ARG VITE_APP_VERSION=
 
 # MCP Gateway Configuration
-ARG VITE_MCP_URL=https://mcp.gostoa.dev
+ARG VITE_MCP_URL=
 ARG VITE_MCP_TIMEOUT=30000
 
 # API Configuration (direct connection to Control-Plane-API)
-ARG VITE_API_URL=https://api.gostoa.dev
+ARG VITE_API_URL=
 ARG VITE_API_TIMEOUT=30000
 
 # Keycloak Authentication - DIFFERENT CLIENT from Console
-ARG VITE_KEYCLOAK_URL=https://auth.gostoa.dev
+ARG VITE_KEYCLOAK_URL=
 ARG VITE_KEYCLOAK_REALM=stoa
 ARG VITE_KEYCLOAK_CLIENT_ID=stoa-portal
 
 # External Services
-ARG VITE_CONSOLE_URL=https://console.gostoa.dev
-ARG VITE_DOCS_URL=https://docs.gostoa.dev
+ARG VITE_CONSOLE_URL=
+ARG VITE_DOCS_URL=
 
 # Feature Flags
 ARG VITE_ENABLE_MCP_TOOLS=true

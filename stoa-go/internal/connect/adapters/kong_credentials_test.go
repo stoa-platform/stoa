@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -61,9 +62,12 @@ func TestRegressionKongInjectCredentials(t *testing.T) {
 }
 
 func TestRegressionKongErrorsHideTheKeys(t *testing.T) {
+	var mu sync.Mutex // a dropped connection can still be handled during the next call
 	var paths []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		paths = append(paths, r.URL.Path)
+		mu.Unlock()
 		if r.Method == http.MethodGet {
 			panic(http.ErrAbortHandler) // the connection drops
 		}
@@ -71,6 +75,8 @@ func TestRegressionKongErrorsHideTheKeys(t *testing.T) {
 	}))
 	err := NewKongAdapter(AdapterConfig{}).InjectCredentials(context.Background(), server.URL, []Credential{{ConsumerID: "c1", AuthType: "key-auth", Key: "must-not-be-logged"}})
 	server.Close() // waits for the calls in progress
+	mu.Lock()
+	defer mu.Unlock()
 	if err == nil || strings.Contains(fmt.Sprint(err, paths), "must-not-be-logged") {
 		t.Errorf("want an error, and no key in it or in an address: %v, %v", err, paths)
 	}

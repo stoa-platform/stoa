@@ -469,6 +469,8 @@ async def rotate_api_key(
     # Authorize the object's tenant even when the subscriber matches.
     if not _has_tenant_access(user, subscription.tenant_id):
         raise HTTPException(status_code=403, detail="Access denied")
+    if subscription.subscriber_id != user.id and not _has_tenant_admin_access(user, str(subscription.tenant_id)):
+        raise HTTPException(status_code=403, detail="Access denied")
 
     # Can only rotate active subscriptions
     if subscription.status != SubscriptionStatus.ACTIVE:

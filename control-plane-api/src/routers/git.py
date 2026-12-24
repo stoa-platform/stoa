@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from ..auth import Permission, User, get_current_user, require_permission, require_tenant_access
+from ..auth.rbac import require_role
 from ..services.git_provider import GitProvider, get_git_provider, git_provider_factory
 
 # CP-1 H.10: reject paths containing parent segments, absolute prefix,
@@ -289,13 +290,17 @@ async def delete_file(
     return {"message": "File deleted"}
 
 
+# Merge requests and branches cover the catalog repository of all tenants, not one tenant's files.
+_require_platform_admin = require_role(["cpi-admin"])
+
+
 # Merge Requests
 @router.get("/merge-requests", response_model=list[MergeRequestResponse])
 @require_tenant_access
 async def list_merge_requests(
     tenant_id: str,
     state: str = "opened",
-    user: User = Depends(get_current_user),
+    user: User = Depends(_require_platform_admin),
     git: GitProvider = Depends(get_git_provider),
 ):
     """List merge requests"""
@@ -317,7 +322,7 @@ async def list_merge_requests(
 async def create_merge_request(
     tenant_id: str,
     mr: MergeRequestCreate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_require_platform_admin),
     git: GitProvider = Depends(get_git_provider),
 ):
     """Create a merge request"""
@@ -341,7 +346,7 @@ async def create_merge_request(
 async def merge_request(
     tenant_id: str,
     mr_iid: int,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_require_platform_admin),
     git: GitProvider = Depends(get_git_provider),
 ):
     """Merge a merge request"""
@@ -359,7 +364,7 @@ async def merge_request(
 @require_tenant_access
 async def list_branches(
     tenant_id: str,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_require_platform_admin),
     git: GitProvider = Depends(get_git_provider),
 ):
     """List branches"""
@@ -381,7 +386,7 @@ async def list_branches(
 async def create_branch(
     tenant_id: str,
     body: BranchCreate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_require_platform_admin),
     git: GitProvider = Depends(get_git_provider),
 ):
     """Create a new branch"""

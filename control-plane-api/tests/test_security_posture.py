@@ -417,14 +417,14 @@ class TestResolveFinding:
         result = MagicMock()
         result.rowcount = 1
         mock_db.execute = AsyncMock(return_value=result)
-        assert await service.resolve_finding(str(uuid.uuid4()), mock_db) is True
+        assert await service.resolve_finding("acme", str(uuid.uuid4()), mock_db) is True
 
     @pytest.mark.asyncio
     async def test_resolve_nonexistent(self, service, mock_db):
         result = MagicMock()
         result.rowcount = 0
         mock_db.execute = AsyncMock(return_value=result)
-        assert await service.resolve_finding(str(uuid.uuid4()), mock_db) is False
+        assert await service.resolve_finding("acme", str(uuid.uuid4()), mock_db) is False
 
 
 class TestCreateScan:

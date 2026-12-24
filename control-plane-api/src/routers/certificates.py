@@ -266,10 +266,10 @@ async def upload_certificate(request: Request, file: UploadFile) -> CertificateV
     # Check the file separately from its multipart envelope.
     try:
         content = await file.read(MAX_CERTIFICATE_BYTES + 1)
-    except Exception as e:
+    except Exception:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Failed to read file: {e!s}",
+            detail="Failed to read file",
         )
 
     if len(content) > MAX_CERTIFICATE_BYTES:

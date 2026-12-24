@@ -79,6 +79,7 @@ routes:
 - {id: rt4, name: stoa-off-route, service: s4, paths: [/off], tags: [stoa-managed, stoa-route-r4]}
 - {id: rt6, name: stoa-unlisted-route, service: s6, paths: [/unlisted], tags: [stoa-managed, stoa-route-r6]}
 `)
+	seed["plugins"] = []interface{}{map[string]interface{}{"id": "p1", "name": "key-auth"}}
 	fake := &fakeDBLess{config: seed}
 	server := httptest.NewServer(fake)
 	defer server.Close()
@@ -113,7 +114,7 @@ routes:
 }
 
 func TestRegressionKongDBLessSyncOneAtATime(t *testing.T) {
-	fake := &fakeDBLess{config: kongConfig{}}
+	fake := &fakeDBLess{config: kongConfig{"plugins": []interface{}{map[string]interface{}{"id": "p1", "name": "key-auth"}}}}
 	server := httptest.NewServer(fake)
 	defer server.Close()
 	adapter := NewKongAdapter(AdapterConfig{})
@@ -149,7 +150,7 @@ func TestRegressionKongDBLessSyncReportsRefusals(t *testing.T) {
 }
 
 func TestRegressionKongRemovalWithoutIDFails(t *testing.T) {
-	server := httptest.NewServer(&fakeDBLess{config: kongConfig{"_format_version": "3.0"}})
+	server := httptest.NewServer(&fakeDBLess{config: kongConfig{"plugins": []interface{}{map[string]interface{}{"id": "p1", "name": "key-auth"}}, "_format_version": "3.0"}})
 	defer server.Close()
 
 	result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{{DeploymentID: "d1", Removing: true}})
@@ -193,7 +194,7 @@ func TestRegressionKongWithDatabaseReportsRefusedWrites(t *testing.T) {
 					return
 				}
 				if r.URL.Path == "/plugins" {
-					_, _ = w.Write([]byte(`{"data":[{"name":"key-auth","enabled":true}]}`))
+					_, _ = w.Write([]byte(`{"data":[{"name":"key-auth","service":{"id":"new"}}]}`))
 					return
 				}
 				if r.Method == http.MethodGet { // nothing exists yet
@@ -208,14 +209,14 @@ func TestRegressionKongWithDatabaseReportsRefusedWrites(t *testing.T) {
 				written = append(written, r.Method+" "+entity.Name+" "+r.Header.Get("Kong-Admin-Token"))
 				if entity.Name == "stoa-a" {
 					w.WriteHeader(tc.status)
-					_, _ = w.Write([]byte(`{"message":"remote-marker"}`))
 				}
+				_, _ = w.Write([]byte(`{"id":"new","message":"remote-marker"}`))
 			}))
 			defer server.Close()
 
 			result, err := NewKongAdapter(AdapterConfig{Token: "tok"}).SyncRoutes(context.Background(), server.URL, []Route{
-				{ID: "r1", DeploymentID: "d1", Name: "a", BackendURL: "http://a.internal", Activated: true},
-				{ID: "r2", DeploymentID: "d2", Name: "b", BackendURL: "http://b.internal", Activated: true},
+				{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", BackendURL: "http://a.internal", Activated: true},
+				{ID: "r2", DeploymentID: "d2", Name: "b", PathPrefix: "/b", BackendURL: "http://b.internal", Activated: true},
 			})
 			if err != nil {
 				t.Fatalf("sync: %v", err)
@@ -412,7 +413,7 @@ func TestRegressionKongConfigErrorsOmitRemoteMessage(t *testing.T) {
 					_, _ = w.Write([]byte(`{"message":"remote-marker"}`))
 					return
 				}
-				_, _ = w.Write([]byte(`{"config":"_format_version: '3.0'"}`))
+				_, _ = w.Write([]byte(`{"config":"{_format_version: '3.0', plugins: [{id: p1, name: key-auth}]}"}`))
 			}))
 			defer server.Close()
 

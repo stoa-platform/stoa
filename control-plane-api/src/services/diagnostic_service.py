@@ -54,6 +54,8 @@ class DiagnosticService:
         ]
         if request_id:
             conditions = [ExecutionLog.request_id == request_id]
+            if tenant_id:  # Empty for a platform administrator only.
+                conditions.append(ExecutionLog.tenant_id == tenant_id)
 
         query = select(ExecutionLog).where(and_(*conditions)).order_by(ExecutionLog.started_at.desc()).limit(100)
         result = await self.db.execute(query)
@@ -77,7 +79,7 @@ class DiagnosticService:
         """Test connectivity chain: DNS → TCP → TLS → HTTP health."""
         from src.services.credential_resolver import AGENT_MANAGED_MESSAGE
 
-        gateway = await self._get_gateway(gateway_id)
+        gateway = await self._get_gateway(gateway_id, tenant_id)
         if not gateway:
             return ConnectivityResult(
                 gateway_id=gateway_id,
@@ -542,9 +544,11 @@ class DiagnosticService:
             request_id=log.request_id,
         )
 
-    async def _get_gateway(self, gateway_id: str) -> GatewayInstance | None:
-        """Fetch gateway instance by ID."""
+    async def _get_gateway(self, gateway_id: str, tenant_id: str) -> GatewayInstance | None:
+        """Fetch a gateway instance by ID, if the tenant can see it. An empty tenant sees every gateway."""
         from uuid import UUID
+
+        from src.services.gateway_overview_service import GatewayOverviewService
 
         try:
             gw_uuid = UUID(gateway_id)
@@ -556,4 +560,7 @@ class DiagnosticService:
                 GatewayInstance.deleted_at.is_(None),
             )
         )
-        return result.scalar_one_or_none()
+        gateway = result.scalar_one_or_none()
+        if gateway and tenant_id and not GatewayOverviewService.visible_to_tenant(gateway, tenant_id):
+            return None
+        return gateway

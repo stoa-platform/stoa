@@ -3,10 +3,6 @@ Tests for Tenant Webhooks Router - CAB-1116 Phase 2B
 
 Target: Coverage of src/routers/tenant_webhooks.py
 Tests: 20 test cases covering CRUD, delivery, test webhook, auth, and tenant isolation.
-
-Note: tenant_webhooks uses `dict` for current_user (not User model).
-The conftest User fixture is a Pydantic model, so we need to override get_current_user
-to return a dict for this router.
 """
 
 from datetime import UTC, datetime
@@ -62,20 +58,17 @@ def _make_delivery(delivery_id=None, webhook_id=None):
     return d
 
 
-def _app_with_dict_user(app, mock_db_session, tenant_id="acme", roles=None):
-    """Override auth to return a dict user (as tenant_webhooks expects)."""
-    from src.auth.dependencies import get_current_user
+def _app_with_user(app, mock_db_session, tenant_id="acme", roles=None):
+    """Override auth with a user of the given tenant and roles."""
+    from src.auth.dependencies import User, get_current_user
     from src.database import get_db
 
-    user_dict = {
-        "sub": "user-001",
-        "email": "admin@acme.com",
-        "tenant_id": tenant_id,
-        "roles": roles or ["tenant-admin"],
-    }
+    user = User(
+        id="user-001", email="admin@acme.com", username="admin", tenant_id=tenant_id, roles=roles or ["tenant-admin"]
+    )
 
     async def override_user():
-        return user_dict
+        return user
 
     async def override_db():
         yield mock_db_session
@@ -106,7 +99,7 @@ class TestTenantWebhooksCRUD:
 
     def test_create_webhook_success(self, app, mock_db_session):
         """Create a webhook for own tenant."""
-        _app_with_dict_user(app, mock_db_session)
+        _app_with_user(app, mock_db_session)
         mock_webhook = _make_webhook()
 
         with patch("src.routers.tenant_webhooks.WebhookService") as MockService:
@@ -130,7 +123,7 @@ class TestTenantWebhooksCRUD:
 
     def test_create_webhook_403_wrong_tenant(self, app, mock_db_session):
         """Cannot create webhook for another tenant."""
-        _app_with_dict_user(app, mock_db_session, tenant_id="other-tenant")
+        _app_with_user(app, mock_db_session, tenant_id="other-tenant")
 
         with TestClient(app) as client:
             response = client.post(
@@ -147,7 +140,7 @@ class TestTenantWebhooksCRUD:
 
     def test_create_webhook_cpi_admin_any_tenant(self, app, mock_db_session):
         """CPI admin can create webhook for any tenant."""
-        _app_with_dict_user(app, mock_db_session, tenant_id=None, roles=["cpi-admin"])
+        _app_with_user(app, mock_db_session, tenant_id=None, roles=["cpi-admin"])
         mock_webhook = _make_webhook()
 
         with patch("src.routers.tenant_webhooks.WebhookService") as MockService:
@@ -169,7 +162,7 @@ class TestTenantWebhooksCRUD:
 
     def test_list_webhooks_success(self, app, mock_db_session):
         """List webhooks for own tenant."""
-        _app_with_dict_user(app, mock_db_session)
+        _app_with_user(app, mock_db_session)
         mock_wh = _make_webhook()
 
         with patch("src.routers.tenant_webhooks.WebhookService") as MockService:
@@ -186,7 +179,7 @@ class TestTenantWebhooksCRUD:
 
     def test_list_webhooks_403_wrong_tenant(self, app, mock_db_session):
         """Cannot list webhooks for another tenant."""
-        _app_with_dict_user(app, mock_db_session, tenant_id="other-tenant")
+        _app_with_user(app, mock_db_session, tenant_id="other-tenant")
 
         with TestClient(app) as client:
             response = client.get("/tenants/acme/webhooks")
@@ -196,7 +189,7 @@ class TestTenantWebhooksCRUD:
 
     def test_get_webhook_success(self, app, mock_db_session):
         """Get webhook by ID."""
-        _app_with_dict_user(app, mock_db_session)
+        _app_with_user(app, mock_db_session)
         wh_id = uuid4()
         mock_wh = _make_webhook(webhook_id=wh_id, tenant_id="acme")
 
@@ -212,7 +205,7 @@ class TestTenantWebhooksCRUD:
 
     def test_get_webhook_404(self, app, mock_db_session):
         """Get non-existent webhook returns 404."""
-        _app_with_dict_user(app, mock_db_session)
+        _app_with_user(app, mock_db_session)
 
         with patch("src.routers.tenant_webhooks.WebhookService") as MockService:
             svc = MockService.return_value
@@ -226,7 +219,7 @@ class TestTenantWebhooksCRUD:
 
     def test_get_webhook_wrong_tenant(self, app, mock_db_session):
         """Get webhook from different tenant returns 404."""
-        _app_with_dict_user(app, mock_db_session)
+        _app_with_user(app, mock_db_session)
         wh_id = uuid4()
         mock_wh = _make_webhook(webhook_id=wh_id, tenant_id="other-tenant")
 
@@ -238,11 +231,11 @@ class TestTenantWebhooksCRUD:
                 response = client.get(f"/tenants/acme/webhooks/{wh_id}")
 
         app.dependency_overrides.clear()
-        assert response.status_code == 403
+        assert response.status_code == 404
 
     def test_update_webhook_success(self, app, mock_db_session):
         """Update webhook fields."""
-        _app_with_dict_user(app, mock_db_session)
+        _app_with_user(app, mock_db_session)
         wh_id = uuid4()
         mock_wh = _make_webhook(webhook_id=wh_id, tenant_id="acme")
         updated_wh = _make_webhook(webhook_id=wh_id, tenant_id="acme", name="updated")
@@ -263,7 +256,7 @@ class TestTenantWebhooksCRUD:
 
     def test_delete_webhook_success(self, app, mock_db_session):
         """Delete webhook."""
-        _app_with_dict_user(app, mock_db_session)
+        _app_with_user(app, mock_db_session)
         wh_id = uuid4()
         mock_wh = _make_webhook(webhook_id=wh_id, tenant_id="acme")
 
@@ -280,7 +273,7 @@ class TestTenantWebhooksCRUD:
 
     def test_delete_webhook_404(self, app, mock_db_session):
         """Delete non-existent webhook returns 404."""
-        _app_with_dict_user(app, mock_db_session)
+        _app_with_user(app, mock_db_session)
 
         with patch("src.routers.tenant_webhooks.WebhookService") as MockService:
             svc = MockService.return_value
@@ -298,7 +291,7 @@ class TestTenantWebhooksDeliveries:
 
     def test_list_deliveries_success(self, app, mock_db_session):
         """List delivery history for a webhook."""
-        _app_with_dict_user(app, mock_db_session)
+        _app_with_user(app, mock_db_session)
         wh_id = uuid4()
         mock_wh = _make_webhook(webhook_id=wh_id, tenant_id="acme")
         mock_delivery = _make_delivery(webhook_id=wh_id)
@@ -318,7 +311,7 @@ class TestTenantWebhooksDeliveries:
 
     def test_retry_delivery_success(self, app, mock_db_session):
         """Retry a failed delivery."""
-        _app_with_dict_user(app, mock_db_session)
+        _app_with_user(app, mock_db_session)
         wh_id = uuid4()
         delivery_id = uuid4()
         mock_wh = _make_webhook(webhook_id=wh_id, tenant_id="acme")
@@ -339,7 +332,7 @@ class TestTenantWebhooksDeliveries:
 
     def test_retry_delivery_404_webhook(self, app, mock_db_session):
         """Retry delivery when webhook doesn't exist."""
-        _app_with_dict_user(app, mock_db_session)
+        _app_with_user(app, mock_db_session)
 
         with patch("src.routers.tenant_webhooks.WebhookService") as MockService:
             svc = MockService.return_value
@@ -359,7 +352,7 @@ class TestTenantWebhooksTest:
 
     def test_webhook_test_success(self, app, mock_db_session):
         """Test webhook sends HTTP request and returns result."""
-        _app_with_dict_user(app, mock_db_session)
+        _app_with_user(app, mock_db_session)
         wh_id = uuid4()
         mock_wh = _make_webhook(webhook_id=wh_id, tenant_id="acme")
 
@@ -394,7 +387,7 @@ class TestTenantWebhooksTest:
         """Test webhook handles timeout gracefully."""
         import httpx
 
-        _app_with_dict_user(app, mock_db_session)
+        _app_with_user(app, mock_db_session)
         wh_id = uuid4()
         mock_wh = _make_webhook(webhook_id=wh_id, tenant_id="acme", secret=None)
 
@@ -423,7 +416,7 @@ class TestTenantWebhooksTest:
 
     def test_webhook_test_404_not_found(self, app, mock_db_session):
         """Test webhook when webhook not found."""
-        _app_with_dict_user(app, mock_db_session)
+        _app_with_user(app, mock_db_session)
 
         with patch("src.routers.tenant_webhooks.WebhookService") as MockService:
             svc = MockService.return_value

@@ -180,9 +180,12 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 		syncErr = err
 		results = routeSyncResults([]adapters.Route{route}, outcome, err)
 	} else {
-		nameLikeRouteTable(&route, event.DesiredState)
 		batch := []adapters.Route{route}
 		if _, ok := adapter.(*adapters.KongAdapter); ok {
+			// Kong finds its entities by the id of the API. An adapter that finds
+			// them by name could change the API of another tenant.
+			nameLikeRouteTable(&route, event.DesiredState)
+			batch[0] = route
 			switch {
 			case route.Removing:
 				batch, syncErr = a.reconcileRemoval(ctx, event.APICatalogID, route)
@@ -190,6 +193,10 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 				syncErr = errors.New("the deployment does not tell whether the route is active")
 			case !route.Activated:
 				syncErr = a.confirmDeactivation(ctx, event.APICatalogID, route)
+			default:
+				if route, syncErr = a.currentPublication(ctx, event.APICatalogID, route); syncErr == nil {
+					batch[0] = route
+				}
 			}
 		}
 		if syncErr != nil {

@@ -10,6 +10,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { config } from '../../config';
 import { observabilityPath } from '../../utils/navigation';
+import { canUseExpertMode, isScreenEnabled } from '../../advancedScreens';
 import type { AggregatedMetrics } from '../../types';
 import { SubNav } from '../../components/SubNav';
 import { observabilityTabs } from '../../components/subNavGroups';
@@ -118,7 +119,7 @@ function APDEXGauge({ score }: { score: number | null }) {
 
 export function GatewayObservabilityDashboard() {
   const navigate = useNavigate();
-  const { isReady } = useAuth();
+  const { isReady, hasRole } = useAuth();
   const [metrics, setMetrics] = useState<AggregatedMetrics | null>(null);
   const [apdexScore, setApdexScore] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -154,7 +155,8 @@ export function GatewayObservabilityDashboard() {
     return () => clearInterval(interval);
   }, [isReady, loadData]);
 
-  const statusCfg = overallStatusConfig[metrics?.overall_status || 'unknown'];
+  const statusCfg =
+    overallStatusConfig[metrics?.overall_status ?? 'unknown'] ?? overallStatusConfig.unknown;
 
   return (
     <div className="space-y-6">
@@ -167,17 +169,22 @@ export function GatewayObservabilityDashboard() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            onClick={() =>
-              navigate(observabilityPath(`${config.services.grafana.url}/d/stoa-gateway-overview`))
-            }
-            className="flex items-center gap-2 bg-orange-500 text-white px-3 py-2 rounded-lg text-sm hover:bg-orange-600 transition-colors"
-          >
-            <ExternalLink className="h-4 w-4" />
-            Grafana Expert
-          </button>
+          {canUseExpertMode(hasRole) && isScreenEnabled('/observability/grafana') && (
+            <button
+              onClick={() =>
+                navigate(
+                  observabilityPath(`${config.services.grafana.url}/d/stoa-gateway-overview`)
+                )
+              }
+              className="flex items-center gap-2 bg-orange-500 text-white px-3 py-2 rounded-lg text-sm hover:bg-orange-600 transition-colors"
+            >
+              <ExternalLink className="h-4 w-4" />
+              Grafana Expert
+            </button>
+          )}
           <button
             onClick={loadData}
+            disabled={!isReady}
             className="flex items-center gap-2 border border-neutral-300 dark:border-neutral-600 text-neutral-700 dark:text-neutral-300 px-3 py-2 rounded-lg text-sm hover:bg-neutral-50 dark:hover:bg-neutral-700"
           >
             <RefreshCw className="h-4 w-4" />

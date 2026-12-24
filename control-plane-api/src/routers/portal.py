@@ -182,7 +182,7 @@ async def internal_list_apis(
 
     except Exception as e:
         logger.error(f"Failed to list internal APIs: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to list APIs: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to list APIs")
 
 
 class InternalExpandedTool(BaseModel):
@@ -254,7 +254,7 @@ async def internal_list_apis_expanded(
 
     except Exception as e:
         logger.error(f"Failed to expand internal APIs: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to expand APIs: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to expand APIs")
 
 
 class PortalMCPServerResponse(BaseModel):
@@ -438,7 +438,7 @@ async def list_portal_apis(
 
     except Exception as e:
         logger.error(f"Failed to list Portal APIs: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to list APIs: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to list APIs")
 
 
 @router.get("/apis/{api_id}", response_model=PortalAPIResponse)
@@ -496,7 +496,7 @@ async def get_portal_api(
         raise
     except Exception as e:
         logger.error(f"Failed to get API {api_id}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to get API: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to get API")
 
 
 @router.get("/apis/{api_id}/openapi")
@@ -539,7 +539,7 @@ async def get_portal_api_openapi(
         raise
     except Exception as e:
         logger.error(f"Failed to get OpenAPI spec for {api_id}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to get OpenAPI spec: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to get OpenAPI spec")
 
 
 # ============================================================================
@@ -709,7 +709,7 @@ async def list_portal_mcp_servers(
 
     except Exception as e:
         logger.error(f"Failed to list Portal MCP servers: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to list MCP servers: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to list MCP servers")
 
 
 # ============================================================================

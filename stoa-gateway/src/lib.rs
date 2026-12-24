@@ -1045,6 +1045,15 @@ async fn ready(
             .into_response();
     }
 
+    if matches!(&state.audit_forwarder, Some(f) if f.is_over_high_water()) {
+        warn!("Audit queue is above its high-water mark");
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "NOT READY: audit queue is above its high-water mark",
+        )
+            .into_response();
+    }
+
     // Check Control Plane connectivity (non-blocking, short timeout)
     if let Some(cp_url) = state
         .config

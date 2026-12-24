@@ -509,9 +509,10 @@ export type ActivityType =
   | 'key.rotated';
 
 export interface DashboardStats {
-  tools_available: number;
-  active_subscriptions: number;
-  api_calls_this_week: number;
+  // null = the source could not be read; 0 is a real count
+  tools_available: number | null;
+  active_subscriptions: number | null;
+  api_calls_this_week: number | null;
   // Optional trends
   tools_trend?: number; // % change
   subscriptions_trend?: number;
@@ -1104,8 +1105,6 @@ export interface APIComparisonResult {
 export interface GovernanceStats {
   pending_approvals: number;
   apis_by_status: Record<string, number>;
-  total_subscriptions: number;
-  active_subscriptions: number;
 }
 
 export type APILifecycleStatus = 'draft' | 'published' | 'deprecated';

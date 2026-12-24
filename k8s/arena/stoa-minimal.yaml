@@ -54,6 +54,8 @@ spec:
             # No control plane URL = standalone mode (no auto-registration, no heartbeat)
             - name: STOA_RATE_LIMIT_DEFAULT
               value: "0"
+            - name: STOA_POC_OUTBOUND_ALLOWED_ORIGINS
+              value: "http://echo-backend.stoa-system.svc:8888"
             # --- Performance tuning: skip per-request overhead ---
             - name: STOA_PROXY_METRICS_ENABLED
               value: "false"

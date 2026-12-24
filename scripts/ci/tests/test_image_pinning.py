@@ -163,5 +163,71 @@ class PinningTests(unittest.TestCase):
             self.assertEqual((result.returncode, result.stdout, result.stderr), (1, guard.GUARD + ":1:scan-failed\n", ""))
 
 
+
+class CommitRangeTests(unittest.TestCase):
+    """The range covers what the head changed since it left the base branch."""
+
+    UNPINNED = "image" + ": nginx:1.2.3\n"
+
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.root = Path(root.name)
+        self.git("init", "-q")
+        self.write("debt.yaml", self.UNPINNED)
+        self.write("README.md", "fixture\n")
+        self.fork = self.commit()
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.root), *args], stderr=subprocess.DEVNULL).decode().strip()
+
+    def write(self, name, text):
+        (self.root / name).write_text(text)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("-c", "user.name=Guard", "-c", "user.email=guard@example.invalid", "-c", "commit.gpgsign=false",
+                 "commit", "-qm", "fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def advance_base(self):
+        """Pin the old debt and add new debt on the base branch only."""
+        self.write("debt.yaml", "image: nginx@" + D + "\n")
+        self.write("base-only.yaml", self.UNPINNED)
+        base = self.commit()
+        self.git("checkout", "-q", "--detach", self.fork)
+        return base
+
+    def scan(self, base, head):
+        result = subprocess.run(["python3", "-B", str(script.resolve()), "--base", base, "--head", head],
+                                cwd=self.root, capture_output=True, text=True)
+        return result.returncode, result.stdout, result.stderr
+
+    def test_regression_stale_head_ignores_files_changed_only_on_base(self):
+        base = self.advance_base()
+        self.write("README.md", "changed by the pull request\n")
+        self.assertEqual(self.scan(base, self.commit()), (0, "", ""))
+
+    def test_stale_head_still_reports_its_own_files(self):
+        base = self.advance_base()
+        cases = {
+            "added": lambda: self.write("new.yaml", self.UNPINNED),
+            "modified": lambda: self.write("debt.yaml", self.UNPINNED + "# changed\n"),
+            "renamed": lambda: self.git("mv", "debt.yaml", "renamed.yaml"),
+        }
+        paths = {"added": "new.yaml", "modified": "debt.yaml", "renamed": "renamed.yaml"}
+        for name, change in cases.items():
+            with self.subTest(change=name):
+                self.git("checkout", "-q", "--detach", self.fork)
+                change()
+                self.assertEqual(self.scan(base, self.commit()), (1, paths[name] + ":1:image-unpinned\n", ""))
+
+    def test_unrelated_histories_fail_closed(self):
+        self.git("checkout", "-q", "--orphan", "unrelated")
+        self.git("rm", "-rqf", ".")
+        self.write("README.md", "unrelated\n")
+        self.assertEqual(self.scan(self.fork, self.commit()), (1, guard.GUARD + ":1:scan-failed\n", ""))
+
+
 if __name__ == "__main__":
     unittest.main()

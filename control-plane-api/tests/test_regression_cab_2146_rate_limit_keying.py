@@ -157,7 +157,7 @@ async def test_dependencies_sets_operator_fingerprint_on_state(monkeypatch):
         keycloak_internal_url = "https://auth.test"
         KEYCLOAK_REALM = "stoa"
         KEYCLOAK_CLIENT_ID = "control-plane-api"
-        gateway_api_keys_list = ["valid-operator-key"]
+        operator_api_keys_list = ["valid-operator-key"]
         LOG_DEBUG_AUTH_TOKENS = False
         LOG_DEBUG_AUTH_PAYLOAD = False
         LOG_DEBUG_AUTH_HEADERS = False

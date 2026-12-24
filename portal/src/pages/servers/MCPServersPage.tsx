@@ -24,6 +24,7 @@ import {
   Clock,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { LoadError } from '../../components/common/LoadError';
 import { mcpServersService } from '../../services/mcpServers';
 import { ServerCardSkeletonGrid } from '../../components/skeletons';
 import type { MCPServer, MCPServerSubscription } from '../../types';
@@ -68,6 +69,7 @@ export function MCPServersPage() {
   const [subscriptions, setSubscriptions] = useState<MCPServerSubscription[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [subscriptionsFailed, setSubscriptionsFailed] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
 
   // Check if user has admin/devops role
@@ -94,7 +96,9 @@ export function MCPServersPage() {
         try {
           const subs = await mcpServersService.getMyServerSubscriptions();
           setSubscriptions(subs);
+          setSubscriptionsFailed(false);
         } catch {
+          setSubscriptionsFailed(true);
           setSubscriptions([]);
         }
       } catch (err) {
@@ -267,6 +271,10 @@ export function MCPServersPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {!isLoading && !error && subscriptionsFailed && (
+        <LoadError message="Could not load your subscription status." onRetry={handleRefresh} />
       )}
 
       {/* Servers Grid */}

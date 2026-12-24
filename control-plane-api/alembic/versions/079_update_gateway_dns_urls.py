@@ -6,6 +6,7 @@ Create Date: 2026-03-25
 
 Replaces raw IPs with DNS names for Kong and Gravitee gateways.
 Also registers stoa-connect and stoa-link instances per VPS.
+Set STOA_DB_SEED_PROFILE to 'none' (case-insensitive) to skip these new instances.
 
 DNS convention:
   {type}.gostoa.dev              → Gateway admin API
@@ -16,6 +17,7 @@ from typing import Sequence, Union
 
 from alembic import op
 import sqlalchemy as sa
+import os
 import uuid
 
 
@@ -142,6 +144,9 @@ def upgrade() -> None:
             """),
             {"name": update["name"], "new_url": update["new_url"]},
         )
+
+    if os.getenv("STOA_DB_SEED_PROFILE", "full").lower() == "none":
+        return
 
     # 2. Insert stoa-connect + stoa-link instances
     for gw in ALL_NEW:

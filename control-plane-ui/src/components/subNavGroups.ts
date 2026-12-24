@@ -57,5 +57,5 @@ export const observabilityTabs: SubNavTab[] = [
   { label: 'Gateway Health', href: '/observability', icon: Gauge },
   { label: 'Live Calls', href: '/observability/live-calls', icon: Activity },
   { label: 'Security & Guardrails', href: '/observability/security', icon: ShieldCheck },
-  { label: 'Expert Mode', href: '/observability/grafana', icon: BarChart3 },
+  { label: 'Expert Mode', href: '/observability/grafana', icon: BarChart3, expertOnly: true },
 ];

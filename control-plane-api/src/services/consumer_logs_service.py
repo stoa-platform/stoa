@@ -7,6 +7,7 @@ import csv
 import io
 import time
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from fastapi import HTTPException
 
@@ -53,6 +54,12 @@ class ConsumerLogsService:
         self._loki = loki
         self._pii_masker = pii_masker
 
+    async def _recent_calls(self, **filters: Any) -> list[dict[str, Any]]:
+        try:
+            return await self._loki.get_recent_calls(**filters)
+        except ConnectionError as exc:
+            raise HTTPException(status_code=503, detail="Call logs are unavailable") from exc
+
     async def query_logs(
         self,
         user_id: str,
@@ -70,7 +77,7 @@ class ConsumerLogsService:
         if params.status and params.status != LogStatus.ALL:
             status_filter = params.status
 
-        raw_logs = await self._loki.get_recent_calls(
+        raw_logs = await self._recent_calls(
             user_id=user_id,
             tenant_id=tenant_id,
             tool_id=params.tool_id,
@@ -114,7 +121,7 @@ class ConsumerLogsService:
     ) -> str:
         start_time, end_time = _normalize_time_range(start_time, end_time)
 
-        raw_logs = await self._loki.get_recent_calls(
+        raw_logs = await self._recent_calls(
             user_id=user_id,
             tenant_id=tenant_id,
             tool_id=tool_id,

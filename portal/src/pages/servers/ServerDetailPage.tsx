@@ -32,6 +32,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { mcpServersService } from '../../services/mcpServers';
 import { UsageStats } from '../../components/tools/UsageStats';
 import type { MCPServer, MCPServerSubscription } from '../../types';
+import { safeHref } from '../../utils/safeHref';
 
 type CopyTarget = 'key' | 'claude' | 'desktop';
 
@@ -292,9 +293,9 @@ export function ServerDetailPage() {
               <span className="capitalize bg-neutral-100 dark:bg-neutral-700 px-2 py-1 rounded">
                 {server.category}
               </span>
-              {server.documentation_url && (
+              {safeHref(server.documentation_url) && (
                 <a
-                  href={server.documentation_url}
+                  href={safeHref(server.documentation_url)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 text-primary-600 hover:text-primary-700"
@@ -453,7 +454,7 @@ export function ServerDetailPage() {
                   </pre>
                   <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-2">
                     Add to{' '}
-                    <code className="bg-neutral-100 dark:bg-neutral-700 px-1 rounded">
+                    <code className="bg-neutral-100 dark:bg-neutral-700 text-neutral-800 dark:text-neutral-100 px-1 rounded">
                       ~/Library/Application Support/Claude/claude_desktop_config.json
                     </code>{' '}
                     (macOS)

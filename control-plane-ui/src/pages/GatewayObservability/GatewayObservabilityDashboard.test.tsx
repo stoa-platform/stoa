@@ -157,8 +157,7 @@ describe('GatewayObservabilityDashboard', () => {
     expect(screen.getByText(label)).toBeVisible();
   });
 
-  // The dashboard currently throws when it receives an unrecognized status.
-  it.fails('shows UNKNOWN for an unrecognized gateway status', async () => {
+  it('shows UNKNOWN for an unrecognized gateway status', async () => {
     getGatewayMetrics.mockResolvedValueOnce({ ...metrics, overall_status: 'unrecognized' });
 
     await renderSettledDashboard();
@@ -296,8 +295,7 @@ describe('GatewayObservabilityDashboard', () => {
     expect(screen.getByText('0.81')).toBeVisible();
   });
 
-  // Manual refresh currently bypasses the authentication readiness check.
-  it.fails('does not request metrics on manual refresh before auth is ready', async () => {
+  it('does not request metrics on manual refresh before auth is ready', async () => {
     mockUseAuth.mockReturnValue({ ...createAuthMock('cpi-admin'), isReady: false });
     await renderSettledDashboard();
 

@@ -109,6 +109,7 @@ vi.mock('./pages/Unauthorized', () => ({
 vi.mock('./config', () => ({
   config: {
     api: { baseUrl: 'https://api.gostoa.dev' },
+    errorTracking: { endpoint: '' },
     services: {
       console: { url: 'https://console.gostoa.dev' },
       docs: { url: 'https://docs.gostoa.dev' },

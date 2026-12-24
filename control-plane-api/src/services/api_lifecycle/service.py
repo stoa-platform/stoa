@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 from src.models.catalog import APICatalog
 from src.models.gateway_deployment import DeploymentSyncStatus, GatewayDeployment
+from src.models.gateway_instance import GatewayInstanceStatus
 from src.models.promotion import Promotion, PromotionStatus, validate_promotion_chain
 from src.services.catalog_api_definition import environment_matches, normalize_environment
 from src.services.gateway_deployment_service import GatewayDeploymentService
@@ -883,9 +884,8 @@ class ApiLifecycleService:
         if not gateways:
             raise ApiLifecycleGatewayNotFoundError(f"No gateway target found for environment '{environment}'")
         if len(gateways) > 1:
-            gateway_names = ", ".join(gateway.name for gateway in gateways)
             raise ApiLifecycleGatewayAmbiguousError(
-                f"Multiple gateway targets found for environment '{environment}': {gateway_names}. "
+                f"Multiple gateway targets found for environment '{environment}': {_describe_gateways(gateways)}. "
                 "Provide gateway_instance_id explicitly."
             )
         return gateways[0]
@@ -956,6 +956,8 @@ class ApiLifecycleService:
         target_environment: str | None = None,
     ) -> GatewayTarget:
         try:
+            if gateway_role == "target" and not gateway_instance_id:
+                return await self._select_promotion_target(api, source_environment or environment, environment)
             return await self._resolve_gateway_target(tenant_id, environment, gateway_instance_id)
         except (
             ApiLifecycleGatewayNotFoundError,
@@ -975,6 +977,35 @@ class ApiLifecycleService:
                 status_code=failure_status,
             )
             raise
+
+    async def _select_promotion_target(
+        self,
+        api: APICatalog,
+        source_environment: str,
+        environment: str,
+    ) -> GatewayTarget:
+        """Choose the target gateway of a promotion that does not name one."""
+        gateways = await self.repository.list_gateway_targets(api.tenant_id, environment)
+        if not gateways:
+            raise ApiLifecycleGatewayNotFoundError(f"No gateway target found for environment '{environment}'")
+
+        # A repeated request stays on its gateway, even if the health changed in between.
+        scope = (api.tenant_id, api.api_id, source_environment, environment)
+        previous = await self.repository.get_active_promotion(
+            *scope
+        ) or await self.repository.get_latest_promoted_promotion(*scope)
+        previous_ids = (previous.target_gateway_ids or []) if previous else []
+        chosen = [gateway for gateway in gateways if [str(gateway.id)] == previous_ids]
+        if not chosen:
+            chosen = [gateway for gateway in gateways if gateway.status == GatewayInstanceStatus.ONLINE.value]
+        if len(chosen) == 1:
+            return chosen[0]
+
+        reason = "Multiple gateway targets" if chosen else "No healthy gateway target"
+        raise ApiLifecycleGatewayAmbiguousError(
+            f"{reason} found for environment '{environment}'. Provide target_gateway_instance_id explicitly. "
+            f"Candidates: {_describe_gateways(gateways)}"
+        )
 
     async def _upsert_promotion(
         self,
@@ -1306,6 +1337,13 @@ def _normalize_deployment_environment(value: str) -> str:
     if environment not in {"dev", "staging", "production"}:
         raise ApiLifecycleValidationError(f"Invalid deployment environment: {value}")
     return environment
+
+
+def _describe_gateways(gateways: list[GatewayTarget]) -> str:
+    return ", ".join(
+        f"{gateway.name} (id={gateway.id}, status={gateway.status})"
+        for gateway in sorted(gateways, key=lambda gateway: (gateway.name, str(gateway.id)))
+    )
 
 
 def _wire_value(value: object) -> str:

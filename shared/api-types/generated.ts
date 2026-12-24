@@ -3104,7 +3104,7 @@ export interface paths {
          * Reindex Docs
          * @description Trigger full re-embed pipeline: fetch llms-full.txt, chunk, embed, index to OpenSearch.
          *
-         *     Admin endpoint, gated by DOCS_REINDEX_ENABLED config flag.
+         *     Requires the cpi-admin role and the DOCS_REINDEX_ENABLED config flag.
          */
         post: operations["reindex_docs"];
         delete?: never;
@@ -3198,6 +3198,8 @@ export interface paths {
         /**
          * Receive Deployment Result
          * @description Receive deployment result notification from gateway adapters.
+         *
+         *     Requires a role that can deploy, in the tenant of the result.
          *
          *     This endpoint is called by gateway adapters after completing
          *     deployment, rollback, or other gateway operations.
@@ -13279,8 +13281,11 @@ export interface components {
             error?: string | null;
             /** Message */
             message?: string | null;
-            /** Status */
-            status: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "success" | "failed" | "rollback";
             /** Tenant Id */
             tenant_id: string;
         };
@@ -24300,7 +24305,9 @@ export interface operations {
     telemetry_status: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "x-internal-api-key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -24315,6 +24322,15 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

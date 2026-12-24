@@ -132,7 +132,8 @@ func (c kongConfig) remove(kind, reference string, id interface{}) {
 	}
 }
 
-// apply creates or updates the service and the route of an API.
+// apply creates or updates the service and the route of an API. It refuses a route
+// that requires authentication and that no plugin protects.
 func (c kongConfig) apply(route Route) error {
 	fields, err := kongServiceFields(route)
 	if err != nil {
@@ -146,6 +147,11 @@ func (c kongConfig) apply(route Route) error {
 	kongRoute, err := c.find("routes", name+"-route", route.ID)
 	if err != nil {
 		return err
+	}
+	if requiresAuth(route) { // checked first: a refusal changes nothing
+		if err := checkKongProtection(name, c.entities("plugins"), service, kongRoute); err != nil {
+			return err
+		}
 	}
 	serviceRef := c.write("services", name, route.ID, service, fields)
 	c.write("routes", name+"-route", route.ID, kongRoute, kongRouteFields(route, serviceRef))

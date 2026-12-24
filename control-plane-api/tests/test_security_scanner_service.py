@@ -180,7 +180,7 @@ class TestScanManagement:
 
     @pytest.mark.asyncio
     async def test_complete_scan(self, svc, mock_db):
-        await svc.complete_scan(str(uuid.uuid4()), 85.0, mock_db)
+        await svc.complete_scan("t1", str(uuid.uuid4()), 85.0, mock_db)
         mock_db.execute.assert_awaited_once()
 
     @pytest.mark.asyncio

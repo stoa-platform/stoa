@@ -10,6 +10,7 @@ mode endpoint comprehensively). This file focuses on:
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from src.auth import User, get_current_user
 from src.routers.docs_search import (
     DocsEmbeddingService,
     DocsSearchResponse,
@@ -19,6 +20,9 @@ from src.routers.docs_search import (
     get_docs_embedding_service,
     get_docs_search_service,
 )
+
+ADMIN = User(id="u1", email="u1@example.com", username="u1", roles=["cpi-admin"])
+
 
 # ---------------------------------------------------------------------------
 # Helper: _categorize_url
@@ -253,6 +257,7 @@ class TestReindexDocs:
 
         self.mock_embed_svc = MagicMock(spec=DocsEmbeddingService)
         app.dependency_overrides[get_docs_embedding_service] = lambda: self.mock_embed_svc
+        app.dependency_overrides[get_current_user] = lambda: ADMIN
 
         from fastapi.testclient import TestClient
 

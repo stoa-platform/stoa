@@ -107,18 +107,19 @@ func kongConfigError(action string, status int) error {
 }
 
 // retiredID returns the id of the API whose entities go away with a route that is
-// not active. An explicit removal goes by the catalog id only, and is refused when
-// the route names another API.
+// not active. An explicit removal goes by the catalog id only. Any route that names
+// two APIs is refused. The deployment id is not compared: it identifies the
+// deployment, not the API, and always differs from the id of the route.
 func retiredID(route Route) (string, error) {
+	if route.ID != "" && route.APICatalogID != "" && route.ID != route.APICatalogID {
+		return "", errors.New("the route to remove has contradictory ids")
+	}
 	id := route.ID
 	if route.Removing || id == "" {
 		id = route.APICatalogID
 	}
 	if id == "" {
 		return "", errors.New("the route to remove has no id")
-	}
-	if route.Removing && route.ID != "" && route.ID != id {
-		return "", errors.New("the route to remove has contradictory ids")
 	}
 	return id, nil
 }

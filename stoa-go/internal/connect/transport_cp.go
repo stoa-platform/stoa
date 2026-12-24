@@ -232,7 +232,7 @@ func (c *cpClient) FetchRoutes(ctx context.Context, gatewayName string) ([]adapt
 	span.SetAttributes(attribute.Int("http.status_code", status))
 
 	if status != http.StatusOK {
-		return nil, spanFail(span, fmt.Errorf("routes request failed (%d): %s", status, string(body)), "fetch routes rejected")
+		return nil, spanFail(span, fmt.Errorf("fetch routes rejected (HTTP %d)", status), "fetch routes rejected")
 	}
 
 	var routes []adapters.Route

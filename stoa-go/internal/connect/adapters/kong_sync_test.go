@@ -221,8 +221,9 @@ plugins:
 - {id: p2, name: key-auth, service: s2}
 `
 	for name, removal := range map[string]Route{
-		"other API":     {ID: "cat-2", APICatalogID: "cat-1", DeploymentID: "d1", Removing: true},
-		"no catalog id": {ID: "cat-2", DeploymentID: "d1", Removing: true},
+		"other API":      {ID: "cat-2", APICatalogID: "cat-1", DeploymentID: "d1", Removing: true},
+		"no catalog id":  {ID: "cat-2", DeploymentID: "d1", Removing: true},
+		"inactive route": {ID: "cat-2", APICatalogID: "cat-1", DeploymentID: "d1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			seed, err := parseKongConfig(config)
@@ -331,5 +332,32 @@ plugins:
 				t.Errorf("nothing should be written: %d writes", fake.posts)
 			}
 		})
+	}
+}
+
+// The id of a route is the one of its API in the catalog, and deployment_id the
+// one of its deployment: they always differ, so that is not a contradiction.
+func TestRegressionKongInactiveRouteHasItsOwnDeploymentID(t *testing.T) {
+	seed, err := parseKongConfig(`
+services:
+- {id: s1, name: stoa-a, host: a.internal, tags: [stoa-managed, stoa-route-cat-1]}
+- {id: s2, name: stoa-b, host: b.internal, tags: [stoa-managed, stoa-route-cat-2]}
+plugins:
+- {id: p2, name: key-auth, service: s2}
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeDBLess{config: seed}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+
+	result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{{ID: "cat-1", DeploymentID: "d1"}})
+	if err != nil || len(result.FailedRoutes) != 0 {
+		t.Fatalf("sync: %v, %v", result, err)
+	}
+	services := fake.config.entities("services")
+	if len(services) != 1 || services[0]["id"] != "s2" || len(fake.config.entities("plugins")) != 1 {
+		t.Errorf("only the inactive API should go: %v", fake.config)
 	}
 }

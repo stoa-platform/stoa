@@ -155,6 +155,7 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 	}
 	route.DeploymentID = event.DeploymentID
 	route.Generation = event.Generation
+	route.GatewayInstanceID = event.GatewayInstanceID
 	if route.APICatalogID == "" {
 		route.APICatalogID = event.APICatalogID
 	}

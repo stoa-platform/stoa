@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -75,6 +76,14 @@ func (a *Agent) RunRouteSync(ctx context.Context, adapter adapters.GatewayAdapte
 		log.Printf("route-sync: fetch error: %v", err)
 		return
 	}
+	if _, ok := adapter.(*adapters.KongAdapter); ok && gatewayID != "" {
+		// The control plane filters by name, which can match another gateway, and
+		// refuses the acks for its routes. A route without a gateway is kept: an
+		// older control plane does not send it.
+		routes = slices.DeleteFunc(routes, func(r adapters.Route) bool {
+			return r.GatewayInstanceID != "" && r.GatewayInstanceID != gatewayID
+		})
+	}
 	routes = append(routes, removals...)
 
 	if len(routes) == 0 {
@@ -144,6 +153,9 @@ func (a *Agent) fetchRemovals(ctx context.Context, gatewayID string) ([]adapters
 // The route table does not list every deployment, such as those in error. Without
 // a newer publication, the removal must therefore still be pending.
 //
+// Only a publication on the same gateway counts: once the gateway is known, a route
+// that names another one, or none, does not replace anything.
+//
 // The errors are acknowledged and logged: they do not quote any response.
 func (a *Agent) reconcileRemoval(ctx context.Context, catalogID string, removal adapters.Route) ([]adapters.Route, error) {
 	if catalogID == "" || removal.APICatalogID != catalogID {
@@ -158,8 +170,12 @@ func (a *Agent) reconcileRemoval(ctx context.Context, catalogID string, removal 
 	if err != nil {
 		return nil, errors.New("the current routes could not be read")
 	}
+	gatewayID := cmp.Or(removal.GatewayInstanceID, a.GatewayID())
 	batch := []adapters.Route{removal}
 	for _, route := range current {
+		if gatewayID != "" && route.GatewayInstanceID != gatewayID {
+			continue
+		}
 		if route.ID == catalogID && adapters.Replaces(route, removal) {
 			batch = append(batch, route)
 		}

@@ -173,7 +173,7 @@ plugins:
 )
 
 func liveOrders(deploymentID string, generation int, backend string) string {
-	return fmt.Sprintf(`[{"id":"cat-1","deployment_id":%q,"name":"orders","path_prefix":"/apis/orders","backend_url":%q,"activated":true,"generation":%d}]`,
+	return fmt.Sprintf(`[{"id":"cat-1","deployment_id":%q,"gateway_instance_id":"own","name":"orders","path_prefix":"/apis/orders","backend_url":%q,"activated":true,"generation":%d}]`,
 		deploymentID, backend, generation)
 }
 
@@ -322,6 +322,79 @@ func TestRegressionKongSupersededRemovalFollowsPublication(t *testing.T) {
 			}
 			if !strings.Contains(f.kongConfig, "key-auth") {
 				t.Errorf("the plugins should stay: %s", f.kongConfig)
+			}
+		})
+	}
+}
+
+func TestRegressionKongUndeployOnlyCountsPublicationsOfItsGateway(t *testing.T) {
+	const eventWithoutGateway = `{"deployment_id":"dep-1",` + deletingDeployment + `}`
+	for name, tc := range map[string]struct {
+		event, gateway string // gateway: the field of the live route, as JSON
+		kept           bool
+	}{
+		"same gateway":                          {undeployEvent, `"gateway_instance_id":"own",`, true},
+		"other gateway":                         {undeployEvent, `"gateway_instance_id":"other",`, false},
+		"no gateway on the route":               {undeployEvent, ``, false},
+		"no gateway in the event, same gateway": {eventWithoutGateway, `"gateway_instance_id":"own",`, true},
+		"no gateway in the event, other one":    {eventWithoutGateway, `"gateway_instance_id":"other",`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newKongFixture(t, publishedKongConfig+orderPlugins)
+			f.routes = strings.Replace(liveOrders("dep-9", 1, "http://new.internal"), `"gateway_instance_id":"own",`, tc.gateway, 1)
+			f.event(tc.event)
+			if kept := strings.Contains(f.kongConfig, "stoa-orders-route"); kept != tc.kept {
+				t.Errorf("route kept: got %t, want %t: %s", kept, tc.kept, f.kongConfig)
+			}
+			if !tc.kept && strings.Contains(f.kongConfig, "new.internal") {
+				t.Errorf("the route of another gateway was published: %s", f.kongConfig)
+			}
+			if got := f.ack("dep-1").Status; got != "removed" {
+				t.Errorf("removal: got %q, want removed", got)
+			}
+		})
+	}
+}
+
+// Neither the event nor the agent names a gateway: nothing to compare with.
+func TestReconcileRemovalWithoutKnownGateway(t *testing.T) {
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/routes") {
+			_, _ = io.WriteString(w, liveOrders("dep-9", 1, "http://new.internal"))
+			return
+		}
+		_, _ = io.WriteString(w, noPendingRemoval)
+	}))
+	defer cp.Close()
+	removal := adapters.Route{APICatalogID: "cat-1", DeploymentID: "dep-1", Generation: 2, Removing: true}
+	batch, err := New(Config{ControlPlaneURL: cp.URL}).reconcileRemoval(context.Background(), "cat-1", removal)
+	if err != nil || len(batch) != 2 {
+		t.Errorf("the publication should count: %+v, %v", batch, err)
+	}
+}
+
+func TestRegressionKongPollingIgnoresRoutesOfAnotherGateway(t *testing.T) {
+	for name, tc := range map[string]struct {
+		gateway   string
+		published bool
+	}{
+		"same gateway":  {`"gateway_instance_id":"own",`, true},
+		"other gateway": {`"gateway_instance_id":"other",`, false},
+		// From a control plane that does not send the field.
+		"no gateway": {``, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newKongFixture(t, publishedKongConfig)
+			f.routes = strings.Replace(liveOrders("dep-9", 1, "http://new.internal"), `"gateway_instance_id":"own",`, tc.gateway, 1)
+			f.poll()
+			if got := strings.Contains(f.kongConfig, "new.internal"); got != tc.published {
+				t.Errorf("published: got %t, want %t: %s", got, tc.published, f.kongConfig)
+			}
+			if got := f.ack("dep-9").Status == "applied"; got != tc.published {
+				t.Errorf("acknowledged: got %t, want %t: %+v", got, tc.published, f.acks)
+			}
+			if f.ack("dep-1").Status != "removed" {
+				t.Errorf("the removal should be done: %+v", f.acks)
 			}
 		})
 	}

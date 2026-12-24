@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/stoa-platform/stoa-go/pkg/types"
 )
 
@@ -168,12 +170,43 @@ func (s *Service) Get(name string) (*types.API, error) {
 	return &result, nil
 }
 
+// checkOpenAPISpec applies the rules of the control plane for a new API.
+func checkOpenAPISpec(text string) error {
+	if text == "" {
+		return nil
+	}
+	var spec map[string]any
+	var err error
+	if strings.HasPrefix(strings.TrimSpace(text), "{") {
+		err = json.Unmarshal([]byte(text), &spec)
+	} else {
+		err = yaml.Unmarshal([]byte(text), &spec)
+	}
+	if err != nil || spec == nil {
+		return fmt.Errorf("the OpenAPI specification is not a JSON or YAML object")
+	}
+	version, ok := spec["openapi"]
+	if !ok {
+		version = spec["swagger"]
+	}
+	if text := fmt.Sprint(version); !strings.HasPrefix(text, "3.") && !strings.HasPrefix(text, "2.") {
+		return fmt.Errorf("the OpenAPI specification has no supported version (2.x or 3.x)")
+	}
+	return nil
+}
+
 // CreateOrUpdate creates or updates an API from a resource definition.
 // Tenant is taken from resource.metadata.namespace first, then the client
 // context.
 func (s *Service) CreateOrUpdate(resource *types.Resource) error {
 	payload, err := buildAPIPayload(resource)
 	if err != nil {
+		return fmt.Errorf("invalid API spec: %w", err)
+	}
+
+	// The API only checks the specification when it creates an API: an update
+	// with one that cannot be read would erase the current one.
+	if err := checkOpenAPISpec(payload.OpenAPISpec); err != nil {
 		return fmt.Errorf("invalid API spec: %w", err)
 	}
 

@@ -102,6 +102,7 @@
     "title": "Dashboard",
     "welcome": "Welcome to STOA Control Plane",
     "hello": "Hello, {{name}}!",
+    "metricsUnavailable": "Metrics unavailable: no data received from Prometheus.",
     "quickActions": {
       "apis": "APIs",
       "apisDesc": "Manage API definitions and deployments",
@@ -159,6 +160,7 @@
     "connected": "Connected",
     "disconnected": "Disconnected",
     "unknown": "Unknown",
+    "unavailable": "Unavailable",
     "active": "Active",
     "suspended": "Suspended",
     "pending": "Pending",

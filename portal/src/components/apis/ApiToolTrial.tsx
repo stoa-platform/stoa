@@ -5,44 +5,58 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { config } from '../../config';
+import {
+  usePortalEnvironment,
+  type PortalEnvironmentConfig,
+} from '../../contexts/EnvironmentContext';
 import { toolsService } from '../../services/tools';
 import type { API, MCPTool } from '../../types';
 import { SandboxConfirmationModal } from '../testing';
 import { TryItForm } from '../tools/TryItForm';
 
-/** Name of the operation, for the tools the gateway names `{tenant}:{api}:{operation}` */
+/**
+ * Name of the operation, for the tools the gateway names `{tenant}:{api}:{operation}`.
+ * It also has tools named after the API id only. They are left out: ids are unique per tenant,
+ * and such a tool does not say which tenant it calls.
+ */
 const operationOf = (tool: MCPTool, api: API): string | undefined => {
   const prefix = `${api.tenantId}:${api.id}:`;
-  return tool.name.startsWith(prefix) ? tool.name.slice(prefix.length) : undefined;
+  return tool.name.startsWith(prefix) ? tool.name.slice(prefix.length) || undefined : undefined;
 };
 
-/** The gateway gives an API either one tool per operation, or a single tool named after its id. */
-const isToolOf = (tool: MCPTool, api: API): boolean => {
-  if (tool.tenant_id && tool.tenant_id !== api.tenantId) return false;
-  if (operationOf(tool, api)) return true;
-  // Ids are unique per tenant only: the title tells apart the APIs that share one
-  const title = tool.annotations?.title;
-  return tool.name === api.id && (!title || title === api.name || title === api.id);
-};
-
-/** Tries the MCP tools of an API, from its detail page. */
 export function ApiToolTrial({ api }: { api: API }) {
+  const { activeConfig, loading, error } = usePortalEnvironment();
+  if (loading) return <Loading />;
+  // The portal calls the gateway of its own environment, whatever the one on display
+  if (error || !activeConfig?.is_current) {
+    return (
+      <p className="p-6 text-sm text-neutral-600 dark:text-neutral-400">
+        Tools can only be tried in the environment of this portal.
+      </p>
+    );
+  }
+  // One trial per environment: neither the tools nor the confirmation carry over
+  return <Trial key={activeConfig.name} api={api} environment={activeConfig} />;
+}
+
+function Loading() {
+  return (
+    <div role="status" aria-label="Loading tools" className="flex justify-center py-12">
+      <Loader2 className="h-6 w-6 animate-spin text-primary-600" />
+    </div>
+  );
+}
+
+function Trial({ api, environment }: { api: API; environment: PortalEnvironmentConfig }) {
   const [selected, setSelected] = useState('');
   const [confirming, setConfirming] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const { data, isPending, isError, refetch } = useQuery({
-    queryKey: ['api-tools', api.tenantId, api.id],
-    queryFn: async () => (await toolsService.listTools()).tools.filter((t) => isToolOf(t, api)),
+    queryKey: [environment.name, 'api-tools', api.tenantId, api.id],
+    queryFn: async () => (await toolsService.listTools()).tools.filter((t) => operationOf(t, api)),
   });
 
-  if (isPending) {
-    return (
-      <div role="status" className="flex justify-center py-12">
-        <Loader2 className="h-6 w-6 animate-spin text-primary-600" />
-        <span className="sr-only">Loading tools...</span>
-      </div>
-    );
-  }
+  if (isPending) return <Loading />;
   if (isError) {
     return (
       <div role="alert" className="p-6 text-sm text-red-700 dark:text-red-400">
@@ -58,12 +72,12 @@ export function ApiToolTrial({ api }: { api: API }) {
   if (!tool) {
     return (
       <p className="p-6 text-sm text-neutral-600 dark:text-neutral-400">
-        No tool is available to you for this API.
+        No tool of this API is available to you. The gateway must publish one tool per operation.
       </p>
     );
   }
 
-  const isProduction = config.portalMode === 'production';
+  const isProduction = config.portalMode === 'production' || environment.name === 'prod';
   if (isProduction && config.testing.requireSandboxConfirmation && !confirmed) {
     return (
       <div className="space-y-4 p-6 text-sm text-neutral-700 dark:text-neutral-300">
@@ -79,7 +93,7 @@ export function ApiToolTrial({ api }: { api: API }) {
           isOpen={confirming}
           onClose={() => setConfirming(false)}
           onConfirm={() => setConfirmed(true)}
-          environmentName="Production"
+          environmentName={environment.label}
         />
       </div>
     );
@@ -97,7 +111,7 @@ export function ApiToolTrial({ api }: { api: API }) {
           >
             {data.map((t) => (
               <option key={t.name} value={t.name}>
-                {operationOf(t, api) ?? t.name}
+                {operationOf(t, api)}
               </option>
             ))}
           </select>

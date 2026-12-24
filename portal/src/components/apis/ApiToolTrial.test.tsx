@@ -1,9 +1,9 @@
 // Copyright 2026 STOA Platform Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../../config';
 import { mockAPI, renderWithProviders } from '../../test/helpers';
 import { server } from '../../test/mocks/server';
@@ -14,18 +14,21 @@ const inputSchema = { type: 'object', properties: { id: { type: 'string' } } };
 const tool = (name: string, extra = {}) => ({ name, description: name, inputSchema, ...extra });
 const list = (tools: unknown) =>
   server.use(http.get('*/mcp/v1/tools', () => HttpResponse.json(tools as never)));
-const mode = { portal: config.portalMode, confirm: config.testing.requireSandboxConfirmation };
+
+const dev = { name: 'dev', label: 'Development', is_current: true };
+const environment = vi.fn();
+vi.mock('../../contexts/EnvironmentContext', () => ({
+  usePortalEnvironment: () => environment(),
+}));
 
 describe('ApiToolTrial', () => {
   beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
   beforeEach(() => {
     config.portalMode = 'non-production';
+    config.testing.requireSandboxConfirmation = true;
+    environment.mockReturnValue({ activeConfig: dev });
   });
-  afterEach(() => {
-    server.resetHandlers();
-    config.portalMode = mode.portal;
-    config.testing.requireSandboxConfirmation = mode.confirm;
-  });
+  afterEach(() => server.resetHandlers());
   afterAll(() => server.close());
 
   it('offers only the tools of this API and invokes the selected one', async () => {
@@ -58,21 +61,23 @@ describe('ApiToolTrial', () => {
     expect(body).toEqual({ tool: 'acme:payments:refund', arguments: { id: '42' } });
   });
 
-  it('finds the single tool of an API that is not split by operation', async () => {
-    list([tool('payments', { annotations: { title: 'Payments' } })]);
-    renderWithProviders(<ApiToolTrial api={api} />);
+  it.each([{}, { annotations: { title: 'Payments' } }, { tenant_id: 'acme' }])(
+    'leaves out a tool that does not name its tenant: %j',
+    async (extra) => {
+      list([tool('payments', extra)]);
+      renderWithProviders(<ApiToolTrial api={api} />);
 
-    expect(await screen.findByRole('region', { name: 'Try payments' })).toBeInTheDocument();
-  });
+      expect(await screen.findByText(/No tool of this API is available/)).toBeInTheDocument();
+    }
+  );
 
   it.each([
-    ['another title', { annotations: { title: 'Payments of someone else' } }],
-    ['another tenant', { tenant_id: 'other' }],
-  ])('ignores a tool with the same name but %s', async (_case, extra) => {
-    list([tool('payments', extra)]);
-    renderWithProviders(<ApiToolTrial api={api} />);
-
-    expect(await screen.findByText(/No tool is available to you/)).toBeInTheDocument();
+    { activeConfig: { ...dev, is_current: false } },
+    { activeConfig: dev, error: 'HTTP 503' },
+  ])('calls no gateway unless its environment is on display: %j', (state) => {
+    environment.mockReturnValue(state);
+    renderWithProviders(<ApiToolTrial api={api} />); // a request would fail the test
+    expect(screen.getByText(/only be tried in the environment of this/)).toBeInTheDocument();
   });
 
   it('reports a load failure and retries', async () => {
@@ -85,17 +90,22 @@ describe('ApiToolTrial', () => {
     expect(await screen.findByRole('button', { name: 'Invoke Tool' })).toBeEnabled();
   });
 
-  it('shows the form on production only after an explicit confirmation', async () => {
-    config.portalMode = 'production';
-    config.testing.requireSandboxConfirmation = true;
+  it('asks again before production calls after a change of environment', async () => {
+    const prod = { name: 'prod', label: 'Production', is_current: true };
+    environment.mockReturnValue({ activeConfig: prod });
     list([tool('acme:payments:get_payment')]);
-    renderWithProviders(<ApiToolTrial api={api} />);
+    const { rerender } = renderWithProviders(<ApiToolTrial api={api} />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Test on production' }));
     expect(screen.queryByRole('button', { name: 'Invoke Tool' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(screen.getByRole('button', { name: /I Understand/ }));
+    expect(await screen.findByRole('button', { name: 'Invoke Tool' })).toBeEnabled();
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Invoke Tool' })).toBeEnabled());
+    environment.mockReturnValue({ activeConfig: { ...dev, is_current: false } });
+    rerender(<ApiToolTrial api={api} />);
+    environment.mockReturnValue({ activeConfig: prod });
+    rerender(<ApiToolTrial api={api} />);
+    expect(await screen.findByRole('button', { name: 'Test on production' })).toBeInTheDocument();
   });
 });

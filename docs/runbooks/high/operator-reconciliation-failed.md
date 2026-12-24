@@ -83,7 +83,10 @@ kubectl get events -n stoa-system --sort-by='.lastTimestamp' | grep -i operator 
 
 ### Case 1: Control Plane API Auth Failure
 
-The operator authenticates to the CP API using `X-Operator-Key` header.
+The operator authenticates to the CP API using `X-Operator-Key` header. The
+CP API accepts the keys listed in its `OPERATOR_API_KEYS` variable; a key from
+`GATEWAY_API_KEYS` is answered with `401`, and an empty `OPERATOR_API_KEYS`
+disables the header.
 
 ```bash
 # 1. Check for the configured key without printing it.

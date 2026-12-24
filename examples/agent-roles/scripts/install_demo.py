@@ -123,18 +123,9 @@ def _private_workspace() -> Iterator[Path]:
                 raise InstallDemoError("Failed to clean up temporary workspace.") from exc
 
 
-def _resolve_stoactl_src(*, allow_split_fallback: bool = False) -> Path:
+def _resolve_stoactl_src() -> Path:
     raw = os.environ.get("STOA_POC_STOACTL_SRC", "")
     if not raw:
-        if allow_split_fallback:
-            repo = ROOT.parent.parent
-            for candidate in (
-                repo.parent / "stoa-v2" / "cli",
-                Path.home() / "hlfh-repos" / "stoa-v2-wt" / repo.name / "cli",
-            ):
-                resolved = candidate.resolve()
-                if resolved.is_dir() and (resolved / "go.mod").is_file():
-                    return resolved
         raise InstallDemoError("STOA_POC_STOACTL_SRC must be set to an existing CLI module directory.")
     src = Path(raw).resolve()
     if not src.is_dir() or not (src / "go.mod").is_file():
@@ -495,7 +486,7 @@ def main(argv: list[str] | None = None) -> int:
     story_split = bool(args.split)
     live_inference = not args.verify_local and not args.load_provider_keys and not args.story
 
-    src_dir = _resolve_stoactl_src(allow_split_fallback=story_split)
+    src_dir = _resolve_stoactl_src()
     t0 = time.monotonic()
     cmd_count = 0
 

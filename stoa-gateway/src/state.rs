@@ -189,11 +189,12 @@ pub(crate) fn http_client_builders(
 ) -> HttpClientBuilders {
     let pooled = |builder: reqwest::ClientBuilder| {
         builder
+            .redirect(reqwest::redirect::Policy::none())
             .pool_max_idle_per_host(20)
             .timeout(Duration::from_secs(15))
     };
     HttpClientBuilders {
-        http_client: pooled(reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())),
+        http_client: pooled(reqwest::Client::builder()),
         upstream_http_client: pooled(tls.builder()),
     }
 }

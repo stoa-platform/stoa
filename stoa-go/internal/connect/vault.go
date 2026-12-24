@@ -2,8 +2,11 @@ package connect
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 
 	vault "github.com/hashicorp/vault/api"
@@ -143,28 +146,53 @@ func (vc *VaultClient) ReadCredentials(ctx context.Context, tenantID string) ([]
 	return creds, nil
 }
 
+// tokenRenewThreshold is the remaining TTL, in seconds, below which the token
+// is renewed.
+const tokenRenewThreshold = 300
+
 // TokenTTL returns the remaining TTL of the current token in seconds.
-// Returns 0 if the token lookup fails (e.g., expired).
+// Returns 0 if the token lookup fails (e.g., expired) or if it never expires.
 func (vc *VaultClient) TokenTTL(ctx context.Context) int {
+	ttl, _ := vc.lookupTTL(ctx)
+	return ttl
+}
+
+func (vc *VaultClient) lookupTTL(ctx context.Context) (int, error) {
 	secret, err := vc.client.Auth().Token().LookupSelfWithContext(ctx)
 	if err != nil {
-		return 0
+		return 0, err
 	}
 	if secret == nil || secret.Data == nil {
-		return 0
+		return 0, nil
 	}
-	ttl, ok := secret.Data["ttl"]
-	if !ok {
-		return 0
-	}
-	// Vault returns ttl as json.Number
-	switch v := ttl.(type) {
+	switch v := secret.Data["ttl"].(type) {
+	case json.Number: // what the Vault SDK decodes numbers to
+		ttl, err := v.Int64()
+		return int(ttl), err
 	case float64:
-		return int(v)
+		return int(v), nil
 	case int:
-		return v
+		return v, nil
 	}
-	return 0
+	return 0, nil
+}
+
+// KeepTokenAlive renews a token that is about to expire, and logs in again with
+// AppRole once Vault refuses it: past its max TTL, a token cannot be renewed.
+func (vc *VaultClient) KeepTokenAlive(ctx context.Context) error {
+	ttl, err := vc.lookupTTL(ctx)
+	var refused *vault.ResponseError
+	if errors.As(err, &refused) && refused.StatusCode == http.StatusForbidden {
+		if vc.cfg.RoleID == "" {
+			return fmt.Errorf("vault token expired or revoked: %w", err)
+		}
+		log.Println("vault: token refused, re-authenticating via AppRole")
+		return vc.loginAppRole(ctx)
+	}
+	if ttl > 0 && ttl < tokenRenewThreshold {
+		return vc.RenewToken(ctx)
+	}
+	return nil
 }
 
 // RenewToken attempts to renew the current Vault token.

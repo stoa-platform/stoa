@@ -339,16 +339,44 @@ pub(crate) fn record_tool_result(breaker: &CircuitBreaker, result: &Result<ToolR
     }
 }
 
-/// Registry of available tools with per-tenant staleness tracking (CAB-1317)
-/// and alias support for migration (CAB-606).
-pub struct ToolRegistry {
-    tools: RwLock<HashMap<String, Arc<dyn Tool>>>,
-    /// Tracks when tools were last loaded for each tenant (CAB-1317 Phase 2).
-    tenant_loaded_at: RwLock<HashMap<String, std::time::Instant>>,
+/// The contract belongs to the current registration. Replacing a tool drops
+/// the previous contract's claim to its name.
+struct RegisteredTool {
+    tool: Arc<dyn Tool>,
+    contract: Option<String>,
+}
+
+/// Tools and aliases share one lock, so a lookup never sees one without the other.
+#[derive(Default)]
+struct RegistryState {
+    tools: HashMap<String, RegisteredTool>,
     /// Old name → new name mapping for migrated tools (CAB-606).
     /// When a client calls a tool by its old name, the alias resolves to the
     /// canonical name and a deprecation warning is logged.
-    aliases: RwLock<HashMap<String, String>>,
+    aliases: HashMap<String, String>,
+}
+
+impl RegistryState {
+    fn insert(&mut self, tool: Arc<dyn Tool>, contract: Option<String>) {
+        let name = tool.name().to_owned();
+        self.tools.insert(name, RegisteredTool { tool, contract });
+    }
+
+    fn remove_contract(&mut self, tenant: &str, contract: &str) -> usize {
+        let before = self.tools.len();
+        self.tools.retain(|_, entry| {
+            entry.contract.as_deref() != Some(contract) || entry.tool.tenant_id() != Some(tenant)
+        });
+        before - self.tools.len()
+    }
+}
+
+/// Registry of available tools with per-tenant staleness tracking (CAB-1317)
+/// and alias support for migration (CAB-606).
+pub struct ToolRegistry {
+    state: RwLock<RegistryState>,
+    /// Tracks when tools were last loaded for each tenant (CAB-1317 Phase 2).
+    tenant_loaded_at: RwLock<HashMap<String, std::time::Instant>>,
     /// Guards against thundering herd: tracks which tenants have a background
     /// refresh in flight. Only one refresh per tenant at a time (CAB-1558).
     tenant_refreshing: RwLock<std::collections::HashSet<String>>,
@@ -357,9 +385,8 @@ pub struct ToolRegistry {
 impl ToolRegistry {
     pub fn new() -> Self {
         Self {
-            tools: RwLock::new(HashMap::new()),
+            state: RwLock::default(),
             tenant_loaded_at: RwLock::new(HashMap::new()),
-            aliases: RwLock::new(HashMap::new()),
             tenant_refreshing: RwLock::new(std::collections::HashSet::new()),
         }
     }
@@ -369,22 +396,59 @@ impl ToolRegistry {
     /// Invalid tools are logged with a warning and silently dropped.
     /// Use [`try_register`] if you need the validation errors.
     pub fn register(&self, tool: Arc<dyn Tool>) {
-        if let Err(e) = validation::validate_tool(tool.as_ref()) {
+        if let Err(e) = self.try_register(tool) {
             tracing::warn!(tool = %e.tool_name, errors = %e, "Rejecting invalid tool");
-            return;
         }
-        let name = tool.name().to_string();
-        tracing::info!(tool = %name, action = ?tool.required_action(), "Registering MCP tool");
-        self.tools.write().insert(name, tool);
     }
 
     /// Register a tool, returning validation errors if the definition is malformed (CAB-1551).
     pub fn try_register(&self, tool: Arc<dyn Tool>) -> Result<(), validation::ValidationErrors> {
         validation::validate_tool(tool.as_ref())?;
-        let name = tool.name().to_string();
-        tracing::info!(tool = %name, action = ?tool.required_action(), "Registering MCP tool");
-        self.tools.write().insert(name, tool);
+        tracing::info!(tool = %tool.name(), action = ?tool.required_action(), "Registering MCP tool");
+        self.state.write().insert(tool, None);
         Ok(())
+    }
+
+    /// Discovery only fills vacant names, including during concurrent refreshes.
+    /// Returns whether the tool was added.
+    pub(super) fn register_if_absent(&self, tool: Arc<dyn Tool>) -> bool {
+        if let Err(e) = validation::validate_tool(tool.as_ref()) {
+            tracing::warn!(tool = %e.tool_name, errors = %e, "Rejecting discovered MCP tool");
+            return false;
+        }
+        let name = tool.name().to_owned();
+        let mut state = self.state.write();
+        if state.tools.contains_key(&name) || state.aliases.contains_key(&name) {
+            return false;
+        }
+        state.insert(tool, None);
+        drop(state);
+        tracing::info!(tool = %name, "Registered discovered MCP tool");
+        true
+    }
+
+    /// Replace every tool of a contract, or change nothing if one of them is invalid.
+    pub(crate) fn replace_contract_tools(
+        &self,
+        tenant: &str,
+        contract: &str,
+        tools: Vec<Arc<dyn Tool>>,
+    ) -> Result<(), validation::ValidationErrors> {
+        for tool in &tools {
+            validation::validate_tool(tool.as_ref())?;
+        }
+        // No fallible work after this point. Readers see either complete version.
+        let mut state = self.state.write();
+        state.remove_contract(tenant, contract);
+        for tool in tools {
+            state.insert(tool, Some(contract.to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Remove the tools a contract still holds and return how many were removed.
+    pub(crate) fn remove_contract_tools(&self, tenant: &str, contract: &str) -> usize {
+        self.state.write().remove_contract(tenant, contract)
     }
 
     /// Register an alias from an old tool name to a new canonical name (CAB-606).
@@ -397,32 +461,25 @@ impl ToolRegistry {
             new_name = %new_name,
             "Registering tool alias (migration)"
         );
-        self.aliases
+        self.state
             .write()
+            .aliases
             .insert(old_name.to_string(), new_name.to_string());
     }
 
     /// Get a tool by name, checking aliases if the direct lookup misses (CAB-606).
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        // Direct lookup first
-        let tools = self.tools.read();
-        if let Some(tool) = tools.get(name) {
-            return Some(tool.clone());
+        let state = self.state.read();
+        if let Some(entry) = state.tools.get(name) {
+            return Some(entry.tool.clone());
         }
-        drop(tools);
-
-        // Check aliases
-        let aliases = self.aliases.read();
-        if let Some(canonical) = aliases.get(name) {
-            tracing::warn!(
-                old_name = %name,
-                new_name = %canonical,
-                "Tool called by deprecated name — use the new name instead"
-            );
-            let tools = self.tools.read();
-            return tools.get(canonical).cloned();
-        }
-        None
+        let canonical = state.aliases.get(name)?;
+        tracing::warn!(
+            old_name = %name,
+            new_name = %canonical,
+            "Tool called by deprecated name — use the new name instead"
+        );
+        state.tools.get(canonical).map(|entry| entry.tool.clone())
     }
 
     /// Resolve aliases first, then keep only tools shared by every tenant.
@@ -444,25 +501,21 @@ impl ToolRegistry {
     ///
     /// When `tenant_id` is None, returns all tools.
     pub fn list(&self, tenant_id: Option<&str>) -> Vec<ToolDefinition> {
-        self.tools
-            .read()
-            .values()
-            .map(|t| t.definition())
-            .filter(|def| match tenant_id {
-                None => true, // No filter: return all
-                Some(tid) => match &def.tenant_id {
-                    None => true,        // Global tool: visible to all
-                    Some(t) => t == tid, // Tenant tool: must match
-                },
-            })
+        // A composed tool reads this registry to build its definition.
+        // Release the lock before calling definition().
+        self.list_tools(tenant_id)
+            .into_iter()
+            .map(|tool| tool.definition())
             .collect()
     }
 
     /// Snapshot the tools visible to a tenant so callers can inspect their execution policies.
     pub(super) fn list_tools(&self, tenant_id: Option<&str>) -> Vec<Arc<dyn Tool>> {
-        self.tools
+        self.state
             .read()
+            .tools
             .values()
+            .map(|entry| &entry.tool)
             .filter(|tool| {
                 tenant_id.is_none_or(|tenant| tool.tenant_id().is_none_or(|owner| owner == tenant))
             })
@@ -472,14 +525,14 @@ impl ToolRegistry {
 
     /// Get tool count
     pub fn count(&self) -> usize {
-        self.tools.read().len()
+        self.state.read().tools.len()
     }
 
     /// Unregister a tool by name (Phase 7: K8s CRD support)
     ///
     /// Returns true if the tool was found and removed, false otherwise.
     pub fn unregister(&self, name: &str) -> bool {
-        let removed = self.tools.write().remove(name).is_some();
+        let removed = self.state.write().tools.remove(name).is_some();
         if removed {
             tracing::info!(tool = %name, "MCP tool unregistered");
         }
@@ -488,17 +541,17 @@ impl ToolRegistry {
 
     /// Check if a tool exists
     pub fn exists(&self, name: &str) -> bool {
-        self.tools.read().contains_key(name)
+        self.state.read().tools.contains_key(name)
     }
 
     /// Get all tool names
     pub fn names(&self) -> Vec<String> {
-        self.tools.read().keys().cloned().collect()
+        self.state.read().tools.keys().cloned().collect()
     }
 
     /// Get alias count (CAB-606)
     pub fn alias_count(&self) -> usize {
-        self.aliases.read().len()
+        self.state.read().aliases.len()
     }
 
     // === Staleness tracking (CAB-1317 Phase 2) ===
@@ -545,16 +598,6 @@ impl ToolRegistry {
             .read()
             .get(tenant_id)
             .map(|instant| instant.elapsed())
-    }
-
-    /// Remove all tools whose name starts with a given prefix.
-    /// Used by MCP protocol binder to remove contract-generated tools.
-    /// Returns the number of tools removed.
-    pub fn remove_by_prefix(&self, prefix: &str) -> usize {
-        let mut tools = self.tools.write();
-        let before = tools.len();
-        tools.retain(|name, _| !name.starts_with(prefix));
-        before - tools.len()
     }
 }
 
@@ -690,6 +733,41 @@ mod tests {
     use serde_json::json;
     use wiremock::matchers::{body_json, method, path};
     use wiremock::{Mock, MockBuilder, MockServer, Request, ResponseTemplate};
+
+    /// Building the definition writes to the registry, so a held lock would deadlock.
+    struct RegistryBackedTool(Arc<ToolRegistry>);
+
+    #[async_trait]
+    impl Tool for RegistryBackedTool {
+        fn name(&self) -> &str {
+            "registry_backed"
+        }
+        fn description(&self) -> &str {
+            "Test tool"
+        }
+        fn input_schema(&self) -> ToolSchema {
+            dynamic_tool::schema_from_value(&json!({}))
+        }
+        fn required_action(&self) -> Action {
+            self.0.register_alias("old_name", self.name());
+            Action::Read
+        }
+        async fn execute(&self, _: Value, _: &ToolContext) -> Result<ToolResult, ToolError> {
+            Ok(ToolResult::text("ok"))
+        }
+    }
+
+    #[test]
+    fn regression_list_releases_the_lock_before_building_definitions() {
+        let registry = Arc::new(ToolRegistry::new());
+        registry.register(Arc::new(RegistryBackedTool(registry.clone())));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = registry.clone();
+        std::thread::spawn(move || tx.send(reader.list(Some("tenant-a")).len()));
+        let listed = rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(listed.expect("list() deadlocked"), 1);
+        assert!(registry.get("old_name").is_some());
+    }
 
     fn create_api_args() -> Value {
         json!({"name": "billing", "version": "v1", "openapi_spec": "{}"})

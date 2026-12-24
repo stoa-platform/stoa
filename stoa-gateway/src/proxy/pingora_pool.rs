@@ -7,6 +7,10 @@
 //!
 //! Feature-gated: `#[cfg(feature = "pingora")]`
 //!
+//! Plain `http://` upstreams only. `pingora-core` is built without a TLS backend, and
+//! its placeholder TLS stream discards every write. The dynamic proxy sends `https://`
+//! upstreams through reqwest.
+//!
 //! # Usage
 //!
 //! ```rust,ignore

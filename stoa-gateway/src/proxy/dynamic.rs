@@ -662,12 +662,13 @@ async fn proxy_route(
 
     // Pingora path: use shared connection pool when available (CAB-1849).
     // Falls back to reqwest when pingora feature is disabled or pool is absent.
+    // The pool has no TLS backend: only reqwest can reach and verify `https://` upstreams.
     #[cfg(feature = "pingora")]
-    let mut response = if let Some(pool) = state
-        .pingora_pool
-        .as_ref()
-        .filter(|_| pinned.is_none() && state.config.upstream_ca_cert.is_none())
-    {
+    let mut response = if let Some(pool) = state.pingora_pool.as_ref().filter(|_| {
+        target_url.starts_with("http://")
+            && pinned.is_none()
+            && state.config.upstream_ca_cert.is_none()
+    }) {
         forward_request_pingora(
             pool,
             request,
@@ -1904,6 +1905,59 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::FOUND);
         assert!(other.received_requests().await.unwrap().is_empty());
+    }
+
+    /// POST is never retried, so its response shows which client was used first.
+    /// An untrusted certificate must stop the exchange before the request is sent.
+    #[tokio::test]
+    async fn regression_https_upstream_receives_post_over_verified_tls() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_rustls::rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+        use tokio_rustls::{rustls::ServerConfig, TlsAcceptor};
+
+        // Self-signed for 127.0.0.1 with the test signing key, so it is its own root.
+        const CERT: &str = "tests/fixtures/upstream-loopback.crt";
+        let key = crate::auth::jwt::tests::test_signing_pem();
+        let config = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_file(CERT).unwrap()],
+                PrivateKeyDer::from_pem_slice(key.as_bytes()).unwrap(),
+            )
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+
+        for (root, status) in [(Some(CERT), 200), (None, 502)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("https://{}", listener.local_addr().unwrap());
+            let mut state = state_allowing(origin.clone());
+            // Set the root on the clients only: `upstream_ca_cert` would bypass the pool.
+            let tls = super::super::upstream_tls::UpstreamTls::load(root).unwrap();
+            state.proxy_clients = Arc::new(ProxyClients::new(&tls));
+            let mut route = admin_ping_route(origin);
+            route.methods = vec!["POST".into()];
+            route.public = true;
+            let request = Request::post(route.path_prefix.as_str())
+                .header("content-length", 4)
+                .body(Body::from("ping"))
+                .unwrap();
+            state.route_registry.upsert(route);
+
+            let upstream = async {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut tls = acceptor.accept(tcp).await.ok()?;
+                let mut received = Vec::new();
+                while !received.ends_with(b"\r\n\r\nping") {
+                    assert!(tls.read_buf(&mut received).await.unwrap() > 0);
+                }
+                let reply = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
+                tls.write_all(reply).await.unwrap();
+                Some(received)
+            };
+            let (response, received) = tokio::join!(dynamic_proxy(State(state), request), upstream);
+            assert_eq!(response.status(), status, "trusted root: {root:?}");
+            assert_eq!(received.is_some(), root.is_some());
+        }
     }
 
     mod upstream_target {

@@ -42,6 +42,7 @@ changes are covered by the version sections below and by the per-component
 - The Keycloak login form now prompts for a username when the realm disables email login (CAB-3276).
 - The gateway now distributes round-robin requests evenly across healthy backends when it skips an unhealthy backend.
 - The gateway now bounds upstream requests sent through the Pingora connection pool, which the published image uses: 5 seconds to connect and 30 seconds in total, then HTTP 504. An unreachable backend used to hold a request for more than two minutes, and a silent one had no limit.
+- The gateway now reaches `https://` upstreams of its dynamic routes with its certificate-verifying client when it is built with Pingora, as the published image is. POST, PUT and PATCH requests to these upstreams used to fail with HTTP 502 without being sent. Routes published from a contract were not affected.
 - The Developer Portal now shows an alert when copying credentials fails after service account creation.
 - Aggressive token optimization now preserves both fields when a JSON object contains a long key and its short form, such as `properties` and `props`.
 - The gateway keeps enforcing the last valid OPA policy after a failed reload. Staging and production report ready only when policy enforcement is enabled and a policy is loaded.

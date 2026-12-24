@@ -63,6 +63,7 @@ type DiscoveredAPIPayload struct {
 
 // GatewayConfigResponse is the response from the config endpoint.
 // Envoy reconciles PendingDeployments, including explicit deletion tombstones.
+// Kong only takes the tombstones from it.
 type GatewayConfigResponse struct {
 	GatewayID          string              `json:"gateway_id"`
 	Name               string              `json:"name"`

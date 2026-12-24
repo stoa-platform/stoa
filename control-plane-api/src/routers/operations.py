@@ -60,7 +60,7 @@ async def _query_scalar(promql: str) -> float | None:
     try:
         return _extract_scalar(await prometheus_client.query(promql))
     except Exception as e:
-        logger.warning(f"Operations metric unavailable: {e}")
+        logger.warning("Operations metric unavailable (%s)", type(e).__name__)
         return None
 
 

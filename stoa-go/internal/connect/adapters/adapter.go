@@ -44,6 +44,9 @@ type Route struct {
 	Activated    bool            `json:"activated"`
 	Removing     bool            `json:"-"`                    // explicit CP deletion tombstone, distinct from an inactive route
 	Generation   int             `json:"generation,omitempty"` // CAB-1950: desired_generation from CP
+
+	// GatewayInstanceID is the gateway that the deployment targets.
+	GatewayInstanceID string `json:"gateway_instance_id,omitempty"`
 }
 
 // Credential represents a consumer credential fetched from Vault for injection.
@@ -53,6 +56,14 @@ type Credential struct {
 	AuthType   string `json:"auth_type"` // key-auth, oauth2, basic-auth
 	Key        string `json:"key"`
 	Secret     string `json:"secret,omitempty"`
+	TenantID   string `json:"-"` // tenant the credential was read for
+}
+
+// CredentialPruner is implemented by the adapters that can revoke credentials.
+type CredentialPruner interface {
+	// PruneCredentials removes what InjectCredentials created for the tenant
+	// and that is not in creds anymore. An empty list revokes everything.
+	PruneCredentials(ctx context.Context, adminURL, tenantID string, creds []Credential) error
 }
 
 // SyncResult carries the per-call outcome of GatewayAdapter.SyncRoutes.

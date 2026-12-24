@@ -49,6 +49,8 @@ os.environ["STOA_ENABLE_KAFKA_CONSUMERS"] = "false"
 os.environ.setdefault("GIT_PROVIDER", "gitlab")
 os.environ.setdefault("GITLAB_TOKEN", "test-token")
 os.environ.setdefault("GITLAB_PROJECT_ID", "1")
+# Same reason: production refuses to start while this one is unset.
+os.environ.setdefault("INTERNAL_AUDIT_HMAC_SECRET", "test-value")
 
 # Create mock services that will be patched into src.main
 _mock_kafka_service = MagicMock()

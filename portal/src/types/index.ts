@@ -36,6 +36,7 @@ export interface MCPTool {
   tags?: string[]; // Categories/tags for filtering
   tenant_id?: string; // Owning tenant
   inputSchema?: MCPInputSchema; // JSON Schema for tool arguments
+  annotations?: { title?: string }; // Hints given by the gateway
   // Legacy fields for backward compatibility
   id?: string;
   version?: string;

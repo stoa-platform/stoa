@@ -30,7 +30,7 @@ describe('regression/try it invocation', () => {
     invoke();
     fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
 
-    expect(await screen.findByText('Invocation cancelled.')).toBeInTheDocument();
+    expect(await screen.findByText(/You stopped waiting.*may still have run/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Invoke Tool' })).toBeEnabled();
   });
 
@@ -41,7 +41,9 @@ describe('regression/try it invocation', () => {
     invoke();
     await act(() => vi.advanceTimersByTimeAsync(30_000));
 
-    expect(screen.getByText('No response after 30 seconds.')).toBeInTheDocument();
+    expect(
+      screen.getByText(/No response after 30 seconds.*may still have run/)
+    ).toBeInTheDocument();
   });
 
   it('reports an unusable schema instead of crashing', async () => {

@@ -271,6 +271,12 @@ impl ToolPermissionService {
         self.trust.as_ref().and_then(|t| t.current()).is_none()
     }
 
+    /// Stable identity of `tenant_id`, from the last signed policy accepted for it.
+    pub(crate) fn tenant_uuid(&self, tenant_id: &str) -> Option<uuid::Uuid> {
+        let accepted = self.accepted_policies.read().ok()?;
+        accepted.get(tenant_id).map(|policy| policy.tenant_uuid)
+    }
+
     /// Check if a tool is allowed for a tenant.
     ///
     /// Requires an explicit allow in a complete fresh policy.

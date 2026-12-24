@@ -4685,28 +4685,70 @@
         "description": "Business dashboard metrics response.",
         "properties": {
           "active_tenants": {
-            "title": "Active Tenants",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Tenants"
           },
           "apdex_score": {
-            "title": "Apdex Score",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Apdex Score"
           },
           "new_tenants_30d": {
-            "title": "New Tenants 30D",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Tenants 30D"
           },
           "tenant_growth": {
-            "title": "Tenant Growth",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant Growth"
           },
           "total_calls": {
-            "title": "Total Calls",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Calls"
           },
           "total_tokens": {
-            "title": "Total Tokens",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Tokens"
           }
         },
         "required": [
@@ -20397,24 +20439,59 @@
         "description": "Operations dashboard metrics response.",
         "properties": {
           "active_alerts": {
-            "title": "Active Alerts",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Alerts"
           },
           "error_rate": {
-            "title": "Error Rate",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Rate"
           },
           "p95_latency_ms": {
-            "title": "P95 Latency Ms",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P95 Latency Ms"
           },
           "requests_per_minute": {
-            "title": "Requests Per Minute",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requests Per Minute"
           },
           "uptime": {
-            "title": "Uptime",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uptime"
           }
         },
         "required": [

@@ -38,11 +38,10 @@ const RETIRED_TOOL_NAMES: [&str; 6] = [
     POC_SECURITY_TOOL,
 ];
 
-/// Keep in sync with the control plane's UAC validator, even before startup discovery.
-fn is_reserved_tool_name(name: &str) -> bool {
-    has_native_implementation(name)
-        || name == "stoa_create_api"
-        || RETIRED_TOOL_NAMES.contains(&name)
+/// The whole prefix belongs to platform tools, so future names stay available.
+/// The Kafka bridge tools (`kafka/bridge.rs`) are platform tools without that prefix.
+pub(super) fn is_reserved_tool_name(name: &str) -> bool {
+    name.starts_with("stoa_") || matches!(name, "kafka_publish" | "kafka_subscribe")
 }
 
 /// Convert a remote tool definition into a ProxyTool and register it.

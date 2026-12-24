@@ -477,6 +477,7 @@ mod tests {
         let spool = crate::audit::AuditSpool::open(crate::audit::SpoolConfig {
             dir: path.clone(),
             capacity_bytes: 4096,
+            tenant_capacity_bytes: 4096,
             segment_bytes: 4096,
             high_water_pct: 80,
         })

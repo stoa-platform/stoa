@@ -2193,6 +2193,173 @@ async fn a_full_audit_queue_fails_readiness() {
     assert_eq!(body, "NOT READY: audit queue is above its high-water mark");
 }
 
+const AUDIT_EMIT: &str = "/v1/internal/audit/emit";
+
+async fn audited_fixture(change: impl FnOnce(&mut Config)) -> Fixture {
+    Fixture::new(|cfg| {
+        cfg.audit_emit_hmac_secret = Some("unit-test-key".into());
+        change(cfg);
+    })
+    .await
+}
+
+async fn audit_requests(fixture: &Fixture) -> Vec<Value> {
+    let requests = fixture.server.received_requests().await.unwrap();
+    let emitted = requests.iter().filter(|r| r.url.path() == AUDIT_EMIT);
+    emitted
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn denials_wait_for_the_control_plane_and_survive_a_restart() {
+    let fixture = audited_fixture(|_| {}).await;
+    let outage = Mock::given(path(AUDIT_EMIT)).respond_with(ResponseTemplate::new(503));
+    let outage = outage.mount_as_scoped(&fixture.server).await;
+    let token = fixture.token(json!({"sub": "00000000-0000-0000-0000-00000000000a"}));
+    // The first call loads the signed policy that carries the tenant's stable identity.
+    let long_name = format!("bad\u{0}{}", "x".repeat(400));
+    let mut ids = Vec::new();
+    for (name, status) in [
+        ("echo_tool", 200),
+        ("counting_tool", 403),
+        (long_name.as_str(), 404),
+    ] {
+        if name == "counting_tool" {
+            let tool = CountingTool(Arc::default());
+            fixture.state.tool_registry.register(Arc::new(tool));
+        }
+        let request = Request::post("/mcp/tools/call")
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::from(json!({"name": name}).to_string()))
+            .unwrap();
+        let router = crate::build_router(fixture.state.clone());
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), status);
+        let id = response.headers().get("x-stoa-decision-id").cloned();
+        assert_eq!(id.is_some(), status != 200, "only denials are forwarded");
+        ids.extend(id.map(|id| json!(id.to_str().unwrap())));
+    }
+    let queued = |state: &AppState| state.audit_forwarder.as_ref().unwrap().queued();
+    assert_eq!(queued(&fixture.state), 2);
+
+    let restarted = AppState::new(fixture.state.config.clone());
+    assert_eq!(queued(&restarted), 2);
+    restarted.start_background_tasks();
+    let wait_for = |sent: usize| {
+        let (fixture, restarted) = (&fixture, &restarted);
+        async move {
+            while audit_requests(fixture).await.is_empty() || queued(restarted) != sent {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    let limit = Duration::from_secs(10);
+    tokio::time::timeout(limit, wait_for(2)).await.unwrap();
+    drop(outage);
+    let recovery = Mock::given(path(AUDIT_EMIT)).respond_with(ResponseTemplate::new(202));
+    recovery.mount(&fixture.server).await;
+    tokio::time::timeout(limit, wait_for(0)).await.unwrap();
+
+    let sent = audit_requests(&fixture).await;
+    let [.., denied, unknown] = sent.as_slice() else {
+        panic!("two events");
+    };
+    assert_eq!(
+        [&denied["tool_call_id"], &unknown["tool_call_id"]],
+        [&ids[0], &ids[1]]
+    );
+    assert_eq!(denied["decision"], "deny");
+    assert_eq!(denied["reason"], "permission_absent");
+    assert_eq!(denied["resource_id"], "counting_tool");
+    assert_eq!(denied["policy_version"], "1");
+    assert_eq!(denied["actor_id"], "00000000-0000-0000-0000-00000000000a");
+    assert_eq!(denied["tenant_id"], "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+    assert_eq!(denied["details"]["client"], "test-client");
+    assert_eq!(unknown["reason"], "tool_not_found");
+    let name = unknown["resource_id"].as_str().unwrap();
+    assert!(name.starts_with("badxx") && name.len() == 255);
+}
+
+#[tokio::test]
+async fn a_full_audit_queue_stops_audited_calls() {
+    let fixture = audited_fixture(|cfg| cfg.audit_spool_capacity_bytes = 1).await;
+    let token = fixture.token(json!({}));
+    for (name, expected) in [("echo_tool", 200), ("missing_tool", 503)] {
+        let call = json!({"name": name});
+        let (status, body) = fixture.post("/mcp/tools/call", Some(&token), call).await;
+        assert_eq!(status, expected, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn regression_one_tenants_denials_leave_the_gateway_available_to_others() {
+    use crate::auth::jwt::tests::policy;
+
+    let fixture = audited_fixture(|cfg| {
+        cfg.audit_spool_capacity_bytes = 32 * 1024;
+        cfg.rate_limit_default = Some(1);
+        cfg.policy_boot_tenants = vec!["tenant-a".into()];
+    })
+    .await;
+    let mut claims = policy::claims(
+        "tenant-b",
+        json!([{"mcp_server": "test-server", "tool": "echo_tool", "allowed": true}]),
+    );
+    claims["tenant_uuid"] = json!("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+    let slow = ResponseTemplate::new(202).set_delay(Duration::from_secs(60));
+    for (route, response) in [
+        ("/health", ResponseTemplate::new(200)),
+        (AUDIT_EMIT, slow),
+        (
+            "/v1/tenants/tenant-b/tool-permissions/artifact",
+            ResponseTemplate::new(200).set_body_raw(policy::sign(&claims), "application/jose"),
+        ),
+    ] {
+        let mock = Mock::given(path(route)).respond_with(response);
+        mock.mount(&fixture.server).await;
+    }
+    // Not every background task: the memory monitor measures the whole test process.
+    let forwarder = fixture.state.audit_forwarder.clone().unwrap();
+    tokio::spawn(forwarder.run());
+    let noisy = fixture.token(json!({}));
+    let quiet = fixture.token(json!({"tenant_id": "tenant-b"}));
+    // One call each: it loads the tenant's signed policy and uses up its rate limit.
+    for token in [&noisy, &quiet] {
+        assert_eq!(tool_call(&fixture, token, "echo_tool").await, 200);
+    }
+
+    let mut statuses = Vec::new();
+    for _ in 0..60 {
+        statuses.push(tool_call(&fixture, &noisy, "echo_tool").await);
+    }
+    // Refusals are recorded first; one that cannot be recorded is not hidden.
+    assert_eq!((statuses[0], statuses[59]), (429, 503));
+
+    let other_tenant = tool_call(&fixture, &quiet, "echo_tool").await;
+    let ready = Request::get("/ready").body(Body::empty()).unwrap();
+    let router = crate::build_router(fixture.state.clone());
+    let response = router.oneshot(ready).await.unwrap();
+    let ready = to_bytes(response.into_body(), 1024).await.unwrap();
+    let ready = String::from_utf8_lossy(&ready);
+    assert_eq!((other_tenant, &*ready), (429, "READY"));
+}
+
+#[tokio::test]
+async fn a_denial_without_a_verified_tenant_is_declared_as_a_gap() {
+    let gaps = crate::metrics::AUDIT_GAPS_TOTAL.with_label_values(&["tenant_unverified"]);
+    let before = gaps.get();
+    let fixture = audited_fixture(|_| {}).await;
+    let token = fixture.token(json!({}));
+    let call = json!({"name": "missing_tool"});
+    let (status, _) = fixture.post("/mcp/tools/call", Some(&token), call).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(fixture.state.audit_forwarder.as_ref().unwrap().queued(), 0);
+    // Other tests share this counter.
+    assert!(gaps.get() > before);
+}
+
 #[tokio::test]
 async fn rest_tool_denials_precede_execution() {
     let fixture = Fixture::new(|_| {}).await;
@@ -3775,6 +3942,7 @@ async fn regression_alias_explicit_deny_wins_and_canonical_allow_still_works() {
 
 async fn shared_tool_fixture() -> Fixture {
     let fixture = Fixture::new(|config| {
+        config.audit_emit_hmac_secret = Some("unit-test-key".into());
         config.cb_failure_threshold = 1;
         config.fallback_enabled = true;
         config.fallback_chains = Some(r#"{"primary":["legacy_echo"]}"#.into());
@@ -4715,12 +4883,14 @@ mod human_approval {
         let accept = json!({"action":"accept","content":{"approved":true}});
         let response = elicit(&f, Some(accept)).await;
         assert!(response["result"]["content"].is_array(), "{response}");
+        assert_eq!(f.state.audit_forwarder.as_ref().unwrap().queued(), 1);
     }
 
     #[tokio::test]
     async fn unrestricted_tool_executes_without_approval() {
         let f = fixture(false, 1).await;
         assert_eq!(tool_call(&f, &f.token(json!({})), "echo_tool").await, 200);
+        assert_eq!(f.state.audit_forwarder.as_ref().unwrap().queued(), 0);
     }
 
     #[tokio::test]

@@ -31,6 +31,7 @@ changes are covered by the version sections below and by the per-component
 - Signed tool-policy artifacts: the control plane publishes per-tenant tool policy snapshots with a monotonic version, a compact signature, validated policy bounds, and the issuer, audience and tenant identity bound into the artifact (#3026, #3030, #3031, #3036, #3038, #3040).
 - The gateway loads pinned policy-signer trust sets, verifies tool-policy artifacts against them, and refuses tool calls and readiness when the signer is not trusted (#3032, #3033, #3037).
 - Durable audit spool in the gateway and an audit ingest endpoint in the control plane, so audit events survive a control-plane outage (#2792, #2793).
+- The `stoa-platform` chart gives the gateway audit queue a writable folder. `stoaGateway.auditSpool.persistence.enabled` keeps it on one persistent volume per pod.
 - Audit trail integrity chain and pseudonymising erasure of personal data in audit records, initial implementation (#2780, #2781).
 - Envoy data-plane support: an ext_authz adapter in the gateway, with denial reasons recorded in the decision trace (#2893, #2941).
 - stoa-connect exposes an xDS server and an Envoy adapter that enforce the policy contract; API lifecycle changes propagate to Envoy over SSE and xDS (#2883, #2884, #2902).
@@ -40,9 +41,14 @@ changes are covered by the version sections below and by the per-component
 - Accessibility improvements across the Console and the Developer Portal, including form labels bound to their controls (#2870, #2895).
 
 ### Fixed
+- The `stoa-platform` chart ships the current gateway authorization policy instead of an outdated copy. Behind the chart, `tenant-admin` and `devops` callers now need `stoa:audit` for audit tools, and `devops` needs `stoa:execute` for subscription tools.
+- The gateway starts again after a write to its audit queue failed halfway, for example on a full disk. The partial line no longer corrupts the next event.
 - The control plane writes mutating requests to the PostgreSQL audit trail whether or not OpenSearch is connected, and once the request is finished. OpenSearch is best-effort.
 - The Keycloak login form now prompts for a username when the realm disables email login (CAB-3276).
 - The gateway now distributes round-robin requests evenly across healthy backends when it skips an unhealthy backend.
+- The gateway now bounds upstream requests sent through the Pingora connection pool, which the published image uses: 5 seconds to connect and 30 seconds in total, then HTTP 504. An unreachable backend used to hold a request for more than two minutes, and a silent one had no limit.
+- The gateway now reaches `https://` upstreams of its dynamic routes with its certificate-verifying client when it is built with Pingora, as the published image is. POST, PUT and PATCH requests to these upstreams used to fail with HTTP 502 without being sent. Routes published from a contract were not affected.
+- The gateway now answers HTTP 502 when the host name of a dynamic route's upstream does not resolve and it is built with Pingora, as the published image is. The request handler used to panic. Name resolution no longer blocks other requests and counts towards the 5-second connection limit.
 - The Developer Portal now shows an alert when copying credentials fails after service account creation.
 - Aggressive token optimization now preserves both fields when a JSON object contains a long key and its short form, such as `properties` and `props`.
 - The gateway keeps enforcing the last valid OPA policy after a failed reload. Staging and production report ready only when policy enforcement is enabled and a policy is loaded.

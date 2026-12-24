@@ -9,7 +9,7 @@ endpoints that inject tenant_id filtering into PromQL queries.
 
 import re
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ..auth.dependencies import User
 from ..auth.rbac import require_role
@@ -71,7 +71,7 @@ async def prometheus_query(
 
     result = await _prometheus.query(promql)
     if result is None:
-        return {"status": "success", "data": {"resultType": "vector", "result": []}}
+        raise HTTPException(status_code=503, detail="Metrics source is unavailable")
 
     return {"status": "success", "data": result}
 
@@ -99,6 +99,6 @@ async def prometheus_query_range(
 
     result = await _prometheus.query_range(promql, start_dt, end_dt, step)
     if result is None:
-        return {"status": "success", "data": {"resultType": "matrix", "result": []}}
+        raise HTTPException(status_code=503, detail="Metrics source is unavailable")
 
     return {"status": "success", "data": result}

@@ -35,5 +35,6 @@ jobs:
         continue-on-error: true
         with:
           fail-on-severity: high
-          deny-licenses: GPL-3.0, AGPL-3.0, SSPL-1.0
+          # Same list as `allowed` in scripts/ci/licences-policy.json (checked by tests/licences)
+          allow-licenses: 0BSD, Apache-2.0, BSD-2-Clause, BSD-3-Clause, BSL-1.0, ISC, MIT, MIT-0, CC0-1.0, Unlicense, Zlib
           comment-summary-in-pr: always

@@ -102,6 +102,7 @@
     "title": "Tableau de bord",
     "welcome": "Bienvenue sur STOA Control Plane",
     "hello": "Bonjour, {{name}} !",
+    "metricsUnavailable": "Métriques indisponibles : aucune donnée reçue de Prometheus.",
     "quickActions": {
       "apis": "APIs",
       "apisDesc": "Gérer les définitions et déploiements d'API",
@@ -159,10 +160,16 @@
     "connected": "Connecté",
     "disconnected": "Déconnecté",
     "unknown": "Inconnu",
+    "unavailable": "Indisponible",
     "active": "Actif",
     "suspended": "Suspendu",
     "pending": "En attente",
     "blocked": "Bloqué"
+  },
+  "screenNotAvailable": {
+    "title": "Écran non disponible",
+    "description": "Cet écran ne fait pas partie de cette console, ou l'adresse est incorrecte.",
+    "backToDashboard": "Retour au tableau de bord"
   },
   "login": {
     "invitationOnly": "Access is by invitation only. Ask an administrator for access.",
@@ -361,6 +368,7 @@
     "createNewContract": "Créer un nouveau contrat"
   },
   "a11y": {
+    "mainNavigation": "Navigation principale",
     "skipToMain": "Passer au contenu principal"
   },
   "tokenUsage": {

@@ -16,7 +16,7 @@ afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
 
 describe('regression/CAB-2885', () => {
-  it('replaces sample requests with live metrics after Refresh', async () => {
+  it('replaces unavailable requests with live metrics after Refresh', async () => {
     const user = userEvent.setup();
     const apiBase = config.api.baseUrl;
     const requestsQuery = vi
@@ -56,10 +56,10 @@ describe('regression/CAB-2885', () => {
 
     renderWithProviders(<PlatformDashboard />);
 
-    const banner = /sample data — connect prometheus/i;
+    const banner = /metrics unavailable/i;
     const requestsCard = () => within(screen.getByLabelText('Requests (24h)'));
     expect(await screen.findByText(banner)).toBeVisible();
-    expect(within(await screen.findByLabelText('Requests (24h)')).getByText('12.8K')).toBeVisible();
+    expect(within(await screen.findByLabelText('Requests (24h)')).getByText('—')).toBeVisible();
     expect(await within(screen.getByLabelText('Gateways')).findByText('3/4')).toBeVisible();
     expect(requestsQuery).toHaveBeenCalledTimes(1);
 
@@ -69,7 +69,7 @@ describe('regression/CAB-2885', () => {
       expect(requestsQuery).toHaveBeenCalledTimes(2);
       expect(requestsCard().getByText('437')).toBeVisible();
     });
-    expect(requestsCard().queryByText('12.8K')).not.toBeInTheDocument();
+    expect(requestsCard().queryByText('—')).not.toBeInTheDocument();
     expect(screen.queryByText(banner)).not.toBeInTheDocument();
   });
 });

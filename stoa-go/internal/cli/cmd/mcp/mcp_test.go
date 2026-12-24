@@ -168,3 +168,46 @@ func TestRegressionCallToolChecksTheServer(t *testing.T) {
 		t.Errorf("callToolOnServer() = %v, invoked %v", err, invoked)
 	}
 }
+
+// TestRegressionCallToolRefusesAnAmbiguousName checks that a tool is not invoked
+// when its name does not lead to the selected server only.
+func TestRegressionCallToolRefusesAnAmbiguousName(t *testing.T) {
+	for name, tc := range map[string]struct {
+		total   int
+		status  int
+		other   string
+		invoked bool
+	}{
+		"other tools":           {2, http.StatusOK, `{"tools":[{"name":"forecast"}]}`, true},
+		"same tool":             {2, http.StatusOK, `{"tools":[{"name":"list-pets"}]}`, false},
+		"unreadable server":     {2, http.StatusForbidden, `{}`, false},
+		"servers not all given": {3, http.StatusOK, `{"tools":[]}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			invoked := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/admin/mcp/servers":
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": tc.total,
+						"servers": []map[string]any{{"id": "srv-1", "name": "petstore"}, {"id": "srv-2", "name": "weather"}}})
+				case "/v1/mcp/servers/srv-1":
+					_, _ = w.Write([]byte(`{"tools":[{"name":"list-pets"}]}`))
+				case "/v1/mcp/servers/srv-2":
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.other))
+				case "/v1/mcp/tools/list-pets/invoke":
+					invoked = true
+					_, _ = w.Write([]byte(`{"content":[]}`))
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+				}
+			}))
+			defer server.Close()
+
+			err := callToolOnServer(client.NewWithConfig(server.URL, "acme", "test"), "petstore", "list-pets", nil)
+			if invoked != tc.invoked || (err == nil) != tc.invoked {
+				t.Errorf("invoked = %v, want %v: %v", invoked, tc.invoked, err)
+			}
+		})
+	}
+}

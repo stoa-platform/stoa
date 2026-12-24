@@ -59,6 +59,9 @@ IPV6_TRUNCATION_PREFIX = 48
 # safe for UTF-8 (a multi-byte character is kept whole or dropped whole) but it
 # may separate a grapheme (a combining mark, an emoji ZWJ sequence).
 USER_AGENT_MAX_LENGTH = 512
+# Widths of audit_events.path and audit_events.resource_id, both taken from the URL
+PATH_MAX_LENGTH = 1024
+RESOURCE_ID_MAX_LENGTH = 255
 
 
 # IPv6 prefixes that embed an IPv4 address (RFC 4291 s2.5.5, RFC 6052, RFC 8215,
@@ -150,6 +153,11 @@ def minimise_actor(actor: dict, outcome: str) -> dict:
         elif isinstance(user_agent, str) and len(user_agent) > USER_AGENT_MAX_LENGTH:
             actor["user_agent"] = user_agent[:USER_AGENT_MAX_LENGTH]
     return actor
+
+
+def fit_column(value: str, max_length: int) -> str:
+    """Percent-encode NUL, which PostgreSQL text cannot hold, then cut to the column width."""
+    return value.replace("\x00", "%00")[:max_length]
 
 
 class EventCategory(StrEnum):
@@ -425,6 +433,7 @@ class AuditMiddleware(BaseHTTPMiddleware):
         """Write mutations to PostgreSQL first, then the event to OpenSearch if it is connected."""
         if event.request["method"] in self.MODIFICATION_METHODS:
             try:
+                resource_id = event.resource.get("id")
                 await self._write_pg_audit(
                     tenant_id=event.tenant_id or "platform",
                     actor_id=event.actor.get("id"),
@@ -432,9 +441,9 @@ class AuditMiddleware(BaseHTTPMiddleware):
                     actor_type=event.actor.get("type", "user"),
                     action=event.event_type,
                     method=event.request["method"],
-                    path=event.request["path"],
+                    path=fit_column(event.request["path"], PATH_MAX_LENGTH),
                     resource_type=event.resource.get("type", "unknown"),
-                    resource_id=event.resource.get("id"),
+                    resource_id=resource_id and fit_column(resource_id, RESOURCE_ID_MAX_LENGTH),
                     outcome=event.outcome,
                     status_code=event.response["status_code"],
                     client_ip=event.actor.get("ip_address"),

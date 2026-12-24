@@ -22,6 +22,7 @@ changes are covered by the version sections below and by the per-component
 - The control plane reads the keys accepted in `X-Operator-Key` from the new `OPERATOR_API_KEYS` variable, separate from `GATEWAY_API_KEYS`. Set it before upgrading if you run the STOA operator or the gateway telemetry probe, and give them one of these keys.
 - The control plane requires `INTERNAL_AUDIT_HMAC_SECRET` in production and does not start without a private value. Add it to the control-plane secrets before upgrading. In other environments the internal audit ingest route answers 503 until it is set.
 - The control plane keeps an incoming `X-Correlation-ID` when it is 1 to 36 visible ASCII characters without spaces, and otherwise generates a UUID. The response header always carries the value recorded in the audit trail.
+- The PostgreSQL audit trail stores the request path up to 1024 characters and the resource id up to 255, with a NUL character written as `%00`.
 - Remove the deprecated configuration value for per-operation tool expansion. Use `STOA_TOOL_EXPANSION_MODE=per-op` to enable it (CAB-2729).
 
 ### Added

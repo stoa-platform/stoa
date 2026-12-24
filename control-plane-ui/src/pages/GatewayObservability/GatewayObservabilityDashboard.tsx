@@ -2,12 +2,15 @@ import { useState, useEffect, useCallback } from 'react';
 import { RefreshCw, ExternalLink, Gauge, BarChart3 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { apiService } from '../../services/api';
+import { PLATFORM_APDEX_QUERY } from '../../services/api/platform';
 import { CardSkeleton } from '@stoa/shared/components/Skeleton';
 import { EmptyState } from '@stoa/shared/components/EmptyState';
 import { StatCard } from '@stoa/shared/components/StatCard';
 import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { config } from '../../config';
 import { observabilityPath } from '../../utils/navigation';
+import { canUseExpertMode, isScreenEnabled } from '../../advancedScreens';
 import type { AggregatedMetrics } from '../../types';
 import { SubNav } from '../../components/SubNav';
 import { observabilityTabs } from '../../components/subNavGroups';
@@ -37,7 +40,20 @@ const overallStatusConfig: Record<string, { label: string; color: string; bg: st
   },
 };
 
-function ProgressBar({ label, percentage }: { label: string; percentage: number }) {
+function UnavailableCard({ label }: { label: string }) {
+  const { t } = useTranslation();
+  return (
+    <div className="bg-white dark:bg-neutral-800 rounded-lg shadow px-4 py-3">
+      <p className="text-sm font-medium text-neutral-700 dark:text-neutral-300">{label}</p>
+      <p className="text-3xl font-bold text-neutral-900 dark:text-white">—</p>
+      <p className="text-xs text-muted">{t('common.unavailable')}</p>
+    </div>
+  );
+}
+
+function ProgressBar({ label, percentage }: { label: string; percentage: number | null }) {
+  if (percentage === null) return <UnavailableCard label={label} />;
+
   const barColor =
     percentage >= 80 ? 'bg-green-500' : percentage >= 50 ? 'bg-yellow-500' : 'bg-red-500';
 
@@ -57,7 +73,9 @@ function ProgressBar({ label, percentage }: { label: string; percentage: number 
   );
 }
 
-function APDEXGauge({ score }: { score: number }) {
+function APDEXGauge({ score }: { score: number | null }) {
+  if (score === null) return <UnavailableCard label="APDEX Score" />;
+
   // APDEX color thresholds: Excellent (>0.94), Good (0.85-0.94), Fair (0.70-0.84), Poor (<0.70)
   const getColor = (value: number) => {
     if (value >= 0.94)
@@ -101,17 +119,17 @@ function APDEXGauge({ score }: { score: number }) {
 
 export function GatewayObservabilityDashboard() {
   const navigate = useNavigate();
-  const { isReady } = useAuth();
+  const { isReady, hasRole } = useAuth();
   const [metrics, setMetrics] = useState<AggregatedMetrics | null>(null);
-  const [apdexScore, setApdexScore] = useState(0.92); // Default fallback
+  const [apdexScore, setApdexScore] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     // Gateway metrics and APDEX can update independently when one request fails.
-    const [metricsResult, businessResult] = await Promise.allSettled([
+    const [metricsResult, apdexResult] = await Promise.allSettled([
       apiService.getGatewayAggregatedMetrics(),
-      apiService.getBusinessMetrics(),
+      apiService.getMetricScalar(PLATFORM_APDEX_QUERY),
     ]);
 
     if (metricsResult.status === 'fulfilled') {
@@ -121,9 +139,8 @@ export function GatewayObservabilityDashboard() {
       console.error('Failed to load gateway aggregated metrics');
       setError('Failed to load metrics');
     }
-    if (businessResult.status === 'fulfilled' && businessResult.value?.apdex_score) {
-      setApdexScore(businessResult.value.apdex_score);
-    }
+    // A failed or empty read is unknown: never keep a stale or default score.
+    setApdexScore(apdexResult.status === 'fulfilled' ? apdexResult.value : null);
     setLoading(false);
   }, []);
 
@@ -151,15 +168,19 @@ export function GatewayObservabilityDashboard() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            onClick={() =>
-              navigate(observabilityPath(`${config.services.grafana.url}/d/stoa-gateway-overview`))
-            }
-            className="flex items-center gap-2 bg-orange-500 text-white px-3 py-2 rounded-lg text-sm hover:bg-orange-600 transition-colors"
-          >
-            <ExternalLink className="h-4 w-4" />
-            Grafana Expert
-          </button>
+          {canUseExpertMode(hasRole) && isScreenEnabled('/observability/grafana') && (
+            <button
+              onClick={() =>
+                navigate(
+                  observabilityPath(`${config.services.grafana.url}/d/stoa-gateway-overview`)
+                )
+              }
+              className="flex items-center gap-2 bg-orange-500 text-white px-3 py-2 rounded-lg text-sm hover:bg-orange-600 transition-colors"
+            >
+              <ExternalLink className="h-4 w-4" />
+              Grafana Expert
+            </button>
+          )}
           <button
             onClick={loadData}
             className="flex items-center gap-2 border border-neutral-300 dark:border-neutral-600 text-neutral-700 dark:text-neutral-300 px-3 py-2 rounded-lg text-sm hover:bg-neutral-50 dark:hover:bg-neutral-700"
@@ -268,8 +289,16 @@ export function GatewayObservabilityDashboard() {
 
           {/* Progress Bars and APDEX */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <ProgressBar label="Gateway Health" percentage={metrics.health.health_percentage} />
-            <ProgressBar label="Sync Coverage" percentage={metrics.sync.sync_percentage} />
+            <ProgressBar
+              label="Gateway Health"
+              percentage={
+                metrics.health.total_gateways > 0 ? metrics.health.health_percentage : null
+              }
+            />
+            <ProgressBar
+              label="Sync Coverage"
+              percentage={metrics.sync.total_deployments > 0 ? metrics.sync.sync_percentage : null}
+            />
             <APDEXGauge score={apdexScore} />
           </div>
         </>

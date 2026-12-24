@@ -30,7 +30,9 @@ All other URLs derive from it:
 | `MINIO_ACCESS_KEY` | — | MinIO access key (from Vault) |
 | `MINIO_SECRET_KEY` | — | MinIO secret key (from Vault) |
 | `OPENSEARCH_URL` | — | OpenSearch endpoint |
-| `GATEWAY_API_KEYS` | — | Comma-separated gateway API keys |
+| `GATEWAY_API_KEYS` | — | Comma-separated gateway API keys (service-to-service routes only) |
+| `OPERATOR_API_KEYS` | — | Comma-separated keys accepted in `X-Operator-Key` (platform admin). Empty disables the header; a key also listed in `GATEWAY_API_KEYS` is ignored |
+| `INTERNAL_AUDIT_HMAC_SECRET` | — | Signs calls to `/v1/internal/audit/emit` (from Vault). **Required in production**: the API does not start without it. Elsewhere that route answers 503 until it is set |
 | `BASE_DOMAIN` | — | Base domain for URL generation |
 
 ### MCP Gateway
@@ -151,7 +153,6 @@ global:
 
 controlPlaneApi:
   replicas: 1
-  image: { repository: "", tag: "" }
   resources: { requests: { cpu: 200m, memory: 256Mi } }
 
 mcpGateway:

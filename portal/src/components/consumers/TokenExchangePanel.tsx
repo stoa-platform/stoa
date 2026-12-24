@@ -22,6 +22,7 @@ interface TokenExchangePanelProps {
 
 export function TokenExchangePanel({ tenantId, consumerId }: TokenExchangePanelProps) {
   const [subjectToken, setSubjectToken] = useState('');
+  const [subjectVisible, setSubjectVisible] = useState(false);
   const [audience, setAudience] = useState('');
   const [scope, setScope] = useState('');
   const [exchangedToken, setExchangedToken] = useState<string | null>(null);
@@ -85,19 +86,31 @@ export function TokenExchangePanel({ tenantId, consumerId }: TokenExchangePanelP
 
       {/* Subject Token Input */}
       <div>
-        <label
-          htmlFor="subject-token"
-          className="block text-sm text-neutral-600 dark:text-neutral-400 mb-1"
-        >
-          Subject Token
-        </label>
+        <div className="flex items-center justify-between mb-1">
+          <label
+            htmlFor="subject-token"
+            className="block text-sm text-neutral-600 dark:text-neutral-400"
+          >
+            Subject Token
+          </label>
+          <button
+            type="button"
+            onClick={() => setSubjectVisible(!subjectVisible)}
+            aria-label={`${subjectVisible ? 'Hide' : 'Show'} subject token`}
+            className="text-xs font-medium underline text-neutral-600 dark:text-neutral-400"
+          >
+            {subjectVisible ? 'Hide' : 'Show'}
+          </button>
+        </div>
         <textarea
           id="subject-token"
           value={subjectToken}
           onChange={(e) => setSubjectToken(e.target.value)}
           placeholder="Paste your access token here..."
           rows={3}
-          className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm font-mono text-neutral-700 dark:text-neutral-300 placeholder-neutral-400 dark:placeholder-neutral-500 focus:ring-2 focus:ring-primary-500 focus:border-transparent resize-none"
+          autoComplete="off"
+          spellCheck={false}
+          className={`w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm font-mono text-neutral-700 dark:text-neutral-300 placeholder-neutral-400 dark:placeholder-neutral-500 focus:ring-2 focus:ring-primary-500 focus:border-transparent resize-none ${subjectVisible ? '' : '[-webkit-text-security:disc]'}`}
         />
       </div>
 

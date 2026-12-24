@@ -339,7 +339,7 @@ const ACTIVE_TENANT_KEY = 'stoa-active-tenant';
 
 // Prefetch route chunks on hover — loads JS before click for instant navigation
 const routePrefetchMap: Record<string, () => Promise<unknown>> = {
-  '/apis': () => import('../pages/APIs'),
+  '/apis': () => import('../pages/APIsUnified'),
   '/tenants': () => import('../pages/Tenants'),
   '/ai-tools': () => import('../pages/AITools'),
   '/applications': () => import('../pages/Applications'),

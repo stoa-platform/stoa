@@ -31,6 +31,8 @@
  * - VITE_ENABLE_MONITORING: Enable monitoring features (default: true)
  * - VITE_ENABLE_GITOPS: Enable GitOps features (default: true)
  * - VITE_ENABLE_DEBUG: Enable debug mode (default: false)
+ * - VITE_ENABLE_ADVANCED_SCREENS: Show internal and advanced screens (default: false).
+ *   Read at runtime, so it can be changed without rebuilding the image.
  */
 
 // Runtime config injected by container entrypoint (19-envsubst-custom.sh).
@@ -168,6 +170,7 @@ export const config = {
     enableAITools: import.meta.env.VITE_ENABLE_AI_TOOLS !== 'false',
     enableI18n: import.meta.env.VITE_ENABLE_I18N !== 'false',
     enableMcpCatalog: import.meta.env.VITE_ENABLE_MCP_CATALOG !== 'false',
+    enableAdvancedScreens: env('VITE_ENABLE_ADVANCED_SCREENS', 'false') === 'true',
   },
 
   // UI Configuration

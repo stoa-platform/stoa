@@ -3,7 +3,7 @@
 """Check image pinning in Dockerfiles or in a Git commit range.
 
 With no arguments, scan Dockerfiles in the working tree.
-With --base and --head, scan only changed allowlisted files.
+With --base and --head, scan only allowlisted files changed since their merge base.
 docs/platform-catalog.yaml is exempt because it is an inventory.
 Consumers need literal digests; split Helm image.digest is trusted lexically.
 SBOM actions may consume a pinned, earlier same-job build action's digest.
@@ -300,7 +300,11 @@ def scan_paths(base, head):
         if not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise ValueError
         git("cat-file", "-e", f"{sha}^{{commit}}")
-    paths = git("diff", "--name-only", "-z", "--diff-filter=ACMRT", base, head)
+    # Diff from the merge base: a stale head must not answer for files changed only on base.
+    merge_base = git("merge-base", "--", base, head).decode().strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", merge_base):
+        raise ValueError
+    paths = git("diff", "--name-only", "-z", "--diff-filter=ACMRT", merge_base, head)
     yield from filter(None, paths.decode().split("\0"))
 
 

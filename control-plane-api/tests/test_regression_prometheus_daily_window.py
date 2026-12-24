@@ -20,7 +20,7 @@ def daily_requests(monkeypatch: pytest.MonkeyPatch) -> list[httpx.QueryParams]:
         requests.append(params)
         start, end = int(float(params["start"])), int(float(params["end"]))
         values = [[timestamp, "1"] for timestamp in range(start, end + 1, 86_400)]
-        return httpx.Response(200, json={"status": "success", "data": {"result": [{"values": values}]}})
+        return httpx.Response(200, json={"status": "success", "data": {"resultType": "matrix", "result": [{"values": values}]}})
 
     monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(respond)))
     return requests

@@ -10,6 +10,12 @@ patches:
       kind: Deployment
       name: stoa-gateway
     patch: |
+      # Built from main at f5dd468cb. Pinned here and not in the base, which the
+      # production overlay shares: outside dev this version does not start without
+      # the policy engine, nor in prod without STOA_MCP_AUDIENCE.
+      - op: replace
+        path: /spec/template/spec/containers/0/image
+        value: ghcr.io/stoa-platform/stoa-gateway@sha256:9862235802bc829ca0692811a0d0116989d712c24b61b7fd0085399ee8cb9fc4
       - op: add
         path: /spec/template/spec/containers/0/env/-
         value:

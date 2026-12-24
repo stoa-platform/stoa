@@ -154,6 +154,11 @@ function getHttpStatus(error: unknown): number | undefined {
   return typeof status === 'number' ? status : undefined;
 }
 
+/** Keeps the strings of a list received from outside. Anything else gives no right. */
+function asStrings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : [];
+}
+
 function filterSystemRoles(roles: string[]): string[] {
   return roles.filter(
     (r) => !r.startsWith('default-roles-') && r !== 'offline_access' && r !== 'uma_authorization'
@@ -166,7 +171,7 @@ interface TokenClaims {
   'tenant-id'?: string;
   organization?: string;
   org?: string;
-  realm_access?: { roles?: string[] };
+  realm_access?: { roles?: unknown };
   resource_access?: Record<string, { tenant_id?: string } | undefined>;
 }
 
@@ -195,7 +200,7 @@ function extractUserFromToken(oidcUser: {
       organization = payload.organization || payload.org;
 
       // Extract roles from realm_access
-      roles = filterSystemRoles(payload.realm_access?.roles || []);
+      roles = filterSystemRoles(asStrings(payload.realm_access?.roles));
     } else {
       console.warn('[AuthContext] Failed to decode access_token');
     }
@@ -278,9 +283,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         prev
           ? {
               ...prev,
-              roles: data.roles,
-              permissions: data.permissions,
-              effective_scopes: data.effective_scopes,
+              roles: asStrings(data.roles),
+              permissions: asStrings(data.permissions),
+              effective_scopes: asStrings(data.effective_scopes),
               role_display_names: data.role_display_names,
               tenant_id: data.tenant_id || prev.tenant_id,
             }

@@ -8,7 +8,9 @@ export const DOMAIN = 'portal.test';
 export const TOKEN_MARKER = 'e2e-signature';
 
 const nginx = readFileSync(new URL('../../portal/nginx.conf.template', import.meta.url), 'utf8');
-const csp = /Content-Security-Policy "([^"]+)"/.exec(nginx)?.[1] ?? '';
+const csp = /Content-Security-Policy "([^"]+)"/.exec(nginx)?.[1].trim();
+// Without a policy, the check on violations would pass while testing nothing
+if (!csp) throw new Error('No Content-Security-Policy found in portal/nginx.conf.template');
 
 const authority = `https://auth.${DOMAIN}/realms/stoa`;
 const profile = { sub: 'user-1', name: 'Dev Example', email: 'dev@example.test' };
@@ -96,7 +98,7 @@ interface Portal {
 }
 
 export const test = base.extend<{ portal: Portal }>({
-  portal: async ({ page }, use) => {
+  portal: async ({ page, context, baseURL }, use) => {
     const overrides = new Map<string, (route: Route) => Promise<void>>();
     const received = new Map<string, unknown[]>();
     const violations: string[] = [];
@@ -104,11 +106,18 @@ export const test = base.extend<{ portal: Portal }>({
       if (message.text().includes('Content Security Policy')) violations.push(message.text());
     });
 
-    // Nothing may leave the machine
-    await page.route(/^https:/, (route) => route.abort());
+    // Only the tested portal is reachable. Every other destination needs a mock: the routes of
+    // the page, below and in the tests, come before this one
+    const portalOrigin = new URL(baseURL!).origin;
+    await context.route('**/*', (route) =>
+      new URL(route.request().url()).origin === portalOrigin
+        ? route.continue()
+        : route.abort('blockedbyclient')
+    );
     await page.route('**/*', async (route) => {
       const isDocument = route.request().resourceType() === 'document';
-      if (!isDocument || route.request().url().startsWith('https:')) return route.fallback();
+      const isPortal = new URL(route.request().url()).origin === portalOrigin;
+      if (!isDocument || !isPortal) return route.fallback();
       const response = await route.fetch();
       await route.fulfill({
         response,

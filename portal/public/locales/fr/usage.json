@@ -12,5 +12,6 @@
   "viewPeriod": "Periode :",
   "today": "Aujourd'hui",
   "thisWeek": "Cette semaine",
-  "thisMonth": "Ce mois-ci"
+  "thisMonth": "Ce mois-ci",
+  "partialData": "Les appels REST sont indisponibles pour le moment : ces totaux ne couvrent que les appels MCP."
 }

@@ -45,10 +45,17 @@ test('a refused subscription is explained and can be retried', async ({ page, po
   await expect(dialog.getByRole('button', { name: 'Subscribe' })).toBeEnabled();
 });
 
+for (const url of ['http://unmocked.test/', 'https://unmocked.test/']) {
+  test(`refuses ${url}, which has no mock`, async ({ page, portal: _ }) => {
+    await expect(page.goto(url)).rejects.toThrow('ERR_BLOCKED_BY_CLIENT');
+  });
+}
+
 test('the page never shows the session token', async ({ page, portal: _ }) => {
-  await page.route(gateway, (route) => json(route, {}));
+  await page.route(gateway, (route) => json(route, { note: 'sandbox answer' }));
   await page.goto('/apis/orders/test');
   await send(page);
+  await expect(page.getByText('sandbox answer')).toBeVisible(); // the page is complete
   await expect(page.locator('body')).not.toContainText(TOKEN_MARKER);
   expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(TOKEN_MARKER);
 });

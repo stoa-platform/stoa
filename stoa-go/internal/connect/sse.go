@@ -127,6 +127,11 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 	if event.GatewayInstanceID != "" && event.GatewayInstanceID != a.state.GatewayID() {
 		return
 	}
+	if _, ok := adapter.(*adapters.KongAdapter); ok && event.GatewayInstanceID == "" {
+		log.Printf("sse-stream: refused deployment %s: it does not name its gateway", event.DeploymentID)
+		span.SetStatus(codes.Error, "deployment without a gateway")
+		return
+	}
 	log.Printf("sse-stream: received deployment %s (status=%s)", event.DeploymentID, event.SyncStatus)
 
 	var route adapters.Route

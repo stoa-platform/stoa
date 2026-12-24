@@ -1,7 +1,6 @@
 package connect
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,10 +55,18 @@ func (a *Agent) RunRouteSync(ctx context.Context, adapter adapters.GatewayAdapte
 		return
 	}
 
+	_, isKong := adapter.(*adapters.KongAdapter)
+	if isKong && gatewayID == "" {
+		// No route can be matched with this gateway.
+		span.SetStatus(codes.Error, "gateway not registered")
+		log.Println("route-sync: skipped, the gateway is not registered")
+		return
+	}
+
 	// Read before the live routes: an API published again in between is then
 	// removed and written back, instead of being removed after its publication.
 	var removals []adapters.Route
-	if _, ok := adapter.(*adapters.KongAdapter); ok && gatewayID != "" {
+	if isKong {
 		var err error
 		if removals, err = a.fetchRemovals(ctx, gatewayID); err != nil {
 			span.RecordError(err)
@@ -76,13 +83,17 @@ func (a *Agent) RunRouteSync(ctx context.Context, adapter adapters.GatewayAdapte
 		log.Printf("route-sync: fetch error: %v", err)
 		return
 	}
-	if _, ok := adapter.(*adapters.KongAdapter); ok && gatewayID != "" {
-		// The control plane filters by name, which can match another gateway, and
-		// refuses the acks for its routes. A route without a gateway is kept: an
-		// older control plane does not send it.
+	if isKong {
+		// The control plane filters by name, which can match another gateway. Only
+		// a route that names this one is synced. The others are not acknowledged:
+		// their deployment may belong to another gateway.
+		received := len(routes)
 		routes = slices.DeleteFunc(routes, func(r adapters.Route) bool {
-			return r.GatewayInstanceID != "" && r.GatewayInstanceID != gatewayID
+			return r.GatewayInstanceID != gatewayID
 		})
+		if refused := received - len(routes); refused > 0 {
+			log.Printf("route-sync: refused %d routes that do not name this gateway", refused)
+		}
 	}
 	routes = append(routes, removals...)
 
@@ -140,6 +151,8 @@ func (a *Agent) fetchRemovals(ctx context.Context, gatewayID string) ([]adapters
 				Generation:   dep.Generation,
 				Activated:    false,
 				Removing:     true,
+				// The configuration is read by gateway id.
+				GatewayInstanceID: gatewayID,
 			})
 		}
 	}
@@ -153,16 +166,20 @@ func (a *Agent) fetchRemovals(ctx context.Context, gatewayID string) ([]adapters
 // The route table does not list every deployment, such as those in error. Without
 // a newer publication, the removal must therefore still be pending.
 //
-// Only a publication on the same gateway counts: once the gateway is known, a route
-// that names another one, or none, does not replace anything.
+// The removal must name its gateway, and only a publication on the same one counts:
+// a route that names another gateway, or none, does not replace anything.
 //
 // The errors are acknowledged and logged: they do not quote any response.
 func (a *Agent) reconcileRemoval(ctx context.Context, catalogID string, removal adapters.Route) ([]adapters.Route, error) {
 	if catalogID == "" || removal.APICatalogID != catalogID {
 		return nil, errors.New("the removal does not identify a single API")
 	}
+	gatewayID := removal.GatewayInstanceID
+	if gatewayID == "" {
+		return nil, errors.New("the removal does not identify its gateway")
+	}
 	// In this order for the same reason as in RunRouteSync.
-	pending, err := a.fetchRemovals(ctx, a.GatewayID())
+	pending, err := a.fetchRemovals(ctx, gatewayID)
 	if err != nil {
 		return nil, errors.New("the pending removals could not be read")
 	}
@@ -170,10 +187,9 @@ func (a *Agent) reconcileRemoval(ctx context.Context, catalogID string, removal 
 	if err != nil {
 		return nil, errors.New("the current routes could not be read")
 	}
-	gatewayID := cmp.Or(removal.GatewayInstanceID, a.GatewayID())
 	batch := []adapters.Route{removal}
 	for _, route := range current {
-		if gatewayID != "" && route.GatewayInstanceID != gatewayID {
+		if route.GatewayInstanceID != gatewayID {
 			continue
 		}
 		if route.ID == catalogID && adapters.Replaces(route, removal) {

@@ -57,7 +57,11 @@ func TestRegressionFetchConfigErrorOmitsResponseBody(t *testing.T) {
 }
 
 func TestRegressionFetchRoutesErrorOmitsResponseBody(t *testing.T) {
-	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/config") { // read before the routes
+			_, _ = io.WriteString(w, `{}`)
+			return
+		}
 		w.WriteHeader(http.StatusBadGateway)
 		_, _ = io.WriteString(w, `{"detail":"body-marker"}`)
 	}))
@@ -70,9 +74,9 @@ func TestRegressionFetchRoutesErrorOmitsResponseBody(t *testing.T) {
 	log.SetOutput(&logs)
 	defer log.SetOutput(os.Stderr)
 
-	// Not registered: the route sync goes straight to the routes.
 	agent := New(Config{ControlPlaneURL: cp.URL})
 	agent.SetTracer(tp.Tracer("test"))
+	agent.state.SetGatewayID("own")
 	_, err := agent.FetchRoutes(context.Background())
 	if err == nil {
 		t.Fatal("want an error")

@@ -233,6 +233,7 @@ func (k *KongAdapter) RemovePolicy(ctx context.Context, adminURL string, apiName
 }
 
 // syncRoutesPerService falls back to per-service CRUD when /config is not available.
+// A write that Kong refuses is reported in FailedRoutes, by its HTTP status only.
 // It cannot remove a route, and reports a removal as failed.
 func (k *KongAdapter) syncRoutesPerService(ctx context.Context, adminURL string, routes []Route) (SyncResult, error) {
 	result := SyncResult{FailedRoutes: map[string]string{}}
@@ -246,24 +247,17 @@ func (k *KongAdapter) syncRoutesPerService(ctx context.Context, adminURL string,
 			"tags":    []string{"stoa-managed"},
 			"enabled": true,
 		}
-		data, err := json.Marshal(svcPayload)
-		if err != nil {
-			return result, fmt.Errorf("marshal service: %w", err)
-		}
-
+		// The error of call is not used for a refusal: it quotes the answer of Kong.
 		svcURL := fmt.Sprintf("%s/services/stoa-%s", adminURL, route.Name)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, svcURL, strings.NewReader(string(data)))
-		if err != nil {
-			return result, err
+		status, err := k.call(ctx, http.MethodPut, svcURL, svcPayload, nil)
+		if status != 0 && err != nil {
+			result.FailedRoutes[route.DeploymentID] = fmt.Sprintf("write kong service: request refused (HTTP %d)", status)
+			continue
 		}
-		req.Header.Set("Content-Type", "application/json")
-		k.setAuth(req)
-
-		resp, err := k.client.Do(req)
 		if err != nil {
-			return result, fmt.Errorf("upsert kong service: %w", err)
+			// Without a partial result, which would report the other routes as applied.
+			return SyncResult{FailedRoutes: map[string]string{}}, fmt.Errorf("upsert kong service: %w", err)
 		}
-		_ = resp.Body.Close()
 	}
 	// Last, because a global error above must not come with a partial result.
 	for _, route := range routes {

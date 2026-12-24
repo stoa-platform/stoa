@@ -49,6 +49,8 @@ type kongFixture struct {
 	config       string // gateway configuration of the control plane, as JSON
 	kongAnswer   string // forced answer to GET /config
 	kongRefusal  string // forced refusal of POST /config
+
+	kongServiceStatus int // forced refusal of the writes of services
 }
 
 func newKongFixture(t *testing.T, kongConfig string) *kongFixture {
@@ -64,6 +66,9 @@ func newKongFixture(t *testing.T, kongConfig string) *kongFixture {
 		case r.Method == http.MethodPost && f.kongRefusal != "":
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, f.kongRefusal)
+		case r.Method == http.MethodPut && f.kongServiceStatus != 0:
+			w.WriteHeader(f.kongServiceStatus)
+			_, _ = io.WriteString(w, `{"message":"remote-marker"}`)
 		case r.URL.Path == "/config" && f.kongConfig == "":
 			w.WriteHeader(http.StatusBadRequest)
 		case r.URL.Path == "/config" && r.Method == http.MethodGet:
@@ -153,7 +158,7 @@ plugins:
 - {id: p2, name: acl, route: r1}
 `)
 	// Published again after the removals were read.
-	f.routes = `[{"id":"cat-1","deployment_id":"dep-1","name":"orders","path_prefix":"/apis/orders",` +
+	f.routes = `[{"id":"cat-1","deployment_id":"dep-1","gateway_instance_id":"own","name":"orders","path_prefix":"/apis/orders",` +
 		`"backend_url":"http://new.internal","activated":true,"generation":3}]`
 	f.poll()
 	for _, want := range []string{"new.internal", `"r1"`, `"s1"`, "key-auth", "acl"} {
@@ -328,21 +333,18 @@ func TestRegressionKongSupersededRemovalFollowsPublication(t *testing.T) {
 }
 
 func TestRegressionKongUndeployOnlyCountsPublicationsOfItsGateway(t *testing.T) {
-	const eventWithoutGateway = `{"deployment_id":"dep-1",` + deletingDeployment + `}`
 	for name, tc := range map[string]struct {
-		event, gateway string // gateway: the field of the live route, as JSON
-		kept           bool
+		gateway string // the field of the live route, as JSON
+		kept    bool
 	}{
-		"same gateway":                          {undeployEvent, `"gateway_instance_id":"own",`, true},
-		"other gateway":                         {undeployEvent, `"gateway_instance_id":"other",`, false},
-		"no gateway on the route":               {undeployEvent, ``, false},
-		"no gateway in the event, same gateway": {eventWithoutGateway, `"gateway_instance_id":"own",`, true},
-		"no gateway in the event, other one":    {eventWithoutGateway, `"gateway_instance_id":"other",`, false},
+		"same gateway":            {`"gateway_instance_id":"own",`, true},
+		"other gateway":           {`"gateway_instance_id":"other",`, false},
+		"no gateway on the route": {``, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newKongFixture(t, publishedKongConfig+orderPlugins)
 			f.routes = strings.Replace(liveOrders("dep-9", 1, "http://new.internal"), `"gateway_instance_id":"own",`, tc.gateway, 1)
-			f.event(tc.event)
+			f.undeploy()
 			if kept := strings.Contains(f.kongConfig, "stoa-orders-route"); kept != tc.kept {
 				t.Errorf("route kept: got %t, want %t: %s", kept, tc.kept, f.kongConfig)
 			}
@@ -356,20 +358,67 @@ func TestRegressionKongUndeployOnlyCountsPublicationsOfItsGateway(t *testing.T) 
 	}
 }
 
-// Neither the event nor the agent names a gateway: nothing to compare with.
-func TestReconcileRemovalWithoutKnownGateway(t *testing.T) {
-	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/routes") {
-			_, _ = io.WriteString(w, liveOrders("dep-9", 1, "http://new.internal"))
-			return
-		}
-		_, _ = io.WriteString(w, noPendingRemoval)
-	}))
-	defer cp.Close()
+func TestRegressionKongRefusesEventsWithoutGateway(t *testing.T) {
+	for name, event := range map[string]rawEvent{
+		"removal": {Type: "undeploy", Data: []byte(`{"deployment_id":"dep-1",` + deletingDeployment + `}`)},
+		"publication": {Type: "sync-deployment", Data: []byte(`{"deployment_id":"dep-9","api_catalog_id":"cat-1","sync_status":"pending",` +
+			`"desired_state":{"id":"cat-1","name":"orders","path_prefix":"/apis/orders","backend_url":"http://new.internal",` +
+			`"gateway_instance_id":"own","activated":true}}`)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newKongFixture(t, publishedKongConfig)
+			d := f.agent.newSSEDispatcher(adapters.NewKongAdapter(adapters.AdapterConfig{}), f.adminURL)
+			d.Dispatch(context.Background(), event)
+			if f.kongWrites != 0 || len(f.acks) != 0 {
+				t.Errorf("want no write and no ack, got %d writes, %+v", f.kongWrites, f.acks)
+			}
+		})
+	}
+}
+
+func TestRegressionKongRemovalNeedsItsGateway(t *testing.T) {
+	f := newKongFixture(t, publishedKongConfig)
 	removal := adapters.Route{APICatalogID: "cat-1", DeploymentID: "dep-1", Generation: 2, Removing: true}
-	batch, err := New(Config{ControlPlaneURL: cp.URL}).reconcileRemoval(context.Background(), "cat-1", removal)
-	if err != nil || len(batch) != 2 {
-		t.Errorf("the publication should count: %+v, %v", batch, err)
+	if batch, err := f.agent.reconcileRemoval(context.Background(), "cat-1", removal); err == nil || len(batch) != 0 {
+		t.Errorf("want a refused removal, got %+v, %v", batch, err)
+	}
+}
+
+func TestRegressionKongPollingNeedsRegistration(t *testing.T) {
+	for name, routes := range map[string]string{
+		"route with a gateway":    liveOrders("dep-9", 1, "http://new.internal"),
+		"route without a gateway": strings.Replace(liveOrders("dep-9", 1, "http://new.internal"), `"gateway_instance_id":"own",`, "", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newKongFixture(t, publishedKongConfig)
+			f.routes = routes
+			f.agent.state.ClearGatewayID()
+			f.poll()
+			if f.kongWrites != 0 || len(f.acks) != 0 {
+				t.Errorf("want no write and no ack, got %d writes, %+v", f.kongWrites, f.acks)
+			}
+		})
+	}
+}
+
+// A refused write must reach the control plane as a failure.
+func TestRegressionKongWithDatabaseReportsRefusedWrite(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+	f := newKongFixture(t, "")
+	f.config, f.routes = noPendingRemoval, liveOrders("dep-9", 1, "http://new.internal")
+	f.kongServiceStatus = http.StatusForbidden
+	f.poll()
+	got := f.ack("dep-9")
+	if got.Status != "failed" || !strings.Contains(got.Error, "HTTP 403") {
+		t.Errorf("want a failed publication with the HTTP status, got %+v", f.acks)
+	}
+	if strings.Contains(fmt.Sprint(f.acks)+logs.String(), "remote-marker") {
+		t.Errorf("the answer of Kong was reported: %+v, %s", f.acks, logs.String())
+	}
+	if _, _, ok := f.agent.state.streamContext(context.Background()); ok {
+		t.Error("a refused write is not a complete sync")
 	}
 }
 
@@ -380,8 +429,8 @@ func TestRegressionKongPollingIgnoresRoutesOfAnotherGateway(t *testing.T) {
 	}{
 		"same gateway":  {`"gateway_instance_id":"own",`, true},
 		"other gateway": {`"gateway_instance_id":"other",`, false},
-		// From a control plane that does not send the field.
-		"no gateway": {``, true},
+		"no gateway":    {``, false},
+		"empty gateway": {`"gateway_instance_id":"",`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newKongFixture(t, publishedKongConfig)

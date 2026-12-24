@@ -38,7 +38,9 @@ class FakeControlPlane:
     def add_gateway(self, name: str, tenant_id: str | None = None) -> None:
         self.gateways.append({"id": f"id-{name}", "name": name, "tenant_id": tenant_id})
 
-    def add_api(self, tenant_id: str, name: str, version: str = "1.0.0", status="ready") -> str:
+    def add_api(
+        self, tenant_id: str, name: str, version: str = "1.0.0", status="ready", display_name=None
+    ) -> str:
         slug = f"{name}-{version}".lower().replace(" ", "-")
         catalog_id = f"{tenant_id}/{slug}"
         self.apis.append(
@@ -46,6 +48,7 @@ class FakeControlPlane:
                 "id": catalog_id,
                 "api_id": slug,
                 "api_name": name,
+                "display_name": display_name or name,
                 "tenant_id": tenant_id,
                 "version": version,
                 "status": status,
@@ -56,13 +59,34 @@ class FakeControlPlane:
     def handle(self, request: httpx.Request) -> httpx.Response:
         assert_in_contract(request)
         self.calls.append(f"{request.method} {request.url.path}")
-        path = request.url.path
+        path, params = request.url.path, request.url.params
         if path == "/v1/admin/gateways":
             return httpx.Response(200, json={"items": self.gateways, "total": len(self.gateways)})
         if path == "/v1/admin/deployments/catalog-entries":
             ready = [api for api in self.apis if api["status"] != "draft"]
             return httpx.Response(200, json=sorted(ready, key=lambda a: a["api_name"])[:200])
+        if path == "/v1/admin/catalog/apis":
+            return httpx.Response(200, json=self._catalog_page(params))
+        if match := re.fullmatch(r"/v1/tenants/([^/]+)/apis/([^/]+)/lifecycle", path):
+            for api in self.apis:
+                if (api["tenant_id"], api["api_id"]) == match.groups():
+                    return httpx.Response(200, json={**api, "catalog_id": api["id"]})
+            return httpx.Response(404)
         return self._deployments(request)
+
+    def _catalog_page(self, params: httpx.QueryParams) -> dict:
+        page, size = int(params.get("page", 1)), int(params.get("page_size", 100))
+        assert size <= 500
+        tenant = params.get("tenant_id")
+        apis = [api for api in self.apis if tenant in (None, api["tenant_id"])]
+        items = [
+            {**api, "id": api["api_id"], "name": api["api_id"]}
+            for api in sorted(apis, key=lambda a: a["api_name"])
+        ]
+        for item in items:
+            del item["api_id"], item["api_name"]
+        chunk = items[(page - 1) * size : page * size]
+        return {"items": chunk, "total": len(items), "page": page, "page_size": size}
 
     def _deployments(self, request: httpx.Request) -> httpx.Response:
         assert request.method == "POST" and request.url.path == "/v1/admin/deployments"

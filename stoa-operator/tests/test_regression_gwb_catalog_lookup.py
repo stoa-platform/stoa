@@ -88,6 +88,44 @@ async def test_regression_no_match_is_refused(control_plane, missing, tenant):
         await create(version=version, tenant=tenant, name=name)
 
 
+@pytest.mark.parametrize("display_name", ["Payments", "Pay by card"])
+@pytest.mark.parametrize("version", [None, "1.0.0"])
+async def test_regression_api_after_the_first_entries(control_plane, version, display_name):
+    for index in range(1100):
+        control_plane.add_api("tenant-a", f"Api {index:04}")
+    expected = control_plane.add_api("tenant-a", "Payments", display_name=display_name)
+    assert await create(tenant="tenant-a", version=version) == f"{expected}@id-shared"
+    assert control_plane.calls.count("GET /v1/admin/catalog/apis") == 3
+
+
+@pytest.mark.parametrize("version", [None, "1.0.0"])
+async def test_regression_large_catalog_needs_a_tenant(control_plane, version):
+    control_plane.add_api("tenant-a", "Payments")
+    for index in range(200):
+        control_plane.add_api("tenant-a", f"Api {index:04}")
+    control_plane.add_api("tenant-b", "Payments", display_name="Pay by card")
+    with pytest.raises(kopf.PermanentError, match="without a tenant"):
+        await create(version=version)
+    assert control_plane.deployments == {}
+
+
+async def test_regression_ambiguity_after_the_first_entries(control_plane):
+    control_plane.add_api("tenant-a", "Payments", "1.0.0")
+    for index in range(199):
+        control_plane.add_api("tenant-a", f"Api {index:04}")
+    control_plane.add_api("tenant-a", "Payments", "2.0.0", display_name="Pay by card")
+    with pytest.raises(kopf.PermanentError, match="several"):
+        await create(tenant="tenant-a")
+
+
+async def test_regression_draft_after_the_first_entries_is_refused(control_plane):
+    for index in range(200):
+        control_plane.add_api("tenant-a", f"Api {index:04}")
+    control_plane.add_api("tenant-a", "Payments", status="draft")
+    with pytest.raises(kopf.PermanentError, match="not found"):
+        await create(tenant="tenant-a")
+
+
 @pytest.mark.parametrize(("spec", "expected"), [({"tenantId": "tenant-b"}, "tenant-b"), ({}, None)])
 def test_regression_gateway_is_registered_with_its_tenant(spec, expected):
     assert _spec_to_registration(spec, "gateway").get("tenant_id") == expected

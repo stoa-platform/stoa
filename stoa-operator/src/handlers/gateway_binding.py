@@ -9,7 +9,7 @@ import httpx
 import kopf
 
 from src.config import settings
-from src.cp_client import cp_client
+from src.cp_client import CATALOG_ENTRIES_LIMIT, cp_client
 from src.metrics import (
     DRIFT_DETECTED_TOTAL,
     DRIFT_REMEDIATED_TOTAL,
@@ -25,6 +25,7 @@ VERSION = "v1alpha1"
 PLURAL = "gatewaybindings"
 
 TENANT_LABEL = "gostoa.dev/tenant"
+DEPLOYABLE_STATUSES = ("ready", "published", "active")
 
 
 async def _resolve_gateway(gw_name: str) -> dict:
@@ -59,6 +60,29 @@ async def _resolve_catalog_id(api_ref: dict, tenant_id: str | None) -> str:
 
     entries = await cp_client.get_catalog_entries()
     found = {e["id"] for e in entries if e.get("api_name") == name and matches(e)}
+
+    # The catalog holds one entry at most for a tenant, a name and a version.
+    unique = found and tenant_id and version
+    if len(entries) >= CATALOG_ENTRIES_LIMIT and not unique:
+        if not tenant_id:
+            # The rest of the catalog can hold an API of another tenant with this name.
+            raise kopf.PermanentError(
+                f"Catalog too large to find apiRef without a tenant: set the label {TENANT_LABEL}"
+            )
+        apis = [
+            api
+            for api in await cp_client.list_catalog_apis(tenant_id)
+            if matches(api) and api.get("status") in DEPLOYABLE_STATUSES
+        ]
+        # The list does not give the exact name, which can differ from the id and from
+        # the display name: these only tell which APIs to read first.
+        apis.sort(key=lambda api: name not in (api["id"], api.get("display_name")))
+        for api in apis:
+            detail = await cp_client.get_api_lifecycle(api["tenant_id"], api["id"])
+            if detail["api_name"] == name:
+                found.add(detail["catalog_id"])
+                if version:
+                    break
 
     if not found:
         raise kopf.PermanentError("API not found in catalog")

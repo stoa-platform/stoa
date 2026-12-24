@@ -75,18 +75,18 @@ else
   fail "WWW-Authenticate header missing or malformed: ${WWW_AUTH}"
 fi
 
-# ─── Step 4: Public Methods Work Without Auth ───
+# ─── Step 4: The Handshake Requires a Token Too ───
 echo ""
-echo "── Step 4: Public Methods (No Auth) ──"
+echo "── Step 4: Handshake Without a Token ──"
 INIT_RESP=$(curl -s -w "\nHTTP_CODE:%{http_code}" -X POST "${GATEWAY_URL}/mcp/sse" \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"mcp-flow-test","version":"1.0"}}}' 2>/dev/null || echo "HTTP_CODE:000")
 
 INIT_CODE=$(echo "$INIT_RESP" | grep "HTTP_CODE:" | sed 's/HTTP_CODE://')
-if [ "$INIT_CODE" = "200" ]; then
-  pass "POST /mcp/sse initialize → 200 (public method OK)"
+if [ "$INIT_CODE" = "401" ]; then
+  pass "POST /mcp/sse initialize → 401 (auth required)"
 else
-  fail "POST /mcp/sse initialize → ${INIT_CODE} (expected 200)"
+  fail "POST /mcp/sse initialize → ${INIT_CODE} (expected 401)"
 fi
 
 # ─── Step 5: Protected Resource Metadata (RFC 9728) ───

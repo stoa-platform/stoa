@@ -19,6 +19,7 @@ expression: "Config::default()"
   "keycloak_internal_url": null,
   "mcp_forward_user_token": false,
   "mcp_audience": null,
+  "mcp_anonymous_handshake": false,
   "ext_authz_grpc_addr": null,
   "ext_authz_audience": null,
   "ext_authz_required_scopes": [],

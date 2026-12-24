@@ -105,7 +105,7 @@ pub const METHOD_NOT_FOUND: i32 = -32601;
 pub const INVALID_PARAMS: i32 = -32602;
 pub const INTERNAL_ERROR: i32 = -32603;
 
-// Anonymous handshake is stateless; tenant sessions require verified identity.
+// Every method needs a verified identity. The stateless anonymous handshake is opt-in.
 
 fn rpc_auth_failure(error: AuthError, id: Option<Value>) -> Response {
     let (status, message) = error;
@@ -280,7 +280,7 @@ async fn handle_sse_post_inner(
         .into_response();
     }
 
-    if !parts.headers.contains_key(header::AUTHORIZATION) {
+    if allows_anonymous_handshake(&state, &parts.headers) {
         if let Some(response) = anonymous_handshake(&state, &request).await {
             if request.id.is_none() && request.method.starts_with("notifications/") {
                 return StatusCode::NO_CONTENT.into_response();
@@ -685,7 +685,7 @@ pub async fn process_single_request(
 
     // The same validator is used by single HTTP, batch HTTP and WebSocket messages.
     // Revalidation here also rejects tokens that expire after a WebSocket upgrade.
-    if !headers.contains_key(header::AUTHORIZATION) {
+    if allows_anonymous_handshake(state, headers) {
         if let Some(response) = anonymous_handshake(state, &request).await {
             return response;
         }
@@ -758,6 +758,11 @@ async fn process_authenticated_request(
 // ============================================
 // JSON-RPC Method Handlers
 // ============================================
+
+/// Off by default: a request without credentials gets the standard 401 challenge.
+fn allows_anonymous_handshake(state: &AppState, headers: &HeaderMap) -> bool {
+    state.config.mcp_anonymous_handshake && !headers.contains_key(header::AUTHORIZATION)
+}
 
 /// Capability negotiation never reads tools or creates a tenant-scoped session.
 async fn anonymous_handshake(

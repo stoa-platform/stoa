@@ -75,6 +75,8 @@ class LokiClient:
                 result = response.json()
                 if result["status"] != "success" or result["data"]["resultType"] != "matrix":
                     raise ValueError("Invalid Loki range response")
+                if not isinstance(result["data"]["result"], list):
+                    raise ValueError("Invalid Loki range response")
                 for series in result["data"]["result"]:
                     index = int(int(series["metric"]["code"]) >= 400)
                     for stamp, value in series["values"]:
@@ -125,7 +127,13 @@ class LokiClient:
                 response.raise_for_status()
                 data = response.json()
                 if data.get("status") == "success":
-                    return self._extract_log_entries(data.get("data", {}))
+                    result = data.get("data")
+                    if not isinstance(result, dict) or not isinstance(result.get("result"), list):
+                        raise ValueError("Loki answered without a result")
+                    entries = self._extract_log_entries(result)
+                    if result["result"] and not entries:
+                        raise ValueError("Loki answered without a usable entry")
+                    return entries
                 return None
         except httpx.TimeoutException:
             logger.warning(f"Loki query timeout: {logql[:50]}...")
@@ -185,7 +193,11 @@ class LokiClient:
         query = f"{stream_selector} {line_filters}"
 
         entries = await self.query_range(query, start, end, limit=limit)
-        calls = self._format_call_entries(entries or [])
+        if entries is None:
+            raise ConnectionError("Loki is unavailable")
+        calls = self._format_call_entries(entries)
+        if entries and not calls:
+            raise ConnectionError("Loki answered without a readable call")
         return sorted(calls, key=lambda call: call["timestamp"], reverse=True)
 
     async def get_recent_activity(
@@ -216,7 +228,12 @@ class LokiClient:
         )
 
         entries = await self.query_range(query, start, end, limit=limit)
-        return self._format_activity_entries(entries or [])
+        if entries is None:
+            raise ConnectionError("Loki is unavailable")
+        activities = self._format_activity_entries(entries)
+        if entries and not activities:
+            raise ConnectionError("Loki answered without a readable activity")
+        return activities
 
     # ===== Helper Methods =====
 

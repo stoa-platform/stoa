@@ -85,10 +85,11 @@ def test_regression_loki_call_order_preserves_raw_extraction() -> None:
 
 async def test_regression_loki_call_order_all_malformed_entries(loki: LokiClient, respx_mock: respx.MockRouter) -> None:
     _respond(respx_mock, _data(INVALID, []))
-    assert await loki.get_recent_calls("user", "tenant") == []
-    page = await MetricsService(loki=loki).get_user_calls("user", "tenant")
-    assert page.calls == []
-    assert page.total == 0
+    # Calls were logged but none can be read: this is not an empty history.
+    with pytest.raises(ConnectionError):
+        await loki.get_recent_calls("user", "tenant")
+    with pytest.raises(ConnectionError):
+        await MetricsService(loki=loki).get_user_calls("user", "tenant")
 
 
 async def test_regression_loki_call_order_stable_for_equal_timestamps(

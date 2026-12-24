@@ -142,16 +142,18 @@ func (a *Agent) fetchRemovals(ctx context.Context, gatewayID string) ([]adapters
 	if err != nil {
 		return nil, err
 	}
+	if cfg.GatewayID == "" || cfg.GatewayID != gatewayID {
+		return nil, errors.New("the configuration does not name this gateway")
+	}
 	var removals []adapters.Route
 	for _, dep := range cfg.PendingDeployments {
 		if dep.SyncStatus == "deleting" {
 			removals = append(removals, adapters.Route{
-				DeploymentID: dep.ID,
-				APICatalogID: dep.APICatalogID,
-				Generation:   dep.Generation,
-				Activated:    false,
-				Removing:     true,
-				// The configuration is read by gateway id.
+				DeploymentID:      dep.ID,
+				APICatalogID:      dep.APICatalogID,
+				Generation:        dep.Generation,
+				Activated:         false,
+				Removing:          true,
 				GatewayInstanceID: gatewayID,
 			})
 		}
@@ -202,6 +204,41 @@ func (a *Agent) reconcileRemoval(ctx context.Context, catalogID string, removal 
 		return nil, errors.New("the removal is not pending anymore")
 	}
 	return batch, nil
+}
+
+// confirmDeactivation checks a deactivation received as an event against the
+// current state of the control plane: applying it drops the route and its access
+// policies. The same deployment must be listed as inactive on the same gateway,
+// at least as recent as the event.
+//
+// The errors are acknowledged and logged: they do not quote any response.
+func (a *Agent) confirmDeactivation(ctx context.Context, catalogID string, inactive adapters.Route) error {
+	if catalogID == "" || inactive.APICatalogID != catalogID || (inactive.ID != "" && inactive.ID != catalogID) {
+		return errors.New("the deactivation does not identify a single API")
+	}
+	if inactive.DeploymentID == "" || inactive.GatewayInstanceID == "" {
+		return errors.New("the deactivation does not identify its deployment")
+	}
+	current, err := a.FetchRoutes(ctx)
+	if err != nil {
+		return errors.New("the current routes could not be read")
+	}
+	if !slices.ContainsFunc(current, func(r adapters.Route) bool {
+		return r.DeploymentID == inactive.DeploymentID && r.GatewayInstanceID == inactive.GatewayInstanceID &&
+			(r.ID == catalogID || r.APICatalogID == catalogID) && !r.Activated && r.Generation >= inactive.Generation
+	}) {
+		return errors.New("the deactivation is not confirmed by the control plane")
+	}
+	return nil
+}
+
+// statesActivation tells whether a desired state says if the route is active. A
+// missing or null field would otherwise read as inactive, and remove the route.
+func statesActivation(desiredState json.RawMessage) bool {
+	var state struct {
+		Activated *bool `json:"activated"`
+	}
+	return json.Unmarshal(desiredState, &state) == nil && state.Activated != nil
 }
 
 // The config response contains deletion tombstones as well as live routes.

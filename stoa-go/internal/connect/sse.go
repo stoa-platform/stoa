@@ -3,6 +3,7 @@ package connect
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -178,8 +179,15 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 		results = routeSyncResults([]adapters.Route{route}, outcome, err)
 	} else {
 		batch := []adapters.Route{route}
-		if _, ok := adapter.(*adapters.KongAdapter); ok && route.Removing {
-			batch, syncErr = a.reconcileRemoval(ctx, event.APICatalogID, route)
+		if _, ok := adapter.(*adapters.KongAdapter); ok {
+			switch {
+			case route.Removing:
+				batch, syncErr = a.reconcileRemoval(ctx, event.APICatalogID, route)
+			case !statesActivation(event.DesiredState):
+				syncErr = errors.New("the deployment does not tell whether the route is active")
+			case !route.Activated:
+				syncErr = a.confirmDeactivation(ctx, event.APICatalogID, route)
+			}
 		}
 		if syncErr != nil {
 			results = routeSyncResults([]adapters.Route{route}, adapters.SyncResult{}, syncErr)

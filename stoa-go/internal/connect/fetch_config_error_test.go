@@ -59,7 +59,7 @@ func TestRegressionFetchConfigErrorOmitsResponseBody(t *testing.T) {
 func TestRegressionFetchRoutesErrorOmitsResponseBody(t *testing.T) {
 	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/config") { // read before the routes
-			_, _ = io.WriteString(w, `{}`)
+			_, _ = io.WriteString(w, `{"gateway_id":"own"}`)
 			return
 		}
 		w.WriteHeader(http.StatusBadGateway)

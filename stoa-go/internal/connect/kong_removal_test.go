@@ -32,7 +32,7 @@ routes:
 	deletingDeployment = `"api_catalog_id":"cat-1","sync_status":"deleting","desired_generation":2,` +
 		`"desired_state":{"api_catalog_id":"cat-1","api_id":"orders","api_name":"orders","activated":true}`
 	undeployEvent = `{"deployment_id":"dep-1","gateway_instance_id":"own",` + deletingDeployment + `}`
-	configAnswer  = `{"pending_deployments":[{"id":"dep-1",` + deletingDeployment + `},` +
+	configAnswer  = `{"gateway_id":"own","pending_deployments":[{"id":"dep-1",` + deletingDeployment + `},` +
 		`{"id":"dep-2","api_catalog_id":"cat-2","sync_status":"error","desired_state":{}}]}`
 )
 
@@ -174,7 +174,7 @@ plugins:
 - {id: p1, name: key-auth, service: s1}
 - {id: p2, name: acl, route: r1}
 `
-	noPendingRemoval = `{"pending_deployments":[]}`
+	noPendingRemoval = `{"gateway_id":"own","pending_deployments":[]}`
 )
 
 func liveOrders(deploymentID string, generation int, backend string) string {
@@ -192,7 +192,7 @@ func (f *kongFixture) ack(deploymentID string) (found SyncedRouteResult) {
 }
 
 func TestRegressionKongLateUndeployKeepsRepublishedRoute(t *testing.T) {
-	const republishedInError = `{"pending_deployments":[{"id":"dep-1","api_catalog_id":"cat-1","sync_status":"error","desired_generation":3}]}`
+	const republishedInError = `{"gateway_id":"own","pending_deployments":[{"id":"dep-1","api_catalog_id":"cat-1","sync_status":"error","desired_generation":3}]}`
 	for name, tc := range map[string]struct{ routes, config string }{
 		"same deployment":              {liveOrders("dep-1", 3, "http://orders.internal"), noPendingRemoval},
 		"new deployment":               {liveOrders("dep-9", 1, "http://orders.internal"), noPendingRemoval},
@@ -446,5 +446,82 @@ func TestRegressionKongPollingIgnoresRoutesOfAnotherGateway(t *testing.T) {
 				t.Errorf("the removal should be done: %+v", f.acks)
 			}
 		})
+	}
+}
+
+func TestRegressionKongRefusesRemovalsOfAnotherGateway(t *testing.T) {
+	for name, gateway := range map[string]string{
+		"other gateway": `"gateway_id":"other",`,
+		"empty gateway": `"gateway_id":"",`,
+		"no gateway":    ``,
+	} {
+		for how, remove := range map[string]func(*kongFixture){"event": (*kongFixture).undeploy, "polling": (*kongFixture).poll} {
+			t.Run(name+" by "+how, func(t *testing.T) {
+				f := newKongFixture(t, publishedKongConfig+orderPlugins)
+				f.config = strings.Replace(configAnswer, `"gateway_id":"own",`, gateway, 1)
+				remove(f)
+				if f.kongWrites != 0 {
+					t.Errorf("nothing should be written: %s", f.kongConfig)
+				}
+				if got := f.ack("dep-1").Status; got == "removed" || got == "applied" {
+					t.Errorf("the removal should not be done: %+v", f.acks)
+				}
+				if _, _, ok := f.agent.state.streamContext(context.Background()); ok {
+					t.Error("a refused configuration is not a complete sync")
+				}
+			})
+		}
+	}
+}
+
+func TestRegressionKongPublicationEventNeedsConfirmedDeactivation(t *testing.T) {
+	inactive := strings.Replace(liveOrders("dep-1", 2, "http://orders.internal"), `"activated":true`, `"activated":false`, 1)
+	for name, tc := range map[string]struct {
+		activated string // the field of the desired state, as JSON
+		routes    string
+		status    string
+		removed   bool
+	}{
+		"missing":                  {``, inactive, "failed", false},
+		"null":                     {`"activated":null,`, inactive, "failed", false},
+		"not a boolean":            {`"activated":"no",`, inactive, "failed", false},
+		"active":                   {`"activated":true,`, `[]`, "applied", false},
+		"inactive, confirmed":      {`"activated":false,`, inactive, "applied", true},
+		"inactive, not listed":     {`"activated":false,`, `[]`, "failed", false},
+		"inactive, listed active":  {`"activated":false,`, liveOrders("dep-1", 2, "http://orders.internal"), "failed", false},
+		"inactive, other gateway":  {`"activated":false,`, strings.Replace(inactive, `"own"`, `"other"`, 1), "failed", false},
+		"inactive, older state":    {`"activated":false,`, strings.Replace(inactive, `"generation":2`, `"generation":1`, 1), "failed", false},
+		"inactive, new deployment": {`"activated":false,`, strings.Replace(inactive, `"dep-1"`, `"dep-9"`, 1), "failed", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newKongFixture(t, publishedKongConfig+orderPlugins)
+			f.routes = tc.routes
+			d := f.agent.newSSEDispatcher(adapters.NewKongAdapter(adapters.AdapterConfig{}), f.adminURL)
+			d.Dispatch(context.Background(), rawEvent{Type: "sync-deployment", Data: []byte(
+				`{"deployment_id":"dep-1","api_catalog_id":"cat-1","gateway_instance_id":"own","sync_status":"pending","desired_generation":2,` +
+					`"desired_state":{` + tc.activated + `"id":"cat-1","name":"orders","path_prefix":"/apis/orders","backend_url":"http://orders.internal"}}`)})
+			if len(f.acks) != 1 || f.acks[0].Status != tc.status {
+				t.Errorf("want one ack %q, got %+v", tc.status, f.acks)
+			}
+			for _, entity := range []string{"stoa-orders-route", "key-auth", "acl"} {
+				if strings.Contains(f.kongConfig, entity) == tc.removed {
+					t.Errorf("%s: want removed=%t: %s", entity, tc.removed, f.kongConfig)
+				}
+			}
+			if tc.status == "failed" && f.kongWrites != 0 {
+				t.Errorf("a refused event should write nothing: %d writes", f.kongWrites)
+			}
+		})
+	}
+}
+
+func TestRegressionKongDeactivationNeedsCurrentRoutes(t *testing.T) {
+	f := newKongFixture(t, publishedKongConfig)
+	f.routesStatus, f.routes = http.StatusBadGateway, `{"detail":"body-marker"}`
+	d := f.agent.newSSEDispatcher(adapters.NewKongAdapter(adapters.AdapterConfig{}), f.adminURL)
+	d.Dispatch(context.Background(), rawEvent{Type: "sync-deployment", Data: []byte(
+		`{"deployment_id":"dep-1","api_catalog_id":"cat-1","gateway_instance_id":"own","desired_state":{"activated":false}}`)})
+	if f.kongWrites != 0 || len(f.acks) != 1 || f.acks[0].Status != "failed" || strings.Contains(fmt.Sprint(f.acks), "body-marker") {
+		t.Errorf("want no write and one failure without the response body, got %d writes, %+v", f.kongWrites, f.acks)
 	}
 }

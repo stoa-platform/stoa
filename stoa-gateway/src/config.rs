@@ -1144,7 +1144,7 @@ pub struct Config {
     pub poc_role_floor_dir: Option<String>,
 
     /// Exact normalized origins (`scheme://host:port`) permitted to resolve to private/internal
-    /// addresses in the PoC outbound address policy (used only for isolated local mock fixtures).
+    /// addresses in the outbound address policy (dynamic tools, contract and admin API routes).
     /// Env: STOA_POC_OUTBOUND_ALLOWED_ORIGINS (CSV or JSON array)
     #[serde(default, deserialize_with = "self::deserializers::string_list")]
     pub poc_outbound_allowed_origins: Vec<String>,

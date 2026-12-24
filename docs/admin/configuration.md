@@ -152,7 +152,6 @@ global:
 
 controlPlaneApi:
   replicas: 1
-  image: { repository: "", tag: "" }
   resources: { requests: { cpu: 200m, memory: 256Mi } }
 
 mcpGateway:

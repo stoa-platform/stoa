@@ -94,6 +94,9 @@ func (a *Agent) newSSEDispatcher(adapter adapters.GatewayAdapter, adminURL strin
 	})
 	if _, ok := adapter.(*adapters.EnvoyAdapter); ok {
 		d.Register("sync-policy", func(ctx context.Context, _ []byte) { a.RunSync(ctx, adapter, adminURL) })
+	}
+	switch adapter.(type) {
+	case *adapters.EnvoyAdapter, *adapters.KongAdapter:
 		d.Register("undeploy", func(ctx context.Context, data []byte) { a.handleSyncDeployment(ctx, adapter, adminURL, data) })
 	}
 	d.Register("heartbeat", func(ctx context.Context, data []byte) {

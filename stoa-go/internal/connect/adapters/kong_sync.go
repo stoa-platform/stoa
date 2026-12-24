@@ -39,9 +39,18 @@ func (k *KongAdapter) SyncRoutes(ctx context.Context, adminURL string, routes []
 	}
 
 	for _, route := range routes { // first, because it can free a name
-		if !route.Activated {
-			config.retire(route.ID)
+		if route.Activated {
+			continue
 		}
+		id := route.ID
+		if id == "" { // a removal only has the catalog id, which is the route id
+			id = route.APICatalogID
+		}
+		if id == "" {
+			result.FailedRoutes[route.DeploymentID] = "the route to remove has no id"
+			continue
+		}
+		config.retire(id)
 	}
 	for _, route := range routes {
 		if !route.Activated {

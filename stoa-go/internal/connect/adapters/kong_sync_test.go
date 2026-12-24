@@ -115,3 +115,32 @@ func TestRegressionKongDBLessSyncReportsRefusals(t *testing.T) {
 		t.Errorf("a failed read does not mean that Kong has a database: %v", fake.other)
 	}
 }
+
+func TestRegressionKongRemovalWithoutIDFails(t *testing.T) {
+	server := httptest.NewServer(&fakeDBLess{})
+	defer server.Close()
+
+	result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{{DeploymentID: "d1", Removing: true}})
+	if err != nil || result.FailedRoutes["d1"] == "" {
+		t.Errorf("a removal that matches nothing by design must fail: %v, %v", result, err)
+	}
+}
+
+func TestRegressionKongWithDatabaseKeepsGlobalError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/config" { // cut the connection
+			panic(http.ErrAbortHandler)
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+
+	// With an entry in FailedRoutes, the other routes would be reported as applied.
+	result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{
+		{ID: "r1", DeploymentID: "d1", Removing: true},
+		{ID: "r2", DeploymentID: "d2", Name: "b", BackendURL: "http://b.internal", Activated: true},
+	})
+	if err == nil || len(result.FailedRoutes) != 0 {
+		t.Errorf("want a global error only, got %v, %v", result, err)
+	}
+}

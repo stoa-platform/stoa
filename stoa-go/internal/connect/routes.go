@@ -53,6 +53,19 @@ func (a *Agent) RunRouteSync(ctx context.Context, adapter adapters.GatewayAdapte
 		return
 	}
 
+	// Read before the live routes: an API published again in between is then
+	// removed and written back, instead of being removed after its publication.
+	var removals []adapters.Route
+	if _, ok := adapter.(*adapters.KongAdapter); ok && gatewayID != "" {
+		var err error
+		if removals, err = a.fetchRemovals(ctx, gatewayID); err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "fetch removals failed")
+			log.Printf("route-sync: fetch removals error: %v", err)
+			return
+		}
+	}
+
 	routes, err := a.FetchRoutes(ctx)
 	if err != nil {
 		span.RecordError(err)
@@ -60,6 +73,7 @@ func (a *Agent) RunRouteSync(ctx context.Context, adapter adapters.GatewayAdapte
 		log.Printf("route-sync: fetch error: %v", err)
 		return
 	}
+	routes = append(routes, removals...)
 
 	if len(routes) == 0 {
 		span.SetAttributes(attribute.Int("stoa.routes_count", 0))
@@ -97,6 +111,28 @@ func (a *Agent) RunRouteSync(ctx context.Context, adapter adapters.GatewayAdapte
 	a.state.markSynced(gatewayID, routesSynced)
 	span.SetStatus(codes.Ok, "routes synced")
 	log.Printf("route-sync: pushed %d routes to gateway", len(routes))
+}
+
+// fetchRemovals returns the deployments being deleted, which the route table
+// does not list.
+func (a *Agent) fetchRemovals(ctx context.Context, gatewayID string) ([]adapters.Route, error) {
+	cfg, err := a.cp.FetchConfig(ctx, gatewayID)
+	if err != nil {
+		return nil, err
+	}
+	var removals []adapters.Route
+	for _, dep := range cfg.PendingDeployments {
+		if dep.SyncStatus == "deleting" {
+			removals = append(removals, adapters.Route{
+				DeploymentID: dep.ID,
+				APICatalogID: dep.APICatalogID,
+				Generation:   dep.Generation,
+				Activated:    false,
+				Removing:     true,
+			})
+		}
+	}
+	return removals, nil
 }
 
 // The config response contains deletion tombstones as well as live routes.

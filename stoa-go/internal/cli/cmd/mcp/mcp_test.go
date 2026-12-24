@@ -176,19 +176,21 @@ func TestRegressionCallToolRefusesAnAmbiguousName(t *testing.T) {
 		total   int
 		status  int
 		other   string
-		tenants [2]string // of the selected server and of the other one
+		tenant  string // of the other server
+		me      string // identity of the caller, whose configuration says acme
 		invoked bool
 	}{
-		"other tools":                    {2, http.StatusOK, `{"tools":[{"name":"forecast"}]}`, [2]string{}, true},
-		"same tool":                      {2, http.StatusOK, `{"tools":[{"name":"list-pets"}]}`, [2]string{}, false},
-		"same tool, readable tenant":     {2, http.StatusOK, `{"tools":[{"name":"list-pets"}]}`, [2]string{"acme", "globex"}, false},
-		"servers not all given":          {3, http.StatusOK, `{"tools":[]}`, [2]string{}, false},
-		"unreadable server":              {2, http.StatusForbidden, `{}`, [2]string{}, false},
-		"unreadable, same tenant":        {2, http.StatusForbidden, `{}`, [2]string{"acme", "acme"}, false},
-		"unreadable, without a tenant":   {2, http.StatusForbidden, `{}`, [2]string{"acme", ""}, false},
-		"unreadable, other tenant":       {2, http.StatusForbidden, `{}`, [2]string{"acme", "globex"}, true},
-		"shared server and other tenant": {2, http.StatusForbidden, `{}`, [2]string{"", "globex"}, true},
-		"other tenant, other failure":    {2, http.StatusInternalServerError, `{}`, [2]string{"acme", "globex"}, false},
+		"other tools":                   {2, http.StatusOK, `{"tools":[{"name":"forecast"}]}`, "", "", true},
+		"same tool":                     {2, http.StatusOK, `{"tools":[{"name":"list-pets"}]}`, "", "", false},
+		"same tool, other tenant":       {2, http.StatusOK, `{"tools":[{"name":"list-pets"}]}`, "globex", `{"tenant_id":"acme"}`, false},
+		"servers not all given":         {3, http.StatusOK, `{"tools":[]}`, "", "", false},
+		"unreadable server":             {2, http.StatusForbidden, `{}`, "", `{"tenant_id":"acme"}`, false},
+		"unreadable, same tenant":       {2, http.StatusForbidden, `{}`, "acme", `{"tenant_id":"acme"}`, false},
+		"unreadable, other tenant":      {2, http.StatusForbidden, `{}`, "globex", `{"tenant_id":"acme"}`, true},
+		"unreadable, other than config": {2, http.StatusForbidden, `{}`, "initech", `{"tenant_id":"initech"}`, false},
+		"unreadable, no tenant":         {2, http.StatusForbidden, `{}`, "globex", `{"tenant_id":null}`, false},
+		"unreadable, unknown caller":    {2, http.StatusForbidden, `{}`, "globex", "", false},
+		"other tenant, other failure":   {2, http.StatusInternalServerError, `{}`, "globex", `{"tenant_id":"acme"}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			invoked := false
@@ -196,13 +198,18 @@ func TestRegressionCallToolRefusesAnAmbiguousName(t *testing.T) {
 				switch r.URL.Path {
 				case "/v1/admin/mcp/servers":
 					servers := []map[string]any{
-						{"id": "srv-1", "name": "petstore", "tenant_id": tc.tenants[0]}, {"id": "srv-2", "name": "weather", "tenant_id": tc.tenants[1]}}
+						{"id": "srv-1", "name": "petstore"}, {"id": "srv-2", "name": "weather", "tenant_id": tc.tenant}}
 					if page := r.URL.Query().Get("page"); page != "" && page != "1" {
 						servers = nil
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": tc.total, "servers": servers})
 				case "/v1/mcp/servers/srv-1":
 					_, _ = w.Write([]byte(`{"tools":[{"name":"list-pets"}]}`))
+				case "/v1/me":
+					if tc.me == "" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+					}
+					_, _ = w.Write([]byte(tc.me))
 				case "/v1/mcp/servers/srv-2":
 					w.WriteHeader(tc.status)
 					_, _ = w.Write([]byte(tc.other))

@@ -18,12 +18,17 @@ import (
 type fakeKongDatabase struct {
 	entities map[string]map[string]map[string]interface{} // kind, id
 	writes   int
+	plugins  map[string]string // by path, as JSON
 }
 
 func (f *fakeKongDatabase) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	refuse := func(status int, message string) {
 		w.WriteHeader(status)
 		_, _ = fmt.Fprintf(w, `{"message":%q,"fields":{"key":"must-not-be-logged"}}`, message)
+	}
+	if strings.HasSuffix(r.URL.Path, "/plugins") {
+		_, _ = fmt.Fprintf(w, `{"data":[%s]}`, f.plugins[r.URL.Path])
+		return
 	}
 	kind, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	entities := f.entities[kind]
@@ -92,7 +97,8 @@ func TestRegressionKongDatabaseSync(t *testing.T) {
 	host := func(name string) map[string]interface{} {
 		return map[string]interface{}{"host": name + ".internal", "retries": 9}
 	}
-	fake := &fakeKongDatabase{entities: map[string]map[string]map[string]interface{}{"services": {}, "routes": {}}}
+	fake := &fakeKongDatabase{entities: map[string]map[string]map[string]interface{}{"services": {}, "routes": {}},
+		plugins: map[string]string{"/plugins": `{"name":"key-auth","enabled":true}`}}
 	for kind, seeds := range map[string][]map[string]interface{}{
 		"services": {
 			entity("billing", host("billing")),
@@ -134,8 +140,8 @@ func TestRegressionKongDatabaseSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("each failure belongs to its route: %v", err)
 	}
-	for id, message := range map[string]string{"d1": "schema violation", "d2": "database is down", "d3": "already taken", "d8": "already taken", "d0": "does not name its API"} {
-		if !strings.Contains(result.FailedRoutes[id], message) || strings.Contains(result.FailedRoutes[id], "must-not-be-logged") {
+	for id, message := range map[string]string{"d1": "HTTP 400", "d2": "HTTP 500", "d3": "already taken", "d8": "already taken", "d0": "has no id"} {
+		if !strings.Contains(result.FailedRoutes[id], message) || strings.Contains(result.FailedRoutes[id], "schema violation") || strings.Contains(result.FailedRoutes[id], "database is down") {
 			t.Errorf("%s: want %q, got %q", id, message, result.FailedRoutes[id])
 		}
 	}
@@ -164,5 +170,85 @@ func TestRegressionKongDatabaseSync(t *testing.T) {
 	fake.writes = 0
 	if _, err := adapter.SyncRoutes(context.Background(), server.URL, routes[4:]); err != nil || fake.writes != 0 {
 		t.Errorf("unchanged routes were written again: %d writes, %v", fake.writes, err)
+	}
+}
+
+// Removing the entities would also drop their plugins, so a removal that a newer
+// publication replaces only updates them. An older publication does not come back.
+func TestRegressionKongDatabaseRemovalAndPublicationInOneSync(t *testing.T) {
+	for name, tc := range map[string]struct {
+		published Route
+		host      string // empty when the entities are gone
+		fails     bool
+	}{
+		"newer publication":   {Route{DeploymentID: "d2", Generation: 1, BackendURL: "http://new.internal"}, "new.internal", false},
+		"refused publication": {Route{DeploymentID: "d2", Generation: 1, BackendURL: "http://refused.internal"}, "old.internal", true},
+		"older publication":   {Route{DeploymentID: "d1", Generation: 1, BackendURL: "http://new.internal"}, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tags := []interface{}{"stoa-managed", "stoa-route-cat-1"}
+			fake := &fakeKongDatabase{entities: map[string]map[string]map[string]interface{}{
+				"services": {"s1": {"id": "s1", "name": "stoa-orders", "host": "old.internal", "tags": tags}},
+				"routes":   {"r1": {"id": "r1", "name": "stoa-orders-route", "service": map[string]string{"name": "stoa-orders"}, "tags": tags}},
+			}, plugins: map[string]string{"/plugins": `{"name":"key-auth","enabled":true}`}}
+			server := httptest.NewServer(fake)
+			defer server.Close()
+			published := tc.published
+			published.ID, published.Name, published.PathPrefix, published.Activated = "cat-1", "orders", "/orders", true
+			result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL,
+				[]Route{{APICatalogID: "cat-1", DeploymentID: "d1", Generation: 2, Removing: true}, published})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, failed := result.FailedRoutes["d1"]; failed != tc.fails {
+				t.Errorf("removal failed: %v, want %v: %v", failed, tc.fails, result.FailedRoutes)
+			}
+			host := ""
+			if service := fake.entities["services"]["s1"]; service != nil {
+				host = service["host"].(string)
+			}
+			if host != tc.host || len(fake.entities["services"]) != len(fake.entities["routes"]) {
+				t.Errorf("got host %q, want %q: %v", host, tc.host, fake.entities)
+			}
+		})
+	}
+}
+
+func TestRegressionKongDatabasePublishesOnlyProtectedRoutes(t *testing.T) {
+	const service, global = "/services/stoa-a/plugins", "/plugins"
+	no, yes := false, true
+	for name, tc := range map[string]struct {
+		plugins   map[string]string
+		required  *bool
+		published bool
+	}{
+		"no plugin, not told":      {nil, nil, false},
+		"no plugin, required":      {nil, &yes, false},
+		"no plugin, not required":  {nil, &no, true},
+		"service plugin":           {map[string]string{service: `{"name":"jwt","enabled":true,"service":{"id":"s"}}`}, &yes, true},
+		"global plugin":            {map[string]string{global: `{"name":"key-auth","enabled":true,"service":null}`}, &yes, true},
+		"plugin of another one":    {map[string]string{global: `{"name":"key-auth","enabled":true,"service":{"id":"other"}}`}, &yes, false},
+		"plugin of a consumer":     {map[string]string{service: `{"name":"key-auth","enabled":true,"consumer":{"id":"c"}}`}, &yes, false},
+		"plugin of a route":        {map[string]string{global: `{"name":"key-auth","enabled":true,"route":{"id":"r"}}`}, &yes, false},
+		"disabled plugin":          {map[string]string{service: `{"name":"key-auth","enabled":false}`}, &yes, false},
+		"other plugin":             {map[string]string{service: `{"name":"rate-limiting","enabled":true}`}, &yes, false},
+		"anonymous fallback":       {map[string]string{service: `{"name":"key-auth","enabled":true,"config":{"anonymous":"guest"}}`}, &yes, false},
+		"global plugin replaced":   {map[string]string{service: `{"name":"key-auth","enabled":true,"config":{"anonymous":"guest"}}`, global: `{"name":"key-auth","enabled":true}`}, &yes, false},
+		"other global plugin kept": {map[string]string{service: `{"name":"key-auth","enabled":true,"config":{"anonymous":"guest"}}`, global: `{"name":"jwt","enabled":true}`}, &yes, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeKongDatabase{plugins: tc.plugins, entities: map[string]map[string]map[string]interface{}{"services": {}, "routes": {}}}
+			server := httptest.NewServer(fake)
+			defer server.Close()
+			result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{
+				{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", BackendURL: "http://a.internal", Activated: true, RequireAuth: tc.required},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if published := len(fake.entities["routes"]) == 1; published != tc.published || (result.FailedRoutes["d1"] == "") != tc.published {
+				t.Errorf("published: %v, want %v: %v", published, tc.published, result.FailedRoutes)
+			}
+		})
 	}
 }

@@ -16,6 +16,8 @@ import {
   FileJson,
   AlertTriangle,
 } from 'lucide-react';
+import { SecretText } from '../common/SecretText';
+import { isSensitiveName } from './http';
 
 export interface ResponseData {
   status: number;
@@ -23,6 +25,9 @@ export interface ResponseData {
   headers: Record<string, string>;
   body: unknown;
   rawBody?: string;
+  /** Bytes read, when the body itself is not kept (binary) */
+  size?: number;
+  notice?: string;
   timing: {
     total: number;
     dns?: number;
@@ -148,7 +153,7 @@ export function ResponseViewer({ response, isLoading }: ResponseViewerProps) {
   const bodyString =
     typeof response.body === 'string' ? response.body : JSON.stringify(response.body, null, 2);
 
-  const bodySize = new Blob([response.rawBody ?? bodyString]).size;
+  const bodySize = response.size ?? new Blob([response.rawBody ?? bodyString]).size;
 
   const copyToClipboard = async () => {
     const text = showRawBody ? (response.rawBody ?? bodyString) : bodyString;
@@ -223,6 +228,12 @@ export function ResponseViewer({ response, isLoading }: ResponseViewerProps) {
             </div>
           </div>
         </div>
+      )}
+
+      {response.notice && (
+        <p role="status" className="px-4 py-2 text-sm text-amber-700 dark:text-amber-400">
+          {response.notice}
+        </p>
       )}
 
       {/* Tabs */}
@@ -313,7 +324,7 @@ export function ResponseViewer({ response, isLoading }: ResponseViewerProps) {
                       {key}:
                     </span>
                     <span className="text-neutral-600 dark:text-neutral-400 font-mono break-all">
-                      {value}
+                      {isSensitiveName(key) ? <SecretText value={value} label={key} /> : value}
                     </span>
                   </div>
                 ))}

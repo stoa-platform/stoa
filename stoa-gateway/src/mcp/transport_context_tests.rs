@@ -1380,8 +1380,13 @@ async fn initialize_and_batch_authentication() {
     let fixture = Fixture::new(|_| {}).await;
     let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}});
     let (status, body) = fixture.post("/mcp", None, initialize.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"]["code"], -32001);
+    let token = fixture.token(json!({}));
+    let (status, body) = fixture.post("/mcp", Some(&token), initialize.clone()).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.get("result").is_some());
+    let sessions = fixture.state.session_manager.count();
     let (status, body) = fixture
         .post(
             "/mcp",
@@ -1392,7 +1397,7 @@ async fn initialize_and_batch_authentication() {
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_denied(&body, "batch authentication");
-    assert_eq!(fixture.state.session_manager.count(), 0);
+    assert_eq!(fixture.state.session_manager.count(), sessions);
 }
 
 #[tokio::test]

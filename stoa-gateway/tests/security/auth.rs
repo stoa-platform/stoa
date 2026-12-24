@@ -241,8 +241,8 @@ async fn test_mcp_health_remains_public() {
 }
 
 /// CAB-2121: Streamable HTTP discovery (`POST /mcp` with `tools/list`) must
-/// 401 anon — the method is no longer in `PUBLIC_METHODS`. Route itself stays
-/// public so `initialize`/`ping` keep working.
+/// 401 anon. The refusal comes from the MCP handler, which adds the OAuth
+/// challenge that clients need.
 #[tokio::test]
 async fn test_streamable_http_tools_list_rejects_anon() {
     let resp = anon_request(

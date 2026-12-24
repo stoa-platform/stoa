@@ -39,6 +39,17 @@ def _result_data(payload: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def failure_reason(error: Exception) -> str:
+    """Describe a failure for the logs. The message can hold the URL, the query or the answer."""
+    if isinstance(error, httpx.HTTPStatusError):
+        return f"HTTP {error.response.status_code}"
+    return type(error).__name__
+
+
+def _point_date(timestamp: Any) -> str:
+    return datetime.fromtimestamp(float(timestamp), UTC).strftime("%Y-%m-%d")
+
+
 class PrometheusClient:
     """Service for Prometheus PromQL queries."""
 
@@ -65,7 +76,7 @@ class PrometheusClient:
                 else:
                     logger.warning(f"Prometheus health check failed: {response.status_code}")
         except Exception as e:
-            logger.warning(f"Prometheus connectivity check failed: {e}")
+            logger.warning("Prometheus connectivity check failed: %s", failure_reason(e))
 
     async def disconnect(self):
         """Cleanup (no-op for stateless client)."""
@@ -94,13 +105,13 @@ class PrometheusClient:
                 data = response.json()
                 if data.get("status") == "success":
                     return _result_data(data)
-                logger.warning(f"Prometheus query failed: {data}")
+                logger.warning("Prometheus answered without a success status")
                 return None
         except httpx.TimeoutException:
             logger.warning(f"Prometheus query timeout: {promql[:50]}...")
             return None
         except Exception as e:
-            logger.warning(f"Prometheus query error: {e}")
+            logger.warning("Prometheus query error: %s", failure_reason(e))
             return None
 
     async def query_range(self, promql: str, start: datetime, end: datetime, step: str = "1h") -> dict[str, Any] | None:
@@ -139,7 +150,7 @@ class PrometheusClient:
                     return _result_data(data)
                 return None
         except Exception as e:
-            logger.warning(f"Prometheus range query error: {e}")
+            logger.warning("Prometheus range query error: %s", failure_reason(e))
             return None
 
     async def _query(self, promql: str) -> list[dict[str, Any]]:
@@ -702,15 +713,15 @@ class PrometheusClient:
         return entries
 
     def _has_usable_point(self, series: list[Any]) -> bool:
-        """Tell whether at least one point of a range answer has a finite value."""
+        """Tell whether at least one point of a range answer has a date and a finite value."""
         for item in series:
             points = item.get("values") if isinstance(item, dict) else None
             for point in points if isinstance(points, list) else []:
                 try:
                     timestamp, value = point
-                    if math.isfinite(float(timestamp)) and math.isfinite(float(value)):
+                    if _point_date(timestamp) and math.isfinite(float(value)):
                         return True
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError, OSError):
                     continue
         return False
 
@@ -724,7 +735,7 @@ class PrometheusClient:
             for point in points if isinstance(points, list) else []:
                 try:
                     timestamp, value = point
-                    date = datetime.utcfromtimestamp(timestamp).strftime("%Y-%m-%d")
+                    date = _point_date(timestamp)
                     raw_value = float(value)
                 except (TypeError, ValueError, OverflowError, OSError):
                     logger.debug("Skipping malformed daily point")

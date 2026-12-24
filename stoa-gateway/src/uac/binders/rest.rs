@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::routes::{ApiRoute, PolicyEntry, PolicyRegistry, RouteRegistry};
+use crate::routes::{split_template, ApiRoute, PolicyEntry, PolicyRegistry, RouteRegistry};
 use crate::uac::schema::UacContractSpec;
 
 use super::{BindingOutput, ProtocolBinder};
@@ -61,12 +61,21 @@ impl RestBinder {
                     .clone()
                     .unwrap_or_else(|| format!("{}-{}", contract.name, i));
 
+                // The proxy appends the path from the first placeholder on, so drop
+                // the same template when the backend URL repeats it.
+                let (_, tail) = split_template(&endpoint.path);
+                let backend_url = endpoint
+                    .backend_url
+                    .strip_suffix(tail)
+                    .unwrap_or(&endpoint.backend_url)
+                    .to_string();
+
                 ApiRoute {
                     id: route_id,
                     name,
                     tenant_id: contract.tenant_id.clone(),
                     path_prefix,
-                    backend_url: endpoint.backend_url.clone(),
+                    backend_url,
                     methods: endpoint.methods.clone(),
                     spec_hash: contract
                         .spec_hash
@@ -302,6 +311,31 @@ mod tests {
         assert_eq!(registry.count(), 2);
         assert!(registry.get("uac:acme:payments:0").is_some());
         assert!(registry.get("uac:acme:payments:1").is_some());
+    }
+
+    #[tokio::test]
+    async fn regression_placeholder_cannot_reach_another_contract() {
+        let registry = Arc::new(RouteRegistry::new());
+        let binder = RestBinder::new(registry.clone());
+        let contract = |name: &str, path: &str, public| {
+            let mut spec = sample_contract();
+            spec.name = name.to_string();
+            spec.endpoints.truncate(1);
+            spec.endpoints[0].path = path.to_string();
+            spec.public = public;
+            spec
+        };
+        let no_slash = contract("shop", "{x}/orders", true);
+        assert!(no_slash.validate()[0].contains("must start with '/'"));
+        for spec in [no_slash, contract("{any}", "/orders", true)] {
+            binder.bind(&spec).await.unwrap();
+        }
+        let path = "/apis/acme/shop-private/orders";
+        assert!(registry.find_by_path(path).is_none());
+
+        let private = contract("shop-private", "/orders", false);
+        binder.bind(&private).await.unwrap();
+        assert!(!registry.find_by_path(path).unwrap().public);
     }
 
     #[tokio::test]

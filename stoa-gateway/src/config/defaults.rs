@@ -365,6 +365,7 @@ impl Default for Config {
             keycloak_url: None,
             mcp_forward_user_token: false,
             mcp_audience: None,
+            mcp_anonymous_handshake: false,
             ext_authz_grpc_addr: None,
             ext_authz_audience: None,
             ext_authz_required_scopes: vec![],

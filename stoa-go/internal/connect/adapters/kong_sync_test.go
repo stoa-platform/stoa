@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -16,6 +17,7 @@ import (
 // fakeDBLess answers like the /config endpoint of a Kong without a database: it
 // gives YAML text, takes plain entities and refuses unknown references.
 type fakeDBLess struct {
+	mu     sync.Mutex
 	config kongConfig
 	answer string // forced answer to GET
 	status int
@@ -24,6 +26,8 @@ type fakeDBLess struct {
 }
 
 func (f *fakeDBLess) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if r.URL.Path != "/config" {
 		f.other = append(f.other, r.Method+" "+r.URL.Path)
 	}
@@ -75,6 +79,7 @@ routes:
 - {id: rt4, name: stoa-off-route, service: s4, paths: [/off], tags: [stoa-managed, stoa-route-r4]}
 - {id: rt6, name: stoa-unlisted-route, service: s6, paths: [/unlisted], tags: [stoa-managed, stoa-route-r6]}
 `)
+	seed["plugins"] = []interface{}{map[string]interface{}{"id": "p1", "name": "key-auth"}}
 	fake := &fakeDBLess{config: seed}
 	server := httptest.NewServer(fake)
 	defer server.Close()
@@ -108,6 +113,26 @@ routes:
 	}
 }
 
+func TestRegressionKongDBLessSyncOneAtATime(t *testing.T) {
+	fake := &fakeDBLess{config: kongConfig{"plugins": []interface{}{map[string]interface{}{"id": "p1", "name": "key-auth"}}}}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	adapter := NewKongAdapter(AdapterConfig{})
+	var wait sync.WaitGroup
+	for i := range 20 {
+		wait.Go(func() { // the polling and the events write at the same time
+			route := Route{ID: fmt.Sprint("r", i), Name: fmt.Sprint("a", i), PathPrefix: "/a", BackendURL: "http://a.internal", Activated: true}
+			if _, err := adapter.SyncRoutes(context.Background(), server.URL, []Route{route}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wait.Wait()
+	if routes := fake.config.entities("routes"); len(routes) != 20 {
+		t.Errorf("%d routes left out of 20", len(routes))
+	}
+}
+
 func TestRegressionKongDBLessSyncReportsRefusals(t *testing.T) {
 	fake := &fakeDBLess{status: http.StatusInternalServerError}
 	server := httptest.NewServer(fake)
@@ -125,7 +150,7 @@ func TestRegressionKongDBLessSyncReportsRefusals(t *testing.T) {
 }
 
 func TestRegressionKongRemovalWithoutIDFails(t *testing.T) {
-	server := httptest.NewServer(&fakeDBLess{config: kongConfig{"_format_version": "3.0"}})
+	server := httptest.NewServer(&fakeDBLess{config: kongConfig{"plugins": []interface{}{map[string]interface{}{"id": "p1", "name": "key-auth"}}, "_format_version": "3.0"}})
 	defer server.Close()
 
 	result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{{DeploymentID: "d1", Removing: true}})
@@ -373,7 +398,7 @@ func TestRegressionKongConfigErrorsOmitRemoteMessage(t *testing.T) {
 					_, _ = w.Write([]byte(`{"message":"remote-marker"}`))
 					return
 				}
-				_, _ = w.Write([]byte(`{"config":"_format_version: '3.0'"}`))
+				_, _ = w.Write([]byte(`{"config":"{_format_version: '3.0', plugins: [{id: p1, name: key-auth}]}"}`))
 			}))
 			defer server.Close()
 

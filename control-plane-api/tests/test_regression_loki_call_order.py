@@ -31,7 +31,7 @@ INVALID = [["not-a-number", _entry(7)[1]], [_ns(7)], [_ns(7), "not json"]]
 
 
 def _data(a: list[list[str]], b: list[list[str]]) -> dict:
-    return {"result": [{"stream": {"pod": "a"}, "values": a}, {"stream": {"pod": "b"}, "values": b}]}
+    return {"resultType": "streams", "result": [{"stream": {"pod": "a"}, "values": a}, {"stream": {"pod": "b"}, "values": b}]}
 
 
 @pytest.fixture

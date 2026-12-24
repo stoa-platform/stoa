@@ -7,4 +7,4 @@ pub mod policy;
 pub mod registry;
 
 pub use policy::{PolicyEntry, PolicyRegistry};
-pub use registry::{ApiRoute, RouteRegistry};
+pub use registry::{split_template, ApiRoute, RouteRegistry};

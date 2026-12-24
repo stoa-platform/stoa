@@ -273,11 +273,11 @@ class SecurityScannerService:
         await db.flush()
         return str(scan.id)
 
-    async def complete_scan(self, scan_id: str, score: float, db: AsyncSession) -> None:
-        """Mark a scan as completed with its score."""
+    async def complete_scan(self, tenant_id: str, scan_id: str, score: float, db: AsyncSession) -> None:
+        """Mark a scan of this tenant as completed with its score."""
         await db.execute(
             update(SecurityScan)
-            .where(SecurityScan.id == uuid.UUID(scan_id))
+            .where(SecurityScan.id == uuid.UUID(scan_id), SecurityScan.tenant_id == tenant_id)
             .values(status="completed", score=score, completed_at=datetime.now(UTC))
         )
 

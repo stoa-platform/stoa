@@ -32,6 +32,7 @@ routes:
 plugins:
 - {id: p1, name: cors, service: s1, route: null}
 - {id: p2, name: key-auth, service: s2, route: null}
+- {id: p5, name: jwt, service: null, route: null}
 - {id: p3, name: rate-limiting, service: s3, route: null}
 - {id: p4, name: acl, service: null, route: rt3}
 `)
@@ -53,6 +54,7 @@ routes:
 plugins:
 - {id: p1, name: cors, service: s1, route: null}
 - {id: p2, name: key-auth, service: s2, route: null}
+- {id: p5, name: jwt, service: null, route: null}
 `)
 	if err != nil {
 		t.Fatal(err)

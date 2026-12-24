@@ -171,7 +171,15 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 		syncErr = err
 		results = routeSyncResults([]adapters.Route{route}, outcome, err)
 	} else {
-		results, syncErr = syncer.Sync(ctx, adminURL, []adapters.Route{route})
+		batch := []adapters.Route{route}
+		if _, ok := adapter.(*adapters.KongAdapter); ok && route.Removing {
+			batch, syncErr = a.reconcileRemoval(ctx, event.APICatalogID, route)
+		}
+		if syncErr != nil {
+			results = routeSyncResults([]adapters.Route{route}, adapters.SyncResult{}, syncErr)
+		} else {
+			results, syncErr = syncer.Sync(ctx, adminURL, batch)
+		}
 	}
 
 	if syncErr != nil {

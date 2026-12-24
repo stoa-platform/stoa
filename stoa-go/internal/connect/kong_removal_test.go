@@ -1,13 +1,20 @@
 package connect
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/stoa-platform/stoa-go/internal/connect/adapters"
 )
@@ -37,17 +44,26 @@ type kongFixture struct {
 	kongWrites   int
 	acks         []SyncedRouteResult
 	configStatus int
+	routesStatus int
 	routes       string // live routes, as JSON
+	config       string // gateway configuration of the control plane, as JSON
+	kongAnswer   string // forced answer to GET /config
+	kongRefusal  string // forced refusal of POST /config
 }
 
 func newKongFixture(t *testing.T, kongConfig string) *kongFixture {
 	t.Helper()
-	f := &kongFixture{kongConfig: kongConfig, configStatus: http.StatusOK, routes: `[]`}
+	f := &kongFixture{kongConfig: kongConfig, configStatus: http.StatusOK, routesStatus: http.StatusOK, routes: `[]`, config: configAnswer}
 	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			f.kongWrites++
 		}
 		switch {
+		case r.Method == http.MethodGet && f.kongAnswer != "":
+			_, _ = io.WriteString(w, f.kongAnswer)
+		case r.Method == http.MethodPost && f.kongRefusal != "":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, f.kongRefusal)
 		case r.URL.Path == "/config" && f.kongConfig == "":
 			w.WriteHeader(http.StatusBadRequest)
 		case r.URL.Path == "/config" && r.Method == http.MethodGet:
@@ -62,10 +78,11 @@ func newKongFixture(t *testing.T, kongConfig string) *kongFixture {
 	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/internal/gateways/routes":
+			w.WriteHeader(f.routesStatus)
 			_, _ = io.WriteString(w, f.routes)
 		case "/v1/internal/gateways/own/config":
 			w.WriteHeader(f.configStatus)
-			_, _ = io.WriteString(w, configAnswer)
+			_, _ = io.WriteString(w, f.config)
 		case "/v1/internal/gateways/own/route-sync-ack":
 			var payload RouteSyncAckPayload
 			_ = json.NewDecoder(r.Body).Decode(&payload)
@@ -79,9 +96,11 @@ func newKongFixture(t *testing.T, kongConfig string) *kongFixture {
 	return f
 }
 
-func (f *kongFixture) undeploy() {
+func (f *kongFixture) undeploy() { f.event(undeployEvent) }
+
+func (f *kongFixture) event(data string) {
 	d := f.agent.newSSEDispatcher(adapters.NewKongAdapter(adapters.AdapterConfig{}), f.adminURL)
-	d.Dispatch(context.Background(), rawEvent{Type: "undeploy", Data: []byte(undeployEvent)})
+	d.Dispatch(context.Background(), rawEvent{Type: "undeploy", Data: []byte(data)})
 }
 
 func (f *kongFixture) poll() {
@@ -141,5 +160,169 @@ plugins:
 		if !strings.Contains(f.kongConfig, want) {
 			t.Errorf("%s is missing after the publication: %s", want, f.kongConfig)
 		}
+	}
+}
+
+const (
+	orderPlugins = `
+plugins:
+- {id: p1, name: key-auth, service: s1}
+- {id: p2, name: acl, route: r1}
+`
+	noPendingRemoval = `{"pending_deployments":[]}`
+)
+
+func liveOrders(deploymentID string, generation int, backend string) string {
+	return fmt.Sprintf(`[{"id":"cat-1","deployment_id":%q,"name":"orders","path_prefix":"/apis/orders","backend_url":%q,"activated":true,"generation":%d}]`,
+		deploymentID, backend, generation)
+}
+
+func (f *kongFixture) ack(deploymentID string) (found SyncedRouteResult) {
+	for _, ack := range f.acks {
+		if ack.DeploymentID == deploymentID {
+			found = ack
+		}
+	}
+	return found
+}
+
+func TestRegressionKongLateUndeployKeepsRepublishedRoute(t *testing.T) {
+	const republishedInError = `{"pending_deployments":[{"id":"dep-1","api_catalog_id":"cat-1","sync_status":"error","desired_generation":3}]}`
+	for name, tc := range map[string]struct{ routes, config string }{
+		"same deployment":              {liveOrders("dep-1", 3, "http://orders.internal"), noPendingRemoval},
+		"new deployment":               {liveOrders("dep-9", 1, "http://orders.internal"), noPendingRemoval},
+		"published between both reads": {liveOrders("dep-1", 3, "http://orders.internal"), configAnswer},
+		"publication in error":         {`[]`, republishedInError}, // not in the route table
+		"removal already done":         {`[]`, noPendingRemoval},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newKongFixture(t, publishedKongConfig+orderPlugins)
+			f.routes, f.config = tc.routes, tc.config
+			f.undeploy()
+			for _, want := range []string{"stoa-orders-route", "key-auth", "acl", "partner-route"} {
+				if !strings.Contains(f.kongConfig, want) {
+					t.Errorf("%s was removed by a late event: %s", want, f.kongConfig)
+				}
+			}
+			if tc.routes == `[]` && (f.kongWrites != 0 || len(f.acks) != 1 || f.acks[0].Status != "failed") {
+				t.Errorf("want no write and a failed removal, got %d writes, %+v", f.kongWrites, f.acks)
+			}
+		})
+	}
+}
+
+func TestRegressionKongUndeployNeedsCurrentState(t *testing.T) {
+	for name, fail := range map[string]func(*kongFixture){
+		"removals": func(f *kongFixture) {
+			f.configStatus, f.config = http.StatusBadGateway, `{"detail":"body-marker"}`
+		},
+		"routes": func(f *kongFixture) {
+			f.routesStatus, f.routes = http.StatusBadGateway, `{"detail":"body-marker"}`
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newKongFixture(t, publishedKongConfig+orderPlugins)
+			fail(f)
+			f.undeploy()
+			if f.kongWrites != 0 || f.kongConfig != publishedKongConfig+orderPlugins {
+				t.Errorf("nothing should be written: %d writes", f.kongWrites)
+			}
+			if len(f.acks) != 1 || f.acks[0].Status != "failed" || f.acks[0].Error == "" || strings.Contains(fmt.Sprint(f.acks), "body-marker") {
+				t.Errorf("want one failed removal without the response body, got %+v", f.acks)
+			}
+		})
+	}
+}
+
+func TestRegressionKongUndeployRefusesContradictoryIDs(t *testing.T) {
+	const event = `{"deployment_id":"dep-1","gateway_instance_id":"own","sync_status":"deleting","desired_generation":2,`
+	for name, data := range map[string]string{
+		"route id":           event + `"api_catalog_id":"cat-1","desired_state":{"id":"cat-2"}}`,
+		"catalog id":         event + `"api_catalog_id":"cat-1","desired_state":{"api_catalog_id":"cat-2"}}`,
+		"none in the event":  event + `"desired_state":{"id":"cat-2","api_catalog_id":"cat-2"}}`,
+		"other in the event": event + `"api_catalog_id":"cat-2","desired_state":{"api_catalog_id":"cat-1"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newKongFixture(t, publishedKongConfig+`
+plugins:
+- {id: p9, name: key-auth, service: s9}
+`)
+			f.event(data)
+			if f.kongWrites != 0 {
+				t.Errorf("nothing should be written: %s", f.kongConfig)
+			}
+			if len(f.acks) != 1 || f.acks[0].Status != "failed" {
+				t.Errorf("want one failed removal, got %+v", f.acks)
+			}
+		})
+	}
+}
+
+func TestRegressionKongUnusableConfigIsNotARemoval(t *testing.T) {
+	for _, answer := range []string{`{}`, `{"config":""}`, `{"config":null}`, `{"config":"- a"}`, `not json`} {
+		for name, remove := range map[string]func(*kongFixture){"event": (*kongFixture).undeploy, "polling": (*kongFixture).poll} {
+			t.Run(name+" "+answer, func(t *testing.T) {
+				f := newKongFixture(t, publishedKongConfig)
+				f.kongAnswer = answer
+				remove(f)
+				if f.kongWrites != 0 || len(f.acks) != 1 || f.acks[0].Status != "failed" {
+					t.Errorf("want no write and a failed removal, got %d writes, %+v", f.kongWrites, f.acks)
+				}
+			})
+		}
+	}
+}
+
+func TestRegressionKongMessageStaysOutOfReports(t *testing.T) {
+	for name, remove := range map[string]func(*kongFixture){"event": (*kongFixture).undeploy, "polling": (*kongFixture).poll} {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			log.SetOutput(&logs)
+			defer log.SetOutput(os.Stderr)
+			recorder := tracetest.NewSpanRecorder()
+			tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+			defer func() { _ = tp.Shutdown(context.Background()) }()
+
+			f := newKongFixture(t, publishedKongConfig)
+			f.agent.SetTracer(tp.Tracer("test"))
+			f.kongRefusal = `{"message":"remote-marker"}`
+			remove(f)
+
+			var spans strings.Builder
+			for _, span := range recorder.Ended() {
+				fmt.Fprintln(&spans, span.Name(), span.Status(), span.Attributes(), span.Events())
+			}
+			for where, text := range map[string]string{"log": logs.String(), "spans": spans.String(), "acks": fmt.Sprintf("%+v", f.acks)} {
+				if strings.Contains(text, "remote-marker") {
+					t.Errorf("%s contains the message of Kong: %s", where, text)
+				}
+				if !strings.Contains(text, "HTTP 400") {
+					t.Errorf("%s does not give the HTTP status: %s", where, text)
+				}
+			}
+			if f.ack("dep-1").Status != "failed" {
+				t.Errorf("a refused load removes nothing: %+v", f.acks)
+			}
+		})
+	}
+}
+
+func TestRegressionKongSupersededRemovalFollowsPublication(t *testing.T) {
+	for name, tc := range map[string]struct{ backend, refusal, status string }{
+		"applied":      {"http://new.internal", "", "removed"},
+		"not applied":  {"", "", "failed"},
+		"load refused": {"http://new.internal", `{"message":"no"}`, "failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newKongFixture(t, publishedKongConfig+orderPlugins)
+			f.routes, f.kongRefusal = liveOrders("dep-9", 1, tc.backend), tc.refusal
+			f.poll()
+			if got := f.ack("dep-1"); got.Status != tc.status {
+				t.Errorf("removal: got %+v, want %s", got, tc.status)
+			}
+			if !strings.Contains(f.kongConfig, "key-auth") {
+				t.Errorf("the plugins should stay: %s", f.kongConfig)
+			}
+		})
 	}
 }

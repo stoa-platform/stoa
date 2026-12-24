@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -15,16 +16,25 @@ import (
 // changed here is sent back as it was read.
 type kongConfig map[string]interface{}
 
-// parseKongConfig reads the YAML text that GET /config returns.
+// errKongConfig does not quote the text, which can hold credentials.
+var errKongConfig = errors.New("the kong config is empty or not a YAML mapping")
+
+// parseKongConfig reads the YAML text that GET /config returns. Kong always gives
+// at least the format version, so an empty configuration is an error.
 func parseKongConfig(text string) (kongConfig, error) {
 	var document yaml.Node
 	if err := yaml.Unmarshal([]byte(text), &document); err != nil {
-		return nil, err
+		return nil, errKongConfig
+	}
+	if len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode || len(document.Content[0].Content) == 0 {
+		return nil, errKongConfig
 	}
 	keepDatesAsText(&document)
 	config := map[string]interface{}{} // a plain map: nested ones get the same type
-	err := document.Decode(&config)
-	return config, err
+	if err := document.Decode(&config); err != nil {
+		return nil, errKongConfig
+	}
+	return config, nil
 }
 
 // keepDatesAsText stops YAML from turning a value such as 2026-01-01, a string

@@ -3,8 +3,10 @@ package connect
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
+	"slices"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -133,6 +135,41 @@ func (a *Agent) fetchRemovals(ctx context.Context, gatewayID string) ([]adapters
 		}
 	}
 	return removals, nil
+}
+
+// reconcileRemoval checks a removal received as an event, which can be late or
+// replayed, against the current state of the control plane. It returns the routes
+// to sync: the removal, and the newer publications of the same API, if any.
+//
+// The route table does not list every deployment, such as those in error. Without
+// a newer publication, the removal must therefore still be pending.
+//
+// The errors are acknowledged and logged: they do not quote any response.
+func (a *Agent) reconcileRemoval(ctx context.Context, catalogID string, removal adapters.Route) ([]adapters.Route, error) {
+	if catalogID == "" || removal.APICatalogID != catalogID {
+		return nil, errors.New("the removal does not identify a single API")
+	}
+	// In this order for the same reason as in RunRouteSync.
+	pending, err := a.fetchRemovals(ctx, a.GatewayID())
+	if err != nil {
+		return nil, errors.New("the pending removals could not be read")
+	}
+	current, err := a.FetchRoutes(ctx)
+	if err != nil {
+		return nil, errors.New("the current routes could not be read")
+	}
+	batch := []adapters.Route{removal}
+	for _, route := range current {
+		if route.ID == catalogID && adapters.Replaces(route, removal) {
+			batch = append(batch, route)
+		}
+	}
+	if len(batch) == 1 && !slices.ContainsFunc(pending, func(p adapters.Route) bool {
+		return p.DeploymentID == removal.DeploymentID && p.APICatalogID == catalogID && p.Generation >= removal.Generation
+	}) {
+		return nil, errors.New("the removal is not pending anymore")
+	}
+	return batch, nil
 }
 
 // The config response contains deletion tombstones as well as live routes.

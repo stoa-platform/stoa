@@ -16,6 +16,7 @@ import (
 // gives YAML text, takes plain entities and refuses unknown references.
 type fakeDBLess struct {
 	config kongConfig
+	answer string // forced answer to GET
 	status int
 	posts  int
 	other  []string
@@ -28,6 +29,10 @@ func (f *fakeDBLess) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if f.status != 0 { // forced answer
 		w.WriteHeader(f.status)
 		_, _ = w.Write([]byte(`{"message":"refused","flattened_errors":[{"entity":{"key":"must-not-be-logged"}}]}`))
+		return
+	}
+	if r.Method == http.MethodGet && f.answer != "" {
+		_, _ = w.Write([]byte(f.answer))
 		return
 	}
 	if r.Method == http.MethodGet {
@@ -117,7 +122,7 @@ func TestRegressionKongDBLessSyncReportsRefusals(t *testing.T) {
 }
 
 func TestRegressionKongRemovalWithoutIDFails(t *testing.T) {
-	server := httptest.NewServer(&fakeDBLess{})
+	server := httptest.NewServer(&fakeDBLess{config: kongConfig{"_format_version": "3.0"}})
 	defer server.Close()
 
 	result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{{DeploymentID: "d1", Removing: true}})
@@ -200,6 +205,130 @@ plugins:
 			before, _ := parseKongConfig(config)
 			if got, want := fmt.Sprint(plugins), fmt.Sprint(before.entities("plugins")); got != want {
 				t.Errorf("plugins: got %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestRegressionKongRemovalRefusesContradictoryIDs(t *testing.T) {
+	const config = `
+services:
+- {id: s1, name: stoa-a, host: a.internal, tags: [stoa-managed, stoa-route-cat-1]}
+- {id: s2, name: stoa-b, host: b.internal, tags: [stoa-managed, stoa-route-cat-2]}
+routes:
+- {id: rt2, name: stoa-b-route, service: s2, paths: [/b], tags: [stoa-managed, stoa-route-cat-2]}
+plugins:
+- {id: p2, name: key-auth, service: s2}
+`
+	for name, removal := range map[string]Route{
+		"other API":     {ID: "cat-2", APICatalogID: "cat-1", DeploymentID: "d1", Removing: true},
+		"no catalog id": {ID: "cat-2", DeploymentID: "d1", Removing: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			seed, err := parseKongConfig(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fake := &fakeDBLess{config: seed}
+			server := httptest.NewServer(fake)
+			defer server.Close()
+
+			result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{removal})
+			if err != nil || result.FailedRoutes["d1"] == "" || fake.posts != 0 {
+				t.Errorf("want a refused removal and no write, got %v, %v, %d writes", result, err, fake.posts)
+			}
+		})
+	}
+}
+
+func TestRegressionKongUnusableConfigIsNotOverwritten(t *testing.T) {
+	text := func(config string) string {
+		answer, _ := json.Marshal(map[string]string{"config": config})
+		return string(answer)
+	}
+	for name, answer := range map[string]string{
+		"missing":       `{}`,
+		"null":          `{"config":null}`,
+		"empty":         text(""),
+		"blank":         text(" \n"),
+		"comment":       text("# must-not-be-logged"),
+		"YAML null":     text("null"),
+		"empty mapping": text("{}"),
+		"scalar":        text("must-not-be-logged"),
+		"list":          text("- must-not-be-logged"),
+		"invalid YAML":  text("a: [must-not-be-logged"),
+		"not a string":  `{"config":{"key":"must-not-be-logged"}}`,
+		"invalid JSON":  `must-not-be-logged`,
+		"JSON list":     `[]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeDBLess{answer: answer}
+			server := httptest.NewServer(fake)
+			defer server.Close()
+
+			result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{
+				{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", BackendURL: "http://a.internal", Activated: true},
+				{APICatalogID: "r2", DeploymentID: "d2", Removing: true},
+			})
+			// A global error without FailedRoutes fails every route.
+			if err == nil || len(result.FailedRoutes) != 0 || strings.Contains(err.Error(), "must-not-be-logged") {
+				t.Errorf("want a global error without the answer, got %v, %v", result, err)
+			}
+			if fake.posts != 0 {
+				t.Errorf("the configuration was overwritten")
+			}
+		})
+	}
+}
+
+func TestRegressionKongConfigErrorsOmitRemoteMessage(t *testing.T) {
+	for _, refused := range []string{http.MethodGet, http.MethodPost} {
+		t.Run(refused, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == refused {
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = w.Write([]byte(`{"message":"remote-marker"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"config":"_format_version: '3.0'"}`))
+			}))
+			defer server.Close()
+
+			_, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{
+				{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", BackendURL: "http://a.internal", Activated: true},
+			})
+			if err == nil || strings.Contains(err.Error(), "remote-marker") || !strings.Contains(err.Error(), "HTTP 500") {
+				t.Errorf("want the HTTP status only, got %v", err)
+			}
+		})
+	}
+}
+
+func TestRegressionKongSupersededRemovalNeedsItsPublication(t *testing.T) {
+	seed, err := parseKongConfig(`
+services:
+- {id: s1, name: stoa-orders, host: old.internal, tags: [stoa-managed, stoa-route-cat-1]}
+plugins:
+- {id: p1, name: key-auth, service: s1}
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, deploymentID := range map[string]string{"other deployment": "d2", "same deployment": "d1"} {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeDBLess{config: seed}
+			server := httptest.NewServer(fake)
+			defer server.Close()
+
+			result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{
+				{APICatalogID: "cat-1", DeploymentID: "d1", Generation: 2, Removing: true},
+				{ID: "cat-1", DeploymentID: deploymentID, Generation: 3, Name: "orders", Activated: true}, // no backend
+			})
+			if err != nil || result.FailedRoutes["d1"] == "" || result.FailedRoutes[deploymentID] == "" {
+				t.Errorf("neither the publication nor the removal is done: %v, %v", result, err)
+			}
+			if fake.posts != 0 {
+				t.Errorf("nothing should be written: %d writes", fake.posts)
 			}
 		})
 	}

@@ -66,6 +66,7 @@ from ..services.webhook_service import (
     emit_subscription_rejected,
     emit_subscription_revoked,
     emit_subscription_suspended,
+    notify_subscription_revoked,
 )
 
 logger = logging.getLogger(__name__)
@@ -430,7 +431,9 @@ async def cancel_subscription(
         actor_id=user.id,
     )
 
+    await db.commit()
     logger.info("Subscription %s cancelled", subscription_id)
+    notify_subscription_revoked(subscription)
 
 
 # ============== Key Rotation Endpoint (CAB-314) ==============
@@ -868,7 +871,11 @@ async def revoke_subscription(
         actor_id=user.id,
     )
 
+    # Commit first: a gateway that checks again must not cache the old status,
+    # and a failure below must not undo the revocation.
+    await db.commit()
     logger.info("Subscription %s revoked", subscription_id)
+    notify_subscription_revoked(subscription)
 
     # Emit webhook event (CAB-315)
     try:

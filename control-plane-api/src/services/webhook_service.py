@@ -521,6 +521,33 @@ async def emit_subscription_revoked(db: AsyncSession, subscription: Subscription
     )
 
 
+def notify_subscription_revoked(subscription: Subscription) -> None:
+    """Announce a revocation without making the caller wait for Kafka.
+
+    Call it after the commit: a consumer that reads the subscription again must see it revoked.
+    """
+    payload = _subscription_resource_payload(subscription)
+    # Gateways cache their decision under the OAuth client and the API.
+    payload["oauth_client_id"] = subscription.oauth_client_id
+    task = asyncio.create_task(_publish_subscription_revoked(str(subscription.tenant_id), payload))
+    _background_deliveries.add(task)
+    task.add_done_callback(_background_deliveries.discard)
+
+
+async def _publish_subscription_revoked(tenant_id: str, payload: dict) -> None:
+    try:
+        await kafka_service.publish(
+            topic=Topics.RESOURCE_LIFECYCLE,
+            event_type="resource-revoked",
+            tenant_id=tenant_id,
+            payload=payload,
+        )
+    except Exception as e:
+        logger.warning(
+            "Failed to emit resource-revoked for subscription %s: %s", payload["subscription_id"], type(e).__name__
+        )
+
+
 def _subscription_resource_payload(subscription: Subscription) -> dict:
     """Build the resource-lifecycle Kafka payload for subscription transitions."""
     return {

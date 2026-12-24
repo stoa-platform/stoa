@@ -19,8 +19,9 @@ FastAPI Middleware (AuditMiddleware) → dual-write:
   └── OpenSearch: audit-* index (search/analytics)
 ```
 
-- **PostgreSQL** = retained mutation-audit records (append-only, indexed)
-- **OpenSearch** = analytics, full-text search, dashboards
+- **PostgreSQL** = retained mutation-audit records (append-only, indexed). Written first, once the request is finished, whether or not OpenSearch is connected
+- **OpenSearch** = analytics, full-text search, dashboards. Best-effort: an outage leaves the PostgreSQL records complete, but reads (GET) are not recorded meanwhile
+- `AUDIT_ENABLED=false` turns both off
 - **Retention**: `audit_events` is append-only (CAB-2226, ADR-068): `AuditService.purge_before()` deliberately raises `NotImplementedError`. Bulk retention is an archive/partition break-glass procedure that requires security sign-off per execution; it is not configurable from the application. The retention period and authority for archival or redaction must be defined for the deployment; this repository does not establish those decisions.
 - **PII redaction mechanism**: `AuditService.erase_user_pii()` never mutates `audit_events`; it records a DPO-approved pseudonymization entry, and the redacted view returns `actor_email`, `client_ip` and `user_agent` as NULL for the covered events.
 

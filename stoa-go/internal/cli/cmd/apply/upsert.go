@@ -83,8 +83,9 @@ func createOrUpdate(c *client.Client, target collection, body map[string]any) er
 	if err != nil {
 		return fmt.Errorf("%w; then %w", refusal, err)
 	}
-	// The API keeps the name of an archived tenant so that nobody uses it again.
-	if existing == nil || existing["status"] == "archived" {
+	// The API keeps the name of an archived tenant so that nobody uses it again. An
+	// archived plan can be updated, which is how it is put back into service.
+	if existing == nil || (target.path == "/v1/tenants" && existing["status"] == "archived") {
 		return refusal
 	}
 	if err := updateExisting(c, target, existing, body); err != nil {

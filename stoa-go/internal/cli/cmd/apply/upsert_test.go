@@ -372,3 +372,25 @@ func merged(base, fields map[string]any) map[string]any {
 	maps.Copy(base, fields)
 	return base
 }
+
+// TestRegressionApplyUpdatesAnArchivedPlan: only the name of an archived tenant is
+// reserved, an archived plan can be put back into service.
+func TestRegressionApplyUpdatesAnArchivedPlan(t *testing.T) {
+	plan := map[string]any{"id": "id-1", "slug": "gold", "name": "Gold", "status": "archived"}
+	server := testutil.NewContractServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte("already exists"))
+		case http.MethodPut:
+			_ = json.NewDecoder(r.Body).Decode(&plan)
+			_ = json.NewEncoder(w).Encode(plan)
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{plan}, "total": 1, "page": 1, "page_size": 100})
+		}
+	})
+	manifest := types.Resource{Kind: "Plan", Metadata: types.Metadata{Name: "gold"}, Spec: map[string]any{"slug": "gold", "name": "Gold", "status": "active"}}
+	if err := applyResource(client.NewWithConfig(server.URL, "acme", "test"), "test.yaml", manifest); err != nil || plan["status"] != "active" {
+		t.Errorf("applyResource() error = %v, plan %v", err, plan)
+	}
+}

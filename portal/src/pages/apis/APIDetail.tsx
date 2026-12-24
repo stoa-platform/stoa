@@ -319,7 +319,7 @@ export function APIDetail() {
         <div className="flex items-center gap-6 mt-6 pt-6 border-t border-neutral-100 dark:border-neutral-700 text-sm text-neutral-500 dark:text-neutral-400">
           <div className="flex items-center gap-1">
             <Clock className="h-4 w-4" />
-            Updated {formatDate(api.updatedAt)}
+            Updated {api.updatedAt ? formatDate(api.updatedAt) : '—'}
           </div>
           {api.tenantName && (
             <div>

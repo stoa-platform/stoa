@@ -8860,6 +8860,11 @@
             "title": "Message"
           },
           "status": {
+            "enum": [
+              "success",
+              "failed",
+              "rollback"
+            ],
             "title": "Status",
             "type": "string"
           },
@@ -33672,6 +33677,24 @@
       "get": {
         "description": "Returns circuit breaker state and buffer size.",
         "operationId": "telemetry_status",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-internal-api-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Internal-Api-Key"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -33684,6 +33707,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Telemetry subsystem status",

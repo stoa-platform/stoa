@@ -13281,8 +13281,11 @@ export interface components {
             error?: string | null;
             /** Message */
             message?: string | null;
-            /** Status */
-            status: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "success" | "failed" | "rollback";
             /** Tenant Id */
             tenant_id: string;
         };
@@ -24302,7 +24305,9 @@ export interface operations {
     telemetry_status: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "x-internal-api-key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -24317,6 +24322,15 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

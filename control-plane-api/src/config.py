@@ -611,6 +611,11 @@ class Settings(BaseSettings):
         exclude=True,
         description="Shared HMAC secret for /v1/internal/audit/emit; production refuses to start without it.",
     )
+    TELEMETRY_INTERNAL_API_KEY: SecretStr = Field(
+        default=SecretStr(""),
+        exclude=True,
+        description="Key expected in X-Internal-Api-Key on /internal/telemetry; the routes refuse calls without it.",
+    )
     # Heartbeat timeout in seconds (gateway marked OFFLINE after this)
     GATEWAY_HEARTBEAT_TIMEOUT_SECONDS: int = 90
     # Health check interval in seconds (how often to check for stale gateways)

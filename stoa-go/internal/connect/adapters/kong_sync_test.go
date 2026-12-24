@@ -75,6 +75,7 @@ routes:
 - {id: rt4, name: stoa-off-route, service: s4, paths: [/off], tags: [stoa-managed, stoa-route-r4]}
 - {id: rt6, name: stoa-unlisted-route, service: s6, paths: [/unlisted], tags: [stoa-managed, stoa-route-r6]}
 `)
+	seed["plugins"] = []interface{}{map[string]interface{}{"id": "p1", "name": "key-auth"}}
 	fake := &fakeDBLess{config: seed}
 	server := httptest.NewServer(fake)
 	defer server.Close()
@@ -373,7 +374,7 @@ func TestRegressionKongConfigErrorsOmitRemoteMessage(t *testing.T) {
 					_, _ = w.Write([]byte(`{"message":"remote-marker"}`))
 					return
 				}
-				_, _ = w.Write([]byte(`{"config":"_format_version: '3.0'"}`))
+				_, _ = w.Write([]byte(`{"config":"{_format_version: '3.0', plugins: [{id: p1, name: key-auth}]}"}`))
 			}))
 			defer server.Close()
 

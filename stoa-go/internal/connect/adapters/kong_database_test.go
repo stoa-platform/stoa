@@ -134,8 +134,8 @@ func TestRegressionKongDatabaseSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("each failure belongs to its route: %v", err)
 	}
-	for id, message := range map[string]string{"d1": "schema violation", "d2": "database is down", "d3": "already taken", "d8": "already taken", "d0": "does not name its API"} {
-		if !strings.Contains(result.FailedRoutes[id], message) || strings.Contains(result.FailedRoutes[id], "must-not-be-logged") {
+	for id, message := range map[string]string{"d1": "HTTP 400", "d2": "HTTP 500", "d3": "already taken", "d8": "already taken", "d0": "has no id"} {
+		if !strings.Contains(result.FailedRoutes[id], message) || strings.Contains(result.FailedRoutes[id], "schema violation") || strings.Contains(result.FailedRoutes[id], "database is down") {
 			t.Errorf("%s: want %q, got %q", id, message, result.FailedRoutes[id])
 		}
 	}
@@ -164,5 +164,46 @@ func TestRegressionKongDatabaseSync(t *testing.T) {
 	fake.writes = 0
 	if _, err := adapter.SyncRoutes(context.Background(), server.URL, routes[4:]); err != nil || fake.writes != 0 {
 		t.Errorf("unchanged routes were written again: %d writes, %v", fake.writes, err)
+	}
+}
+
+// Removing the entities would also drop their plugins, so a removal that a newer
+// publication replaces only updates them. An older publication does not come back.
+func TestRegressionKongDatabaseRemovalAndPublicationInOneSync(t *testing.T) {
+	for name, tc := range map[string]struct {
+		published Route
+		host      string // empty when the entities are gone
+		fails     bool
+	}{
+		"newer publication":   {Route{DeploymentID: "d2", Generation: 1, BackendURL: "http://new.internal"}, "new.internal", false},
+		"refused publication": {Route{DeploymentID: "d2", Generation: 1, BackendURL: "http://refused.internal"}, "old.internal", true},
+		"older publication":   {Route{DeploymentID: "d1", Generation: 1, BackendURL: "http://new.internal"}, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tags := []interface{}{"stoa-managed", "stoa-route-cat-1"}
+			fake := &fakeKongDatabase{entities: map[string]map[string]map[string]interface{}{
+				"services": {"s1": {"id": "s1", "name": "stoa-orders", "host": "old.internal", "tags": tags}},
+				"routes":   {"r1": {"id": "r1", "name": "stoa-orders-route", "service": map[string]string{"name": "stoa-orders"}, "tags": tags}},
+			}}
+			server := httptest.NewServer(fake)
+			defer server.Close()
+			published := tc.published
+			published.ID, published.Name, published.PathPrefix, published.Activated = "cat-1", "orders", "/orders", true
+			result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL,
+				[]Route{{APICatalogID: "cat-1", DeploymentID: "d1", Generation: 2, Removing: true}, published})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, failed := result.FailedRoutes["d1"]; failed != tc.fails {
+				t.Errorf("removal failed: %v, want %v: %v", failed, tc.fails, result.FailedRoutes)
+			}
+			host := ""
+			if service := fake.entities["services"]["s1"]; service != nil {
+				host = service["host"].(string)
+			}
+			if host != tc.host || len(fake.entities["services"]) != len(fake.entities["routes"]) {
+				t.Errorf("got host %q, want %q: %v", host, tc.host, fake.entities)
+			}
+		})
 	}
 }

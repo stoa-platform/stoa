@@ -30,7 +30,16 @@ func TestRegressionSSEEventKeepsTheOtherKongRoutes(t *testing.T) {
 	}))
 	defer kong.Close()
 	var acks []string
-	controlPlane := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+	pending := "" // catalog id of the removal that the control plane still waits for
+	controlPlane := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			if strings.HasSuffix(r.URL.Path, "/config") {
+				_, _ = fmt.Fprintf(w, `{"gateway_id":"gw-1","pending_deployments":[{"id":"dep","api_catalog_id":%q,"sync_status":"deleting"}]}`, pending)
+			} else {
+				_, _ = fmt.Fprint(w, `[]`)
+			}
+			return
+		}
 		var ack struct {
 			Routes []SyncedRouteResult `json:"synced_routes"`
 		}
@@ -46,10 +55,11 @@ func TestRegressionSSEEventKeepsTheOtherKongRoutes(t *testing.T) {
 	dispatcher := agent.newSSEDispatcher(adapters.NewKongAdapter(adapters.AdapterConfig{}), kong.URL)
 
 	// The desired state as the control plane sends it: no id, name or path_prefix.
+	// An event that does not tell whether the route is active is refused.
 	const state = `{"api_name":"orders","api_id":"orders-v1","backend_url":"%s","methods":["GET"],"tenant_id":"acme","activated":true}`
 	for _, step := range []struct{ event, status, catalogID, state, ack, routes string }{
 		{"sync-deployment", "pending", "cat-2", fmt.Sprintf(state, "http://orders.internal"), "applied", "stoa-first-route billing-route stoa-orders-route"},
-		{"sync-deployment", "pending", "cat-2", `{"api_name":"orders","api_id":"orders-v1","backend_url":"http://orders.internal","methods":["GET"]}`, "applied", "stoa-first-route billing-route stoa-orders-route"},
+		{"sync-deployment", "pending", "cat-2", `{"api_name":"orders","api_id":"orders-v1","backend_url":"http://orders.internal","methods":["GET"]}`, "failed", "stoa-first-route billing-route stoa-orders-route"},
 		{"sync-deployment", "pending", "cat-2", fmt.Sprintf(state, ""), "failed", "stoa-first-route billing-route stoa-orders-route"},
 		{"sync-deployment", "pending", "", fmt.Sprintf(state, "http://orders.internal"), "failed", "stoa-first-route billing-route stoa-orders-route"},
 		{"undeploy", "deleting", "", `{}`, "failed", "stoa-first-route billing-route stoa-orders-route"},
@@ -57,7 +67,7 @@ func TestRegressionSSEEventKeepsTheOtherKongRoutes(t *testing.T) {
 		{"undeploy", "deleting", "cat-2", `{}`, "removed", "stoa-first-route billing-route"},
 		{"undeploy", "deleting", "cat-1", `{}`, "removed", "billing-route"},
 	} {
-		acks = nil
+		acks, pending = nil, step.catalogID
 		data := fmt.Sprintf(`{"deployment_id":"dep","api_catalog_id":%q,"gateway_instance_id":"gw-1","sync_status":%q,"desired_state":%s}`,
 			step.catalogID, step.status, step.state)
 		dispatcher.Dispatch(context.Background(), rawEvent{Type: step.event, Data: []byte(data)})

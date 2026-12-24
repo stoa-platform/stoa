@@ -21,15 +21,17 @@ _SCHEMA: dict | None = None
 
 # Mirror is_reserved_tool_name in stoa-gateway/src/mcp/tools/stoa_tools.rs.
 _RESERVED_TOOL_PREFIX = "stoa_"
+_RESERVED_TOOL_NAMES = frozenset({"kafka_publish", "kafka_subscribe"})
 
 
 def is_reserved_tool_name(name: str) -> bool:
     """Tell whether a tool name belongs to the platform.
 
-    The gateway reserves the exact prefix. Case and whitespace variants are
-    refused here too, because they would pass for platform tools.
+    The gateway reserves the exact prefix and names. Case and whitespace variants
+    are refused here too, because they would pass for platform tools.
     """
-    return "".join(name.split()).casefold().startswith(_RESERVED_TOOL_PREFIX)
+    normalized = "".join(name.split()).casefold()
+    return normalized.startswith(_RESERVED_TOOL_PREFIX) or normalized in _RESERVED_TOOL_NAMES
 
 
 def _load_schema() -> dict:

@@ -1,11 +1,13 @@
 package adapters
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -15,16 +17,58 @@ import (
 // changed here is sent back as it was read.
 type kongConfig map[string]interface{}
 
-// parseKongConfig reads the YAML text that GET /config returns.
+// errKongConfig does not quote the text, which can hold credentials.
+var errKongConfig = errors.New("the kong config is empty or not a declarative configuration")
+
+// parseKongConfig reads the YAML text that GET /config returns. Kong always gives
+// at least the format version, so an empty configuration is an error.
 func parseKongConfig(text string) (kongConfig, error) {
 	var document yaml.Node
 	if err := yaml.Unmarshal([]byte(text), &document); err != nil {
-		return nil, err
+		return nil, errKongConfig
+	}
+	if len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode || len(document.Content[0].Content) == 0 {
+		return nil, errKongConfig
 	}
 	keepDatesAsText(&document)
 	config := map[string]interface{}{} // a plain map: nested ones get the same type
-	err := document.Decode(&config)
-	return config, err
+	if err := document.Decode(&config); err != nil {
+		return nil, errKongConfig
+	}
+	if !usableKongConfig(config) {
+		return nil, errKongConfig
+	}
+	return config, nil
+}
+
+// usableKongConfig tells whether the document has the structure that is read
+// here. An entity that cannot be read would look like one that does not exist:
+// its removal would be reported as done.
+func usableKongConfig(config kongConfig) bool {
+	if version, _ := config["_format_version"].(string); version == "" {
+		return false
+	}
+	for kind, value := range config {
+		if strings.HasPrefix(kind, "_") || value == nil { // a setting, or no entity
+			continue
+		}
+		list, ok := value.([]interface{})
+		if !ok || len(config.entities(kind)) != len(list) {
+			return false
+		}
+		if kind != "services" && kind != "routes" {
+			continue
+		}
+		for _, entity := range config.entities(kind) {
+			if id, _ := entity["id"].(string); id == "" {
+				return false
+			}
+			if _, ok := entity["tags"].([]interface{}); !ok && entity["tags"] != nil {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // keepDatesAsText stops YAML from turning a value such as 2026-01-01, a string

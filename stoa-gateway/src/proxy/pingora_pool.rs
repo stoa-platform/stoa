@@ -23,8 +23,9 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use pingora_core::connectors::http::Connector as HttpConnector;
+use pingora_core::protocols::http::client::HttpSession;
 use pingora_core::upstreams::peer::HttpPeer;
-use pingora_core::ErrorType;
+use pingora_core::{Error, ErrorType};
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, error, info};
@@ -79,17 +80,14 @@ impl PingoraPool {
         body: Option<Bytes>,
     ) -> Response {
         // Keep the request URL and free-form Pingora error context out of diagnostics.
-        let peer = match parse_peer(&url) {
-            Some(p) => p,
-            None => {
-                error!(%method, status = 502, "Failed to parse upstream URL for Pingora pool");
-                return (StatusCode::BAD_GATEWAY, "Invalid upstream URL").into_response();
-            }
+        let Some(target) = parse_peer_parts(&url) else {
+            error!(%method, status = 502, "Failed to parse upstream URL for Pingora pool");
+            return (StatusCode::BAD_GATEWAY, "Invalid upstream URL").into_response();
         };
 
         // Get a pooled connection (may be reused)
-        let (mut session, reused) = match self.connector.get_http_session(&peer).await {
-            Ok(s) => s,
+        let (peer, mut session, reused) = match self.connect(target).await {
+            Ok(connected) => connected,
             Err(e) => {
                 let (status, message) = if *e.etype() == ErrorType::ConnectTimedout {
                     (StatusCode::GATEWAY_TIMEOUT, "Gateway timeout")
@@ -214,12 +212,29 @@ impl PingoraPool {
         response
     }
 
+    /// Resolve the upstream host, then get a pooled or new connection to it.
+    ///
+    /// One bound covers both steps, like reqwest's connect timeout.
+    async fn connect(
+        &self,
+        target: (String, bool, String),
+    ) -> pingora_core::Result<(HttpPeer, HttpSession, bool)> {
+        let connect = async {
+            let peer = resolve_peer(target).await?;
+            let (session, reused) = self.connector.get_http_session(&peer).await?;
+            Ok((peer, session, reused))
+        };
+        tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, connect)
+            .await
+            .unwrap_or_else(|_| Err(Error::new(ErrorType::ConnectTimedout)))
+    }
+
     /// Check if the pool has a reusable connection for the given URL.
     pub async fn has_pooled_connection(&self, url: &str) -> bool {
-        if let Some(peer) = parse_peer(url) {
+        if let Some(target) = parse_peer_parts(url) {
             // Try to get a reused session
-            match self.connector.get_http_session(&peer).await {
-                Ok((session, reused)) => {
+            match self.connect(target).await {
+                Ok((peer, session, reused)) => {
                     // Release it back immediately
                     self.connector
                         .release_http_session(session, &peer, Some(Duration::from_secs(90)))
@@ -262,13 +277,16 @@ fn parse_peer_parts(url: &str) -> Option<(String, bool, String)> {
     Some((format!("{host}:{port}"), tls, sni))
 }
 
-/// Parse a URL into a Pingora HttpPeer.
-fn parse_peer(url: &str) -> Option<HttpPeer> {
-    let (addr, tls, sni) = parse_peer_parts(url)?;
-    let mut peer = HttpPeer::new(addr, tls, sni);
-    // Covers TCP and TLS together, like reqwest's connect timeout.
-    peer.options.total_connection_timeout = Some(UPSTREAM_CONNECT_TIMEOUT);
-    Some(peer)
+/// Build a Pingora HttpPeer for the first address of the upstream host.
+///
+/// Given a name, `HttpPeer::new` blocks the thread to resolve it and panics on failure.
+async fn resolve_peer((host, tls, sni): (String, bool, String)) -> pingora_core::Result<HttpPeer> {
+    let addr = match tokio::net::lookup_host(host).await {
+        Ok(mut addrs) => addrs.next(),
+        Err(_) => None,
+    };
+    let addr = addr.ok_or_else(|| Error::new(ErrorType::Custom("DnsResolutionFailed")))?;
+    Ok(HttpPeer::new(addr, tls, sni))
 }
 
 /// Extract the path component from a URL.
@@ -348,18 +366,70 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn regression_unresolvable_upstream_returns_502() {
+        // RFC 6761 reserves `.invalid`: this name never resolves.
+        let response = PingoraPool::new()
+            .send_request(
+                "http://upstream.invalid/".to_string(),
+                Method::POST,
+                HeaderMap::new(),
+                None,
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    }
+
+    /// Name resolution must neither block the async worker nor escape the connect timeout.
     #[test]
-    fn regression_parse_peer_https_uses_tls_and_port_443() {
+    fn regression_stalled_name_resolution_returns_504_after_5s() {
+        // System lookups run on tokio's blocking threads: holding the only one stalls them.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (_release, held) = std::sync::mpsc::channel::<()>();
+            tokio::task::spawn_blocking(move || held.recv());
+            let request = tokio::spawn(async {
+                PingoraPool::new()
+                    .send_request(
+                        "http://localhost:1/".to_string(),
+                        Method::GET,
+                        HeaderMap::new(),
+                        None,
+                    )
+                    .await
+            });
+            tokio::task::yield_now().await;
+            tokio::time::pause();
+            tokio::time::advance(UPSTREAM_CONNECT_TIMEOUT).await;
+            tokio::time::resume();
+            let response = tokio::time::timeout(Duration::from_secs(2), request)
+                .await
+                .expect("still pending after the connect timeout")
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        });
+    }
+
+    async fn peer_for(url: &str) -> Option<HttpPeer> {
+        resolve_peer(parse_peer_parts(url)?).await.ok()
+    }
+
+    #[tokio::test]
+    async fn regression_parse_peer_https_uses_tls_and_port_443() {
         use pingora_core::upstreams::peer::Peer;
 
-        // HttpPeer::new resolves hostnames synchronously via ToSocketAddrs, so verify
-        // external hostname parsing without DNS and full HttpPeer construction on loopback.
+        // Building the peer resolves the host, so verify external hostname parsing
+        // without DNS and full HttpPeer construction on loopback.
         let (addr, tls, sni) = parse_peer_parts("https://api.example.com/v1").expect("https parts");
         assert!(tls);
         assert_eq!(sni, "api.example.com");
         assert_eq!(addr, "api.example.com:443");
 
-        let peer = parse_peer("https://localhost/v1").expect("https peer");
+        let peer = peer_for("https://localhost/v1").await.expect("https peer");
         assert!(peer.is_tls());
         assert_eq!(peer.sni(), "localhost");
         assert_eq!(
@@ -370,7 +440,9 @@ mod tests {
             443
         );
 
-        let http_peer = parse_peer("http://127.0.0.1:8080/x").expect("http peer");
+        let http_peer = peer_for("http://127.0.0.1:8080/x")
+            .await
+            .expect("http peer");
         assert!(!http_peer.is_tls());
         assert_eq!(http_peer.sni(), "");
         assert_eq!(
@@ -385,19 +457,19 @@ mod tests {
 
     #[test]
     fn test_parse_peer_http() {
-        let peer = parse_peer("http://127.0.0.1:8080/api/v1");
+        let peer = parse_peer_parts("http://127.0.0.1:8080/api/v1");
         assert!(peer.is_some());
     }
 
     #[test]
     fn test_parse_peer_no_port() {
-        let peer = parse_peer("http://127.0.0.1/api");
+        let peer = parse_peer_parts("http://127.0.0.1/api");
         assert!(peer.is_some());
     }
 
     #[test]
     fn test_parse_peer_invalid() {
-        assert!(parse_peer("not-a-url").is_none());
+        assert!(parse_peer_parts("not-a-url").is_none());
     }
 
     #[test]

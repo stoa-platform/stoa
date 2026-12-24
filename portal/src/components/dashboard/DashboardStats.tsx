@@ -102,7 +102,7 @@ export function DashboardStats({ stats, isLoading }: DashboardStatsProps) {
     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 lg:gap-6">
       <StatCard
         title="Tools Available"
-        value={stats?.tools_available ?? 0}
+        value={stats?.tools_available ?? '—'}
         subtitle="Ready to integrate"
         icon={<Wrench className="h-6 w-6" />}
         color="primary"
@@ -112,7 +112,7 @@ export function DashboardStats({ stats, isLoading }: DashboardStatsProps) {
 
       <StatCard
         title="Active Subscriptions"
-        value={stats?.active_subscriptions ?? 0}
+        value={stats?.active_subscriptions ?? '—'}
         subtitle="Currently active"
         icon={<CreditCard className="h-6 w-6" />}
         color="emerald"
@@ -122,7 +122,7 @@ export function DashboardStats({ stats, isLoading }: DashboardStatsProps) {
 
       <StatCard
         title="API Calls"
-        value={stats?.api_calls_this_week ?? 0}
+        value={stats?.api_calls_this_week ?? '—'}
         subtitle="This week"
         icon={<Activity className="h-6 w-6" />}
         color="cyan"

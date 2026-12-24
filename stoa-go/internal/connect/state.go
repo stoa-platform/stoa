@@ -140,6 +140,22 @@ func (s *agentState) routesRefused(id string) {
 	}
 }
 
+// A route that could not be removed can still be called, and nothing announces the
+// removal again: the stream is stopped, because the loop that opens it first syncs
+// every route, until that works. This also publishes the changes of the others.
+func (s *agentState) removalRefused(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id == "" || s.gatewayID != id {
+		return
+	}
+	s.synced &^= routesSynced
+	if s.cancelStream != nil {
+		s.cancelStream()
+		s.cancelStream = nil
+	}
+}
+
 // A long-lived stream must not strand an unsynchronized registration or
 // keep receiving deployments for a gateway that the CP has purged.
 func (s *agentState) streamContext(parent context.Context) (context.Context, context.CancelFunc, bool) {

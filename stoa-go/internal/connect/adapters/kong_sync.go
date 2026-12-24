@@ -48,23 +48,35 @@ func (k *KongAdapter) SyncRoutes(ctx context.Context, adminURL string, routes []
 	return SyncResult{FailedRoutes: plan.failed}, nil
 }
 
-// loadOneByOne loads each route on top of the ones that Kong accepted.
+// loadOneByOne loads each route on top of the ones that Kong accepted. Once a route
+// is loaded, an error no longer fails the whole batch: only the routes that were not
+// loaded are reported as failed.
 func (k *KongAdapter) loadOneByOne(ctx context.Context, adminURL, config string, plan removalPlan, routes []Route) error {
+	loaded := false
+	var broken error
 	for _, activated := range []bool{false, true} { // a removal can free a name
 		for _, route := range routes {
 			if route.Activated != activated {
+				continue
+			}
+			if broken != nil {
+				if _, failed := plan.failed[route.DeploymentID]; !failed && !plan.skips(route) {
+					plan.failed[route.DeploymentID] = "not loaded after an error: " + broken.Error()
+				}
 				continue
 			}
 			changed, status, err := k.loadRoutes(ctx, adminURL, config, plan, []Route{route})
 			switch {
 			case status == http.StatusBadRequest:
 				plan.failed[route.DeploymentID] = err.Error()
-			case err != nil:
+			case err != nil && !loaded:
 				return err
+			case err != nil:
+				plan.failed[route.DeploymentID] = err.Error()
+				broken = err
 			case changed: // read again, with the ids that Kong gave to the new entities
-				if config, _, err = k.readConfig(ctx, adminURL); err != nil {
-					return err
-				}
+				loaded = true
+				config, _, broken = k.readConfig(ctx, adminURL)
 			}
 		}
 	}

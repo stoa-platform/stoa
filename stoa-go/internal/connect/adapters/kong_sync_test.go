@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -491,5 +492,43 @@ plugins:
 	services := fake.config.entities("services")
 	if len(services) != 1 || services[0]["id"] != "s2" || len(fake.config.entities("plugins")) != 1 {
 		t.Errorf("only the inactive API should go: %v", fake.config)
+	}
+}
+
+// Once a route is loaded on its own, a later error must not report it as failed.
+func TestRegressionKongKeepsTheLoadedRoutesOfABrokenBatch(t *testing.T) {
+	for name, tc := range map[string]struct {
+		loads  int // accepted before the error
+		broken string
+		failed []string // nil for a global error
+	}{
+		"first route":           {0, http.MethodPost, nil},
+		"reading after a route": {1, http.MethodGet, []string{"d2", "d3", "d4"}},
+		"second route":          {1, http.MethodPost, []string{"d2", "d3", "d4"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeDBLess{config: kongConfig{}}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if fake.posts > 0 && fake.loads == tc.loads && r.Method == tc.broken {
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				}
+				fake.ServeHTTP(w, r)
+			}))
+			defer server.Close()
+			public := false
+			var routes []Route
+			for i, name := range []string{"a", "b", "with space", "c"} {
+				id := fmt.Sprint(i + 1)
+				routes = append(routes, Route{ID: "r" + id, DeploymentID: "d" + id, Name: name, PathPrefix: "/" + id, BackendURL: "http://a.internal", Activated: true, RequireAuth: &public})
+			}
+			result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, routes)
+			if (err != nil) != (tc.failed == nil) {
+				t.Errorf("unexpected error: %v", err)
+			}
+			if got := slices.Sorted(maps.Keys(result.FailedRoutes)); !slices.Equal(got, tc.failed) {
+				t.Errorf("failed routes: got %v, want %v", result.FailedRoutes, tc.failed)
+			}
+		})
 	}
 }

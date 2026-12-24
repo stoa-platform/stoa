@@ -14,6 +14,7 @@ on:
     paths:
       - 'charts/**'
       - 'stoa-gateway/Dockerfile'
+      - 'stoa-gateway/policies/default.rego'
       - '.github/workflows/reusable-docker-ghcr.yml'
       - '.github/workflows/stoa-gateway-ci.yml'
       - 'scripts/ci/tests/test_regression_gateway_chart_capabilities.py'
@@ -75,6 +76,12 @@ jobs:
 
       - name: Verify shared environment and identity parameters
         run: python3 -B -m unittest discover -s charts/stoa-platform/tests -p test_shared_parameters.py -v
+
+      - name: Verify the gateway audit queue volume
+        run: python3 -B -m unittest discover -s charts/stoa-platform/tests -p test_regression_gateway_audit_spool.py -v
+
+      - name: Verify the chart ships the gateway policy
+        run: python3 -B -m unittest discover -s charts/stoa-platform/tests -p test_regression_gateway_policy.py -v
 
       - name: Verify Envoy and Connect deployment contracts
         run: python3 -B -m unittest discover -s charts/stoa-platform/tests -p 'test_*envoy_connect.py' -v

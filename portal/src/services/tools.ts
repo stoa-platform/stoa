@@ -126,17 +126,23 @@ export const toolsService = {
 
   /**
    * Invoke a tool (requires authentication)
-   * POST /mcp/v1/tools/{name}/invoke
+   * POST /mcp/v1/tools/invoke
    *
    * This is used by AI agents to execute platform operations.
    *
    * @param name - Tool name to invoke
    * @param args - Arguments matching the tool's inputSchema
+   * @param signal - Aborts the HTTP request
    */
-  async invokeTool(name: string, args: Record<string, unknown>): Promise<MCPToolInvocation> {
+  async invokeTool(
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<MCPToolInvocation> {
     const response = await mcpClient.post<MCPToolInvocation>(
-      `/mcp/v1/tools/${encodeURIComponent(name)}/invoke`,
-      { arguments: args }
+      '/mcp/v1/tools/invoke',
+      { tool: name, arguments: args },
+      { signal }
     );
     return response.data;
   },

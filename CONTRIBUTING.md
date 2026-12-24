@@ -26,8 +26,10 @@ material you can read later.
    Commits must be signed and signed off (`git commit -S -s`); see
    [Developer Certificate of Origin](#developer-certificate-of-origin-dco).
 4. **Expect a first response.** We aim to reply to external contributors within
-   3 business days (see [SUPPORT.md](SUPPORT.md#first-response)). Small, focused
-   pull requests are reviewed fastest.
+   3 business days (see [SUPPORT.md](SUPPORT.md#first-response)). This is a target:
+   response times depend on maintainer availability. If you have not heard back
+   after that, a reminder comment is welcome. Small, focused pull requests are
+   reviewed fastest.
 
 ## How Can I Contribute?
 
@@ -127,9 +129,23 @@ Issues that don't meet the Marchemalo Standard will be labeled `needs-triage` an
 Issues labeled `good first issue` are open to anyone.
 To claim one, comment "I'd like to take this" on the issue. No need to ask for assignment.
 After about two weeks without a comment or pull request, the issue is open to anyone again, no blame attached.
-The same rule applies to larger issues labeled `help wanted`.
+The same two-week rule applies to issues labeled `help wanted` or `community`.
+
+### Beyond Good First Issues
+
+Looking for something larger? These labels list open work that is ready for contributors:
+
+- [`help wanted`](https://github.com/stoa-platform/stoa/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22help%20wanted%22): work the maintainers would like help with.
+- [`difficulty:intermediate`](https://github.com/stoa-platform/stoa/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22difficulty%3Aintermediate%22): some familiarity with the component is needed.
+- [`difficulty:advanced`](https://github.com/stoa-platform/stoa/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22difficulty%3Aadvanced%22): deep knowledge of the component is needed.
+- [`community`](https://github.com/stoa-platform/stoa/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22community%22): topics driven with the community, with more room for your own design.
+
+Comment on the issue with a short outline of your approach before you write a large change, so that a maintainer can confirm the direction.
 
 ## AI Usage Policy
+
+AI-assisted contributions are welcome when AI involvement is transparent and a
+human verifies the final change.
 
 Contributors may use AI tools to explore ideas, explain code, draft code or
 documentation, propose tests, and assist with debugging and review. The same
@@ -161,8 +177,9 @@ AI-Generated-By: <tool>
 Human-Verified-By: <name>
 ```
 
-Keep them in the same trailer block as `Signed-off-by`, with no blank line in
-between, so that `git interpret-trailers` sees both.
+Keep them in the same trailer block as `Signed-off-by: <name> <email>`, the
+required [DCO sign-off](#developer-certificate-of-origin-dco), with no blank line
+in between, so that `git interpret-trailers` sees both.
 
 - Add `AI-Generated-By` when an AI tool produced any submitted content, including
   code, tests, or documentation. Replace `<tool>` with the actual tool name;
@@ -190,6 +207,8 @@ then copy and fill in only the applicable trailers, removing the leading `#`.
 Do not submit placeholder values. The template leaves attestations commented
 out so that it cannot assert a review that has not happened. `-S` signs the
 commit and `-s` adds DCO sign-off; `git commit -m` bypasses the template.
+See [`scripts/commit-provenance.md`](scripts/commit-provenance.md) for optional
+local commit-hook tooling.
 
 ## Development Setup
 

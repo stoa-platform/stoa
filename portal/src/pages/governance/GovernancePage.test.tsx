@@ -35,8 +35,6 @@ import {
 const mockStats = {
   pending_approvals: 3,
   apis_by_status: { draft: 2, published: 5, deprecated: 1 },
-  total_subscriptions: 10,
-  active_subscriptions: 8,
 };
 
 const mockApprovals = {

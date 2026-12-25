@@ -12,6 +12,8 @@
 pub mod consumer;
 pub mod notifications;
 pub mod polling;
+#[cfg(feature = "kafka")]
+pub mod revocation;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

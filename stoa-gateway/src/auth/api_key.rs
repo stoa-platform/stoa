@@ -3,7 +3,7 @@
 //! Validates API keys against Control Plane with moka cache.
 #![allow(dead_code)]
 
-use super::validation_cache::{Cached, ValidationExpiry};
+use super::validation_cache::{Cached, Revocations, ValidationExpiry};
 use aws_lc_rs::{error::Unspecified, hmac, rand::SystemRandom};
 use axum::{
     extract::{Request, State},
@@ -87,8 +87,9 @@ pub struct ApiKeyValidator {
     cache_key: CacheKey,
     cache: Cache<[u8; 32], Cached<ApiKeyInfo>>,
     rejections: Cache<[u8; 32], ()>,
-    in_flight: AsyncCache<[u8; 32], ValidationOutcome>,
+    in_flight: AsyncCache<(u64, [u8; 32]), ValidationOutcome>,
     cache_ttl: Duration,
+    revocations: Revocations,
     standalone: bool,
     control_plane_url: String,
     gateway_key: Option<String>,
@@ -127,6 +128,7 @@ impl ApiKeyValidator {
             // Share concurrent initializers without retaining completed lookups.
             in_flight: AsyncCache::new(0),
             cache_ttl: Duration::from_secs(config.subscription_cache_ttl_secs),
+            revocations: Revocations::new(Duration::from_secs(config.subscription_cache_ttl_secs)),
             standalone: config.standalone,
             gateway_key: config.control_plane_api_key.clone(),
             control_plane_url: config.control_plane_url.clone().unwrap_or_default(),
@@ -151,7 +153,7 @@ impl ApiKeyValidator {
         }
 
         self.in_flight
-            .try_get_with(digest, async {
+            .try_get_with((self.revocations.count(), digest), async {
                 // Another lookup may have finished since the first cache check.
                 if let Some(outcome) = self.cached_outcome(&digest) {
                     return Ok(outcome);
@@ -171,9 +173,14 @@ impl ApiKeyValidator {
             .into_result()
     }
 
+    /// Ask the control plane again for every accepted key of this tenant.
+    pub fn on_revocation(&self, tenant_id: &str) {
+        self.revocations.announce(tenant_id);
+    }
+
     fn cached_outcome(&self, digest: &[u8; 32]) -> Option<ValidationOutcome> {
         if let Some(entry) = self.cache.get(digest) {
-            if entry.is_live() {
+            if self.revocations.allow(&entry.value.tenant_id, &entry) {
                 debug!("API key cache hit");
                 return Some(ValidationOutcome::Accepted(entry));
             }

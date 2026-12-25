@@ -522,7 +522,8 @@ pub struct Config {
     pub native_tools_enabled: bool,
 
     // === Kafka Metering (Phase 3: CAB-1105) ===
-    /// Enable Kafka metering (default: false — explicit opt-in)
+    /// Enable Kafka metering, and subscription revocations announced by the
+    /// control plane (default: false — explicit opt-in)
     /// Env: STOA_KAFKA_ENABLED
     #[serde(default)]
     pub kafka_enabled: bool,

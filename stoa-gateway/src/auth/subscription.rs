@@ -5,7 +5,7 @@
 //!
 //! Flow: JWT validated → extract `azp` → check subscription cache → call CP API if miss.
 
-use super::validation_cache::{Cached, ValidationExpiry};
+use super::validation_cache::{Cached, Revocations, ValidationExpiry};
 use moka::{future::Cache as AsyncCache, sync::Cache};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use tracing::debug;
 
 /// Default maximum revocation delay for JWT and API key subscription checks.
-/// The control plane does not push revocations, so accepted entries expire fast.
+/// Revocations are only announced with Kafka, so accepted entries expire fast.
 pub const DEFAULT_SUBSCRIPTION_CACHE_TTL: Duration = Duration::from_secs(10);
 
 /// Cached subscription info returned by the Control Plane API.
@@ -36,8 +36,9 @@ pub struct SubscriptionInfo {
 /// Reuses the shared `reqwest::Client` from AppState (Council adjustment #6).
 pub struct SubscriptionValidator {
     cache: Cache<String, Cached<SubscriptionInfo>>,
-    in_flight: AsyncCache<String, Cached<SubscriptionInfo>>,
+    in_flight: AsyncCache<(u64, String), Cached<SubscriptionInfo>>,
     cache_ttl: Duration,
+    revocations: Revocations,
     control_plane_url: String,
     gateway_key: Option<String>,
     http_client: reqwest::Client,
@@ -56,6 +57,7 @@ impl SubscriptionValidator {
             // Share concurrent lookups without retaining completed ones.
             in_flight: AsyncCache::new(0),
             cache_ttl: DEFAULT_SUBSCRIPTION_CACHE_TTL,
+            revocations: Revocations::new(DEFAULT_SUBSCRIPTION_CACHE_TTL),
             control_plane_url,
             gateway_key: None,
             http_client,
@@ -65,6 +67,7 @@ impl SubscriptionValidator {
     /// Set the longest time an accepted subscription is reused.
     pub fn with_cache_ttl(mut self, ttl: Duration) -> Self {
         self.cache_ttl = ttl;
+        self.revocations = Revocations::new(ttl);
         self
     }
 
@@ -84,7 +87,7 @@ impl SubscriptionValidator {
         let cache_key = format!("{}:{}", oauth_client_id, api_id);
 
         if let Some(entry) = self.cache.get(&cache_key) {
-            if entry.is_live() {
+            if self.is_current(&entry) {
                 let info = entry.value;
                 if info.valid && info.oauth_client_id == oauth_client_id && info.api_id == api_id {
                     debug!("Subscription cache hit");
@@ -97,9 +100,9 @@ impl SubscriptionValidator {
 
         let entry = self
             .in_flight
-            .try_get_with(cache_key.clone(), async {
+            .try_get_with((self.revocations.count(), cache_key.clone()), async {
                 // Another lookup may have finished since the first cache check.
-                if let Some(entry) = self.cache.get(&cache_key).filter(|e| e.is_live()) {
+                if let Some(entry) = self.cache.get(&cache_key).filter(|e| self.is_current(e)) {
                     return Ok(entry);
                 }
                 let entry = self
@@ -116,6 +119,15 @@ impl SubscriptionValidator {
             return Err(SubscriptionError::NoActiveSubscription);
         }
         Ok(entry.value)
+    }
+
+    fn is_current(&self, entry: &Cached<SubscriptionInfo>) -> bool {
+        self.revocations.allow(&entry.value.tenant_id, entry)
+    }
+
+    /// Ask the control plane again for every subscription of this tenant.
+    pub fn on_revocation(&self, tenant_id: &str) {
+        self.revocations.announce(tenant_id);
     }
 
     async fn validate_with_control_plane(

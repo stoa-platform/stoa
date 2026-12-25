@@ -206,7 +206,7 @@ async def lifespan(app: FastAPI):
         version=settings.VERSION,
         environment=settings.ENVIRONMENT,
     )
-    # Refuses to start only when BACKEND_ENCRYPTION_KEY_REQUIRED is set.
+    # Refuses production without a private key, unless BACKEND_ENCRYPTION_KEY_REQUIRED=false.
     ensure_backend_encryption_key()
     ensure_internal_audit_hmac_secret()
     if not settings.audit_demo_fallback_enabled:

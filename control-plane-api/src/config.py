@@ -769,10 +769,10 @@ class Settings(BaseSettings):
 
     # Backend API encryption (Fernet key for BYOK credential storage)
     BACKEND_ENCRYPTION_KEY: str = ""
-    # When true, production refuses to start without BACKEND_ENCRYPTION_KEY
-    # instead of falling back to the public development key. Off by default
-    # until every deployment is confirmed to set the key.
-    BACKEND_ENCRYPTION_KEY_REQUIRED: bool = False
+    # Production refuses to start without a private BACKEND_ENCRYPTION_KEY.
+    # False falls back to the public development key, for a deployment that
+    # still has to read what it stored with that key.
+    BACKEND_ENCRYPTION_KEY_REQUIRED: bool = True
 
     # Database (PostgreSQL)
     DATABASE_URL: str = "postgresql+asyncpg://stoa:stoa@localhost:5432/stoa"

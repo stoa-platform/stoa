@@ -3739,6 +3739,61 @@ async fn regression_permission_catalog_reads_policy_once_per_request_when_unavai
 }
 
 #[tokio::test]
+async fn regression_permission_catalog_follows_the_tenant_tool_allowlist() {
+    let fixture = Fixture::new(|_| {}).await;
+    fixture
+        .state
+        .tool_registry
+        .register(Arc::new(CountingTool(Arc::default())));
+    let items = ["echo_tool", "counting_tool"].map(|name| permission(name, true));
+    override_permissions(&fixture, items.into()).await;
+    fixture.state.guardrail_policy_store.upsert(
+        "tenant-a".into(),
+        TenantGuardrailPolicy {
+            allowed_tools: Some(vec!["echo_tool".into()]),
+            ..Default::default()
+        },
+    );
+    let token = fixture.token(json!({}));
+    assert_permission_catalog(
+        &fixture.state,
+        Some(&token),
+        &["echo_tool"],
+        &["counting_tool"],
+    )
+    .await;
+    // The catalog agrees with real calls.
+    assert_eq!(tool_call(&fixture, &token, "echo_tool").await, 200);
+    assert_eq!(tool_call(&fixture, &token, "counting_tool").await, 403);
+}
+
+#[tokio::test]
+async fn regression_catalogs_refuse_a_disabled_or_incomplete_sub_account() {
+    for (enabled, claims) in [
+        (
+            false,
+            json!({"sub_account_id": "sub1", "master_account_id": "master1"}),
+        ),
+        (true, json!({"sub_account_id": "sub1"})),
+        (true, json!({"master_account_id": "master1"})),
+    ] {
+        let fixture = Fixture::new(|config| config.federation_enabled = enabled).await;
+        let token = fixture.token(claims.clone());
+        for (uri, body) in [
+            ("/mcp/tools/list", json!({})),
+            ("/mcp/resources/list", json!({})),
+            (
+                "/mcp/resources/read",
+                json!({"uri": "stoa://tools/echo_tool"}),
+            ),
+        ] {
+            let (status, response) = fixture.post(uri, Some(&token), body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{uri} {claims}: {response}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn regression_permission_same_name_uses_the_serving_mcp_server() {
     for server_id in [Some("server-a"), Some("server-b"), None] {
         let fixture = Fixture::new(|config| {

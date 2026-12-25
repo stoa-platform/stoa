@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use tracing::debug;
 
 use crate::auth::middleware::{AuthenticatedUser, OptionalAuthUser};
-use crate::auth::tenant::{require_tenant, LOCAL_DEV_TENANT};
+use crate::auth::tenant::{check_federation_claims, require_tenant, LOCAL_DEV_TENANT};
 use crate::mcp::handlers::list_permitted_tools;
 use crate::mcp::tools::ToolDefinition;
 use crate::state::AppState;
@@ -331,6 +331,8 @@ fn resolve_resource_tenant(
     if let Some(user) = auth_user {
         let tenant = require_tenant(&user.claims)
             .map_err(|_| (StatusCode::FORBIDDEN, "A tenant claim is required"))?;
+        check_federation_claims(state, &user.claims)
+            .map_err(|_| (StatusCode::FORBIDDEN, "Tenant validation failed"))?;
         return Ok(tenant.to_string());
     }
 
@@ -431,38 +433,17 @@ pub async fn mcp_resources_read(
     }
 }
 
+/// A resource is readable only when the tenant catalog lists it.
 pub(super) async fn read_permitted_tool_resource(
     state: &AppState,
     tenant_id: &str,
     name: &str,
 ) -> Option<ToolDefinition> {
     // Resource URIs use exact registered names, as in the catalog.
-    let lookup = || {
-        state
-            .tool_registry
-            .list(Some(tenant_id))
-            .into_iter()
-            .find(|tool| tool.name == name)
-    };
-    let Some(permissions) = &state.tool_permissions else {
-        if state.is_standalone_dev() {
-            return lookup();
-        }
-        return None;
-    };
-    if permissions
-        .check_tool_permission_decision(
-            tenant_id,
-            state.config.mcp_tool_server_id(name),
-            name,
-            name,
-        )
+    list_permitted_tools(state, tenant_id)
         .await
-        .is_some()
-    {
-        return None;
-    }
-    lookup()
+        .into_iter()
+        .find(|tool| tool.name == name)
 }
 
 /// POST /mcp/resources/templates/list — List resource URI templates

@@ -39,47 +39,71 @@ type kongState struct {
 // refusal is reported for its route only. When Kong cannot be reached, there is no
 // partial result, which would report the other routes as applied. Without its
 // plugins and routes, nothing can be published either.
-// It cannot remove a route: a removal or a deactivation is reported as failed.
 func (k *KongAdapter) syncRoutesPerService(ctx context.Context, adminURL string, routes []Route) (SyncResult, error) {
-	result := SyncResult{FailedRoutes: map[string]string{}}
+	plan := planRemovals(routes)
 	var state *kongState
-	for _, route := range routes {
-		err := errors.New("removing a route is not supported on a kong with a database")
-		if route.Activated {
-			if state == nil {
-				if state, err = k.readState(ctx, adminURL); err != nil {
-					return SyncResult{FailedRoutes: map[string]string{}}, err
-				}
+	for _, activated := range []bool{false, true} { // a removal can free a name
+		for _, route := range routes {
+			if route.Activated != activated || plan.skips(route) {
+				continue
 			}
-			err = k.writeRoute(ctx, adminURL, route, state)
-		}
-		if errors.Is(err, errKongUnreachable) {
-			return SyncResult{FailedRoutes: map[string]string{}}, err
-		}
-		if err != nil {
-			log.Printf("kong: route %s: %v", route.Name, err)
-			result.FailedRoutes[route.DeploymentID] = err.Error()
+			var err error
+			if activated {
+				if state == nil {
+					if state, err = k.readState(ctx, adminURL); err != nil {
+						return SyncResult{FailedRoutes: map[string]string{}}, err
+					}
+				}
+				err = k.writeRoute(ctx, adminURL, route, state)
+			} else {
+				id, _ := retiredID(route) // checked by the plan
+				err = k.deleteRoute(ctx, adminURL, id)
+			}
+			if errors.Is(err, errKongUnreachable) {
+				return SyncResult{FailedRoutes: map[string]string{}}, err
+			}
+			if err != nil {
+				log.Printf("kong: route %s: %v", route.Name, err)
+				plan.failed[route.DeploymentID] = err.Error()
+			}
 		}
 	}
-	return result, nil
+	plan.failSuperseded(routes)
+	return SyncResult{FailedRoutes: plan.failed}, nil
 }
 
 func (k *KongAdapter) readState(ctx context.Context, adminURL string) (*kongState, error) {
 	state := &kongState{}
 	for path, entities := range map[string]*[]map[string]interface{}{"/plugins": &state.plugins, "/routes": &state.routes} {
-		for next := path + "?size=1000"; next != ""; {
-			var page struct {
-				Data []map[string]interface{} `json:"data"`
-				Next string                   `json:"next"`
-			}
-			if status, err := k.call(ctx, http.MethodGet, adminURL+next, nil, &page); err != nil {
-				return nil, kongEntityError("list", "kong "+path[1:], status)
-			}
-			*entities = append(*entities, page.Data...)
-			next = page.Next
+		list, status, err := k.listAll(ctx, adminURL, path+"?size=1000")
+		if err != nil {
+			return nil, kongEntityError("list", "kong "+path[1:], status)
 		}
+		*entities = list
 	}
 	return state, nil
+}
+
+// listAll reads every page of a list. An answer without a list is an error: taken for
+// an empty one, it would hide what Kong has.
+func (k *KongAdapter) listAll(ctx context.Context, adminURL, path string) ([]map[string]interface{}, int, error) {
+	var entities []map[string]interface{}
+	for next := path; next != ""; {
+		var page struct {
+			Data []map[string]interface{} `json:"data"`
+			Next string                   `json:"next"`
+		}
+		status, err := k.call(ctx, http.MethodGet, adminURL+next, nil, &page)
+		if err == nil && page.Data == nil {
+			err = errors.New("kong gave no list")
+		}
+		if err != nil {
+			return nil, status, err
+		}
+		entities = append(entities, page.Data...)
+		next = page.Next
+	}
+	return entities, http.StatusOK, nil
 }
 
 func (k *KongAdapter) writeRoute(ctx context.Context, adminURL string, route Route, state *kongState) error {
@@ -91,11 +115,11 @@ func (k *KongAdapter) writeRoute(ctx context.Context, adminURL string, route Rou
 		return err
 	}
 	name := "stoa-" + route.Name
-	service, err := k.find(ctx, adminURL+"/services", name, route.ID)
+	service, err := k.find(ctx, adminURL, "/services", name, route.ID)
 	if err != nil {
 		return err
 	}
-	existing, err := k.find(ctx, adminURL+"/routes", name+"-route", route.ID)
+	existing, err := k.find(ctx, adminURL, "/routes", name+"-route", route.ID)
 	if err != nil {
 		return err
 	}
@@ -297,17 +321,19 @@ func kongList(texts []string) []interface{} {
 
 // owned lists the entities that were made here for an API. They are found by
 // their tags, because the name of an API can change. It also returns the status.
-func (k *KongAdapter) owned(ctx context.Context, kindURL, routeID string) ([]map[string]interface{}, int, error) {
-	var page struct {
-		Data []map[string]interface{} `json:"data"`
+func (k *KongAdapter) owned(ctx context.Context, adminURL, kind, routeID string) ([]map[string]interface{}, int, error) {
+	entities, status, err := k.listAll(ctx, adminURL, kind+"?tags="+url.QueryEscape(kongManagedTag+","+kongRouteTagPrefix+routeID))
+	// Checked again: what is listed here can be deleted.
+	entities = slices.DeleteFunc(entities, func(entity map[string]interface{}) bool { return !own(entity, routeID) })
+	if slices.ContainsFunc(entities, func(entity map[string]interface{}) bool { id, _ := entity["id"].(string); return id == "" }) {
+		return nil, status, errors.New("kong gave an entity without an id")
 	}
-	status, err := k.call(ctx, http.MethodGet, kindURL+"?tags="+url.QueryEscape(kongManagedTag+","+kongRouteTagPrefix+routeID), nil, &page)
-	return page.Data, status, err
+	return entities, status, err
 }
 
 // find returns the entity of an API, or nil.
-func (k *KongAdapter) find(ctx context.Context, kindURL, name, routeID string) (map[string]interface{}, error) {
-	existing, status, err := k.owned(ctx, kindURL, routeID)
+func (k *KongAdapter) find(ctx context.Context, adminURL, kind, name, routeID string) (map[string]interface{}, error) {
+	existing, status, err := k.owned(ctx, adminURL, kind, routeID)
 	if err != nil {
 		return nil, kongEntityError("find", name, status)
 	}
@@ -315,7 +341,7 @@ func (k *KongAdapter) find(ctx context.Context, kindURL, name, routeID string) (
 		return existing[0], nil
 	}
 	var entity map[string]interface{}
-	status, err = k.call(ctx, http.MethodGet, kindURL+"/"+url.PathEscape(name), nil, &entity)
+	status, err = k.call(ctx, http.MethodGet, adminURL+kind+"/"+url.PathEscape(name), nil, &entity)
 	if status == http.StatusNotFound {
 		return nil, nil
 	}
@@ -349,6 +375,26 @@ func (k *KongAdapter) write(ctx context.Context, kindURL, name, routeID string, 
 		return "", kongEntityError(action, name, status)
 	}
 	return written.ID, nil
+}
+
+// deleteRoute removes the entities of an API, and with them the plugins that Kong
+// attaches to them. A service that a route made by someone else uses is kept.
+func (k *KongAdapter) deleteRoute(ctx context.Context, adminURL, routeID string) error {
+	for _, kind := range []string{"/routes", "/services"} {
+		existing, status, err := k.owned(ctx, adminURL, kind, routeID)
+		if err != nil {
+			return kongEntityError("find", "the "+kind[1:]+" to delete", status)
+		}
+		for _, entity := range existing {
+			status, err := k.call(ctx, http.MethodDelete, fmt.Sprintf("%s%s/%v", adminURL, kind, entity["id"]), nil, nil)
+			if status == http.StatusBadRequest && kind == "/services" {
+				log.Printf("kong: service %v is kept: request refused (HTTP %d)", entity["name"], status) // used by a route made by someone else
+			} else if err != nil && status != http.StatusNotFound {
+				return kongEntityError("delete", fmt.Sprint(entity["name"]), status)
+			}
+		}
+	}
+	return nil
 }
 
 // sameKongFields tells whether the entity already has the fields. Kong may give

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -42,16 +43,19 @@ type kongFixture struct {
 	agent        *Agent
 	adminURL     string
 	kongConfig   string // as last loaded; empty for a Kong with a database
+	kongLoads    string // all the loaded configurations
 	kongWrites   int
 	acks         []SyncedRouteResult
 	configStatus int
 	routesStatus int
 	routes       string // live routes, as JSON
+	events       string // stream of the control plane, sent at once
 	config       string // gateway configuration of the control plane, as JSON
 	kongAnswer   string // forced answer to GET /config
 	kongRefusal  string // forced refusal of POST /config
 
 	kongServiceStatus int // forced refusal of the writes of services
+	kongDeleteStatus  int // with a database: answer to the removal of the entities of cat-1
 }
 
 func newKongFixture(t *testing.T, kongConfig string) *kongFixture {
@@ -67,6 +71,11 @@ func newKongFixture(t *testing.T, kongConfig string) *kongFixture {
 		case r.Method == http.MethodPost && f.kongRefusal != "":
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, f.kongRefusal)
+		case r.Method == http.MethodDelete:
+			w.WriteHeader(f.kongDeleteStatus)
+			_, _ = io.WriteString(w, `{"message":"remote-marker"}`)
+		case r.Method == http.MethodGet && r.URL.Query().Get("tags") == "stoa-managed,stoa-route-cat-1" && f.kongDeleteStatus != 0:
+			_, _ = io.WriteString(w, `{"data":[{"id":"e1","name":"stoa-orders","tags":["stoa-managed","stoa-route-cat-1"]}]}`)
 		case r.Method == http.MethodGet && (r.URL.Path == "/services" || r.URL.Path == "/routes" || r.URL.Path == "/plugins"): // none yet
 			_, _ = io.WriteString(w, `{"data":[]}`)
 		case r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/services/") || strings.HasPrefix(r.URL.Path, "/routes/")):
@@ -81,6 +90,7 @@ func newKongFixture(t *testing.T, kongConfig string) *kongFixture {
 		case r.URL.Path == "/config":
 			body, _ := io.ReadAll(r.Body)
 			f.kongConfig = string(body) // JSON is also YAML
+			f.kongLoads += f.kongConfig
 			w.WriteHeader(http.StatusCreated)
 		}
 	}))
@@ -90,6 +100,8 @@ func newKongFixture(t *testing.T, kongConfig string) *kongFixture {
 		case "/v1/internal/gateways/routes":
 			w.WriteHeader(f.routesStatus)
 			_, _ = io.WriteString(w, f.routes)
+		case "/v1/internal/gateways/own/events":
+			_, _ = io.WriteString(w, f.events)
 		case "/v1/internal/gateways/own/config":
 			w.WriteHeader(f.configStatus)
 			_, _ = io.WriteString(w, f.config)
@@ -113,6 +125,15 @@ func (f *kongFixture) event(data string) {
 	d.Dispatch(context.Background(), rawEvent{Type: "undeploy", Data: []byte(data)})
 }
 
+// stream receives the events as after a connection, until the stream ends.
+func (f *kongFixture) stream(t *testing.T, events string) {
+	t.Helper()
+	f.events = events
+	if err := f.agent.streamEvents(context.Background(), adapters.NewKongAdapter(adapters.AdapterConfig{}), f.adminURL); !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
+}
+
 func (f *kongFixture) poll() {
 	f.agent.RunRouteSync(context.Background(), adapters.NewKongAdapter(adapters.AdapterConfig{}), f.adminURL)
 }
@@ -132,36 +153,50 @@ func TestRegressionKongRemovesUnpublishedRoute(t *testing.T) {
 	}
 }
 
-func TestRegressionKongWithDatabaseReportsFailedRemoval(t *testing.T) {
-	for name, remove := range map[string]func(*kongFixture){"event": (*kongFixture).undeploy, "polling": (*kongFixture).poll} {
-		t.Run(name, func(t *testing.T) {
-			f := newKongFixture(t, "")
-			remove(f)
-			if len(f.acks) != 1 || f.acks[0].DeploymentID != "dep-1" || f.acks[0].Status != "failed" || f.acks[0].Error == "" {
-				t.Errorf("a route left in place must be a failure, got %+v", f.acks)
-			}
-			if f.kongWrites != 0 {
-				t.Errorf("nothing should be written: %d writes", f.kongWrites)
-			}
-		})
+// A Kong with a database reports what really happened to the route.
+func TestRegressionKongWithDatabaseReportsRemoval(t *testing.T) {
+	deactivate := func(f *kongFixture) {
+		f.config = noPendingRemoval
+		f.routes = strings.Replace(liveOrders("dep-1", 2, "http://orders.internal"), `"activated":true`, `"activated":false`, 1)
+		d := f.agent.newSSEDispatcher(adapters.NewKongAdapter(adapters.AdapterConfig{}), f.adminURL)
+		d.Dispatch(context.Background(), rawEvent{Type: "sync-deployment", Data: []byte(
+			`{"deployment_id":"dep-1","api_catalog_id":"cat-1","gateway_instance_id":"own","desired_generation":2,"desired_state":{"activated":false}}`)})
 	}
-}
-
-// A Kong with a database cannot remove the route: the event must not be reported as applied.
-func TestRegressionKongWithDatabaseReportsFailedDeactivation(t *testing.T) {
-	var logs bytes.Buffer
-	log.SetOutput(&logs)
-	defer log.SetOutput(os.Stderr)
-	f := newKongFixture(t, "")
-	f.routes = strings.Replace(liveOrders("dep-1", 2, "http://orders.internal"), `"activated":true`, `"activated":false`, 1)
-	d := f.agent.newSSEDispatcher(adapters.NewKongAdapter(adapters.AdapterConfig{}), f.adminURL)
-	d.Dispatch(context.Background(), rawEvent{Type: "sync-deployment", Data: []byte(
-		`{"deployment_id":"dep-1","api_catalog_id":"cat-1","gateway_instance_id":"own","desired_generation":2,"desired_state":{"activated":false}}`)})
-	if f.kongWrites != 0 || len(f.acks) != 1 || f.acks[0].Status != "failed" {
-		t.Errorf("want no write and one failure, got %d writes, %+v", f.kongWrites, f.acks)
-	}
-	if strings.Contains(logs.String(), "deployment dep-1 applied") {
-		t.Errorf("a refused route is logged as applied: %s", logs.String())
+	for _, tc := range []struct {
+		name   string
+		remove func(*kongFixture)
+		done   string
+	}{
+		{"event", (*kongFixture).undeploy, "removed"}, {"polling", (*kongFixture).poll, "removed"}, {"deactivation", deactivate, "applied"},
+	} {
+		for _, answer := range []struct{ status, writes int }{
+			{http.StatusNoContent, 2}, {http.StatusNotFound, 2}, {http.StatusForbidden, 1}, {http.StatusInternalServerError, 1},
+		} {
+			t.Run(fmt.Sprint(tc.name, " ", answer.status), func(t *testing.T) {
+				var logs bytes.Buffer
+				log.SetOutput(&logs)
+				defer log.SetOutput(os.Stderr)
+				f := newKongFixture(t, "")
+				f.kongDeleteStatus = answer.status
+				tc.remove(f)
+				want := tc.done
+				if answer.writes == 1 { // the service of a route that is still there is not removed
+					want = "failed"
+				}
+				if len(f.acks) != 1 || f.acks[0].DeploymentID != "dep-1" || f.acks[0].Status != want {
+					t.Fatalf("want %s, got %+v", want, f.acks)
+				}
+				if f.kongWrites != answer.writes {
+					t.Errorf("want %d writes, got %d", answer.writes, f.kongWrites)
+				}
+				if want == "failed" && (!strings.Contains(f.acks[0].Error, fmt.Sprintf("HTTP %d", answer.status)) || strings.Contains(logs.String(), "dep-1 applied")) {
+					t.Errorf("a refused removal must be a failure: %+v, %s", f.acks, logs.String())
+				}
+				if strings.Contains(fmt.Sprint(f.acks)+logs.String(), "remote-marker") {
+					t.Errorf("the answer of Kong was reported: %+v, %s", f.acks, logs.String())
+				}
+			})
+		}
 	}
 }
 
@@ -508,7 +543,7 @@ func TestRegressionKongPublicationEventNeedsConfirmedDeactivation(t *testing.T) 
 		"missing":                  {``, inactive, "failed", false},
 		"null":                     {`"activated":null,`, inactive, "failed", false},
 		"not a boolean":            {`"activated":"no",`, inactive, "failed", false},
-		"active":                   {`"activated":true,`, `[]`, "applied", false},
+		"active":                   {`"activated":true,`, liveOrders("dep-1", 2, "http://orders.internal"), "applied", false},
 		"inactive, confirmed":      {`"activated":false,`, inactive, "applied", true},
 		"inactive, not listed":     {`"activated":false,`, `[]`, "failed", false},
 		"inactive, listed active":  {`"activated":false,`, liveOrders("dep-1", 2, "http://orders.internal"), "failed", false},
@@ -546,5 +581,41 @@ func TestRegressionKongDeactivationNeedsCurrentRoutes(t *testing.T) {
 		`{"deployment_id":"dep-1","api_catalog_id":"cat-1","gateway_instance_id":"own","desired_state":{"activated":false}}`)})
 	if f.kongWrites != 0 || len(f.acks) != 1 || f.acks[0].Status != "failed" || strings.Contains(fmt.Sprint(f.acks), "body-marker") {
 		t.Errorf("want no write and one failure without the response body, got %d writes, %+v", f.kongWrites, f.acks)
+	}
+}
+
+// A publication can wait in the stream while its API is removed: it must not bring
+// the route back, not even until the removal that follows is received.
+func TestRegressionKongLatePublicationDoesNotRestoreARoute(t *testing.T) {
+	const publication = "event: sync-deployment\ndata: " + `{"deployment_id":"dep-1","api_catalog_id":"cat-1","gateway_instance_id":"own",` +
+		`"sync_status":"pending","desired_generation":1,"desired_state":{"api_name":"orders","api_id":"orders",` +
+		`"backend_url":"http://old.internal","activated":true}}` + "\n\n"
+	const removal = "event: undeploy\ndata: " + undeployEvent + "\n\n"
+	other := strings.Replace(liveOrders("dep-1", 1, "http://orders.internal"), `"own"`, `"other"`, 1)
+	for name, tc := range map[string]struct {
+		routes, config, events string
+		status, backend        string // of dep-1 at the end; no backend once removed
+	}{
+		"removal pending":       {`[]`, configAnswer, publication, "failed", ""},
+		"then its removal":      {`[]`, configAnswer, publication + removal, "removed", ""},
+		"removal done":          {`[]`, noPendingRemoval, publication, "failed", ""},
+		"other gateway":         {other, noPendingRemoval, publication, "failed", ""},
+		"newer deployment only": {liveOrders("dep-9", 1, "http://new.internal"), noPendingRemoval, publication, "failed", "new.internal"},
+		"newer generation":      {liveOrders("dep-1", 3, "http://new.internal"), noPendingRemoval, publication, "applied", "new.internal"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newKongFixture(t, publishedKongConfig+orderPlugins)
+			f.routes, f.config = tc.routes, tc.config
+			f.stream(t, publication+tc.events) // the first one triggers the synchronization at connection
+			if got := f.ack("dep-1").Status; got != tc.status {
+				t.Errorf("got %q, want %q: %+v", got, tc.status, f.acks)
+			}
+			if strings.Contains(f.kongLoads, "old.internal") {
+				t.Errorf("the late publication was written: %s", f.kongLoads)
+			}
+			if tc.backend != "" && !strings.Contains(f.kongConfig, tc.backend) {
+				t.Errorf("want the current route: %s", f.kongConfig)
+			}
+		})
 	}
 }

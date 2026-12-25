@@ -30,13 +30,14 @@ func TestRegressionSSEEventKeepsTheOtherKongRoutes(t *testing.T) {
 	}))
 	defer kong.Close()
 	var acks []string
+	routes := `[]`
 	pending := "" // catalog id of the removal that the control plane still waits for
 	controlPlane := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			if strings.HasSuffix(r.URL.Path, "/config") {
 				_, _ = fmt.Fprintf(w, `{"gateway_id":"gw-1","pending_deployments":[{"id":"dep","api_catalog_id":%q,"sync_status":"deleting"}]}`, pending)
 			} else {
-				_, _ = fmt.Fprint(w, `[]`)
+				_, _ = fmt.Fprint(w, routes)
 			}
 			return
 		}
@@ -67,7 +68,11 @@ func TestRegressionSSEEventKeepsTheOtherKongRoutes(t *testing.T) {
 		{"undeploy", "deleting", "cat-2", `{}`, "removed", "stoa-first-route billing-route"},
 		{"undeploy", "deleting", "cat-1", `{}`, "removed", "billing-route"},
 	} {
-		acks, pending = nil, step.catalogID
+		acks, pending, routes = nil, step.catalogID, `[]`
+		if step.ack == "applied" {
+			routes = `[{"id":"cat-2","deployment_id":"dep","gateway_instance_id":"gw-1","name":"orders","tenant_id":"acme",` +
+				`"path_prefix":"/apis/orders-v1","backend_url":"http://orders.internal","methods":["GET"],"activated":true}]`
+		}
 		data := fmt.Sprintf(`{"deployment_id":"dep","api_catalog_id":%q,"gateway_instance_id":"gw-1","sync_status":%q,"desired_state":%s}`,
 			step.catalogID, step.status, step.state)
 		dispatcher.Dispatch(context.Background(), rawEvent{Type: step.event, Data: []byte(data)})
@@ -103,6 +108,8 @@ func TestRegressionSSEEventKeepsTheOtherKongRoutes(t *testing.T) {
 func TestRegressionSSEEventNeedsAProtectedRoute(t *testing.T) {
 	for plugins, want := range map[string]string{"": "failed", "plugins: [{id: p1, name: key-auth}]": "applied"} {
 		f := newKongFixture(t, publishedKongConfig+plugins)
+		f.routes = `[{"id":"cat-9","deployment_id":"dep-9","gateway_instance_id":"own","name":"new","tenant_id":"acme",` +
+			`"path_prefix":"/apis/new-v1","backend_url":"http://new.internal","activated":true}]`
 		before := f.kongConfig
 		f.agent.newSSEDispatcher(adapters.NewKongAdapter(adapters.AdapterConfig{}), f.adminURL).Dispatch(context.Background(), rawEvent{
 			Type: "sync-deployment", Data: []byte(`{"deployment_id":"dep-9","api_catalog_id":"cat-9","gateway_instance_id":"own","sync_status":"pending",` +

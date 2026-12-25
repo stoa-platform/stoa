@@ -44,44 +44,20 @@ func (k *KongAdapter) SyncRoutes(ctx context.Context, adminURL string, routes []
 		return result, fmt.Errorf("encode kong config: %w", err)
 	}
 
-	retired := map[string]bool{}
-	var superseded []Route
-	for _, route := range routes { // first, because it can free a name
-		if route.Activated {
-			continue
-		}
-		id, err := retiredID(route)
-		if err != nil {
-			result.FailedRoutes[route.DeploymentID] = err.Error()
-			continue
-		}
-		// Retiring also drops the plugins, which apply does not write back.
-		if slices.ContainsFunc(routes, func(other Route) bool { return other.ID == id && Replaces(other, route) }) {
-			superseded = append(superseded, route)
-			continue
-		}
+	plan := planRemovals(routes)
+	result.FailedRoutes = plan.failed
+	for id := range plan.retired { // first, because it can free a name
 		config.retire(id)
-		retired[id] = true
 	}
 	for _, route := range routes {
-		if !route.Activated || retired[route.ID] {
+		if !route.Activated || plan.skips(route) {
 			continue
 		}
 		if err := config.apply(route); err != nil {
 			result.FailedRoutes[route.DeploymentID] = err.Error()
 		}
 	}
-	// Nothing was removed for these: they are only done if what replaces them is.
-	for _, route := range superseded {
-		if id, _ := retiredID(route); !retired[id] && !slices.ContainsFunc(routes, func(other Route) bool {
-			_, failed := result.FailedRoutes[other.DeploymentID]
-			return !failed && other.ID == id && Replaces(other, route)
-		}) {
-			if _, failed := result.FailedRoutes[route.DeploymentID]; !failed {
-				result.FailedRoutes[route.DeploymentID] = "the publication that replaces the route could not be applied"
-			}
-		}
-	}
+	plan.failSuperseded(routes)
 
 	after, err := json.Marshal(config)
 	if err != nil {
@@ -94,6 +70,59 @@ func (k *KongAdapter) SyncRoutes(ctx context.Context, adminURL string, routes []
 		return SyncResult{FailedRoutes: map[string]string{}}, kongConfigError("load", status)
 	}
 	return result, nil
+}
+
+// removalPlan tells which APIs a batch removes from Kong, with or without a database.
+type removalPlan struct {
+	retired    map[string]bool // by API
+	superseded []Route         // removals that a newer publication of the batch replaces
+	failed     map[string]string
+}
+
+func planRemovals(routes []Route) removalPlan {
+	plan := removalPlan{retired: map[string]bool{}, failed: map[string]string{}}
+	for _, route := range routes {
+		if route.Activated {
+			continue
+		}
+		id, err := retiredID(route)
+		if err != nil {
+			plan.failed[route.DeploymentID] = err.Error()
+			continue
+		}
+		// Retiring also drops the plugins, which a publication does not write back.
+		if slices.ContainsFunc(routes, func(other Route) bool { return other.ID == id && Replaces(other, route) }) {
+			plan.superseded = append(plan.superseded, route)
+			continue
+		}
+		plan.retired[id] = true
+	}
+	return plan
+}
+
+// skips tells whether there is nothing to do for a route: its API is retired by a
+// more recent removal, or its removal is refused or replaced.
+func (p removalPlan) skips(route Route) bool {
+	if route.Activated {
+		return p.retired[route.ID]
+	}
+	id, err := retiredID(route)
+	return err != nil || !p.retired[id]
+}
+
+// failSuperseded completes the failures once the publications are written. Nothing
+// was removed for a replaced removal: it is only done if what replaces it is.
+func (p removalPlan) failSuperseded(routes []Route) {
+	for _, route := range p.superseded {
+		if id, _ := retiredID(route); !p.retired[id] && !slices.ContainsFunc(routes, func(other Route) bool {
+			_, failed := p.failed[other.DeploymentID]
+			return !failed && other.ID == id && Replaces(other, route)
+		}) {
+			if _, failed := p.failed[route.DeploymentID]; !failed {
+				p.failed[route.DeploymentID] = "the publication that replaces the route could not be applied"
+			}
+		}
+	}
 }
 
 // kongConfigError describes a failed /config request without the text of Kong or

@@ -76,7 +76,8 @@ func (a *Agent) streamEvents(ctx context.Context, adapter adapters.GatewayAdapte
 	dispatcher := a.newSSEDispatcher(adapter, adminURL)
 	gatewayID := a.state.GatewayID()
 	var ready func(context.Context)
-	if _, ok := adapter.(*adapters.EnvoyAdapter); ok {
+	switch adapter.(type) {
+	case *adapters.EnvoyAdapter, *adapters.KongAdapter: // what changed before the subscription
 		ready = func(ctx context.Context) { a.RunRouteSync(ctx, adapter, adminURL) }
 	}
 	return a.sse.run(ctx, gatewayID, ready, func(evCtx context.Context, ev rawEvent) error {
@@ -192,6 +193,10 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 				syncErr = errors.New("the deployment does not tell whether the route is active")
 			case !route.Activated:
 				syncErr = a.confirmDeactivation(ctx, event.APICatalogID, route)
+			default:
+				if route, syncErr = a.currentPublication(ctx, event.APICatalogID, route); syncErr == nil {
+					batch[0] = route
+				}
 			}
 		}
 		if syncErr != nil {

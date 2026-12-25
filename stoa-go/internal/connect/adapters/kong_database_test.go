@@ -15,7 +15,8 @@ import (
 )
 
 // fakeKongDatabase mimics the Admin API of a Kong with a database: /config is
-// not available, a list can be filtered by tags, and a name is unique.
+// not available, a list can be filtered by tags, a name is unique, a route needs
+// its service and a used service cannot go.
 type fakeKongDatabase struct {
 	entities map[string]map[string]map[string]interface{} // kind, id
 	writes   int
@@ -74,6 +75,16 @@ func (f *fakeKongDatabase) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusNotFound, "Not found")
 	case r.Method == http.MethodGet:
 		_ = json.NewEncoder(w).Encode(entities[id])
+	case r.Method == http.MethodDelete:
+		for _, route := range f.entities["routes"] {
+			service := fmt.Sprint(route["service"]) // by name or by id
+			if kind == "services" && (service == fmt.Sprint(map[string]string{"name": fmt.Sprint(entities[id]["name"])}) || service == fmt.Sprint(map[string]string{"id": id})) {
+				refuse(http.StatusBadRequest, "an existing 'routes' entity references this 'services' entity")
+				return
+			}
+		}
+		delete(entities, id)
+		w.WriteHeader(http.StatusNoContent)
 	case kind == "services" && body["host"] == "refused.internal":
 		refuse(http.StatusBadRequest, "schema violation")
 	case kind == "routes" && body["paths"].([]interface{})[0] == kongSegmentPath("/broken"):
@@ -114,10 +125,15 @@ func TestRegressionKongDatabaseSync(t *testing.T) {
 			entity("stoa-legacy", host("old"), "stoa-managed"), // written by an earlier version
 			entity("stoa-before", host("old"), "stoa-managed", "stoa-route-r7"),
 			entity("stoa-unlisted", host("unlisted"), "stoa-managed", "stoa-route-r9"),
+			entity("stoa-off", host("off"), "stoa-managed", "stoa-route-r5"),
+			entity("stoa-shared", host("shared"), "stoa-managed", "stoa-route-r6"),
 		},
 		"routes": {
 			entity("billing-route", service("billing")),
 			entity("stoa-before-route", service("stoa-before"), "stoa-managed", "stoa-route-r7"),
+			entity("stoa-off-route", service("stoa-off"), "stoa-managed", "stoa-route-r5"),
+			entity("stoa-shared-route", service("stoa-shared"), "stoa-managed", "stoa-route-r6"),
+			entity("by-hand", service("stoa-shared"), "stoa-route-r6"),
 		},
 	} {
 		for _, seed := range seeds {
@@ -133,8 +149,11 @@ func TestRegressionKongDatabaseSync(t *testing.T) {
 		{ID: "r2", DeploymentID: "d2", Name: "noroute", PathPrefix: "/broken", BackendURL: "http://b.internal", Activated: true},
 		{ID: "r3", DeploymentID: "d3", Name: "taken", PathPrefix: "/c", BackendURL: "http://c.internal", Activated: true},
 		{ID: "r8", DeploymentID: "d8", Name: "unlisted", PathPrefix: "/h", BackendURL: "http://twin.internal", Activated: true},
+		{DeploymentID: "d0", Name: "off"},
 		{ID: "r4", DeploymentID: "d4", Name: "legacy", PathPrefix: "/d", BackendURL: "https://d.internal/v1", Methods: []string{"PUT", "GET"}, Activated: true},
 		{ID: "r7", DeploymentID: "d7", Name: "renamed", PathPrefix: "/g", BackendURL: "http://g.internal", Activated: true},
+		{ID: "r5", DeploymentID: "d5", Name: "any"},
+		{ID: "r6", DeploymentID: "d6"},
 	}
 	public := false // the protection has its own tests
 	for i := range routes {
@@ -144,18 +163,18 @@ func TestRegressionKongDatabaseSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("each failure belongs to its route: %v", err)
 	}
-	for id, message := range map[string]string{"d1": "HTTP 400", "d2": "HTTP 500", "d3": "already taken", "d8": "already taken"} {
+	for id, message := range map[string]string{"d1": "HTTP 400", "d2": "HTTP 500", "d3": "already taken", "d8": "already taken", "d0": "has no id"} {
 		if !strings.Contains(result.FailedRoutes[id], message) || strings.Contains(result.FailedRoutes[id], "schema violation") || strings.Contains(result.FailedRoutes[id], "database is down") {
 			t.Errorf("%s: want %q, got %q", id, message, result.FailedRoutes[id])
 		}
 	}
-	if len(result.FailedRoutes) != 4 {
-		t.Errorf("only four routes should fail: %v", result.FailedRoutes)
+	if len(result.FailedRoutes) != 5 {
+		t.Errorf("only five routes should fail: %v", result.FailedRoutes)
 	}
 
 	for kind, want := range map[string]string{
-		"services": "billing stoa-legacy stoa-noroute stoa-renamed stoa-taken stoa-unlisted",
-		"routes":   "billing-route stoa-legacy-route stoa-renamed-route",
+		"services": "billing stoa-legacy stoa-noroute stoa-renamed stoa-shared stoa-taken stoa-unlisted",
+		"routes":   "billing-route by-hand stoa-legacy-route stoa-renamed-route",
 	} {
 		var names []string
 		for _, entity := range fake.entities[kind] {
@@ -174,6 +193,50 @@ func TestRegressionKongDatabaseSync(t *testing.T) {
 	fake.writes = 0
 	if _, err := adapter.SyncRoutes(context.Background(), server.URL, routes[4:]); err != nil || fake.writes != 0 {
 		t.Errorf("unchanged routes were written again: %d writes, %v", fake.writes, err)
+	}
+}
+
+// Removing the entities would also drop their plugins, so a removal that a newer
+// publication replaces only updates them. An older publication does not come back.
+func TestRegressionKongDatabaseRemovalAndPublicationInOneSync(t *testing.T) {
+	for name, tc := range map[string]struct {
+		published Route
+		host      string // empty when the entities are gone
+		fails     bool
+	}{
+		"newer publication":   {Route{DeploymentID: "d2", Generation: 1, BackendURL: "http://new.internal"}, "new.internal", false},
+		"refused publication": {Route{DeploymentID: "d2", Generation: 1, BackendURL: "http://refused.internal"}, "old.internal", true},
+		"older publication":   {Route{DeploymentID: "d1", Generation: 1, BackendURL: "http://new.internal"}, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tags := []interface{}{"stoa-managed", "stoa-route-cat-1"}
+			fake := &fakeKongDatabase{entities: map[string]map[string]map[string]interface{}{
+				"services": {"s1": {"id": "s1", "name": "stoa-orders", "host": "old.internal", "tags": tags}},
+				"routes":   {"r1": {"id": "r1", "name": "stoa-orders-route", "service": map[string]string{"name": "stoa-orders"}, "tags": tags}},
+			}, plugins: map[string]string{
+				"/plugins":             `{"name":"key-auth","enabled":true}`,
+				"/services/s1/plugins": `{"name":"acl","enabled":true,"config":{"allow":["stoa-tenant-acme"]}}`,
+			}}
+			server := httptest.NewServer(fake)
+			defer server.Close()
+			published := tc.published
+			published.ID, published.TenantID, published.Name, published.PathPrefix, published.Activated = "cat-1", "acme", "orders", "/orders", true
+			result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL,
+				[]Route{{APICatalogID: "cat-1", DeploymentID: "d1", Generation: 2, Removing: true}, published})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, failed := result.FailedRoutes["d1"]; failed != tc.fails {
+				t.Errorf("removal failed: %v, want %v: %v", failed, tc.fails, result.FailedRoutes)
+			}
+			host := ""
+			if service := fake.entities["services"]["s1"]; service != nil {
+				host = service["host"].(string)
+			}
+			if host != tc.host || len(fake.entities["services"]) != len(fake.entities["routes"]) {
+				t.Errorf("got host %q, want %q: %v", host, tc.host, fake.entities)
+			}
+		})
 	}
 }
 
@@ -485,5 +548,45 @@ func TestRegressionKongDatabaseNeedsThePlugins(t *testing.T) {
 	})
 	if err == nil || writes != 0 || len(result.FailedRoutes) != 0 {
 		t.Errorf("want a global error and no write, got %v, %d writes, %v", err, writes, result)
+	}
+}
+
+// A removal is only done when Kong tells everything that is left to remove.
+func TestRegressionKongDatabaseRemovalNeedsTheWholeList(t *testing.T) {
+	const route = `{"id":"rt","name":"stoa-a-route","tags":["stoa-managed","stoa-route-r1"]}`
+	for name, tc := range map[string]struct {
+		pages   []string // of the routes
+		deleted string
+		fails   bool
+	}{
+		"nothing left":  {[]string{`{"data":[]}`}, "", false},
+		"no list":       {[]string{`{}`}, "", true},
+		"null list":     {[]string{`{"data":null}`}, "", true},
+		"no id":         {[]string{`{"data":[{"tags":["stoa-managed","stoa-route-r1"]}]}`}, "", true},
+		"second page":   {[]string{`{"data":[],"next":"/routes?offset=1"}`, `{"data":[` + route + `]}`}, "/routes/rt", false},
+		"no second one": {[]string{`{"data":[` + route + `],"next":"/routes?offset=1"}`, `{}`}, "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			deleted := ""
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/config":
+					w.WriteHeader(http.StatusBadRequest)
+				case r.Method == http.MethodDelete:
+					deleted += r.URL.Path
+					w.WriteHeader(http.StatusNoContent)
+				case r.URL.Path == "/routes":
+					page, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+					_, _ = w.Write([]byte(tc.pages[page]))
+				default:
+					_, _ = w.Write([]byte(`{"data":[]}`))
+				}
+			}))
+			defer server.Close()
+			result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{{APICatalogID: "r1", DeploymentID: "d1", Removing: true}})
+			if err != nil || deleted != tc.deleted || (result.FailedRoutes["d1"] != "") != tc.fails {
+				t.Errorf("deleted %q, want %q; failures %v, want one: %v; %v", deleted, tc.deleted, result.FailedRoutes, tc.fails, err)
+			}
+		})
 	}
 }

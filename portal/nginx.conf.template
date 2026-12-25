@@ -24,6 +24,8 @@ server {
 
     # Security headers (CAB-3147).
     # script-src allows no inline script: index.html loads files only.
+    # At startup, 19-envsubst-custom.sh replaces "https: wss:" in connect-src with the
+    # addresses of the configured services.
     # In nginx, any add_header directive inside a location block drops all
     # add_header directives inherited from the server block, so every location
     # block that sets headers explicitly re-emits this baseline with always.

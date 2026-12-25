@@ -111,6 +111,13 @@ USER nginx
 # Default API backend (overridden by K8s env var)
 ENV API_BACKEND_URL=http://control-plane-api:8000
 
+# Addresses frozen in the page by the build, for its Content-Security-Policy
+ARG VITE_BASE_DOMAIN=gostoa.dev
+ARG VITE_API_URL=
+ARG VITE_KEYCLOAK_URL=
+ARG VITE_MCP_URL=
+ENV PORTAL_BUILD_URLS="https://*.$VITE_BASE_DOMAIN $VITE_API_URL $VITE_KEYCLOAK_URL $VITE_MCP_URL"
+
 # Copy entrypoint scripts (DNS resolver extraction + envsubst with explicit var filter)
 COPY portal/docker-entrypoint.d/15-extract-dns-resolver.envsh /docker-entrypoint.d/15-extract-dns-resolver.envsh
 COPY portal/docker-entrypoint.d/19-envsubst-custom.sh /docker-entrypoint.d/19-envsubst-custom.sh

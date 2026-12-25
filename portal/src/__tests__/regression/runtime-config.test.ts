@@ -12,6 +12,7 @@ const entrypoint = readFileSync(
   path.join(portal, 'docker-entrypoint.d/19-envsubst-custom.sh'),
   'utf8'
 );
+const template = readFileSync(path.join(portal, 'nginx.conf.template'), 'utf8');
 const runtimeWindow = window as unknown as Record<string, unknown>;
 let dir: string;
 
@@ -20,18 +21,43 @@ function render(env: Record<string, string>): Record<string, string> {
   // /tmp/ first: the temporary folder may itself be under /tmp
   const script = entrypoint.replaceAll('/tmp/', `${dir}/`).replaceAll('/etc/nginx', dir);
   const bin = { PATH: `${dir}/bin:${process.env.PATH}` };
-  execFileSync('sh', ['-c', script], { env: { ...bin, ...env } as unknown as NodeJS.ProcessEnv });
+  execFileSync('sh', ['-c', script], {
+    env: { ...bin, ...env } as unknown as NodeJS.ProcessEnv,
+    stdio: 'pipe',
+  });
   const target: { __STOA_RUNTIME__?: Record<string, string> } = {};
   new Function('window', readFileSync(`${dir}/runtime-config.js`, 'utf8'))(target);
   return target.__STOA_RUNTIME__ ?? {};
 }
+
+/** What an image built with these arguments hands over to the entrypoint. */
+function builtWith(args: Record<string, string>): Record<string, string> {
+  const dockerfile = readFileSync(path.join(portal, 'Dockerfile'), 'utf8');
+  const urls = /^ENV PORTAL_BUILD_URLS="(.*)"$/m.exec(dockerfile)?.[1] ?? '';
+  return { PORTAL_BUILD_URLS: urls.replace(/\$(\w+)/g, (_, name: string) => args[name] ?? '') };
+}
+
+/** Origins the rendered nginx configuration lets the page call. Nothing else may differ. */
+function connectSrc(): string[] {
+  const list = /(?<=connect-src )'[^;]*/g;
+  const rendered = readFileSync(`${dir}/conf.d/default.conf`, 'utf8');
+  expect(rendered.replace(list, '')).toBe(template.replace(list, ''));
+  const [origins, ...others] = new Set(rendered.match(list));
+  expect(others).toEqual([]); // the same policy everywhere
+  return origins.split(' ');
+}
+
+const mayCall = (url: string): boolean =>
+  connectSrc()
+    .map((source) => source.replace(/[.]/g, '\\.').replace('*', '[^/]+'))
+    .some((source) => new RegExp(`^${source}$`).test(new URL(url).origin));
 
 describe('regression/runtime config', () => {
   beforeEach(() => {
     vi.resetModules();
     dir = mkdtempSync(path.join(tmpdir(), 'portal-runtime-'));
     for (const name of ['bin', 'conf.d', 'custom-templates']) mkdirSync(`${dir}/${name}`);
-    writeFileSync(`${dir}/custom-templates/default.conf.template`, '');
+    writeFileSync(`${dir}/custom-templates/default.conf.template`, template);
     writeFileSync(`${dir}/bin/envsubst`, '#!/bin/sh\ncat\n', { mode: 0o755 });
   });
   afterEach(() => {
@@ -92,6 +118,61 @@ describe('regression/runtime config', () => {
     expect(config.api.baseUrl).toBe('https://api.acme.test');
     expect(config.keycloak.authority).toBe('https://auth.acme.test/realms/stoa');
     expect(config.mcp.baseUrl).toBe('https://tools.acme.test');
+  });
+
+  it.each<[string, Record<string, string>, Record<string, string>]>([
+    [
+      'set at startup',
+      { VITE_BASE_DOMAIN: 'unused.test', VITE_API_URL: 'https://api.unused.test' },
+      {
+        VITE_BASE_DOMAIN: 'acme.test',
+        VITE_TEST_GATEWAY_URL: 'https://gateway.other.test:8443/base',
+        VITE_ERROR_TRACKING_ENDPOINT: 'https://errors.other.test/collect?project=1',
+      },
+    ],
+    [
+      'set at startup, local',
+      {},
+      {
+        VITE_BASE_DOMAIN: 'localhost',
+        VITE_API_URL: 'http://localhost:8000',
+        VITE_KEYCLOAK_URL: 'http://localhost:8080',
+        VITE_MCP_URL: 'http://localhost:8081',
+      },
+    ],
+    [
+      'set at build',
+      { VITE_BASE_DOMAIN: 'built.test', VITE_API_URL: 'https://api.other.test' },
+      {},
+    ],
+  ])('lets the page call its services, and no other host: %s', async (_name, build, startup) => {
+    for (const [key, value] of Object.entries(build)) vi.stubEnv(key, value);
+    runtimeWindow.__STOA_RUNTIME__ = render({ ...builtWith(build), ...startup });
+    const { config } = await import('../../config');
+
+    const { api, baseDomain, errorTracking, keycloak, mcp, testing } = config;
+    const services = [api.baseUrl, keycloak.authority, mcp.baseUrl, testing.gatewayBaseUrl];
+    services.push(errorTracking.endpoint, `https://apis.${baseDomain}`);
+    services.push(`https://staging-api.${baseDomain}`); // another environment, given by the API
+    for (const url of services.filter(Boolean)) expect(mayCall(url), url).toBe(true);
+    for (const url of ['https://api.unused.test', 'http://localhost:9999', 'https://x.example']) {
+      expect(mayCall(url), url).toBe(false);
+    }
+  });
+
+  it('lets the page call the origins of CSP_CONNECT_SRC too', () => {
+    render({ VITE_BASE_DOMAIN: 'acme.test', CSP_CONNECT_SRC: 'https://a.test https://*.b.test' });
+    expect(connectSrc().slice(1)).toEqual([
+      'https://*.acme.test',
+      'https://a.test',
+      'https://*.b.test',
+    ]);
+  });
+
+  it('keeps anything but an origin out of the policy', () => {
+    const values = `https: * 'unsafe-inline' a.test /api https://a.test; https://a.test" https://$host`;
+    render({ CSP_CONNECT_SRC: `${values} https://a.test|b https://a.test& https://me:pw@a.test` });
+    expect(connectSrc()).toEqual(["'self'"]);
   });
 
   it('asks for confirmation before production tests unless told otherwise', async () => {

@@ -32,6 +32,9 @@ func runSSEStream(ctx context.Context, a *Agent, adapter adapters.GatewayAdapter
 		err := errors.New("initial route sync pending")
 		if streamCtx, cancel, ok := a.state.streamContext(ctx); ok {
 			err = a.streamEvents(streamCtx, adapter, adminURL)
+			if errors.Is(streamCtx.Err(), context.DeadlineExceeded) {
+				err = nil // time to retry the refused routes, not a failure
+			}
 			cancel()
 		}
 		if err == nil || ctx.Err() != nil {

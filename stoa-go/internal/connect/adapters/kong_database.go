@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -107,6 +108,9 @@ func (k *KongAdapter) writeRoute(ctx context.Context, adminURL string, route Rou
 		service = map[string]interface{}{"id": id}
 		maps.Copy(service, fields)
 	}
+	if err := checkKongService(name, service, existing, state.routes); err != nil {
+		return err
+	}
 	if requiresAuth(route) {
 		if err := checkKongTenantProtection(name, route.TenantID, state.plugins, service, existing); err != nil {
 			return err
@@ -117,27 +121,72 @@ func (k *KongAdapter) writeRoute(ctx context.Context, adminURL string, route Rou
 		return err
 	}
 	routeFields := kongRouteFields(route, map[string]string{"id": serviceID})
+	path := kongSegmentPath(strings.TrimRight(route.PathPrefix, "/"))
+	routeFields["paths"] = []string{path}
 	id, err := k.write(ctx, adminURL+"/routes", name+"-route", route.ID, existing, routeFields)
 	if err != nil {
-		return err
+		return errors.Join(err, k.restoreService(ctx, adminURL, name, service, fields))
 	}
 	// The next routes of this sync must not take its path.
 	state.routes = slices.DeleteFunc(state.routes, func(other map[string]interface{}) bool { return other["id"] == id })
 	state.routes = append(state.routes, map[string]interface{}{
-		"id": id, "paths": []interface{}{route.PathPrefix}, "methods": kongList(route.Methods),
+		"id": id, "paths": []interface{}{path}, "methods": kongList(route.Methods),
+		"service": map[string]interface{}{"id": serviceID},
 	})
 	return nil
+}
+
+// restoreService gives a service its previous fields when its route was refused:
+// the current route would else send its requests to the new backend.
+func (k *KongAdapter) restoreService(ctx context.Context, adminURL, name string, service, fields map[string]interface{}) error {
+	if sameKongFields(service, fields) {
+		return nil
+	}
+	previous := map[string]interface{}{}
+	for field := range fields {
+		previous[field] = service[field]
+	}
+	if status, err := k.call(ctx, http.MethodPatch, fmt.Sprintf("%s/services/%v", adminURL, service["id"]), previous, nil); err != nil {
+		return kongEntityError("restore", name, status)
+	}
+	return nil
+}
+
+// checkKongService refuses a service that another route uses: its requests would go
+// to the backend of this API, with a protection that is not checked here.
+func checkKongService(name string, service, existing map[string]interface{}, routes []map[string]interface{}) error {
+	for _, other := range routes {
+		if (existing == nil || other["id"] != existing["id"]) && refersToKong(other["service"], service) {
+			return fmt.Errorf("the service %s is used by another route of kong", name)
+		}
+	}
+	return nil
+}
+
+// kongSegmentEnd ends a path at a segment: Kong compares the plain paths character
+// by character, so that /apis/orders would also get the requests of /apis/orders-v2.
+const kongSegmentEnd = "(?:/|$)"
+
+// kongPlainPath has no character that Kong decodes, or that needs encoding.
+var kongPlainPath = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)+$`)
+
+// kongSegmentPath returns the regular expression of a path and of what is below it.
+func kongSegmentPath(path string) string {
+	return "~" + regexp.QuoteMeta(path) + kongSegmentEnd
 }
 
 // checkKongPath refuses a route that would share requests with another one of Kong.
 // The path only holds the id of the API in its tenant, so two tenants can have the
 // same: one would get the requests, and the credentials, of the other. So it would
-// with a path below the other, because Kong takes the longest one. Only the route
-// of "/" can be there: it is for the requests that no other route takes.
+// with a path below the other. Only the route of "/" can be there, if it is for the
+// requests that no other route takes: Kong prefers a route with methods.
 func checkKongPath(route Route, existing map[string]interface{}, routes []map[string]interface{}) error {
 	path := strings.TrimRight(route.PathPrefix, "/")
 	if path == "" {
 		return fmt.Errorf("the route %s has no path", route.Name)
+	}
+	if !kongPlainPath.MatchString(path) || strings.Contains(path+"/", "/./") || strings.Contains(path+"/", "/../") {
+		return fmt.Errorf("the path of the route %s is not supported", route.Name)
 	}
 	for _, other := range routes {
 		if existing != nil && other["id"] == existing["id"] {
@@ -147,14 +196,37 @@ func checkKongPath(route Route, existing map[string]interface{}, routes []map[st
 		if len(methods) > 0 && len(route.Methods) > 0 && !slices.ContainsFunc(methods, func(method string) bool { return slices.Contains(route.Methods, method) }) {
 			continue
 		}
+		if expression, _ := other["expression"].(string); expression != "" {
+			return fmt.Errorf("the path %s cannot be compared with a route of kong that has an expression", route.PathPrefix)
+		}
 		if slices.ContainsFunc(kongTexts(other["paths"]), func(taken string) bool {
-			taken = strings.TrimRight(taken, "/")
-			return taken != "" && (strings.HasPrefix(path+"/", taken+"/") || strings.HasPrefix(taken+"/", path+"/"))
+			if taken == "/" && (len(methods) == 0 || len(route.Methods) > 0) {
+				return false
+			}
+			return kongPathsOverlap(path, taken)
 		}) {
-			return fmt.Errorf("the path %s is already taken by another route of kong", route.PathPrefix)
+			return fmt.Errorf("the path %s is already taken by another route of kong, or cannot be told apart from its paths", route.PathPrefix)
 		}
 	}
 	return nil
+}
+
+// kongPathsOverlap tells whether a request can match both a path, up to the end of
+// a segment, and a path of Kong. In doubt, they overlap.
+func kongPathsOverlap(path, taken string) bool {
+	if expression, ok := strings.CutPrefix(taken, "~"); ok {
+		segment := strings.ReplaceAll(strings.TrimSuffix(expression, kongSegmentEnd), `\`, "")
+		if kongSegmentPath(segment) == taken { // a path that is written here
+			return strings.HasPrefix(path+"/", segment+"/") || strings.HasPrefix(segment+"/", path+"/")
+		}
+		taken = "" // not known: every request can match
+		// Kong only ties the first alternative to the start of the path.
+		if parsed, err := regexp.Compile(expression); err == nil && !strings.Contains(expression, "|") {
+			taken, _ = parsed.LiteralPrefix()
+		}
+	}
+	taken, _, _ = strings.Cut(taken, "%") // Kong decodes what follows
+	return strings.HasPrefix(path, taken) || strings.HasPrefix(taken, path+"/")
 }
 
 func kongList(texts []string) []interface{} {

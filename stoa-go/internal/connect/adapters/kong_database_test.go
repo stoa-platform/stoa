@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -75,7 +76,7 @@ func (f *fakeKongDatabase) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(entities[id])
 	case kind == "services" && body["host"] == "refused.internal":
 		refuse(http.StatusBadRequest, "schema violation")
-	case kind == "routes" && body["paths"].([]interface{})[0] == "/broken":
+	case kind == "routes" && body["paths"].([]interface{})[0] == kongSegmentPath("/broken"):
 		refuse(http.StatusInternalServerError, "database is down")
 	default:
 		for other, entity := range entities {
@@ -288,16 +289,31 @@ func TestRegressionKongDatabaseRefusesATakenPath(t *testing.T) {
 		routes   []Route
 		failed   string
 	}{
-		"in one sync":          {nil, []Route{route("a", "GET"), route("b", "GET", "POST")}, "d-b"},
-		"every method":         {nil, []Route{route("a"), route("b", "GET")}, "d-b"},
-		"other methods":        {nil, []Route{route("a", "GET"), route("b", "POST")}, ""},
-		"route of kong":        {taken("/apis/orders/"), []Route{route("a", "GET")}, "d-a"},
-		"other path of kong":   {taken("/apis/orders-v2"), []Route{route("a", "GET")}, ""},
-		"path below":           {taken("/apis/orders/admin"), []Route{route("a", "GET")}, "d-a"},
-		"path above":           {taken("/apis"), []Route{route("a", "GET")}, "d-a"},
-		"other method above":   {taken("/apis", "PUT"), []Route{route("a", "GET")}, ""},
-		"default route":        {taken("/"), []Route{route("a", "GET")}, ""},
-		"other method of kong": {taken("/apis/orders", "PUT"), []Route{route("a", "GET")}, ""},
+		"in one sync":           {nil, []Route{route("a", "GET"), route("b", "GET", "POST")}, "d-b"},
+		"every method":          {nil, []Route{route("a"), route("b", "GET")}, "d-b"},
+		"other methods":         {nil, []Route{route("a", "GET"), route("b", "POST")}, ""},
+		"route of kong":         {taken("/apis/orders/"), []Route{route("a", "GET")}, "d-a"},
+		"longer segment":        {taken("/apis/orders-v2"), []Route{route("a", "GET")}, ""},
+		"start of the segment":  {taken("/apis/ord"), []Route{route("a", "GET")}, "d-a"},
+		"path below":            {taken("/apis/orders/admin"), []Route{route("a", "GET")}, "d-a"},
+		"path above":            {taken("/apis"), []Route{route("a", "GET")}, "d-a"},
+		"other method above":    {taken("/apis", "PUT"), []Route{route("a", "GET")}, ""},
+		"default route":         {taken("/"), []Route{route("a", "GET")}, ""},
+		"default with a method": {taken("/", "GET"), []Route{route("a")}, "d-a"},
+		"other method of kong":  {taken("/apis/orders", "PUT"), []Route{route("a", "GET")}, ""},
+		"segment of kong":       {taken("~/apis/orders(?:/|$)"), []Route{route("a", "GET")}, "d-a"},
+		"segment above":         {taken("~/apis(?:/|$)"), []Route{route("a", "GET")}, "d-a"},
+		"segment below":         {taken("~/apis/orders/v1\\.0(?:/|$)"), []Route{route("a", "GET")}, "d-a"},
+		"other segment":         {taken("~/apis/orders-v2(?:/|$)"), []Route{route("a", "GET")}, ""},
+		"start of a segment":    {taken("~/apis/ord(?:/|$)"), []Route{route("a", "GET")}, ""},
+		"expression, elsewhere": {taken(`~/billing/\d+`), []Route{route("a", "GET")}, ""},
+		"expression, below":     {taken(`~/apis/orders/\d+$`), []Route{route("a", "GET")}, "d-a"},
+		"expression, above":     {taken("~/apis/[a-z]+"), []Route{route("a", "GET")}, "d-a"},
+		"expression, anything":  {taken("~/.*"), []Route{route("a", "GET")}, "d-a"},
+		"expression, no case":   {taken("~(?i)/APIS/orders"), []Route{route("a", "GET")}, "d-a"},
+		"expression, choice":    {taken("~/billing/a|/apis/orders"), []Route{route("a", "GET")}, "d-a"},
+		"expression, not read":  {taken("~/billing(?=/)"), []Route{route("a", "GET")}, "d-a"},
+		"encoded path":          {taken("~/apis/%6Frders"), []Route{route("a", "GET")}, "d-a"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := &fakeKongDatabase{entities: map[string]map[string]map[string]interface{}{"services": {}, "routes": {}}}
@@ -314,6 +330,83 @@ func TestRegressionKongDatabaseRefusesATakenPath(t *testing.T) {
 				if tc.failed == "" && len(result.FailedRoutes) != 0 || tc.failed != "" && (len(result.FailedRoutes) != 1 || !strings.Contains(result.FailedRoutes[tc.failed], "already taken")) {
 					t.Errorf("failed routes: %v, want %q", result.FailedRoutes, tc.failed)
 				}
+			}
+		})
+	}
+}
+
+// Kong compares plain paths character by character: only an expression stops at the
+// end of the segment.
+func TestRegressionKongDatabasePathStopsAtTheSegment(t *testing.T) {
+	public := false
+	for path, want := range map[string]string{
+		"/apis/orders":     `~/apis/orders(?:/|$)`,
+		"/apis/orders/":    `~/apis/orders(?:/|$)`,
+		"/apis/v1.0":       `~/apis/v1\.0(?:/|$)`,
+		"/apis/%6Frders":   "",
+		"/apis/{id}":       "",
+		"/apis/../billing": "",
+		"/apis//orders":    "",
+		"apis":             "",
+		"/":                "",
+	} {
+		fake := &fakeKongDatabase{entities: map[string]map[string]map[string]interface{}{"services": {}, "routes": {}}}
+		server := httptest.NewServer(fake)
+		result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{
+			{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: path, BackendURL: "http://a.internal", Activated: true, RequireAuth: &public},
+		})
+		server.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		for _, entity := range fake.entities["routes"] {
+			got = entity["paths"].([]interface{})[0].(string)
+		}
+		if got != want || (result.FailedRoutes["d1"] == "") != (want != "") {
+			t.Errorf("%s: got %q, want %q: %v", path, got, want, result.FailedRoutes)
+		}
+	}
+	expression := regexp.MustCompile("^" + strings.TrimPrefix(kongSegmentPath("/apis/orders"), "~"))
+	for path, want := range map[string]bool{"/apis/orders": true, "/apis/orders/": true, "/apis/orders/1": true, "/apis/orders-v2": false, "/x/apis/orders": false} {
+		if expression.MatchString(path) != want {
+			t.Errorf("%s: want a match: %v", path, want)
+		}
+	}
+}
+
+// The backend of a service only changes for its own route, and only with it.
+func TestRegressionKongDatabaseKeepsTheBackendOfOtherRoutes(t *testing.T) {
+	public := false
+	for name, tc := range map[string]struct {
+		path  string
+		other map[string]interface{}
+		host  string
+	}{
+		"own route":     {"/a", nil, "new.internal"},
+		"shared":        {"/a", map[string]interface{}{"id": "by-hand", "name": "by-hand", "paths": []interface{}{"/b"}, "service": map[string]interface{}{"id": "s"}}, "old.internal"},
+		"route refused": {"/broken", nil, "old.internal"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tags := []interface{}{"stoa-managed", "stoa-route-r1"}
+			fake := &fakeKongDatabase{entities: map[string]map[string]map[string]interface{}{
+				"services": {"s": {"id": "s", "name": "stoa-before", "host": "old.internal", "path": "/v1", "tags": tags}},
+				"routes":   {"rt": {"id": "rt", "name": "stoa-before-route", "tags": tags, "paths": []interface{}{"/a"}, "service": map[string]interface{}{"id": "s"}}},
+			}}
+			if tc.other != nil {
+				fake.entities["routes"]["by-hand"] = tc.other
+			}
+			server := httptest.NewServer(fake)
+			defer server.Close()
+			result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{
+				{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: tc.path, BackendURL: "http://new.internal", Activated: true, RequireAuth: &public},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			service, published := fake.entities["services"]["s"], tc.host == "new.internal"
+			if service["host"] != tc.host || (service["path"] == nil) != published || (service["name"] == "stoa-a") != published || (result.FailedRoutes["d1"] == "") != published {
+				t.Errorf("service: %v, want the host %s: %v", service, tc.host, result.FailedRoutes)
 			}
 		})
 	}

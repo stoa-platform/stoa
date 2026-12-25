@@ -51,6 +51,14 @@ for (const url of ['http://unmocked.test/', 'https://unmocked.test/']) {
   });
 }
 
+test('the page cannot call a host that is not configured', async ({ page, portal }) => {
+  const host = 'https://unconfigured.test/';
+  await page.goto('/discover');
+  await expect(page.evaluate((url) => fetch(url), host)).rejects.toThrow('Failed to fetch');
+  // The browser reports the violation before it refuses the call
+  expect(portal.violations.splice(0)).toContainEqual(expect.stringContaining(host));
+});
+
 test('the page never shows the session token', async ({ page, portal: _ }) => {
   await page.route(gateway, (route) => json(route, { note: 'sandbox answer' }));
   await page.goto('/apis/orders/test');

@@ -1,13 +1,32 @@
 // Copyright 2026 STOA Platform Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test as base, expect, type Page, type Route } from '@playwright/test';
 
 export const DOMAIN = 'portal.test';
 export const TOKEN_MARKER = 'e2e-signature';
 
-const nginx = readFileSync(new URL('../../portal/nginx.conf.template', import.meta.url), 'utf8');
+// The policy and the runtime configuration come from the startup script of the image. Its paths move
+// to a temporary folder, and a function stands for envsubst, which may not be installed.
+const portalFolder = new URL('../../portal/', import.meta.url);
+const script = new URL('docker-entrypoint.d/19-envsubst-custom.sh', portalFolder);
+const dir = mkdtempSync(path.join(tmpdir(), 'portal-mock-'));
+const envsubst = 'envsubst() { sed "s|[$]{CONNECT_SRC}|$CONNECT_SRC|"; }\n';
+const startup = readFileSync(script, 'utf8')
+  .replaceAll('/tmp/', `${dir}/`)
+  .replaceAll('/etc/nginx/conf.d/', `${dir}/`)
+  .replaceAll('/etc/nginx/custom-templates/default.conf.template', 'nginx.conf.template');
+execFileSync('sh', ['-c', envsubst + startup], {
+  cwd: portalFolder,
+  env: { PATH: process.env.PATH, VITE_BASE_DOMAIN: DOMAIN },
+});
+const nginx = readFileSync(`${dir}/default.conf`, 'utf8');
+const runtimeConfig = readFileSync(`${dir}/runtime-config.js`, 'utf8');
+rmSync(dir, { recursive: true });
 const csp = /Content-Security-Policy "([^"]+)"/.exec(nginx)?.[1].trim();
 // Without a policy, the check on violations would pass while testing nothing
 if (!csp) throw new Error('No Content-Security-Policy found in portal/nginx.conf.template');
@@ -95,6 +114,8 @@ interface Portal {
   override(operation: string, answer: (route: Route) => Promise<void>): void;
   /** Bodies received by the control plane for an operation. */
   bodies(operation: string): unknown[];
+  /** Content-Security-Policy violations. A test that provokes one must remove it. */
+  violations: string[];
 }
 
 export const test = base.extend<{ portal: Portal }>({
@@ -127,10 +148,7 @@ export const test = base.extend<{ portal: Portal }>({
       });
     });
     await page.route('**/runtime-config.js', (route) =>
-      route.fulfill({
-        contentType: 'text/javascript',
-        body: `window.__STOA_RUNTIME__ = { VITE_BASE_DOMAIN: '${DOMAIN}' };`,
-      })
+      route.fulfill({ contentType: 'text/javascript', body: runtimeConfig })
     );
     await page.route(`${authority}/.well-known/openid-configuration`, (route) =>
       json(route, {
@@ -167,6 +185,7 @@ export const test = base.extend<{ portal: Portal }>({
     await use({
       override: (operation, answer) => void overrides.set(operation, answer),
       bodies: (operation) => received.get(operation) ?? [],
+      violations,
     });
     expect(violations, 'Content-Security-Policy violations').toEqual([]);
   },

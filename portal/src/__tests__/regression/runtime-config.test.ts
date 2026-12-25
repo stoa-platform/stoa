@@ -14,6 +14,10 @@ const entrypoint = readFileSync(
 );
 const template = readFileSync(path.join(portal, 'nginx.conf.template'), 'utf8');
 const runtimeWindow = window as unknown as Record<string, unknown>;
+// Stands for the envsubst of the image: replaces only the variables it is given
+const envsubst = `#!/bin/sh
+LIST="$1" exec perl -pe 's/\\$\\{(\\w+)\\}/index($ENV{LIST}, $&) < 0 ? $& : $ENV{$1}/ge'
+`;
 let dir: string;
 
 /** Runs the real entrypoint, with its absolute paths moved to a temporary folder. */
@@ -33,17 +37,18 @@ function render(env: Record<string, string>): Record<string, string> {
 /** What an image built with these arguments hands over to the entrypoint. */
 function builtWith(args: Record<string, string>): Record<string, string> {
   const dockerfile = readFileSync(path.join(portal, 'Dockerfile'), 'utf8');
-  const urls = /^ENV PORTAL_BUILD_URLS="(.*)"$/m.exec(dockerfile)?.[1] ?? '';
-  return { PORTAL_BUILD_URLS: urls.replace(/\$(\w+)/g, (_, name: string) => args[name] ?? '') };
+  const handed = dockerfile.matchAll(/(PORTAL_BUILD_\w+)=\$(\w+)/g);
+  return Object.fromEntries([...handed].map(([, name, arg]) => [name, args[arg] ?? '']));
 }
 
 /** Origins the rendered nginx configuration lets the page call. Nothing else may differ. */
 function connectSrc(): string[] {
-  const list = /(?<=connect-src )'[^;]*/g;
+  const list = /(?<=; connect-src )[^;]*/g;
   const rendered = readFileSync(`${dir}/conf.d/default.conf`, 'utf8');
-  expect(rendered.replace(list, '')).toBe(template.replace(list, ''));
-  const [origins, ...others] = new Set(rendered.match(list));
-  expect(others).toEqual([]); // the same policy everywhere
+  const others = template.replace(list, '').replace(/\$\{(API_BACKEND_URL|DNS_RESOLVER)\}/g, '');
+  expect(rendered.replace(list, '')).toBe(others);
+  const [origins, ...different] = new Set(rendered.match(list));
+  expect(different).toEqual([]); // the same policy everywhere
   return origins.split(' ');
 }
 
@@ -58,7 +63,7 @@ describe('regression/runtime config', () => {
     dir = mkdtempSync(path.join(tmpdir(), 'portal-runtime-'));
     for (const name of ['bin', 'conf.d', 'custom-templates']) mkdirSync(`${dir}/${name}`);
     writeFileSync(`${dir}/custom-templates/default.conf.template`, template);
-    writeFileSync(`${dir}/bin/envsubst`, '#!/bin/sh\ncat\n', { mode: 0o755 });
+    writeFileSync(`${dir}/bin/envsubst`, envsubst, { mode: 0o755 });
   });
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
@@ -142,8 +147,23 @@ describe('regression/runtime config', () => {
     ],
     [
       'set at build',
-      { VITE_BASE_DOMAIN: 'built.test', VITE_API_URL: 'https://api.other.test' },
+      {
+        VITE_BASE_DOMAIN: 'built.test',
+        VITE_API_URL: 'https://api.other.test',
+        VITE_KEYCLOAK_URL: 'https://sso.other.test',
+        VITE_MCP_URL: 'https://tools.other.test',
+      },
       {},
+    ],
+    [
+      'set at build, some replaced at startup',
+      {
+        VITE_BASE_DOMAIN: 'built.test',
+        VITE_API_URL: 'https://api.other.test',
+        VITE_KEYCLOAK_URL: 'https://auth.unused.test',
+        VITE_MCP_URL: 'https://mcp.unused.test',
+      },
+      { VITE_KEYCLOAK_URL: 'https://sso.acme.test', VITE_MCP_URL: 'https://tools.acme.test' },
     ],
   ])('lets the page call its services, and no other host: %s', async (_name, build, startup) => {
     for (const [key, value] of Object.entries(build)) vi.stubEnv(key, value);
@@ -155,9 +175,9 @@ describe('regression/runtime config', () => {
     services.push(errorTracking.endpoint, `https://apis.${baseDomain}`);
     services.push(`https://staging-api.${baseDomain}`); // another environment, given by the API
     for (const url of services.filter(Boolean)) expect(mayCall(url), url).toBe(true);
-    for (const url of ['https://api.unused.test', 'http://localhost:9999', 'https://x.example']) {
-      expect(mayCall(url), url).toBe(false);
-    }
+    const others = ['api', 'auth', 'mcp'].map((name) => `https://${name}.unused.test`);
+    others.push('http://localhost:9999', 'https://x.example');
+    for (const url of others) expect(mayCall(url), url).toBe(false);
   });
 
   it('lets the page call the origins of CSP_CONNECT_SRC too', () => {

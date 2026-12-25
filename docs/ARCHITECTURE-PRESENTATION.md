@@ -706,15 +706,6 @@ The Developer Portal uses Kafka for events:
 - `subscription-deleted` → Revocation
 - `api-key-rotated` → Cache invalidation + audit
 
-### Detailed Plan
-
-See [DEVELOPER-PORTAL-PLAN.md](DEVELOPER-PORTAL-PLAN.md) for:
-- Project structure
-- Week-by-week planning
-- Detailed React components
-- Backend endpoints
-- Keycloak configuration
-
 ---
 
 ## Phase 9 - Ticketing (Production Requests)
@@ -787,15 +778,6 @@ See [DEVELOPER-PORTAL-PLAN.md](DEVELOPER-PORTAL-PLAN.md) for:
 - `request-rejected` → Requester notification
 - `deployment-succeeded` → Notify all
 - `deployment-failed` → Ops notification
-
-### Detailed Plan
-
-See [TICKETING-SYSTEM-PLAN.md](TICKETING-SYSTEM-PLAN.md) for:
-- Ticket YAML format
-- Complete API endpoints
-- Pydantic models
-- React components (RequestCard, Timeline, etc.)
-- Email templates
 
 ---
 

@@ -440,21 +440,6 @@ export interface ToolUsageSummary {
   toolBreakdown: ToolUsageStats[];
 }
 
-export interface ToolSubscription {
-  id: string;
-  userId: string;
-  toolName: string;
-  subscribedAt: string;
-  status: 'active' | 'suspended' | 'pending';
-  usageLimit?: number;
-  usageCount: number;
-}
-
-export interface ToolSubscriptionCreate {
-  toolName: string;
-  usageLimit?: number;
-}
-
 // Error Snapshot types — gateway-agnostic (matches CP API /v1/snapshots)
 export type SnapshotTrigger = '4xx' | '5xx' | 'timeout' | 'manual';
 export type SnapshotResolutionStatus = 'unresolved' | 'investigating' | 'resolved' | 'ignored';

@@ -7,13 +7,11 @@ import type { PersonaRole } from '../../test/helpers';
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: vi.fn() }));
 
 const mockGetMySubscriptions = vi.fn();
-const mockGetTool = vi.fn();
 const mockUnsubscribeTool = vi.fn();
 
 vi.mock('../../services/mcpGatewayApi', () => ({
   mcpGatewayService: {
     getMySubscriptions: (...args: unknown[]) => mockGetMySubscriptions(...args),
-    getTool: (...args: unknown[]) => mockGetTool(...args),
     unsubscribeTool: (...args: unknown[]) => mockUnsubscribeTool(...args),
     setAuthToken: vi.fn(),
     clearAuthToken: vi.fn(),
@@ -33,17 +31,17 @@ import { MySubscriptions } from './MySubscriptions';
 describe('MySubscriptions', () => {
   const subscription = {
     id: 'sub-1',
-    toolName: 'stoa_list_apis',
+    server_id: 'server-1',
+    server: { display_name: 'Orders server', description: 'Reads orders' },
     status: 'active',
-    usageCount: 42,
-    subscribedAt: '2026-01-15T00:00:00Z',
+    usage_count: 42,
+    created_at: '2026-01-15T00:00:00Z',
   };
 
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(useAuth).mockReturnValue(createAuthMock('cpi-admin'));
     mockGetMySubscriptions.mockResolvedValue([]);
-    mockGetTool.mockResolvedValue({ name: 'test', description: 'Test tool' });
     mockUnsubscribeTool.mockResolvedValue(undefined);
   });
 
@@ -71,7 +69,8 @@ describe('MySubscriptions', () => {
   it('renders subscription data in table', async () => {
     mockGetMySubscriptions.mockResolvedValue([subscription]);
     renderWithProviders(<MySubscriptions />);
-    expect(await screen.findByText('stoa_list_apis')).toBeInTheDocument();
+    expect(await screen.findByText('Orders server')).toBeInTheDocument();
+    expect(screen.getByText('42 calls')).toBeInTheDocument();
   });
 
   it('shows and logs a generic message when loading subscriptions fails', async () => {
@@ -80,31 +79,19 @@ describe('MySubscriptions', () => {
     renderWithProviders(<MySubscriptions />);
 
     expect(await screen.findByText('Failed to load subscriptions')).toBeInTheDocument();
+    expect(screen.queryByTestId('empty-state')).not.toBeInTheDocument();
     expect(document.body).not.toHaveTextContent('PRIVATE_MARKER');
     expect(consoleError).toHaveBeenCalledExactlyOnceWith('Failed to load subscriptions');
   });
 
-  it('silently keeps the subscription when tool details are unavailable', async () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-    mockGetMySubscriptions.mockResolvedValue([subscription]);
-    mockGetTool.mockRejectedValue(new Error('PRIVATE_MARKER'));
-    renderWithProviders(<MySubscriptions />);
-
-    expect(await screen.findByText('stoa_list_apis')).toBeInTheDocument();
-    expect(mockGetTool).toHaveBeenCalledWith('stoa_list_apis');
-    expect(document.body).not.toHaveTextContent('PRIVATE_MARKER');
-    expect(screen.queryByText('Failed to load subscriptions')).not.toBeInTheDocument();
-    expect(consoleError).not.toHaveBeenCalled();
-  });
-
-  it('removes the subscription after unsubscribing', async () => {
+  it('shows the subscription as revoked after unsubscribing', async () => {
     mockGetMySubscriptions.mockResolvedValue([subscription]);
     renderWithProviders(<MySubscriptions />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Unsubscribe' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Unsubscribe from Orders server' }));
 
-    expect(await screen.findByTestId('empty-state')).toBeInTheDocument();
+    expect(await screen.findByText('revoked')).toBeInTheDocument();
     expect(mockUnsubscribeTool).toHaveBeenCalledExactlyOnceWith('sub-1');
-    expect(screen.queryByText('stoa_list_apis')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Unsubscribe/ })).not.toBeInTheDocument();
   });
 
   it('logs a generic message and allows retrying when unsubscribing fails', async () => {
@@ -112,14 +99,15 @@ describe('MySubscriptions', () => {
     mockGetMySubscriptions.mockResolvedValue([subscription]);
     mockUnsubscribeTool.mockRejectedValue(new Error('PRIVATE_MARKER'));
     renderWithProviders(<MySubscriptions />);
-    const button = await screen.findByRole('button', { name: 'Unsubscribe' });
+    const button = await screen.findByRole('button', { name: 'Unsubscribe from Orders server' });
     fireEvent.click(button);
 
     expect(button).toBeDisabled();
     await waitFor(() => expect(button).toBeEnabled());
     expect(mockUnsubscribeTool).toHaveBeenCalledExactlyOnceWith('sub-1');
     expect(consoleError).toHaveBeenCalledExactlyOnceWith('Failed to unsubscribe');
-    expect(screen.getByText('stoa_list_apis')).toBeInTheDocument();
+    expect(screen.getByText('Orders server')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Failed to cancel the subscription');
     expect(document.body).not.toHaveTextContent('PRIVATE_MARKER');
   });
 

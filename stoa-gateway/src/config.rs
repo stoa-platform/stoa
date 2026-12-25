@@ -124,6 +124,13 @@ pub struct Config {
     /// refuses to start with `environment: prod`. Env: STOA_MCP_AUDIENCE.
     #[serde(default)]
     pub mcp_audience: Option<String>,
+
+    /// Answer `initialize`, `ping` and the client lifecycle notifications
+    /// without a bearer token, for MCP clients that attach their token only
+    /// after the handshake. Default: false, so these methods return 401 like
+    /// every other MCP method. Env: STOA_MCP_ANONYMOUS_HANDSHAKE.
+    #[serde(default)]
+    pub mcp_anonymous_handshake: bool,
     /// Optional Envoy authorization listener; no implicit audience.
     pub ext_authz_grpc_addr: Option<std::net::SocketAddr>,
     pub ext_authz_audience: Option<String>,
@@ -201,7 +208,8 @@ pub struct Config {
     #[serde(default = "default_audit_spool_dir")]
     pub audit_spool_dir: PathBuf,
 
-    /// Maximum audit spool bytes before append declares a gap.
+    /// Maximum audit spool bytes before append declares a gap. One tenant may hold a
+    /// quarter of the part below the high-water mark.
     /// Env: STOA_AUDIT_SPOOL_CAPACITY_BYTES
     #[serde(default = "default_audit_spool_capacity_bytes")]
     pub audit_spool_capacity_bytes: u64,
@@ -215,6 +223,11 @@ pub struct Config {
     /// Env: STOA_AUDIT_SPOOL_HIGH_WATER_PCT
     #[serde(default = "default_audit_spool_high_water_pct")]
     pub audit_spool_high_water_pct: u8,
+
+    /// Key shared with the Control Plane to sign forwarded audit events. Forwarding is
+    /// off without it. Env: STOA_AUDIT_EMIT_HMAC_SECRET
+    #[serde(default, skip_serializing)]
+    pub audit_emit_hmac_secret: Option<String>,
 
     // === Admin API ===
     /// None enforces strong administrative JWTs in prod; false is an explicit override.
@@ -582,6 +595,13 @@ pub struct Config {
     /// Env: STOA_QUOTA_ENFORCEMENT_ENABLED
     #[serde(default)]
     pub quota_enforcement_enabled: bool,
+
+    /// Longest time an accepted subscription or consumer key is reused before
+    /// the control plane is asked again, so the longest delay before a
+    /// revocation applies. From 5 to 300 seconds, default 10.
+    /// Env: STOA_SUBSCRIPTION_CACHE_TTL_SECS
+    #[serde(default = "default_subscription_cache_ttl_secs")]
+    pub subscription_cache_ttl_secs: u64,
 
     /// Quota sync interval in seconds (for background reset check)
     /// Env: STOA_QUOTA_SYNC_INTERVAL_SECS
@@ -1144,7 +1164,7 @@ pub struct Config {
     pub poc_role_floor_dir: Option<String>,
 
     /// Exact normalized origins (`scheme://host:port`) permitted to resolve to private/internal
-    /// addresses in the PoC outbound address policy (used only for isolated local mock fixtures).
+    /// addresses in the outbound address policy (dynamic tools, contract and admin API routes).
     /// Env: STOA_POC_OUTBOUND_ALLOWED_ORIGINS (CSV or JSON array)
     #[serde(default, deserialize_with = "self::deserializers::string_list")]
     pub poc_outbound_allowed_origins: Vec<String>,
@@ -1193,6 +1213,7 @@ impl fmt::Debug for Config {
             .field("jwt_issuer", &self.jwt_issuer)
             .field("keycloak_url", &self.keycloak_url)
             .field("mcp_audience", &self.mcp_audience)
+            .field("mcp_anonymous_handshake", &self.mcp_anonymous_handshake)
             .field("mcp_server_id", &self.mcp_server_id)
             .field("keycloak_client_key_path", &self.keycloak_client_key_path)
             .field("keycloak_client_key_id", &self.keycloak_client_key_id)
@@ -1225,6 +1246,7 @@ impl fmt::Debug for Config {
                 "audit_spool_high_water_pct",
                 &self.audit_spool_high_water_pct,
             )
+            .field("audit_emit_hmac_secret", &r(&self.audit_emit_hmac_secret))
             .field("admin_api_token", &r(&self.admin_api_token))
             .field("gitlab_url", &self.gitlab_url)
             .field("gitlab_api_url", &self.gitlab_api_url)
@@ -1302,6 +1324,10 @@ impl fmt::Debug for Config {
             .field("dpop", &self.dpop)
             .field("sender_constraint", &self.sender_constraint)
             .field("quota_enforcement_enabled", &self.quota_enforcement_enabled)
+            .field(
+                "subscription_cache_ttl_secs",
+                &self.subscription_cache_ttl_secs,
+            )
             .field("quota_sync_interval_secs", &self.quota_sync_interval_secs)
             .field(
                 "quota_default_rate_per_minute",

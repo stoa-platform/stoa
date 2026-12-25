@@ -14,7 +14,7 @@ async def test_regression_loki_recent_calls_escapes_all_filters(
 ) -> None:
     monkeypatch.setattr(settings, "LOKI_ENABLED", True)
     route = respx_mock.get(path="/loki/api/v1/query_range").mock(
-        return_value=httpx.Response(200, json={"status": "success", "data": {"result": []}})
+        return_value=httpx.Response(200, json={"status": "success", "data": {"resultType": "streams", "result": []}})
     )
 
     await LokiClient().get_recent_calls(

@@ -11,7 +11,6 @@ from contextlib import asynccontextmanager, suppress
 import httpx
 import sqlalchemy.exc
 from fastapi import FastAPI, Request
-from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -19,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from slowapi.errors import RateLimitExceeded
 from starlette.responses import Response
 
+from .auth.internal_hmac import ensure_internal_audit_hmac_secret
 from .config import settings
 from .consumers.deployment_consumer import deployment_consumer
 from .consumers.promotion_deploy_consumer import promotion_deploy_consumer
@@ -208,6 +208,7 @@ async def lifespan(app: FastAPI):
     )
     # Refuses to start only when BACKEND_ENCRYPTION_KEY_REQUIRED is set.
     ensure_backend_encryption_key()
+    ensure_internal_audit_hmac_secret()
     if not settings.audit_demo_fallback_enabled:
         logger.info(
             "Audit demo fallback disabled",
@@ -255,8 +256,10 @@ async def lifespan(app: FastAPI):
 
     # Initialize OpenSearch (CAB-307)
     try:
-        await setup_opensearch(app)
-        logger.info("OpenSearch connected")
+        if await setup_opensearch(app):
+            logger.info("OpenSearch connected")
+        else:
+            logger.warning("OpenSearch not connected; the PostgreSQL audit trail does not depend on it")
     except Exception as e:
         logger.warning("Failed to connect OpenSearch", error=str(e))
 
@@ -706,11 +709,7 @@ app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 
 # === CAB-1122: Global exception handlers — structured error taxonomy ===
 @app.exception_handler(RequestValidationError)
-async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
-    route_path = getattr(request.scope.get("route"), "path", "")
-    if not route_path.startswith((external_mcp_servers_admin_router.prefix, tenant_mcp_servers_router.prefix)):
-        return await request_validation_exception_handler(request, exc)
-
+async def validation_error_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
     # A missing field can attach the entire unvalidated body, including credentials.
     detail = [{key: error[key] for key in ("loc", "msg", "type")} for error in exc.errors()]
     return JSONResponse(status_code=422, content={"detail": detail})
@@ -798,7 +797,7 @@ if settings.LOG_HTTP_MIDDLEWARE_ENABLED:
 # Must be added before app startup, connects to storage in lifespan
 add_error_snapshot_middleware(app)
 
-# Audit middleware (CAB-307) - registered at init, lazy-connects to OpenSearch at request time
+# Audit middleware (CAB-307) - mutations go to PostgreSQL; OpenSearch is best-effort, looked up at request time
 app.add_middleware(AuditMiddleware)
 
 # Security headers (CAB-2587). Added last so this is the outermost user
@@ -827,6 +826,8 @@ app.include_router(traces.router)
 app.include_router(gateway.router)
 app.include_router(subscriptions.router)
 app.include_router(tenant_webhooks.router)
+# The Console, stoactl and the gateway configuration call these routes under /v1.
+app.include_router(tenant_webhooks.router, prefix="/v1", include_in_schema=False)
 app.include_router(certificates.router)
 app.include_router(search_router, prefix="/v1/search", tags=["Search"])
 app.include_router(usage.router)

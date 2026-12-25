@@ -165,6 +165,34 @@ describe('AuthContext', () => {
       expect(result.current.hasScope('custom:scope')).toBe(true);
     });
 
+    it.each([
+      { claim: 'cpi-admin', roles: ['viewer'] },
+      { claim: { 0: 'cpi-admin' }, roles: ['viewer'] },
+      { claim: [null, 7, ['cpi-admin'], 'devops'], roles: ['devops'] },
+    ])('reads the roles of a token only from a list of strings: $claim', async (row) => {
+      mockOidcState.user = {
+        ...mockOidcState.user,
+        access_token: fakeToken({ tenant_id: 'acme', realm_access: { roles: row.claim } }),
+      };
+      const { result } = renderHook(() => useAuth(), { wrapper });
+
+      await waitFor(() => expect(result.current.isReady).toBe(true));
+      expect(result.current.user!.roles).toEqual(row.roles);
+      expect(result.current.hasRole('cpi-admin')).toBe(false);
+    });
+
+    it('gives no right from a malformed /v1/me answer', async () => {
+      mockApiGet.mockResolvedValueOnce({
+        data: { roles: 'not-cpi-admin', permissions: 'apis:read', effective_scopes: null },
+      });
+      const { result } = renderHook(() => useAuth(), { wrapper });
+
+      await waitFor(() => expect(result.current.isReady).toBe(true));
+      expect(result.current.hasRole('cpi-admin')).toBe(false);
+      expect(result.current.hasPermission('apis:read')).toBe(false);
+      expect(result.current.hasScope('stoa:catalog:read')).toBe(false);
+    });
+
     it('should extract tenant_id from token', async () => {
       mockApiGet.mockRejectedValueOnce(new Error('Not available'));
 

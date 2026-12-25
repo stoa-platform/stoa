@@ -89,7 +89,7 @@ export function EnvironmentSelector({
       {selectedEnvironment && (
         <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
           Base URL:{' '}
-          <code className="bg-neutral-100 dark:bg-neutral-700 px-1 rounded dark:text-white">
+          <code className="bg-neutral-100 dark:bg-neutral-700 text-neutral-800 dark:text-neutral-100 px-1 rounded">
             {selectedEnvironment.baseUrl}
           </code>
         </p>

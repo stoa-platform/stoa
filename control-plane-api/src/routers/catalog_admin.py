@@ -89,7 +89,7 @@ async def trigger_catalog_sync(
 
     except Exception as e:
         logger.error(f"Failed to trigger catalog sync: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to trigger sync: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to trigger sync")
 
 
 @router.post("/sync/mcp-servers", response_model=SyncTriggerResponse)
@@ -129,7 +129,7 @@ async def trigger_mcp_servers_sync(
 
     except Exception as e:
         logger.error(f"Failed to trigger MCP servers sync: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to trigger sync: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to trigger sync")
 
 
 @router.post(
@@ -170,7 +170,7 @@ async def trigger_tenant_sync(
 
     except Exception as e:
         logger.error(f"Failed to trigger tenant sync: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to trigger sync: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to trigger sync")
 
 
 @router.get("/sync/status", response_model=SyncStatusResponse, operation_id="admin_catalog_get_sync_status")
@@ -206,7 +206,7 @@ async def get_sync_status(
         raise
     except Exception as e:
         logger.error(f"Failed to get sync status: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to get sync status: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to get sync status")
 
 
 @router.get("/sync/history", response_model=SyncHistoryResponse)
@@ -236,7 +236,7 @@ async def get_sync_history(
 
     except Exception as e:
         logger.error(f"Failed to get sync history: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to get sync history: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to get sync history")
 
 
 # ============================================================================
@@ -283,7 +283,7 @@ async def get_catalog_stats(
 
     except Exception as e:
         logger.error(f"Failed to get catalog stats: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to get catalog stats: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to get catalog stats")
 
 
 # ============================================================================

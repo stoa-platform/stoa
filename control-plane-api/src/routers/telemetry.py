@@ -9,6 +9,7 @@ Internal endpoint — authenticated via API key, not user JWT.
 See CAB-1682 for architectural context.
 """
 
+import hmac
 import logging
 from typing import Annotated
 
@@ -19,8 +20,6 @@ from ..config import settings
 from ..services.telemetry_collector import telemetry_collector
 
 logger = logging.getLogger("stoa.telemetry.router")
-
-router = APIRouter(prefix="/internal/telemetry", tags=["Telemetry Internal"])
 
 
 class TelemetryEntry(BaseModel):
@@ -55,18 +54,20 @@ class IngestResponse(BaseModel):
 
 def _verify_internal_api_key(
     x_internal_api_key: Annotated[str | None, Header()] = None,
-) -> str:
-    """Verify the internal API key for telemetry ingestion."""
-    expected = getattr(settings, "TELEMETRY_INTERNAL_API_KEY", None)
-    if not expected:
-        # If no key configured, allow all (dev mode)
-        return "dev"
-    if x_internal_api_key != expected:
+) -> None:
+    """Verify the internal API key. Every call is refused while no key is configured."""
+    expected = settings.TELEMETRY_INTERNAL_API_KEY.get_secret_value().encode()
+    presented = (x_internal_api_key or "").encode()
+    if not expected or not hmac.compare_digest(presented, expected):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing internal API key",
         )
-    return x_internal_api_key
+
+
+router = APIRouter(
+    prefix="/internal/telemetry", tags=["Telemetry Internal"], dependencies=[Depends(_verify_internal_api_key)]
+)
 
 
 @router.post(
@@ -76,10 +77,7 @@ def _verify_internal_api_key(
     summary="Ingest gateway telemetry entries",
     description="Accepts a batch of log entries from push-based gateways.",
 )
-async def ingest_telemetry(
-    body: IngestRequest,
-    _api_key: str = Depends(_verify_internal_api_key),
-) -> IngestResponse:
+async def ingest_telemetry(body: IngestRequest) -> IngestResponse:
     entries = [entry.model_dump() for entry in body.entries]
     accepted = await telemetry_collector.ingest(entries, source="push")
 

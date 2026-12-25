@@ -12,5 +12,6 @@
   "viewPeriod": "查看时段：",
   "today": "今天",
   "thisWeek": "本周",
-  "thisMonth": "本月"
+  "thisMonth": "本月",
+  "partialData": "REST 调用数据暂时不可用：这些总数仅包含 MCP 调用。"
 }

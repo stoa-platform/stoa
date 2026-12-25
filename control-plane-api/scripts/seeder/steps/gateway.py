@@ -70,6 +70,16 @@ async def seed(session: AsyncSession, profile: str, *, dry_run: bool = False) ->
     result = StepResult(name="gateway")
     now = datetime.now(UTC)
 
+    if not dry_run:
+        # Older seeds wrote a value that hides the gateway from every tenant. NULL means visible to all.
+        await session.execute(
+            text(
+                "UPDATE gateway_instances SET visibility = NULL "
+                "WHERE source = 'seeder' AND visibility = CAST(:old_value AS jsonb)"
+            ),
+            {"old_value": json.dumps({"public": True})},
+        )
+
     for gw_def in gateways:
         row = await session.execute(
             text("SELECT COUNT(*) FROM gateway_instances WHERE name = :name AND deleted_at IS NULL"),
@@ -88,10 +98,10 @@ async def seed(session: AsyncSession, profile: str, *, dry_run: bool = False) ->
             text("""
                 INSERT INTO gateway_instances (
                     id, name, display_name, gateway_type, environment, base_url,
-                    status, capabilities, source, enabled, visibility, created_at, updated_at
+                    status, capabilities, source, enabled, created_at, updated_at
                 ) VALUES (
                     :id, :name, :display_name, :gateway_type, :env, :base_url,
-                    :status, :capabilities, 'seeder', true, :visibility, :now, :now
+                    :status, :capabilities, 'seeder', true, :now, :now
                 )
             """),
             {
@@ -103,7 +113,6 @@ async def seed(session: AsyncSession, profile: str, *, dry_run: bool = False) ->
                 "base_url": gw_def["base_url"],
                 "status": gw_def["status"],
                 "capabilities": json.dumps(gw_def["capabilities"]),
-                "visibility": json.dumps({"public": True}),
                 "now": now,
             },
         )

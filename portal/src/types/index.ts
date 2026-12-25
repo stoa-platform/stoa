@@ -83,16 +83,8 @@ export interface MCPPropertySchema {
 
 // MCP Tool invocation result
 export interface MCPToolInvocation {
-  toolName: string;
-  status: 'success' | 'error';
-  result?: unknown;
-  error?: {
-    code: string;
-    message: string;
-    details?: unknown;
-  };
-  executionTimeMs: number;
-  timestamp: string;
+  content: { type: 'text'; text: string }[];
+  isError?: boolean;
 }
 
 // MCP Server Info
@@ -204,8 +196,8 @@ export interface API {
   deployedEnvironments?: string[];
   authType?: string | null; // CAB-1906: inferred from tags (OAuth2, API Key, mTLS, Basic)
   endpointCount?: number; // CAB-1906: from OpenAPI spec
-  createdAt: string;
-  updatedAt: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface APIEndpoint {
@@ -460,6 +452,7 @@ export interface UsageSummary {
   this_month: UsagePeriodStats;
   top_tools: ToolUsageStat[];
   daily_calls: DailyCallStat[];
+  rest_calls_included?: boolean; // false = the totals cover MCP calls only
 }
 
 export interface UsageCall {
@@ -513,6 +506,7 @@ export interface DashboardStats {
   tools_available: number | null;
   active_subscriptions: number | null;
   api_calls_this_week: number | null;
+  rest_calls_included?: boolean; // false = the count covers MCP calls only
   // Optional trends
   tools_trend?: number; // % change
   subscriptions_trend?: number;
@@ -941,8 +935,8 @@ export interface MarketplaceItem {
   status: string;
   version?: string;
   featured?: boolean;
-  createdAt: string;
-  updatedAt: string;
+  createdAt?: string;
+  updatedAt?: string;
   api?: API;
   mcpServer?: MCPServer;
 }

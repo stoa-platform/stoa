@@ -5,6 +5,7 @@ package client
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -329,6 +330,29 @@ func (c *Client) listMCPServersPage(page int) (*types.MCPServerListResponse, err
 	return &result, nil
 }
 
+// AuthenticatedTenant returns the tenant of the credentials, which the API uses
+// whatever the configured tenant is. It is empty for an account without a tenant.
+func (c *Client) AuthenticatedTenant() (string, error) {
+	resp, err := c.do("GET", "/v1/me", nil)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("failed to read the identity of the caller (%d)", resp.StatusCode)
+	}
+	var me struct {
+		TenantID string `json:"tenant_id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&me); err != nil {
+		return "", fmt.Errorf("failed to decode the identity of the caller: %w", err)
+	}
+	return me.TenantID, nil
+}
+
+// ErrForbidden is returned when the API does not let the caller read a server.
+var ErrForbidden = errors.New("API error")
+
 // ListTools lists tools for a specific MCP server
 func (c *Client) ListTools(serverID string) (*types.MCPToolListResponse, error) {
 	resp, err := c.do("GET", "/v1/mcp/servers/"+url.PathEscape(serverID), nil)
@@ -339,6 +363,9 @@ func (c *Client) ListTools(serverID string) (*types.MCPToolListResponse, error) 
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode == http.StatusForbidden {
+			return nil, fmt.Errorf("%w (%d): %s", ErrForbidden, resp.StatusCode, string(body))
+		}
 		return nil, fmt.Errorf("API error (%d): %s", resp.StatusCode, string(body))
 	}
 

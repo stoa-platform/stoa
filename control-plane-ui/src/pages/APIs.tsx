@@ -28,6 +28,7 @@ import { useCelebration } from '@stoa/shared/components/Celebration';
 import { Collapsible } from '@stoa/shared/components/Collapsible';
 import { FileText, Server, Code2, Settings, Plus } from 'lucide-react';
 import { Button } from '@stoa/shared/components/Button';
+import { errorMessage } from '../utils/errors';
 
 const PAGE_SIZE = 20;
 
@@ -257,8 +258,8 @@ export function APIs() {
         } else {
           toast.success('API created', `${api.display_name || api.name} has been created`);
         }
-      } catch (err: any) {
-        toast.error('Creation failed', err.message || 'Failed to create API');
+      } catch (err) {
+        toast.error('Creation failed', errorMessage(err) || 'Failed to create API');
       }
     },
     [selectedTenant, isFirstApi, celebrate, toast, invalidateApis]
@@ -275,8 +276,11 @@ export function APIs() {
         invalidateApis();
         toast.success('Lifecycle draft created', `${state.display_name} is ready for validation`);
         navigate(`/apis/${state.tenant_id}/${state.api_id}`);
-      } catch (err: any) {
-        toast.error('Draft creation failed', err.message || 'Failed to create lifecycle draft');
+      } catch (err) {
+        toast.error(
+          'Draft creation failed',
+          errorMessage(err) || 'Failed to create lifecycle draft'
+        );
         throw err;
       }
     },
@@ -289,8 +293,8 @@ export function APIs() {
         await apiService.updateApi(selectedTenant, apiId, api);
         setEditingApi(null);
         invalidateApis();
-      } catch (err: any) {
-        toast.error('Update failed', err.message || 'Failed to update API');
+      } catch (err) {
+        toast.error('Update failed', errorMessage(err) || 'Failed to update API');
       }
     },
     [selectedTenant, invalidateApis, toast]
@@ -311,8 +315,8 @@ export function APIs() {
         await apiService.deleteApi(selectedTenant, apiId);
         toast.success('API deleted', `${apiName} has been removed`);
         invalidateApis();
-      } catch (err: any) {
-        toast.error('Delete failed', err.message || 'Failed to delete API');
+      } catch (err) {
+        toast.error('Delete failed', errorMessage(err) || 'Failed to delete API');
       }
     },
     [selectedTenant, confirm, toast, invalidateApis]
@@ -777,8 +781,8 @@ function APIFormModal({
     try {
       const content = await file.text();
       parseOpenApiSpec(content, file.name);
-    } catch (err: any) {
-      setParseError(`Failed to read file: ${err.message}`);
+    } catch (err) {
+      setParseError(`Failed to read file: ${errorMessage(err)}`);
     }
   };
 
@@ -832,8 +836,8 @@ function APIFormModal({
         tags: sanitizedApiTags(formData.tags),
         portal_promoted: false,
       });
-    } catch (err: any) {
-      setParseError(err.message || 'Failed to parse OpenAPI specification');
+    } catch (err) {
+      setParseError(errorMessage(err) || 'Failed to parse OpenAPI specification');
     }
   };
 
@@ -850,8 +854,8 @@ function APIFormModal({
       if (specContent) {
         try {
           openapiSpec = parseSpecDocument(specContent);
-        } catch (err: any) {
-          setParseError(err.message || 'Failed to parse OpenAPI specification');
+        } catch (err) {
+          setParseError(errorMessage(err) || 'Failed to parse OpenAPI specification');
           return;
         }
       }

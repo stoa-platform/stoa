@@ -395,6 +395,8 @@ impl UacContractSpec {
         for (i, ep) in self.endpoints.iter().enumerate() {
             if ep.path.is_empty() {
                 errors.push(format!("endpoints[{}].path must not be empty", i));
+            } else if !ep.path.starts_with('/') {
+                errors.push(format!("endpoints[{}].path must start with '/'", i));
             }
             if ep.methods.is_empty() {
                 errors.push(format!("endpoints[{}].methods must not be empty", i));

@@ -169,6 +169,8 @@ async fn regression_public_and_streaming_routes_keep_native_negotiation_and_expi
     for uri in ["/mcp", "/mcp/sse"] {
         let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}"#;
         let response = send(&router, "POST", uri, None, init).await;
+        assert_eq!(response.status().as_u16(), 401);
+        let response = send(&router, "POST", uri, Some(valid_token()), init).await;
         assert_eq!(response.status().as_u16(), 200);
         assert!(body(response).await["result"]["protocolVersion"].is_string());
     }
@@ -213,12 +215,14 @@ async fn regression_websocket_keeps_subprotocol_auth_and_expired_handshake_refus
     let url = format!("ws://{}/mcp/ws", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let mut statuses = Vec::new();
-    for token in [valid_token(), expired_token()] {
+    for token in [Some(valid_token()), Some(expired_token()), None] {
         let mut request = url.clone().into_client_request().unwrap();
-        let protocol = format!("mcp-auth.{token}").parse().unwrap();
-        request
-            .headers_mut()
-            .insert("sec-websocket-protocol", protocol);
+        if let Some(token) = token {
+            let protocol = format!("mcp-auth.{token}").parse().unwrap();
+            request
+                .headers_mut()
+                .insert("sec-websocket-protocol", protocol);
+        }
         let connect = tokio_tungstenite::connect_async(request);
         let result = tokio::time::timeout(std::time::Duration::from_secs(3), connect)
             .await
@@ -233,7 +237,7 @@ async fn regression_websocket_keeps_subprotocol_auth_and_expired_handshake_refus
         }
     }
     server.abort();
-    assert_eq!(statuses, [101, 401]);
+    assert_eq!(statuses, [101, 401, 401]);
 }
 #[tokio::test]
 async fn regression_bearer_shaped_llm_api_keys_and_missing_dynamic_routes_stay_native() {

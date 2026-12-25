@@ -459,7 +459,7 @@ mod tests {
         (mock_server, state)
     }
 
-    const CONTRACT_PREFIX: &str = "/apis/demo/catalog";
+    const CONTRACT_PREFIX: &str = "/apis/demo/catalog/tx";
     const CONTRACT_KEY: Option<&str> = Some("demo:catalog");
 
     fn seed(state: &AppState, id: &str, prefix: &str, key: Option<&str>) {

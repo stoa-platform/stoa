@@ -108,6 +108,7 @@ class GatewayTarget:
     tenant_id: str | None
     enabled: bool
     public_url: str | None = None
+    status: str = "online"
 
 
 @dataclass(frozen=True)

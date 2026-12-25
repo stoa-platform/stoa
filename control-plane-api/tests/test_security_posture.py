@@ -417,14 +417,14 @@ class TestResolveFinding:
         result = MagicMock()
         result.rowcount = 1
         mock_db.execute = AsyncMock(return_value=result)
-        assert await service.resolve_finding(str(uuid.uuid4()), mock_db) is True
+        assert await service.resolve_finding("acme", str(uuid.uuid4()), mock_db) is True
 
     @pytest.mark.asyncio
     async def test_resolve_nonexistent(self, service, mock_db):
         result = MagicMock()
         result.rowcount = 0
         mock_db.execute = AsyncMock(return_value=result)
-        assert await service.resolve_finding(str(uuid.uuid4()), mock_db) is False
+        assert await service.resolve_finding("acme", str(uuid.uuid4()), mock_db) is False
 
 
 class TestCreateScan:
@@ -718,7 +718,7 @@ class TestCompleteScan:
 
     @pytest.mark.asyncio
     async def test_complete_scan_updates_status_and_score(self, service, mock_db):
-        await service.complete_scan("11111111-1111-1111-1111-111111111111", 85.0, mock_db)
+        await service.complete_scan("acme", "11111111-1111-1111-1111-111111111111", 85.0, mock_db)
         mock_db.execute.assert_called_once()
         # Verify the update statement was executed (not select)
         call_args = mock_db.execute.call_args
@@ -726,12 +726,12 @@ class TestCompleteScan:
 
     @pytest.mark.asyncio
     async def test_complete_scan_with_zero_score(self, service, mock_db):
-        await service.complete_scan("22222222-2222-2222-2222-222222222222", 0.0, mock_db)
+        await service.complete_scan("acme", "22222222-2222-2222-2222-222222222222", 0.0, mock_db)
         mock_db.execute.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_complete_scan_with_perfect_score(self, service, mock_db):
-        await service.complete_scan("33333333-3333-3333-3333-333333333333", 100.0, mock_db)
+        await service.complete_scan("acme", "33333333-3333-3333-3333-333333333333", 100.0, mock_db)
         mock_db.execute.assert_called_once()
 
 

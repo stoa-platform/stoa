@@ -122,7 +122,7 @@ export default defineConfig(({ mode }) => {
         : {}),
       allowedHosts: ['portal.stoa.local'],
       proxy: {
-        '/api': {
+        '^/api/': {
           target: 'http://localhost:8000',
           changeOrigin: true,
           rewrite: (path) => path.replace(/^\/api/, ''),

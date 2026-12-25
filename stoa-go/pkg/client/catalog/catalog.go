@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/stoa-platform/stoa-go/pkg/types"
 )
 
@@ -168,12 +170,46 @@ func (s *Service) Get(name string) (*types.API, error) {
 	return &result, nil
 }
 
+// checkOpenAPISpec applies the rules of the control plane for a new API.
+func checkOpenAPISpec(text string) error {
+	if text == "" {
+		return nil
+	}
+	var spec map[string]any
+	var err error
+	if strings.HasPrefix(strings.TrimSpace(text), "{") {
+		err = json.Unmarshal([]byte(text), &spec)
+	} else {
+		documents := yaml.NewDecoder(strings.NewReader(text))
+		if err = documents.Decode(&spec); err == nil && documents.Decode(new(yaml.Node)) != io.EOF {
+			return fmt.Errorf("the OpenAPI specification must be a single YAML document")
+		}
+	}
+	if err != nil || spec == nil {
+		return fmt.Errorf("the OpenAPI specification is not a JSON or YAML object")
+	}
+	version, ok := spec["openapi"]
+	if !ok {
+		version = spec["swagger"]
+	}
+	if text := fmt.Sprint(version); !strings.HasPrefix(text, "3.") && !strings.HasPrefix(text, "2.") {
+		return fmt.Errorf("the OpenAPI specification has no supported version (2.x or 3.x)")
+	}
+	return nil
+}
+
 // CreateOrUpdate creates or updates an API from a resource definition.
 // Tenant is taken from resource.metadata.namespace first, then the client
 // context.
 func (s *Service) CreateOrUpdate(resource *types.Resource) error {
 	payload, err := buildAPIPayload(resource)
 	if err != nil {
+		return fmt.Errorf("invalid API spec: %w", err)
+	}
+
+	// The API only checks the specification when it creates an API: an update
+	// with one that cannot be read would erase the current one.
+	if err := checkOpenAPISpec(payload.OpenAPISpec); err != nil {
 		return fmt.Errorf("invalid API spec: %w", err)
 	}
 
@@ -211,6 +247,11 @@ func (s *Service) CreateOrUpdate(resource *types.Resource) error {
 	var current types.API
 	if err := json.NewDecoder(existing.Body).Decode(&current); err != nil || existing.StatusCode != http.StatusOK {
 		return fmt.Errorf("%w; then cannot read the existing API (%d)", refusal, existing.StatusCode)
+	}
+	// Several names give the same identifier. The API only returns the identifier
+	// and the display name, so one of them must be the one of the manifest.
+	if payload.Name != apiID(payload.Name) && current.DisplayName != payload.Name && current.DisplayName != payload.DisplayName {
+		return fmt.Errorf("%w; the existing API %q can be another one: use %q as metadata.name to update it", refusal, current.DisplayName, apiID(payload.Name))
 	}
 	// The API also writes a display name over the name that gateway bindings
 	// refer to, so it is only sent when it changed.

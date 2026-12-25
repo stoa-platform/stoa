@@ -46,6 +46,12 @@ def failure_reason(error: Exception) -> str:
     return type(error).__name__
 
 
+def url_origin(url: str) -> str:
+    """Return the scheme and host of a URL for the logs. The other parts can hold credentials."""
+    parsed = httpx.URL(url)
+    return f"{parsed.scheme}://{parsed.host}"
+
+
 def _point_date(timestamp: Any) -> str:
     return datetime.fromtimestamp(float(timestamp), UTC).strftime("%Y-%m-%d")
 
@@ -72,7 +78,7 @@ class PrometheusClient:
             async with httpx.AsyncClient(timeout=5.0) as client:
                 response = await client.get(f"{self._base_url}/-/healthy")
                 if response.status_code == 200:
-                    logger.info(f"Prometheus connected at {self._base_url}")
+                    logger.info("Prometheus connected at %s", url_origin(self._base_url))
                 else:
                     logger.warning(f"Prometheus health check failed: {response.status_code}")
         except Exception as e:
@@ -108,7 +114,7 @@ class PrometheusClient:
                 logger.warning("Prometheus answered without a success status")
                 return None
         except httpx.TimeoutException:
-            logger.warning(f"Prometheus query timeout: {promql[:50]}...")
+            logger.warning("Prometheus query timeout")
             return None
         except Exception as e:
             logger.warning("Prometheus query error: %s", failure_reason(e))

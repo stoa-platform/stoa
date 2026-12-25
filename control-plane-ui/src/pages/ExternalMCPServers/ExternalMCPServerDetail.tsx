@@ -27,6 +27,7 @@ import type {
   ExternalMCPHealthStatus,
 } from '../../types';
 import { errorDetail, errorMessage } from '../../utils/errors';
+import { isHttpUrl } from '../../utils/navigation';
 
 const healthStatusConfig: Record<
   ExternalMCPHealthStatus,
@@ -328,7 +329,7 @@ export function ExternalMCPServerDetail() {
             <p className="block text-sm font-medium text-neutral-500 dark:text-neutral-400 mb-1">
               Base URL
             </p>
-            {server.base_url.includes(MASKED_CONNECTOR_VALUE) ? (
+            {server.base_url.includes(MASKED_CONNECTOR_VALUE) || !isHttpUrl(server.base_url) ? (
               <p className="break-all text-sm">{server.base_url}</p>
             ) : (
               <a

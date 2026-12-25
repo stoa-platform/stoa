@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { apiService } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
+import { isHttpUrl } from '../utils/navigation';
 import { ConfirmDialog } from '@stoa/shared/components/ConfirmDialog';
 import { useToastActions } from '@stoa/shared/components/Toast';
 import type {
@@ -671,14 +672,20 @@ function ContractDetailView({
             <div className="col-span-2">
               <dt className="text-neutral-500 dark:text-neutral-400">OpenAPI Spec</dt>
               <dd>
-                <a
-                  href={contract.openapi_spec_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-blue-600 hover:underline text-sm"
-                >
-                  {contract.openapi_spec_url}
-                </a>
+                {isHttpUrl(contract.openapi_spec_url) ? (
+                  <a
+                    href={contract.openapi_spec_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-blue-600 hover:underline text-sm"
+                  >
+                    {contract.openapi_spec_url}
+                  </a>
+                ) : (
+                  <span className="break-all text-sm text-neutral-900 dark:text-white">
+                    {contract.openapi_spec_url}
+                  </span>
+                )}
               </dd>
             </div>
           )}

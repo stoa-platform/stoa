@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -86,6 +87,9 @@ func (k *KongAdapter) writeRoute(ctx context.Context, adminURL string, route Rou
 	if err != nil {
 		return err
 	}
+	if err := checkKongBackend(route, adminURL); err != nil {
+		return err
+	}
 	name := "stoa-" + route.Name
 	service, err := k.find(ctx, adminURL+"/services", name, route.ID)
 	if err != nil {
@@ -163,6 +167,30 @@ func checkKongService(name string, service, existing map[string]interface{}, rou
 	return nil
 }
 
+// checkKongBackend refuses a backend that is Kong itself, with its Admin API, or the
+// metadata service of the host: a tenant chooses the backend, and Kong would open it.
+// Private addresses are allowed, most backends have one. The names are not resolved.
+func checkKongBackend(route Route, adminURL string) error {
+	backend, err := url.Parse(route.BackendURL)
+	if err != nil {
+		return fmt.Errorf("the backend of %s is not an http(s) URL", route.Name)
+	}
+	host := strings.ToLower(strings.TrimRight(backend.Hostname(), "."))
+	refused := host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "metadata.google.internal"
+	if admin, err := url.Parse(adminURL); err == nil && strings.EqualFold(host, admin.Hostname()) {
+		refused = true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		refused = refused || ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.Equal(net.ParseIP("fd00:ec2::254"))
+	} else if last := host[strings.LastIndex(host, ".")+1:]; strings.Contains(host, ":") || (last != "" && last[0] >= '0' && last[0] <= '9') {
+		refused = true // another way to write an address, such as 127.1, 0x7f000001 or fe80::1%eth0
+	}
+	if refused {
+		return fmt.Errorf("the backend of %s is not allowed", route.Name)
+	}
+	return nil
+}
+
 // kongSegmentEnd ends a path at a segment: Kong compares the plain paths character
 // by character, so that /apis/orders would also get the requests of /apis/orders-v2.
 const kongSegmentEnd = "(?:/|$)"
@@ -178,8 +206,8 @@ func kongSegmentPath(path string) string {
 // checkKongPath refuses a route that would share requests with another one of Kong.
 // The path only holds the id of the API in its tenant, so two tenants can have the
 // same: one would get the requests, and the credentials, of the other. So it would
-// with a path below the other. Only the route of "/" can be there, if it is for the
-// requests that no other route takes: Kong prefers a route with methods.
+// with a path below the other. Only a default route can be there, for the requests
+// that no other route takes.
 func checkKongPath(route Route, existing map[string]interface{}, routes []map[string]interface{}) error {
 	path := strings.TrimRight(route.PathPrefix, "/")
 	if path == "" {
@@ -199,16 +227,46 @@ func checkKongPath(route Route, existing map[string]interface{}, routes []map[st
 		if expression, _ := other["expression"].(string); expression != "" {
 			return fmt.Errorf("the path %s cannot be compared with a route of kong that has an expression", route.PathPrefix)
 		}
-		if slices.ContainsFunc(kongTexts(other["paths"]), func(taken string) bool {
-			if taken == "/" && (len(methods) == 0 || len(route.Methods) > 0) {
-				return false
-			}
-			return kongPathsOverlap(path, taken)
-		}) {
+		paths := kongTexts(other["paths"])
+		if len(paths) == 0 && !kongStreams(other) {
+			paths = []string{"/"} // every path
+		}
+		fallback := kongFallback(route, other)
+		if slices.ContainsFunc(paths, func(taken string) bool { return !(taken == "/" && fallback) && kongPathsOverlap(path, taken) }) {
 			return fmt.Errorf("the path %s is already taken by another route of kong, or cannot be told apart from its paths", route.PathPrefix)
 		}
 	}
 	return nil
+}
+
+// kongFallback tells whether Kong prefers our route to another one that takes every
+// path. It counts the criteria of a route before it looks at the paths, so a host or
+// a header can win over our path, or lose the requests that it was made for.
+func kongFallback(route Route, other map[string]interface{}) bool {
+	for _, criterion := range []string{"hosts", "headers", "snis", "sources", "destinations"} {
+		switch value := other[criterion].(type) {
+		case nil:
+		case []interface{}:
+			if len(value) > 0 {
+				return false
+			}
+		case map[string]interface{}:
+			if len(value) > 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return len(kongTexts(other["methods"])) == 0 || len(route.Methods) > 0
+}
+
+// kongStreams tells whether a route only takes connections that are not HTTP.
+func kongStreams(route map[string]interface{}) bool {
+	protocols := kongTexts(route["protocols"])
+	return len(protocols) > 0 && !slices.ContainsFunc(protocols, func(protocol string) bool {
+		return !slices.Contains([]string{"tcp", "tls", "tls_passthrough", "udp"}, protocol)
+	})
 }
 
 // kongPathsOverlap tells whether a request can match both a path, up to the end of

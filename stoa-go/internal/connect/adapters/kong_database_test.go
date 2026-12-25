@@ -284,11 +284,24 @@ func TestRegressionKongDatabaseRefusesATakenPath(t *testing.T) {
 	taken := func(path string, methods ...interface{}) map[string]interface{} {
 		return map[string]interface{}{"id": "by-hand", "name": "by-hand", "paths": []interface{}{path}, "methods": methods}
 	}
+	limited := func(criterion string, value interface{}, paths ...interface{}) map[string]interface{} {
+		return map[string]interface{}{"id": "by-hand", "name": "by-hand", "paths": paths, criterion: value}
+	}
+	list, header := []interface{}{"x"}, map[string]interface{}{"x-tenant": []interface{}{"beta"}}
 	for name, tc := range map[string]struct {
 		existing map[string]interface{}
 		routes   []Route
 		failed   string
 	}{
+		"default for a host":    {limited("hosts", list, "/"), []Route{route("a", "GET")}, "d-a"},
+		"host, without a path":  {limited("hosts", list), []Route{route("a", "GET")}, "d-a"},
+		"header":                {limited("headers", header), []Route{route("a", "GET")}, "d-a"},
+		"server name":           {limited("snis", list, "/"), []Route{route("a", "GET")}, "d-a"},
+		"source":                {limited("sources", []interface{}{map[string]interface{}{"ip": "192.0.2.1"}}), []Route{route("a", "GET")}, "d-a"},
+		"host, other path":      {limited("hosts", list, "/billing"), []Route{route("a", "GET")}, ""},
+		"no criterion":          {limited("hosts", []interface{}{}), []Route{route("a", "GET")}, ""},
+		"not http":              {limited("protocols", []interface{}{"tcp", "tls"}), []Route{route("a")}, ""},
+		"method, without path":  {limited("methods", []interface{}{"GET"}), []Route{route("a")}, "d-a"},
 		"in one sync":           {nil, []Route{route("a", "GET"), route("b", "GET", "POST")}, "d-b"},
 		"every method":          {nil, []Route{route("a"), route("b", "GET")}, "d-b"},
 		"other methods":         {nil, []Route{route("a", "GET"), route("b", "POST")}, ""},
@@ -409,6 +422,43 @@ func TestRegressionKongDatabaseKeepsTheBackendOfOtherRoutes(t *testing.T) {
 				t.Errorf("service: %v, want the host %s: %v", service, tc.host, result.FailedRoutes)
 			}
 		})
+	}
+}
+
+// A tenant chooses its backend: Kong must not open its own Admin API to it.
+func TestRegressionKongDatabaseRefusesItsOwnHostAsBackend(t *testing.T) {
+	const admin = "http://kong-admin.internal:8001"
+	for backend, allowed := range map[string]bool{
+		"http://orders.internal:8080/v1":   true,
+		"http://10.0.0.8":                  true,
+		"https://[2001:db8::1]:8443":       true,
+		"http://localhost:8001":            false,
+		"http://LOCALHOST.":                false,
+		"http://127.0.0.1:8001":            false,
+		"http://127.1":                     false,
+		"http://0x7f000001":                false,
+		"http://0.0.0.0:8001":              false,
+		"http://[::1]:8001":                false,
+		"http://[fe80::1%25eth0]:8001":     false,
+		"http://[::ffff:127.0.0.1]:8001":   false,
+		"http://169.254.169.254/latest":    false,
+		"http://metadata.google.internal":  false,
+		"http://Kong-Admin.internal:8001/": false,
+		"http://kong-admin.internal./":     false,
+	} {
+		if err := checkKongBackend(Route{Name: "a", BackendURL: backend}, admin); (err == nil) != allowed {
+			t.Errorf("%s: allowed %v, got %v", backend, allowed, err)
+		}
+	}
+	public := false
+	fake := &fakeKongDatabase{entities: map[string]map[string]map[string]interface{}{"services": {}, "routes": {}}}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{
+		{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", BackendURL: server.URL, Activated: true, RequireAuth: &public},
+	})
+	if err != nil || fake.writes != 0 || !strings.Contains(result.FailedRoutes["d1"], "not allowed") {
+		t.Errorf("want a refusal and no write, got %v, %d writes, %v", err, fake.writes, result.FailedRoutes)
 	}
 }
 

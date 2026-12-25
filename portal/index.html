@@ -8,13 +8,6 @@
     <title>STOA Developer Portal</title>
     <!-- Runtime config: overridden at container startup by 19-envsubst-custom.sh -->
     <script src="/runtime-config.js"></script>
-    <!-- Preconnect to auth, API and MCP for faster initial load -->
-    <link rel="preconnect" href="https://auth.gostoa.dev" crossorigin>
-    <link rel="dns-prefetch" href="https://auth.gostoa.dev">
-    <link rel="preconnect" href="https://api.gostoa.dev" crossorigin>
-    <link rel="dns-prefetch" href="https://api.gostoa.dev">
-    <link rel="preconnect" href="https://mcp.gostoa.dev" crossorigin>
-    <link rel="dns-prefetch" href="https://mcp.gostoa.dev">
     <!-- Prevent flash of wrong theme — runs before first paint -->
     <script>
       (function(){var t=localStorage.getItem('stoa-theme');var d=t==='dark'||(t!=='light'&&window.matchMedia('(prefers-color-scheme:dark)').matches);if(d)document.documentElement.classList.add('dark')})()
@@ -46,7 +39,7 @@
     </style>
   </head>
   <body>
-    <div id="stoa-splash" aria-live="polite" aria-label="Loading STOA Developer Portal">
+    <div id="stoa-splash" role="status" aria-label="Loading STOA Developer Portal">
       <div class="stoa-sp-wrap">
         <svg viewBox="-2 -2 36 36" width="64" height="64" class="stoa-sp-svg" aria-hidden="true">
           <circle cx="16" cy="16" r="17" fill="none" stroke="#059669" stroke-width="1.2" stroke-dasharray="27 80" stroke-linecap="round" class="stoa-sp-ring" opacity=".5"/>

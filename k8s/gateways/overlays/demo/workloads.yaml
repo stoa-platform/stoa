@@ -12,12 +12,14 @@ spec:
       securityContext: &pod {runAsNonRoot: true, runAsUser: 101, runAsGroup: 101, fsGroup: 101, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: gateway
-          image: ghcr.io/stoa-platform/stoa-gateway@sha256:06fd4289ef6ad5d0ff59ceb7e3bbdc7d43c1f64bb299bd36f76f079157791b69
+          # stoa-gateway 0.9.68. The bootstrap needs a gateway that knows public routes.
+          image: ghcr.io/stoa-platform/stoa-gateway@sha256:61ecc5635cae4b4c536529ace7971fb04811f6f68dfa396f365b6a411073041c
           securityContext: &container {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           env:
             - {name: STOA_ADMIN_API_TOKEN, valueFrom: {secretKeyRef: {name: demo-admin, key: token}}}
             - {name: STOA_ADMIN_REQUIRE_STRONG_AUTH, value: "false"}
             - {name: STOA_AUTO_REGISTER, value: "false"}
+            - {name: STOA_POC_OUTBOUND_ALLOWED_ORIGINS, value: "http://demo-echo:8080"}
           resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
           livenessProbe: {httpGet: {path: /health/live, port: 8080}, initialDelaySeconds: 20, periodSeconds: 10}
           volumeMounts:

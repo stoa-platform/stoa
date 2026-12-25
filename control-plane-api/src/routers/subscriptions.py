@@ -66,6 +66,7 @@ from ..services.webhook_service import (
     emit_subscription_rejected,
     emit_subscription_revoked,
     emit_subscription_suspended,
+    notify_subscription_revoked,
 )
 
 logger = logging.getLogger(__name__)
@@ -430,7 +431,9 @@ async def cancel_subscription(
         actor_id=user.id,
     )
 
+    await db.commit()
     logger.info("Subscription %s cancelled", subscription_id)
+    notify_subscription_revoked(subscription)
 
 
 # ============== Key Rotation Endpoint (CAB-314) ==============
@@ -468,6 +471,8 @@ async def rotate_api_key(
 
     # Authorize the object's tenant even when the subscriber matches.
     if not _has_tenant_access(user, subscription.tenant_id):
+        raise HTTPException(status_code=403, detail="Access denied")
+    if subscription.subscriber_id != user.id and not _has_tenant_admin_access(user, str(subscription.tenant_id)):
         raise HTTPException(status_code=403, detail="Access denied")
 
     # Can only rotate active subscriptions
@@ -866,7 +871,11 @@ async def revoke_subscription(
         actor_id=user.id,
     )
 
+    # Commit first: a gateway that checks again must not cache the old status,
+    # and a failure below must not undo the revocation.
+    await db.commit()
     logger.info("Subscription %s revoked", subscription_id)
+    notify_subscription_revoked(subscription)
 
     # Emit webhook event (CAB-315)
     try:

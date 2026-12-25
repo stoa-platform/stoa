@@ -6,6 +6,7 @@ Create Date: 2026-03-25
 
 Replaces raw IPs with DNS names for Kong and Gravitee gateways.
 Also registers stoa-connect and stoa-link instances per VPS.
+Set STOA_DB_SEED_PROFILE to 'none' (case-insensitive) to skip these new instances.
 
 DNS convention:
   {type}.gostoa.dev              → Gateway admin API
@@ -16,6 +17,7 @@ from typing import Sequence, Union
 
 from alembic import op
 import sqlalchemy as sa
+import os
 import uuid
 
 
@@ -27,7 +29,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 # --- URL updates for existing gateways (IP → DNS) ---
 # old_url values are RFC 5737 documentation addresses.
-# Revision id, upgrade/downgrade SQL, and schema are unchanged.
+# The downgrade does not restore them.
 # Databases that already applied this revision do not re-run it.
 URL_UPDATES = [
     # kong-prod (seed 057): documentation address → DNS
@@ -143,6 +145,9 @@ def upgrade() -> None:
             {"name": update["name"], "new_url": update["new_url"]},
         )
 
+    if os.getenv("STOA_DB_SEED_PROFILE", "full").lower() == "none":
+        return
+
     # 2. Insert stoa-connect + stoa-link instances
     for gw in ALL_NEW:
         conn.execute(
@@ -175,23 +180,27 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    conn = op.get_bind()
+    # 1. Keep the DNS URLs. The upgrade does not record the previous values, and the
+    # old_url values are documentation addresses: writing them would disconnect every
+    # gateway, and overwrite the URLs that were edited after the upgrade.
 
-    # 1. Revert URL updates
-    for update in URL_UPDATES:
+    # 2. Delete the seeded instances that are still untouched. The upgrade skips a name
+    # that already exists, and a delete cascades to deployments, policies and assignments.
+    conn = op.get_bind()
+    for gw in ALL_NEW:
         conn.execute(
             sa.text("""
-                UPDATE gateway_instances
-                SET base_url = :old_url, updated_at = NOW()
-                WHERE name = :name
+                DELETE FROM gateway_instances AS gw
+                WHERE gw.name = :name
+                  AND gw.base_url = :base_url
+                  AND gw.display_name = :display_name
+                  AND gw.status = 'offline'
+                  AND gw.last_health_check IS NULL
+                  AND gw.tenant_id IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM gateway_deployments d WHERE d.gateway_instance_id = gw.id)
+                  AND NOT EXISTS (SELECT 1 FROM gateway_policy_bindings b WHERE b.gateway_instance_id = gw.id)
+                  AND NOT EXISTS (SELECT 1 FROM api_gateway_assignments a WHERE a.gateway_id = gw.id)
+                  AND NOT EXISTS (SELECT 1 FROM external_mcp_servers m WHERE m.gateway_instance_id = gw.id)
             """),
-            {"name": update["name"], "old_url": update["old_url"]},
-        )
-
-    # 2. Delete stoa-connect + stoa-link instances
-    names = [gw["name"] for gw in ALL_NEW]
-    for name in names:
-        conn.execute(
-            sa.text("DELETE FROM gateway_instances WHERE name = :name"),
-            {"name": name},
+            {"name": gw["name"], "base_url": gw["base_url"], "display_name": gw["display_name"]},
         )

@@ -25,6 +25,7 @@ import { useNavigate } from 'react-router-dom';
 import { Button } from '@stoa/shared/components/Button';
 import { useMarketplace, useFeaturedItems } from '../../hooks/useMarketplace';
 import { useUniverses, useAPITags } from '../../hooks/useAPIs';
+import { LoadError } from '../../components/common/LoadError';
 import { useFavorites } from '../../hooks/useFavorites';
 import { useAuth } from '../../contexts/AuthContext';
 import { apiCatalogService } from '../../services/apiCatalog';
@@ -134,7 +135,11 @@ export function DiscoverPage() {
 
   const { data, isLoading, isError, refetch } = useMarketplace(filters);
   const { data: featuredItems } = useFeaturedItems();
-  const { data: favoritesData } = useFavorites();
+  const {
+    data: favoritesData,
+    isError: favoritesFailed,
+    refetch: refetchFavorites,
+  } = useFavorites();
   const { data: universes = [] } = useUniverses();
   const { data: availableTags = [] } = useAPITags();
 
@@ -243,6 +248,9 @@ export function DiscoverPage() {
           {/* View mode toggle */}
           <div className="flex items-center border border-neutral-200 dark:border-neutral-700 rounded-lg overflow-hidden">
             <button
+              type="button"
+              aria-label="Grid view"
+              aria-pressed={viewMode === 'grid'}
               onClick={() => setViewMode('grid')}
               className={`p-2 ${
                 viewMode === 'grid'
@@ -254,6 +262,9 @@ export function DiscoverPage() {
               <Grid3X3 className="h-4 w-4" />
             </button>
             <button
+              type="button"
+              aria-label="Grouped by category"
+              aria-pressed={viewMode === 'grouped'}
               onClick={() => setViewMode('grouped')}
               className={`p-2 ${
                 viewMode === 'grouped'
@@ -311,7 +322,12 @@ export function DiscoverPage() {
               </button>
             )}
           </div>
-          {previewFavorites.length === 0 ? (
+          {favoritesFailed ? (
+            <LoadError
+              message="Could not load your favorites."
+              onRetry={() => refetchFavorites()}
+            />
+          ) : previewFavorites.length === 0 ? (
             <p className="text-sm text-muted italic">
               No favorites yet — bookmark items from their detail pages
             </p>
@@ -593,6 +609,8 @@ export function DiscoverPage() {
                 return (
                   <section key={group.name} className="space-y-3">
                     <button
+                      type="button"
+                      aria-expanded={!isCollapsed}
                       onClick={() => toggleCategory(group.name)}
                       className="flex items-center gap-2 w-full text-left group"
                     >

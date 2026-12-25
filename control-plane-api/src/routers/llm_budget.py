@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import User, get_current_user
+from ..auth.rbac import require_role
 from ..database import get_db
 from ..schemas.llm_budget import (
     LlmBudgetCreate,
@@ -25,6 +26,8 @@ router = APIRouter(
     tags=["LLM Budget & Providers"],
 )
 
+_require_admin = require_role(["cpi-admin", "tenant-admin"])
+
 
 def _has_tenant_access(user: User, tenant_id: str) -> bool:
     """Check if user has access to a tenant."""
@@ -40,7 +43,7 @@ def _has_tenant_access(user: User, tenant_id: str) -> bool:
 async def create_provider(
     tenant_id: str,
     request: LlmProviderCreate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_require_admin),
     db: AsyncSession = Depends(get_db),
 ):
     """Create a new LLM provider configuration for a tenant."""
@@ -72,7 +75,7 @@ async def list_providers(
 async def delete_provider(
     tenant_id: str,
     provider_id: UUID,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_require_admin),
     db: AsyncSession = Depends(get_db),
 ):
     """Delete an LLM provider configuration."""
@@ -96,7 +99,7 @@ async def delete_provider(
 async def create_budget(
     tenant_id: str,
     request: LlmBudgetCreate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_require_admin),
     db: AsyncSession = Depends(get_db),
 ):
     """Create an LLM budget for a tenant (one per tenant)."""
@@ -135,7 +138,7 @@ async def get_budget(
 async def update_budget(
     tenant_id: str,
     request: LlmBudgetUpdate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_require_admin),
     db: AsyncSession = Depends(get_db),
 ):
     """Update the LLM budget configuration for a tenant."""

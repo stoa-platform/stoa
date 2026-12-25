@@ -32,7 +32,7 @@ export function MarketplaceStatsBar({ stats }: MarketplaceStatsProps) {
           <p className="text-lg font-semibold text-emerald-900 dark:text-emerald-300">
             {stats.totalItems}
           </p>
-          <p className="text-xs text-emerald-600 dark:text-emerald-400">Total</p>
+          <p className="text-xs text-emerald-700 dark:text-emerald-400">Total</p>
         </div>
       </div>
     </div>

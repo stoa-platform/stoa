@@ -12,26 +12,30 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
+import { useTranslation } from 'react-i18next';
 import { apiService } from '../../services/api';
+import { PLATFORM_APDEX_QUERY } from '../../services/api/platform';
 import { CardSkeleton } from '@stoa/shared/components/Skeleton';
 import { config } from '../../config';
 import { observabilityPath } from '../../utils/navigation';
+import { errorDetail } from '../../utils/errors';
 
 const AUTO_REFRESH_INTERVAL = 60_000; // 1 minute for business metrics
 
 // Types for business metrics
+// null means the source has no data: shown as unavailable, never as 0.
 interface BusinessMetrics {
-  activeTenants: number;
-  newTenants30d: number;
-  tenantGrowth: number; // percentage
-  apdexScore: number;
-  totalTokens: number;
-  tokenGrowth: number;
-  totalCalls: number;
-  callsGrowth: number;
-  avgSessionDuration: number;
-  dauMau: number; // Daily/Monthly active users ratio
+  activeTenants: number | null;
+  newTenants30d: number | null;
+  tenantGrowth: number | null; // percentage
+  apdexScore: number | null;
+  totalTokens: number | null;
+  totalCalls: number | null;
 }
+
+const NO_DATA = '—';
+const TOTAL_TOKENS_QUERY = 'sum(stoa_mcp_gateway_tokens_total)';
+const TOTAL_CALLS_QUERY = 'sum(stoa_mcp_gateway_http_requests_total)';
 
 interface GatewayModeAdoption {
   mode: string;
@@ -44,14 +48,14 @@ interface TopAPI {
   name: string;
   displayName: string;
   calls: number;
-  growth: number;
-  tenants: number;
 }
+
+const orNull = <T,>(request: Promise<T>): Promise<T | null> => request.catch(() => null);
 
 function formatNumber(num: number): string {
   if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
   if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
-  return num.toString();
+  return Math.round(num).toString();
 }
 
 function getApdexColor(score: number): string {
@@ -80,14 +84,15 @@ function KPICard({
   iconColor,
 }: {
   label: string;
-  value: string | number;
-  trend?: number;
+  value: string | number | null;
+  trend?: number | null;
   trendLabel?: string;
   icon: React.ElementType;
   iconBg: string;
   iconColor: string;
 }) {
-  const isPositive = trend && trend > 0;
+  const { t } = useTranslation();
+  const isPositive = trend != null && trend >= 0;
   const TrendIcon = isPositive ? TrendingUp : TrendingDown;
   const trendColor = isPositive ? 'text-green-600' : 'text-red-600';
 
@@ -97,21 +102,35 @@ function KPICard({
         <div className={`p-2.5 rounded-lg ${iconBg}`}>
           <Icon className={`h-5 w-5 ${iconColor}`} />
         </div>
-        {trend !== undefined && (
+        {trend != null && (
           <div className={`flex items-center gap-1 text-xs font-medium ${trendColor}`}>
             <TrendIcon className="h-3.5 w-3.5" />
             <span>{Math.abs(trend).toFixed(1)}%</span>
           </div>
         )}
       </div>
-      <p className="text-2xl font-bold text-neutral-900 dark:text-white">{value}</p>
+      <p className="text-2xl font-bold text-neutral-900 dark:text-white">{value ?? NO_DATA}</p>
       <p className="text-sm text-neutral-500 dark:text-neutral-400 mt-1">{label}</p>
-      {trendLabel && <p className="text-xs text-muted mt-0.5">{trendLabel}</p>}
+      {value === null ? (
+        <p className="text-xs text-muted mt-0.5">{t('common.unavailable')}</p>
+      ) : (
+        trendLabel && trend != null && <p className="text-xs text-muted mt-0.5">{trendLabel}</p>
+      )}
     </div>
   );
 }
 
-function ApdexGauge({ score }: { score: number }) {
+function ApdexGauge({ score }: { score: number | null }) {
+  const { t } = useTranslation();
+  if (score === null) {
+    return (
+      <div className="flex flex-col items-center">
+        <p className="text-3xl font-bold text-neutral-900 dark:text-white">{NO_DATA}</p>
+        <p className="text-sm font-medium text-muted mt-2">{t('common.unavailable')}</p>
+        <p className="text-xs text-muted">APDEX Score</p>
+      </div>
+    );
+  }
   const rotation = score * 180 - 90; // -90 to 90 degrees
   const color = getApdexColor(score);
 
@@ -183,7 +202,6 @@ function ModeAdoptionBar({ modes }: { modes: GatewayModeAdoption[] }) {
 
 function TopAPIItem({ api, rank, maxCalls }: { api: TopAPI; rank: number; maxCalls: number }) {
   const barWidth = Math.round((api.calls / maxCalls) * 100);
-  const isGrowthPositive = api.growth > 0;
 
   return (
     <div className="flex items-center gap-4 py-3">
@@ -193,30 +211,15 @@ function TopAPIItem({ api, rank, maxCalls }: { api: TopAPI; rank: number; maxCal
           <span className="text-sm font-medium text-neutral-900 dark:text-white truncate">
             {api.displayName}
           </span>
-          <div className="flex items-center gap-2">
-            <span className="text-sm text-neutral-600 dark:text-neutral-300">
-              {formatNumber(api.calls)} calls
-            </span>
-            <span
-              className={`text-xs flex items-center gap-0.5 ${isGrowthPositive ? 'text-green-600' : 'text-red-600'}`}
-            >
-              {isGrowthPositive ? (
-                <TrendingUp className="h-3 w-3" />
-              ) : (
-                <TrendingDown className="h-3 w-3" />
-              )}
-              {Math.abs(api.growth).toFixed(0)}%
-            </span>
-          </div>
+          <span className="text-sm text-neutral-600 dark:text-neutral-300">
+            {formatNumber(api.calls)} calls
+          </span>
         </div>
-        <div className="flex items-center gap-3">
-          <div className="flex-1 bg-neutral-200 dark:bg-neutral-700 rounded-full h-1.5">
-            <div
-              className="bg-blue-500 h-1.5 rounded-full transition-all duration-300"
-              style={{ width: `${barWidth}%` }}
-            />
-          </div>
-          <span className="text-xs text-muted">{api.tenants} tenants</span>
+        <div className="bg-neutral-200 dark:bg-neutral-700 rounded-full h-1.5">
+          <div
+            className="bg-blue-500 h-1.5 rounded-full transition-all duration-300"
+            style={{ width: `${barWidth}%` }}
+          />
         </div>
       </div>
     </div>
@@ -224,11 +227,12 @@ function TopAPIItem({ api, rank, maxCalls }: { api: TopAPI; rank: number; maxCal
 }
 
 export function BusinessDashboard() {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const { isReady, hasPermission } = useAuth();
   const [metrics, setMetrics] = useState<BusinessMetrics | null>(null);
-  const [modeAdoption, setModeAdoption] = useState<GatewayModeAdoption[]>([]);
-  const [topAPIs, setTopAPIs] = useState<TopAPI[]>([]);
+  const [modeAdoption, setModeAdoption] = useState<GatewayModeAdoption[] | null>(null);
+  const [topAPIs, setTopAPIs] = useState<TopAPI[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -239,56 +243,33 @@ export function BusinessDashboard() {
     if (!isAdmin) return;
 
     try {
-      // P1-1: allSettled — each endpoint independent, partial failure
-      // leaves the other slices' data intact (prior per-promise `.catch`
-      // already did this, but allSettled expresses the intent clearly and
-      // protects against any other throw in the chain).
-      const [modeStatsResult, businessMetricsResult, topAPIsResult] = await Promise.allSettled([
-        apiService.getGatewayModeStats(),
-        apiService.getBusinessMetrics(),
-        apiService.getTopAPIs(8),
-      ]);
-      const modeStats = modeStatsResult.status === 'fulfilled' ? modeStatsResult.value : null;
-      const businessMetrics =
-        businessMetricsResult.status === 'fulfilled' ? businessMetricsResult.value : null;
-      const topAPIsData = topAPIsResult.status === 'fulfilled' ? topAPIsResult.value : [];
+      // Each source is independent: a failed one is null and keeps the others.
+      // Prometheus values are read directly, so that they do not depend on the
+      // tenant figures of /v1/business/metrics.
+      const [modeStats, tenantMetrics, topAPIsData, apdexScore, totalTokens, totalCalls] =
+        await Promise.all([
+          orNull(apiService.getGatewayModeStats()),
+          orNull(apiService.getBusinessMetrics()),
+          orNull(apiService.getTopAPIs(8)),
+          orNull(apiService.getMetricScalar(PLATFORM_APDEX_QUERY)),
+          orNull(apiService.getMetricScalar(TOTAL_TOKENS_QUERY)),
+          orNull(apiService.getMetricScalar(TOTAL_CALLS_QUERY)),
+        ]);
 
-      // Business metrics from API (with fallback defaults)
-      if (businessMetrics) {
-        setMetrics({
-          activeTenants: businessMetrics.active_tenants,
-          newTenants30d: businessMetrics.new_tenants_30d,
-          tenantGrowth: businessMetrics.tenant_growth,
-          apdexScore: businessMetrics.apdex_score,
-          totalTokens: businessMetrics.total_tokens,
-          tokenGrowth: 0, // Not yet provided by API
-          totalCalls: businessMetrics.total_calls,
-          callsGrowth: 0, // Not yet provided by API
-          avgSessionDuration: 0, // Not yet provided by API
-          dauMau: 0, // Not yet provided by API
-        });
-      } else {
-        // Fallback when API unavailable
-        setMetrics({
-          activeTenants: 0,
-          newTenants30d: 0,
-          tenantGrowth: 0,
-          apdexScore: 0.92,
-          totalTokens: 0,
-          tokenGrowth: 0,
-          totalCalls: 0,
-          callsGrowth: 0,
-          avgSessionDuration: 0,
-          dauMau: 0,
-        });
-      }
+      setMetrics({
+        activeTenants: tenantMetrics?.active_tenants ?? null,
+        newTenants30d: tenantMetrics?.new_tenants_30d ?? null,
+        tenantGrowth: tenantMetrics?.tenant_growth ?? null,
+        apdexScore,
+        totalTokens,
+        totalCalls,
+      });
 
-      // Gateway mode adoption from real data or fallback
       const modes = modeStats?.modes || [];
       if (modes.length > 0) {
-        const total = modes.reduce((sum: number, m: any) => sum + m.total, 0);
+        const total = modes.reduce((sum, m) => sum + m.total, 0);
         setModeAdoption(
-          modes.map((m: any) => ({
+          modes.map((m) => ({
             mode: m.mode,
             displayName:
               m.mode === 'edge-mcp'
@@ -303,27 +284,20 @@ export function BusinessDashboard() {
           }))
         );
       } else {
-        setModeAdoption([{ mode: 'edge-mcp', displayName: 'Edge MCP', count: 0, percentage: 100 }]);
+        setModeAdoption(modeStats ? [] : null);
       }
 
-      // Top APIs from real API data
-      if (topAPIsData && topAPIsData.length > 0) {
-        setTopAPIs(
-          topAPIsData.map((api) => ({
-            name: api.tool_name,
-            displayName: api.display_name,
-            calls: api.calls,
-            growth: 0, // Not yet provided by API
-            tenants: 0, // Not yet provided by API
-          }))
-        );
-      } else {
-        setTopAPIs([]);
-      }
+      setTopAPIs(
+        topAPIsData?.map((api) => ({
+          name: api.tool_name,
+          displayName: api.display_name,
+          calls: api.calls,
+        })) ?? null
+      );
 
       setError(null);
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Failed to load business metrics');
+    } catch (err) {
+      setError(errorDetail(err) || 'Failed to load business metrics');
     } finally {
       setLoading(false);
     }
@@ -340,7 +314,7 @@ export function BusinessDashboard() {
     return () => clearInterval(interval);
   }, [isReady, loadData]);
 
-  const maxAPICalls = Math.max(...topAPIs.map((a) => a.calls), 1);
+  const maxAPICalls = Math.max(...(topAPIs ?? []).map((a) => a.calls), 1);
   const grafanaUrl = `${config.services.grafana.url}/d/stoa-business-analytics`;
 
   if (!isAdmin) {
@@ -431,18 +405,14 @@ export function BusinessDashboard() {
             />
             <KPICard
               label="Total Tokens (Month)"
-              value={formatNumber(metrics.totalTokens)}
-              trend={metrics.tokenGrowth}
-              trendLabel="vs last month"
+              value={metrics.totalTokens !== null ? formatNumber(metrics.totalTokens) : null}
               icon={Zap}
               iconBg="bg-purple-100 dark:bg-purple-900/30"
               iconColor="text-purple-600"
             />
             <KPICard
               label="API Calls (Month)"
-              value={formatNumber(metrics.totalCalls)}
-              trend={metrics.callsGrowth}
-              trendLabel="vs last month"
+              value={metrics.totalCalls !== null ? formatNumber(metrics.totalCalls) : null}
               icon={Target}
               iconBg="bg-orange-100 dark:bg-orange-900/30"
               iconColor="text-orange-600"
@@ -458,19 +428,17 @@ export function BusinessDashboard() {
               </h2>
               <div className="flex items-center justify-around">
                 <ApdexGauge score={metrics.apdexScore} />
+                {/* The API does not provide these two values yet. */}
                 <div className="space-y-4">
-                  <div>
-                    <p className="text-sm text-neutral-500 dark:text-neutral-400">DAU/MAU Ratio</p>
-                    <p className="text-2xl font-bold text-neutral-900 dark:text-white">
-                      {(metrics.dauMau * 100).toFixed(0)}%
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-sm text-neutral-500 dark:text-neutral-400">Avg Session</p>
-                    <p className="text-2xl font-bold text-neutral-900 dark:text-white">
-                      {Math.floor(metrics.avgSessionDuration / 60)}m
-                    </p>
-                  </div>
+                  {['DAU/MAU Ratio', 'Avg Session'].map((label) => (
+                    <div key={label}>
+                      <p className="text-sm text-neutral-500 dark:text-neutral-400">{label}</p>
+                      <p className="text-2xl font-bold text-neutral-900 dark:text-white">
+                        {NO_DATA}
+                      </p>
+                      <p className="text-xs text-muted">{t('common.unavailable')}</p>
+                    </div>
+                  ))}
                 </div>
               </div>
             </div>
@@ -489,12 +457,18 @@ export function BusinessDashboard() {
                   <ExternalLink className="h-3 w-3" />
                 </a>
               </div>
-              <ModeAdoptionBar modes={modeAdoption} />
+              {modeAdoption?.length ? (
+                <ModeAdoptionBar modes={modeAdoption} />
+              ) : (
+                <p className="text-sm text-muted">
+                  {modeAdoption ? 'No gateways registered' : t('common.unavailable')}
+                </p>
+              )}
               <div className="mt-6 pt-4 border-t border-neutral-100 dark:border-neutral-700">
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-neutral-500 dark:text-neutral-400">Total Gateways</span>
                   <span className="font-semibold text-neutral-900 dark:text-white">
-                    {modeAdoption.reduce((sum, m) => sum + m.count, 0)}
+                    {modeAdoption?.reduce((sum, m) => sum + m.count, 0) ?? NO_DATA}
                   </span>
                 </div>
               </div>
@@ -515,41 +489,21 @@ export function BusinessDashboard() {
                 <ExternalLink className="h-3 w-3" />
               </a>
             </div>
+            {!topAPIs?.length && (
+              <p className="text-sm text-muted">
+                {topAPIs ? 'No API traffic yet' : t('common.unavailable')}
+              </p>
+            )}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-8">
               <div className="divide-y divide-neutral-100 dark:divide-neutral-700">
-                {topAPIs.slice(0, 4).map((api, idx) => (
+                {topAPIs?.slice(0, 4).map((api, idx) => (
                   <TopAPIItem key={api.name} api={api} rank={idx + 1} maxCalls={maxAPICalls} />
                 ))}
               </div>
               <div className="divide-y divide-neutral-100 dark:divide-neutral-700">
-                {topAPIs.slice(4, 8).map((api, idx) => (
+                {topAPIs?.slice(4, 8).map((api, idx) => (
                   <TopAPIItem key={api.name} api={api} rank={idx + 5} maxCalls={maxAPICalls} />
                 ))}
-              </div>
-            </div>
-          </div>
-
-          {/* Engagement Insights */}
-          <div className="bg-gradient-to-r from-blue-50 to-purple-50 dark:from-blue-900/20 dark:to-purple-900/20 rounded-lg p-6 border border-blue-100 dark:border-blue-800/50">
-            <div className="flex items-start gap-4">
-              <div className="p-2 bg-blue-100 dark:bg-blue-900/50 rounded-lg">
-                <TrendingUp className="h-5 w-5 text-blue-600" />
-              </div>
-              <div>
-                <h3 className="font-semibold text-neutral-900 dark:text-white">Growth Insights</h3>
-                <p className="text-sm text-neutral-600 dark:text-neutral-300 mt-1">
-                  Platform usage is up <span className="font-semibold text-green-600">18.2%</span>{' '}
-                  this month. The <span className="font-semibold">Code Assistant</span> tool saw the
-                  highest growth at <span className="font-semibold text-green-600">156%</span>,
-                  indicating strong demand for AI-powered development tools.
-                </p>
-                <button
-                  onClick={() => navigate(observabilityPath(grafanaUrl))}
-                  className="inline-flex items-center gap-1 mt-3 text-sm text-blue-600 dark:text-blue-400 hover:underline"
-                >
-                  View detailed analytics in Grafana
-                  <ExternalLink className="h-3 w-3" />
-                </button>
               </div>
             </div>
           </div>

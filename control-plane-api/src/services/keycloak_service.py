@@ -36,6 +36,28 @@ def _auto_reconnect(func):
     return wrapper
 
 
+def client_belongs_to_tenant(client: dict, tenant_id: str) -> bool:
+    """Check the tenant attribute of a client, or its name prefix when it has no attribute.
+
+    The prefix alone is ambiguous: "acme-corp-app" also starts with "acme-".
+    """
+    owner = client.get("attributes", {}).get("tenant_id")
+    if isinstance(owner, list):
+        owner = owner[0] if owner else None
+    if owner:
+        return bool(owner == tenant_id)
+    return bool(client.get("clientId", "").startswith(f"{tenant_id}-"))
+
+
+def is_personal_service_account(client: dict) -> bool:
+    """Tell the MCP service account of a user from an application of the tenant.
+
+    Only its owner may manage it, through the service account routes.
+    """
+    kind = client.get("attributes", {}).get("service_account_type")
+    return bool(kind == "mcp" or kind == ["mcp"])
+
+
 class KeycloakService:
     """Service for Keycloak operations"""
 
@@ -202,13 +224,7 @@ class KeycloakService:
         clients = self._admin.get_clients()
 
         if tenant_id:
-            # Filter by client attribute or naming convention
-            clients = [
-                c
-                for c in clients
-                if c.get("attributes", {}).get("tenant_id", [None])[0] == tenant_id
-                or c.get("clientId", "").startswith(f"{tenant_id}-")
-            ]
+            clients = [c for c in clients if client_belongs_to_tenant(c, tenant_id)]
 
         return clients
 

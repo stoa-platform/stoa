@@ -8,7 +8,7 @@
     "business": "Business",
     "apiCatalog": "Catalogue API",
     "tenants": "Tenants",
-    "apis": "APIs",
+    "apis": "API",
     "aiMcp": "IA & MCP",
     "aiTools": "Outils IA",
     "mcpServers": "Serveurs MCP",
@@ -25,7 +25,7 @@
     "drift": "Dérive",
     "metrics": "Métriques",
     "federation": "Fédération",
-    "skills": "Compétences",
+    "skills": "Skills",
     "chatSettings": "Paramètres Chat",
     "insights": "Insights",
     "identity": "Identité",
@@ -33,9 +33,11 @@
     "monitoring": "Supervision",
     "errorSnapshots": "Captures d'erreurs",
     "executions": "Exécutions",
-    "observability": "Observabilité Plateforme",
+    "observability": "Observabilité",
+    "gateways": "Gateways",
+    "gatewaysOverview": "Vue d'ensemble des gateways",
     "gatewayHealth": "Santé Gateway",
-    "liveCalls": "Appels live",
+    "liveCalls": "Appels en direct",
     "securityGuardrails": "Sécurité & garde-fous",
     "logs": "Journaux",
     "governance": "Gouvernance",
@@ -52,9 +54,9 @@
     "proxyOwner": "Propriétaire de proxy",
     "callFlow": "Flux d'appels",
     "apiTraffic": "Trafic API",
-    "toolPermissions": "Permissions des outils",
+    "toolPermissions": "Permissions d'outils",
     "llmCost": "Coûts LLM",
-    "subscriptions": "Abonnements",
+    "subscriptions": "Souscriptions",
     "webhooks": "Webhooks",
     "credentialMappings": "Mappages d'identifiants",
     "contracts": "Contrats",
@@ -165,6 +167,11 @@
     "suspended": "Suspendu",
     "pending": "En attente",
     "blocked": "Bloqué"
+  },
+  "screenNotAvailable": {
+    "title": "Écran non disponible",
+    "description": "Cet écran ne fait pas partie de cette console, ou l'adresse est incorrecte.",
+    "backToDashboard": "Retour au tableau de bord"
   },
   "login": {
     "invitationOnly": "Access is by invitation only. Ask an administrator for access.",
@@ -363,6 +370,9 @@
     "createNewContract": "Créer un nouveau contrat"
   },
   "a11y": {
+    "mainNavigation": "Navigation principale",
+    "openNavigation": "Ouvrir la navigation",
+    "closeNavigation": "Fermer la navigation",
     "skipToMain": "Passer au contenu principal"
   },
   "tokenUsage": {

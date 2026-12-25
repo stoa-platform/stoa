@@ -14,6 +14,7 @@ import type { GatewayDeployment } from '../../types';
 import type { Schemas } from '@stoa/shared/api-types';
 import { SubNav } from '../../components/SubNav';
 import { gatewayTabs } from '../../components/subNavGroups';
+import { errorDetail } from '../../utils/errors';
 
 const PAGE_SIZE = 20;
 const AUTO_REFRESH_INTERVAL = 30_000;
@@ -45,7 +46,7 @@ export function GatewayDeploymentsDashboard() {
 
   const loadData = useCallback(async () => {
     try {
-      const params: Record<string, any> = { page: currentPage, page_size: PAGE_SIZE };
+      const params: Record<string, string | number> = { page: currentPage, page_size: PAGE_SIZE };
       if (statusFilter) params.sync_status = statusFilter;
       if (activeEnvironment) params.environment = activeEnvironment;
 
@@ -69,8 +70,8 @@ export function GatewayDeploymentsDashboard() {
       }
 
       if (deploymentsResult.status === 'rejected' && summaryResult.status === 'rejected') {
-        const reason: any = deploymentsResult.reason;
-        setError(reason?.response?.data?.detail || 'Failed to load deployments');
+        const reason: unknown = deploymentsResult.reason;
+        setError(errorDetail(reason) || 'Failed to load deployments');
       } else {
         setError(null);
       }
@@ -100,8 +101,8 @@ export function GatewayDeploymentsDashboard() {
     try {
       await apiService.forceSyncDeployment(id);
       await loadData();
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Force sync failed');
+    } catch (err) {
+      setError(errorDetail(err) || 'Force sync failed');
     } finally {
       setActionLoading(null);
     }
@@ -122,8 +123,8 @@ export function GatewayDeploymentsDashboard() {
         await apiService.undeployFromGateway(id);
         toast.success(`${apiName || 'API'} undeployed successfully`);
         await loadData();
-      } catch (err: any) {
-        toast.error(err.response?.data?.detail || 'Undeploy failed');
+      } catch (err) {
+        toast.error(errorDetail(err) || 'Undeploy failed');
       } finally {
         setActionLoading(null);
       }

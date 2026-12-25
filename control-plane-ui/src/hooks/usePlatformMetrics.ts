@@ -42,7 +42,7 @@ export function useGatewayModeStats() {
 export function useGatewayInstances() {
   return useQuery<PaginatedGatewayInstances>({
     queryKey: ['gateway-instances-dashboard'],
-    queryFn: () => apiService.getGatewayInstances({ page_size: 20 }),
+    queryFn: () => apiService.getGatewayInstances({ page_size: 100 }),
     refetchInterval: REFRESH_INTERVAL,
     staleTime: 10_000,
   });

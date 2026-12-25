@@ -497,6 +497,7 @@ class TestGatewayInstancesRouter:
         mock_result = self._mock_health_check_response()
 
         with patch("src.routers.gateway_instances.GatewayInstanceService") as MockSvc:
+            MockSvc.return_value.get_by_id = AsyncMock(return_value=MagicMock(tenant_id="acme", visibility=None))
             MockSvc.return_value.health_check = AsyncMock(return_value=mock_result)
 
             with TestClient(app_with_tenant_admin) as client:

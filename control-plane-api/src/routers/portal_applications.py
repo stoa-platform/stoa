@@ -131,14 +131,6 @@ def _app_to_response(
     )
 
 
-_ADMIN_ROLES = {"cpi-admin", "tenant-admin"}
-
-
-def _is_admin(user: User) -> bool:
-    """Check if user has an admin role (cpi-admin or tenant-admin)."""
-    return bool(set(user.roles) & _ADMIN_ROLES)
-
-
 def _check_ownership(app: PortalApplication, user: User) -> None:
     """Raise 403 if user does not own the application (same-tenant admins bypass)."""
     if "cpi-admin" in (user.roles or []):
@@ -160,24 +152,24 @@ async def list_applications(
     db: AsyncSession = Depends(get_db),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100, alias="page_size"),
-    status: str | None = Query(None),
+    status: PortalAppStatus | None = Query(None),
     environment: str | None = Query(None, description="Filter by environment"),
 ):
     """
     List user's applications.
 
-    Returns all applications owned by the current user across all tenants
-    they have access to.
+    Returns the applications owned by the current user, plus those of their
+    tenant for a tenant-admin. A cpi-admin gets all applications.
     """
     repo = PortalApplicationRepository(db)
-    status_filter = PortalAppStatus(status) if status else None
     items, total = await repo.list_by_owner(
         owner_id=user.id,
-        status=status_filter,
+        status=status,
         page=page,
         page_size=page_size,
         environment=environment,
-        is_admin=_is_admin(user),
+        is_admin="cpi-admin" in user.roles,
+        tenant_id=user.tenant_id if "tenant-admin" in user.roles else None,
     )
 
     return ApplicationsListResponse(
@@ -191,13 +183,13 @@ async def list_applications(
 
 @router.get("/{app_id}", response_model=ApplicationResponse)
 async def get_application(
-    app_id: str,
+    app_id: UUID,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Get application by ID."""
     repo = PortalApplicationRepository(db)
-    app = await repo.get_by_id(UUID(app_id))
+    app = await repo.get_by_id(app_id)
     if not app:
         raise HTTPException(status_code=404, detail=f"Application {app_id} not found")
 
@@ -308,14 +300,14 @@ async def create_application(
 
 @router.patch("/{app_id}", response_model=ApplicationResponse)
 async def update_application(
-    app_id: str,
+    app_id: UUID,
     data: ApplicationUpdateRequest,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Update an application."""
     repo = PortalApplicationRepository(db)
-    app = await repo.get_by_id(UUID(app_id))
+    app = await repo.get_by_id(app_id)
     if not app:
         raise HTTPException(status_code=404, detail=f"Application {app_id} not found")
 
@@ -339,13 +331,13 @@ async def update_application(
 
 @router.delete("/{app_id}")
 async def delete_application(
-    app_id: str,
+    app_id: UUID,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Delete an application."""
     repo = PortalApplicationRepository(db)
-    app = await repo.get_by_id(UUID(app_id))
+    app = await repo.get_by_id(app_id)
     if not app:
         raise HTTPException(status_code=404, detail=f"Application {app_id} not found")
 
@@ -367,7 +359,7 @@ async def delete_application(
 
 @router.post("/{app_id}/regenerate-secret", response_model=RegenerateSecretResponse)
 async def regenerate_secret(
-    app_id: str,
+    app_id: UUID,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -378,7 +370,7 @@ async def regenerate_secret(
     Requires Keycloak client to be linked.
     """
     repo = PortalApplicationRepository(db)
-    app = await repo.get_by_id(UUID(app_id))
+    app = await repo.get_by_id(app_id)
     if not app:
         raise HTTPException(status_code=404, detail=f"Application {app_id} not found")
 

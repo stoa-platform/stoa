@@ -423,3 +423,83 @@ func TestRegressionUpdateKeepsTheNameOfTheAPI(t *testing.T) {
 		}
 	}
 }
+
+// TestRegressionUnreadableSpecIsNotSent checks that an update cannot erase the
+// specification of an API: the control plane does not check it on that route.
+func TestRegressionUnreadableSpecIsNotSent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		spec string
+		sent bool
+	}{
+		"openapi 3, YAML": {"openapi: 3.0.3\npaths: {}", true},
+		"swagger 2, JSON": {`{"swagger":"2.0","paths":{}}`, true},
+		"none":            {"", true},
+		"broken YAML":     {"openapi: [", false},
+		"broken JSON":     {`{"openapi":`, false},
+		"not an object":   {"just a text", false},
+		"empty document":  {"---", false},
+		"no version":      {"paths: {}", false},
+		"other version":   {"openapi: 4.0.0", false},
+		"two documents":   {"openapi: 3.0.3\n---\nopenapi: 3.0.3", false},
+		"broken second":   {"openapi: 3.0.3\n---\n[", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			updated := false
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+				updated = updated || r.Method == http.MethodPut
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer srv.Close()
+
+			err := New(testutil.NewTestClientWithURL(srv.URL).WithTenant("acme")).CreateOrUpdate(&types.Resource{
+				Kind: "API", Metadata: types.Metadata{Name: "orders"},
+				Spec: map[string]any{"upstream": map[string]any{"url": "https://backend.example.com"}, "catalog": map[string]any{"openapiSpec": tc.spec}},
+			})
+			if updated != tc.sent || (err == nil) != tc.sent {
+				t.Errorf("updated = %v, want %v: %v", updated, tc.sent, err)
+			}
+		})
+	}
+}
+
+// TestRegressionAnotherAPIWithTheSameIDIsNotUpdated: "Orders!" and "Orders?"
+// both give the identifier "orders".
+func TestRegressionAnotherAPIWithTheSameIDIsNotUpdated(t *testing.T) {
+	for name, tc := range map[string]struct {
+		name, display, existing string
+		updated                 bool
+	}{
+		"same name":             {"Orders!", "", "Orders!", true},
+		"same display name":     {"Orders!", "All orders", "All orders", true},
+		"another name":          {"Orders!", "", "Orders?", false},
+		"name is the id":        {"orders", "New title", "Old title", true},
+		"new display name only": {"Orders!", "New title", "Old title", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			updated := false
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodPost:
+					w.WriteHeader(http.StatusConflict)
+				case http.MethodPut:
+					updated = true
+				default:
+					_ = json.NewEncoder(w).Encode(types.API{ID: "orders", Name: "orders", DisplayName: tc.existing})
+				}
+			}))
+			defer srv.Close()
+
+			err := New(testutil.NewTestClientWithURL(srv.URL).WithTenant("acme")).CreateOrUpdate(&types.Resource{
+				Kind: "API", Metadata: types.Metadata{Name: tc.name},
+				Spec: map[string]any{"upstream": map[string]any{"url": "https://backend.example.com"}, "catalog": map[string]any{"displayName": tc.display}},
+			})
+			if updated != tc.updated || (err == nil) != tc.updated {
+				t.Errorf("updated = %v, want %v: %v", updated, tc.updated, err)
+			}
+		})
+	}
+}

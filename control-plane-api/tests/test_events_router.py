@@ -6,13 +6,16 @@ import pytest
 from fastapi import HTTPException
 from sse_starlette.sse import EventSourceResponse
 
+from src.auth import User
 from src.routers.events import (
     DeploymentResult,
     event_generator,
     receive_deployment_result,
-    stream_global_events,
     stream_events,
+    stream_global_events,
 )
+
+ADMIN = User(id="u1", email="u1@example.com", username="u1", roles=["cpi-admin"])
 
 
 # ── event_generator ──
@@ -155,7 +158,7 @@ class TestReceiveDeploymentResult:
         from src.services.kafka_service import kafka_service
 
         with patch.object(kafka_service, "_producer", None):
-            response = await receive_deployment_result(result)
+            response = await receive_deployment_result(result, ADMIN)
 
         assert response["status"] == "received"
         assert response["api_name"] == "test-api"
@@ -168,7 +171,7 @@ class TestReceiveDeploymentResult:
         mock_producer = MagicMock()
         with patch.object(kafka_service, "_producer", mock_producer):
             with patch.object(kafka_service, "publish", new=AsyncMock()):
-                response = await receive_deployment_result(result)
+                response = await receive_deployment_result(result, ADMIN)
 
         assert response["status"] == "received"
 
@@ -179,7 +182,7 @@ class TestReceiveDeploymentResult:
         mock_producer = MagicMock()
         with patch.object(kafka_service, "_producer", mock_producer):
             with patch.object(kafka_service, "publish", new=AsyncMock(side_effect=Exception("Kafka down"))):
-                response = await receive_deployment_result(result)
+                response = await receive_deployment_result(result, ADMIN)
 
         assert response["status"] == "received"
         assert response["deployment_status"] == "failed"
@@ -197,7 +200,7 @@ class TestReceiveDeploymentResult:
         from src.services.kafka_service import kafka_service
 
         with patch.object(kafka_service, "_producer", None):
-            response = await receive_deployment_result(result)
+            response = await receive_deployment_result(result, ADMIN)
 
         assert response["api_name"] == "api-v2"
         assert response["deployment_status"] == "rollback"

@@ -5,7 +5,7 @@
  * request building, and response viewing.
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useLocation, useParams, useNavigate, Link } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -26,12 +26,8 @@ import {
   SandboxConfirmationModal,
 } from '../../components/testing';
 import type { Environment } from '../../components/testing';
-import {
-  buildRequestUrl,
-  isValidPath,
-  supportsBody,
-  validatePrefill,
-} from '../../components/testing/http';
+import { isValidPath, validatePrefill } from '../../components/testing/http';
+import { sendRequest } from '../../components/testing/sendRequest';
 import type { RequestConfig } from '../../components/testing';
 import type { ResponseData } from '../../components/testing';
 
@@ -109,6 +105,16 @@ export function APITestingSandbox() {
 
   const [response, setResponse] = useState<ResponseData | null>(null);
   const [isRequestLoading, setIsRequestLoading] = useState(false);
+  const activeRequest = useRef<AbortController | null>(null);
+
+  // Abort the running request when leaving the page
+  useEffect(
+    () => () => {
+      activeRequest.current?.abort();
+      activeRequest.current = null;
+    },
+    []
+  );
 
   // Sandbox confirmation for production
   const [showConfirmation, setShowConfirmation] = useState(false);
@@ -130,101 +136,39 @@ export function APITestingSandbox() {
     }
   }, [selectedEnvironment]);
 
-  const executeRequest = async (requestConfig: RequestConfig) => {
+  const executeRequest = async (requestConfig: RequestConfig, confirmed = sessionConfirmed) => {
     if (!selectedEnvironment || !isValidPath(requestConfig.path)) return;
 
     // Check if we need confirmation for production
-    if (requireConfirmation && selectedEnvironment.isProduction && !sessionConfirmed) {
+    if (requireConfirmation && selectedEnvironment.isProduction && !confirmed) {
       setPendingRequest(requestConfig);
       setShowConfirmation(true);
       return;
     }
 
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
     setIsRequestLoading(true);
     setResponse(null);
 
-    const startTime = performance.now();
+    const result = await sendRequest(requestBaseUrl, requestConfig, controller.signal);
+    if (activeRequest.current !== controller) return; // replaced, or page left
+    setResponse(result);
+    setIsRequestLoading(false);
 
-    try {
-      const url = buildRequestUrl(requestBaseUrl + requestConfig.path, requestConfig.queryParams);
-
-      // Build headers
-      const headers: Record<string, string> = {};
-      requestConfig.headers
-        .filter((h) => h.enabled && h.key)
-        .forEach((h) => {
-          headers[h.key] = h.value;
-        });
-
-      // Make the request
-      const fetchResponse = await fetch(url, {
-        method: requestConfig.method,
-        headers,
-        body:
-          supportsBody(requestConfig.method) && requestConfig.body ? requestConfig.body : undefined,
-        credentials: 'include', // Include cookies for auth
-      });
-
-      const endTime = performance.now();
-      const totalTime = endTime - startTime;
-
-      // Parse response headers
-      const responseHeaders: Record<string, string> = {};
-      fetchResponse.headers.forEach((value, key) => {
-        responseHeaders[key] = value;
-      });
-
-      // Parse response body
-      const rawBody = await fetchResponse.text();
-      let body: unknown = rawBody;
-      const contentType = fetchResponse.headers.get('content-type');
-      if (contentType?.includes('application/json')) {
-        try {
-          body = rawBody.trim() ? JSON.parse(rawBody) : null;
-        } catch {
-          body = rawBody;
-        }
-      }
-
-      const responseData: ResponseData = {
-        status: fetchResponse.status,
-        statusText: fetchResponse.statusText,
-        headers: responseHeaders,
-        body,
-        rawBody,
-        timing: {
-          total: totalTime,
-        },
-      };
-
-      setResponse(responseData);
-
-      // Add to history
+    if (result.status) {
       setTestHistory((prev) => [
         {
           id: Date.now().toString(),
           timestamp: new Date(),
           method: requestConfig.method,
-          path: requestConfig.path,
-          status: fetchResponse.status,
-          timing: totalTime,
+          path: requestConfig.path.split(/[?#]/)[0], // a query may hold secrets
+          status: result.status,
+          timing: result.timing.total,
         },
         ...prev.slice(0, 9), // Keep last 10
       ]);
-    } catch (err) {
-      const endTime = performance.now();
-      const totalTime = endTime - startTime;
-
-      setResponse({
-        status: 0,
-        statusText: 'Network Error',
-        headers: {},
-        body: null,
-        timing: { total: totalTime },
-        error: (err as Error).message || 'Failed to make request',
-      });
-    } finally {
-      setIsRequestLoading(false);
     }
   };
 
@@ -234,7 +178,7 @@ export function APITestingSandbox() {
 
     // Execute pending request
     if (pendingRequest) {
-      executeRequest(pendingRequest);
+      executeRequest(pendingRequest, true);
       setPendingRequest(null);
     }
   };
@@ -369,6 +313,15 @@ export function APITestingSandbox() {
               Response
             </h2>
             <ResponseViewer response={response} isLoading={isRequestLoading} />
+            {isRequestLoading && (
+              <button
+                type="button"
+                onClick={() => activeRequest.current?.abort()}
+                className="mt-3 px-4 py-2 border border-neutral-300 dark:border-neutral-600 rounded-lg text-sm font-medium text-neutral-700 dark:text-neutral-300"
+              >
+                Cancel request
+              </button>
+            )}
           </div>
         </div>
 
@@ -466,7 +419,9 @@ export function APITestingSandbox() {
               )}
               <div className="flex justify-between">
                 <dt className="text-neutral-500 dark:text-neutral-400">Endpoints</dt>
-                <dd className="text-neutral-900 dark:text-white">{api.endpoints?.length || 0}</dd>
+                <dd className="text-neutral-900 dark:text-white">
+                  {api.endpoints?.length ?? api.endpointCount ?? '—'}
+                </dd>
               </div>
             </dl>
           </div>

@@ -95,6 +95,10 @@ pub enum ConfigError {
     #[error("tcp_rate_limit_per_ip must be a finite positive f64 when set (got {0})")]
     TcpRateLimitNotFinite(f64),
 
+    /// Below the 5 s validation timeout, a slow answer would already be stale.
+    #[error("STOA_SUBSCRIPTION_CACHE_TTL_SECS must be between 5 and 300, got {0}")]
+    InvalidSubscriptionCacheTtl(u64),
+
     /// The quota reset timer requires a nonzero interval.
     #[error(
         "STOA_QUOTA_SYNC_INTERVAL_SECS must be greater than 0 when quota enforcement is enabled"
@@ -366,6 +370,12 @@ impl Config {
             if !rate.is_finite() || rate <= 0.0 {
                 return Err(ConfigError::TcpRateLimitNotFinite(rate));
             }
+        }
+
+        if !(5..=300).contains(&self.subscription_cache_ttl_secs) {
+            return Err(ConfigError::InvalidSubscriptionCacheTtl(
+                self.subscription_cache_ttl_secs,
+            ));
         }
 
         if self.quota_enforcement_enabled && self.quota_sync_interval_secs == 0 {
@@ -841,6 +851,21 @@ mod tests {
             ));
             Ok(())
         });
+    }
+
+    #[test]
+    fn subscription_cache_ttl_is_bounded() {
+        for (ttl, valid) in [(0, false), (4, false), (5, true), (300, true), (301, false)] {
+            let config = Config {
+                subscription_cache_ttl_secs: ttl,
+                ..Config::default()
+            };
+            let refused = matches!(
+                config.validate(),
+                Err(ConfigError::InvalidSubscriptionCacheTtl(got)) if got == ttl
+            );
+            assert_eq!(refused, !valid, "{ttl}");
+        }
     }
 
     #[test]

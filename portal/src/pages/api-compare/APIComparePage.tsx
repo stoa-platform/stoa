@@ -4,6 +4,7 @@
 
 import { useState } from 'react';
 import { GitCompareArrows, Plus, X, Search } from 'lucide-react';
+import { LoadError } from '../../components/common/LoadError';
 import { useAPIComparison } from '../../hooks/useAPIComparison';
 import { useAuth } from '../../contexts/AuthContext';
 
@@ -11,7 +12,7 @@ export function APIComparePage() {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [inputValue, setInputValue] = useState('');
-  const { data, isLoading, isFetching } = useAPIComparison(selectedIds);
+  const { data, isLoading, isFetching, isError, refetch } = useAPIComparison(selectedIds);
 
   if (authLoading || !isAuthenticated) {
     return null;
@@ -55,7 +56,12 @@ export function APIComparePage() {
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300 rounded-lg border border-primary-200 dark:border-primary-700"
               >
                 {apiNames[id] || id}
-                <button onClick={() => removeApiId(id)} className="hover:text-red-500">
+                <button
+                  type="button"
+                  aria-label={`Remove ${apiNames[id] || id}`}
+                  onClick={() => removeApiId(id)}
+                  className="hover:text-red-500"
+                >
                   <X className="w-3.5 h-3.5" />
                 </button>
               </span>
@@ -94,6 +100,8 @@ export function APIComparePage() {
           <div className="bg-white dark:bg-neutral-800 rounded-xl border border-neutral-200 dark:border-neutral-700 overflow-hidden">
             {isLoading || isFetching ? (
               <div className="p-8 text-center text-muted">Comparing APIs...</div>
+            ) : isError ? (
+              <LoadError message="Could not compare these APIs." onRetry={() => refetch()} />
             ) : fields.length === 0 ? (
               <div className="p-8 text-center text-muted">No comparison data available</div>
             ) : (

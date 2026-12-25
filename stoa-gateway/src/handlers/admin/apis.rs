@@ -52,8 +52,7 @@ pub async fn upsert_api(
         return super::validation::validation_error_response(errors);
     }
 
-    // SSRF pre-check: block private/internal IPs at registration time,
-    // even though trusted_backend bypasses the proxy-time check (CAB-1893).
+    // SSRF pre-check: block private/internal IPs at registration time.
     // Defense-in-depth: validate before storing, not just before proxying.
     if is_blocked_url(&route.backend_url) {
         warn!(
@@ -87,7 +86,7 @@ pub async fn upsert_api(
         aid,
         tid,
     );
-    // Mark admin-registered routes as trusted — SSRF check skipped (CAB-1893)
+    // Admin-registered: the proxy checks the target with the outbound policy.
     let mut route = route;
     route.trusted_backend = true;
     let existed = state.route_registry.upsert(route).is_some();

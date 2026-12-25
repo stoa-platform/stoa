@@ -1,12 +1,33 @@
 #!/bin/sh
-set -e
+set -ef # f: a * in an address is not a file pattern
 
-# 1. Nginx backend proxy config
+# 1. Addresses the page may call, for the Content-Security-Policy: the services of src/config.ts,
+#    and the domain of their default addresses. CSP_CONNECT_SRC adds others.
+if [ -n "$VITE_BASE_DOMAIN" ]; then
+  urls="https://*.$VITE_BASE_DOMAIN"
+else
+  urls=$PORTAL_BUILD_URLS # see the Dockerfile
+fi
+connect_src="'self'"
+for url in $urls $VITE_API_URL $VITE_KEYCLOAK_URL $VITE_MCP_URL $VITE_TEST_GATEWAY_URL \
+  $VITE_ERROR_TRACKING_ENDPOINT $CSP_CONNECT_SRC; do
+  origin=$(printf '%s' "$url" | cut -d/ -f1-3)
+  # Only this strict format may reach the nginx configuration
+  if printf '%s' "$origin" | grep -Eixq 'https?://([*][.])?[a-z0-9_.-]+(:[0-9]+)?'; then
+    connect_src="$connect_src $origin"
+  else
+    echo "Content-Security-Policy: ignored a value that is not http(s)://host[:port]" >&2
+  fi
+done
+
+# 2. Nginx config
+sed "s|connect-src 'self' https: wss:|connect-src $connect_src|" \
+  /etc/nginx/custom-templates/default.conf.template > /tmp/default.conf.template
 envsubst '${API_BACKEND_URL} ${DNS_RESOLVER}' \
-  < /etc/nginx/custom-templates/default.conf.template \
+  < /tmp/default.conf.template \
   > /etc/nginx/conf.d/default.conf
 
-# 2. Runtime config for the SPA — overrides Vite build-time defaults.
+# 3. Runtime config for the SPA — overrides Vite build-time defaults.
 #    Env vars come from K8s deployment.yaml, docker-compose.yml, or k3d configmap.
 #    Empty values are ignored by config.ts (falls back to build-time or hardcoded default).
 # Written to /tmp (not /usr/share/nginx/html) for readOnlyRootFilesystem compatibility.

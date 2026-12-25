@@ -1,6 +1,5 @@
 // @vitest-environment node
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -358,15 +357,19 @@ describe('regression/CAB-3147 portal nginx CSP and security headers', () => {
     }
   });
 
-  it('allows only the inline scripts of index.html, by hash', () => {
-    const html = readFileSync(path.resolve(currentDir, '../../../index.html'), 'utf8');
-    const hashes = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(
-      ([, code]) => `'sha256-${createHash('sha256').update(code).digest('base64')}'`
-    );
+  it('allows no inline script', () => {
     const csp = findHeader(parsed.serverAddHeaders, 'Content-Security-Policy')?.value ?? '';
+    expect(parseCspDirectives(csp).get('script-src')).toEqual(["'self'"]);
+  });
 
-    expect(hashes).toHaveLength(2);
-    expect(parseCspDirectives(csp).get('script-src')).toEqual(["'self'", ...hashes]);
+  it('caches for a year only the files named after their content', () => {
+    const cached = parsed.locations.find(({ body }) => body.includes('expires 1y'))?.pattern ?? '';
+    const pattern = new RegExp(cached.replace('~* ', ''), 'i');
+
+    expect('/assets/index-1VHPSY4r.js').toMatch(pattern);
+    for (const name of readdirSync(path.resolve(currentDir, '../../../public'))) {
+      expect(`/${name}`).not.toMatch(pattern);
+    }
   });
 
   it('turns off unused browser features and hides the nginx version', () => {

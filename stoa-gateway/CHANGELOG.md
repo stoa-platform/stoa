@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.70](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.69...stoa-gateway-v0.9.70) (2026-12-25)
+
+
+### Bug Fixes
+
+* **gateway:** apply announced subscription revocations at once ([6e0b472](https://github.com/stoa-platform/stoa/commit/6e0b4720d004c646deadaf0c9c98e448c72470d6))
+* **gateway:** apply announced subscription revocations at once ([82f003b](https://github.com/stoa-platform/stoa/commit/82f003b803876ef2cf7d1cce4a99bb1f1fc5fa52))
+
 ## [0.9.69](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.68...stoa-gateway-v0.9.69) (2026-12-25)
 
 

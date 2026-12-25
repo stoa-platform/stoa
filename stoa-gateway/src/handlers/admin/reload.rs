@@ -482,6 +482,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_reload_applies_declared_paths() {
+        let mut listed = route_json("listed", "/apis/listed", None);
+        listed["declared_paths"] = serde_json::json!(["/items"]);
+        let mut unlisted = route_json("unlisted", "/apis/unlisted", None);
+        unlisted["declared_paths"] = serde_json::Value::Null;
+        let (_cp, state) = stub_cp(vec![listed, unlisted], None).await;
+
+        assert_eq!(reload_routes_from_cp(&state).await.unwrap(), 2);
+
+        let served = |path: &str| state.route_registry.find_by_path(path).is_some();
+        assert!(served("/apis/listed/items"));
+        assert!(!served("/apis/listed/admin"));
+        assert!(served("/apis/unlisted/admin"));
+    }
+
+    #[tokio::test]
     async fn reload_control_plane_route_wins_over_contract_route_with_same_id() {
         let cp_routes = vec![route_json("shared", "/apis/cp", None)];
         let (_cp, state) = stub_cp(cp_routes, None).await;

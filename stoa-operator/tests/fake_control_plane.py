@@ -113,15 +113,13 @@ class FakeControlPlane:
         if request.method == "POST" and request.url.path == "/v1/admin/deployments":
             body = json.loads(request.content)
             deployment_id = f"{body['api_catalog_id']}@{body['gateway_instance_ids'][0]}"
+            api = next(api for api in self.apis if api["id"] == body["api_catalog_id"])
             # The real API also answers with the same row for the same API and gateway.
-            tenant_id = body["api_catalog_id"].split(".")[0]
-            deployment = {
-                "id": deployment_id,
-                "sync_status": "synced",
-                "desired_state": {"tenant_id": tenant_id},
-            }
-            deployment = self.deployments.setdefault(deployment_id, deployment)
+            deployment = self.deployments.setdefault(deployment_id, {"id": deployment_id})
             deployment["sync_status"] = "synced"  # also one that was being deleted
+            deployment["desired_state"] = {
+                key: api[key] for key in ("tenant_id", "api_name", "version")
+            }
             self.served[self._served_name(deployment_id)] = deployment_id
             return httpx.Response(201, json=[deployment])
         deployment_id = request.url.path.removeprefix("/v1/admin/deployments/").removesuffix(
@@ -137,9 +135,6 @@ class FakeControlPlane:
         deleting = self.deployments[deployment_id]["sync_status"] == "deleting"
         if request.method == "POST" and not deleting:
             self.served[self._served_name(deployment_id)] = deployment_id
-        api, gateway = deployment_id.split("@")
-        deployment = self.deployments[deployment_id]
-        desired = {**deployment.get("desired_state", {}), "api_name": api.rsplit("-", 1)[0]}
-        return httpx.Response(
-            200, json={**deployment, "gateway_instance_id": gateway, "desired_state": desired}
-        )
+        catalog_id, gateway = deployment_id.split("@")
+        ids = {"api_catalog_id": catalog_id, "gateway_instance_id": gateway}
+        return httpx.Response(200, json={**ids, **self.deployments[deployment_id]})

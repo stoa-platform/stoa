@@ -30,7 +30,8 @@ def control_plane(httpx_mock, monkeypatch):
         ("tenant-b", "Payments", "1.0.0"),
     ]:
         fake.add_api(tenant, name, version)
-    fake.deployments[V1_ON_ONE] = {"id": V1_ON_ONE, "sync_status": "synced"}
+    state = {"api_name": "Payments", "version": "1.0.0"}
+    fake.deployments[V1_ON_ONE] = {"id": V1_ON_ONE, "sync_status": "synced", "desired_state": state}
     return fake
 
 
@@ -71,15 +72,15 @@ async def update(old, new, status, uid="b1"):
     await call("update", new, status, uid, old)
 
 
-@pytest.mark.parametrize(
-    ("change", "expected"),
-    [
-        ({"api": ("Refunds", "1.0.0")}, "tenant-a.refunds-1.0.0@id-one"),
-        ({"api": ("Payments", "2.0.0")}, "tenant-a.payments-2.0.0@id-one"),
-        ({"gateway": "two"}, "tenant-a.payments-1.0.0@id-two"),
-        ({"tenant": "tenant-b"}, "tenant-b.payments-1.0.0@id-one"),
-    ],
-)
+MOVES = [
+    ({"api": ("Refunds", "1.0.0")}, "tenant-a.refunds-1.0.0@id-one"),
+    ({"api": ("Payments", "2.0.0")}, "tenant-a.payments-2.0.0@id-one"),
+    ({"gateway": "two"}, "tenant-a.payments-1.0.0@id-two"),
+    ({"tenant": "tenant-b"}, "tenant-b.payments-1.0.0@id-one"),
+]
+
+
+@pytest.mark.parametrize(("change", "expected"), MOVES)
 async def test_regression_changed_reference_moves_the_deployment(control_plane, change, expected):
     status = {"gatewayResourceId": V1_ON_ONE}
     await update(body(**START), body(**{**START, **change}), status)
@@ -300,19 +301,95 @@ async def test_regression_refused_reference_is_tried_again(control_plane):
     assert list(control_plane.deployments) == [expected]
 
 
-async def test_regression_refused_reference_is_tried_again_after_a_restart(control_plane):
+@pytest.mark.parametrize("sync_status", ["synced", "deleting"])
+@pytest.mark.parametrize(("change", "expected"), MOVES)
+async def test_regression_refused_reference_is_tried_again_after_a_restart(
+    control_plane, change, expected, sync_status
+):
+    control_plane.deployments[V1_ON_ONE]["sync_status"] = sync_status
     status = {"gatewayResourceId": V1_ON_ONE, "syncStatus": "error"}
-    await call("resume", body(**{**START, "gateway": "two"}), status)
-    assert list(control_plane.deployments) == ["tenant-a.payments-1.0.0@id-two"]
+    await call("resume", body(**{**START, **change}), status)
+    assert list(control_plane.deployments) == [expected]
+    assert status["gatewayResourceId"] == expected
 
 
-async def test_regression_restart_does_not_cancel_a_removal(control_plane):
-    """An administrator removes the deployment of a binding that is in error."""
-    control_plane.deployments[V1_ON_ONE]["sync_status"] = "deleting"
+async def test_regression_retry_takes_the_configuration_of_the_catalog(control_plane):
+    """Nobody removes the deployment: it is asked for again, because a sync does not update it."""
     status = {"gatewayResourceId": V1_ON_ONE, "syncStatus": "error"}
     await call("resume", body(**START), status)
-    assert control_plane.deployments[V1_ON_ONE]["sync_status"] == "deleting"
+    assert control_plane.deployments[V1_ON_ONE]["desired_state"]["tenant_id"] == "tenant-a"
+
+
+@pytest.mark.parametrize("version", ["1.0.0", None])
+@pytest.mark.parametrize("action", ["resume", "timer", "update"])
+async def test_regression_retry_does_not_cancel_a_removal(control_plane, action, version):
+    """An administrator removes the deployment of a binding in error, with the same references."""
+    control_plane.slow_gateway = True
+    control_plane.apis = [api for api in control_plane.apis if api["version"] == "1.0.0"]
+    control_plane.deployments[V1_ON_ONE]["sync_status"] = "deleting"
+    status = {"gatewayResourceId": V1_ON_ONE, "syncStatus": "error"}
+    if action != "resume":
+        gateway_binding._refused.add("b1")
+    start = {**START, "api": ("Payments", version)}
+    binding = body(**start, policies=[{"name": "limit"}])  # the update changes the policies only
+    await call(action, binding, status, old=body(**start))
     assert (status["gatewayResourceId"], status["syncStatus"]) == (V1_ON_ONE, "deleting")
+    # Another sync would make the API ignore the answer of the gateway to the first request.
+    assert [one for one in control_plane.calls if not one.startswith("GET")] == []
+    control_plane.drop_deleted()
+    await call("timer", binding, status)
+    assert control_plane.deployments == {}
+
+
+@pytest.mark.parametrize("api", [("Payments", "3.0.0"), ("Cards", "1.0.0")])
+async def test_regression_retry_deploys_an_entry_that_changed(control_plane, api):
+    """The same entry takes the asked version or name while somebody removes the former one."""
+    status, later = {"gatewayResourceId": V1_ON_ONE}, body(**{**START, "api": api})
+    with pytest.raises(kopf.PermanentError):
+        await update(body(**START), later, status)
+    control_plane.deployments[V1_ON_ONE]["sync_status"] = "deleting"
+    control_plane.apis[0].update(api_name=api[0], version=api[1])
+    await call("timer", later, status)
+    deployed = control_plane.deployments[V1_ON_ONE]["desired_state"]
+    assert (deployed["api_name"], deployed["version"]) == api
+    assert status["syncStatus"] == "synced"
+
+
+@pytest.mark.parametrize("failure", ["DELETE", "/sync"])
+async def test_regression_move_tried_again_does_not_cancel_a_removal(control_plane, failure):
+    """An administrator removes the new deployment before kopf runs the failed update again."""
+    control_plane.slow_gateway = True
+    status, on_two = {}, "tenant-a.payments-1.0.0@id-two"
+    old, new = body(**START), body(**{**START, "gateway": "two"})
+    await call("create", old, status)
+    control_plane.failures = [failure]
+    with pytest.raises(kopf.TemporaryError):
+        await update(old, new, status)
+    control_plane.deployments[on_two]["sync_status"] = "deleting"
+    await update(old, new, status)
+    assert {one["sync_status"] for one in control_plane.deployments.values()} == {"deleting"}
+    assert (status["gatewayResourceId"], status["syncStatus"]) == (on_two, "deleting")
+    control_plane.drop_deleted()
+    await call("timer", new, status)
+    assert control_plane.deployments == {}
+
+
+@pytest.mark.parametrize("action", ["timer", "resume"])
+async def test_regression_move_back_after_a_removal_without_an_answer(control_plane, action):
+    """The API removes the old deployment, but the answer to this request of a move was lost."""
+    control_plane.slow_gateway = True
+    status = {"gatewayResourceId": V1_ON_ONE}
+    first, second = body(**START), body(**{**START, "gateway": "two"})
+    control_plane.failures = ["DELETE"]
+    with pytest.raises(kopf.TemporaryError):
+        await update(first, second, status)
+    control_plane.deployments[V1_ON_ONE]["sync_status"] = "deleting"
+    if action == "resume":
+        gateway_binding._held.clear()
+        gateway_binding._leaving.clear()
+    await call(action, first, status)  # kopf sees no change: the references are the first ones
+    assert control_plane.deployments[V1_ON_ONE]["sync_status"] == "synced"
+    assert (status["gatewayResourceId"], status["syncStatus"]) == (V1_ON_ONE, "synced")
 
 
 @pytest.mark.parametrize("then", ["other reference", "first reference", "delete"])
@@ -437,7 +514,8 @@ async def test_regression_unknown_tenant_is_not_guessed(control_plane):
     assert list(control_plane.deployments) == [V1_ON_ONE]
 
 
-async def test_regression_missing_deployment_does_not_open_the_other_tenants(control_plane):
+@pytest.mark.parametrize("action", ["update", "resume"])
+async def test_regression_missing_deployment_does_not_open_the_other_tenants(control_plane, action):
     """The deployment is gone, and only another tenant has an API with this name."""
     control_plane.deployments.clear()
     control_plane.apis = [api for api in control_plane.apis if api["tenant_id"] == "tenant-b"]
@@ -446,6 +524,7 @@ async def test_regression_missing_deployment_does_not_open_the_other_tenants(con
         **{**START, "tenant": None, "gateway": "two"}
     )
     with pytest.raises(kopf.PermanentError, match="set the label"):
-        await update(old, new, status)
+        await call(action, new, status, old=old)
+    await call("timer", new, status)  # does not raise
     assert control_plane.deployments == {}
     assert status["syncStatus"] == "error"

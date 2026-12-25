@@ -428,7 +428,9 @@ async def test_gwb_resume_recreates_on_404(mock_cp):
         )
     )
     mock_cp.get_gateway_by_name = AsyncMock(return_value={"id": "gw-1", "name": "kong-prod"})
-    mock_cp.get_catalog_entries = AsyncMock(return_value=[{"id": "cat-1", "api_name": "petstore"}])
+    mock_cp.get_catalog_entries = AsyncMock(
+        return_value=[{"id": "cat-1", "api_name": "petstore", "tenant_id": "acme"}]
+    )
     mock_cp.create_deployment = AsyncMock(return_value=[{"id": "dep-new"}])
     mock_cp.force_sync_deployment = AsyncMock()
 
@@ -440,6 +442,7 @@ async def test_gwb_resume_recreates_on_404(mock_cp):
         name="petstore-kong",
         namespace="stoa-system",
         patch=patch,
+        labels={"gostoa.dev/tenant": "acme"},
     )
     assert patch.status["gatewayResourceId"] == "dep-new"
     assert patch.status["syncStatus"] == "synced"

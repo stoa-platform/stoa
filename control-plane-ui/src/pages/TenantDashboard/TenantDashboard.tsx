@@ -97,7 +97,7 @@ export function TenantDashboard() {
     .map(([tool, calls]) => ({
       name: tool,
       calls,
-      latencyMs: (topToolsLatency[tool] || 0) * 1000,
+      latency: toolLatencyQuery.data ? (topToolsLatency[tool] ?? null) : null,
     }));
   const maxToolCalls = topToolsList[0]?.calls || 1;
 
@@ -204,9 +204,19 @@ export function TenantDashboard() {
               value={rateLimitVal !== null ? formatNumber(rateLimitVal) : '--'}
               icon={Shield}
               colorClass={
-                rateLimitVal !== null && rateLimitVal > 0 ? 'text-orange-600' : 'text-green-600'
+                rateLimitVal === null
+                  ? undefined
+                  : rateLimitVal > 0
+                    ? 'text-orange-600'
+                    : 'text-green-600'
               }
-              subtitle={rateLimitVal === 0 ? 'No throttling' : 'Requests throttled'}
+              subtitle={
+                rateLimitVal === null
+                  ? 'No data'
+                  : rateLimitVal === 0
+                    ? 'No throttling'
+                    : 'Requests throttled'
+              }
             />
           </div>
 
@@ -292,7 +302,9 @@ export function TenantDashboard() {
                             {formatNumber(tool.calls)} calls
                           </span>
                           <span className="text-xs text-muted w-16 text-right">
-                            {Math.round(tool.latencyMs)}ms avg
+                            {tool.latency !== null
+                              ? `${Math.round(tool.latency * 1000)}ms avg`
+                              : '--'}
                           </span>
                         </div>
                       </div>

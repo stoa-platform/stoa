@@ -203,7 +203,7 @@ func TestRegressionKongWithDatabaseReportsRefusedWrites(t *testing.T) {
 					return
 				}
 				if r.URL.Path == "/plugins" {
-					_, _ = w.Write([]byte(`{"data":[{"name":"key-auth","service":{"id":"new"}},{"name":"acl","service":{"id":"new"},"config":{"allow":["stoa-tenant-acme"]}}]}`))
+					_, _ = w.Write([]byte(`{"data":[{"name":"key-auth","service":{"id":"stoa-a"}},{"name":"acl","service":{"id":"stoa-a"},"config":{"allow":["stoa-tenant-acme"]}},{"name":"key-auth","service":{"id":"stoa-b"}},{"name":"acl","service":{"id":"stoa-b"},"config":{"allow":["stoa-tenant-acme"]}}]}`))
 					return
 				}
 				if r.Method == http.MethodGet { // nothing exists yet
@@ -219,7 +219,7 @@ func TestRegressionKongWithDatabaseReportsRefusedWrites(t *testing.T) {
 				if entity.Name == "stoa-a" {
 					w.WriteHeader(tc.status)
 				}
-				_, _ = w.Write([]byte(`{"id":"new","message":"remote-marker"}`))
+				_, _ = fmt.Fprintf(w, `{"id":%q,"message":"remote-marker"}`, entity.Name)
 			}))
 			defer server.Close()
 

@@ -306,6 +306,15 @@ async def test_regression_refused_reference_is_tried_again_after_a_restart(contr
     assert list(control_plane.deployments) == ["tenant-a.payments-1.0.0@id-two"]
 
 
+async def test_regression_restart_does_not_cancel_a_removal(control_plane):
+    """An administrator removes the deployment of a binding that is in error."""
+    control_plane.deployments[V1_ON_ONE]["sync_status"] = "deleting"
+    status = {"gatewayResourceId": V1_ON_ONE, "syncStatus": "error"}
+    await call("resume", body(**START), status)
+    assert control_plane.deployments[V1_ON_ONE]["sync_status"] == "deleting"
+    assert (status["gatewayResourceId"], status["syncStatus"]) == (V1_ON_ONE, "deleting")
+
+
 @pytest.mark.parametrize("then", ["other reference", "first reference", "delete"])
 async def test_regression_interrupted_move_leaves_no_deployment(control_plane, then):
     status = {"gatewayResourceId": V1_ON_ONE}

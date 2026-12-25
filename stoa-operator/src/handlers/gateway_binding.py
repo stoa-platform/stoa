@@ -468,9 +468,9 @@ async def on_gwb_resume(
     try:
         await cp_client.connect()
 
-        if deployment_id and sync_status != "error":
-            # Verify deployment still exists
-            dep = await _find_deployment(deployment_id)
+        dep = await _find_deployment(deployment_id) if deployment_id else {}
+        # A new deployment would cancel a removal that somebody asked for.
+        if deployment_id and (sync_status != "error" or dep.get("sync_status") == "deleting"):
             if dep:
                 patch.status["syncStatus"] = dep.get("sync_status", sync_status)
             else:

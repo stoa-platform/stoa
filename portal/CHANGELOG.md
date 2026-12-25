@@ -1,5 +1,55 @@
 # Changelog
 
+## [1.9.0](https://github.com/stoa-platform/stoa/compare/portal-v1.8.0...portal-v1.9.0) (2026-12-25)
+
+
+### Features
+
+* **portal:** try the MCP tools of an API from its page ([98f4beb](https://github.com/stoa-platform/stoa/commit/98f4bebaf9716c4377b8b6807bf3701962ec761d))
+* **portal:** try the MCP tools of an API from its page ([e8e90c5](https://github.com/stoa-platform/stoa/commit/e8e90c59778ffd14f9f7f4b021089b73c0beec66))
+
+
+### Bug Fixes
+
+* **portal:** allow no inline script in the csp ([cff6c91](https://github.com/stoa-platform/stoa/commit/cff6c919bdf6d9ed582f77f6fb71cefc51111b43))
+* **portal:** bound and validate sandbox requests ([281bd8f](https://github.com/stoa-platform/stoa/commit/281bd8fe6dbace4f972705a14307d71d2d2469f1))
+* **portal:** bound and validate sandbox requests ([38e664b](https://github.com/stoa-platform/stoa/commit/38e664b5a0e02cfc45ffb08d800efcb8bec695e0))
+* **portal:** call the tool invocation route of the gateway ([a64b38e](https://github.com/stoa-platform/stoa/commit/a64b38e48b2886308544f67857d8a7e6b93b59c1))
+* **portal:** drop unsafe-inline scripts from the csp ([8c37449](https://github.com/stoa-platform/stoa/commit/8c374497aaf4631421cbeb3d6bfdb5a1ed166fa2))
+* **portal:** drop unsafe-inline scripts from the csp ([0bee3f6](https://github.com/stoa-platform/stoa/commit/0bee3f6859731d63b522282a2e52d7ab28a309a3))
+* **portal:** enforce schema validation under strict CSP and reset copy state ([7cddc7f](https://github.com/stoa-platform/stoa/commit/7cddc7f9f0c824b2d25af643609cbef13668983c))
+* **portal:** filter unsafe links and expose control states ([2db8e25](https://github.com/stoa-platform/stoa/commit/2db8e251abbf86630ef271398338516efad172f4))
+* **portal:** filter unsafe links and expose control states ([9ff3110](https://github.com/stoa-platform/stoa/commit/9ff31107b22f1ea688b81f687dfca111bcb3abe5))
+* **portal:** harden the config export and the role parsing ([a1cdd37](https://github.com/stoa-platform/stoa/commit/a1cdd371f7f933a0c459d69ca099b9adf84a7ab5))
+* **portal:** harden the config export and the role parsing ([8daba67](https://github.com/stoa-platform/stoa/commit/8daba67d8eccf233664eb818f46e1a26230528f4))
+* **portal:** judge converted form values in any rule order ([42c9656](https://github.com/stoa-platform/stoa/commit/42c965606c2c47197a73f2383615ee00d2480c04))
+* **portal:** keep the access token out of the grafana url ([51303ee](https://github.com/stoa-platform/stoa/commit/51303ee3e32afb9813ac985fb7819b71e4970f1d))
+* **portal:** keep the access token out of the grafana url ([c3eb352](https://github.com/stoa-platform/stoa/commit/c3eb3521b46b3c67f4efd3ff0150521fb8144193))
+* **portal:** limit the page to the services it is configured with ([efba809](https://github.com/stoa-platform/stoa/commit/efba8094392ea466349b87f91474f06aa596f993))
+* **portal:** make sandbox requests cancellable and confirm once ([545f9c1](https://github.com/stoa-platform/stoa/commit/545f9c1a2cc12bc522ea5691e0a113a0b28eeef2))
+* **portal:** make sandbox requests cancellable and confirm once ([c20586b](https://github.com/stoa-platform/stoa/commit/c20586b4dbd3b0c6c941126ab3f19a31728b0d7d))
+* **portal:** make tool trials cancellable and stop faking responses ([73a4a30](https://github.com/stoa-platform/stoa/commit/73a4a307797349691c1a8869bba30b170cd0c16e))
+* **portal:** make tool trials cancellable and stop faking responses ([5f11196](https://github.com/stoa-platform/stoa/commit/5f11196434a21d3fdcd74f36f52fd529da83c66f))
+* **portal:** mask path query, Set-Cookie and subject token input ([a78df40](https://github.com/stoa-platform/stoa/commit/a78df4050c6b991e6b283fccacb63c78da614ff2))
+* **portal:** mask secrets and escape generated commands ([06c8dc2](https://github.com/stoa-platform/stoa/commit/06c8dc20a6978d94bc5cfe1cd800123d525ca0d4))
+* **portal:** mask secrets and escape generated commands ([da8ee7b](https://github.com/stoa-platform/stoa/commit/da8ee7b50e16a534898617d194b0b3938773a89a))
+* **portal:** read every deployment setting at startup ([542bcd8](https://github.com/stoa-platform/stoa/commit/542bcd8cfe2b853487cdd23900820982e5bf5edd))
+* **portal:** read every deployment setting at startup ([88edb69](https://github.com/stoa-platform/stoa/commit/88edb69eea5050ec33f5730e492f0528748988e7))
+* **portal:** refuse API key configs for a gateway without HTTPS ([14dcfae](https://github.com/stoa-platform/stoa/commit/14dcfae55bdf34182ad359a45078f803b697c8b7))
+* **portal:** refuse API key configs for a gateway without HTTPS ([b102aea](https://github.com/stoa-platform/stoa/commit/b102aeaef740f9db7e3789191c22d15ac7b09560))
+* **portal:** report failed loads instead of empty lists ([365fdaa](https://github.com/stoa-platform/stoa/commit/365fdaaf8b23c2eb561d04a1b8ea0cbea73b8eef))
+* **portal:** report failed loads instead of empty lists ([305abc7](https://github.com/stoa-platform/stoa/commit/305abc7d9b398b9ce33880faf2fe2b7ba113e5e7))
+* **portal:** restrict the csp to local scripts and configured services ([f8f909c](https://github.com/stoa-platform/stoa/commit/f8f909c5770bb8acd22cbe4fa5e819ab34e91975))
+* **portal:** run the e2e script with the playwright of e2e ([278dd47](https://github.com/stoa-platform/stoa/commit/278dd47cdaf8e4730ad75070de22b549bc1c1a2a))
+* **portal:** show unavailable metrics instead of made-up zeros ([0f76cef](https://github.com/stoa-platform/stoa/commit/0f76ceffa728159ad23e8f5d43b7e074e73c7eb3))
+* **portal:** show unavailable metrics instead of made-up zeros ([184dad0](https://github.com/stoa-platform/stoa/commit/184dad0fde9a706ea0274c6da1620b23836cc66f))
+* **portal:** stop a tool trial when the tool changes ([5d6976a](https://github.com/stoa-platform/stoa/commit/5d6976ade7eb4434d35eeac047726f6af40424e0))
+* **portal:** stop inventing api dates and endpoint counts ([011a4f1](https://github.com/stoa-platform/stoa/commit/011a4f164bfbdf1d55a59ba4db5512f2ab0c3a94))
+* **portal:** stop inventing api dates and endpoint counts ([32e1847](https://github.com/stoa-platform/stoa/commit/32e18471b4467ee5b19d9571566d16fb4454d040))
+* **portal:** tell missing usage data from an empty one ([e2d1af3](https://github.com/stoa-platform/stoa/commit/e2d1af313679575a9fa5ec04f87366ce7166f63e))
+* **portal:** tell missing usage data from an empty one ([c9d5ac8](https://github.com/stoa-platform/stoa/commit/c9d5ac8d77b3f4ac891a5aa1458f6479440d7f21))
+* **portal:** try only the tools whose tenant and environment are known ([7f92a47](https://github.com/stoa-platform/stoa/commit/7f92a47b6375486ee571528d26c5a1529bdd9ba4))
+
 ## [1.8.0](https://github.com/stoa-platform/stoa/compare/portal-v1.7.0...portal-v1.8.0) (2026-12-22)
 
 

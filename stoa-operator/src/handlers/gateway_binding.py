@@ -136,7 +136,9 @@ async def _deployed_tenant(deployment_id: str) -> str:
     return tenant_id
 
 
-async def _deploy(spec: dict, labels: Mapping[str, str] | None, old_id: str) -> str:
+async def _deploy(
+    spec: dict, labels: Mapping[str, str] | None, old_id: str, retry: bool = False
+) -> str:
     """Deploy the API of a binding on its gateway and return the deployment id.
 
     Without a tenant in the references, a binding stays in the one of its deployment:
@@ -146,13 +148,20 @@ async def _deploy(spec: dict, labels: Mapping[str, str] | None, old_id: str) -> 
     tenant_id = _resolve_tenant(labels, gateway)
     if not tenant_id and old_id:
         tenant_id = await _deployed_tenant(old_id)
+    if not tenant_id and retry:
+        # An apiRef that several tenants had can now match the API of one of them.
+        raise kopf.PermanentError(f"Not tried again without a tenant: set the label {TENANT_LABEL}")
     catalog_id = await _resolve_catalog_id(spec.get("apiRef", {}), tenant_id)
     deployments = await cp_client.create_deployment(catalog_id, [gateway["id"]])
     return deployments[0].get("id", "") if deployments else ""
 
 
-async def _redeploy(spec: dict, labels: Mapping[str, str] | None, uid: str, old_id: str) -> str:
+async def _redeploy(
+    spec: dict, labels: Mapping[str, str] | None, uid: str, old_id: str, retry: bool = False
+) -> str:
     """Move a binding to the deployment of its references and return the deployment id.
+
+    ``retry`` is for an attempt that no change of the binding asked for.
 
     The old deployment goes only after the new one is accepted. A retry is safe:
     the API returns the same deployment for the same API and gateway.
@@ -161,7 +170,7 @@ async def _redeploy(spec: dict, labels: Mapping[str, str] | None, uid: str, old_
         held = _held.setdefault(uid, set())
         if old_id:
             held.add(old_id)
-        new_id = await _deploy(spec, labels, old_id)
+        new_id = await _deploy(spec, labels, old_id, retry)
         if not new_id:
             raise kopf.TemporaryError("Deployment not created", delay=30)
         held.add(new_id)
@@ -176,13 +185,14 @@ async def _route(deployment_id: str) -> tuple | None:
     if deployment_id not in _routes:
         deployment = await _find_deployment(deployment_id)
         desired = deployment.get("desired_state") or {}
-        if not deployment.get("gateway_instance_id") or not desired.get("api_name"):
-            return None
-        _routes[deployment_id] = (
-            deployment["gateway_instance_id"],
+        route = (
+            deployment.get("gateway_instance_id"),
             desired.get("tenant_id"),
-            desired["api_name"],
+            desired.get("api_name"),
         )
+        if not all(route):
+            return None
+        _routes[deployment_id] = route
     return _routes[deployment_id]
 
 
@@ -231,13 +241,19 @@ async def _finish_move(uid: str, deployment_id: str) -> str:
     the gateway confirms, so the timer calls this until then.
     """
     leaving = set(_leaving.get(uid, ()))
-    for previous in leaving:
+    target = await _route(deployment_id) if leaving else None
+    for previous in sorted(leaving):
+        route = _removed.get(previous) or await _route(previous)
+        if target and route and route != target:  # for example on another gateway
+            _removed[previous] = route  # the binding can come back to it
+            continue
         if (await _find_deployment(previous)).get("sync_status") == "deleting":
             return "syncing"
     await cp_client.force_sync_deployment(deployment_id)
     _leaving.setdefault(uid, set()).difference_update(leaving)
     for previous in leaving:
-        _removed.pop(previous, None)
+        if not target or _removed.get(previous) == target:
+            _removed.pop(previous, None)
     return "synced"
 
 
@@ -463,7 +479,7 @@ async def on_gwb_resume(
                 patch.status["syncStatus"] = await _finish_move(uid, new_id)
         else:
             # No deployment yet, or not the one that the binding asks for
-            new_id = await _redeploy(spec, labels, uid, deployment_id)
+            new_id = await _redeploy(spec, labels, uid, deployment_id, retry=True)
             patch.status["gatewayResourceId"] = new_id
             patch.status["syncStatus"] = await _finish_move(uid, new_id)
 
@@ -513,7 +529,7 @@ async def on_gwb_timer(
     try:
         await cp_client.connect()
         if unsettled:
-            new_id = await _redeploy(spec, labels, uid, deployment_id)
+            new_id = await _redeploy(spec, labels, uid, deployment_id, retry=True)
             if not deployment_id:
                 RESOURCES_MANAGED.labels(kind="gwb").inc()
             patch.status["gatewayResourceId"] = deployment_id = new_id

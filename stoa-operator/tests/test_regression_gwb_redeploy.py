@@ -180,6 +180,41 @@ async def test_regression_new_binding_during_the_removal_of_another_version(cont
     assert second["leavingDeployments"] == []
 
 
+async def test_regression_removal_on_another_gateway_does_not_hold_back_a_move(control_plane):
+    """The first gateway never confirms: the next version still gets its route back."""
+    control_plane.slow_gateway = True
+    control_plane.deployments.clear()
+    status, two = {}, {**START, "gateway": "two"}
+    await call("create", body(**START), status)
+    await update(body(**START), body(**two), status)
+    assert status["syncStatus"] == "synced"
+    await update(body(**two), body(**{**two, "api": ("Payments", "2.0.0")}), status)
+    stuck = control_plane.deployments.pop(V1_ON_ONE)
+    control_plane.drop_deleted()
+    control_plane.deployments[V1_ON_ONE] = stuck
+    await call("timer", body(**{**two, "api": ("Payments", "2.0.0")}), status)
+    expected = "tenant-a.payments-2.0.0@id-two"
+    assert control_plane.served["tenant-a.payments@id-two"] == expected
+    assert (status["syncStatus"], status["leavingDeployments"]) == ("synced", [])
+
+
+@pytest.mark.parametrize("action", ["timer", "resume"])
+async def test_regression_ambiguous_reference_is_not_settled_by_a_retry(control_plane, action):
+    """Two tenants have the API, then one: nobody said that the binding is for it."""
+    control_plane.deployments.clear()
+    status, binding = {}, body(**{**START, "tenant": None})
+    with pytest.raises(kopf.PermanentError, match="several APIs"):
+        await call("create", binding, status)
+    control_plane.apis = [api for api in control_plane.apis if api["tenant_id"] == "tenant-b"]
+    if action == "timer":  # does not raise
+        await call("timer", binding, status)
+    else:
+        with pytest.raises(kopf.PermanentError, match="set the label"):
+            await call("resume", binding, status)
+    assert control_plane.deployments == {}
+    assert status["syncStatus"] == "error"
+
+
 async def test_regression_late_removal_after_a_restart(control_plane):
     control_plane.slow_gateway = True
     status = {"gatewayResourceId": V1_ON_ONE}

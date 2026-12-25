@@ -152,7 +152,7 @@ function setupApiMock(options: SetupOptions = {}) {
       });
     }
     if (url.includes('/governance/drift')) {
-      return Promise.resolve({ data: { items: [], total: 0 } });
+      return Promise.resolve({ data: { total_entities: 0, total_drifted: 0, entities: [] } });
     }
     if (url.includes('/scans')) {
       return Promise.resolve({ data: { scans } });

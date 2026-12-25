@@ -742,6 +742,61 @@ class TestGatewayLiteralDriftGuard:
         assert items["valid-gateway"][field] == (None if field == "mode" else "self_register")
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("base_url", "javascript:alert(1)", "must be an http or https URL"),
+        ("base_url", "kong.example.test:8001", "must be an http or https URL"),
+        ("base_url", "", "must be an http or https URL"),
+        ("target_gateway_url", "ftp://kong.example.test", "must be an http or https URL"),
+        ("public_url", "//kong.example.test", "must be an http or https URL"),
+        ("ui_url", "javascript:alert(1)", "must be an http or https URL"),
+        # The answer takes ui_url from this map when the gateway has none.
+        ("endpoints", {"uiUrl": "javascript:alert(1)"}, "uiUrl must be an http or https URL"),
+    ],
+)
+async def test_regression_gateway_with_another_url_scheme_is_refused(
+    field: str, value: object, message: str, persisted_gateway_client: tuple[AsyncClient, AsyncSession]
+) -> None:
+    client, _ = persisted_gateway_client
+    refused = [{"loc": ["body", field], "msg": f"Value error, {message}", "type": "value_error"}]
+    gateway = {
+        "name": "kong",
+        "display_name": "Kong",
+        "gateway_type": "kong",
+        "environment": "test",
+        "base_url": "https://kong.example.test",
+    }
+
+    created = await client.post("/v1/admin/gateways", json={**gateway, field: value})
+    assert (created.status_code, created.json().get("detail")) == (422, refused)
+    assert (await client.get("/v1/admin/gateways")).json()["total"] == 0
+
+    stored = await client.post("/v1/admin/gateways", json=gateway)
+    assert stored.status_code == 201
+    route = f"/v1/admin/gateways/{stored.json()['id']}"
+    updated = await client.put(route, json={field: value})
+    assert (updated.status_code, updated.json().get("detail")) == (422, refused)
+    assert (await client.get(route)).json() == stored.json()
+
+
+async def test_regression_gateway_with_older_urls_can_still_be_read_and_renamed(
+    persisted_gateway_client: tuple[AsyncClient, AsyncSession],
+) -> None:
+    client, session = persisted_gateway_client
+    older = {"base_url": "kong.example.test:8001", "ui_url": "ftp://kong.example.test"}
+    gateway = _drift_gateway(**older)
+    session.add(gateway)
+    await session.commit()
+
+    read = await client.get(f"/v1/admin/gateways/{gateway.id}")
+    assert (read.status_code, {field: read.json()[field] for field in older}) == (200, older)
+
+    renamed = await client.put(f"/v1/admin/gateways/{gateway.id}", json={"display_name": "Renamed"})
+    assert (renamed.status_code, renamed.json()["display_name"]) == (200, "Renamed")
+    assert {field: renamed.json()[field] for field in older} == older
+
+
 @pytest.mark.parametrize("operation", ["health", "import/preview", "import"])
 async def test_regression_cab_2282_gateway_admin_refuses_unavailable_secret_store(
     operation: str,

@@ -23,11 +23,21 @@ from src.schemas.external_mcp_server import (
     TenantMCPServerCreate,
     TenantMCPServerUpdate,
 )
+from src.schemas.gateway import GatewayInstanceCreate, GatewayInstanceUpdate
 from src.schemas.mcp_subscription import MCPServerCreate
+from src.schemas.uac import UacContractSpec, UacEndpointSpec
 
 MESSAGE = "must be an http or https URL"
 SERVER = {"name": "linear", "display_name": "Linear", "base_url": "https://mcp.example.com/sse"}
 CREDENTIALS = {"client_id": "id", "client_secret": "CHANGE_ME"}
+GATEWAY = {
+    "name": "kong",
+    "display_name": "Kong",
+    "gateway_type": "kong",
+    "environment": "dev",
+    "base_url": "https://kong.example.com",
+}
+ENDPOINT = {"path": "/orders", "methods": ["GET"]}
 HTTP = ["https://example.com/openapi.json?v=1#top", "http://localhost:8080", "HTTPS://user@[::1]:8443/"]
 NOT_HTTP = [
     "javascript:alert(1)",
@@ -52,6 +62,22 @@ OPTIONAL_URLS: dict[str, Callable[[str | None], str | None]] = {
     "external-server-update": lambda url: ExternalMCPServerUpdate(icon=url).icon,
     "tenant-server-create": lambda url: TenantMCPServerCreate(**SERVER, icon=url).icon,
     "tenant-server-update": lambda url: TenantMCPServerUpdate(icon=url).icon,
+    "gateway-create-target": lambda url: GatewayInstanceCreate(**GATEWAY, target_gateway_url=url).target_gateway_url,
+    "gateway-create-public": lambda url: GatewayInstanceCreate(**GATEWAY, public_url=url).public_url,
+    "gateway-create-ui": lambda url: GatewayInstanceCreate(**GATEWAY, ui_url=url).ui_url,
+    "gateway-create-map": lambda url: GatewayInstanceCreate(**GATEWAY, endpoints={"uiUrl": url}).endpoints["uiUrl"],
+    "gateway-update-target": lambda url: GatewayInstanceUpdate(target_gateway_url=url).target_gateway_url,
+    "gateway-update-public": lambda url: GatewayInstanceUpdate(public_url=url).public_url,
+    "gateway-update-ui": lambda url: GatewayInstanceUpdate(ui_url=url).ui_url,
+    "gateway-update-map": lambda url: (GatewayInstanceUpdate(endpoints={"uiUrl": url}).endpoints or {})["uiUrl"],
+    "uac-source": lambda url: UacContractSpec(name="orders", tenant_id="acme", source_spec_url=url).source_spec_url,
+}
+
+# The same for the URLs that cannot be left blank.
+REQUIRED_URLS: dict[str, Callable[[str], str | None]] = {
+    "gateway-create": lambda url: GatewayInstanceCreate(**{**GATEWAY, "base_url": url}).base_url,
+    "gateway-update": lambda url: GatewayInstanceUpdate(base_url=url).base_url,
+    "uac-endpoint": lambda url: UacEndpointSpec(**ENDPOINT, backend_url=url).backend_url,
 }
 
 
@@ -67,6 +93,30 @@ def test_regression_optional_url_with_another_scheme_is_refused(field: str, url:
 @pytest.mark.parametrize("field", OPTIONAL_URLS)
 def test_regression_optional_http_url_is_kept_as_sent(field: str, url: str | None) -> None:
     assert OPTIONAL_URLS[field](url) == url
+
+
+@pytest.mark.parametrize("url", NOT_HTTP)
+@pytest.mark.parametrize("field", REQUIRED_URLS)
+def test_regression_required_url_with_another_scheme_is_refused(field: str, url: str) -> None:
+    with pytest.raises(ValidationError, match=MESSAGE):
+        REQUIRED_URLS[field](url)
+
+
+@pytest.mark.parametrize("url", HTTP)
+@pytest.mark.parametrize("field", REQUIRED_URLS)
+def test_regression_required_http_url_is_kept_as_sent(field: str, url: str) -> None:
+    assert REQUIRED_URLS[field](url) == url
+
+
+def test_regression_gateway_update_without_a_base_url_changes_nothing() -> None:
+    assert GatewayInstanceUpdate(base_url=None).base_url is None
+
+
+def test_regression_uac_backend_url_may_only_repeat_the_endpoint_path() -> None:
+    """The OpenAPI import gives the endpoint path when the document names no server."""
+    assert UacEndpointSpec(**ENDPOINT, backend_url="/orders").backend_url == "/orders"
+    with pytest.raises(ValidationError, match=MESSAGE):
+        UacEndpointSpec(**ENDPOINT, backend_url="/admin")
 
 
 def test_regression_token_url_with_another_scheme_is_refused_and_not_repeated() -> None:

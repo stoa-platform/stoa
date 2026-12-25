@@ -25,6 +25,7 @@ from src.services.catalog_api_definition import (
 )
 from src.services.catalog_deployment_reconciler import CatalogDeploymentReconciler
 from src.services.git_provider import GitProvider
+from src.services.mcp_sync_service import synced_documentation_url
 from src.tenant_id import is_valid_new_tenant_id
 
 logger = logging.getLogger(__name__)
@@ -579,7 +580,7 @@ class CatalogSyncService:
             existing.auto_approve_roles = server_data.get("auto_approve_roles", [])
             existing.status = MCPServerStatus.ACTIVE
             existing.version = server_data.get("version", "1.0.0")
-            existing.documentation_url = server_data.get("documentation_url", "")
+            existing.documentation_url = synced_documentation_url(server_name, server_data)
             existing.git_path = server_data.get("git_path", "")
             existing.git_commit_sha = commit_sha
             existing.last_synced_at = now
@@ -607,7 +608,7 @@ class CatalogSyncService:
                 auto_approve_roles=server_data.get("auto_approve_roles", []),
                 status=MCPServerStatus.ACTIVE,
                 version=server_data.get("version", "1.0.0"),
-                documentation_url=server_data.get("documentation_url", ""),
+                documentation_url=synced_documentation_url(server_name, server_data),
                 git_path=server_data.get("git_path", ""),
                 git_commit_sha=commit_sha,
                 last_synced_at=now,

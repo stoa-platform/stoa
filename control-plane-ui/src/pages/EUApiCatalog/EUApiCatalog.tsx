@@ -18,6 +18,7 @@ import { useToastActions } from '@stoa/shared/components/Toast';
 import { EmptyState } from '@stoa/shared/components/EmptyState';
 import { CardSkeleton } from '@stoa/shared/components/Skeleton';
 import type { BackendApiAuthType, CatalogEntry } from '../../types';
+import { isHttpUrl } from '../../utils/navigation';
 
 const statusConfig = {
   verified: {
@@ -284,7 +285,7 @@ function CatalogCard({ entry, onDeploy }: CatalogCardProps) {
           <Rocket className="h-4 w-4" />
           Deploy
         </button>
-        {entry.documentation_url && (
+        {isHttpUrl(entry.documentation_url) && (
           <a
             href={entry.documentation_url}
             target="_blank"

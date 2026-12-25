@@ -7,7 +7,7 @@
  * - /chat/usage/tenant                  → conversation metrics (count, messages, users)
  * - /chat/usage/models                  → model distribution
  */
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { MessageSquare, RefreshCw, BarChart2, Zap, Users, Hash, Bot } from 'lucide-react';
 import {
   BarChart,
@@ -69,7 +69,10 @@ export function ChatUsageDashboard() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const latestRequest = useRef(0);
+
   const fetchData = useCallback(async () => {
+    const requestId = ++latestRequest.current;
     if (!tenantId) return;
     setError(null);
     try {
@@ -79,6 +82,8 @@ export function ChatUsageDashboard() {
         apiService.getChatConversationMetrics(tenantId),
         apiService.getChatModelDistribution(tenantId),
       ]);
+      // A newer request, for another period for example, has replaced this one.
+      if (requestId !== latestRequest.current) return;
       // null means unavailable: an older answer must not pass for the current one.
       setUsage(usageRes.status === 'fulfilled' ? usageRes.value : null);
       setBudget(budgetRes.status === 'fulfilled' ? budgetRes.value : null);
@@ -86,8 +91,10 @@ export function ChatUsageDashboard() {
       setModelDist(modelsRes.status === 'fulfilled' ? modelsRes.value : null);
       if (usageRes.status === 'rejected') setError('Failed to load usage data.');
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (requestId === latestRequest.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [tenantId, days]);
 

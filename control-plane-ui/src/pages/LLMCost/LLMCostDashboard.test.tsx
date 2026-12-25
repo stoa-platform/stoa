@@ -196,7 +196,8 @@ describe('LLMCostDashboard', () => {
       setupApiMock(mockProviders, null);
       renderWithProviders(<LLMCostDashboard />);
       await waitFor(() => {
-        expect(screen.getByText('N/A')).toBeInTheDocument();
+        // Monthly budget, current spend and usage are all unknown without a budget
+        expect(screen.getAllByText('N/A')).toHaveLength(3);
       });
     });
   });

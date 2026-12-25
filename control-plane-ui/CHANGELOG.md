@@ -1,5 +1,53 @@
 # Changelog
 
+## [1.19.0](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.18.0...control-plane-ui-v1.19.0) (2026-12-25)
+
+
+### Features
+
+* **ui:** add a runtime flag for advanced screens ([920620e](https://github.com/stoa-platform/stoa/commit/920620e503aed6c5fb4b4ebf750bfb68b5eee3af))
+* **ui:** add a runtime flag for advanced screens ([5a0bf69](https://github.com/stoa-platform/stoa/commit/5a0bf6984a5b5de8b636f84f18f9262efa723558))
+* **ui:** hide links to screens that are not available ([f504f0c](https://github.com/stoa-platform/stoa/commit/f504f0c557fb9867dccebcb37dbfe54c59b52980))
+* **ui:** hide links to screens that are not available ([b681f97](https://github.com/stoa-platform/stoa/commit/b681f979ccf81b1a08c3904510d53c5feaf0842b))
+* **ui:** match palette actions and navigation state to rights ([4d2a55e](https://github.com/stoa-platform/stoa/commit/4d2a55e21f7d1aee6a5feeadfb51271c400531f8))
+* **ui:** match palette actions and navigation state to rights ([3f666bf](https://github.com/stoa-platform/stoa/commit/3f666bf16b21280166f1f025e220286560fbfcae))
+* **ui:** reduce the console menu to 14 entries and 7 sub-menus ([c28d7a6](https://github.com/stoa-platform/stoa/commit/c28d7a6bcd1a4c96a3c7ca3b808f3f69935dd97b))
+* **ui:** reduce the console menu to 14 entries and 7 sub-menus ([8f7ae41](https://github.com/stoa-platform/stoa/commit/8f7ae4120d78dbf1c6082e8e38881872e2fd0204))
+
+
+### Bug Fixes
+
+* **api:** report top APIs as unavailable when no sample is usable ([d05448f](https://github.com/stoa-platform/stoa/commit/d05448f500a5d601da3019f96538951b35d240ad))
+* **ui:** accept only true or false for the advanced screens flag ([2a1e0c7](https://github.com/stoa-platform/stoa/commit/2a1e0c7def153c9c48aafb5841b1855497d9caee))
+* **ui:** accept only true or false for the advanced screens flag ([d735580](https://github.com/stoa-platform/stoa/commit/d73558010ac8f2c4d994417632e9f9ad76eeda31))
+* **ui:** call the webhook routes that the api serves ([14b40ae](https://github.com/stoa-platform/stoa/commit/14b40ae35baf7ea9c65c80210be0b7c3bca13407))
+* **ui:** call the webhook routes that the api serves ([8e8a8d3](https://github.com/stoa-platform/stoa/commit/8e8a8d349f209e4e50201e4834128767e4bd6ef6))
+* **ui:** keep the console up without any environment ([57b59fb](https://github.com/stoa-platform/stoa/commit/57b59fb1eadb157e733782b7ab2d816b2faa5923))
+* **ui:** keep the console up without any environment ([2b8c28f](https://github.com/stoa-platform/stoa/commit/2b8c28f94ac55264bd6c85bfe14c559082e6d738))
+* **ui:** make the console navigation usable from the keyboard ([cc1fb02](https://github.com/stoa-platform/stoa/commit/cc1fb0205f2973232ecdb5c9f39af6dbd0de9646))
+* **ui:** make the console navigation usable from the keyboard ([c6192ad](https://github.com/stoa-platform/stoa/commit/c6192ad32da0720a204ee87a567660a8a8fff557))
+* **ui:** offer the Expert Mode tab to operators only ([76bb1fe](https://github.com/stoa-platform/stoa/commit/76bb1fea35009453f33a69c3b073fbb850fdca69))
+* **ui:** offer the operator links to operators only ([c32469c](https://github.com/stoa-platform/stoa/commit/c32469c1b3d0af24e1abd6b74325c3c95dc6082f))
+* **ui:** read ai tool usage from the api contract ([c2b1088](https://github.com/stoa-platform/stoa/commit/c2b1088500adf788ce86103a3a54f97aa7e4d8af))
+* **ui:** read ai tool usage from the api contract ([ef0d664](https://github.com/stoa-platform/stoa/commit/ef0d664f371475a307a606a5abb90b0dc0c6835e))
+* **ui:** read my subscriptions from the api contract ([6d70912](https://github.com/stoa-platform/stoa/commit/6d70912517d17634cdd468617a3773cff68cb1c2))
+* **ui:** read my subscriptions from the api contract ([ca586c3](https://github.com/stoa-platform/stoa/commit/ca586c3ab31c66ec0fabd373bea3be876a879641))
+* **ui:** read the platform apdex from prometheus ([d217980](https://github.com/stoa-platform/stoa/commit/d2179805948a229ae98373ef5875970057347d73))
+* **ui:** read the platform apdex from prometheus ([7e0a66e](https://github.com/stoa-platform/stoa/commit/7e0a66eff82c8a9024637a820cee115cda93e0b1))
+* **ui:** remove invented figures from the business page ([175f427](https://github.com/stoa-platform/stoa/commit/175f4276c6ec8003c4f4e3ac949fd3db7ac432e8))
+* **ui:** remove invented figures from the business page ([186b63d](https://github.com/stoa-platform/stoa/commit/186b63d08de1e6949c758990f4f8e691199ed1a8))
+* **ui:** show missing business kpis as unavailable ([3825852](https://github.com/stoa-platform/stoa/commit/3825852106fe8b50ce65134a8f1496d5b7ee70a2))
+* **ui:** show missing business kpis as unavailable ([57d0236](https://github.com/stoa-platform/stoa/commit/57d02367920dbd8709e58a161bf0de2355f18200))
+* **ui:** show missing platform kpis as unavailable ([241d356](https://github.com/stoa-platform/stoa/commit/241d35630d6af3505f2aa7833e305b6fdbf9ebca))
+* **ui:** show missing platform kpis as unavailable ([6e601c8](https://github.com/stoa-platform/stoa/commit/6e601c8ad9ea3163aaf452898362e2a1c025ddae))
+* **ui:** show unavailable API usage as unavailable ([ccc2158](https://github.com/stoa-platform/stoa/commit/ccc2158904db9d7963c643171bc54304fe15b733))
+* **ui:** stop calling the missing usage history route ([d425513](https://github.com/stoa-platform/stoa/commit/d425513077cb6d0092497ac721368272922ca52f))
+* **ui:** stop calling the missing usage history route ([c35b097](https://github.com/stoa-platform/stoa/commit/c35b097eb456af0e026b641a36e655b1fd9e05af))
+* **ui:** stop inventing live call and approval figures ([a519bb4](https://github.com/stoa-platform/stoa/commit/a519bb48b093ed271f42b1192f52ad00572e5e8b))
+* **ui:** stop inventing live call and approval figures ([9b8ad99](https://github.com/stoa-platform/stoa/commit/9b8ad99ff808f56ebfb4f4c90e7058d984a10240))
+* **ui:** stop reporting unknown gateway health as healthy ([5c58bdc](https://github.com/stoa-platform/stoa/commit/5c58bdc50a4ba78501bd2b7cef2c7f6ca845ca47))
+* **ui:** stop reporting unknown gateway health as healthy ([3e43802](https://github.com/stoa-platform/stoa/commit/3e43802054741eec89fb679e6be38b563eec3c6b))
+
 ## [1.18.0](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.17.0...control-plane-ui-v1.18.0) (2026-12-23)
 
 

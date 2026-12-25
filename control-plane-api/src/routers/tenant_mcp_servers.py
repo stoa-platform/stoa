@@ -368,7 +368,7 @@ async def test_tenant_mcp_server_connection(
         except Exception as e:
             logger.warning("Vault unavailable — testing connection without credentials: %s", type(e).__name__)
 
-    mcp_client = get_mcp_client_service()
+    mcp_client = get_mcp_client_service(public_only=True)
     result = await mcp_client.test_connection(
         base_url=server.base_url,
         transport=server.transport.value,
@@ -413,7 +413,7 @@ async def sync_tenant_mcp_server_tools(
         except Exception as e:
             logger.warning("Vault unavailable — syncing tools without credentials: %s", type(e).__name__)
 
-    mcp_client = get_mcp_client_service()
+    mcp_client = get_mcp_client_service(public_only=True)
     try:
         discovered_tools = await mcp_client.list_tools(
             base_url=server.base_url,

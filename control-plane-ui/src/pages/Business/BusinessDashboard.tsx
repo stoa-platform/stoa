@@ -18,6 +18,7 @@ import { PLATFORM_APDEX_QUERY } from '../../services/api/platform';
 import { CardSkeleton } from '@stoa/shared/components/Skeleton';
 import { config } from '../../config';
 import { observabilityPath } from '../../utils/navigation';
+import { errorDetail } from '../../utils/errors';
 
 const AUTO_REFRESH_INTERVAL = 60_000; // 1 minute for business metrics
 
@@ -243,8 +244,8 @@ export function BusinessDashboard() {
 
     try {
       // Each source is independent: a failed one is null and keeps the others.
-      // Prometheus values are read directly, because /v1/business/metrics replaces
-      // a missing Apdex with 0.92 and missing totals with 0.
+      // Prometheus values are read directly, so that they do not depend on the
+      // tenant figures of /v1/business/metrics.
       const [modeStats, tenantMetrics, topAPIsData, apdexScore, totalTokens, totalCalls] =
         await Promise.all([
           orNull(apiService.getGatewayModeStats()),
@@ -266,9 +267,9 @@ export function BusinessDashboard() {
 
       const modes = modeStats?.modes || [];
       if (modes.length > 0) {
-        const total = modes.reduce((sum: number, m: any) => sum + m.total, 0);
+        const total = modes.reduce((sum, m) => sum + m.total, 0);
         setModeAdoption(
-          modes.map((m: any) => ({
+          modes.map((m) => ({
             mode: m.mode,
             displayName:
               m.mode === 'edge-mcp'
@@ -295,8 +296,8 @@ export function BusinessDashboard() {
       );
 
       setError(null);
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Failed to load business metrics');
+    } catch (err) {
+      setError(errorDetail(err) || 'Failed to load business metrics');
     } finally {
       setLoading(false);
     }

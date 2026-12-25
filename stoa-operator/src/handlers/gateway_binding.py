@@ -81,13 +81,25 @@ async def _resolve_catalog_id(api_ref: dict, tenant_id: str | None) -> str:
     # The catalog holds one entry at most for a tenant, a name and a version.
     unique = found and tenant_id and version
     if len(entries) >= CATALOG_ENTRIES_LIMIT and not unique:
-        for api in await cp_client.list_catalog_apis(tenant_id):
-            named = name in (api["id"], api.get("display_name"))
-            if named and matches(api) and api.get("status") in DEPLOYABLE_STATUSES:
-                # Only this route gives the catalog entry id and the exact name.
-                detail = await cp_client.get_api_lifecycle(api["tenant_id"], api["id"])
-                if detail["api_name"] == name:
-                    found.add(detail["catalog_id"])
+        if not tenant_id:
+            # The rest of the catalog can hold an API of another tenant with this name.
+            raise kopf.PermanentError(
+                f"Catalog too large to find apiRef without a tenant: set the label {TENANT_LABEL}"
+            )
+        apis = [
+            api
+            for api in await cp_client.list_catalog_apis(tenant_id)
+            if matches(api) and api.get("status") in DEPLOYABLE_STATUSES
+        ]
+        # The list does not give the exact name, which can differ from the id and from
+        # the display name: these only tell which APIs to read first.
+        apis.sort(key=lambda api: name not in (api["id"], api.get("display_name")))
+        for api in apis:
+            detail = await cp_client.get_api_lifecycle(api["tenant_id"], api["id"])
+            if detail["api_name"] == name:
+                found.add(detail["catalog_id"])
+                if version:
+                    break
 
     if not found:
         raise kopf.PermanentError("API not found in catalog")

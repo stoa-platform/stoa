@@ -5,6 +5,7 @@ package client
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -258,8 +259,8 @@ func (c *Client) DeleteMCPServer(id string) error {
 	return nil
 }
 
-// AddToolToServer registers a tool on an existing MCP server
-func (c *Client) AddToolToServer(serverID string, name string, spec types.ToolSpec) error {
+// ToolPayload is the body that registers a tool on an MCP server.
+func ToolPayload(name string, spec types.ToolSpec) map[string]any {
 	enabled := true
 	if spec.Enabled != nil {
 		enabled = *spec.Enabled
@@ -274,8 +275,12 @@ func (c *Client) AddToolToServer(serverID string, name string, spec types.ToolSp
 	if spec.InputSchema != nil {
 		body["input_schema"] = spec.InputSchema
 	}
+	return body
+}
 
-	resp, err := c.do("POST", fmt.Sprintf("/v1/admin/mcp/servers/%s/tools", serverID), body)
+// AddToolToServer registers a tool on an existing MCP server
+func (c *Client) AddToolToServer(serverID string, name string, spec types.ToolSpec) error {
+	resp, err := c.do("POST", fmt.Sprintf("/v1/admin/mcp/servers/%s/tools", serverID), ToolPayload(name, spec))
 	if err != nil {
 		return err
 	}
@@ -289,9 +294,24 @@ func (c *Client) AddToolToServer(serverID string, name string, spec types.ToolSp
 	return nil
 }
 
-// ListMCPServers lists all registered MCP servers
+// ListMCPServers lists all registered MCP servers, page after page
 func (c *Client) ListMCPServers() (*types.MCPServerListResponse, error) {
-	resp, err := c.do("GET", "/v1/admin/mcp/servers", nil)
+	all := &types.MCPServerListResponse{}
+	for page := 1; ; page++ {
+		result, err := c.listMCPServersPage(page)
+		if err != nil {
+			return nil, err
+		}
+		all.Servers = append(all.Servers, result.Servers...)
+		all.TotalCount = result.TotalCount
+		if len(result.Servers) == 0 || len(all.Servers) >= result.TotalCount {
+			return all, nil
+		}
+	}
+}
+
+func (c *Client) listMCPServersPage(page int) (*types.MCPServerListResponse, error) {
+	resp, err := c.do("GET", fmt.Sprintf("/v1/admin/mcp/servers?page=%d&page_size=100", page), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -310,9 +330,32 @@ func (c *Client) ListMCPServers() (*types.MCPServerListResponse, error) {
 	return &result, nil
 }
 
+// AuthenticatedTenant returns the tenant of the credentials, which the API uses
+// whatever the configured tenant is. It is empty for an account without a tenant.
+func (c *Client) AuthenticatedTenant() (string, error) {
+	resp, err := c.do("GET", "/v1/me", nil)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("failed to read the identity of the caller (%d)", resp.StatusCode)
+	}
+	var me struct {
+		TenantID string `json:"tenant_id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&me); err != nil {
+		return "", fmt.Errorf("failed to decode the identity of the caller: %w", err)
+	}
+	return me.TenantID, nil
+}
+
+// ErrForbidden is returned when the API does not let the caller read a server.
+var ErrForbidden = errors.New("API error")
+
 // ListTools lists tools for a specific MCP server
 func (c *Client) ListTools(serverID string) (*types.MCPToolListResponse, error) {
-	resp, err := c.do("GET", fmt.Sprintf("/v1/admin/mcp/servers/%s", serverID), nil)
+	resp, err := c.do("GET", "/v1/mcp/servers/"+url.PathEscape(serverID), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -320,6 +363,9 @@ func (c *Client) ListTools(serverID string) (*types.MCPToolListResponse, error) 
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode == http.StatusForbidden {
+			return nil, fmt.Errorf("%w (%d): %s", ErrForbidden, resp.StatusCode, string(body))
+		}
 		return nil, fmt.Errorf("API error (%d): %s", resp.StatusCode, string(body))
 	}
 
@@ -334,18 +380,14 @@ func (c *Client) ListTools(serverID string) (*types.MCPToolListResponse, error) 
 	return &types.MCPToolListResponse{Tools: serverResp.Tools}, nil
 }
 
-// CallTool invokes an MCP tool on a specific server
-func (c *Client) CallTool(serverID, toolName string, input json.RawMessage) (*types.MCPToolCallResponse, error) {
-	if input == nil {
+// CallTool invokes an MCP tool. The Control Plane API identifies a tool by its
+// name only: it checks the tenant permissions and forwards to the gateway.
+func (c *Client) CallTool(toolName string, input json.RawMessage) (*types.MCPToolCallResponse, error) {
+	if len(input) == 0 {
 		input = json.RawMessage(`{}`)
 	}
 
-	body := map[string]any{
-		"tool_name": toolName,
-		"input":     json.RawMessage(input),
-	}
-
-	resp, err := c.do("POST", fmt.Sprintf("/v1/admin/mcp/servers/%s/tools/invoke", serverID), body)
+	resp, err := c.do("POST", "/v1/mcp/tools/"+url.PathEscape(toolName)+"/invoke", map[string]any{"arguments": input})
 	if err != nil {
 		return nil, err
 	}
@@ -364,9 +406,10 @@ func (c *Client) CallTool(serverID, toolName string, input json.RawMessage) (*ty
 	return &result, nil
 }
 
-// MCPHealth checks the health of the MCP subsystem
+// MCPHealth checks the health of the MCP subsystem. The Control Plane API has
+// no health route for MCP; it knows the state of the gateways that serve it.
 func (c *Client) MCPHealth() (*types.MCPHealthResponse, error) {
-	resp, err := c.do("GET", "/v1/admin/mcp/servers/health", nil)
+	resp, err := c.do("GET", "/v1/admin/gateways/health-summary", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -377,12 +420,25 @@ func (c *Client) MCPHealth() (*types.MCPHealthResponse, error) {
 		return nil, fmt.Errorf("API error (%d): %s", resp.StatusCode, string(body))
 	}
 
-	var result types.MCPHealthResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	var summary struct {
+		Online int `json:"online"`
+		Total  int `json:"total_gateways"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&summary); err != nil {
 		return nil, fmt.Errorf("failed to decode response: %w", err)
 	}
 
-	return &result, nil
+	health := &types.MCPHealthResponse{Status: "degraded", GatewaysOnline: summary.Online, GatewaysTotal: summary.Total}
+	switch summary.Online {
+	case summary.Total:
+		health.Status = "healthy"
+	case 0:
+		health.Status = "offline"
+	}
+	if summary.Total == 0 {
+		health.Status = "no gateway"
+	}
+	return health, nil
 }
 
 // ListDeployments lists deployments for the current tenant
@@ -772,9 +828,9 @@ func (c *Client) GetGateway(id string) (*types.GatewayInstance, error) {
 	return &result, nil
 }
 
-// GatewayHealth checks the health of a gateway instance
+// GatewayHealth asks the Control Plane to check a gateway instance now
 func (c *Client) GatewayHealth(id string) (*types.GatewayHealthResponse, error) {
-	resp, err := c.do("GET", fmt.Sprintf("/v1/admin/gateways/%s/health", id), nil)
+	resp, err := c.do("POST", fmt.Sprintf("/v1/admin/gateways/%s/health", id), nil)
 	if err != nil {
 		return nil, err
 	}

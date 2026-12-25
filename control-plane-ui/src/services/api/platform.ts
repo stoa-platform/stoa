@@ -62,23 +62,25 @@ export interface ApplicationDiffResponse {
 
 // ── Operations metrics (CAB-Observability) ──────────────────────────────────
 
+/** A null value means that Prometheus has no data. */
 export interface OperationsMetrics {
-  error_rate: number;
-  p95_latency_ms: number;
-  requests_per_minute: number;
-  active_alerts: number;
-  uptime: number;
+  error_rate: number | null;
+  p95_latency_ms: number | null;
+  requests_per_minute: number | null;
+  active_alerts: number | null;
+  uptime: number | null;
 }
 
 // ── Business analytics (CAB-Observability) ──────────────────────────────────
 
+/** A null value means that its source has no data. */
 export interface BusinessMetrics {
-  active_tenants: number;
-  new_tenants_30d: number;
-  tenant_growth: number;
-  apdex_score: number;
-  total_tokens: number;
-  total_calls: number;
+  active_tenants: number | null;
+  new_tenants_30d: number | null;
+  tenant_growth: number | null;
+  apdex_score: number | null;
+  total_tokens: number | null;
+  total_calls: number | null;
 }
 
 export interface TopAPI {
@@ -139,10 +141,7 @@ export const platformClient = {
     return data;
   },
 
-  /**
-   * Read one value from Prometheus. Returns null when it has no data, unlike
-   * /v1/business/metrics, which answers 0.92 or 0 in that case.
-   */
+  /** Read one value from Prometheus. Returns null when it has no data. */
   async getMetricScalar(query: string): Promise<number | null> {
     const { data } = await httpClient.get('/v1/metrics/query', { params: { query } });
     const raw = data?.data?.result?.[0]?.value?.[1];

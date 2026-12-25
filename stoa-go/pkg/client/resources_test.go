@@ -376,8 +376,8 @@ func TestDeletePlan(t *testing.T) {
 
 func TestListWebhooks(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/tenants/test-tenant/webhooks" {
-			t.Errorf("Expected path /v1/tenants/test-tenant/webhooks, got %s", r.URL.Path)
+		if r.URL.Path != "/tenants/test-tenant/webhooks" {
+			t.Errorf("Expected path /tenants/test-tenant/webhooks, got %s", r.URL.Path)
 		}
 
 		resp := types.WebhookListResponse{
@@ -406,8 +406,8 @@ func TestListWebhooks(t *testing.T) {
 
 func TestGetWebhook(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/tenants/test-tenant/webhooks/wh1" {
-			t.Errorf("Expected path /v1/tenants/test-tenant/webhooks/wh1, got %s", r.URL.Path)
+		if r.URL.Path != "/tenants/test-tenant/webhooks/wh1" {
+			t.Errorf("Expected path /tenants/test-tenant/webhooks/wh1, got %s", r.URL.Path)
 		}
 
 		resp := types.Webhook{ID: "wh1", Name: "deploy-hook", URL: "https://hooks.example.com/deploy", Enabled: true}

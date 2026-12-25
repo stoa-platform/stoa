@@ -4,8 +4,6 @@ package apply
 
 import (
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 
@@ -42,6 +40,9 @@ Examples:
 
   # Apply a consumer
   stoactl apply -f consumer.yaml
+
+  # Apply every document of a file, separated by "---"
+  stoactl apply -f onboarding.yaml
 
   # Apply multiple resources from a directory
   stoactl apply -f ./manifests/
@@ -101,47 +102,19 @@ func runApply(cmd *cobra.Command, args []string) error {
 }
 
 func applyFile(c *client.Client, path string) error {
-	data, err := os.ReadFile(path)
+	resources, err := readResources(path)
 	if err != nil {
-		return fmt.Errorf("failed to read %s: %w", path, err)
+		return err
 	}
-
-	var resource types.Resource
-	if err := yaml.Unmarshal(data, &resource); err != nil {
-		return fmt.Errorf("failed to parse %s: %w", path, err)
-	}
-
-	// Validate resource
-	if resource.APIVersion == "" || resource.Kind == "" {
-		return fmt.Errorf("invalid resource in %s: missing apiVersion or kind", path)
-	}
-
-	if resource.Metadata.Name == "" {
-		return fmt.Errorf("invalid resource in %s: missing metadata.name", path)
-	}
-
-	if resource.Kind == "Tenant" {
-		var name any
-		var present bool
-		switch spec := resource.Spec.(type) {
-		case map[string]any:
-			name, present = spec["name"]
-		case map[any]any: // YAML mappings with non-string keys
-			name, present = spec["name"]
-		}
-		if present && name != resource.Metadata.Name {
-			return fmt.Errorf("invalid Tenant in %s: spec.name must be a string matching metadata.name %q", path, resource.Metadata.Name)
+	for _, resource := range resources {
+		if err := applyResource(c, path, resource); err != nil {
+			return err
 		}
 	}
+	return nil
+}
 
-	// Validate apiVersion — accept legacy versions with a deprecation warning
-	if !types.IsAcceptedAPIVersion(resource.APIVersion) {
-		return fmt.Errorf("unsupported apiVersion %q in %s (expected %s)", resource.APIVersion, path, types.CanonicalAPIVersion)
-	}
-	if resource.APIVersion != types.CanonicalAPIVersion {
-		output.Warn("apiVersion %q is deprecated, use %q instead", resource.APIVersion, types.CanonicalAPIVersion)
-	}
-
+func applyResource(c *client.Client, path string, resource types.Resource) error {
 	// Dry run
 	if dryRun {
 		if err := c.ValidateResource(&resource); err != nil {
@@ -152,84 +125,27 @@ func applyFile(c *client.Client, path string) error {
 		return nil
 	}
 
-	// Apply resource based on kind
+	var err error
 	switch resource.Kind {
 	case "API":
-		if err := c.CreateOrUpdateAPI(&resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
-	case "Tenant":
-		if err := applyGeneric(c, "/v1/tenants", resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
-	case "Gateway":
-		if err := applyGeneric(c, "/v1/admin/gateways", resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
-	case "Subscription":
-		if err := applyGeneric(c, "/v1/subscriptions", resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
-	case "Consumer":
-		tenant := tenantFromResource(c, resource)
-		if err := applyGeneric(c, fmt.Sprintf("/v1/consumers/%s", tenant), resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
-	case "Contract":
-		tenant := tenantFromResource(c, resource)
-		if err := applyGeneric(c, fmt.Sprintf("/v1/tenants/%s/contracts", tenant), resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
+		resource.Metadata.Namespace = tenantFromResource(c, resource) // --tenant wins
+		err = c.CreateOrUpdateAPI(&resource)
 	case "MCPServer":
 		spec, _ := resource.Spec.(map[string]any)
 		displayName, _ := spec["displayName"].(string)
 		description, _ := spec["description"].(string)
-		if _, _, err := findOrCreateMCPServer(c, resource.Metadata.Name, displayName, description); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
-	case "ServiceAccount":
-		if err := applyGeneric(c, "/v1/service-accounts", resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
-	case "Plan":
-		tenant := tenantFromResource(c, resource)
-		if err := applyGeneric(c, fmt.Sprintf("/v1/plans/%s", tenant), resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
-	case "Webhook":
-		tenant := tenantFromResource(c, resource)
-		if err := applyGeneric(c, fmt.Sprintf("/v1/tenants/%s/webhooks", tenant), resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
+		_, _, err = findOrCreateMCPServer(c, resource.Metadata.Name, displayName, description)
 	case "Tool":
-		if err := applyTool(c, resource); err != nil {
-			return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
-		}
+		err = applyTool(c, resource)
 	default:
-		return fmt.Errorf("unsupported resource kind: %s (supported: API, Tenant, Gateway, Subscription, Consumer, Contract, MCPServer, ServiceAccount, Plan, Webhook, Tool)", resource.Kind)
+		err = createOrUpdate(c, collectionFor(resource, tenantFromResource(c, resource)), buildApplyBody(resource))
+	}
+	if err != nil {
+		return fmt.Errorf("failed to apply %s/%s: %w", resource.Kind, resource.Metadata.Name, err)
 	}
 
 	output.Success("%s/%s configured", resource.Kind, resource.Metadata.Name)
 	return nil
-}
-
-// applyGeneric sends a POST to the given path with the resource spec merged with metadata.
-// The API endpoint is expected to handle create-or-update semantics.
-func applyGeneric(c *client.Client, path string, resource types.Resource) error {
-	body := buildApplyBody(resource)
-
-	resp, err := c.Do("POST", path, body)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
-		return nil
-	}
-
-	respBody, _ := io.ReadAll(resp.Body)
-	return fmt.Errorf("API error (%d): %s", resp.StatusCode, string(respBody))
 }
 
 // buildApplyBody merges resource metadata.name into the spec map for the API payload.
@@ -299,7 +215,8 @@ func applyTool(c *client.Client, resource types.Resource) error {
 		output.Info("  created MCP server %q (id=%s)", serverName, serverID)
 	}
 
-	return c.AddToolToServer(serverID, resource.Metadata.Name, spec)
+	target := collection{path: "/v1/admin/mcp/servers/" + serverID + "/tools", list: "/v1/mcp/servers/" + serverID, keys: []string{"name"}}
+	return createOrUpdate(c, target, client.ToolPayload(resource.Metadata.Name, spec))
 }
 
 // decodeToolSpec converts a raw resource.Spec (typically map[string]any from YAML)

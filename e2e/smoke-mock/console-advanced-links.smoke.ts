@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { setupMockRoutes, injectMockAuth } from './mock-routes';
+import { setupMockRoutes, injectMockAuth, type Role } from './mock-routes';
 
 /** Links of the gateway overview: the ones to advanced screens follow the runtime flag and the role. */
 
@@ -19,21 +19,7 @@ const METRICS = {
   overall_status: 'healthy',
 };
 
-/** Replace the role of the mock session: the console reads it from the access token. */
-async function signInAs(page: Page, role: string) {
-  await injectMockAuth(page);
-  await page.addInitScript((roleName: string) => {
-    const key = Object.keys(sessionStorage).find((name) => name.startsWith('oidc.user:'));
-    if (!key) throw new Error('injectMockAuth stored no session');
-    const session = JSON.parse(sessionStorage.getItem(key) ?? '{}');
-    const realm_access = { roles: [roleName] };
-    session.profile = { ...session.profile, realm_access };
-    session.access_token = ['e30', btoa(JSON.stringify({ realm_access })), 'unsigned'].join('.');
-    sessionStorage.setItem(key, JSON.stringify(session));
-  }, role);
-}
-
-async function openGateway(page: Page, advancedScreens: boolean, role: string) {
+async function openGateway(page: Page, advancedScreens: boolean, role: Role) {
   await page.route('**/runtime-config.js*', (route) =>
     route.fulfill({
       contentType: 'application/javascript',
@@ -73,7 +59,7 @@ async function openGateway(page: Page, advancedScreens: boolean, role: string) {
       body: `<p>grafana content of ${new URL(route.request().url()).pathname}</p>`,
     }),
   );
-  await signInAs(page, role);
+  await injectMockAuth(page, role);
   await page.goto('/gateway');
   await expect(page.getByRole('button', { name: 'Gateway metrics' })).toBeVisible();
 }

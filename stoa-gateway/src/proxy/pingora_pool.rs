@@ -178,7 +178,8 @@ impl PingoraPool {
                 axum::http::header::HeaderName::from_bytes(name.as_str().as_bytes()),
                 HeaderValue::from_bytes(value.as_bytes()),
             ) {
-                response_headers.insert(n, v);
+                // A header can repeat: replacing it would keep only the last `set-cookie`.
+                response_headers.append(n, v);
             }
         }
 
@@ -189,11 +190,13 @@ impl PingoraPool {
                 Ok(Some(chunk)) => body_parts.push(chunk),
                 Ok(None) => break,
                 Err(e) => {
+                    // Part of the body is missing. Dropping the session closes the
+                    // connection instead of pooling it.
                     error!(
                         error = e.reason_str(),
                         "Pingora: failed to read response body"
                     );
-                    break;
+                    return (StatusCode::BAD_GATEWAY, "Failed to read response").into_response();
                 }
             }
         }
@@ -364,6 +367,44 @@ mod tests {
             assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT, "{sent:?}");
             assert!((25..=30).contains(&waited), "{waited} s, {sent:?}");
         }
+    }
+
+    /// Answer one request with `response`, then close the connection.
+    async fn exchange_once(response: &'static str) -> Response {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let upstream = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert!(stream.read(&mut [0; 1024]).await.unwrap() > 0);
+            stream.write_all(response.as_bytes()).await.unwrap();
+        };
+        let pool = PingoraPool::new();
+        let request = pool.send_request(url, Method::GET, HeaderMap::new(), None);
+        tokio::join!(request, upstream).0
+    }
+
+    /// An upstream that closes halfway through the body must not yield a truncated 200.
+    #[tokio::test]
+    async fn regression_interrupted_response_body_returns_502() {
+        for response in [
+            "HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\nhalf",
+            "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n4\r\nhalf\r\n",
+        ] {
+            let status = exchange_once(response).await.status();
+            assert_eq!(status, StatusCode::BAD_GATEWAY, "{response:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_repeated_response_headers_are_kept() {
+        let response = exchange_once(
+            "HTTP/1.1 200 OK\r\nset-cookie: a=1\r\nset-cookie: b=2\r\ncontent-length: 0\r\n\r\n",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookies: Vec<_> = response.headers().get_all("set-cookie").iter().collect();
+        assert_eq!(cookies, ["a=1", "b=2"]);
     }
 
     #[tokio::test]

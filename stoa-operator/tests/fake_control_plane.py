@@ -39,7 +39,9 @@ class FakeControlPlane:
     def add_gateway(self, name: str, tenant_id: str | None = None) -> None:
         self.gateways.append({"id": f"id-{name}", "name": name, "tenant_id": tenant_id})
 
-    def add_api(self, tenant_id: str, name: str, version: str = "1.0.0", status="ready") -> str:
+    def add_api(
+        self, tenant_id: str, name: str, version: str = "1.0.0", status="ready", display_name=None
+    ) -> str:
         slug = f"{name}-{version}".lower().replace(" ", "-")
         catalog_id = f"{tenant_id}.{slug}"
         self.apis.append(
@@ -47,6 +49,7 @@ class FakeControlPlane:
                 "id": catalog_id,
                 "api_id": slug,
                 "api_name": name,
+                "display_name": display_name or name,
                 "tenant_id": tenant_id,
                 "version": version,
                 "status": status,
@@ -83,7 +86,7 @@ class FakeControlPlane:
         tenant = params.get("tenant_id")
         apis = [api for api in self.apis if tenant in (None, api["tenant_id"])]
         items = [
-            {**api, "id": api["api_id"], "name": api["api_id"], "display_name": api["api_name"]}
+            {**api, "id": api["api_id"], "name": api["api_id"]}
             for api in sorted(apis, key=lambda a: a["api_name"])
         ]
         for item in items:

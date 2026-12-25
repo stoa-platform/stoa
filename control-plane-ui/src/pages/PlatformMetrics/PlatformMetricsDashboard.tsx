@@ -69,7 +69,14 @@ const fmtRequests = (v: number | null) => {
 const fmtScore = (v: number | null) => (v === null ? '--' : `${v.toFixed(1)}/100`);
 const fmtCujStatus = (v: number | null) => (v === null ? '--' : v >= 1 ? 'OK' : 'FAIL');
 
+// An empty answer is not a pending one.
+const emptyChartMessage = ({ loading, error }: { loading: boolean; error: string | null }) =>
+  loading ? 'Loading...' : error ? 'Metrics unavailable' : 'No data';
+
 // PromQL queries
+// A missing series must stay missing, so that the card shows no value. Only what has no series
+// before its first event (5xx, tool calls, adapter operations, open breakers) falls back to 0, once
+// the component that emits it is measured: the Gateway or the Control Plane API.
 const QUERIES = {
   // KPI Row
   totalRequests: (range: string) => `sum(increase(stoa_http_requests_total[${range}]))`,
@@ -80,32 +87,36 @@ const QUERIES = {
   servicesUp: 'count(up == 1)',
   // SLO Row
   availability:
-    '(1 - (sum(increase(stoa_http_requests_total{status=~"5.."}[1h])) + sum(increase(stoa_control_plane_http_requests_total{status_code=~"5.."}[1h])) or vector(0)) / (sum(increase(stoa_http_requests_total[1h])) + sum(increase(stoa_control_plane_http_requests_total[1h])) or vector(1))) * 100',
+    '(1 - ((sum(increase(stoa_http_requests_total{status=~"5.."}[1h])) or vector(0)) + (sum(increase(stoa_control_plane_http_requests_total{status_code=~"5.."}[1h])) or vector(0))) / (sum(increase(stoa_http_requests_total[1h])) + sum(increase(stoa_control_plane_http_requests_total[1h])))) * 100',
   errorBudget:
-    '(1 - ((sum(increase(stoa_http_requests_total{status=~"5.."}[24h])) or vector(0)) / (sum(increase(stoa_http_requests_total[24h])) or vector(1))) / 0.001) * 100',
+    '(1 - ((sum(increase(stoa_http_requests_total{status=~"5.."}[24h])) or vector(0)) / sum(increase(stoa_http_requests_total[24h]))) / 0.001) * 100',
   // MCP & AI Activity
-  mcpSessionsActive: 'sum(stoa_mcp_sessions_active) or vector(0)',
-  mcpToolCallsPerHour: 'sum(increase(stoa_mcp_tools_calls_total[1h])) or vector(0)',
+  mcpSessionsActive: 'sum(stoa_mcp_sessions_active)',
+  mcpToolCallsPerHour:
+    'sum(increase(stoa_mcp_tools_calls_total[1h])) or 0 * sum(increase(stoa_http_requests_total[1h]))',
   mcpToolP95:
-    'histogram_quantile(0.95, sum(rate(stoa_mcp_tool_duration_seconds_bucket[5m])) by (le)) * 1000 or vector(0)',
-  discoveryFailures: 'sum(increase(stoa_tool_discovery_failures_total[1h])) or vector(0)',
+    'histogram_quantile(0.95, sum(rate(stoa_mcp_tool_duration_seconds_bucket[5m])) by (le)) * 1000',
+  discoveryFailures:
+    'sum(increase(stoa_tool_discovery_failures_total[1h])) or 0 * sum(increase(stoa_http_requests_total[1h]))',
   mcpToolCallsTimeseries: 'sum(increase(stoa_mcp_tools_calls_total[5m]))',
   // Gateway Adapters
-  adapterOpsPerHour: 'sum(increase(stoa_adapter_operations_total[1h])) or vector(0)',
+  adapterOpsPerHour:
+    'sum(increase(stoa_adapter_operations_total[1h])) or 0 * sum(increase(stoa_control_plane_http_requests_total[1h]))',
   adapterErrorsPerHour:
-    'sum(increase(stoa_adapter_operations_total{status="error"}[1h])) or vector(0)',
+    'sum(increase(stoa_adapter_operations_total{status="error"}[1h])) or 0 * sum(increase(stoa_control_plane_http_requests_total[1h]))',
   adapterHealthP95:
-    'histogram_quantile(0.95, sum(rate(stoa_adapter_health_check_latency_seconds_bucket[5m])) by (le)) * 1000 or vector(0)',
-  circuitBreakersOpen: 'sum(stoa_circuit_breaker_state == 1) or vector(0)',
+    'histogram_quantile(0.95, sum(rate(stoa_adapter_health_check_latency_seconds_bucket[5m])) by (le)) * 1000',
+  circuitBreakersOpen:
+    'sum(stoa_circuit_breaker_state == 1) or 0 * sum(increase(stoa_http_requests_total[1h]))',
   // Arena Benchmark
-  arenaScore: 'gateway_arena_score{gateway="stoa-k8s"} or vector(0)',
-  enterpriseScore: 'gateway_arena_enterprise_score{gateway="stoa-k8s"} or vector(0)',
-  arenaAvailability: 'gateway_arena_availability{gateway="stoa-k8s"} or vector(0)',
+  arenaScore: 'gateway_arena_score{gateway="stoa-k8s"}',
+  enterpriseScore: 'gateway_arena_enterprise_score{gateway="stoa-k8s"}',
+  arenaAvailability: 'gateway_arena_availability{gateway="stoa-k8s"}',
   // Platform CUJs
-  cujOverallScore: 'platform_verify_overall_score or vector(0)',
-  cujHealthChain: 'platform_verify_cuj_status{cuj="health_chain"} or vector(0)',
-  cujAuthFlow: 'platform_verify_cuj_status{cuj="auth_flow"} or vector(0)',
-  cujMcpDiscovery: 'platform_verify_cuj_status{cuj="mcp_discovery"} or vector(0)',
+  cujOverallScore: 'platform_verify_overall_score',
+  cujHealthChain: 'platform_verify_cuj_status{cuj="health_chain"}',
+  cujAuthFlow: 'platform_verify_cuj_status{cuj="auth_flow"}',
+  cujMcpDiscovery: 'platform_verify_cuj_status{cuj="mcp_discovery"}',
 };
 
 function CujBadge({ query, label }: { query: string; label: string }) {
@@ -349,10 +360,7 @@ export function PlatformMetricsDashboard() {
                   </AreaChart>
                 </ResponsiveContainer>
               ) : (
-                <ChartEmptyState
-                  message={requestRateSeries.error ? 'Metrics unavailable' : 'Loading...'}
-                  height={200}
-                />
+                <ChartEmptyState message={emptyChartMessage(requestRateSeries)} height={200} />
               )}
             </ChartCard>
 
@@ -403,10 +411,7 @@ export function PlatformMetricsDashboard() {
                   </AreaChart>
                 </ResponsiveContainer>
               ) : (
-                <ChartEmptyState
-                  message={errorRateSeries.error ? 'Metrics unavailable' : 'Loading...'}
-                  height={200}
-                />
+                <ChartEmptyState message={emptyChartMessage(errorRateSeries)} height={200} />
               )}
             </ChartCard>
           </div>

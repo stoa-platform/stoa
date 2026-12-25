@@ -8,8 +8,9 @@ from enum import StrEnum
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr, field_validator
 
+from .http_url import optional_http_url
 from .mcp_connector import ConnectorDisplayURL
 
 CONNECTION_TEST_FAILED = "Connector connection test failed."
@@ -70,6 +71,12 @@ class OAuth2Credentials(_ConnectorInput):
     client_secret: SecretStr = Field(..., description="OAuth2 client secret")
     token_url: SecretStr = Field(..., description="OAuth2 token endpoint URL")
     scope: SecretStr | None = Field(None, description="OAuth2 scopes")
+
+    @field_validator("token_url")
+    @classmethod
+    def _check_token_url(cls, token_url: SecretStr) -> SecretStr:
+        optional_http_url(token_url.get_secret_value())
+        return token_url
 
 
 class CredentialsInput(_ConnectorInput):
@@ -136,6 +143,8 @@ class ExternalMCPServerCreate(_ConnectorInput):
     environment: str = Field("dev", max_length=50, description="Target environment (dev/staging/production)")
     gateway_instance_id: UUID | None = Field(None, description="Bound gateway instance for dataplane routing")
 
+    _check_icon = field_validator("icon")(optional_http_url)
+
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
@@ -167,6 +176,8 @@ class ExternalMCPServerUpdate(_ConnectorInput):
     enabled: bool | None = None
     environment: str | None = Field(None, max_length=50, description="Target environment")
     gateway_instance_id: UUID | None = Field(None, description="Bound gateway instance")
+
+    _check_icon = field_validator("icon")(optional_http_url)
 
 
 class ExternalMCPServerResponse(BaseModel):
@@ -256,6 +267,8 @@ class TenantMCPServerCreate(_ConnectorInput):
     environment: str = Field("dev", max_length=50, description="Target environment (dev/staging/production)")
     gateway_instance_id: UUID | None = Field(None, description="Bound gateway instance for dataplane routing")
 
+    _check_icon = field_validator("icon")(optional_http_url)
+
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
@@ -286,6 +299,8 @@ class TenantMCPServerUpdate(_ConnectorInput):
     enabled: bool | None = None
     environment: str | None = Field(None, max_length=50, description="Target environment")
     gateway_instance_id: UUID | None = Field(None, description="Bound gateway instance")
+
+    _check_icon = field_validator("icon")(optional_http_url)
 
 
 class ExternalMCPServerDetailResponse(ExternalMCPServerResponse):

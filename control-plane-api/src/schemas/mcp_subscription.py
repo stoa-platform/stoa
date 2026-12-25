@@ -6,7 +6,9 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .http_url import optional_http_url
 
 # ============== Enums ==============
 
@@ -102,6 +104,8 @@ class MCPServerCreate(BaseModel):
     auto_approve_roles: list[str] | None = None
     version: str | None = Field(None, max_length=50)
     documentation_url: str | None = Field(None, max_length=500)
+
+    _check_url = field_validator("documentation_url")(optional_http_url)
 
     model_config = ConfigDict(
         json_schema_extra={

@@ -134,6 +134,7 @@ class GatewayRouteItem(BaseModel):
     methods: list[str] = []
     spec_hash: str = ""
     openapi_spec: dict | None = None
+    declared_paths: list[str] | None = None
     activated: bool = True
     require_auth: bool = True
     generation: int = 1

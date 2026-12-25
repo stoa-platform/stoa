@@ -15642,6 +15642,20 @@
             "title": "Backend Url",
             "type": "string"
           },
+          "declared_paths": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Declared Paths"
+          },
           "deployment_id": {
             "default": "",
             "title": "Deployment Id",

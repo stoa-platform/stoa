@@ -16134,6 +16134,8 @@ export interface components {
             api_id: string;
             /** Backend Url */
             backend_url: string;
+            /** Declared Paths */
+            declared_paths?: string[] | null;
             /**
              * Deployment Id
              * @default

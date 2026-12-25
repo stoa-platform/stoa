@@ -137,4 +137,9 @@ class FakeControlPlane:
         deleting = self.deployments[deployment_id]["sync_status"] == "deleting"
         if request.method == "POST" and not deleting:
             self.served[self._served_name(deployment_id)] = deployment_id
-        return httpx.Response(200, json=self.deployments[deployment_id])
+        api, gateway = deployment_id.split("@")
+        deployment = self.deployments[deployment_id]
+        desired = {**deployment.get("desired_state", {}), "api_name": api.rsplit("-", 1)[0]}
+        return httpx.Response(
+            200, json={**deployment, "gateway_instance_id": gateway, "desired_state": desired}
+        )

@@ -134,6 +134,52 @@ async def test_regression_late_removal_does_not_stop_the_new_version(control_pla
     assert not status.get("leavingDeployments")
 
 
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("then", ["delete", "move"])
+async def test_regression_removal_by_another_binding(control_plane, then, restart):
+    """Two bindings share a version: one takes the next, then the other leaves the first."""
+    control_plane.slow_gateway = True
+    control_plane.deployments.clear()
+    first, second, apart = {}, {}, {}
+    start, elsewhere = body(**START), body(**{**START, "gateway": "two"})
+    await call("create", start, first, "b1")
+    await call("create", start, second, "b2")
+    await call("create", elsewhere, apart, "b3")
+    await update(start, body(**V2), first, "b1")
+    if restart:
+        for known in (gateway_binding._held, gateway_binding._leaving, gateway_binding._routes):
+            known.clear()
+        await call("resume", body(**V2), first, "b1")
+        await call("resume", start, second, "b2")
+        await call("resume", elsewhere, apart, "b3")
+    if then == "delete":
+        await call("delete", start, second, "b2")
+    else:
+        await update(start, elsewhere, second, "b2")
+    control_plane.drop_deleted()
+    control_plane.calls.clear()
+    await call("timer", body(**V2), first, "b1")
+    await call("timer", elsewhere, apart, "b3")  # another gateway: nothing to send
+    assert control_plane.served["tenant-a.payments@id-one"] == V2_ON_ONE
+    assert [one for one in control_plane.calls if one.startswith("POST")] == [
+        f"POST /v1/admin/deployments/{V2_ON_ONE}/sync"
+    ]
+
+
+async def test_regression_new_binding_during_the_removal_of_another_version(control_plane):
+    control_plane.slow_gateway = True
+    control_plane.deployments.clear()
+    first, second = {}, {}
+    await call("create", body(**START), first, "b1")
+    await call("delete", body(**START), first, "b1")
+    await call("create", body(**V2), second, "b2")
+    assert second["leavingDeployments"] == [V1_ON_ONE]
+    control_plane.drop_deleted()
+    await call("timer", body(**V2), second, "b2")
+    assert control_plane.served == {"tenant-a.payments@id-one": V2_ON_ONE}
+    assert second["leavingDeployments"] == []
+
+
 async def test_regression_late_removal_after_a_restart(control_plane):
     control_plane.slow_gateway = True
     status = {"gatewayResourceId": V1_ON_ONE}

@@ -369,6 +369,7 @@ async def test_gwb_update_skips_non_spec_change(mock_cp):
 async def test_gwb_delete_calls_api(mock_cp):
     mock_cp.connect = AsyncMock()
     mock_cp.close = AsyncMock()
+    mock_cp.get_deployment = AsyncMock(return_value={})
     mock_cp.delete_deployment = AsyncMock()
 
     spec = {"apiRef": {"name": "petstore"}, "gatewayRef": {"name": "kong-prod"}}

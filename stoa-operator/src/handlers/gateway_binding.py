@@ -33,6 +33,10 @@ DEPLOYABLE_STATUSES = ("ready", "published", "active")
 _held: dict[str, set[str]] = {}
 # Deployments that a move deleted, by uid, until the gateway has dropped them.
 _leaving: dict[str, set[str]] = {}
+# What the gateway names after a deployment, by id of the deployment.
+_routes: dict[str, tuple] = {}
+# The same, for the deployments that were deleted and may still be on their gateway.
+_removed: dict[str, tuple] = {}
 # Bindings whose references were refused: the timer tries them again.
 _refused: set[str] = set()
 # One change at a time: the deployment that one binding drops can be the next of another.
@@ -161,18 +165,60 @@ async def _redeploy(spec: dict, labels: Mapping[str, str] | None, uid: str, old_
         if not new_id:
             raise kopf.TemporaryError("Deployment not created", delay=30)
         held.add(new_id)
+        await _wait_for_removals(uid, new_id)
         await _release(uid, keep=new_id)
     _refused.discard(uid)
     return new_id
 
 
+async def _route(deployment_id: str) -> tuple | None:
+    """Gateway, tenant and API name of a deployment, which its other versions share."""
+    if deployment_id not in _routes:
+        deployment = await _find_deployment(deployment_id)
+        desired = deployment.get("desired_state") or {}
+        if not deployment.get("gateway_instance_id") or not desired.get("api_name"):
+            return None
+        _routes[deployment_id] = (
+            deployment["gateway_instance_id"],
+            desired.get("tenant_id"),
+            desired["api_name"],
+        )
+    return _routes[deployment_id]
+
+
+async def _sharing_route(uid: str, deployment_id: str) -> list[str]:
+    """Other bindings with another version of the API of a deployment on its gateway."""
+    route = await _route(deployment_id)
+    others = [(other, set(held)) for other, held in _held.items() if other != uid]
+    return [
+        other for other, held in others if route and route in [await _route(one) for one in held]
+    ]
+
+
+async def _wait_for_removals(uid: str, new_id: str) -> None:
+    """Make a binding wait for the versions of its API that its gateway still removes."""
+    _removed.pop(new_id, None)  # deployed again
+    if _removed and (route := await _route(new_id)):
+        _leaving.setdefault(uid, set()).update(
+            removed for removed, taken in _removed.items() if taken == route
+        )
+
+
 async def _release(uid: str, keep: str = "") -> None:
-    """Delete the other deployments of a binding, except those that another one uses."""
+    """Delete the other deployments of a binding, except those that another one uses.
+
+    The removal can take the route of another version with it, so all the bindings that
+    share this route send their deployment again.
+    """
     for deployment_id in _held[uid] - {keep}:
         others = (held for other, held in _held.items() if other != uid)
         if not any(deployment_id in held for held in others):
+            sharing = await _sharing_route(uid, deployment_id)
             await cp_client.delete_deployment(deployment_id)
-            _leaving.setdefault(uid, set()).add(deployment_id)
+            for affected in (uid, *sharing):
+                _leaving.setdefault(affected, set()).add(deployment_id)
+            if route := _routes.pop(deployment_id, None):
+                _removed[deployment_id] = route
         _held[uid].discard(deployment_id)
     _leaving.get(uid, set()).discard(keep)
 
@@ -190,6 +236,8 @@ async def _finish_move(uid: str, deployment_id: str) -> str:
             return "syncing"
     await cp_client.force_sync_deployment(deployment_id)
     _leaving.setdefault(uid, set()).difference_update(leaving)
+    for previous in leaving:
+        _removed.pop(previous, None)
     return "synced"
 
 

@@ -32,6 +32,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { mcpServersService } from '../../services/mcpServers';
 import { UsageStats } from '../../components/tools/UsageStats';
 import type { MCPServer, MCPServerSubscription } from '../../types';
+import { isSafeForCredentials, UNSAFE_EXPORT_MESSAGE } from '../../utils/credentialUrl';
 import { safeHref } from '../../utils/safeHref';
 
 type CopyTarget = 'key' | 'claude' | 'desktop';
@@ -194,6 +195,13 @@ export function ServerDetailPage() {
       },
     };
   };
+
+  // Both configs send the API key to the gateway
+  const canExport = isSafeForCredentials(config.mcp.baseUrl);
+  const exportConfig = (generate: (apiKey: string) => object) =>
+    canExport && newApiKey ? JSON.stringify(generate(newApiKey), null, 2) : null;
+  const claudeConfig = exportConfig(generateClaudeConfig);
+  const desktopConfig = exportConfig(generateDesktopConfig);
 
   // Get category icon
   const getCategoryIcon = (category: string) => {
@@ -383,6 +391,11 @@ export function ServerDetailPage() {
                 <p className="text-sm text-blue-600 dark:text-blue-400 mt-1">
                   Add this MCP Server to Claude.ai to use the tools directly in your conversations.
                 </p>
+                {!canExport && (
+                  <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-400">
+                    {UNSAFE_EXPORT_MESSAGE}
+                  </p>
+                )}
 
                 {/* Claude.ai Web Config (Recommended) */}
                 <div className="mt-4">
@@ -392,13 +405,9 @@ export function ServerDetailPage() {
                       Claude.ai (Web) - Recommended
                     </span>
                     <button
-                      onClick={() =>
-                        copyToClipboard(
-                          'claude',
-                          JSON.stringify(generateClaudeConfig(newApiKey), null, 2)
-                        )
-                      }
-                      className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-700"
+                      onClick={() => claudeConfig && copyToClipboard('claude', claudeConfig)}
+                      disabled={!claudeConfig}
+                      className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {copyStatus === 'claude' ? (
                         <Check className="h-3 w-3" />
@@ -408,21 +417,25 @@ export function ServerDetailPage() {
                       {copyStatus === 'claude' ? 'Copied!' : 'Copy'}
                     </button>
                   </div>
-                  <pre className="bg-neutral-900 text-green-400 p-4 rounded-lg text-xs overflow-x-auto">
-                    {JSON.stringify(generateClaudeConfig(newApiKey), null, 2)}
-                  </pre>
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-2">
-                    Go to{' '}
-                    <a
-                      href="https://claude.ai/settings/mcp"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-blue-600 hover:underline"
-                    >
-                      claude.ai/settings/mcp
-                    </a>{' '}
-                    and add this configuration.
-                  </p>
+                  {claudeConfig && (
+                    <>
+                      <pre className="bg-neutral-900 text-green-400 p-4 rounded-lg text-xs overflow-x-auto">
+                        {claudeConfig}
+                      </pre>
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-2">
+                        Go to{' '}
+                        <a
+                          href="https://claude.ai/settings/mcp"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-blue-600 hover:underline"
+                        >
+                          claude.ai/settings/mcp
+                        </a>{' '}
+                        and add this configuration.
+                      </p>
+                    </>
+                  )}
                 </div>
 
                 {/* Claude Desktop Config */}
@@ -433,13 +446,9 @@ export function ServerDetailPage() {
                       Claude Desktop App
                     </span>
                     <button
-                      onClick={() =>
-                        copyToClipboard(
-                          'desktop',
-                          JSON.stringify(generateDesktopConfig(newApiKey), null, 2)
-                        )
-                      }
-                      className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-700"
+                      onClick={() => desktopConfig && copyToClipboard('desktop', desktopConfig)}
+                      disabled={!desktopConfig}
+                      className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {copyStatus === 'desktop' ? (
                         <Check className="h-3 w-3" />
@@ -449,16 +458,20 @@ export function ServerDetailPage() {
                       {copyStatus === 'desktop' ? 'Copied!' : 'Copy'}
                     </button>
                   </div>
-                  <pre className="bg-neutral-900 text-green-400 p-4 rounded-lg text-xs overflow-x-auto">
-                    {JSON.stringify(generateDesktopConfig(newApiKey), null, 2)}
-                  </pre>
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-2">
-                    Add to{' '}
-                    <code className="bg-neutral-100 dark:bg-neutral-700 text-neutral-800 dark:text-neutral-100 px-1 rounded">
-                      ~/Library/Application Support/Claude/claude_desktop_config.json
-                    </code>{' '}
-                    (macOS)
-                  </p>
+                  {desktopConfig && (
+                    <>
+                      <pre className="bg-neutral-900 text-green-400 p-4 rounded-lg text-xs overflow-x-auto">
+                        {desktopConfig}
+                      </pre>
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-2">
+                        Add to{' '}
+                        <code className="bg-neutral-100 dark:bg-neutral-700 text-neutral-800 dark:text-neutral-100 px-1 rounded">
+                          ~/Library/Application Support/Claude/claude_desktop_config.json
+                        </code>{' '}
+                        (macOS)
+                      </p>
+                    </>
+                  )}
                 </div>
               </div>
             </div>

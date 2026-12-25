@@ -64,7 +64,7 @@ tests/
 
 | Feature | Crate | Purpose | Build Dep |
 |---------|-------|---------|-----------|
-| `kafka` | rdkafka | Kafka metering | cmake, libsasl2-dev |
+| `kafka` | rdkafka | Kafka metering, announced subscription revocations | cmake, libsasl2-dev |
 | `k8s` | kube, k8s-openapi | K8s CRD watcher | None |
 
 Default features: **none** (lean community build).
@@ -108,7 +108,7 @@ All settings via `STOA_*` env vars or `config.yaml`. See `.env.example` for the 
 Key variables:
 - `STOA_KEYCLOAK_URL` / `STOA_KEYCLOAK_REALM` — Authentication
 - `STOA_CONTROL_PLANE_URL` — Control Plane API for tool sync
-- `STOA_SUBSCRIPTION_CACHE_TTL_SECS` — Longest delay before a revoked subscription or consumer key is refused (default 10, from 5 to 300). Past it, calls are refused while the control plane is unreachable
+- `STOA_SUBSCRIPTION_CACHE_TTL_SECS` — Longest delay before a revoked subscription or consumer key is refused (default 10, from 5 to 300). Past it, calls are refused while the control plane is unreachable. With `STOA_KAFKA_ENABLED=true` and the `kafka` feature, a revocation announced by the control plane applies at once
 - `STOA_GATEWAY_MODE` — Deployment mode (edge-mcp, sidecar, proxy, shadow)
 - `STOA_MCP_AUDIENCE` — Audience required on MCP tokens. No default; the gateway refuses to start in `prod` without it
 - `STOA_MCP_ANONYMOUS_HANDSHAKE` — Answer `initialize` and `ping` without a token (default `false`: they return 401 like every MCP method)

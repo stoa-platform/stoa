@@ -1,8 +1,9 @@
 //! Shared lifetime rules for positive control-plane validations.
 
 use chrono::{DateTime, NaiveDateTime, Utc};
-use moka::Expiry;
+use moka::{policy::EvictionPolicy, sync::Cache, Expiry};
 use serde_json::Value;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 fn timestamp(value: &Value) -> Result<Option<DateTime<Utc>>, &'static str> {
@@ -23,6 +24,7 @@ pub(super) struct Cached<T> {
     // Older control planes omit expires_at even for finite subscriptions.
     // Only explicit null means that there is no subscription deadline.
     pub cacheable: bool,
+    asked_at: Instant,
     expires_at: Option<DateTime<Utc>>,
     deadline: Instant,
 }
@@ -59,6 +61,7 @@ impl<T> Cached<T> {
         Ok(Self {
             value,
             cacheable: response.get("expires_at").is_some(),
+            asked_at: start,
             expires_at,
             deadline: start + ttl,
         })
@@ -72,6 +75,47 @@ impl<T> Cached<T> {
 
     fn live_at(&self, instant: Instant, now: DateTime<Utc>) -> bool {
         instant < self.deadline && self.expires_at.is_none_or(|end| now < end)
+    }
+}
+
+/// Latest subscription revocation announced for each tenant.
+///
+/// An announcement refuses nothing by itself. It rules out the answers asked
+/// before it, so the control plane decides again.
+pub(super) struct Revocations {
+    latest: Cache<String, Instant>,
+    count: AtomicU64,
+}
+
+impl Revocations {
+    /// No answer lives longer than `max_ttl`, so older announcements are useless.
+    pub fn new(max_ttl: Duration) -> Self {
+        Self {
+            latest: Cache::builder()
+                // The default policy may turn down a new tenant when full.
+                .eviction_policy(EvictionPolicy::lru())
+                .max_capacity(10_000)
+                .time_to_live(max_ttl)
+                .build(),
+            count: AtomicU64::new(0),
+        }
+    }
+
+    pub fn announce(&self, tenant_id: &str) {
+        self.latest.insert(tenant_id.to_owned(), Instant::now());
+        self.count.fetch_add(1, Ordering::Release);
+    }
+
+    /// Part of the key of shared lookups, so that a call made after an
+    /// announcement never joins a lookup sent before it.
+    pub fn count(&self) -> u64 {
+        self.count.load(Ordering::Acquire)
+    }
+
+    /// Whether a stored answer is live and newer than the last announcement.
+    pub fn allow<T>(&self, tenant_id: &str, entry: &Cached<T>) -> bool {
+        let newer = |at| entry.asked_at > at;
+        entry.is_live() && self.latest.get(tenant_id).is_none_or(newer)
     }
 }
 

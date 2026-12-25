@@ -4,6 +4,7 @@ import {
   Shield,
   AlertTriangle,
   CheckCircle,
+  MinusCircle,
   XCircle,
   Lock,
   Eye,
@@ -20,6 +21,8 @@ import {
   Timer,
   Activity,
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import type { Schemas } from '@stoa/shared/api-types';
 import { useAuth } from '../../contexts/AuthContext';
 import { apiService } from '../../services/api';
 import { CardSkeleton } from '@stoa/shared/components/Skeleton';
@@ -29,6 +32,7 @@ import { errorDetail } from '../../utils/errors';
 
 const AUTO_REFRESH_INTERVAL = 30_000;
 const ACTIVE_TENANT_KEY = 'stoa-active-tenant';
+const NO_DATA = '—';
 
 type SeverityLevel = 'critical' | 'high' | 'medium' | 'low';
 type SortField = 'severity' | 'category';
@@ -45,20 +49,7 @@ interface SecurityFinding {
   status: 'open' | 'resolved' | 'suppressed';
 }
 
-interface SecurityEvent {
-  event_type: string;
-  count: number;
-  severity: SeverityLevel;
-  last_occurred: string;
-}
-
-interface DriftItem {
-  entity_type: string;
-  entity_id: string;
-  entity_name: string;
-  drift_type: string;
-  detected_at: string;
-}
+type DriftItem = Schemas['EntityDriftDetail']['items'][number] & { entity_type: string };
 
 interface TokenBindingStatus {
   strategy: string;
@@ -120,11 +111,31 @@ function SeverityBadge({ severity }: { severity: SeverityLevel }) {
   );
 }
 
-function computeSecurityScore(
-  findings: SecurityFinding[],
-  events: SecurityEvent[],
-  driftCount: number
-): number {
+/** Color of a count that should be zero. An unknown count (null) has no color. */
+function countColor(count: number | null, limit: number): string | undefined {
+  if (count === null) return undefined;
+  if (count === 0) return 'text-green-600';
+  return count > limit ? 'text-red-600' : 'text-yellow-600';
+}
+
+/** One line of the compliance list. Null: no data says whether the check passes. */
+function ComplianceCheck({ label, pass }: { label: string; pass: boolean | null }) {
+  const { t } = useTranslation();
+  const Icon = pass === null ? MinusCircle : pass ? CheckCircle : XCircle;
+  const color = pass === null ? 'text-muted' : pass ? 'text-green-500' : 'text-red-500';
+  return (
+    <li className="flex items-center gap-2">
+      <Icon className={`h-4 w-4 ${color} flex-shrink-0`} />
+      <span className="text-sm text-neutral-700 dark:text-neutral-300">{label}</span>
+      <span className={pass === null ? 'ml-auto text-xs text-muted' : 'sr-only'}>
+        {pass === null ? t('common.unavailable') : pass ? 'Passed' : 'Failed'}
+      </span>
+    </li>
+  );
+}
+
+/** Score from the findings only: drift and authentication failures are shown next to it. */
+function computeSecurityScore(findings: SecurityFinding[]): number {
   const openFindings = findings.filter((f) => f.status === 'open');
 
   // Scanner findings (trivy, kubescape) get full penalty weight
@@ -151,19 +162,16 @@ function computeSecurityScore(
   score -= Math.min(auditHigh, 10) * 2;
   score -= Math.min(auditMedium, 20) * 1;
 
-  score -= driftCount * 5;
-
-  const authFailures = events.find((e) => e.event_type === 'auth_failure')?.count || 0;
-  if (authFailures > 50) score -= 10;
-  else if (authFailures > 10) score -= 5;
-
   return Math.max(0, Math.min(100, Math.round(score)));
 }
 
 export function SecurityPostureDashboard() {
+  const { t } = useTranslation();
   const { user, isReady, hasPermission } = useAuth();
   const [findings, setFindings] = useState<SecurityFinding[]>([]);
-  const [events, setEvents] = useState<SecurityEvent[]>([]);
+  // Null means unknown: a source that cannot be read is neither a zero nor a passed check.
+  const [authFailures, setAuthFailures] = useState<number | null>(null);
+  const [driftCount, setDriftCount] = useState<number | null>(null);
   const [driftItems, setDriftItems] = useState<DriftItem[]>([]);
   const [tokenBinding, setTokenBinding] = useState<TokenBindingStatus | null>(null);
   const [scans, setScans] = useState<SecurityScan[]>([]);
@@ -230,14 +238,8 @@ export function SecurityPostureDashboard() {
           }>;
           total: number;
         }>(`/v1/security/${tenantId}/findings`),
-        apiService.get<{
-          events: SecurityEvent[];
-          summary: Record<string, number>;
-        }>(`/v1/audit/${tenantId}/security`),
-        apiService.get<{
-          items: DriftItem[];
-          total: number;
-        }>('/v1/admin/governance/drift'),
+        apiService.get<Schemas['SecurityEventsResponse']>(`/v1/audit/${tenantId}/security`),
+        apiService.get<Schemas['DriftReportResponse']>('/v1/admin/governance/drift'),
         apiService.get<TokenBindingStatus>(`/v1/security/${tenantId}/token-binding`),
         apiService.get<{ scans: SecurityScan[] }>(`/v1/security/${tenantId}/scans`),
       ]);
@@ -261,9 +263,18 @@ export function SecurityPostureDashboard() {
     } else {
       console.error('Failed to load security findings');
     }
-    if (securityResult.status === 'fulfilled') setEvents(securityResult.value.data.events);
-    if (driftResult.status === 'fulfilled') setDriftItems(driftResult.value.data.items || []);
-    if (tokenBindingResult.status === 'fulfilled') setTokenBinding(tokenBindingResult.value.data);
+    const events = securityResult.status === 'fulfilled' ? securityResult.value.data : null;
+    setAuthFailures(events?.summary?.auth_failure ?? null);
+    const drift = driftResult.status === 'fulfilled' ? driftResult.value.data : null;
+    setDriftCount(drift?.total_drifted ?? null);
+    setDriftItems(
+      (drift?.entities ?? []).flatMap(({ entity_type, items }) =>
+        items.map((item) => ({ ...item, entity_type }))
+      )
+    );
+    setTokenBinding(
+      tokenBindingResult.status === 'fulfilled' ? tokenBindingResult.value.data : null
+    );
     if (scansResult.status === 'fulfilled') setScans(scansResult.value.data.scans || []);
 
     const allFailed = [
@@ -296,13 +307,13 @@ export function SecurityPostureDashboard() {
     return () => clearInterval(interval);
   }, [isReady, loadData]);
 
-  const securityScore = computeSecurityScore(findings, events, driftItems.length);
+  const unavailable = t('common.unavailable');
+  const securityScore = computeSecurityScore(findings);
   const openFindings = findings.filter((f) => f.status === 'open');
   const criticalCount = openFindings.filter((f) => f.severity === 'critical').length;
   const highCount = openFindings.filter((f) => f.severity === 'high').length;
   const mediumCount = openFindings.filter((f) => f.severity === 'medium').length;
   const lowCount = openFindings.filter((f) => f.severity === 'low').length;
-  const authFailures = events.find((e) => e.event_type === 'auth_failure')?.count || 0;
 
   const filteredFindings =
     filterSeverity === 'all'
@@ -404,29 +415,17 @@ export function SecurityPostureDashboard() {
             />
             <StatCard
               label="Auth Failures (24h)"
-              value={authFailures}
+              value={authFailures ?? NO_DATA}
               icon={Lock}
-              colorClass={
-                authFailures === 0
-                  ? 'text-green-600'
-                  : authFailures > 50
-                    ? 'text-red-600'
-                    : 'text-yellow-600'
-              }
-              subtitle="Failed authentication attempts"
+              colorClass={countColor(authFailures, 50)}
+              subtitle={authFailures === null ? unavailable : 'Failed authentication attempts'}
             />
             <StatCard
               label="Config Drift"
-              value={driftItems.length}
+              value={driftCount ?? NO_DATA}
               icon={AlertTriangle}
-              colorClass={
-                driftItems.length === 0
-                  ? 'text-green-600'
-                  : driftItems.length > 3
-                    ? 'text-red-600'
-                    : 'text-yellow-600'
-              }
-              subtitle="Out-of-sync resources"
+              colorClass={countColor(driftCount, 3)}
+              subtitle={driftCount === null ? unavailable : 'Out-of-sync resources'}
             />
             <StatCard
               label="Compliance"
@@ -500,33 +499,27 @@ export function SecurityPostureDashboard() {
                 <h2 className="text-sm font-semibold text-neutral-700 dark:text-neutral-300 uppercase mb-3">
                   Compliance Checks
                 </h2>
-                <div className="space-y-2">
-                  {[
-                    {
-                      label: 'mTLS enforcement',
-                      pass: tokenBinding?.mtls_enforced ?? criticalCount === 0,
-                    },
-                    {
-                      label: 'DPoP token binding',
-                      pass: tokenBinding?.dpop_enforced ?? false,
-                    },
-                    { label: 'Auth policy active', pass: authFailures < 50 },
-                    { label: 'No config drift', pass: driftItems.length === 0 },
-                    { label: 'Audit logging enabled', pass: true },
-                    { label: 'PII masking active', pass: true },
-                  ].map((check) => (
-                    <div key={check.label} className="flex items-center gap-2">
-                      {check.pass ? (
-                        <CheckCircle className="h-4 w-4 text-green-500 flex-shrink-0" />
-                      ) : (
-                        <XCircle className="h-4 w-4 text-red-500 flex-shrink-0" />
-                      )}
-                      <span className="text-sm text-neutral-700 dark:text-neutral-300">
-                        {check.label}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                <ul className="space-y-2">
+                  <ComplianceCheck
+                    label="mTLS enforcement"
+                    pass={tokenBinding?.mtls_enforced ?? null}
+                  />
+                  <ComplianceCheck
+                    label="DPoP token binding"
+                    pass={tokenBinding?.dpop_enforced ?? null}
+                  />
+                  <ComplianceCheck
+                    label="Auth policy active"
+                    pass={authFailures === null ? null : authFailures < 50}
+                  />
+                  <ComplianceCheck
+                    label="No config drift"
+                    pass={driftCount === null ? null : driftCount === 0}
+                  />
+                  {/* No API reports these two: the page cannot claim that they pass. */}
+                  <ComplianceCheck label="Audit logging enabled" pass={null} />
+                  <ComplianceCheck label="PII masking active" pass={null} />
+                </ul>
               </div>
             </div>
 

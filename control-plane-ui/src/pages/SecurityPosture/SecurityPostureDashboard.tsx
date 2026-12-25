@@ -267,19 +267,20 @@ export function SecurityPostureDashboard() {
 
     if (!mountedRef.current) return;
 
-    if (findingsResult.status === 'fulfilled') {
-      const realFindings: SecurityFinding[] = (findingsResult.value.data.findings || []).map(
-        (f) => ({
-          id: f.id,
-          category: f.scanner,
-          severity: f.severity,
-          title: f.rule_name,
-          description: f.description || 'No description',
-          resource: f.resource_name || tenantId,
-          detected_at: f.created_at,
-          status: f.status === 'resolved' ? ('resolved' as const) : ('open' as const),
-        })
-      );
+    // An answer without a list of findings is unavailable, not empty.
+    const reported =
+      findingsResult.status === 'fulfilled' ? findingsResult.value.data?.findings : null;
+    if (Array.isArray(reported)) {
+      const realFindings: SecurityFinding[] = reported.map((f) => ({
+        id: f.id,
+        category: f.scanner,
+        severity: f.severity,
+        title: f.rule_name,
+        description: f.description || 'No description',
+        resource: f.resource_name || tenantId,
+        detected_at: f.created_at,
+        status: f.status === 'resolved' ? ('resolved' as const) : ('open' as const),
+      }));
       setFindings(realFindings);
     } else {
       setFindings(null);

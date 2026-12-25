@@ -77,6 +77,19 @@ describe('regression/security-posture-findings', () => {
     expect(screen.queryByText('Open port')).toBeNull();
   });
 
+  it.each([
+    ['no findings', { total: 0 }],
+    ['null findings', { findings: null, total: 0 }],
+    ['findings that are not a list', { findings: {}, total: 0 }],
+    ['no content', null],
+  ])('does not read a successful answer with %s as zero', async (_case, answer) => {
+    serve([]);
+    server.use(http.get(`${base}/security/:tenant/findings`, () => HttpResponse.json(answer)));
+    renderWithProviders(<SecurityPostureDashboard />);
+
+    await expectUnavailable();
+  });
+
   it('keeps a real absence of findings as zero', async () => {
     serve([]);
     renderWithProviders(<SecurityPostureDashboard />);

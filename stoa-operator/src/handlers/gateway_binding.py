@@ -161,7 +161,7 @@ async def _redeploy(
 ) -> str:
     """Move a binding to the deployment of its references and return the deployment id.
 
-    ``retry`` is for an attempt that no change of the binding asked for.
+    ``retry`` is for an attempt that no change of the references asked for.
 
     The old deployment goes only after the new one is accepted. A retry is safe:
     the API returns the same deployment for the same API and gateway.
@@ -351,7 +351,8 @@ async def on_gwb_update(
     """Move the deployment when a reference changes, and force its sync."""
     start = time.monotonic()
     deployment_id = status.get("gatewayResourceId", "")
-    moved = _target(old) != _target(new) or _unsettled(uid, deployment_id)
+    new_target = _target(old) != _target(new)
+    moved = new_target or _unsettled(uid, deployment_id)
     if old.get("spec", {}) == new.get("spec", {}) and not moved:
         logger.debug("GWB update skipped")
         return {"message": "GatewayBinding update skipped"}
@@ -365,7 +366,7 @@ async def on_gwb_update(
     try:
         await cp_client.connect()
         if moved:
-            new_id = await _redeploy(spec, labels, uid, deployment_id)
+            new_id = await _redeploy(spec, labels, uid, deployment_id, retry=not new_target)
             if not deployment_id:
                 RESOURCES_MANAGED.labels(kind="gwb").inc()
             deployment_id = new_id

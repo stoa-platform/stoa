@@ -198,7 +198,7 @@ async def test_regression_removal_on_another_gateway_does_not_hold_back_a_move(c
     assert (status["syncStatus"], status["leavingDeployments"]) == ("synced", [])
 
 
-@pytest.mark.parametrize("action", ["timer", "resume"])
+@pytest.mark.parametrize("action", ["timer", "resume", "update"])
 async def test_regression_ambiguous_reference_is_not_settled_by_a_retry(control_plane, action):
     """Two tenants have the API, then one: nobody said that the binding is for it."""
     control_plane.deployments.clear()
@@ -208,9 +208,10 @@ async def test_regression_ambiguous_reference_is_not_settled_by_a_retry(control_
     control_plane.apis = [api for api in control_plane.apis if api["tenant_id"] == "tenant-b"]
     if action == "timer":  # does not raise
         await call("timer", binding, status)
-    else:
+    else:  # the update changes the policies only
+        changed = body(**{**START, "tenant": None}, policies=[{"name": "limit"}])
         with pytest.raises(kopf.PermanentError, match="set the label"):
-            await call("resume", binding, status)
+            await call(action, changed if action == "update" else binding, status, old=binding)
     assert control_plane.deployments == {}
     assert status["syncStatus"] == "error"
 

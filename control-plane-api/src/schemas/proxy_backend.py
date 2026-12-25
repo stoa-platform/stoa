@@ -4,7 +4,9 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .http_url import required_http_url
 
 
 class ProxyBackendAuthTypeEnum(StrEnum):
@@ -38,6 +40,8 @@ class ProxyBackendCreate(BaseModel):
     fallback_direct: bool = False
     timeout_secs: int = Field(30, ge=1, le=300)
 
+    _check_url = field_validator("base_url")(required_http_url)
+
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
@@ -67,6 +71,8 @@ class ProxyBackendUpdate(BaseModel):
     fallback_direct: bool | None = None
     timeout_secs: int | None = Field(None, ge=1, le=300)
     is_active: bool | None = None
+
+    _check_url = field_validator("base_url")(required_http_url)
 
 
 class ProxyBackendResponse(BaseModel):

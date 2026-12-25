@@ -15,6 +15,7 @@ from src.auth import User, get_current_user
 from src.database import get_db
 from src.models.external_mcp_server import ExternalMCPServer, ExternalMCPServerTool
 from src.routers import external_mcp_servers, tenant_mcp_servers
+from src.schemas.backend_api import BackendApiCreate, BackendApiUpdate
 from src.schemas.contract import ContractCreate, ContractUpdate
 from src.schemas.external_mcp_server import (
     ExternalMCPServerCreate,
@@ -25,7 +26,9 @@ from src.schemas.external_mcp_server import (
 )
 from src.schemas.gateway import GatewayInstanceCreate, GatewayInstanceUpdate
 from src.schemas.mcp_subscription import MCPServerCreate
+from src.schemas.proxy_backend import ProxyBackendCreate, ProxyBackendUpdate
 from src.schemas.uac import UacContractSpec, UacEndpointSpec
+from src.schemas.webhook import WebhookCreate, WebhookUpdate
 
 MESSAGE = "must be an http or https URL"
 SERVER = {"name": "linear", "display_name": "Linear", "base_url": "https://mcp.example.com/sse"}
@@ -71,13 +74,23 @@ OPTIONAL_URLS: dict[str, Callable[[str | None], str | None]] = {
     "gateway-update-ui": lambda url: GatewayInstanceUpdate(ui_url=url).ui_url,
     "gateway-update-map": lambda url: (GatewayInstanceUpdate(endpoints={"uiUrl": url}).endpoints or {})["uiUrl"],
     "uac-source": lambda url: UacContractSpec(name="orders", tenant_id="acme", source_spec_url=url).source_spec_url,
+    "backend-api-create-spec": lambda url: BackendApiCreate(
+        name="orders", backend_url=HTTP[0], openapi_spec_url=url
+    ).openapi_spec_url,
+    "backend-api-update-spec": lambda url: BackendApiUpdate(openapi_spec_url=url).openapi_spec_url,
 }
 
 # The same for the URLs that cannot be left blank.
-REQUIRED_URLS: dict[str, Callable[[str], str | None]] = {
+REQUIRED_URLS: dict[str, Callable[[str | None], str | None]] = {
     "gateway-create": lambda url: GatewayInstanceCreate(**{**GATEWAY, "base_url": url}).base_url,
     "gateway-update": lambda url: GatewayInstanceUpdate(base_url=url).base_url,
     "uac-endpoint": lambda url: UacEndpointSpec(**ENDPOINT, backend_url=url).backend_url,
+    "webhook-create": lambda url: WebhookCreate(name="orders", url=url, events=["*"]).url,
+    "webhook-update": lambda url: WebhookUpdate(url=url).url,
+    "proxy-backend-create": lambda url: ProxyBackendCreate(name="orders", base_url=url).base_url,
+    "proxy-backend-update": lambda url: ProxyBackendUpdate(base_url=url).base_url,
+    "backend-api-create": lambda url: BackendApiCreate(name="orders", backend_url=url).backend_url,
+    "backend-api-update": lambda url: BackendApiUpdate(backend_url=url).backend_url,
 }
 
 
@@ -108,8 +121,15 @@ def test_regression_required_http_url_is_kept_as_sent(field: str, url: str) -> N
     assert REQUIRED_URLS[field](url) == url
 
 
-def test_regression_gateway_update_without_a_base_url_changes_nothing() -> None:
-    assert GatewayInstanceUpdate(base_url=None).base_url is None
+@pytest.mark.parametrize("field", REQUIRED_URLS)
+def test_regression_required_url_cannot_be_blank(field: str) -> None:
+    with pytest.raises(ValidationError):
+        REQUIRED_URLS[field]("")
+
+
+@pytest.mark.parametrize("field", ["gateway-update", "webhook-update", "proxy-backend-update", "backend-api-update"])
+def test_regression_update_may_leave_out_a_required_url(field: str) -> None:
+    assert REQUIRED_URLS[field](None) is None
 
 
 def test_regression_uac_backend_url_may_only_repeat_the_endpoint_path() -> None:

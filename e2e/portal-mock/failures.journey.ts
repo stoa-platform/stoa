@@ -1,6 +1,9 @@
 // Copyright 2026 STOA Platform Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { once } from 'node:events';
+import http from 'node:http';
+import net from 'node:net';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, gateway, json, send, test, TOKEN_MARKER } from './fixtures';
 
@@ -50,6 +53,47 @@ for (const url of ['http://unmocked.test/', 'https://unmocked.test/']) {
     await expect(page.goto(url)).rejects.toThrow('ERR_BLOCKED_BY_CLIENT');
   });
 }
+
+/** Starts a server on a free port of this machine and returns its address. */
+async function listen(server: net.Server): Promise<string> {
+  await once(server.listen(0, '127.0.0.1'), 'listening');
+  return `127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+}
+
+test.describe(() => {
+  const pages: Record<string, string> = {
+    '/image': '<img src="/redirect">',
+    '/prefetch': '<link rel="prefetch" href="/redirect">',
+  };
+  let contacts: number;
+  test.use({
+    // A portal that serves these pages, and redirects the rest to a host that has no mock
+    baseURL: async ({}, use) => {
+      contacts = 0;
+      const host = net.createServer((socket) => {
+        contacts += 1;
+        socket.destroy();
+      });
+      const location = `https://${await listen(host)}/`; // the policy allows images over https
+      const portal = http.createServer(({ url }, response) => {
+        if (!pages[url!]) return response.writeHead(302, { location }).end();
+        response.writeHead(200, { 'content-type': 'text/html' }).end(pages[url!]);
+      });
+      await use(`http://${await listen(portal)}`);
+      host.close();
+      portal.close();
+    },
+  });
+
+  for (const path of ['/redirect', ...Object.keys(pages)]) {
+    test(`refuses a redirect to a host that has no mock: ${path}`, async ({ page, portal: _ }) => {
+      const refused = page.waitForEvent('requestfailed');
+      await page.goto(path).catch(() => {}); // a refused page is an error for goto()
+      expect((await refused).failure()?.errorText).toContain('ERR_BLOCKED_BY_CLIENT');
+      expect(contacts).toBe(0);
+    });
+  }
+});
 
 test('the page cannot call a host that is not configured', async ({ page, portal }) => {
   const host = 'https://unconfigured.test/';

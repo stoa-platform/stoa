@@ -130,16 +130,12 @@ export const test = base.extend<{ portal: Portal }>({
     // Only the tested portal is reachable. Every other destination needs a mock: the routes of
     // the page, below and in the tests, come before this one
     const portalOrigin = new URL(baseURL!).origin;
-    await context.route('**/*', (route) =>
-      new URL(route.request().url()).origin === portalOrigin
-        ? route.continue()
-        : route.abort('blockedbyclient')
-    );
-    await page.route('**/*', async (route) => {
-      const isDocument = route.request().resourceType() === 'document';
-      const isPortal = new URL(route.request().url()).origin === portalOrigin;
-      if (!isDocument || !isPortal) return route.fallback();
-      // A redirect skips the routes, whether fetch() or the browser follows it: refuse it
+    await context.route('**/*', async (route) => {
+      const request = route.request();
+      if (new URL(request.url()).origin !== portalOrigin) return route.abort('blockedbyclient');
+      // A redirect skips the routes, whether fetch() or the browser follows it: refuse it for the
+      // resources that the policy lets go to other hosts ("other" includes the prefetched files)
+      if (!['document', 'image', 'other'].includes(request.resourceType())) return route.continue();
       const response = await route.fetch({ maxRedirects: 0 });
       if (response.headers().location) return route.abort('blockedbyclient');
       await route.fulfill({

@@ -27,7 +27,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { apiService } from '../../services/api';
 import { CardSkeleton } from '@stoa/shared/components/Skeleton';
 import { StatCard } from '@stoa/shared/components/StatCard';
-import { ScoreGauge } from '@stoa/shared/components/ScoreGauge';
+import { ScoreGauge, type ScoreGaugeProps } from '@stoa/shared/components/ScoreGauge';
 import { errorDetail } from '../../utils/errors';
 
 const AUTO_REFRESH_INTERVAL = 30_000;
@@ -134,6 +134,23 @@ function ComplianceCheck({ label, pass }: { label: string; pass: boolean | null 
   );
 }
 
+/** The shared gauge needs a number: an unknown score is shown as unavailable instead. */
+function OptionalScoreGauge({
+  score,
+  ...gauge
+}: Omit<ScoreGaugeProps, 'score'> & { score: number | null }) {
+  const { t } = useTranslation();
+  if (score !== null) return <ScoreGauge score={score} {...gauge} />;
+  return (
+    <StatCard
+      label={gauge.title}
+      value={NO_DATA}
+      icon={gauge.icon}
+      subtitle={t('common.unavailable')}
+    />
+  );
+}
+
 /** Score from the findings only: drift and authentication failures are shown next to it. */
 function computeSecurityScore(findings: SecurityFinding[]): number {
   const openFindings = findings.filter((f) => f.status === 'open');
@@ -168,8 +185,8 @@ function computeSecurityScore(findings: SecurityFinding[]): number {
 export function SecurityPostureDashboard() {
   const { t } = useTranslation();
   const { user, isReady, hasPermission } = useAuth();
-  const [findings, setFindings] = useState<SecurityFinding[]>([]);
   // Null means unknown: a source that cannot be read is neither a zero nor a passed check.
+  const [findings, setFindings] = useState<SecurityFinding[] | null>(null);
   const [authFailures, setAuthFailures] = useState<number | null>(null);
   const [driftCount, setDriftCount] = useState<number | null>(null);
   const [driftItems, setDriftItems] = useState<DriftItem[]>([]);
@@ -186,31 +203,35 @@ export function SecurityPostureDashboard() {
   const canManageFindings = hasPermission('admin:servers');
 
   const handleAcknowledgeAll = async () => {
-    const openItems = findings.filter((f) => f.status === 'open');
+    const openItems = (findings ?? []).filter((f) => f.status === 'open');
     if (openItems.length === 0) return;
     if (!confirm(`Resolve all ${openItems.length} open findings?`)) return;
     try {
       await Promise.all(
         openItems.map((f) => apiService.post(`/v1/security/${tenantId}/findings/${f.id}/resolve`))
       );
-      setFindings((prev) => prev.map((f) => ({ ...f, status: 'resolved' as const })));
+      setFindings((prev) => prev && prev.map((f) => ({ ...f, status: 'resolved' as const })));
     } catch {
       setError('Failed to resolve some findings');
     }
   };
 
   const handleSuppressLow = async () => {
-    const lowFindings = findings.filter((f) => f.status === 'open' && f.severity === 'low');
+    const lowFindings = (findings ?? []).filter((f) => f.status === 'open' && f.severity === 'low');
     if (lowFindings.length === 0) return;
     if (!confirm(`Suppress ${lowFindings.length} low-severity findings?`)) return;
     try {
       await Promise.all(
         lowFindings.map((f) => apiService.post(`/v1/security/${tenantId}/findings/${f.id}/resolve`))
       );
-      setFindings((prev) =>
-        prev.map((f) =>
-          f.severity === 'low' && f.status === 'open' ? { ...f, status: 'suppressed' as const } : f
-        )
+      setFindings(
+        (prev) =>
+          prev &&
+          prev.map((f) =>
+            f.severity === 'low' && f.status === 'open'
+              ? { ...f, status: 'suppressed' as const }
+              : f
+          )
       );
     } catch {
       setError('Failed to suppress low findings');
@@ -261,6 +282,7 @@ export function SecurityPostureDashboard() {
       );
       setFindings(realFindings);
     } else {
+      setFindings(null);
       console.error('Failed to load security findings');
     }
     const events = securityResult.status === 'fulfilled' ? securityResult.value.data : null;
@@ -308,12 +330,10 @@ export function SecurityPostureDashboard() {
   }, [isReady, loadData]);
 
   const unavailable = t('common.unavailable');
-  const securityScore = computeSecurityScore(findings);
-  const openFindings = findings.filter((f) => f.status === 'open');
-  const criticalCount = openFindings.filter((f) => f.severity === 'critical').length;
-  const highCount = openFindings.filter((f) => f.severity === 'high').length;
-  const mediumCount = openFindings.filter((f) => f.severity === 'medium').length;
-  const lowCount = openFindings.filter((f) => f.severity === 'low').length;
+  const securityScore = findings && computeSecurityScore(findings);
+  const openFindings = (findings ?? []).filter((f) => f.status === 'open');
+  const countOpen = (severity: SeverityLevel) =>
+    findings && openFindings.filter((f) => f.severity === severity).length;
 
   const filteredFindings =
     filterSeverity === 'all'
@@ -402,16 +422,14 @@ export function SecurityPostureDashboard() {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <StatCard
               label="Open Findings"
-              value={openFindings.length}
+              value={findings ? openFindings.length : NO_DATA}
               icon={FileWarning}
-              colorClass={
-                openFindings.length === 0
-                  ? 'text-green-600'
-                  : openFindings.length > 5
-                    ? 'text-red-600'
-                    : 'text-yellow-600'
+              colorClass={countColor(findings && openFindings.length, 5)}
+              subtitle={
+                findings
+                  ? `${countOpen('critical')} critical, ${countOpen('high')} high`
+                  : unavailable
               }
-              subtitle={`${criticalCount} critical, ${highCount} high`}
             />
             <StatCard
               label="Auth Failures (24h)"
@@ -427,23 +445,32 @@ export function SecurityPostureDashboard() {
               colorClass={countColor(driftCount, 3)}
               subtitle={driftCount === null ? unavailable : 'Out-of-sync resources'}
             />
-            <StatCard
-              label="Compliance"
-              value={securityScore >= 80 ? 'Passing' : 'At Risk'}
-              icon={securityScore >= 80 ? CheckCircle : XCircle}
-              colorClass={securityScore >= 80 ? 'text-green-600' : 'text-red-600'}
-              subtitle="DORA / NIS2 readiness"
-            />
+            {securityScore === null ? (
+              <StatCard
+                label="Compliance"
+                value={NO_DATA}
+                icon={MinusCircle}
+                subtitle={unavailable}
+              />
+            ) : (
+              <StatCard
+                label="Compliance"
+                value={securityScore >= 80 ? 'Passing' : 'At Risk'}
+                icon={securityScore >= 80 ? CheckCircle : XCircle}
+                colorClass={securityScore >= 80 ? 'text-green-600' : 'text-red-600'}
+                subtitle="DORA / NIS2 readiness"
+              />
+            )}
           </div>
 
           {/* Severity Breakdown Cards */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             {(
               [
-                { level: 'critical' as SeverityLevel, count: criticalCount },
-                { level: 'high' as SeverityLevel, count: highCount },
-                { level: 'medium' as SeverityLevel, count: mediumCount },
-                { level: 'low' as SeverityLevel, count: lowCount },
+                { level: 'critical' as SeverityLevel, count: countOpen('critical') },
+                { level: 'high' as SeverityLevel, count: countOpen('high') },
+                { level: 'medium' as SeverityLevel, count: countOpen('medium') },
+                { level: 'low' as SeverityLevel, count: countOpen('low') },
               ] as const
             ).map(({ level, count }) => {
               const cfg = SEVERITY_CONFIG[level];
@@ -454,9 +481,9 @@ export function SecurityPostureDashboard() {
                   className={`rounded-lg border p-4 ${cfg.bg} border-opacity-50`}
                 >
                   <div className={`text-xs font-medium uppercase ${cfg.text}`}>{cfg.label}</div>
-                  <div className={`text-2xl font-bold mt-1 ${cfg.text}`}>{count}</div>
+                  <div className={`text-2xl font-bold mt-1 ${cfg.text}`}>{count ?? NO_DATA}</div>
                   <div className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
-                    open findings
+                    {count === null ? unavailable : 'open findings'}
                   </div>
                 </div>
               );
@@ -467,7 +494,7 @@ export function SecurityPostureDashboard() {
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Security Score Gauge */}
             <div className="space-y-4">
-              <ScoreGauge
+              <OptionalScoreGauge
                 title="Security Score"
                 score={securityScore}
                 max={100}
@@ -621,9 +648,11 @@ export function SecurityPostureDashboard() {
                 </div>
               ) : (
                 <div className="flex flex-col items-center justify-center py-12">
-                  <Shield className="h-8 w-8 text-green-400 dark:text-green-600 mb-2" />
+                  <Shield
+                    className={`h-8 w-8 mb-2 ${findings ? 'text-green-400 dark:text-green-600' : 'text-muted'}`}
+                  />
                   <p className="text-sm text-neutral-500 dark:text-neutral-400">
-                    No open security findings
+                    {findings ? 'No open security findings' : unavailable}
                   </p>
                 </div>
               )}

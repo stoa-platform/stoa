@@ -116,7 +116,10 @@ ARG VITE_BASE_DOMAIN=gostoa.dev
 ARG VITE_API_URL=
 ARG VITE_KEYCLOAK_URL=
 ARG VITE_MCP_URL=
-ENV PORTAL_BUILD_URLS="https://*.$VITE_BASE_DOMAIN $VITE_API_URL $VITE_KEYCLOAK_URL $VITE_MCP_URL"
+ENV PORTAL_BUILD_BASE_DOMAIN=$VITE_BASE_DOMAIN \
+    PORTAL_BUILD_API_URL=$VITE_API_URL \
+    PORTAL_BUILD_KEYCLOAK_URL=$VITE_KEYCLOAK_URL \
+    PORTAL_BUILD_MCP_URL=$VITE_MCP_URL
 
 # Copy entrypoint scripts (DNS resolver extraction + envsubst with explicit var filter)
 COPY portal/docker-entrypoint.d/15-extract-dns-resolver.envsh /docker-entrypoint.d/15-extract-dns-resolver.envsh

@@ -47,6 +47,10 @@ pub struct ApiRoute {
     /// URL path prefix (e.g. "/apis/acme/payments"). For a route generated from
     /// a contract, the complete path template of one declared endpoint.
     pub path_prefix: String,
+    /// Path templates that the API declares below `path_prefix`. The route
+    /// matches nothing else. Without this list, it matches any path below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_paths: Option<Vec<String>>,
     /// Backend URL to proxy to (e.g. "https://backend.acme.com/v1")
     pub backend_url: String,
     /// Allowed HTTP methods (empty = all methods)
@@ -95,11 +99,23 @@ impl ApiRoute {
             });
             return if matches { path.len() } else { 0 };
         }
-        if matches_prefix(path, &self.path_prefix) {
+        if matches_prefix(path, &self.path_prefix) && self.declares(path) {
             self.path_prefix.len()
         } else {
             0
         }
+    }
+
+    /// Whether the API declares `path`, or does not list its paths.
+    fn declares(&self, path: &str) -> bool {
+        let Some(declared) = &self.declared_paths else {
+            return true;
+        };
+        let scope = self.path_prefix.trim_end_matches('/');
+        let rest = path.strip_prefix(scope).unwrap_or_default();
+        // The bare prefix is the root of the API.
+        let rest = if rest.is_empty() { "/" } else { rest };
+        declared.iter().any(|item| matches_template(rest, item))
     }
 
     /// Part of `path_prefix` that the backend URL replaces. The rest of the
@@ -287,8 +303,9 @@ impl RouteRegistry {
     ///
     /// A contract route matches only the path its endpoint declares, where a
     /// `{name}` placeholder stands for one non-empty segment. Other routes use
-    /// longest-prefix matching on whole path segments. The route that covers
-    /// most of the path wins; literal segments win over placeholders.
+    /// longest-prefix matching on whole path segments, and skip a path that is
+    /// not in their `declared_paths`. The route that covers most of the path
+    /// wins; literal segments win over placeholders.
     ///
     /// Returns `Arc<ApiRoute>` — one atomic increment instead of cloning
     /// 7+ String fields per request. (CAB-1332)
@@ -331,6 +348,7 @@ mod tests {
             name: format!("test-{}", id),
             tenant_id: "acme".to_string(),
             path_prefix: prefix.to_string(),
+            declared_paths: None,
             backend_url: "https://backend.test".to_string(),
             methods: vec!["GET".to_string(), "POST".to_string()],
             spec_hash: "abc123".to_string(),
@@ -422,6 +440,53 @@ mod tests {
         let mut route = make_route(template, &format!("/apis/acme/shop{template}"));
         route.contract_key = Some("acme:shop".into());
         route
+    }
+
+    #[test]
+    fn regression_api_routes_match_declared_paths_only() {
+        let reg = RouteRegistry::new();
+        for (id, declared) in [
+            ("orders", Some(vec!["/items".into(), "/items/{id}".into()])),
+            ("root", Some(vec!["/".into()])),
+            ("open", None),
+        ] {
+            let mut route = make_route(id, &format!("/apis/{id}"));
+            route.declared_paths = declared;
+            reg.upsert(route);
+        }
+        for (path, expected) in [
+            ("/apis/orders/items", Some("orders")),
+            ("/apis/orders/items/42", Some("orders")),
+            ("/apis/orders", None),
+            ("/apis/orders/", None),
+            ("/apis/orders/admin", None),
+            ("/apis/orders/items/", None),
+            ("/apis/orders/items/42/admin", None),
+            ("/apis/ordersx/items", None),
+            ("/apis/root", Some("root")),
+            ("/apis/root/", Some("root")),
+            ("/apis/root/admin", None),
+            ("/apis/open/admin", Some("open")),
+        ] {
+            let found = reg.find_by_path(path);
+            assert_eq!(found.as_ref().map(|r| r.id.as_str()), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn regression_declared_paths_do_not_outrank_a_more_specific_route() {
+        for specific in [
+            make_route("prefix", "/apis/acme/shop"),
+            contract_route("/items/{id}"),
+        ] {
+            let reg = RouteRegistry::new();
+            let mut api = make_route("api", "/apis/acme");
+            api.declared_paths = Some(vec!["/shop/items/{id}".into()]);
+            reg.upsert(api);
+            reg.upsert(specific.clone());
+            let found = reg.find_by_path("/apis/acme/shop/items/42").unwrap();
+            assert_eq!(found.id, specific.id);
+        }
     }
 
     #[test]

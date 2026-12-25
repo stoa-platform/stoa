@@ -263,6 +263,7 @@ mod tests {
             name: format!("Test API {id}"),
             tenant_id: "acme".to_string(),
             path_prefix: path.to_string(),
+            declared_paths: None,
             backend_url: "http://backend:8080".to_string(),
             methods: vec![],
             spec_hash: String::new(),

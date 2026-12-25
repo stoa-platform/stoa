@@ -1509,6 +1509,7 @@ mod tests {
             name: "ping".into(),
             tenant_id: "demo".into(),
             path_prefix: "/apis/demo/live-api/ping".into(),
+            declared_paths: None,
             backend_url: "http://127.0.0.1:9".into(),
             methods: vec!["GET".into()],
             spec_hash: "1".into(),

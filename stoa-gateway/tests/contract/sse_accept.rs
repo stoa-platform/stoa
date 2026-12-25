@@ -209,6 +209,27 @@ async fn initialize_returns_json_for_wildcard_accept() {
     regression_assert_jsonrpc_result(&body, request_id);
 }
 
+#[tokio::test]
+async fn regression_initialize_returns_json_when_json_has_the_higher_quality() {
+    let app = TestApp::with_mcp_auth().await;
+    let request_id = 8;
+    let (status, headers, body) = app
+        .post_raw(
+            "/mcp/sse",
+            &initialize_body(request_id),
+            Some("application/json;q=0.9, text/event-stream;q=0.1"),
+            Some(app.mcp_token()),
+        )
+        .await;
+
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(
+        content_type(&headers).split(';').next(),
+        Some("application/json")
+    );
+    regression_assert_jsonrpc_result(&body, request_id);
+}
+
 fn regression_assert_jsonrpc_result(body: &str, request_id: i64) {
     let parsed: Value = serde_json::from_str(body).expect("body must parse as JSON");
     assert_eq!(parsed["jsonrpc"], "2.0");

@@ -52,9 +52,9 @@ const ERROR_CATEGORY_COLORS: Record<string, string> = {
 export function AnalyticsDashboard() {
   const { user, isReady } = useAuth();
   const [timeRange, setTimeRange] = useState<TimeRange>('24h');
-  // null means unavailable: an older ranking must not pass for the current one.
+  // null means unavailable: an older answer must not pass for the current one.
   const [topApis, setTopApis] = useState<TopAPI[] | null>([]);
-  const [errorCategories, setErrorCategories] = useState<ErrorCategory[]>([]);
+  const [errorCategories, setErrorCategories] = useState<ErrorCategory[] | null>([]);
   const [loading, setLoading] = useState(true);
   const [_error, setError] = useState<string | null>(null);
   const [sortField, setSortField] = useState<SortField>('calls');
@@ -77,9 +77,9 @@ export function AnalyticsDashboard() {
     `sum(rate(stoa_mcp_tools_calls_total{tenant="${tenantId}",status="error"}[5m])) / sum(rate(stoa_mcp_tools_calls_total{tenant="${tenantId}"}[5m]))`,
     AUTO_REFRESH_INTERVAL
   );
-  // CAB-1782: consumer_id label now exposed by gateway on stoa_mcp_tools_calls_total
+  // Calls without a consumer_id label must not count as one anonymous consumer
   const activeConsumers = usePrometheusQuery(
-    `count(count by (consumer_id) (stoa_mcp_tools_calls_total{tenant="${tenantId}",consumer_id!="unknown"}))`,
+    `count(count by (consumer_id) (stoa_mcp_tools_calls_total{tenant="${tenantId}",consumer_id!~"unknown|"}))`,
     AUTO_REFRESH_INTERVAL
   );
 
@@ -135,13 +135,13 @@ export function AnalyticsDashboard() {
     expandedTool ? AUTO_REFRESH_INTERVAL : 0
   );
 
-  // CAB-1782: Consumer usage queries — consumer_id label now on CounterVec
+  // Consumer usage queries
   const topConsumers = usePrometheusQuery(
-    `topk(10, sum by (consumer_id) (increase(stoa_mcp_tools_calls_total{tenant="${tenantId}",consumer_id!="unknown"}[${timeRange}])))`,
+    `topk(10, sum by (consumer_id) (increase(stoa_mcp_tools_calls_total{tenant="${tenantId}",consumer_id!~"unknown|"}[${timeRange}])))`,
     AUTO_REFRESH_INTERVAL
   );
   const topConsumersErrors = usePrometheusQuery(
-    `sum by (consumer_id) (increase(stoa_mcp_tools_calls_total{tenant="${tenantId}",consumer_id!="unknown",status="error"}[${timeRange}]))`,
+    `sum by (consumer_id) (increase(stoa_mcp_tools_calls_total{tenant="${tenantId}",consumer_id!~"unknown|",status="error"}[${timeRange}]))`,
     AUTO_REFRESH_INTERVAL
   );
   const topConsumersLatency = usePrometheusQuery(
@@ -174,6 +174,7 @@ export function AnalyticsDashboard() {
     if (taxonomyResult.status === 'fulfilled') {
       setErrorCategories(taxonomyResult.value.items || []);
     } else {
+      setErrorCategories(null);
       console.error('Failed to load error taxonomy');
     }
 
@@ -226,17 +227,20 @@ export function AnalyticsDashboard() {
   const topToolsCalls = groupByLabel(topToolsQuery.data, 'tool');
   const topToolsErrorMap = groupByLabel(topToolsErrors.data, 'tool');
   const topToolsLatencyMap = groupByLabel(topToolsLatency.data, 'tool');
+  const consumerErrorMap = groupByLabel(topConsumersErrors.data, 'consumer_id');
+  const consumerLatencyMap = groupByLabel(topConsumersLatency.data, 'consumer_id');
 
   const enrichedTools = Object.entries(topToolsCalls)
     .map(([tool, calls]) => ({
       name: tool,
       calls,
-      errors: topToolsErrorMap[tool] || 0,
-      latency: topToolsLatencyMap[tool] || 0,
+      // null means unknown. Once errors are measured, a tool without any error series has none.
+      errors: topToolsErrors.data ? (topToolsErrorMap[tool] ?? 0) : null,
+      latency: topToolsLatency.data ? (topToolsLatencyMap[tool] ?? null) : null,
     }))
     .sort((a, b) => {
-      if (sortField === 'errors') return b.errors - a.errors;
-      if (sortField === 'latency') return b.latency - a.latency;
+      if (sortField === 'errors') return (b.errors ?? -1) - (a.errors ?? -1);
+      if (sortField === 'latency') return (b.latency ?? -1) - (a.latency ?? -1);
       return b.calls - a.calls;
     })
     .slice(0, 10);
@@ -245,7 +249,7 @@ export function AnalyticsDashboard() {
   const prometheusAvailable = !totalCalls.error;
   const isInitialLoading = loading && !prometheusAvailable;
 
-  const errorCategoryTotal = errorCategories.reduce((s, c) => s + c.count, 0);
+  const errorCategoryTotal = (errorCategories ?? []).reduce((s, c) => s + c.count, 0);
 
   return (
     <div className="space-y-6">
@@ -481,12 +485,15 @@ export function AnalyticsDashboard() {
                                   : Math.round(tool.calls)}{' '}
                                 calls
                               </span>
-                              {tool.errors > 0 && (
+                              {tool.errors === null && (
+                                <span className="text-xs text-muted">-- err</span>
+                              )}
+                              {tool.errors !== null && tool.errors > 0 && (
                                 <span className="text-xs text-red-500">
                                   {Math.round(tool.errors)} err
                                 </span>
                               )}
-                              {tool.latency > 0 && (
+                              {tool.latency !== null && (
                                 <span className="text-xs text-amber-600 dark:text-amber-400">
                                   {Math.round(tool.latency * 1000)}ms
                                 </span>
@@ -586,7 +593,11 @@ export function AnalyticsDashboard() {
               <h2 className="text-sm font-semibold text-neutral-700 dark:text-neutral-300 uppercase mb-4">
                 Error Distribution
               </h2>
-              {errorCategories.length > 0 ? (
+              {errorCategories === null ? (
+                <p role="status" className="py-8 text-center text-sm text-muted">
+                  Error distribution is unavailable
+                </p>
+              ) : errorCategories.length > 0 ? (
                 <>
                   {/* Stacked bar */}
                   <div className="flex h-4 rounded-full overflow-hidden mb-4">
@@ -676,21 +687,14 @@ export function AnalyticsDashboard() {
                     ).map((row) => {
                       const consumerId = row.metric.consumer_id;
                       const calls = parseFloat(row.value[1]) || 0;
-                      const errors = (
-                        topConsumersErrors.data as Array<{
-                          metric: { consumer_id: string };
-                          value: [number, string];
-                        }> | null
-                      )?.find((e) => e.metric.consumer_id === consumerId);
-                      const errorCount = errors ? parseFloat(errors.value[1]) || 0 : 0;
-                      const errorPct = calls > 0 ? (errorCount / calls) * 100 : 0;
-                      const latency = (
-                        topConsumersLatency.data as Array<{
-                          metric: { consumer_id: string };
-                          value: [number, string];
-                        }> | null
-                      )?.find((l) => l.metric.consumer_id === consumerId);
-                      const avgLatency = latency ? parseFloat(latency.value[1]) || 0 : 0;
+                      const errorCount = topConsumersErrors.data
+                        ? (consumerErrorMap[consumerId] ?? 0)
+                        : null;
+                      const errorPct =
+                        errorCount !== null && calls > 0 ? (errorCount / calls) * 100 : null;
+                      const avgLatency = topConsumersLatency.data
+                        ? (consumerLatencyMap[consumerId] ?? null)
+                        : null;
                       return (
                         <tr
                           key={consumerId}
@@ -699,22 +703,26 @@ export function AnalyticsDashboard() {
                           <td className="py-2 font-mono text-xs">{consumerId}</td>
                           <td className="py-2 text-right">{Math.round(calls).toLocaleString()}</td>
                           <td className="py-2 text-right">
-                            {Math.round(errorCount).toLocaleString()}
+                            {errorCount !== null ? Math.round(errorCount).toLocaleString() : '--'}
                           </td>
                           <td className="py-2 text-right">
                             <span
                               className={
-                                errorPct > 5
-                                  ? 'text-red-600 dark:text-red-400 font-semibold'
-                                  : errorPct > 1
-                                    ? 'text-amber-600 dark:text-amber-400'
-                                    : 'text-green-600 dark:text-green-400'
+                                errorPct === null
+                                  ? 'text-muted'
+                                  : errorPct > 5
+                                    ? 'text-red-600 dark:text-red-400 font-semibold'
+                                    : errorPct > 1
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-green-600 dark:text-green-400'
                               }
                             >
-                              {errorPct.toFixed(1)}%
+                              {errorPct !== null ? `${errorPct.toFixed(1)}%` : '--'}
                             </span>
                           </td>
-                          <td className="py-2 text-right">{(avgLatency * 1000).toFixed(0)}ms</td>
+                          <td className="py-2 text-right">
+                            {avgLatency !== null ? `${(avgLatency * 1000).toFixed(0)}ms` : '--'}
+                          </td>
                         </tr>
                       );
                     })}

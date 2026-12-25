@@ -1,10 +1,9 @@
-"""Production without a private BACKEND_ENCRYPTION_KEY: warn by default, refuse when required.
+"""Production without a private BACKEND_ENCRYPTION_KEY: refuse to start by default, warn when opted out.
 
 The key counts as missing when unset or set to the public development key.
-The default keeps the current behaviour (error log, development key) so a
-deployment without the secret can still read what it stored. Setting
-BACKEND_ENCRYPTION_KEY_REQUIRED=true turns the same condition into a startup
-failure, and also refuses a key that is not a valid Fernet key.
+A key that is not a valid Fernet key is refused too. Setting
+BACKEND_ENCRYPTION_KEY_REQUIRED=false turns the refusal into an error log and
+uses the development key, so a deployment can still read what it stored with it.
 """
 
 import base64
@@ -14,7 +13,7 @@ import pytest
 from cryptography.fernet import Fernet
 
 import src.services.encryption_service as enc_mod
-from src.config import settings
+from src.config import Settings, settings
 
 MESSAGE = "BACKEND_ENCRYPTION_KEY is not set"
 
@@ -32,11 +31,48 @@ def production_without_key(monkeypatch):
     monkeypatch.setattr(settings, "BACKEND_ENCRYPTION_KEY", "")
 
 
-def test_required_is_off_by_default():
-    assert settings.BACKEND_ENCRYPTION_KEY_REQUIRED is False
+@pytest.fixture
+def default_mode(monkeypatch):
+    """The default of the setting, whatever the environment of the test run says."""
+    name = "BACKEND_ENCRYPTION_KEY_REQUIRED"
+    monkeypatch.setattr(settings, name, Settings.model_fields[name].default)
 
 
-def test_default_mode_warns_and_keeps_running(production_without_key, monkeypatch, caplog):
+@pytest.mark.parametrize(
+    ("key", "error"),
+    [
+        ("", enc_mod.BackendEncryptionKeyMissingError),
+        (enc_mod._DEV_FERNET_KEY.decode(), enc_mod.BackendEncryptionKeyMissingError),
+        ("synthetic-not-a-fernet-key", enc_mod.BackendEncryptionKeyInvalidError),
+    ],
+    ids=["unset", "public-dev-key", "malformed"],
+)
+async def test_regression_production_does_not_start_without_a_private_key_by_default(
+    default_mode, monkeypatch, key, error
+):
+    from src import main
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "BACKEND_ENCRYPTION_KEY", key)
+    with pytest.raises(error):
+        async with main.lifespan(main.app):
+            pass
+
+
+def test_regression_production_never_encrypts_with_the_dev_key_by_default(default_mode, production_without_key):
+    with pytest.raises(enc_mod.BackendEncryptionKeyMissingError):
+        enc_mod.encrypt_auth_config({"k": "v"})
+
+
+@pytest.mark.parametrize("environment", ["dev", "test", "staging"])
+def test_regression_other_environments_start_without_a_key_by_default(default_mode, monkeypatch, environment):
+    monkeypatch.setattr(settings, "ENVIRONMENT", environment)
+    monkeypatch.setattr(settings, "BACKEND_ENCRYPTION_KEY", "")
+    enc_mod.ensure_backend_encryption_key()
+    assert enc_mod.decrypt_auth_config(enc_mod.encrypt_auth_config({"k": "v"})) == {"k": "v"}
+
+
+def test_opt_out_warns_and_keeps_running(production_without_key, monkeypatch, caplog):
     monkeypatch.setattr(settings, "BACKEND_ENCRYPTION_KEY_REQUIRED", False)
     with caplog.at_level(logging.ERROR, logger=enc_mod.__name__):
         enc_mod.ensure_backend_encryption_key()
@@ -84,10 +120,8 @@ def test_outside_production_keeps_dev_key(monkeypatch, required):
 
 
 def test_setting_reads_environment(monkeypatch):
-    from src.config import Settings
-
-    monkeypatch.setenv("BACKEND_ENCRYPTION_KEY_REQUIRED", "true")
-    assert Settings().BACKEND_ENCRYPTION_KEY_REQUIRED is True
+    monkeypatch.setenv("BACKEND_ENCRYPTION_KEY_REQUIRED", "false")
+    assert Settings().BACKEND_ENCRYPTION_KEY_REQUIRED is False
 
 
 @pytest.mark.asyncio
@@ -144,7 +178,7 @@ def test_public_dev_key_comparison_uses_compare_digest(monkeypatch):
     assert calls
 
 
-def test_public_dev_key_warns_in_default_mode(production_with_public_dev_key, monkeypatch, caplog):
+def test_public_dev_key_warns_when_opted_out(production_with_public_dev_key, monkeypatch, caplog):
     monkeypatch.setattr(settings, "BACKEND_ENCRYPTION_KEY_REQUIRED", False)
     with caplog.at_level(logging.ERROR, logger=enc_mod.__name__):
         enc_mod.ensure_backend_encryption_key()
@@ -186,7 +220,7 @@ def test_malformed_key_refused_at_startup_when_required(monkeypatch, environment
     assert excinfo.value.__suppress_context__ is True
 
 
-def test_malformed_key_not_checked_at_startup_by_default(monkeypatch):
+def test_malformed_key_not_checked_at_startup_when_opted_out(monkeypatch):
     monkeypatch.setattr(settings, "ENVIRONMENT", "production")
     monkeypatch.setattr(settings, "BACKEND_ENCRYPTION_KEY", MALFORMED[0])
     monkeypatch.setattr(settings, "BACKEND_ENCRYPTION_KEY_REQUIRED", False)

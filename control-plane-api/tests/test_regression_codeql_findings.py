@@ -25,6 +25,7 @@ class TestRegressionDevKeyFallback:
 
     def test_regression_production_without_key_is_reported(self, monkeypatch, caplog):
         monkeypatch.setattr(enc_mod.settings, "BACKEND_ENCRYPTION_KEY", "")
+        monkeypatch.setattr(enc_mod.settings, "BACKEND_ENCRYPTION_KEY_REQUIRED", False)
         monkeypatch.setattr(enc_mod.settings, "ENVIRONMENT", "production")
         with caplog.at_level("ERROR", logger=enc_mod.logger.name):
             enc_mod.encrypt_auth_config({"k": "v"})

@@ -62,24 +62,38 @@ interface RecentDeployment {
   timestamp: string;
 }
 
+/** Statuses sent by the API, then the ArgoCD names. Any other status reads as pending. */
+const DEPLOYMENT_STATUS = new Map<string, RecentDeployment['status']>([
+  ['success', 'synced'],
+  ['in_progress', 'syncing'],
+  ['failed', 'failed'],
+  ['Synced', 'synced'],
+  ['Syncing', 'syncing'],
+  ['Failed', 'failed'],
+]);
+
 function DeploymentItem({ deployment }: { deployment: RecentDeployment }) {
   const statusCfg = {
     synced: {
+      label: 'Synced',
       icon: CheckCircle,
       color: 'text-green-600',
       bg: 'bg-green-100 dark:bg-green-900/30',
     },
     syncing: {
+      label: 'Syncing',
       icon: RefreshCw,
       color: 'text-blue-600',
       bg: 'bg-blue-100 dark:bg-blue-900/30',
     },
     failed: {
+      label: 'Failed',
       icon: XCircle,
       color: 'text-red-600',
       bg: 'bg-red-100 dark:bg-red-900/30',
     },
     pending: {
+      label: 'Pending',
       icon: Clock,
       color: 'text-yellow-600',
       bg: 'bg-yellow-100 dark:bg-yellow-900/30',
@@ -93,6 +107,8 @@ function DeploymentItem({ deployment }: { deployment: RecentDeployment }) {
     <div className="flex items-center gap-3 py-2">
       <div className={`p-1.5 rounded ${cfg.bg}`}>
         <Icon
+          role="img"
+          aria-label={cfg.label}
           className={`h-4 w-4 ${cfg.color} ${deployment.status === 'syncing' ? 'animate-spin' : ''}`}
         />
       </div>
@@ -194,14 +210,7 @@ export function OperationsDashboard() {
       id: String(event.id || idx),
       name: event.component,
       version: event.revision?.slice(0, 7) || 'latest',
-      status:
-        event.status === 'Synced'
-          ? 'synced'
-          : event.status === 'Syncing'
-            ? 'syncing'
-            : event.status === 'Failed'
-              ? 'failed'
-              : 'pending',
+      status: DEPLOYMENT_STATUS.get(event.status) ?? 'pending',
       timestamp: new Date(event.timestamp).toLocaleString('fr-FR', {
         day: '2-digit',
         month: 'short',

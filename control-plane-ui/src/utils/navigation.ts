@@ -24,8 +24,17 @@ const allowedHosts = () => [
   'localhost',
 ];
 
-/** Allowed schemes for absolute embed URLs (CAB-3118). */
+/** Allowed schemes for external links and absolute embed URLs (CAB-3118). */
 const ALLOWED_PROTOCOLS = ['https:', 'http:'];
+
+/** True for an absolute http(s) URL. Check stored addresses with it before linking to them. */
+export function isHttpUrl(url: string | null | undefined): boolean {
+  try {
+    return ALLOWED_PROTOCOLS.includes(new URL(url ?? '').protocol);
+  } catch {
+    return false;
+  }
+}
 
 /** Allowed same-origin paths for observability embeds. */
 const ALLOWED_RELATIVE_PREFIXES = ['/grafana/', '/prometheus/'];

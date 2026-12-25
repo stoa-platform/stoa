@@ -6,7 +6,7 @@
 //! - SSE connection duration
 //! - Rate limit and session gauges
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
@@ -1177,6 +1177,24 @@ const MAX_UPSTREAM_LABEL_LEN: usize = 64;
 static CIRCUIT_BREAKER_UPSTREAMS: Lazy<Mutex<HashSet<String>>> =
     Lazy::new(|| Mutex::new(HashSet::new()));
 
+static CIRCUIT_BREAKER_STATES: Lazy<Mutex<HashMap<String, HashMap<String, f64>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+fn aggregate_circuit_breaker_state(states: impl Iterator<Item = f64>) -> f64 {
+    // Open (1.0) takes precedence over HalfOpen (2.0), which takes precedence over Closed (0.0)
+    // so closing one circuit never masks another open circuit sharing the same sanitized label.
+    let mut agg = 0.0_f64;
+    for state in states {
+        if (state - 1.0).abs() < f64::EPSILON {
+            return 1.0;
+        }
+        if (state - 2.0).abs() < f64::EPSILON {
+            agg = 2.0;
+        }
+    }
+    agg
+}
+
 fn normalize_circuit_breaker_upstream(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1186,11 +1204,16 @@ fn normalize_circuit_breaker_upstream(raw: &str) -> String {
     if trimmed.contains("://") {
         return "url_upstream".to_string();
     }
-    // Strip leading tenant/namespace qualifiers (e.g. "tenant-acme:billing" or "acme/orders").
-    let candidate = trimmed
-        .rsplit([':', '/'])
-        .find(|s| !s.is_empty())
-        .unwrap_or(trimmed);
+    // Shared MCP tools use "tool:<tool>:<tenant>"; extract <tool> so trailing tenant IDs never leak.
+    let candidate = if let Some(rest) = trimmed.strip_prefix("tool:") {
+        rest.split(':').find(|s| !s.is_empty()).unwrap_or("tool")
+    } else {
+        // Strip leading tenant/namespace qualifiers (e.g. "tenant-acme:billing" or "acme/orders").
+        trimmed
+            .rsplit([':', '/'])
+            .find(|s| !s.is_empty())
+            .unwrap_or(trimmed)
+    };
 
     let lower = candidate.to_ascii_lowercase();
     if lower.starts_with("tenant-")
@@ -1249,13 +1272,21 @@ pub fn circuit_breaker_state_gauge(upstream: &str) -> Gauge {
     CIRCUIT_BREAKER_STATE.with_label_values(&[label.as_str()])
 }
 
-/// Update circuit breaker state for an upstream.
+/// Update circuit breaker state for an upstream, aggregating across circuits
+/// that share a sanitized label bucket so closing one circuit never hides
+/// another open circuit.
 /// State values: 0 = closed, 1 = open, 2 = half_open
 pub fn update_circuit_breaker_state(upstream: &str, state: f64) {
     let label = sanitize_circuit_breaker_upstream(upstream);
+    let aggregated = {
+        let mut buckets = CIRCUIT_BREAKER_STATES.lock();
+        let bucket = buckets.entry(label.clone()).or_default();
+        bucket.insert(upstream.to_string(), state);
+        aggregate_circuit_breaker_state(bucket.values().copied())
+    };
     CIRCUIT_BREAKER_STATE
         .with_label_values(&[label.as_str()])
-        .set(state);
+        .set(aggregated);
 }
 
 /// Record a circuit breaker state transition for an upstream.

@@ -112,7 +112,6 @@ pub struct CircuitBreaker {
     name: String,
     config: CircuitBreakerConfig,
     state: RwLock<CircuitBreakerState>,
-    state_gauge: prometheus::Gauge,
     // Atomic counters for metrics (no lock needed)
     success_count: AtomicU64,
     failure_count: AtomicU64,
@@ -124,7 +123,7 @@ impl CircuitBreaker {
     /// Create a new circuit breaker
     pub fn new(name: impl Into<String>, config: CircuitBreakerConfig) -> Arc<Self> {
         let name = name.into();
-        let state_gauge = metrics::circuit_breaker_state_gauge(&name);
+        metrics::update_circuit_breaker_state(&name, CircuitState::Closed.as_gauge_value());
         Arc::new(Self {
             name,
             config,
@@ -135,7 +134,6 @@ impl CircuitBreaker {
                 last_failure_time: None,
                 last_state_change: Some(Instant::now()),
             }),
-            state_gauge,
             success_count: AtomicU64::new(0),
             failure_count: AtomicU64::new(0),
             open_count: AtomicU64::new(0),
@@ -243,8 +241,10 @@ impl CircuitBreaker {
                     state.state = CircuitState::HalfOpen;
                     state.half_open_successes = 0;
                     state.last_state_change = Some(Instant::now());
-                    self.state_gauge
-                        .set(CircuitState::HalfOpen.as_gauge_value());
+                    metrics::update_circuit_breaker_state(
+                        &self.name,
+                        CircuitState::HalfOpen.as_gauge_value(),
+                    );
                     return Some((CircuitState::Open, CircuitState::HalfOpen));
                 }
             }
@@ -317,7 +317,10 @@ impl CircuitBreaker {
                         state.window.clear();
                         state.half_open_successes = 0;
                         state.last_state_change = Some(Instant::now());
-                        self.state_gauge.set(CircuitState::Closed.as_gauge_value());
+                        metrics::update_circuit_breaker_state(
+                            &self.name,
+                            CircuitState::Closed.as_gauge_value(),
+                        );
                         second = Some((CircuitState::HalfOpen, CircuitState::Closed));
                     }
                 }
@@ -326,8 +329,10 @@ impl CircuitBreaker {
                     state.state = CircuitState::HalfOpen;
                     state.half_open_successes = 1;
                     state.last_state_change = Some(Instant::now());
-                    self.state_gauge
-                        .set(CircuitState::HalfOpen.as_gauge_value());
+                    metrics::update_circuit_breaker_state(
+                        &self.name,
+                        CircuitState::HalfOpen.as_gauge_value(),
+                    );
                     first = Some((CircuitState::Open, CircuitState::HalfOpen));
 
                     if state.half_open_successes >= self.config.success_threshold {
@@ -340,7 +345,10 @@ impl CircuitBreaker {
                         state.window.clear();
                         state.half_open_successes = 0;
                         state.last_state_change = Some(Instant::now());
-                        self.state_gauge.set(CircuitState::Closed.as_gauge_value());
+                        metrics::update_circuit_breaker_state(
+                            &self.name,
+                            CircuitState::Closed.as_gauge_value(),
+                        );
                         second = Some((CircuitState::HalfOpen, CircuitState::Closed));
                     }
                 }
@@ -388,7 +396,10 @@ impl CircuitBreaker {
                         state.state = CircuitState::Open;
                         state.last_state_change = Some(Instant::now());
                         self.open_count.fetch_add(1, Ordering::Relaxed);
-                        self.state_gauge.set(CircuitState::Open.as_gauge_value());
+                        metrics::update_circuit_breaker_state(
+                            &self.name,
+                            CircuitState::Open.as_gauge_value(),
+                        );
                         second = Some((CircuitState::Closed, CircuitState::Open));
                     }
                 }
@@ -402,7 +413,10 @@ impl CircuitBreaker {
                     state.half_open_successes = 0;
                     state.last_state_change = Some(Instant::now());
                     self.open_count.fetch_add(1, Ordering::Relaxed);
-                    self.state_gauge.set(CircuitState::Open.as_gauge_value());
+                    metrics::update_circuit_breaker_state(
+                        &self.name,
+                        CircuitState::Open.as_gauge_value(),
+                    );
                     second = Some((CircuitState::HalfOpen, CircuitState::Open));
                 }
                 CircuitState::Open => {
@@ -463,7 +477,10 @@ impl CircuitBreaker {
             state.half_open_successes = 0;
             state.last_failure_time = None;
             state.last_state_change = Some(Instant::now());
-            self.state_gauge.set(CircuitState::Closed.as_gauge_value());
+            metrics::update_circuit_breaker_state(
+                &self.name,
+                CircuitState::Closed.as_gauge_value(),
+            );
             let second = if previous != CircuitState::Closed {
                 Some((previous, CircuitState::Closed))
             } else {
@@ -1356,5 +1373,68 @@ mod tests {
             rendered.contains("upstream=\"other\""),
             "expected bounded other label for UUID-only upstream in /metrics"
         );
+    }
+
+    #[test]
+    fn test_circuit_breaker_shared_bucket_gauge_does_not_hide_open_circuit() {
+        let cb_a = CircuitBreaker::new(
+            "https://shared-bucket-a.internal.example.com/v1",
+            CircuitBreakerConfig {
+                failure_threshold: 1,
+                ..Default::default()
+            },
+        );
+        let cb_b = CircuitBreaker::new(
+            "https://shared-bucket-b.internal.example.com/v2",
+            CircuitBreakerConfig {
+                failure_threshold: 1,
+                ..Default::default()
+            },
+        );
+
+        cb_a.record_failure();
+        cb_b.record_failure();
+        assert_eq!(
+            metrics::circuit_breaker_state_gauge("https://shared-bucket-a.internal.example.com/v1")
+                .get(),
+            1.0
+        );
+
+        // Closing one circuit in the shared `url_upstream` bucket must not hide the still-open sibling.
+        cb_b.reset();
+        assert_eq!(
+            metrics::circuit_breaker_state_gauge("https://shared-bucket-a.internal.example.com/v1")
+                .get(),
+            1.0
+        );
+
+        cb_a.reset();
+    }
+
+    #[test]
+    fn test_circuit_breaker_tool_key_strips_trailing_tenant_id() {
+        let tool_cb = CircuitBreaker::new(
+            "tool:weather-lookup:acme-secret-tenant",
+            CircuitBreakerConfig {
+                failure_threshold: 1,
+                ..Default::default()
+            },
+        );
+        tool_cb.record_failure();
+
+        let rendered = prometheus::TextEncoder::new()
+            .encode_to_string(&prometheus::gather())
+            .expect("encode Prometheus metrics");
+
+        assert!(
+            !rendered.contains("acme-secret-tenant"),
+            "trailing tenant ID leaked into /metrics:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("upstream=\"weather-lookup\""),
+            "expected tool name label in /metrics:\n{rendered}"
+        );
+
+        tool_cb.reset();
     }
 }

@@ -19,6 +19,7 @@ import { useConfirm } from '@stoa/shared/components/ConfirmDialog';
 import { EmptyState } from '@stoa/shared/components/EmptyState';
 import { CardSkeleton } from '@stoa/shared/components/Skeleton';
 import type { ConnectorTemplate } from '../../types';
+import { isHttpUrl } from '../../utils/navigation';
 
 const categoryLabels: Record<string, string> = {
   'project-management': 'Project Management',
@@ -654,7 +655,7 @@ function ConnectorCard({
                 {isPromoting ? '...' : environmentLabels[nextEnvironment as Environment]}
               </button>
             )}
-            {connector.documentation_url && (
+            {isHttpUrl(connector.documentation_url) && (
               <a
                 href={connector.documentation_url}
                 target="_blank"
@@ -678,7 +679,7 @@ function ConnectorCard({
                   ? 'Set up & Connect'
                   : 'Connect'}
             </button>
-            {connector.documentation_url && (
+            {isHttpUrl(connector.documentation_url) && (
               <a
                 href={connector.documentation_url}
                 target="_blank"

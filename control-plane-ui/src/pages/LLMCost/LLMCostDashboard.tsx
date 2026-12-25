@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   RefreshCw,
   DollarSign,
@@ -74,7 +74,10 @@ export function LLMCostDashboard() {
   const tenantId = localStorage.getItem(ACTIVE_TENANT_KEY) || user?.tenant_id || '';
   const canManageProviders = hasPermission('admin:servers');
 
+  const latestRequest = useRef(0);
+
   const fetchData = useCallback(async () => {
+    const requestId = ++latestRequest.current;
     try {
       const [providersRes, budgetRes, usageRes, tsRes, costBreakdownRes] = await Promise.allSettled(
         [
@@ -86,6 +89,8 @@ export function LLMCostDashboard() {
         ]
       );
 
+      // A newer request, for another period for example, has replaced this one.
+      if (requestId !== latestRequest.current) return;
       setProviders(providersRes.status === 'fulfilled' ? providersRes.value.data : null);
       setBudget(budgetRes.status === 'fulfilled' ? budgetRes.value.data : null);
       setUsage(usageRes.status === 'fulfilled' ? usageRes.value : null);
@@ -98,8 +103,10 @@ export function LLMCostDashboard() {
     } catch {
       // errors handled per-request above
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (requestId === latestRequest.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [tenantId, period]);
 

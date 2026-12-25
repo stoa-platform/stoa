@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from ..config import is_valid_http_url
 from ..models.mcp_subscription import (
     MCPServer,
     MCPServerCategory,
@@ -26,6 +27,15 @@ from ..models.mcp_subscription import (
 from .git_provider import GitProvider
 
 logger = logging.getLogger(__name__)
+
+
+def synced_documentation_url(server_name: str, server_data: dict) -> str | None:
+    """Leave out a URL that is not http(s), such as javascript:, so that the rest of the server is still synced."""
+    url: str | None = server_data.get("documentation_url")
+    if url and not is_valid_http_url(str(url)):
+        logger.warning(f"MCP server {server_name}: documentation URL not synced, it must be an http or https URL")
+        return None
+    return url
 
 
 @dataclass
@@ -118,7 +128,7 @@ class MCPSyncService:
                 existing_server.auto_approve_roles = server_data.get("auto_approve_roles", [])
                 existing_server.status = status
                 existing_server.version = server_data.get("version", "1.0.0")
-                existing_server.documentation_url = server_data.get("documentation_url")
+                existing_server.documentation_url = synced_documentation_url(server_name, server_data)
                 existing_server.git_path = server_data.get("git_path")
                 existing_server.git_commit_sha = commit_sha
                 existing_server.last_synced_at = datetime.utcnow()
@@ -143,7 +153,7 @@ class MCPSyncService:
                     auto_approve_roles=server_data.get("auto_approve_roles", []),
                     status=status,
                     version=server_data.get("version", "1.0.0"),
-                    documentation_url=server_data.get("documentation_url"),
+                    documentation_url=synced_documentation_url(server_name, server_data),
                     git_path=server_data.get("git_path"),
                     git_commit_sha=commit_sha,
                     last_synced_at=datetime.utcnow(),

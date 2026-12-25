@@ -8,7 +8,7 @@ Cross-language parity is enforced via `uac-contract-v1.schema.json`.
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class UacClassification(StrEnum):
@@ -99,6 +99,14 @@ class UacEndpointSpec(BaseModel):
         None, description="Optional LLM-facing metadata for MCP tool projection"
     )
 
+    @field_validator("path")
+    @classmethod
+    def _require_leading_slash(cls, path: str) -> str:
+        """Refuse a path that makes the gateway quarantine the whole contract."""
+        if not path.startswith("/"):
+            raise ValueError("path must start with '/'")
+        return path
+
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
@@ -164,6 +172,8 @@ class UacContractSpec(BaseModel):
         for i, ep in enumerate(self.endpoints):
             if not ep.path:
                 errors.append(f"endpoints[{i}].path must not be empty")
+            elif not ep.path.startswith("/"):
+                errors.append(f"endpoints[{i}].path must start with '/'")
             if not ep.methods:
                 errors.append(f"endpoints[{i}].methods must not be empty")
             if not ep.backend_url:

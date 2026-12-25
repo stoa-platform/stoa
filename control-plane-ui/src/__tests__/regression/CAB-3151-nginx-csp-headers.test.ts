@@ -144,6 +144,11 @@ function argsOf(directives: Directive[], name: string): string[][] {
   return directives.filter((d) => d.name === name).map((d) => d.args);
 }
 
+/** `directives` and every directive nested in them. */
+function flatten(directives: Directive[]): Directive[] {
+  return directives.flatMap((d) => [d, ...flatten(d.block ?? [])]);
+}
+
 function addHeaders(directives: Directive[]): AddHeader[] {
   return argsOf(directives, 'add_header').map((args) => {
     const [name, value, flag, ...rest] = args;
@@ -383,6 +388,20 @@ describe('regression/CAB-3151', () => {
       expect(argsOf(body, 'add_header')).toEqual([]);
       expect(argsOf(body, 'rewrite')).toEqual([['^/api(/.*)$', '$1', 'break']]);
       expect(argsOf(body, 'proxy_pass')).toEqual([['$api_backend']]);
+    });
+  });
+
+  describe('relayed backends', () => {
+    // nginx does not authenticate anyone, so a relay opens its backend to every visitor.
+    it('relays requests to control-plane-api and OpenSearch Dashboards only', () => {
+      const variables = new Map(
+        argsOf(SERVER_LEVEL, 'set').map(([name, value]): [string, string] => [name, value])
+      );
+      const relays = flatten(CONFIG).filter((d) => d.name.endsWith('_pass'));
+      expect(relays.map((d) => variables.get(d.args[0]) ?? d.args[0]).sort()).toEqual([
+        '${API_BACKEND_URL}',
+        '${LOGS_BACKEND_URL}',
+      ]);
     });
   });
 

@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.9.69](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.68...stoa-gateway-v0.9.69) (2026-12-25)
+
+
+### Bug Fixes
+
+* **gateway:** answer 502 when a pingora upstream does not resolve ([6d76215](https://github.com/stoa-platform/stoa/commit/6d762151ffcccaec9e815f8e4877d133ee982898))
+* **gateway:** apply subscription revocations within ten seconds ([cedcec4](https://github.com/stoa-platform/stoa/commit/cedcec426221284a077f56773d1c4ed974725345))
+* **gateway:** apply subscription revocations within ten seconds ([71a1b07](https://github.com/stoa-platform/stoa/commit/71a1b0724487c290e431ea2431dbe96de977d436))
+* **gateway:** keep the tenant and contract part of a route literal ([20d8038](https://github.com/stoa-platform/stoa/commit/20d8038f510e8f99e4253692c3bd0c3b9772d983))
+* **gateway:** match composite path segments and rank literals first ([4aa5e07](https://github.com/stoa-platform/stoa/commit/4aa5e07d14498f5a7a959ac46106313a4491ee88))
+* **gateway:** refuse interrupted responses in the pingora pool ([1266447](https://github.com/stoa-platform/stoa/commit/1266447748454060fab6d07255c27618e94620cb))
+* **gateway:** refuse interrupted responses in the pingora pool ([2d1c7bf](https://github.com/stoa-platform/stoa/commit/2d1c7bfa1329da035cad2eecf784b4f78a36e4cf))
+* **gateway:** require a token on the MCP handshake ([08e4378](https://github.com/stoa-platform/stoa/commit/08e4378bb2fb1b87058ba80d3bca6882e9de389d))
+* **gateway:** require a token on the MCP handshake ([12a26fb](https://github.com/stoa-platform/stoa/commit/12a26fbb7f9ee96ba6f67723c2a0b1e68a4fafe2))
+* **gateway:** reserve the Kafka bridge tool names ([05e8749](https://github.com/stoa-platform/stoa/commit/05e8749ae8c514a733e6acb16464499283cef044))
+* **gateway:** reserve the Kafka bridge tool names ([e3ab19a](https://github.com/stoa-platform/stoa/commit/e3ab19a7c035088cc15ce6b8e3fa1fc3bfdc3da5))
+* **gateway:** serve only the paths that a contract declares ([13f79f1](https://github.com/stoa-platform/stoa/commit/13f79f11d7defb1a10f6b65f822a52c536f5d4ba))
+* **gateway:** serve only the paths that a contract declares ([13f87d5](https://github.com/stoa-platform/stoa/commit/13f87d5ea0b5762d4909432d348ff9e13aa06c5f))
+
 ## [0.9.68](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.67...stoa-gateway-v0.9.68) (2026-12-24)
 
 

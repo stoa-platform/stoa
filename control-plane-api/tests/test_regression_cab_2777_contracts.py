@@ -69,7 +69,7 @@ async def test_regression_cab_2777_backend(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(uac_transformer, "fetch_openapi_spec", AsyncMock(return_value=spec))
     monkeypatch.setattr(outbound_url, "_resolve", AsyncMock(side_effect=OSError))
     with pytest.raises(outbound_url.UnsafeOutboundURLError):
-        await uac_transformer.fetch_contract_spec("/spec", "tenant")
+        await uac_transformer.fetch_contract_spec(f"https://{uuid4().hex}/spec", "tenant")
 
 
 @pytest.mark.parametrize("role", ["viewer", "devops", "tenant-admin", "cpi-admin"])

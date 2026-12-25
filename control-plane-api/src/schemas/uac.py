@@ -8,7 +8,9 @@ Cross-language parity is enforced via `uac-contract-v1.schema.json`.
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+
+from .http_url import optional_http_url
 
 
 class UacClassification(StrEnum):
@@ -107,6 +109,14 @@ class UacEndpointSpec(BaseModel):
             raise ValueError("path must start with '/'")
         return path
 
+    @field_validator("backend_url")
+    @classmethod
+    def _require_http_backend(cls, url: str, info: ValidationInfo) -> str:
+        """Accept http(s), or the endpoint path that the OpenAPI import gives when the document names no server."""
+        if url != info.data.get("path"):
+            optional_http_url(url)
+        return url
+
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
@@ -159,6 +169,8 @@ class UacContractSpec(BaseModel):
     )
     source_spec_url: str | None = Field(None, description="URL of the source OpenAPI spec")
     spec_hash: str | None = Field(None, description="SHA-256 hash of source spec")
+
+    _check_source_url = field_validator("source_spec_url")(optional_http_url)
 
     def refresh_policies(self) -> None:
         """Recompute required_policies from the current classification."""

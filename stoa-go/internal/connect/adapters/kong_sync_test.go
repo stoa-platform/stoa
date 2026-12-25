@@ -85,7 +85,7 @@ routes:
 	defer server.Close()
 	adapter := NewKongAdapter(AdapterConfig{})
 	routes := []Route{
-		{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", BackendURL: "http://a.internal", Activated: true},
+		{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", TenantID: "acme", BackendURL: "http://a.internal", Activated: true},
 		{ID: "r2", DeploymentID: "d2", Name: "nohost", PathPrefix: "/b", Activated: true},
 		{ID: "r4", DeploymentID: "d4", Name: "off", PathPrefix: "/off", BackendURL: "http://off.internal"},
 	}
@@ -139,7 +139,7 @@ func TestRegressionKongDBLessSyncReportsRefusals(t *testing.T) {
 	defer server.Close()
 
 	result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{
-		{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", BackendURL: "http://a.internal", Activated: true},
+		{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", TenantID: "acme", BackendURL: "http://a.internal", Activated: true},
 	})
 	if err == nil || strings.Contains(err.Error(), "must-not-be-logged") || len(result.FailedRoutes) != 0 {
 		t.Errorf("want a global error without Kong's details, got %v, %v", result, err)
@@ -193,27 +193,42 @@ func TestRegressionKongWithDatabaseReportsRefusedWrites(t *testing.T) {
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
-				written = append(written, r.Method+" "+r.URL.Path+" "+r.Header.Get("Kong-Admin-Token"))
-				if r.URL.Path == "/services/stoa-a" {
-					w.WriteHeader(tc.status)
-					_, _ = w.Write([]byte(`{"message":"remote-marker"}`))
+				if r.URL.Path == "/plugins" {
+					_, _ = w.Write([]byte(`{"data":[{"name":"key-auth","service":{"id":"stoa-a"}},{"name":"acl","service":{"id":"stoa-a"},"config":{"allow":["stoa-tenant-acme"]}},{"name":"key-auth","service":{"id":"stoa-b"}},{"name":"acl","service":{"id":"stoa-b"},"config":{"allow":["stoa-tenant-acme"]}}]}`))
+					return
 				}
+				if r.Method == http.MethodGet { // nothing exists yet
+					if !strings.HasSuffix(r.URL.Path, "/plugins") && r.URL.Path != "/services" && r.URL.Path != "/routes" {
+						w.WriteHeader(http.StatusNotFound)
+					}
+					_, _ = w.Write([]byte(`{"data":[]}`))
+					return
+				}
+				var entity struct{ Name string }
+				_ = json.NewDecoder(r.Body).Decode(&entity)
+				written = append(written, r.Method+" "+entity.Name+" "+r.Header.Get("Kong-Admin-Token"))
+				if entity.Name == "stoa-a" {
+					w.WriteHeader(tc.status)
+				}
+				_, _ = fmt.Fprintf(w, `{"id":%q,"message":"remote-marker"}`, entity.Name)
 			}))
 			defer server.Close()
 
 			result, err := NewKongAdapter(AdapterConfig{Token: "tok"}).SyncRoutes(context.Background(), server.URL, []Route{
-				{ID: "r1", DeploymentID: "d1", Name: "a", BackendURL: "http://a.internal", Activated: true},
-				{ID: "r2", DeploymentID: "d2", Name: "b", BackendURL: "http://b.internal", Activated: true},
+				{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", TenantID: "acme", BackendURL: "http://a.internal", Activated: true},
+				{ID: "r2", DeploymentID: "d2", Name: "b", PathPrefix: "/b", TenantID: "acme", BackendURL: "http://b.internal", Activated: true},
 			})
 			if err != nil {
 				t.Fatalf("sync: %v", err)
 			}
-			if got := fmt.Sprint(written); got != "[PUT /services/stoa-a tok PUT /services/stoa-b tok]" {
-				t.Errorf("every service should be written: %s", got)
-			}
 			want := map[string]string{}
-			if tc.refused {
-				want["d1"] = fmt.Sprintf("write kong service: request refused (HTTP %d)", tc.status)
+			wantWritten := "[POST stoa-a tok POST stoa-a-route tok POST stoa-b tok POST stoa-b-route tok]"
+			if tc.refused { // a route needs its service
+				want["d1"] = fmt.Sprintf("create stoa-a: request refused (HTTP %d)", tc.status)
+				wantWritten = "[POST stoa-a tok POST stoa-b tok POST stoa-b-route tok]"
+			}
+			if got := fmt.Sprint(written); got != wantWritten {
+				t.Errorf("written: got %s, want %s", got, wantWritten)
 			}
 			if fmt.Sprint(result.FailedRoutes) != fmt.Sprint(want) {
 				t.Errorf("failed routes: got %v, want %v", result.FailedRoutes, want)
@@ -225,10 +240,10 @@ func TestRegressionKongWithDatabaseReportsRefusedWrites(t *testing.T) {
 // A refusal followed by a global error must not leave a partial result.
 func TestRegressionKongWithDatabaseRefusalThenGlobalError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/config":
+		switch {
+		case r.URL.Path == "/config":
 			w.WriteHeader(http.StatusBadRequest)
-		case "/services/stoa-a":
+		case r.URL.Query().Get("tags") == "stoa-managed,stoa-route-r1":
 			w.WriteHeader(http.StatusForbidden)
 		default: // cut the connection
 			panic(http.ErrAbortHandler)
@@ -375,7 +390,7 @@ func TestRegressionKongUnusableConfigIsNotOverwritten(t *testing.T) {
 			defer server.Close()
 
 			result, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{
-				{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", BackendURL: "http://a.internal", Activated: true},
+				{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", TenantID: "acme", BackendURL: "http://a.internal", Activated: true},
 				{APICatalogID: "r2", DeploymentID: "d2", Removing: true},
 			})
 			// A global error without FailedRoutes fails every route.
@@ -403,7 +418,7 @@ func TestRegressionKongConfigErrorsOmitRemoteMessage(t *testing.T) {
 			defer server.Close()
 
 			_, err := NewKongAdapter(AdapterConfig{}).SyncRoutes(context.Background(), server.URL, []Route{
-				{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", BackendURL: "http://a.internal", Activated: true},
+				{ID: "r1", DeploymentID: "d1", Name: "a", PathPrefix: "/a", TenantID: "acme", BackendURL: "http://a.internal", Activated: true},
 			})
 			if err == nil || strings.Contains(err.Error(), "remote-marker") || !strings.Contains(err.Error(), "HTTP 500") {
 				t.Errorf("want the HTTP status only, got %v", err)

@@ -22,22 +22,50 @@ func requiresAuth(route Route) bool {
 // service or the whole gateway. The entities are the ones that Kong has now, or
 // nil when the publication creates them: then only a global plugin can apply.
 func checkKongProtection(name string, plugins []map[string]interface{}, service, route map[string]interface{}) error {
-	protocols := kongTexts(route["protocols"])
-	if len(protocols) == 0 {
-		protocols = []string{"http", "https"} // the default of Kong
+	if !refusesAnonymous(plugins, service, route) {
+		return fmt.Errorf("%s requires authentication, and no authentication plugin of kong protects it", name)
 	}
-	for _, kind := range kongAuthPlugins {
+	return nil
+}
+
+// checkKongTenantProtection also refuses a route that the consumers of another
+// tenant could call. A credential of Kong is valid for every API that asks for one,
+// wherever the plugin is enabled: only an acl plugin tells the tenants apart. Its
+// single allowed group must be the one of the tenant, named like the tag that the
+// consumers of the tenant have.
+func checkKongTenantProtection(name, tenantID string, plugins []map[string]interface{}, service, route map[string]interface{}) error {
+	if err := checkKongProtection(name, plugins, service, route); err != nil {
+		return err
+	}
+	if tenantID == "" {
+		return fmt.Errorf("%s requires authentication, and its tenant is not known", name)
+	}
+	group := kongTenantTagPrefix + tenantID
+	acl := effectiveKongPlugin("acl", plugins, service, route)
+	if acl == nil || !kongPluginCovers(acl, kongProtocols(route)) || !slices.Equal(kongTexts(kongPluginConfig(acl)["allow"]), []string{group}) {
+		return fmt.Errorf("%s requires authentication, and kong would accept the consumers of every tenant: add an acl plugin that only allows the group %s to its service", name, group)
+	}
+	return nil
+}
+
+// refusesAnonymous tells whether a plugin refuses the requests without a credential.
+func refusesAnonymous(plugins []map[string]interface{}, service, route map[string]interface{}) bool {
+	return slices.ContainsFunc(kongAuthPlugins, func(kind string) bool {
 		plugin := effectiveKongPlugin(kind, plugins, service, route)
-		if plugin != nil && kongPluginCovers(plugin, protocols) && !kongAllowsAnonymous(plugin) {
-			return nil
-		}
+		return plugin != nil && kongPluginCovers(plugin, kongProtocols(route)) && !kongAllowsAnonymous(plugin)
+	})
+}
+
+func kongProtocols(route map[string]interface{}) []string {
+	if protocols := kongTexts(route["protocols"]); len(protocols) > 0 {
+		return protocols
 	}
-	return fmt.Errorf("%s requires authentication, and no authentication plugin of kong protects it", name)
+	return []string{"http", "https"} // the default of Kong
 }
 
 // effectiveKongPlugin returns the plugin of a type that Kong runs for a route,
-// whoever calls it. Kong runs one plugin per type, the most
-// specific: route and service (3), route (2), service (1), whole gateway (0).
+// whoever calls it. Kong runs one plugin per type, the most specific: route and
+// service (3), route (2), service (1), whole gateway (0).
 func effectiveKongPlugin(kind string, plugins []map[string]interface{}, service, route map[string]interface{}) map[string]interface{} {
 	var effective map[string]interface{}
 	effectiveRank := -1

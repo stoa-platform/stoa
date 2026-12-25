@@ -429,6 +429,7 @@ async def test_gwb_resume_recreates_on_404(mock_cp):
     mock_cp.get_gateway_by_name = AsyncMock(return_value={"id": "gw-1", "name": "kong-prod"})
     mock_cp.get_catalog_entries = AsyncMock(return_value=[{"id": "cat-1", "api_name": "petstore"}])
     mock_cp.create_deployment = AsyncMock(return_value=[{"id": "dep-new"}])
+    mock_cp.force_sync_deployment = AsyncMock()
 
     patch = FakePatch()
     spec = {"apiRef": {"name": "petstore"}, "gatewayRef": {"name": "kong-prod"}}
@@ -442,6 +443,7 @@ async def test_gwb_resume_recreates_on_404(mock_cp):
     assert patch.status["gatewayResourceId"] == "dep-new"
     assert patch.status["syncStatus"] == "synced"
     mock_cp.create_deployment.assert_awaited_once()
+    mock_cp.force_sync_deployment.assert_awaited_once_with("dep-new")
 
 
 # --- GatewayInstance timer tests ---

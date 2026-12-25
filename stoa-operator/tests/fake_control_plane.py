@@ -35,6 +35,9 @@ class FakeControlPlane:
         self.deployments: dict[str, dict] = {}
         self.calls: list[str] = []
         self.failures: list[str] = []
+        # Like a Kong: what it serves has the name of the API, without its version.
+        self.served: dict[str, str] = {}
+        self.slow_gateway = False  # keeps a deleted deployment until drop_deleted()
 
     def add_gateway(self, name: str, tenant_id: str | None = None) -> None:
         self.gateways.append({"id": f"id-{name}", "name": name, "tenant_id": tenant_id})
@@ -56,6 +59,18 @@ class FakeControlPlane:
             }
         )
         return catalog_id
+
+    @staticmethod
+    def _served_name(deployment_id: str) -> str:
+        api, gateway = deployment_id.split("@")
+        return f"{api.rsplit('-', 1)[0]}@{gateway}"
+
+    def drop_deleted(self) -> None:
+        """The gateway removes what was deleted, by name, and confirms it."""
+        for deployment_id, deployment in list(self.deployments.items()):
+            if deployment["sync_status"] == "deleting":
+                self.served.pop(self._served_name(deployment_id), None)
+                del self.deployments[deployment_id]
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         assert_in_contract(request)
@@ -105,15 +120,21 @@ class FakeControlPlane:
                 "sync_status": "synced",
                 "desired_state": {"tenant_id": tenant_id},
             }
-            return httpx.Response(
-                201, json=[self.deployments.setdefault(deployment_id, deployment)]
-            )
+            deployment = self.deployments.setdefault(deployment_id, deployment)
+            deployment["sync_status"] = "synced"  # also one that was being deleted
+            self.served[self._served_name(deployment_id)] = deployment_id
+            return httpx.Response(201, json=[deployment])
         deployment_id = request.url.path.removeprefix("/v1/admin/deployments/").removesuffix(
             "/sync"
         )
         if deployment_id not in self.deployments:
             return httpx.Response(404)
         if request.method == "DELETE":
-            del self.deployments[deployment_id]
+            self.deployments[deployment_id]["sync_status"] = "deleting"
+            if not self.slow_gateway:
+                self.drop_deleted()
             return httpx.Response(204)
+        deleting = self.deployments[deployment_id]["sync_status"] == "deleting"
+        if request.method == "POST" and not deleting:
+            self.served[self._served_name(deployment_id)] = deployment_id
         return httpx.Response(200, json=self.deployments[deployment_id])

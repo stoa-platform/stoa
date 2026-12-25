@@ -94,6 +94,84 @@ async def test_regression_changed_reference_moves_the_deployment(control_plane, 
     ]
 
 
+V2_ON_ONE = "tenant-a.payments-2.0.0@id-one"
+V2 = {**START, "api": ("Payments", "2.0.0")}
+
+
+@pytest.mark.parametrize("action", ["update", "resume", "timer", "retry", "missing"])
+async def test_regression_late_removal_does_not_stop_the_new_version(control_plane, action):
+    """The gateway removes the old version later, and the route of the new one with it."""
+    control_plane.slow_gateway = True
+    status = {"gatewayResourceId": V1_ON_ONE}
+    old, new = body(**START), body(**V2)
+    if action == "update":
+        await update(old, new, status)
+    elif action == "timer":
+        gateway_binding._refused.add("b1")
+        await call("timer", new, status)
+    elif action == "retry":  # the old one is deleted, and the operator stops before its status
+        control_plane.deployments[V1_ON_ONE]["sync_status"] = "deleting"
+        await update(old, new, status)
+    else:
+        status["syncStatus"] = "error" if action == "resume" else "synced"
+        if action == "missing":
+            gateway_binding._leaving["b1"] = {V1_ON_ONE}
+            control_plane.deployments.clear()
+            control_plane.served.clear()
+        await call("resume", new, status)
+    assert status["gatewayResourceId"] == V2_ON_ONE
+    if action != "missing":
+        assert (status["syncStatus"], status["leavingDeployments"]) == ("syncing", [V1_ON_ONE])
+        sent = control_plane.calls.count(f"POST /v1/admin/deployments/{V2_ON_ONE}/sync")
+        await call("timer", new, status)  # still there: nothing is sent
+        assert control_plane.calls.count(f"POST /v1/admin/deployments/{V2_ON_ONE}/sync") == sent
+        assert status["syncStatus"] == "syncing"
+        control_plane.drop_deleted()
+        assert control_plane.served == {}
+    await call("timer", new, status)
+    assert control_plane.served == {"tenant-a.payments@id-one": V2_ON_ONE}
+    assert status["syncStatus"] == "synced"
+    assert not status.get("leavingDeployments")
+
+
+async def test_regression_late_removal_after_a_restart(control_plane):
+    control_plane.slow_gateway = True
+    status = {"gatewayResourceId": V1_ON_ONE}
+    await update(body(**START), body(**V2), status)
+    gateway_binding._held.clear()
+    gateway_binding._leaving.clear()
+    control_plane.drop_deleted()
+    await call("resume", body(**V2), status)
+    control_plane.failures = ["/sync"]
+    await call("timer", body(**V2), status)
+    assert status["leavingDeployments"] == [V1_ON_ONE]
+    await call("timer", body(**V2), status)
+    assert control_plane.served == {"tenant-a.payments@id-one": V2_ON_ONE}
+    assert status["leavingDeployments"] == []
+
+
+async def test_regression_other_change_does_not_wait_for_a_removal(control_plane):
+    control_plane.slow_gateway = True
+    status = {"gatewayResourceId": V1_ON_ONE}
+    await update(body(**START), body(**V2), status)
+    control_plane.calls.clear()
+    await update(body(**V2), body(**V2, policies=[{"name": "limit"}]), status)
+    assert f"POST /v1/admin/deployments/{V2_ON_ONE}/sync" in control_plane.calls
+    assert status["leavingDeployments"] == [V1_ON_ONE]
+
+
+async def test_regression_move_back_before_the_removal(control_plane):
+    control_plane.slow_gateway = True
+    status = {"gatewayResourceId": V1_ON_ONE}
+    await update(body(**START), body(**V2), status)
+    await update(body(**V2), body(**START), status)
+    assert status["leavingDeployments"] == [V2_ON_ONE]
+    control_plane.drop_deleted()
+    await call("timer", body(**START), status)
+    assert control_plane.served == {"tenant-a.payments@id-one": V1_ON_ONE}
+    assert status["syncStatus"] == "synced"
+
+
 async def test_regression_unknown_reference_keeps_the_deployment(control_plane):
     status = {"gatewayResourceId": V1_ON_ONE}
     typo = body(**{**START, "api": ("Paymets", "1.0.0")})

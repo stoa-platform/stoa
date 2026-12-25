@@ -271,9 +271,61 @@ pub(crate) async fn check_tool_permission_quiet(
     }
 }
 
+/// Verified identity that scopes a tool catalog.
+#[derive(Clone, Copy)]
+pub(super) struct CatalogCaller<'a> {
+    pub(super) tenant_id: &'a str,
+    pub(super) sub_account_id: Option<&'a str>,
+    pub(super) master_account_id: Option<&'a str>,
+}
+
+impl<'a> From<&'a AuthContext> for CatalogCaller<'a> {
+    fn from(auth: &'a AuthContext) -> Self {
+        Self {
+            tenant_id: &auth.tenant_id,
+            sub_account_id: auth.sub_account_id.as_deref(),
+            master_account_id: auth.master_account_id.as_deref(),
+        }
+    }
+}
+
+impl<'a> From<&'a ToolContext> for CatalogCaller<'a> {
+    fn from(ctx: &'a ToolContext) -> Self {
+        Self {
+            tenant_id: &ctx.tenant_id,
+            sub_account_id: ctx.sub_account_id.as_deref(),
+            master_account_id: ctx.master_account_id.as_deref(),
+        }
+    }
+}
+
+/// List the tools that the signed policy and the tenant and sub-account allowlists
+/// let the caller call. An unavailable decision yields an empty catalog.
+pub(super) async fn list_permitted_tools(
+    state: &AppState,
+    caller: CatalogCaller<'_>,
+) -> Vec<ToolDefinition> {
+    let mut tools = list_policy_permitted_tools(state, caller.tenant_id).await;
+    tools.retain(|tool| {
+        state
+            .guardrail_policy_store
+            .is_tool_call_allowed(caller.tenant_id, &tool.name, &tool.name)
+    });
+    // An empty catalog, for example without signer trust, sends no allowlist request.
+    if !tools.is_empty() {
+        let federation = CatalogFederationAccess::load(
+            &state.federation_cache,
+            state.config.federation_enabled,
+            caller,
+        )
+        .await;
+        tools.retain(|tool| federation.allows(&tool.name, &tool.name));
+    }
+    tools
+}
+
 /// Filter the tenant catalog using one signed-policy state and the quiet call decision.
-/// An unavailable decision yields an empty catalog.
-pub(super) async fn list_permitted_tools(state: &AppState, tenant_id: &str) -> Vec<ToolDefinition> {
+async fn list_policy_permitted_tools(state: &AppState, tenant_id: &str) -> Vec<ToolDefinition> {
     let Some(permissions) = &state.tool_permissions else {
         if state.is_standalone_dev() {
             return state.tool_registry.list(Some(tenant_id));
@@ -336,6 +388,20 @@ enum CatalogFederationAccess {
 }
 
 impl CatalogFederationAccess {
+    /// Load the caller's sub-account allowlist. A sub-account without its master
+    /// account gets no tool.
+    async fn load(cache: &FederationCache, enabled: bool, caller: CatalogCaller<'_>) -> Self {
+        match (enabled, caller.sub_account_id, caller.master_account_id) {
+            (true, Some(sub_id), Some(master_id)) => Self::SubAccount(
+                cache
+                    .get_allowed_tools(sub_id, caller.tenant_id, master_id)
+                    .await,
+            ),
+            (true, Some(_), None) => Self::SubAccount(None),
+            _ => Self::Unrestricted,
+        }
+    }
+
     fn allows(&self, requested: &str, canonical: &str) -> bool {
         match self {
             Self::Unrestricted => true,
@@ -417,20 +483,13 @@ impl ToolCatalogAuthorization {
             None => return None,
         };
 
-        let federation = match (
+        let federation = CatalogFederationAccess::load(
+            &self.federation_cache,
             self.federation_enabled,
-            ctx.sub_account_id.as_deref(),
-            ctx.master_account_id.as_deref(),
-        ) {
-            (true, Some(sub_id), Some(master_id)) => CatalogFederationAccess::SubAccount(
-                self.federation_cache
-                    .get_allowed_tools(sub_id, &ctx.tenant_id, master_id)
-                    .with_subscriber(quiet.clone())
-                    .await,
-            ),
-            (true, Some(_), None) => return None,
-            _ => CatalogFederationAccess::Unrestricted,
-        };
+            ctx.into(),
+        )
+        .with_subscriber(quiet.clone())
+        .await;
 
         Some(CatalogAccess {
             permissions,
@@ -722,7 +781,7 @@ pub async fn mcp_rest_tools_list(
         }
     }
 
-    let tools = list_permitted_tools(&state, &auth.tenant_id).await;
+    let tools = list_permitted_tools(&state, (&auth).into()).await;
     Json(tools).into_response()
 }
 
@@ -820,7 +879,7 @@ pub async fn mcp_tools_list(
         }
     }
 
-    let tools = list_permitted_tools(&state, &auth.tenant_id).await;
+    let tools = list_permitted_tools(&state, (&auth).into()).await;
 
     Json(ToolsListResponse {
         tools,

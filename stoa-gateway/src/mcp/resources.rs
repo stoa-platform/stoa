@@ -24,7 +24,7 @@ use tracing::debug;
 
 use crate::auth::middleware::{AuthenticatedUser, OptionalAuthUser};
 use crate::auth::tenant::{check_federation_claims, require_tenant, LOCAL_DEV_TENANT};
-use crate::mcp::handlers::{list_permitted_tools, CatalogCaller};
+use crate::mcp::handlers::list_permitted_tools;
 use crate::mcp::tools::ToolDefinition;
 use crate::state::AppState;
 
@@ -320,35 +320,27 @@ fn resource_auth_error((status, message): (StatusCode, &'static str)) -> (Status
     )
 }
 
-/// Derive the caller from the middleware-validated `AuthenticatedUser`,
+/// Derive the caller's tenant from the middleware-validated `AuthenticatedUser`,
 /// falling back to the restricted `local` tenant only in explicit local dev mode
 /// (no JWT validator configured and no `Authorization` header).
-fn resolve_resource_caller<'a>(
+fn resolve_resource_tenant(
     state: &AppState,
-    auth_user: Option<&'a AuthenticatedUser>,
+    auth_user: Option<&AuthenticatedUser>,
     headers: &HeaderMap,
-) -> Result<CatalogCaller<'a>, (StatusCode, &'static str)> {
-    if let Some(AuthenticatedUser { claims, .. }) = auth_user {
-        let tenant_id = require_tenant(claims)
+) -> Result<String, (StatusCode, &'static str)> {
+    if let Some(user) = auth_user {
+        let tenant = require_tenant(&user.claims)
             .map_err(|_| (StatusCode::FORBIDDEN, "A tenant claim is required"))?;
-        check_federation_claims(state, claims)
+        check_federation_claims(state, &user.claims)
             .map_err(|_| (StatusCode::FORBIDDEN, "Tenant validation failed"))?;
-        return Ok(CatalogCaller {
-            tenant_id,
-            sub_account_id: claims.sub_account_id.as_deref(),
-            master_account_id: claims.master_account_id.as_deref(),
-        });
+        return Ok(tenant.to_string());
     }
 
     if state.jwt_validator.is_none()
         && state.config.allows_explicit_local_dev_access()
         && !headers.contains_key(AUTHORIZATION)
     {
-        return Ok(CatalogCaller {
-            tenant_id: LOCAL_DEV_TENANT,
-            sub_account_id: None,
-            master_account_id: None,
-        });
+        return Ok(LOCAL_DEV_TENANT.to_string());
     }
 
     Err((StatusCode::UNAUTHORIZED, "Authentication required"))
@@ -364,11 +356,11 @@ pub async fn mcp_resources_list(
     headers: HeaderMap,
     Json(_request): Json<ResourcesListRequest>,
 ) -> Result<Json<ResourcesListResponse>, (StatusCode, Json<Value>)> {
-    let caller = resolve_resource_caller(&state, auth_user.as_ref(), &headers)
+    let tenant_id = resolve_resource_tenant(&state, auth_user.as_ref(), &headers)
         .map_err(resource_auth_error)?;
-    debug!(tenant_id = %caller.tenant_id, "Listing MCP resources");
+    debug!(tenant_id = %tenant_id, "Listing MCP resources");
 
-    let tools = list_permitted_tools(&state, caller).await;
+    let tools = list_permitted_tools(&state, &tenant_id).await;
     let resources: Vec<Resource> = tools
         .iter()
         .map(|t| Resource {
@@ -395,9 +387,9 @@ pub async fn mcp_resources_read(
     headers: HeaderMap,
     Json(request): Json<ResourcesReadRequest>,
 ) -> Result<Json<ResourcesReadResponse>, (StatusCode, Json<Value>)> {
-    let caller = resolve_resource_caller(&state, auth_user.as_ref(), &headers)
+    let tenant_id = resolve_resource_tenant(&state, auth_user.as_ref(), &headers)
         .map_err(resource_auth_error)?;
-    debug!(tenant_id = %caller.tenant_id, op = "resource_read");
+    debug!(tenant_id = %tenant_id, op = "resource_read");
 
     let tool_name = match request.uri.strip_prefix("stoa://tools/") {
         Some(n) => n,
@@ -417,7 +409,7 @@ pub async fn mcp_resources_read(
         }
     };
 
-    match read_permitted_tool_resource(&state, caller, tool_name).await {
+    match read_permitted_tool_resource(&state, &tenant_id, tool_name).await {
         Some(tool) => {
             let tool_json = serde_json::to_string_pretty(&tool).unwrap_or_default();
             Ok(Json(ResourcesReadResponse {
@@ -441,14 +433,14 @@ pub async fn mcp_resources_read(
     }
 }
 
-/// A resource is readable only when the caller's catalog lists it.
+/// A resource is readable only when the tenant catalog lists it.
 pub(super) async fn read_permitted_tool_resource(
     state: &AppState,
-    caller: CatalogCaller<'_>,
+    tenant_id: &str,
     name: &str,
 ) -> Option<ToolDefinition> {
     // Resource URIs use exact registered names, as in the catalog.
-    list_permitted_tools(state, caller)
+    list_permitted_tools(state, tenant_id)
         .await
         .into_iter()
         .find(|tool| tool.name == name)

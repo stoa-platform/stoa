@@ -3492,20 +3492,11 @@ async fn regression_permission_catalog_refuses_cp_denials_and_invalid_signatures
 
 #[tokio::test]
 async fn regression_permission_catalog_refuses_missing_trust() {
-    let fixture = Fixture::new(|config| {
-        config.policy_trust_jwks_file = None;
-        config.federation_enabled = true;
-    })
-    .await;
+    let fixture = Fixture::new(|config| config.policy_trust_jwks_file = None).await;
     assert!(fixture.state.tool_permissions.is_some());
     fixture.state.tool_registry.mark_loaded("tenant-a");
-    for claims in [
-        json!({}),
-        json!({"sub_account_id": "sub1", "master_account_id": "master1"}),
-    ] {
-        let token = fixture.token(claims);
-        assert_permission_catalog(&fixture.state, Some(&token), &[], &["echo_tool"]).await;
-    }
+    let token = fixture.token(json!({}));
+    assert_permission_catalog(&fixture.state, Some(&token), &[], &["echo_tool"]).await;
     assert_eq!(cp_requests(&fixture).await, 0);
 }
 
@@ -3747,68 +3738,15 @@ async fn regression_permission_catalog_reads_policy_once_per_request_when_unavai
     fixture.server.verify().await;
 }
 
-/// Give tenant-a two permitted tools, `echo_tool` and `counting_tool`.
-async fn permit_two_tools(fixture: &Fixture) {
+#[tokio::test]
+async fn regression_permission_catalog_follows_the_tenant_tool_allowlist() {
+    let fixture = Fixture::new(|_| {}).await;
     fixture
         .state
         .tool_registry
         .register(Arc::new(CountingTool(Arc::default())));
-    let items = vec![
-        permission("echo_tool", true),
-        permission("counting_tool", true),
-    ];
-    override_permissions(fixture, items).await;
-}
-
-/// A tool call must accept the listed tools and refuse the hidden ones.
-async fn assert_catalog_matches_calls(
-    fixture: &Fixture,
-    token: &str,
-    visible: &[&str],
-    hidden: &[&str],
-) {
-    assert_permission_catalog(&fixture.state, Some(token), visible, hidden).await;
-    for (names, status) in [(visible, 200), (hidden, 403)] {
-        for name in names {
-            assert_eq!(tool_call(fixture, token, name).await, status, "{name}");
-        }
-    }
-}
-
-#[tokio::test]
-async fn regression_permission_catalog_follows_the_sub_account_allowlist() {
-    let both = &["counting_tool", "echo_tool"][..];
-    let allowlist =
-        |tools: Value| ResponseTemplate::new(200).set_body_json(json!({"tools": tools}));
-    for (response, visible, hidden) in [
-        (
-            allowlist(json!([{"tool_name": "echo_tool"}])),
-            &["echo_tool"][..],
-            &["counting_tool"][..],
-        ),
-        (allowlist(json!([])), &[][..], both),
-        (ResponseTemplate::new(503), &[][..], both),
-    ] {
-        let fixture = Fixture::new(|config| config.federation_enabled = true).await;
-        permit_two_tools(&fixture).await;
-        Mock::given(method("GET"))
-            .and(path(
-                "/v1/tenants/tenant-a/federation/accounts/master1/sub-accounts/sub1",
-            ))
-            .respond_with(response)
-            .mount(&fixture.server)
-            .await;
-        let sub = fixture.token(json!({"sub_account_id": "sub1", "master_account_id": "master1"}));
-        assert_catalog_matches_calls(&fixture, &sub, visible, hidden).await;
-        // The allowlist of a sub-account does not restrict the tenant itself.
-        assert_catalog_matches_calls(&fixture, &fixture.token(json!({})), both, &[]).await;
-    }
-}
-
-#[tokio::test]
-async fn regression_permission_catalog_follows_the_tenant_tool_allowlist() {
-    let fixture = Fixture::new(|_| {}).await;
-    permit_two_tools(&fixture).await;
+    let items = ["echo_tool", "counting_tool"].map(|name| permission(name, true));
+    override_permissions(&fixture, items.into()).await;
     fixture.state.guardrail_policy_store.upsert(
         "tenant-a".into(),
         TenantGuardrailPolicy {
@@ -3817,7 +3755,16 @@ async fn regression_permission_catalog_follows_the_tenant_tool_allowlist() {
         },
     );
     let token = fixture.token(json!({}));
-    assert_catalog_matches_calls(&fixture, &token, &["echo_tool"], &["counting_tool"]).await;
+    assert_permission_catalog(
+        &fixture.state,
+        Some(&token),
+        &["echo_tool"],
+        &["counting_tool"],
+    )
+    .await;
+    // The catalog agrees with real calls.
+    assert_eq!(tool_call(&fixture, &token, "echo_tool").await, 200);
+    assert_eq!(tool_call(&fixture, &token, "counting_tool").await, 403);
 }
 
 #[tokio::test]

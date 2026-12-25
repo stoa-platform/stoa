@@ -232,7 +232,7 @@ func checkKongPath(route Route, existing map[string]interface{}, routes []map[st
 			paths = []string{"/"} // every path
 		}
 		fallback := kongFallback(route, other)
-		if slices.ContainsFunc(paths, func(taken string) bool { return !(taken == "/" && fallback) && kongPathsOverlap(path, taken) }) {
+		if slices.ContainsFunc(paths, func(taken string) bool { return (taken != "/" || !fallback) && kongPathsOverlap(path, taken) }) {
 			return fmt.Errorf("the path %s is already taken by another route of kong, or cannot be told apart from its paths", route.PathPrefix)
 		}
 	}

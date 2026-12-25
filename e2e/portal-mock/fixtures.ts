@@ -118,7 +118,9 @@ export const test = base.extend<{ portal: Portal }>({
       const isDocument = route.request().resourceType() === 'document';
       const isPortal = new URL(route.request().url()).origin === portalOrigin;
       if (!isDocument || !isPortal) return route.fallback();
-      const response = await route.fetch();
+      // A redirect skips the routes, whether fetch() or the browser follows it: refuse it
+      const response = await route.fetch({ maxRedirects: 0 });
+      if (response.headers().location) return route.abort('blockedbyclient');
       await route.fulfill({
         response,
         headers: { ...response.headers(), 'content-security-policy': csp },

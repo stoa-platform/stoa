@@ -1,7 +1,8 @@
 # Copyright 2026 STOA Platform Authors
 # SPDX-License-Identifier: Apache-2.0
-"""An unusable answer is a failure, and a failure does not leak the answer into the logs."""
+"""An unusable answer is a failure, and the logs do not leak the answer, the URL or the query."""
 
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import partial
@@ -86,3 +87,54 @@ async def test_regression_failures_are_logged_without_their_content(
     if reason:
         assert all(reason in message for message in messages)
         assert messages
+
+
+@pytest.mark.parametrize(
+    ("client", "setting", "name"),
+    [
+        (PrometheusClient, "PROMETHEUS_INTERNAL_URL", "Prometheus"),
+        (LokiClient, "LOKI_INTERNAL_URL", "Loki"),
+    ],
+)
+async def test_regression_connection_is_logged_with_the_scheme_and_host_only(
+    answer: Answer,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    client: type,
+    setting: str,
+    name: str,
+) -> None:
+    answer(httpx.Response(200))
+    monkeypatch.setattr(
+        settings, setting, "https://private-user:private-password@metrics.test:9090/private-path?token=private-token"
+    )
+    with caplog.at_level(logging.INFO):
+        await client().connect()
+
+    # caplog.text holds every logger, so also httpx, which knows the full URL.
+    assert "private" not in caplog.text
+    messages = [record.getMessage() for record in caplog.records if record.name.startswith("src.services")]
+    assert messages == [f"{name} connected at https://metrics.test"]
+
+
+@pytest.mark.parametrize(
+    ("client", "method", "period", "message"),
+    [
+        (PrometheusClient, "query", (), "Prometheus query timeout"),
+        (LokiClient, "query_range", (NOW, NOW), "Loki query timeout"),
+    ],
+)
+async def test_regression_timeout_is_logged_without_the_query(
+    answer: Answer,
+    caplog: pytest.LogCaptureFixture,
+    client: type,
+    method: str,
+    period: tuple[datetime, ...],
+    message: str,
+) -> None:
+    answer(httpx.ReadTimeout("private-detail"))
+    with caplog.at_level(logging.INFO):
+        assert await getattr(client(), method)('{user_id="private-user"}', *period) is None
+
+    assert "private" not in caplog.text
+    assert [record.getMessage() for record in caplog.records if record.name.startswith("src.services")] == [message]

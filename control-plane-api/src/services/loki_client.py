@@ -12,7 +12,7 @@ from uuid import UUID
 import httpx
 
 from ..config import settings
-from .prometheus_client import failure_reason
+from .prometheus_client import failure_reason, url_origin
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,7 @@ class LokiClient:
             async with httpx.AsyncClient(timeout=5.0) as client:
                 response = await client.get(f"{self._base_url}/ready")
                 if response.status_code == 200:
-                    logger.info(f"Loki connected at {self._base_url}")
+                    logger.info("Loki connected at %s", url_origin(self._base_url))
                 else:
                     logger.warning(f"Loki health check failed: {response.status_code}")
         except Exception as e:
@@ -139,7 +139,7 @@ class LokiClient:
                     return entries
                 return None
         except httpx.TimeoutException:
-            logger.warning(f"Loki query timeout: {logql[:50]}...")
+            logger.warning("Loki query timeout")
             return None
         except Exception as e:
             logger.warning("Loki query error: %s", failure_reason(e))

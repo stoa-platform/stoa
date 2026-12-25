@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.19.1](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.19.0...control-plane-ui-v1.19.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **ui:** link only to http(s) for stored addresses ([c3d1589](https://github.com/stoa-platform/stoa/commit/c3d158960fec9e0f0765d0361c924ae87796d844))
+* **ui:** link only to http(s) for stored addresses ([c25e4b5](https://github.com/stoa-platform/stoa/commit/c25e4b53c31221e3236b03826a48d3dacaf7d881))
+* **ui:** show failed usage requests as unknown, not zero ([2f5987a](https://github.com/stoa-platform/stoa/commit/2f5987a5962cbaf26bdbec2e89c1c203c59caeb0))
+* **ui:** show failed usage requests as unknown, not zero ([3c08a6a](https://github.com/stoa-platform/stoa/commit/3c08a6af9de14c5e75c8b1f63699a494999059dd))
+* **ui:** show missing usage metrics as unknown, not zero ([13aa85f](https://github.com/stoa-platform/stoa/commit/13aa85fc8d13c8fedb3d04c4151868a2cd645399))
+* **ui:** show missing usage metrics as unknown, not zero ([d2ffa88](https://github.com/stoa-platform/stoa/commit/d2ffa880dd3b7c4044d870346b43ead205d43e97))
+* **ui:** show unread security findings as unavailable ([e13817c](https://github.com/stoa-platform/stoa/commit/e13817c1a59aa170059df72a4c6925aa7e5ea820))
+* **ui:** show unread security findings as unavailable ([cfb508f](https://github.com/stoa-platform/stoa/commit/cfb508fb93671337cf768dbce88ea8fd557e9ebd))
+* **ui:** stop relaying Prometheus through the console ([199a7b1](https://github.com/stoa-platform/stoa/commit/199a7b1929559016740aec35bd17f3d64d4fbf71))
+* **ui:** stop relaying Prometheus through the console ([161d76f](https://github.com/stoa-platform/stoa/commit/161d76f36c6bfa1139f42978b50adc1febe5a2bc))
+* **ui:** stop reporting unknown security checks as passed ([bd443e9](https://github.com/stoa-platform/stoa/commit/bd443e903608d3482f337c248373759aa4e20e5b))
+* **ui:** stop reporting unknown security checks as passed ([dbd356e](https://github.com/stoa-platform/stoa/commit/dbd356e4e2c26cff3678c11bcbc4c3a6be5aec58))
+* **ui:** tell missing operations metrics apart from zero ([816970f](https://github.com/stoa-platform/stoa/commit/816970f7d60cfac17448759118fbc662e047c800))
+* **ui:** tell missing operations metrics apart from zero ([8334841](https://github.com/stoa-platform/stoa/commit/833484178f58f4ab7234325073b06d72dcec81be))
+
 ## [1.19.0](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.18.0...control-plane-ui-v1.19.0) (2026-12-25)
 
 

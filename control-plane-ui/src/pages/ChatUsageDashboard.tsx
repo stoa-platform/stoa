@@ -45,7 +45,8 @@ type PeriodDays = (typeof PERIODS)[number]['days'];
 
 const PIE_COLORS = ['#3B82F6', '#8B5CF6', '#10B981', '#F59E0B', '#EF4444', '#6366F1'];
 
-function fmt(n: number): string {
+function fmt(n: number | null | undefined): string {
+  if (n === null || n === undefined) return '—';
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return String(n);
@@ -78,11 +79,12 @@ export function ChatUsageDashboard() {
         apiService.getChatConversationMetrics(tenantId),
         apiService.getChatModelDistribution(tenantId),
       ]);
-      if (usageRes.status === 'fulfilled') setUsage(usageRes.value);
-      else setError('Failed to load usage data.');
-      if (budgetRes.status === 'fulfilled') setBudget(budgetRes.value);
-      if (metricsRes.status === 'fulfilled') setMetrics(metricsRes.value);
-      if (modelsRes.status === 'fulfilled') setModelDist(modelsRes.value);
+      // null means unavailable: an older answer must not pass for the current one.
+      setUsage(usageRes.status === 'fulfilled' ? usageRes.value : null);
+      setBudget(budgetRes.status === 'fulfilled' ? budgetRes.value : null);
+      setMetrics(metricsRes.status === 'fulfilled' ? metricsRes.value : null);
+      setModelDist(modelsRes.status === 'fulfilled' ? modelsRes.value : null);
+      if (usageRes.status === 'rejected') setError('Failed to load usage data.');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -107,7 +109,7 @@ export function ChatUsageDashboard() {
 
   const consoleTokens = usage?.sources.find((s) => s.source === 'console')?.tokens ?? 0;
   const portalTokens = usage?.sources.find((s) => s.source === 'portal')?.tokens ?? 0;
-  const totalTokens = usage?.total_tokens ?? consoleTokens + portalTokens;
+  const totalTokens = usage && (usage.total_tokens ?? consoleTokens + portalTokens);
 
   const budgetPct = budget?.usage_percent ?? 0;
   const budgetColor =
@@ -191,24 +193,28 @@ export function ChatUsageDashboard() {
             <StatCard
               label="Total Tokens"
               value={fmt(totalTokens)}
+              subtitle={usage ? undefined : 'Unavailable'}
               icon={Zap}
               colorClass="text-blue-500"
             />
             <StatCard
               label="Conversations"
-              value={fmt(metrics?.total_conversations ?? 0)}
+              value={fmt(metrics?.total_conversations)}
+              subtitle={metrics ? undefined : 'Unavailable'}
               icon={MessageSquare}
               colorClass="text-indigo-500"
             />
             <StatCard
               label="Messages"
-              value={fmt(metrics?.total_messages ?? 0)}
+              value={fmt(metrics?.total_messages)}
+              subtitle={metrics ? undefined : 'Unavailable'}
               icon={Hash}
               colorClass="text-purple-500"
             />
             <StatCard
               label="Active Users"
-              value={fmt(metrics?.unique_users ?? 0)}
+              value={fmt(metrics?.unique_users)}
+              subtitle={metrics ? undefined : 'Unavailable'}
               icon={Users}
               colorClass="text-green-500"
             />
@@ -225,7 +231,7 @@ export function ChatUsageDashboard() {
                 <BarChart2 className="h-4 w-4" />
                 Token Usage by App
               </h2>
-              {totalTokens > 0 ? (
+              {totalTokens ? (
                 <ResponsiveContainer width="100%" height={240}>
                   <BarChart data={sourceBarData} barCategoryGap="30%">
                     <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
@@ -258,7 +264,7 @@ export function ChatUsageDashboard() {
                 </ResponsiveContainer>
               ) : (
                 <div className="flex items-center justify-center h-60 text-sm text-muted">
-                  No token usage data for this period.
+                  {usage ? 'No token usage data for this period.' : 'Token usage is unavailable.'}
                 </div>
               )}
             </div>
@@ -309,7 +315,7 @@ export function ChatUsageDashboard() {
                 </ResponsiveContainer>
               ) : (
                 <div className="flex items-center justify-center h-60 text-sm text-muted">
-                  No conversations yet.
+                  {modelDist ? 'No conversations yet.' : 'Model distribution is unavailable.'}
                 </div>
               )}
             </div>

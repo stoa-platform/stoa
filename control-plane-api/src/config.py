@@ -66,7 +66,7 @@ _ENVIRONMENT_ALIASES: Final[dict[str, str]] = {
 }
 
 
-def _is_valid_http_url(url: str) -> bool:
+def is_valid_http_url(url: str) -> bool:
     """Accept http(s) with non-empty netloc.
 
     Permissive on path/query/fragment so self-hosted GitLab under a
@@ -997,7 +997,7 @@ class Settings(BaseSettings):
                 offender_msgs.append("GIT_PROVIDER=gitlab but GITLAB_TOKEN is empty")
             if not git.gitlab.project_id:
                 offender_msgs.append("GIT_PROVIDER=gitlab but GITLAB_PROJECT_ID is empty")
-            if not _is_valid_http_url(git.gitlab.url):
+            if not is_valid_http_url(git.gitlab.url):
                 offender_msgs.append(
                     f"GIT_PROVIDER=gitlab but GITLAB_URL is not a valid http(s) URL " f"(got {git.gitlab.url!r})"
                 )

@@ -76,6 +76,7 @@ fn build_router_with_ssrf_route(backend_url: &str) -> (axum::Router, AppState) {
         name: "ssrf-api".to_string(),
         tenant_id: "acme".to_string(),
         path_prefix: "/apis/ssrf".to_string(),
+        declared_paths: None,
         backend_url: backend_url.to_string(),
         methods: vec![],
         spec_hash: "abc".to_string(),

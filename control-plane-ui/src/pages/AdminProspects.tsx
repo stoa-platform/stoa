@@ -112,7 +112,11 @@ export function AdminProspects() {
     { enabled: hasRole('cpi-admin') }
   );
 
-  const { data: metrics, isLoading: metricsLoading } = useProspectsMetrics(
+  const {
+    data: metrics,
+    isLoading: metricsLoading,
+    error: metricsError,
+  } = useProspectsMetrics(
     { date_from: filters.date_from, date_to: filters.date_to },
     { enabled: hasRole('cpi-admin') }
   );
@@ -194,7 +198,7 @@ export function AdminProspects() {
         </div>
 
         {/* Metrics Header */}
-        <MetricsHeader metrics={metrics} isLoading={metricsLoading} />
+        <MetricsHeader metrics={metricsError ? undefined : metrics} isLoading={metricsLoading} />
 
         {/* Filters */}
         <div className="bg-white dark:bg-neutral-800 rounded-lg shadow-sm border border-neutral-200 dark:border-neutral-700 p-4">
@@ -222,7 +226,7 @@ export function AdminProspects() {
               <option value="expired">Expired</option>
             </select>
             <span className="text-sm text-neutral-500 dark:text-neutral-400">
-              {prospectsData?.meta.total ?? 0} prospects
+              {prospectsError ? '—' : (prospectsData?.meta.total ?? '—')} prospects
             </span>
           </div>
         </div>
@@ -356,29 +360,29 @@ function MetricsHeader({
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
       <MetricCard
         title="Invites"
-        value={metrics?.total_invited ?? 0}
-        subtitle={`${metrics?.total_active ?? 0} active`}
+        value={metrics?.total_invited ?? '—'}
+        subtitle={metrics ? `${metrics.total_active} active` : 'Unavailable'}
         icon={Users}
         color="bg-blue-500"
       />
       <MetricCard
         title="Active"
-        value={metrics?.total_active ?? 0}
-        subtitle={`${metrics?.by_status?.converted ?? 0} converted`}
+        value={metrics?.total_active ?? '—'}
+        subtitle={metrics ? `${metrics.by_status?.converted ?? 0} converted` : 'Unavailable'}
         icon={TrendingUp}
         color="bg-green-500"
       />
       <MetricCard
         title="Avg Time to Tool"
         value={formatDuration(metrics?.avg_time_to_tool)}
-        subtitle="from first visit"
+        subtitle={metrics ? 'from first visit' : 'Unavailable'}
         icon={Clock}
         color="bg-purple-500"
       />
       <MetricCard
         title="NPS Score"
         value={npsScore}
-        subtitle={`${nps?.promoters ?? 0} promoters`}
+        subtitle={nps ? `${nps.promoters} promoters` : 'Unavailable'}
         icon={Star}
         color="bg-amber-500"
       />

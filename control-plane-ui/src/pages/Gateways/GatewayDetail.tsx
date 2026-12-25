@@ -32,6 +32,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import type { GatewayInstance, GatewayOverviewResponse } from '../../types';
+import { isHttpUrl } from '../../utils/navigation';
 import { deploymentLabel, deploymentModeValue, gatewayUrls, topologyLabel } from './gatewayDisplay';
 
 interface DiscoveredAPI {
@@ -368,7 +369,11 @@ export function GatewayDetail() {
           Configuration
         </h2>
         <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4">
-          <ConfigItem label="Admin URL" value={urls.baseUrl ?? '--'} isLink={!!urls.baseUrl} />
+          <ConfigItem
+            label="Admin URL"
+            value={urls.baseUrl ?? '--'}
+            isLink={isHttpUrl(urls.baseUrl)}
+          />
           {urls.publicUrl && <ConfigItem label="STOA Runtime" value={urls.publicUrl} isLink />}
           {urls.targetUrl && <ConfigItem label="Target Gateway" value={urls.targetUrl} isLink />}
           {urls.uiUrl && <ConfigItem label="Third-party UI" value={urls.uiUrl} isLink />}

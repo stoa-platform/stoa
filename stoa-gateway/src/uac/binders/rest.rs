@@ -75,6 +75,7 @@ impl RestBinder {
                     name,
                     tenant_id: contract.tenant_id.clone(),
                     path_prefix,
+                    declared_paths: None,
                     backend_url,
                     methods: endpoint.methods.clone(),
                     spec_hash: contract
@@ -388,6 +389,7 @@ mod tests {
             name: "manual".to_string(),
             tenant_id: "acme".to_string(),
             path_prefix: "/manual".to_string(),
+            declared_paths: None,
             backend_url: "https://manual.test".to_string(),
             methods: vec!["GET".to_string()],
             spec_hash: "hash".to_string(),

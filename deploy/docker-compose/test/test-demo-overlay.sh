@@ -62,7 +62,7 @@ render_config() {
     --profile "$1" "${@:2}" config --format json
 }
 
-gateway_image=ghcr.io/stoa-platform/stoa-gateway:sha-ff0f03a@sha256:6f211f2294b2c0676a16a50d35d38200c1a15ff85678b02a0994f39916c48350
+gateway_image=ghcr.io/stoa-platform/stoa-gateway:sha-51d5bef@sha256:9c2beacceb299fe7f09a7cee55a474f09f53480df6d108e1d8f3c57f22b8f611
 api_image=ghcr.io/stoa-platform/control-plane-api:sha-ff0f03a@sha256:07f4738e8f8920fe703407dd984edef052beab9b2bc715b43c83a0a91852b202
 render_config demo | jq -e --arg api_image "$api_image" --arg gateway_image "$gateway_image" '
   .services as $services

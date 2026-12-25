@@ -619,3 +619,34 @@ func TestRegressionKongLatePublicationDoesNotRestoreARoute(t *testing.T) {
 		})
 	}
 }
+
+// A route that could not be removed can still be called. Nothing announces its
+// removal again, so it is retried until it works, without waiting for an event.
+func TestRegressionKongRetriesARefusedRemoval(t *testing.T) {
+	for name, remove := range map[string]func(*kongFixture){"event": (*kongFixture).undeploy, "polling": (*kongFixture).poll} {
+		t.Run(name, func(t *testing.T) {
+			f := newKongFixture(t, publishedKongConfig)
+			f.agent.state.markSynced("own", routesSynced)
+			stream, cancel, ok := f.agent.state.streamContext(context.Background())
+			if !ok {
+				t.Fatal("the stream should start")
+			}
+			defer cancel()
+			f.kongRefusal = `{"message":"refused"}`
+			for range maxRouteFailures + 1 {
+				remove(f)
+			}
+			if _, _, ok := f.agent.state.streamContext(context.Background()); ok || stream.Err() == nil {
+				t.Errorf("the removal is not retried while the stream is open: %v, %v", ok, stream.Err())
+			}
+			if got := f.ack("dep-1").Status; got != "failed" {
+				t.Errorf("got %q, want failed", got)
+			}
+			f.kongRefusal = ""
+			f.poll()
+			if _, _, ok := f.agent.state.streamContext(context.Background()); !ok || f.ack("dep-1").Status != "removed" {
+				t.Errorf("the stream should start once the route is removed: %+v", f.acks)
+			}
+		})
+	}
+}

@@ -3,6 +3,7 @@ package connect
 import (
 	"context"
 	"sync"
+	"time"
 )
 
 // agentState holds the agent's mutable runtime state, guarded by a single RWMutex.
@@ -15,6 +16,8 @@ type agentState struct {
 	mu             sync.RWMutex
 	gatewayID      string
 	synced         syncPhase
+	routeFailures  int           // attempts with a refused route since the last complete sync
+	refusedRetry   time.Duration // life of a stream while a route is refused
 	cancelStream   context.CancelFunc
 	discoveredAPIs []DiscoveredAPIPayload // owned copy; SetDiscoveredAPIs and DiscoveredAPIs
 	// clone the outer slice. Inner slices (Paths, Methods, Policies) are treated
@@ -23,7 +26,7 @@ type agentState struct {
 }
 
 func newAgentState() *agentState {
-	return &agentState{}
+	return &agentState{refusedRetry: time.Minute}
 }
 
 // GatewayID returns the current assigned gateway ID, or empty string if unregistered.
@@ -39,6 +42,7 @@ func (s *agentState) SetGatewayID(id string) {
 	defer s.mu.Unlock()
 	if s.gatewayID != id {
 		s.synced = 0
+		s.routeFailures = 0
 		if s.cancelStream != nil {
 			s.cancelStream()
 			s.cancelStream = nil
@@ -118,6 +122,43 @@ func (s *agentState) markSynced(id string, phase syncPhase) {
 	defer s.mu.Unlock()
 	if id != "" && s.gatewayID == id {
 		s.synced |= phase
+		if phase&routesSynced != 0 {
+			s.routeFailures = 0
+		}
+	}
+}
+
+// maxRouteFailures leaves time for a failure that does not last.
+const maxRouteFailures = 3
+
+// A route that the gateway keeps refusing is reported to the control plane. It
+// must not hold back the events of the other routes for good. It is still retried:
+// streamContext then limits the life of the stream.
+func (s *agentState) routesRefused(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id == "" || s.gatewayID != id {
+		return
+	}
+	s.routeFailures++
+	if s.routeFailures >= maxRouteFailures {
+		s.synced |= routesSynced
+	}
+}
+
+// A route that could not be removed can still be called, and nothing announces the
+// removal again: the stream is stopped, because the loop that opens it first syncs
+// every route, until that works. This also publishes the changes of the others.
+func (s *agentState) removalRefused(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id == "" || s.gatewayID != id {
+		return
+	}
+	s.synced &^= routesSynced
+	if s.cancelStream != nil {
+		s.cancelStream()
+		s.cancelStream = nil
 	}
 }
 
@@ -130,6 +171,10 @@ func (s *agentState) streamContext(parent context.Context) (context.Context, con
 		return nil, nil, false
 	}
 	ctx, cancel := context.WithCancel(parent)
+	if s.routeFailures > 0 { // nothing announces a refused route again
+		cancel()
+		ctx, cancel = context.WithTimeout(parent, s.refusedRetry)
+	}
 	s.cancelStream = cancel
 	return ctx, cancel, true
 }

@@ -125,14 +125,28 @@ func (a *Agent) RunRouteSync(ctx context.Context, adapter adapters.GatewayAdapte
 		return
 	}
 
-	for _, result := range results {
-		if result.Status == "failed" {
-			return
-		}
+	refused := slices.DeleteFunc(results, func(r SyncedRouteResult) bool { return r.Status != "failed" })
+	for _, result := range refused {
+		span.RecordError(errors.New(result.Error))
+		span.SetStatus(codes.Error, "the gateway refused a route")
+		log.Printf("route-sync: deployment %s failed: %s", result.DeploymentID, result.Error)
+	}
+	switch {
+	case slices.ContainsFunc(refused, func(r SyncedRouteResult) bool { return isRemoval(routes, r.DeploymentID) }):
+		a.state.removalRefused(gatewayID)
+		return
+	case len(refused) > 0:
+		a.state.routesRefused(gatewayID)
+		return
 	}
 	a.state.markSynced(gatewayID, routesSynced)
 	span.SetStatus(codes.Ok, "routes synced")
 	log.Printf("route-sync: pushed %d routes to gateway", len(routes))
+}
+
+// isRemoval tells whether a deployment of a batch is being deleted or deactivated.
+func isRemoval(routes []adapters.Route, deploymentID string) bool {
+	return slices.ContainsFunc(routes, func(r adapters.Route) bool { return r.DeploymentID == deploymentID && !r.Activated })
 }
 
 // fetchRemovals returns the deployments being deleted, which the route table

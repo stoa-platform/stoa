@@ -16,60 +16,123 @@ import (
 //
 // Without a database, Kong only takes a whole configuration: the current one is
 // read, updated and loaded again. A route that cannot be written is reported in
-// FailedRoutes; a load that Kong refuses fails as a whole and changes nothing.
-// So does a current configuration that cannot be used: loading a new one over it
-// would erase what others have made.
+// FailedRoutes. Kong refuses a load as a whole, without telling which route is
+// wrong: the routes are then loaded one by one. A current configuration that
+// cannot be used is an error: loading a new one over it would erase what others
+// have made.
 func (k *KongAdapter) SyncRoutes(ctx context.Context, adminURL string, routes []Route) (SyncResult, error) {
 	k.configMu.Lock()
 	defer k.configMu.Unlock()
-	result := SyncResult{FailedRoutes: map[string]string{}}
+	none := SyncResult{FailedRoutes: map[string]string{}}
 
-	var current struct {
-		Config string `json:"config"`
-	}
-	status, err := k.call(ctx, http.MethodGet, adminURL+"/config", nil, &current)
+	config, status, err := k.readConfig(ctx, adminURL)
 	if status == http.StatusBadRequest || status == http.StatusNotFound {
 		// Kong has a database: /config is not available
 		return k.syncRoutesPerService(ctx, adminURL, routes)
 	}
 	if err != nil {
-		return result, kongConfigError("read", status)
-	}
-	config, err := parseKongConfig(current.Config)
-	if err != nil {
-		return result, err
-	}
-	before, err := json.Marshal(config)
-	if err != nil {
-		return result, fmt.Errorf("encode kong config: %w", err)
+		return none, err
 	}
 
 	plan := planRemovals(routes)
-	result.FailedRoutes = plan.failed
-	for id := range plan.retired { // first, because it can free a name
-		config.retire(id)
+	_, status, err = k.loadRoutes(ctx, adminURL, config, plan, routes)
+	if status == http.StatusBadRequest {
+		plan = planRemovals(routes) // without the failures of the refused load
+		err = k.loadOneByOne(ctx, adminURL, config, plan, routes)
+	}
+	if err != nil {
+		// Without a partial result, which would report the other routes as applied.
+		return none, err
+	}
+	plan.failSuperseded(routes)
+	return SyncResult{FailedRoutes: plan.failed}, nil
+}
+
+// loadOneByOne loads each route on top of the ones that Kong accepted. Once a route
+// is loaded, an error no longer fails the whole batch: only the routes that were not
+// loaded are reported as failed.
+func (k *KongAdapter) loadOneByOne(ctx context.Context, adminURL, config string, plan removalPlan, routes []Route) error {
+	loaded := false
+	var broken error
+	for _, activated := range []bool{false, true} { // a removal can free a name
+		for _, route := range routes {
+			if route.Activated != activated {
+				continue
+			}
+			if broken != nil {
+				if _, failed := plan.failed[route.DeploymentID]; !failed && !plan.skips(route) {
+					plan.failed[route.DeploymentID] = "not loaded after an error: " + broken.Error()
+				}
+				continue
+			}
+			changed, status, err := k.loadRoutes(ctx, adminURL, config, plan, []Route{route})
+			switch {
+			case status == http.StatusBadRequest:
+				plan.failed[route.DeploymentID] = err.Error()
+			case err != nil && !loaded:
+				return err
+			case err != nil:
+				plan.failed[route.DeploymentID] = err.Error()
+				broken = err
+			case changed: // read again, with the ids that Kong gave to the new entities
+				loaded = true
+				config, _, broken = k.readConfig(ctx, adminURL)
+			}
+		}
+	}
+	return nil
+}
+
+func (k *KongAdapter) readConfig(ctx context.Context, adminURL string) (string, int, error) {
+	var current struct {
+		Config string `json:"config"`
+	}
+	status, err := k.call(ctx, http.MethodGet, adminURL+"/config", nil, &current)
+	if err != nil {
+		return "", status, kongConfigError("read", status)
+	}
+	return current.Config, status, nil
+}
+
+// loadRoutes updates a configuration and loads it if it changed. When Kong refuses
+// it, the status of the answer is returned. A route that cannot be written is added
+// to the failures of the plan.
+func (k *KongAdapter) loadRoutes(ctx context.Context, adminURL, current string, plan removalPlan, routes []Route) (bool, int, error) {
+	config, err := parseKongConfig(current)
+	if err != nil {
+		return false, 0, err
+	}
+	before, err := json.Marshal(config)
+	if err != nil {
+		return false, 0, fmt.Errorf("encode kong config: %w", err)
+	}
+
+	for _, route := range routes { // first, because it can free a name
+		if !route.Activated && !plan.skips(route) {
+			id, _ := retiredID(route) // checked by the plan
+			config.retire(id)
+		}
 	}
 	for _, route := range routes {
 		if !route.Activated || plan.skips(route) {
 			continue
 		}
 		if err := config.apply(route); err != nil {
-			result.FailedRoutes[route.DeploymentID] = err.Error()
+			plan.failed[route.DeploymentID] = err.Error()
 		}
 	}
-	plan.failSuperseded(routes)
 
 	after, err := json.Marshal(config)
 	if err != nil {
-		return SyncResult{FailedRoutes: map[string]string{}}, fmt.Errorf("encode kong config: %w", err)
+		return false, 0, fmt.Errorf("encode kong config: %w", err)
 	}
 	if bytes.Equal(before, after) {
-		return result, nil
+		return false, 0, nil
 	}
 	if status, err := k.call(ctx, http.MethodPost, adminURL+"/config", json.RawMessage(after), nil); err != nil {
-		return SyncResult{FailedRoutes: map[string]string{}}, kongConfigError("load", status)
+		return false, status, kongConfigError("load", status)
 	}
-	return result, nil
+	return true, 0, nil
 }
 
 // removalPlan tells which APIs a batch removes from Kong, with or without a database.

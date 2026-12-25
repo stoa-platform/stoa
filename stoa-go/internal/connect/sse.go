@@ -224,6 +224,10 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 	for _, result := range results {
 		a.ackRouteResult(ctx, result)
 	}
+	// After the acknowledgement, because this stops the stream.
+	if _, ok := adapter.(*adapters.KongAdapter); ok && route.Removing && len(results) > 0 && results[0].Status == "failed" {
+		a.state.removalRefused(a.state.GatewayID())
+	}
 }
 
 // nameLikeRouteTable gives a route received as an event the id, name and path

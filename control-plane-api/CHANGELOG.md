@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.27.1](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.27.0...control-plane-api-v1.27.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **api:** accept only http and https urls for gateways and uac contracts ([018656d](https://github.com/stoa-platform/stoa/commit/018656d6fe8472a06ba0834cdb3871c7f2806e18))
+* **api:** accept only http and https urls for gateways and uac contracts ([285c716](https://github.com/stoa-platform/stoa/commit/285c716ee469cf3a51b108c3e6291b930382e4e5))
+* **api:** accept only http and https urls for webhooks and backends ([e135bce](https://github.com/stoa-platform/stoa/commit/e135bce96b4910071e7cb29184d123686eb1962d))
+* **api:** accept only http and https urls for webhooks and backends ([39ef9f4](https://github.com/stoa-platform/stoa/commit/39ef9f4ee0b9bc0e014c652c77047499b856d9b5))
+* **api:** leave out non-http documentation urls when syncing from git ([bcf8aa4](https://github.com/stoa-platform/stoa/commit/bcf8aa440c6a5f99e6bfa84317fbb4893dc5b9ea))
+* **api:** leave out non-http documentation urls when syncing from git ([b9e4a11](https://github.com/stoa-platform/stoa/commit/b9e4a119dead776552ba88a13ce85d81b12efd77))
+
 ## [1.27.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.26.1...control-plane-api-v1.27.0) (2026-12-25)
 
 

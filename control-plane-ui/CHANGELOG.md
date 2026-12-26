@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.19.2](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.19.1...control-plane-ui-v1.19.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **ui:** keep usage figures on the selected period, filter doc links ([39b1533](https://github.com/stoa-platform/stoa/commit/39b1533bc0fafee57169c2d176745e4b34bafdfc))
+* **ui:** keep usage figures on the selected period, filter doc links ([b0d8287](https://github.com/stoa-platform/stoa/commit/b0d82877048f75eb1996354aa709136add7ed4ee))
+* **ui:** remove the Prometheus relay address from the console manifest ([dca0180](https://github.com/stoa-platform/stoa/commit/dca01801f2a77426128df5fb016996342a87da3b))
+* **ui:** remove the Prometheus relay address from the console manifest ([5fe5c40](https://github.com/stoa-platform/stoa/commit/5fe5c4002765586b2fc420785a306a1fe6f774e1))
+* **ui:** show reported deployment statuses and unavailable findings ([ddeb7d0](https://github.com/stoa-platform/stoa/commit/ddeb7d049f79f8e37ca1ff541d47d642a094aa1f))
+* **ui:** show reported deployment statuses and unavailable findings ([5333834](https://github.com/stoa-platform/stoa/commit/53338343b97af2e099279dd0cf3814f5a4168dd0))
+* **ui:** tell missing platform metrics apart from zero ([9db26f5](https://github.com/stoa-platform/stoa/commit/9db26f5afbcfbd4551a0decd3882df7e64f6c20c))
+* **ui:** tell missing platform metrics apart from zero ([f90a123](https://github.com/stoa-platform/stoa/commit/f90a123011101f52b944c07f6590432be4a1eb43))
+
 ## [1.19.1](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.19.0...control-plane-ui-v1.19.1) (2026-12-25)
 
 

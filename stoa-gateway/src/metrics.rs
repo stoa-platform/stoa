@@ -1272,21 +1272,39 @@ pub fn circuit_breaker_state_gauge(upstream: &str) -> Gauge {
     CIRCUIT_BREAKER_STATE.with_label_values(&[label.as_str()])
 }
 
+/// Extract the operation segment of an MCP tool name for Prometheus `upstream` labels.
+///
+/// Generated tools use `{tenant}:{contract}:{operation}` (or `uac:{tenant}:{contract}:{operation}`)
+/// and shared tools use `{namespace}:{contract}:{operation}`; taking the final non-empty segment
+/// keeps tenant identifiers out of `/metrics`.
+pub fn circuit_breaker_tool_upstream(tool_name: &str) -> &str {
+    tool_name
+        .rsplit(':')
+        .find(|s| !s.is_empty())
+        .unwrap_or(tool_name)
+}
+
+/// Update circuit breaker state for a specific circuit under an explicit upstream label,
+/// aggregating across circuits that share the same sanitized label bucket while holding
+/// the bucket lock so concurrent updates never write out of order.
+/// State values: 0 = closed, 1 = open, 2 = half_open
+pub fn update_circuit_breaker_state_for_label(circuit_id: &str, upstream: &str, state: f64) {
+    let label = sanitize_circuit_breaker_upstream(upstream);
+    let mut buckets = CIRCUIT_BREAKER_STATES.lock();
+    let bucket = buckets.entry(label.clone()).or_default();
+    bucket.insert(circuit_id.to_string(), state);
+    let aggregated = aggregate_circuit_breaker_state(bucket.values().copied());
+    CIRCUIT_BREAKER_STATE
+        .with_label_values(&[label.as_str()])
+        .set(aggregated);
+}
+
 /// Update circuit breaker state for an upstream, aggregating across circuits
 /// that share a sanitized label bucket so closing one circuit never hides
 /// another open circuit.
 /// State values: 0 = closed, 1 = open, 2 = half_open
 pub fn update_circuit_breaker_state(upstream: &str, state: f64) {
-    let label = sanitize_circuit_breaker_upstream(upstream);
-    let aggregated = {
-        let mut buckets = CIRCUIT_BREAKER_STATES.lock();
-        let bucket = buckets.entry(label.clone()).or_default();
-        bucket.insert(upstream.to_string(), state);
-        aggregate_circuit_breaker_state(bucket.values().copied())
-    };
-    CIRCUIT_BREAKER_STATE
-        .with_label_values(&[label.as_str()])
-        .set(aggregated);
+    update_circuit_breaker_state_for_label(upstream, upstream, state);
 }
 
 /// Record a circuit breaker state transition for an upstream.

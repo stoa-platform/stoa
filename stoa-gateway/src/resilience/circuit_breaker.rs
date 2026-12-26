@@ -110,6 +110,7 @@ struct CircuitBreakerState {
 /// Thread-safe circuit breaker
 pub struct CircuitBreaker {
     name: String,
+    metrics_upstream: String,
     config: CircuitBreakerConfig,
     state: RwLock<CircuitBreakerState>,
     // Atomic counters for metrics (no lock needed)
@@ -123,9 +124,26 @@ impl CircuitBreaker {
     /// Create a new circuit breaker
     pub fn new(name: impl Into<String>, config: CircuitBreakerConfig) -> Arc<Self> {
         let name = name.into();
-        metrics::update_circuit_breaker_state(&name, CircuitState::Closed.as_gauge_value());
+        let metrics_upstream = name.clone();
+        Self::new_with_metrics_upstream(name, metrics_upstream, config)
+    }
+
+    /// Create a new circuit breaker with an explicit Prometheus `upstream` label source.
+    pub fn new_with_metrics_upstream(
+        name: impl Into<String>,
+        metrics_upstream: impl Into<String>,
+        config: CircuitBreakerConfig,
+    ) -> Arc<Self> {
+        let name = name.into();
+        let metrics_upstream = metrics_upstream.into();
+        metrics::update_circuit_breaker_state_for_label(
+            &name,
+            &metrics_upstream,
+            CircuitState::Closed.as_gauge_value(),
+        );
         Arc::new(Self {
             name,
+            metrics_upstream,
             config,
             state: RwLock::new(CircuitBreakerState {
                 state: CircuitState::Closed,
@@ -241,8 +259,9 @@ impl CircuitBreaker {
                     state.state = CircuitState::HalfOpen;
                     state.half_open_successes = 0;
                     state.last_state_change = Some(Instant::now());
-                    metrics::update_circuit_breaker_state(
+                    metrics::update_circuit_breaker_state_for_label(
                         &self.name,
+                        &self.metrics_upstream,
                         CircuitState::HalfOpen.as_gauge_value(),
                     );
                     return Some((CircuitState::Open, CircuitState::HalfOpen));
@@ -253,7 +272,11 @@ impl CircuitBreaker {
     }
 
     fn publish_transition(&self, from: CircuitState, to: CircuitState) {
-        metrics::record_circuit_breaker_transition(&self.name, from.as_label(), to.as_label());
+        metrics::record_circuit_breaker_transition(
+            &self.metrics_upstream,
+            from.as_label(),
+            to.as_label(),
+        );
     }
 
     /// Check if request should be allowed
@@ -317,8 +340,9 @@ impl CircuitBreaker {
                         state.window.clear();
                         state.half_open_successes = 0;
                         state.last_state_change = Some(Instant::now());
-                        metrics::update_circuit_breaker_state(
+                        metrics::update_circuit_breaker_state_for_label(
                             &self.name,
+                            &self.metrics_upstream,
                             CircuitState::Closed.as_gauge_value(),
                         );
                         second = Some((CircuitState::HalfOpen, CircuitState::Closed));
@@ -329,8 +353,9 @@ impl CircuitBreaker {
                     state.state = CircuitState::HalfOpen;
                     state.half_open_successes = 1;
                     state.last_state_change = Some(Instant::now());
-                    metrics::update_circuit_breaker_state(
+                    metrics::update_circuit_breaker_state_for_label(
                         &self.name,
+                        &self.metrics_upstream,
                         CircuitState::HalfOpen.as_gauge_value(),
                     );
                     first = Some((CircuitState::Open, CircuitState::HalfOpen));
@@ -345,8 +370,9 @@ impl CircuitBreaker {
                         state.window.clear();
                         state.half_open_successes = 0;
                         state.last_state_change = Some(Instant::now());
-                        metrics::update_circuit_breaker_state(
+                        metrics::update_circuit_breaker_state_for_label(
                             &self.name,
+                            &self.metrics_upstream,
                             CircuitState::Closed.as_gauge_value(),
                         );
                         second = Some((CircuitState::HalfOpen, CircuitState::Closed));
@@ -396,8 +422,9 @@ impl CircuitBreaker {
                         state.state = CircuitState::Open;
                         state.last_state_change = Some(Instant::now());
                         self.open_count.fetch_add(1, Ordering::Relaxed);
-                        metrics::update_circuit_breaker_state(
+                        metrics::update_circuit_breaker_state_for_label(
                             &self.name,
+                            &self.metrics_upstream,
                             CircuitState::Open.as_gauge_value(),
                         );
                         second = Some((CircuitState::Closed, CircuitState::Open));
@@ -413,8 +440,9 @@ impl CircuitBreaker {
                     state.half_open_successes = 0;
                     state.last_state_change = Some(Instant::now());
                     self.open_count.fetch_add(1, Ordering::Relaxed);
-                    metrics::update_circuit_breaker_state(
+                    metrics::update_circuit_breaker_state_for_label(
                         &self.name,
+                        &self.metrics_upstream,
                         CircuitState::Open.as_gauge_value(),
                     );
                     second = Some((CircuitState::HalfOpen, CircuitState::Open));
@@ -477,8 +505,9 @@ impl CircuitBreaker {
             state.half_open_successes = 0;
             state.last_failure_time = None;
             state.last_state_change = Some(Instant::now());
-            metrics::update_circuit_breaker_state(
+            metrics::update_circuit_breaker_state_for_label(
                 &self.name,
+                &self.metrics_upstream,
                 CircuitState::Closed.as_gauge_value(),
             );
             let second = if previous != CircuitState::Closed {
@@ -546,6 +575,36 @@ impl CircuitBreakerRegistry {
         }
 
         let cb = CircuitBreaker::new(name, self.default_config.clone());
+        breakers.insert(name.to_string(), cb.clone());
+        cb
+    }
+
+    /// Get an existing circuit breaker or create a new one with an explicit
+    /// Prometheus `upstream` label source.
+    pub fn get_or_create_with_metrics_upstream(
+        &self,
+        name: &str,
+        metrics_upstream: &str,
+    ) -> Arc<CircuitBreaker> {
+        // Fast path: read lock
+        {
+            let breakers = self.breakers.read();
+            if let Some(cb) = breakers.get(name) {
+                return cb.clone();
+            }
+        }
+
+        // Slow path: write lock to insert
+        let mut breakers = self.breakers.write();
+        if let Some(cb) = breakers.get(name) {
+            return cb.clone();
+        }
+
+        let cb = CircuitBreaker::new_with_metrics_upstream(
+            name,
+            metrics_upstream,
+            self.default_config.clone(),
+        );
         breakers.insert(name.to_string(), cb.clone());
         cb
     }
@@ -1408,7 +1467,115 @@ mod tests {
             1.0
         );
 
+        // Once every circuit in the shared bucket is closed, the aggregated gauge returns to 0.
         cb_a.reset();
+        assert_eq!(
+            metrics::circuit_breaker_state_gauge("https://shared-bucket-a.internal.example.com/v1")
+                .get(),
+            0.0
+        );
+    }
+
+    #[test]
+    fn test_circuit_breaker_shared_bucket_half_open_wins_over_closed() {
+        let shared_label = "shared-bucket-half-open-test";
+        let cb_a = CircuitBreaker::new_with_metrics_upstream(
+            "shared-bucket-half-open-a",
+            shared_label,
+            CircuitBreakerConfig {
+                failure_threshold: 1,
+                reset_timeout: Duration::from_millis(15),
+                success_threshold: 2,
+                ..Default::default()
+            },
+        );
+        let cb_b = CircuitBreaker::new_with_metrics_upstream(
+            "shared-bucket-half-open-b",
+            shared_label,
+            CircuitBreakerConfig {
+                failure_threshold: 1,
+                reset_timeout: Duration::from_secs(60),
+                ..Default::default()
+            },
+        );
+
+        // Trip cb_a and let it transition to HalfOpen while cb_b stays Closed.
+        cb_a.record_failure();
+        assert_eq!(gauge_value(shared_label), 1.0);
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(cb_a.state(), CircuitState::HalfOpen);
+        assert_eq!(gauge_value(shared_label), 2.0);
+
+        // Closing cb_b must keep HalfOpen (2.0) winning over Closed (0.0).
+        cb_b.reset();
+        assert_eq!(gauge_value(shared_label), 2.0);
+
+        // Opening cb_b while cb_a is HalfOpen lets Open (1.0) win over HalfOpen (2.0).
+        cb_b.record_failure();
+        assert_eq!(gauge_value(shared_label), 1.0);
+
+        // Closing cb_b returns to HalfOpen (2.0); closing cb_a returns to Closed (0.0).
+        cb_b.reset();
+        assert_eq!(gauge_value(shared_label), 2.0);
+        cb_a.reset();
+        assert_eq!(gauge_value(shared_label), 0.0);
+    }
+
+    #[test]
+    fn test_circuit_breaker_shared_bucket_concurrent_updates_stay_consistent() {
+        let shared_label = "shared-bucket-concurrent-test";
+        let cb_a = CircuitBreaker::new_with_metrics_upstream(
+            "shared-bucket-concurrent-a",
+            shared_label,
+            CircuitBreakerConfig {
+                failure_threshold: 1,
+                reset_timeout: Duration::from_secs(60),
+                ..Default::default()
+            },
+        );
+        let cb_b = CircuitBreaker::new_with_metrics_upstream(
+            "shared-bucket-concurrent-b",
+            shared_label,
+            CircuitBreakerConfig {
+                failure_threshold: 1,
+                reset_timeout: Duration::from_secs(60),
+                ..Default::default()
+            },
+        );
+
+        for _ in 0..50 {
+            // Start with cb_a open and cb_b closed.
+            cb_a.record_failure();
+            cb_b.reset();
+
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let cb_a_t = cb_a.clone();
+            let cb_b_t = cb_b.clone();
+            let b1 = barrier.clone();
+            let b2 = barrier.clone();
+
+            // Concurrently close cb_a while opening cb_b in the same bucket.
+            let h1 = std::thread::spawn(move || {
+                b1.wait();
+                cb_a_t.reset();
+            });
+            let h2 = std::thread::spawn(move || {
+                b2.wait();
+                cb_b_t.record_failure();
+            });
+            h1.join().expect("thread 1 panicked");
+            h2.join().expect("thread 2 panicked");
+
+            // After both complete, cb_b is Open and cb_a is Closed, so gauge must be 1.0.
+            assert_eq!(
+                gauge_value(shared_label),
+                1.0,
+                "out-of-order gauge write masked open sibling in shared bucket"
+            );
+
+            cb_b.reset();
+            assert_eq!(gauge_value(shared_label), 0.0);
+        }
     }
 
     #[test]
@@ -1436,5 +1603,68 @@ mod tests {
         );
 
         tool_cb.reset();
+    }
+
+    #[test]
+    fn test_circuit_breaker_generated_and_shared_tool_labels_exclude_tenant() {
+        let registry = CircuitBreakerRegistry::new(CircuitBreakerConfig {
+            failure_threshold: 1,
+            reset_timeout: Duration::from_secs(60),
+            ..Default::default()
+        });
+
+        let cases = [
+            (
+                "tool:acme:billing:create_invoice",
+                "acme:billing:create_invoice",
+                "create_invoice",
+            ),
+            (
+                "tool:uac:acme:payments:list_payments",
+                "uac:acme:payments:list_payments",
+                "list_payments",
+            ),
+            (
+                "tool:demo:bank:get-customer-by-number:secret-caller-tenant",
+                "demo:bank:get-customer-by-number",
+                "get-customer-by-number",
+            ),
+        ];
+
+        let mut breakers = Vec::new();
+        for (cb_key, tool_name, expected_label) in cases {
+            let upstream = metrics::circuit_breaker_tool_upstream(tool_name);
+            assert_eq!(upstream, expected_label);
+            let cb = registry.get_or_create_with_metrics_upstream(cb_key, upstream);
+            cb.record_failure();
+            assert_eq!(gauge_value(expected_label), 1.0);
+            breakers.push(cb);
+        }
+
+        let rendered = prometheus::TextEncoder::new()
+            .encode_to_string(&prometheus::gather())
+            .expect("encode Prometheus metrics");
+
+        for forbidden in [
+            "upstream=\"acme\"",
+            "upstream=\"uac\"",
+            "secret-caller-tenant",
+        ] {
+            assert!(
+                !rendered.contains(forbidden),
+                "tenant or namespace leaked into /metrics (`{forbidden}`):\n{rendered}"
+            );
+        }
+
+        for (_, _, expected_label) in cases {
+            assert!(
+                rendered.contains(&format!("upstream=\"{expected_label}\"")),
+                "expected upstream=\"{expected_label}\" in /metrics:\n{rendered}"
+            );
+        }
+
+        for cb in breakers {
+            cb.reset();
+        }
     }
 }

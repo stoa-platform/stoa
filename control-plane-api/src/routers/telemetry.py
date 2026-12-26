@@ -5,6 +5,7 @@ from gateways configured with push subscriptions (Kong http-log,
 webMethods subscriptions, etc.).
 
 Internal endpoint — authenticated via API key, not user JWT.
+The public address of the API does not serve it: use the service address.
 
 See CAB-1682 for architectural context.
 """

@@ -1,4 +1,4 @@
-//! Subscription revocations announced by the control plane.
+//! Subscription revocations and suspensions announced by the control plane.
 //!
 //! An announcement makes the gateway ask the control plane again at once. When
 //! none arrives (no `kafka` feature, broker down), the validators still ask
@@ -10,7 +10,9 @@ use rdkafka::{ClientConfig, Message};
 
 const TOPIC: &str = "stoa.resource.lifecycle";
 
-/// Tenant that lost a subscription, when `payload` announces a revocation.
+/// Tenant that lost a subscription, when `payload` announces a revocation or a
+/// suspension. The gateway keeps no refusal of an inactive subscription, so a
+/// reactivation needs no announcement.
 ///
 /// Only the envelope is read. The control plane masks what looks like personal
 /// data in the rest of the event, which alters most UUIDs: matching on the
@@ -24,10 +26,14 @@ fn revoked_tenant(payload: &[u8]) -> Option<String> {
     let event: Envelope = serde_json::from_slice(payload)
         .inspect_err(|_| tracing::warn!("Unreadable resource lifecycle event ignored"))
         .ok()?;
-    (event.r#type == "resource-revoked").then_some(event.tenant_id)
+    matches!(
+        event.r#type.as_str(),
+        "resource-revoked" | "resource-suspended"
+    )
+    .then_some(event.tenant_id)
 }
 
-/// Apply announced revocations to the subscription and API key caches.
+/// Apply announced revocations and suspensions to the subscription and API key caches.
 pub fn start_revocation_consumer(state: &AppState) {
     let config = &state.config;
     // Without a control plane, there is no subscription to validate.
@@ -63,7 +69,10 @@ pub fn start_revocation_consumer(state: &AppState) {
                     if let Some(tenant) = message.payload().and_then(revoked_tenant) {
                         oauth.on_revocation(&tenant);
                         keys.on_revocation(&tenant);
-                        tracing::info!(tenant_id = %tenant, "Subscription revocation applied");
+                        tracing::info!(
+                            tenant_id = %tenant,
+                            "Subscription revocation or suspension applied"
+                        );
                     }
                 }
                 Err(error) => tracing::warn!(%error, "Revocation consumer error (continuing)"),
@@ -85,6 +94,11 @@ mod tests {
     const REVOKED: &str = r#"{"id": "evt-1", "type": "resource-revoked", "tenant_id": "demo",
         "payload": {"subscription_id": "074a9f9c-2c40-457b-*****8186-ea25****c425",
         "api_id": "ad34****d8e8-ba01-490f-a225-04dd02****64b7", "status": "revoked"}}"#;
+
+    /// The control plane announces a suspension with the same envelope.
+    fn suspended() -> String {
+        REVOKED.replace("revoked", "suspended")
+    }
 
     /// Accepts `lookups` requests, each after `delay` milliseconds, then refuses.
     async fn control_plane(lookups: u64, delay: u64) -> MockServer {
@@ -129,9 +143,12 @@ mod tests {
 
     #[test]
     fn regression_masked_revocation_still_names_its_tenant() {
-        assert_eq!(revoked_tenant(REVOKED.as_bytes()).as_deref(), Some("demo"));
-        let extended = REVOKED.replace("resource-revoked", "resource-ttl-extended");
-        for ignored in [extended.as_str(), "{}", "not json"] {
+        for event in [REVOKED, &suspended()] {
+            assert_eq!(revoked_tenant(event.as_bytes()).as_deref(), Some("demo"));
+        }
+        let [extended, reactivated] = ["resource-ttl-extended", "resource-reactivated"]
+            .map(|other| REVOKED.replace("resource-revoked", other));
+        for ignored in [&extended, &reactivated, "{}", "not json"] {
             assert_eq!(revoked_tenant(ignored.as_bytes()), None, "{ignored}");
         }
     }
@@ -172,8 +189,8 @@ mod tests {
         assert_eq!(accepted(&gateway).await, [false; 2]);
     }
 
-    #[tokio::test]
-    async fn regression_every_gateway_applies_an_announced_revocation() {
+    /// Publishes `event` until each of two gateways refuses what it had cached.
+    async fn assert_every_gateway_applies(event: &str) {
         let cluster = MockCluster::new(1).unwrap();
         let brokers = cluster.bootstrap_servers();
         // One lookup per validator and per gateway, then the subscription is revoked.
@@ -192,13 +209,23 @@ mod tests {
             for gateway in &gateways {
                 while accepted(gateway).await != [false; 2] {
                     // Consumers join in the background: announce until both have.
-                    let record = FutureRecord::to(TOPIC).key("demo").payload(REVOKED);
+                    let record = FutureRecord::to(TOPIC).key("demo").payload(event);
                     producer.send(record, Duration::from_secs(5)).await.unwrap();
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             }
         };
         let heard = tokio::time::timeout(Duration::from_secs(30), refused).await;
-        assert!(heard.is_ok(), "a gateway missed the revocation");
+        assert!(heard.is_ok(), "a gateway missed the announcement");
+    }
+
+    #[tokio::test]
+    async fn regression_every_gateway_applies_an_announced_revocation() {
+        assert_every_gateway_applies(REVOKED).await;
+    }
+
+    #[tokio::test]
+    async fn regression_announced_suspension_applies_before_the_cache_ttl() {
+        assert_every_gateway_applies(&suspended()).await;
     }
 }

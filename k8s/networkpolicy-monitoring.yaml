@@ -4,7 +4,8 @@
 # Allows cross-namespace traffic from stoa-system to Prometheus.
 
 ---
-# Allow stoa-system pods to query Prometheus (console-ui /prometheus/ proxy)
+# Allow stoa-system pods to query Prometheus: control-plane-api (PROMETHEUS_INTERNAL_URL)
+# and the arena L2 CronJob (PROMETHEUS_URL in k8s/arena/cronjob-l2-cuj.yaml)
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

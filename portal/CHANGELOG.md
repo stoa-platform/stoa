@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.9.1](https://github.com/stoa-platform/stoa/compare/portal-v1.9.0...portal-v1.9.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **portal:** allow only the addresses in use in the csp ([b9b690c](https://github.com/stoa-platform/stoa/commit/b9b690c93208b50e21bdec559b95ddbf757c9183))
+* **portal:** allow only the addresses in use in the csp ([23cd4f1](https://github.com/stoa-platform/stoa/commit/23cd4f148270a5d6cdb1baa64acc21a1fecbbc4d))
+
 ## [1.9.0](https://github.com/stoa-platform/stoa/compare/portal-v1.8.0...portal-v1.9.0) (2026-12-25)
 
 

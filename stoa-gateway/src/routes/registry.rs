@@ -474,6 +474,22 @@ mod tests {
     }
 
     #[test]
+    fn regression_an_empty_declared_paths_list_closes_the_api() {
+        let reg = RouteRegistry::new();
+        for (id, declared) in [("closed", Some(vec![])), ("open", None)] {
+            let mut route = make_route(id, &format!("/apis/{id}"));
+            route.declared_paths = declared;
+            reg.upsert(route);
+        }
+        for rest in ["", "/", "/items", "/items/42"] {
+            let closed = reg.find_by_path(&format!("/apis/closed{rest}"));
+            assert!(closed.is_none(), "{rest:?}");
+            let open = reg.find_by_path(&format!("/apis/open{rest}"));
+            assert_eq!(open.unwrap().id, "open", "{rest:?}");
+        }
+    }
+
+    #[test]
     fn regression_declared_paths_do_not_outrank_a_more_specific_route() {
         for specific in [
             make_route("prefix", "/apis/acme/shop"),

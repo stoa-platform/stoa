@@ -1,19 +1,38 @@
 #!/bin/sh
 set -ef # f: a * in an address is not a file pattern
 
-# 1. Addresses the page may call, for the Content-Security-Policy: the services of src/config.ts,
-#    and the domain of their default addresses. CSP_CONNECT_SRC adds others.
+# 1. Addresses the page may call, for the Content-Security-Policy. A script injected in the page can
+#    send data to each of them: list exact hosts, never a whole domain. CSP_CONNECT_SRC adds others.
 #    As in config.ts, an address set at startup replaces the one of the build (PORTAL_BUILD_*, see
-#    the Dockerfile), and a domain set at startup replaces them all.
+#    the Dockerfile), a domain set at startup replaces them all, and the rest derives from it.
 if [ -n "$VITE_BASE_DOMAIN" ]; then
   unset PORTAL_BUILD_API_URL PORTAL_BUILD_KEYCLOAK_URL PORTAL_BUILD_MCP_URL
 fi
+domain=${VITE_BASE_DOMAIN:-${PORTAL_BUILD_BASE_DOMAIN:-gostoa.dev}}
+
+# The environments the API lists, unless its STOA_ENVIRONMENTS setting replaces them
+environments="https://api.$domain https://staging-api.$domain https://dev-api.$domain"
+
+# The gateways of the sandbox, as in APITestingSandbox.tsx
+gateways=$VITE_TEST_GATEWAY_URL
+if [ -z "$gateways" ]; then
+  names=prod
+  if [ "${VITE_PORTAL_MODE:-production}" != production ]; then
+    names=$(printf '%s' "${VITE_AVAILABLE_ENVIRONMENTS:-prod}" | tr ',' ' ')
+  fi
+  for name in $names; do
+    if [ "$name" = prod ]; then host=apis.$domain; else host=apis.$name.$domain; fi
+    gateways="$gateways https://$host"
+  done
+fi
+
 CONNECT_SRC="'self'"
-for url in https://*.${VITE_BASE_DOMAIN:-$PORTAL_BUILD_BASE_DOMAIN} \
-  ${VITE_API_URL:-$PORTAL_BUILD_API_URL} ${VITE_KEYCLOAK_URL:-$PORTAL_BUILD_KEYCLOAK_URL} \
-  ${VITE_MCP_URL:-$PORTAL_BUILD_MCP_URL} $VITE_TEST_GATEWAY_URL $VITE_ERROR_TRACKING_ENDPOINT \
-  $CSP_CONNECT_SRC; do
+for url in ${VITE_API_URL:-${PORTAL_BUILD_API_URL:-https://api.$domain}} \
+  ${VITE_KEYCLOAK_URL:-${PORTAL_BUILD_KEYCLOAK_URL:-https://auth.$domain}} \
+  ${VITE_MCP_URL:-${PORTAL_BUILD_MCP_URL:-https://mcp.$domain}} \
+  $environments $gateways $VITE_ERROR_TRACKING_ENDPOINT $CSP_CONNECT_SRC; do
   origin=$(printf '%s' "$url" | cut -d/ -f1-3)
+  case " $CONNECT_SRC " in *" $origin "*) continue ;; esac # listed already
   # Only this strict format may reach the nginx configuration
   if printf '%s' "$origin" | grep -Eixq 'https?://([*][.])?[a-z0-9_.-]+(:[0-9]+)?'; then
     CONNECT_SRC="$CONNECT_SRC $origin"

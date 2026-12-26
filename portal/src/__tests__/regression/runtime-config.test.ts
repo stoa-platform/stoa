@@ -126,6 +126,7 @@ describe('regression/runtime config', () => {
   });
 
   it.each<[string, Record<string, string>, Record<string, string>]>([
+    ['set nowhere', {}, {}],
     [
       'set at startup',
       { VITE_BASE_DOMAIN: 'unused.test', VITE_API_URL: 'https://api.unused.test' },
@@ -171,28 +172,27 @@ describe('regression/runtime config', () => {
     const { config } = await import('../../config');
 
     const { api, baseDomain, errorTracking, keycloak, mcp, testing } = config;
-    const services = [api.baseUrl, keycloak.authority, mcp.baseUrl, testing.gatewayBaseUrl];
-    services.push(errorTracking.endpoint, `https://apis.${baseDomain}`);
+    const sandbox = testing.gatewayBaseUrl || `https://apis.${baseDomain}`;
+    const services = [api.baseUrl, keycloak.authority, mcp.baseUrl, sandbox];
+    services.push(errorTracking.endpoint);
     services.push(`https://staging-api.${baseDomain}`); // another environment, given by the API
     for (const url of services.filter(Boolean)) expect(mayCall(url), url).toBe(true);
     const others = ['api', 'auth', 'mcp'].map((name) => `https://${name}.unused.test`);
-    others.push('http://localhost:9999', 'https://x.example');
+    others.push('http://localhost:9999', 'https://x.example', `https://www.${baseDomain}`);
     for (const url of others) expect(mayCall(url), url).toBe(false);
   });
 
   it('lets the page call the origins of CSP_CONNECT_SRC too', () => {
     render({ VITE_BASE_DOMAIN: 'acme.test', CSP_CONNECT_SRC: 'https://a.test https://*.b.test' });
-    expect(connectSrc().slice(1)).toEqual([
-      'https://*.acme.test',
-      'https://a.test',
-      'https://*.b.test',
-    ]);
+    expect(connectSrc().slice(-2)).toEqual(['https://a.test', 'https://*.b.test']);
   });
 
   it('keeps anything but an origin out of the policy', () => {
+    render({});
+    const policy = connectSrc();
     const values = `https: * 'unsafe-inline' a.test /api https://a.test; https://a.test" https://$host`;
     render({ CSP_CONNECT_SRC: `${values} https://a.test|b https://a.test& https://me:pw@a.test` });
-    expect(connectSrc()).toEqual(["'self'"]);
+    expect(connectSrc()).toEqual(policy);
   });
 
   it('asks for confirmation before production tests unless told otherwise', async () => {

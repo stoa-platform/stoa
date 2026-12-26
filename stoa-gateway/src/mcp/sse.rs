@@ -350,8 +350,8 @@ async fn handle_sse_post_inner(
         ),
     };
 
-    // Content negotiation (MCP Streamable HTTP spec 2025-03-26): if the
-    // client accepts `text/event-stream`, wrap the JSON-RPC response in an
+    // Content negotiation (MCP Streamable HTTP spec 2025-03-26): if
+    // `Accept` favors `text/event-stream`, wrap the JSON-RPC response in an
     // SSE frame; otherwise keep the legacy `application/json` body for
     // back-compat with curl / claude-code CLI callers that omit Accept.
     let mut resp = if accepts_event_stream(&headers) {
@@ -375,28 +375,52 @@ async fn handle_sse_post_inner(
     resp
 }
 
-/// Does the client accept `text/event-stream` for this request?
+/// Should this response use `text/event-stream` rather than `application/json`?
 ///
-/// Requires an explicit `text/event-stream` range in `Accept` and skips
-/// ranges with zero quality. Clients that omit `Accept` or send only
-/// `*/*` keep the JSON response.
+/// Compares the quality of both types in `Accept`. JSON wins when its quality
+/// is higher. On a tie, the event stream needs an explicit `text/event-stream`
+/// range: clients that omit `Accept` or send only `*/*` keep the JSON response.
 pub fn accepts_event_stream(headers: &HeaderMap) -> bool {
-    headers
+    let ranges: Vec<(&str, f64)> = headers
         .get_all(header::ACCEPT)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|accept| accept.split(','))
-        .any(|media_range| {
-            let mut parts = media_range.split(';');
-            let mime = parts.next().unwrap_or_default().trim();
-            mime.eq_ignore_ascii_case("text/event-stream")
-                && !parts.any(|param| {
-                    param.split_once('=').is_some_and(|(name, value)| {
-                        name.trim().eq_ignore_ascii_case("q")
-                            && value.trim().parse::<f64>() == Ok(0.0)
-                    })
-                })
-        })
+        .filter_map(parse_media_range)
+        .collect();
+    let quality_of = |name: &str| {
+        ranges
+            .iter()
+            .filter(|(mime, _)| mime.eq_ignore_ascii_case(name))
+            .map(|(_, quality)| *quality)
+            .reduce(f64::max)
+    };
+
+    // The most specific range sets the quality of a type.
+    let any = quality_of("*/*");
+    let json = quality_of("application/json")
+        .or_else(|| quality_of("application/*"))
+        .or(any)
+        .unwrap_or(0.0);
+    match quality_of("text/event-stream") {
+        // MCP clients must list both types, so a tie keeps the event stream.
+        Some(quality) => quality > 0.0 && quality >= json,
+        None => quality_of("text/*")
+            .or(any)
+            .is_some_and(|quality| quality > json),
+    }
+}
+
+/// Split a media range into its type and quality (1 by default). A range with a
+/// malformed or out-of-range quality is ignored.
+fn parse_media_range(media_range: &str) -> Option<(&str, f64)> {
+    let mut parts = media_range.split(';');
+    let mime = parts.next()?.trim();
+    let quality = parts
+        .map(|param| param.split_once('=').unwrap_or((param, "")))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("q"))
+        .map_or(Some(1.0), |(_, value)| value.trim().parse().ok())?;
+    (0.0..=1.0).contains(&quality).then_some((mime, quality))
 }
 
 /// Build the SSE response that carries a single JSON-RPC reply.
@@ -1669,6 +1693,52 @@ mod tests {
         assert!(!accepts_event_stream(&accept(
             "Text/Event-Stream; charset=utf-8; Q = 0"
         )));
+    }
+
+    #[test]
+    fn regression_sse_compares_its_quality_with_json() {
+        for (value, expected) in [
+            // The higher quality wins.
+            ("application/json;q=0.9, text/event-stream;q=0.1", false),
+            ("application/json, text/event-stream;q=0.9", false),
+            ("application/json;q=0.1, text/event-stream;q=0.9", true),
+            // On a tie, a client that names `text/event-stream` gets it.
+            ("application/json;q=0.5, text/event-stream;q=0.5", true),
+            ("text/event-stream, */*", true),
+            ("application/json, text/*", false),
+            ("*/*;q=0.5", false),
+            // The most specific range sets the quality of a type.
+            ("text/event-stream;q=0.5, */*", false),
+            ("text/event-stream;q=0.5, application/*;q=0.8", false),
+            ("text/event-stream;q=0, text/*", false),
+            ("text/event-stream, */*;q=0.1", true),
+            ("application/*, application/json;q=0.1, text/*;q=0.5", true),
+            // A wildcard can prefer the event stream or refuse JSON.
+            ("text/*", true),
+            ("application/json;q=0.5, text/*", true),
+            ("application/json;q=0, */*", true),
+        ] {
+            assert_eq!(accepts_event_stream(&accept(value)), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn regression_sse_ignores_a_range_with_an_invalid_quality() {
+        for quality in ["q", "q=", "q=high", "q=1.5", "q=-1", "q=NaN", "q=inf"] {
+            for (value, expected) in [
+                (format!("text/event-stream;{quality}"), false),
+                (
+                    format!("application/json;q=0.1, text/event-stream;{quality}"),
+                    false,
+                ),
+                (
+                    format!("application/json;{quality}, text/event-stream;q=0.1"),
+                    true,
+                ),
+            ] {
+                assert_eq!(accepts_event_stream(&accept(&value)), expected, "{value}");
+            }
+        }
     }
 
     #[test]

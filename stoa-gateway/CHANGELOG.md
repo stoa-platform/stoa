@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.9.71](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.70...stoa-gateway-v0.9.71) (2026-12-26)
+
+
+### Bug Fixes
+
+* **gateway:** apply announced subscription suspensions at once ([d8d6677](https://github.com/stoa-platform/stoa/commit/d8d66777dea3685081635d415c6b08f58978f875))
+* **gateway:** apply announced subscription suspensions at once ([4b88abe](https://github.com/stoa-platform/stoa/commit/4b88abed5bb1163941a8baef9ef6504ee5972a34))
+* **gateway:** apply the tenant tool allowlist to the MCP catalogs ([f476750](https://github.com/stoa-platform/stoa/commit/f476750be611f9a128a76b6c8c0a03746cc0abf3))
+* **gateway:** apply the tool allowlists to the MCP catalogs ([6c5f230](https://github.com/stoa-platform/stoa/commit/6c5f2305ab4a67718152ba9ad82559cba8dca0d8))
+* **gateway:** limit the MCP catalog filter to the tenant allowlist ([c3c78c8](https://github.com/stoa-platform/stoa/commit/c3c78c897ab1860114dfedc79ee75f8102cb6cad))
+* **gateway:** respect Accept quality values between JSON and SSE ([aac5c33](https://github.com/stoa-platform/stoa/commit/aac5c338a1d2238b5a32e0acf2b828f292915e94))
+* **gateway:** respect Accept quality values between JSON and SSE ([fef2fc3](https://github.com/stoa-platform/stoa/commit/fef2fc3755b47bc0ccfbf54764adf05adf2e69f1))
+
 ## [0.9.70](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.69...stoa-gateway-v0.9.70) (2026-12-25)
 
 

@@ -1,8 +1,8 @@
 # STOA Keycloak - Custom theme image
-# Based on official Keycloak with STOA dark theme
+# Based on official Keycloak with the STOA theme (light and dark)
 # Theme version: 2.2 - KC 26.8.3 includes Guava 33.7.2-jre (CVE-2026-102554)
 # Login theme: parent=keycloak (v1 FreeMarker; self-contained login.ftl/template.ftl)
-# Account theme: parent=keycloak.v2 (current)
+# Account theme: parent=keycloak.v3 (Account Console of Keycloak 26)
 # Mode: production (start --optimized) with PostgreSQL backend (CAB-1955)
 
 # Keycloak 26.8.3 ships RPMs below the patched floors (CAB-2735):

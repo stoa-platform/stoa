@@ -16,6 +16,7 @@ changes are covered by the version sections below and by the per-component
 
 ### Changed
 
+- The Keycloak pages follow the STOA brand: its logo, its emerald and violet colours, and a light and a dark mode that follow the browser. This covers every login page, such as password reset, one-time codes, registration, errors and profile updates, and the account console.
 - Rework the README first screen: the existing logo, a one-line pitch aligned with the repository description (access control, credential brokering, audit logging), and plainer wording. The local starting point remains the local demo runbook.
 - Add a short "Your first contribution" path to `CONTRIBUTING.md`, a first-response target to `SUPPORT.md`, and replace expired or wrong Discord invite links with `discord.gostoa.dev`.
 - Clarify the public README with the API and agent gateway positioning, a focused access-control quickstart, deployment limits, and current CAB/Labs links.
@@ -41,6 +42,9 @@ changes are covered by the version sections below and by the per-component
 - Accessibility improvements across the Console and the Developer Portal, including form labels bound to their controls (#2870, #2895).
 
 ### Fixed
+- The Keycloak account console uses the STOA theme. Keycloak used to ignore it and show its default theme, because the theme extended `keycloak.v2`, which Keycloak 26 does not include.
+- The Keycloak pages no longer request fonts from Google.
+- "Try another way" and the registration of security keys work on the STOA login pages.
 - The `stoa-platform` chart ships the current gateway authorization policy instead of an outdated copy. Behind the chart, `tenant-admin` and `devops` callers now need `stoa:audit` for audit tools, and `devops` needs `stoa:execute` for subscription tools.
 - The gateway starts again after a write to its audit queue failed halfway, for example on a full disk. The partial line no longer corrupts the next event.
 - The control plane writes mutating requests to the PostgreSQL audit trail whether or not OpenSearch is connected, and once the request is finished. OpenSearch is best-effort.

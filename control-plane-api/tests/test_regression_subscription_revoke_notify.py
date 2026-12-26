@@ -1,17 +1,21 @@
 # Copyright 2026 STOA Platform Authors
 # SPDX-License-Identifier: Apache-2.0
-"""A revocation is saved first, then announced, and Kafka can neither delay nor undo it."""
+"""A revocation or suspension is saved first, then announced, and Kafka can neither delay nor undo it."""
 
 import asyncio
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
+from fastapi import FastAPI
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from starlette.requests import Request
 
-from src.auth import User
+from src import database
+from src.auth import User, get_current_user
 from src.models.subscription import Subscription, SubscriptionStatus
 from src.routers import subscriptions
 from src.schemas.subscription import SubscriptionRevoke
@@ -60,6 +64,19 @@ async def _end(action: str, subscription_id: UUID, db: AsyncSession) -> None:
     await subscriptions.revoke_subscription(
         subscription_id, SubscriptionRevoke(reason="Policy violation"), request, user=ADMIN, db=db
     )
+
+
+async def _suspend(
+    sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch, subscription_id: UUID
+) -> httpx.Response:
+    # The real session dependency commits after the response is sent.
+    monkeypatch.setattr(database, "_async_session_local", sessions)
+    app = FastAPI()
+    app.include_router(subscriptions.router)
+    app.dependency_overrides[get_current_user] = lambda: ADMIN
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://api.test") as client:
+        return await client.post(f"/v1/subscriptions/{subscription_id}/suspend")
 
 
 async def _announced() -> None:
@@ -131,3 +148,41 @@ async def test_regression_webhook_failure_does_not_undo_a_revocation(
 
     async with sessions() as reader:
         assert (await reader.get(Subscription, subscription_id)).status == SubscriptionStatus.REVOKED
+
+
+async def test_regression_suspension_is_saved_before_it_is_announced(
+    sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subscription_id = await _active_subscription(sessions)
+    seen: list[tuple[object, ...]] = []
+
+    async def publish(**message: object) -> str:
+        async with sessions() as reader:
+            row = await reader.get(Subscription, subscription_id)
+        seen.append((row.status, message["topic"], message["event_type"], message["tenant_id"]))
+        return "event"
+
+    monkeypatch.setattr(webhook_service.kafka_service, "publish", publish)
+    response = await _suspend(sessions, monkeypatch, subscription_id)
+
+    assert response.status_code == 200
+    assert seen == [(SubscriptionStatus.SUSPENDED, Topics.RESOURCE_LIFECYCLE, "resource-suspended", "acme")]
+
+
+async def test_regression_suspension_that_is_not_saved_is_neither_announced_nor_confirmed(
+    sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subscription_id = await _active_subscription(sessions)
+    publish = AsyncMock()
+    monkeypatch.setattr(webhook_service.kafka_service, "publish", publish)
+
+    @event.listens_for(sessions.kw["bind"].sync_engine, "commit")
+    def refuse(_connection: object) -> None:
+        raise ConnectionError("the database is gone")
+
+    response = await _suspend(sessions, monkeypatch, subscription_id)
+
+    assert response.status_code == 500
+    publish.assert_not_awaited()
+    async with sessions() as reader:
+        assert (await reader.get(Subscription, subscription_id)).status == SubscriptionStatus.ACTIVE

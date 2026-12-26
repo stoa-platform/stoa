@@ -926,6 +926,9 @@ async def suspend_subscription(
         actor_id=user.id,
     )
 
+    # Commit first, as for a revocation: a gateway that checks again must not cache
+    # the old status, and an unsaved suspension must not be announced or confirmed.
+    await db.commit()
     logger.info("Subscription %s suspended", subscription_id)
 
     await emit_subscription_suspended(db, subscription)

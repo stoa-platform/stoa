@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.9.2](https://github.com/stoa-platform/stoa/compare/portal-v1.9.1...portal-v1.9.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **portal:** allow no inline script in the csp ([cff6c91](https://github.com/stoa-platform/stoa/commit/cff6c919bdf6d9ed582f77f6fb71cefc51111b43))
+* **portal:** allow only the addresses in use in the csp ([b9b690c](https://github.com/stoa-platform/stoa/commit/b9b690c93208b50e21bdec559b95ddbf757c9183))
+* **portal:** allow only the addresses in use in the csp ([23cd4f1](https://github.com/stoa-platform/stoa/commit/23cd4f148270a5d6cdb1baa64acc21a1fecbbc4d))
+* **portal:** limit the page to the services it is configured with ([efba809](https://github.com/stoa-platform/stoa/commit/efba8094392ea466349b87f91474f06aa596f993))
+* **portal:** refuse API key configs for a gateway without HTTPS ([14dcfae](https://github.com/stoa-platform/stoa/commit/14dcfae55bdf34182ad359a45078f803b697c8b7))
+* **portal:** refuse API key configs for a gateway without HTTPS ([b102aea](https://github.com/stoa-platform/stoa/commit/b102aeaef740f9db7e3789191c22d15ac7b09560))
+* **portal:** restrict the csp to local scripts and configured services ([f8f909c](https://github.com/stoa-platform/stoa/commit/f8f909c5770bb8acd22cbe4fa5e819ab34e91975))
+* **portal:** stop allowing every subdomain in the csp ([9434b0d](https://github.com/stoa-platform/stoa/commit/9434b0d9f237531ba03f0d1eebf200f7ab4a2911))
+* **portal:** stop allowing every subdomain in the csp ([124866b](https://github.com/stoa-platform/stoa/commit/124866bf72fc3b63bc63d245f3bfce69d3d121cd))
+
 ## [1.9.1](https://github.com/stoa-platform/stoa/compare/portal-v1.9.0...portal-v1.9.1) (2026-12-26)
 
 

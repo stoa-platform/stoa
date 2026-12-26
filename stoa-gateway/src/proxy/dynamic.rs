@@ -2062,6 +2062,79 @@ mod tests {
             assert_eq!(targets, expected);
         }
 
+        /// Two published APIs called with a consumer key: the spec of `listed` declares
+        /// only `GET /get`, `unlisted` has no spec and keeps serving any path.
+        #[tokio::test]
+        async fn regression_published_api_serves_declared_paths_and_refuses_others() {
+            use serde_json::json;
+            use tower::ServiceExt;
+            use wiremock::matchers::{any, body_json};
+            use wiremock::{Mock, MockServer, ResponseTemplate};
+
+            let backend = ping_backend().await;
+            let control_plane = MockServer::start().await;
+            let state = AppState::new(crate::config::Config {
+                control_plane_url: Some(control_plane.uri()),
+                standalone: false,
+                poc_outbound_allowed_origins: vec![backend.uri()],
+                ..Default::default()
+            });
+            // Registers an API as the admin endpoint does, and returns a key valid for it.
+            let publish = async |id: &str, methods: &[&str], declared_paths: Option<&[&str]>| {
+                let route = json!({
+                    "id": id, "name": id, "tenant_id": "demo", "path_prefix": format!("/apis/{id}"),
+                    "backend_url": backend.uri(), "trusted_backend": true, "methods": methods,
+                    "declared_paths": declared_paths, "require_auth": true,
+                    "spec_hash": "1", "activated": true
+                });
+                let route = serde_json::from_value(route).unwrap();
+                state.route_registry.upsert(route);
+                let key = uuid::Uuid::new_v4().to_string();
+                let valid = json!({"valid": true, "tenant_id": "demo", "api_id": id,
+                    "subscription_id": "sub", "expires_at": null});
+                Mock::given(body_json(json!({"api_key": key})))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(valid))
+                    .mount(&control_plane)
+                    .await;
+                key
+            };
+            let listed = &*publish("listed", &["GET"], Some(&["/get"])).await;
+            let unlisted = &*publish("unlisted", &["GET", "POST"], None).await;
+            // The control plane does not know any other key.
+            Mock::given(any())
+                .respond_with(ResponseTemplate::new(401))
+                .mount(&control_plane)
+                .await;
+
+            let gateway = crate::build_router(state);
+            for (case, key, method, path, expected) in [
+                ("declared", listed, "GET", "/apis/listed/get?q=1", 200),
+                ("undeclared", listed, "GET", "/apis/listed/admin", 404),
+                ("below", listed, "GET", "/apis/listed/get/admin", 404),
+                ("root", listed, "GET", "/apis/listed", 404),
+                ("method", listed, "POST", "/apis/listed/get", 405),
+                ("no key", "", "GET", "/apis/listed/get", 401),
+                ("wrong key", "wrong", "GET", "/apis/listed/get", 401),
+                ("no spec", unlisted, "GET", "/apis/unlisted/admin", 200),
+                ("no spec", unlisted, "POST", "/apis/unlisted/get/admin", 200),
+            ] {
+                let mut request = Request::builder().method(method).uri(path);
+                if !key.is_empty() {
+                    request = request.header("x-api-key", key);
+                }
+                let request = request.body(Body::empty()).unwrap();
+                let response = gateway.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), expected, "{case}: {method} {path}");
+            }
+            // The backend got the accepted calls only.
+            let received = backend.received_requests().await.unwrap();
+            let received: Vec<_> = received
+                .iter()
+                .map(|r| format!("{} {}", r.method, &r.url[url::Position::BeforePath..]))
+                .collect();
+            assert_eq!(received, ["GET /get?q=1", "GET /admin", "POST /get/admin"]);
+        }
+
         #[tokio::test]
         async fn ordinary_paths_keep_their_meaning() {
             for (base, tail, expected) in [

@@ -8,7 +8,7 @@ from sqlalchemy import cast, func, select, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.config import settings
+from src.config import is_valid_http_url, settings
 from src.models.catalog import APICatalog, CatalogSyncStatus, SyncStatus, SyncType
 from src.models.mcp_subscription import (
     MCPServer,
@@ -319,6 +319,12 @@ class CatalogSyncService:
                 },
             )
         api = {**api, "tags": tags}
+
+        # The Portal treats a text as a link. The usual form is an object that names files of the catalog.
+        documentation = api.get("documentation")
+        if isinstance(documentation, str) and documentation and not is_valid_http_url(documentation):
+            logger.warning(f"API {tenant_id}/{api_id}: documentation link not synced, it must be an http or https URL")
+            del api["documentation"]
 
         # Extract explicit target gateways from api.yaml. Environment-only
         # deployments (e.g. deployments.dev=true) are not enough to identify a

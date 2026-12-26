@@ -21,6 +21,7 @@ from ..auth.rbac import decide_tenant_access
 from ..database import get_db
 from ..models.portal_application import PortalApplication, PortalAppStatus, SecurityProfile
 from ..repositories.portal_application import PortalApplicationRepository
+from ..schemas.http_url import RedirectUri
 from ..services.api_key import api_key_service
 from ..services.jwks_utils import parse_jwks_input
 from ..services.keycloak_service import keycloak_service
@@ -77,7 +78,7 @@ class ApplicationCreateRequest(BaseModel):
     display_name: str
     description: str = ""
     security_profile: SecurityProfile = SecurityProfile.OAUTH2_PUBLIC
-    redirect_uris: list[str] = []
+    redirect_uris: list[RedirectUri] = []
     jwks_uri: str | None = None  # FAPI: URL to JWKS endpoint
     jwks: str | None = None  # FAPI: inline PEM public key or JWK/JWKS JSON
     tenant_id: str | None = None  # If not specified, uses user's default tenant
@@ -89,7 +90,7 @@ class ApplicationUpdateRequest(BaseModel):
 
     display_name: str | None = None
     description: str | None = None
-    redirect_uris: list[str] | None = None
+    redirect_uris: list[RedirectUri] | None = None
 
 
 class RegenerateSecretResponse(BaseModel):

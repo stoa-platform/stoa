@@ -64,9 +64,13 @@ async def written_status(plural, action, health, httpx_mock, monkeypatch) -> dic
         if health == "unavailable":
             return httpx.Response(503)
         if request.url.path.endswith("catalog-entries"):
-            return httpx.Response(200, json=[{"id": "cat-1", "api_name": "petstore"}])
+            entry = {"id": "cat-1", "api_name": "petstore", "tenant_id": "tenant-a"}
+            return httpx.Response(200, json=[entry])
         if request.url.path == "/v1/admin/deployments":
             return httpx.Response(201, json=[{"id": "dep-1"}])
+        if request.url.path.startswith("/v1/admin/deployments/"):
+            state = {"tenant_id": "tenant-a"}
+            return httpx.Response(200, json={"sync_status": "synced", "desired_state": state})
         if request.method == "GET" and request.url.path == "/v1/admin/gateways":
             return httpx.Response(200, json={"items": [{"id": "gw-1", "name": "g"}]})
         return httpx.Response(200, json={"id": "gw-1", "status": health, "sync_status": "synced"})

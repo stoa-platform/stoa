@@ -115,6 +115,11 @@ spec:
                 gatewayResourceId:
                   type: string
                   description: Resource ID assigned by the gateway
+                leavingDeployments:
+                  type: array
+                  description: Previous deployments that the gateway has not dropped yet
+                  items:
+                    type: string
                 lastSyncAttempt:
                   type: string
                   format: date-time

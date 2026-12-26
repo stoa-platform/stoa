@@ -522,8 +522,8 @@ pub struct Config {
     pub native_tools_enabled: bool,
 
     // === Kafka Metering (Phase 3: CAB-1105) ===
-    /// Enable Kafka metering, and subscription revocations announced by the
-    /// control plane (default: false — explicit opt-in)
+    /// Enable Kafka metering, and subscription revocations and suspensions
+    /// announced by the control plane (default: false — explicit opt-in)
     /// Env: STOA_KAFKA_ENABLED
     #[serde(default)]
     pub kafka_enabled: bool,
@@ -599,7 +599,7 @@ pub struct Config {
 
     /// Longest time an accepted subscription or consumer key is reused before
     /// the control plane is asked again, so the longest delay before a
-    /// revocation applies. From 5 to 300 seconds, default 10.
+    /// revocation or suspension applies. From 5 to 300 seconds, default 10.
     /// Env: STOA_SUBSCRIPTION_CACHE_TTL_SECS
     #[serde(default = "default_subscription_cache_ttl_secs")]
     pub subscription_cache_ttl_secs: u64,

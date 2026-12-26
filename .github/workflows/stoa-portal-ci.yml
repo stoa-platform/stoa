@@ -74,7 +74,8 @@ jobs:
       component: portal
       image-name: portal
       environment: ${{ github.event.inputs.environment || 'dev' }}
-      platforms: linux/amd64
+      # Multi-arch so Apple Silicon users can pull the dev images natively.
+      platforms: linux/amd64,linux/arm64
       use-monorepo-context: true
       build-args: |
         VITE_BASE_DOMAIN=gostoa.dev

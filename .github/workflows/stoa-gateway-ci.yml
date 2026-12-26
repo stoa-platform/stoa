@@ -88,7 +88,7 @@ jobs:
           cache-from: type=gha,scope=stoa-gateway-companion
           cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=stoa-gateway-companion,ignore-error=true' || '' }}
 
-  # === Docker: build + push GHCR (AMD64 only) ===
+  # === Docker: build + push GHCR (linux/amd64 + linux/arm64) ===
   # Note: does NOT depend on ci — flaky integration tests must not block deploy.
   # CI still runs in parallel for visibility.
   # ATTENTION — la phrase qui figurait ici (« Clippy/fmt gate PR merges via
@@ -108,7 +108,8 @@ jobs:
       component: stoa-gateway
       image-name: stoa-gateway
       environment: ${{ github.event.inputs.environment || 'dev' }}
-      platforms: linux/amd64
+      # Multi-arch so Apple Silicon users can pull the dev images natively.
+      platforms: linux/amd64,linux/arm64
       build-args: |
         CACHEBUST=${{ github.sha }}
         FEATURES=kafka,pingora,k8s

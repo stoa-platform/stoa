@@ -48,6 +48,7 @@ _ROWS = (
         Subscription.oauth_client_id,
         Subscription.expires_at,
         Subscription.application_id,
+        Subscription.plan_id,
         APICatalog.id.label("catalog_id"),
         GatewayDeployment.desired_state["tenant_id"].astext.label("route_tenant"),
         PortalApplication.id.label("app_id"),
@@ -55,6 +56,7 @@ _ROWS = (
         PortalApplication.keycloak_client_id.label("app_client"),
         PortalApplication.status.label("app_status"),
         func.coalesce(PortalApplication.security_profile, SecurityProfile.OAUTH2_PUBLIC).label("profile"),
+        Plan.id.label("found_plan"),
         Plan.rate_limit_per_second,
     )
     .select_from(GatewayDeployment)
@@ -128,6 +130,8 @@ def _entry(gateway: GatewayInstance, row: Row[Any]) -> SubscriptionSnapshotEntry
         return None
     problem = _problem(row)
     if problem is None:
+        if row.plan_id and row.found_plan is None:
+            logger.warning("Subscription %s has no rate limit in the snapshot: its plan does not exist", row.id)
         try:
             return SubscriptionSnapshotEntry(
                 tenant_id=row.tenant_id,

@@ -6,17 +6,17 @@ The platform support policy covers **2.x**. Platform **1.x** is no longer
 supported. Component tags have independent version numbers. For example,
 a 1.x portal tag does not identify a 1.x platform release.
 
-These are the latest stable [GitHub releases](https://github.com/stoa-platform/stoa/releases)
-in each series as of 28 December 2026.
+Components are released often. The [releases page](https://github.com/stoa-platform/stoa/releases)
+lists the latest version of each one.
 
-| Component | Release to identify in a report |
+| Component | Tag to identify in a report |
 | --- | --- |
-| Platform | [v2.3.0](https://github.com/stoa-platform/stoa/releases/tag/v2.3.0) |
-| Gateway | [stoa-gateway-v0.9.68](https://github.com/stoa-platform/stoa/releases/tag/stoa-gateway-v0.9.68) |
-| Go tools | [stoa-go-v0.3.12](https://github.com/stoa-platform/stoa/releases/tag/stoa-go-v0.3.12) |
-| Control plane API | [control-plane-api-v1.24.0](https://github.com/stoa-platform/stoa/releases/tag/control-plane-api-v1.24.0) |
-| Console | [control-plane-ui-v1.17.0](https://github.com/stoa-platform/stoa/releases/tag/control-plane-ui-v1.17.0) |
-| Portal | [portal-v1.8.0](https://github.com/stoa-platform/stoa/releases/tag/portal-v1.8.0) |
+| Platform | `v2.x.y` |
+| Gateway | `stoa-gateway-v0.x.y` |
+| Go tools | `stoa-go-v0.x.y` |
+| Control plane API | `control-plane-api-v1.x.y` |
+| Console | `control-plane-ui-v1.x.y` |
+| Portal | `portal-v1.x.y` |
 
 Report the version you actually run, even if it is older or you are unsure
 whether it is supported. A release tag alone does not establish a backport

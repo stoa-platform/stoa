@@ -42,6 +42,7 @@ changes are covered by the version sections below and by the per-component
 - Accessibility improvements across the Console and the Developer Portal, including form labels bound to their controls (#2870, #2895).
 
 ### Fixed
+- The control plane API keeps answering other requests while Vault does not answer. Each call to Vault used to block the whole process until its timeout, 3 seconds by default, and calls for several gateways added up.
 - The Keycloak account console uses the STOA theme. Keycloak used to ignore it and show its default theme, because the theme extended `keycloak.v2`, which Keycloak 26 does not include.
 - The Keycloak pages no longer request fonts from Google.
 - "Try another way" and the registration of security keys work on the STOA login pages.

@@ -9,6 +9,7 @@ Endpoints:
 - DELETE /v1/admin/mcp-connectors/{slug}/disconnect  — Disconnect connector
 """
 
+import asyncio
 import logging
 import os
 
@@ -55,6 +56,20 @@ def _get_tenant_id(user: User, explicit_tenant_id: str | None = None) -> str | N
     if "cpi-admin" in user.roles:
         return explicit_tenant_id
     return resolve_effective_tenant(user)
+
+
+def _store_provider_credentials(slug: str, client_id: str, client_secret: str) -> None:
+    """Store the OAuth app credentials of a connector in Vault. Blocking: call it in a thread."""
+    vault = get_vault_client()
+    if vault.enabled:
+        vault._ensure_unsealed()
+        client = vault._get_client()
+        client.secrets.kv.v2.create_or_update_secret(
+            path=f"mcp-connector-templates/{slug}",
+            secret={"client_id": client_id, "client_secret": client_secret},
+            mount_point=vault.mount_point,
+        )
+        logger.info("Stored provider credentials in Vault for '%s'", slug)
 
 
 def _build_oauth_service(db: AsyncSession) -> ConnectorOAuthService:
@@ -216,16 +231,7 @@ async def authorize_connector(
         db.add(template)
         if request.client_secret:
             try:
-                vault = get_vault_client()
-                if vault.enabled:
-                    vault._ensure_unsealed()
-                    client = vault._get_client()
-                    client.secrets.kv.v2.create_or_update_secret(
-                        path=f"mcp-connector-templates/{slug}",
-                        secret={"client_id": request.client_id, "client_secret": request.client_secret},
-                        mount_point=vault.mount_point,
-                    )
-                    logger.info("Stored provider credentials in Vault for '%s'", slug)
+                await asyncio.to_thread(_store_provider_credentials, slug, request.client_id, request.client_secret)
             except Exception as e:
                 logger.warning("Failed to store client_secret in Vault for '%s': %s", slug, e)
 

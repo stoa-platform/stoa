@@ -11,6 +11,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from src.services.transfer_audit import compute_event_hash
+
 VECTORS = Path(__file__).resolve().parents[2] / "specs" / "transfer-audit" / "vectors"
 COMPLETE = "valid-complete.jsonl"
 COMPLETE_HEAD = "5a77b35748ae65f9dd3cfa7ea8eac21bb153dff6d222ad10ca7f9b4b63d7b3e3"
@@ -45,6 +47,19 @@ def test_regression_cab3345_tampered_export_is_refused(app_with_cpi_admin: FastA
     body = _verify(app_with_cpi_admin, _events("tampered-hash.jsonl"))
     assert body["valid"] is False
     assert body["broken_at_seq"] == 4
+
+
+def test_regression_cab3345_blank_text_and_leap_seconds_are_refused(app_with_cpi_admin: FastAPI) -> None:
+    # The gateway applies the same rules before it writes an event.
+    for index, field, value in [(1, "scanner", " \x1c\x1f"), (0, "timestamp_utc", "2026-12-31T23:59:60.000000Z")]:
+        events = _events(COMPLETE)
+        target = events[index]["payload"] if field == "scanner" else events[index]
+        target[field] = value
+        events[index]["event_hash"] = compute_event_hash(events[index])
+        body = _verify(app_with_cpi_admin, events[: index + 1])
+        assert body["valid"] is False
+        assert body["broken_at_seq"] == index + 1
+        assert field in body["error"]
 
 
 def test_regression_cab3345_former_gateway_fields_are_refused(app_with_cpi_admin: FastAPI) -> None:

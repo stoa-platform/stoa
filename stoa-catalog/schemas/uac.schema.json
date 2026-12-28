@@ -153,6 +153,8 @@
           "properties": {
             "availability": {
               "type": "number",
+              "minimum": 0,
+              "maximum": 100,
               "description": "Uptime percentage (e.g., 99.95)"
             },
             "support": { "type": "object" }

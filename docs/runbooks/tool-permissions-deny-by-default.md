@@ -21,12 +21,14 @@ manifest instead of an unconditional Alembic data migration.
    Export all permission rows and take a database backup. Verify a restore in
    isolation before writing. Keep backups, exports and approvals in restricted
    storage outside the repository. For an urgent revocation, halt the rollout,
-   process the revocation immediately and restart from a fresh backup and inventory.
+   record an explicit deny immediately and verify it takes effect. Deleting a
+   row can leave access open under the old checks. Restart from a fresh backup
+   and inventory.
 2. Start from `SELECT id, uuid, status FROM tenants ORDER BY id` without a status
    filter. Use an authorized role with full visibility for all exports and
    checks. Set `row_security = off` in the export session so a row security
-   filter raises an error. Include suspended and archived tenants, tenants without tools and
-   tenants with **zero permission rows**. For each tenant, reconcile its visible
+   filter raises an error. Include suspended and archived tenants, tenants
+   without tools and tenants with **zero permission rows**. Reconcile each tenant's visible
    servers and tools with subscriptions, existing rows and recent successful calls.
    Have the tenant owner approve each expected allow, explicit deny and intentional
    absence. Stop on disputed rights, stale rows or missing approval. Handle any
@@ -74,7 +76,7 @@ until the transaction commits.
 
 ```sql
 \set ON_ERROR_STOP on
-BEGIN;
+BEGIN ISOLATION LEVEL READ COMMITTED;
 SET LOCAL row_security = off;
 SET LOCAL lock_timeout = '5s';
 CREATE TEMP TABLE approved_tenants (
@@ -183,12 +185,13 @@ duplicate tool names, verify the allow and deny on their respective MCP servers.
 Release the change freeze once every replica runs the scoped check and these
 checks succeed.
 
-If verification fails, halt rollout and restore the previous application through
-the standard rollback procedure. Retain seed rows for investigation and review
-the permission behavior of the target version before rolling back. Do not
-bulk-delete seed rows. Rows may since have been reviewed
-or changed, and deletion under the new check revokes access. Future tenants and
-new tools must receive explicit reviewed allows before use.
+If verification fails, halt rollout. Keep the freeze until rollback and
+reconciliation are complete. Before restoring the previous application,
+check whether it would reopen access to unlisted tools. Resolve any exposure
+before proceeding with the standard rollback. Retain seed rows for investigation.
+Do not bulk-delete them. Rows may have changed, and deletion under the new
+check revokes access. Future tenants and new tools must receive explicit
+reviewed allows before use.
 
 ## Denials before readiness drops
 

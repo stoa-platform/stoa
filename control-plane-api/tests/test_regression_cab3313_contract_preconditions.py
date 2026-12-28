@@ -29,6 +29,15 @@ class Gateway:
         self.version = "concurrent"
         self.revision += 1
 
+    def contract(self) -> dict[str, object]:
+        # Like the real gateway, the order of the policies varies between writes.
+        policies = ["auth-jwt", "rate-limit"]
+        return {"version": self.version, "required_policies": policies[:: 1 if self.revision % 2 else -1]}
+
+    def restart(self) -> None:
+        """The same contract gets a new tag, as after a restart or on another replica."""
+        self.revision += 1
+
     def __call__(self, request: httpx.Request) -> httpx.Response:
         conditions = {k: v for k, v in request.headers.items() if k in ("if-match", "if-none-match")}
         self.requests.append((request.method, conditions))
@@ -36,7 +45,9 @@ class Gateway:
             assert request.url.path == f"/admin/contracts/{KEY}"
             if self.version is None:
                 return httpx.Response(404)
-            return httpx.Response(200, json={}, headers={"ETag": f'"{self.revision}"'} if self.tags else {})
+            return httpx.Response(
+                200, json=self.contract(), headers={"ETag": f'"{self.revision}"'} if self.tags else {}
+            )
         self.before_write()
         wanted = conditions.get("if-match")
         if wanted and (self.version is None or wanted != f'"{self.revision}"'):
@@ -88,28 +99,61 @@ async def test_regression_cab3313_missing_contract_is_already_deleted() -> None:
 
 
 @pytest.mark.asyncio
-async def test_regression_cab3313_one_concurrent_change_is_read_again() -> None:
-    gateway = Gateway()
-    changes = iter([gateway.change])
-    gateway.before_write = lambda: next(changes, lambda: None)()
-    assert (await _adapter(gateway).deploy_contract(SPEC)).success
-    assert gateway.version == "2.0.0"
-    assert [conditions for method, conditions in gateway.requests if method == "POST"] == [
-        {"if-match": '"1"'},
-        {"if-match": '"2"'},
-    ]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["deploy_contract", "delete_contract"])
-async def test_regression_cab3313_repeated_conflict_is_a_clear_error(operation: str) -> None:
+async def test_regression_cab3313_concurrent_change_is_kept(operation: str) -> None:
     gateway = Gateway()
     gateway.before_write = gateway.change
     result = await getattr(_adapter(gateway), operation)(SPEC if operation == "deploy_contract" else KEY)
     assert not result.success
     assert "HTTP 412, the contract changed on the gateway" in result.error
     assert gateway.version == "concurrent"
+    assert [method for method, _ in gateway.requests].count("GET") == 2
+    assert len(gateway.requests) == 3
+
+
+@pytest.mark.asyncio
+async def test_regression_cab3313_concurrent_creation_is_kept() -> None:
+    gateway = Gateway(version=None)
+    gateway.before_write = gateway.change
+    result = await _adapter(gateway).deploy_contract(SPEC)
+    assert not result.success
+    assert gateway.version == "concurrent"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("operation", "final"), [("deploy_contract", "2.0.0"), ("delete_contract", None)])
+async def test_regression_cab3313_new_tag_on_the_same_contract_is_retried(operation: str, final: str | None) -> None:
+    gateway = Gateway()
+    restarts = iter([gateway.restart])
+    gateway.before_write = lambda: next(restarts, lambda: None)()
+    result = await getattr(_adapter(gateway), operation)(SPEC if operation == "deploy_contract" else KEY)
+    assert result.success, result.error
+    assert gateway.version == final
+    assert [conditions for method, conditions in gateway.requests if method != "GET"] == [
+        {"if-match": '"1"'},
+        {"if-match": '"2"'},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_regression_cab3313_retry_happens_once() -> None:
+    gateway = Gateway()
+    gateway.before_write = gateway.restart
+    result = await _adapter(gateway).deploy_contract(SPEC)
+    assert not result.success
+    assert gateway.version == "1.0.0"
     assert len(gateway.requests) == 4
+
+
+@pytest.mark.asyncio
+async def test_regression_cab3313_deletion_accepts_a_contract_already_gone() -> None:
+    gateway = Gateway()
+
+    def deleted_by_someone_else() -> None:
+        gateway.version = None
+
+    gateway.before_write = deleted_by_someone_else
+    assert (await _adapter(gateway).delete_contract(KEY)).success
 
 
 @pytest.mark.asyncio

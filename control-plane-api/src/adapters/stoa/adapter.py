@@ -29,8 +29,25 @@ def _contract_path(key: str) -> str:
 
 def _write_error(resp: httpx.Response) -> str:
     if resp.status_code in (412, 428):
-        return f"HTTP {resp.status_code}, the contract changed on the gateway during the update; try again"
+        return (
+            f"HTTP {resp.status_code}, the contract changed on the gateway since it was read; check it, then try again"
+        )
     return f"HTTP {resp.status_code}"
+
+
+def _same_contract(before: httpx.Response, after: httpx.Response) -> bool:
+    if before.status_code != after.status_code:
+        return False
+    if before.status_code != 200 or before.content == after.content:
+        return True
+    try:
+        contracts = [resp.json() for resp in (before, after)]
+    except ValueError:
+        return False
+    # The gateway returns required_policies in an order that varies between writes.
+    for contract in contracts:
+        contract["required_policies"] = sorted(contract.get("required_policies") or [])
+    return contracts[0] == contracts[1]
 
 
 class StoaGatewayAdapter(GatewayAdapterInterface):
@@ -250,27 +267,33 @@ class StoaGatewayAdapter(GatewayAdapterInterface):
     # --- UAC Contracts (CAB-1299) ---
 
     async def _write_contract(self, method: str, url: str, path: str, **kwargs: Any) -> httpx.Response:
-        """Write a contract only if it did not change since it was read (CAB-3313).
+        """Write a contract only if nobody changed it since it was read (CAB-3313).
 
-        The gateway answers 412 when the contract changed and 428 when it wants
-        a precondition. The control plane holds the desired state, so it reads
-        the contract again and retries once. A second refusal is returned.
+        The gateway answers 412 when the entity tag differs and 428 when it wants
+        one. A restarted gateway or another replica gives new tags to the same
+        contract, so retry once if the content is the same. Never replace a
+        change made in between: return the refusal to the caller.
         """
-        for attempt in range(2):
-            current = await self._http.get(path)
+
+        async def write(current: httpx.Response) -> httpx.Response:
             if current.status_code == 404:
-                if method == "DELETE":
-                    return current
                 headers = {"If-None-Match": "*"}
-            elif current.status_code == 200:
+            else:
                 # Gateways without entity tags get an unconditional write, as before.
                 etag = current.headers.get("ETag")
                 headers = {"If-Match": etag} if etag else {}
-            else:
-                return current
-            resp = await self._http.request(method, url, headers=headers, **kwargs)
-            if resp.status_code not in (412, 428) or attempt:
-                break
+            return await self._http.request(method, url, headers=headers, **kwargs)
+
+        current = await self._http.get(path)
+        if current.status_code not in (200, 404) or (method == "DELETE" and current.status_code == 404):
+            return current
+        resp = await write(current)
+        if resp.status_code in (412, 428):
+            again = await self._http.get(path)
+            if method == "DELETE" and again.status_code == 404:
+                return again
+            if _same_contract(current, again):
+                return await write(again)
         return resp
 
     async def deploy_contract(self, contract_spec: dict, auth_token: str | None = None) -> AdapterResult:
@@ -338,7 +361,9 @@ class StoaGatewayAdapter(GatewayAdapterInterface):
                         f"HTTP {resp.status_code}"
                     )
             except Exception as e:
-                errors.append(f"consumer_credential {mapping.get('consumer_id')}@{mapping.get('route_id')}: {e}")
+                errors.append(
+                    f"consumer_credential {mapping.get('consumer_id')}@{mapping.get('route_id')}: {e}"
+                )
         if errors:
             return AdapterResult(
                 success=False,

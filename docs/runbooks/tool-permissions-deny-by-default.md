@@ -20,9 +20,12 @@ manifest instead of an unconditional Alembic data migration.
 1. Freeze tenant, subscription, catalog and permission changes through rollout.
    Export all permission rows and take a database backup. Verify a restore in
    isolation before writing. Keep backups, exports and approvals in restricted
-   storage outside the repository.
+   storage outside the repository. For an urgent revocation, halt the rollout,
+   process the revocation immediately and restart from a fresh backup and inventory.
 2. Start from `SELECT id, uuid, status FROM tenants ORDER BY id` without a status
-   filter. Include suspended and archived tenants, tenants without tools and
+   filter. Use an authorized role with full visibility for all exports and
+   checks. Set `row_security = off` in the export session so a row security
+   filter raises an error. Include suspended and archived tenants, tenants without tools and
    tenants with **zero permission rows**. For each tenant, reconcile its visible
    servers and tools with subscriptions, existing rows and recent successful calls.
    Have the tenant owner approve each expected allow, explicit deny and intentional
@@ -66,10 +69,14 @@ an existing secure connection profile. This document does not execute it.
 Save the following as `seed-tool-allows.sql` beside both CSV files, then run
 `psql -X --set=ON_ERROR_STOP=1 --file=seed-tool-allows.sql` from that directory.
 First rehearse against a restored database. Do not put connection secrets in SQL.
+Capture the output in restricted storage. Treat returned IDs as provisional
+until the transaction commits.
 
 ```sql
 \set ON_ERROR_STOP on
 BEGIN;
+SET LOCAL row_security = off;
+SET LOCAL lock_timeout = '5s';
 CREATE TEMP TABLE approved_tenants (
     tenant_id varchar(255) PRIMARY KEY,
     tenant_uuid uuid UNIQUE NOT NULL,
@@ -118,7 +125,8 @@ INSERT INTO tenant_tool_permissions
 SELECT gen_random_uuid(), tenant_id, mcp_server_id, tool_name, true,
        'operator-reviewed-allow-seed', now(), now()
 FROM approved_tool_allows
-ON CONFLICT (tenant_id, mcp_server_id, tool_name) DO NOTHING;
+ON CONFLICT (tenant_id, mcp_server_id, tool_name) DO NOTHING
+RETURNING id, tenant_id, mcp_server_id, tool_name;
 
 DO $$
 BEGIN

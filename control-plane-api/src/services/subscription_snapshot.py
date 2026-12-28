@@ -3,19 +3,20 @@
 
 """Versioned export of the OAuth2 subscriptions a gateway may accept (CAB-3221).
 
-A gateway that holds a recent snapshot can authorize known clients while the
-control plane is down. A snapshot is complete or not produced at all: a gateway
-keeps its last valid one, so a partial one would silently revoke access.
+A gateway uses it to authorize known clients while the control plane is down. An
+inconsistent subscription is left out alone: on a shared gateway, the data of one
+tenant must not stop the others from getting their updates.
 """
 
 import logging
 import re
+from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import BigInteger, Row, Sequence, String, cast, or_, select
+from sqlalchemy import BigInteger, Row, Sequence, String, cast, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,7 +25,7 @@ from src.models.catalog import APICatalog
 from src.models.gateway_deployment import DeploymentSyncStatus, GatewayDeployment
 from src.models.gateway_instance import GatewayInstance
 from src.models.plan import Plan
-from src.models.portal_application import PortalApplication, SecurityProfile
+from src.models.portal_application import PortalApplication, PortalAppStatus, SecurityProfile
 from src.models.subscription import Subscription, SubscriptionStatus
 from src.repositories.api_gateway_assignment import gateway_usable_by_tenant
 from src.schemas.subscription import SubscriptionSnapshot, SubscriptionSnapshotEntry
@@ -52,7 +53,8 @@ _ROWS = (
         PortalApplication.id.label("app_id"),
         PortalApplication.tenant_id.label("app_tenant"),
         PortalApplication.keycloak_client_id.label("app_client"),
-        PortalApplication.security_profile,
+        PortalApplication.status.label("app_status"),
+        func.coalesce(PortalApplication.security_profile, SecurityProfile.OAUTH2_PUBLIC).label("profile"),
         Plan.rate_limit_per_second,
     )
     .select_from(GatewayDeployment)
@@ -69,7 +71,6 @@ _ROWS = (
         GatewayDeployment.sync_status.in_([DeploymentSyncStatus.SYNCED, DeploymentSyncStatus.PENDING]),
         APICatalog.deleted_at.is_(None),
         Subscription.status == SubscriptionStatus.ACTIVE,
-        Subscription.oauth_client_id.is_not(None),
         Subscription.oauth_client_id != "",
     )
 )
@@ -99,12 +100,12 @@ class SubscriptionSnapshotService:
                 GatewayDeployment.gateway_instance_id == gateway_id,
                 or_(Subscription.expires_at.is_(None), Subscription.expires_at > now.replace(tzinfo=None)),
             )
-            rows = (await self.session.execute(query)).all()
-            entries = [entry for row in rows if (entry := _entry(gateway, row)) is not None]
-            keys = {(entry.tenant_id, entry.api_id, entry.oauth_client_id) for entry in entries}
-            if len(keys) != len(entries):
-                raise SnapshotUnavailable("several active subscriptions share a tenant, an API and a client")
-            entries.sort(key=lambda e: (e.tenant_id, e.api_id, e.oauth_client_id, str(e.subscription_id)))
+            entries = [entry for row in await self.session.execute(query) if (entry := _entry(gateway, row))]
+            uses = Counter(map(_client, entries))
+            for entry in entries:
+                if uses[_client(entry)] > 1:
+                    _log_left_out(entry.subscription_id, "its client has several for the same API")
+            entries = sorted((entry for entry in entries if uses[_client(entry)] == 1), key=_client)
             generation = await self.session.scalar(select(GENERATION.next_value()))
             return SubscriptionSnapshot(
                 gateway_id=gateway_id, generation=generation or 0, generated_at=now, subscriptions=entries
@@ -113,33 +114,44 @@ class SubscriptionSnapshotService:
             raise SnapshotUnavailable(f"snapshot production failed: {type(exc).__name__}") from exc
 
 
+def _client(entry: SubscriptionSnapshotEntry) -> tuple[str, str, str]:
+    return entry.tenant_id, entry.api_id, entry.oauth_client_id
+
+
+def _log_left_out(subscription_id: UUID, reason: str) -> None:
+    logger.warning("Subscription %s left out of the snapshot: %s", subscription_id, reason)
+
+
 def _entry(gateway: GatewayInstance, row: Row[Any]) -> SubscriptionSnapshotEntry | None:
     """Build one entry. None leaves the client out, which the gateway answers with 403."""
+    if row.profile == SecurityProfile.API_KEY or not gateway_usable_by_tenant(gateway, row.tenant_id):
+        return None
+    problem = _problem(row)
+    if problem is None:
+        try:
+            return SubscriptionSnapshotEntry(
+                tenant_id=row.tenant_id,
+                api_id=str(row.catalog_id),
+                oauth_client_id=row.oauth_client_id,
+                subscription_id=row.id,
+                security_profile=row.profile.value,
+                rate_limit=row.rate_limit_per_second or None,
+                expires_at=row.expires_at.replace(tzinfo=UTC) if row.expires_at else None,
+                key_expires_at=None,
+                using_previous_key=False,
+            )
+        except ValidationError:
+            problem = "it has an invalid value"
+    _log_left_out(row.id, problem)
+    return None
+
+
+def _problem(row: Row[Any]) -> str | None:
     if row.route_tenant != row.tenant_id or (row.app_id and row.app_tenant != row.tenant_id):
-        raise SnapshotUnavailable(f"subscription {row.id} mixes tenants")
-    if not gateway_usable_by_tenant(gateway, row.tenant_id):
-        return None
-    profile = row.security_profile
+        return "it mixes tenants"
     if row.app_id is None:
-        if _UUID.fullmatch(row.application_id):
-            # The profile is lost with the application. Do not fall back to a weaker one.
-            logger.warning("Subscription %s left out: its application does not exist", row.id)
-            return None
-        # Subscriptions older than portal applications have a free-form reference.
-        profile = SecurityProfile.OAUTH2_PUBLIC
-    elif profile == SecurityProfile.API_KEY:
-        return None
-    elif row.app_client != row.oauth_client_id:
-        logger.warning("Subscription %s left out: its application has another client", row.id)
-        return None
-    return SubscriptionSnapshotEntry(
-        tenant_id=row.tenant_id,
-        api_id=str(row.catalog_id),
-        oauth_client_id=row.oauth_client_id,
-        subscription_id=row.id,
-        security_profile=profile.value,
-        rate_limit=row.rate_limit_per_second or None,
-        expires_at=row.expires_at.replace(tzinfo=UTC) if row.expires_at else None,
-        key_expires_at=None,
-        using_previous_key=False,
-    )
+        # Only a free-form reference predates portal applications. Otherwise the real profile is lost.
+        return "its application does not exist" if _UUID.fullmatch(row.application_id) else None
+    if row.app_status != PortalAppStatus.ACTIVE:
+        return "its application is suspended"
+    return None if row.app_client == row.oauth_client_id else "its application has another client"

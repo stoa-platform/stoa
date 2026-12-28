@@ -129,6 +129,17 @@ async def test_regression_cab3221_duplicate_client_produces_no_snapshot(integrat
         await SubscriptionSnapshotService(integration_db).export(s.gateway.id)
 
 
+async def test_regression_cab3221_export_covers_one_live_gateway(integration_db) -> None:
+    first, second = await _seed(integration_db), await _seed(integration_db)
+    service = SubscriptionSnapshotService(integration_db)
+    for s in (first, second):
+        assert [e.subscription_id for e in (await service.export(s.gateway.id)).subscriptions] == [s.sub.id]
+    first.gateway.deleted_at = datetime.now(UTC)
+    await integration_db.flush()
+    assert await service.export(first.gateway.id) is None
+    assert await service.export(uuid.uuid4()) is None
+
+
 async def test_regression_cab3221_waiting_export_sees_the_latest_revocation(integration_db) -> None:
     """An export that waited for another one must not number an older view higher."""
     engine = create_async_engine(os.environ["DATABASE_URL"])

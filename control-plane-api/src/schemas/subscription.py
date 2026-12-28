@@ -1,11 +1,13 @@
 """Pydantic schemas for subscription endpoints"""
 
-from datetime import date, datetime
+import hashlib
+import json
+from datetime import UTC, date, datetime
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PlainSerializer, computed_field
 
 
 class SubscriptionStatusEnum(StrEnum):
@@ -361,3 +363,47 @@ class SubscriptionValidateOAuthResponse(BaseModel):
     plan_id: str | None = None
     plan_name: str | None = None
     security_profile: str = "oauth2_public"
+
+
+UtcInstant = Annotated[
+    AwareDatetime,
+    PlainSerializer(lambda value: value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"), return_type=str),
+]
+
+
+class SubscriptionSnapshotEntry(BaseModel):
+    """One OAuth2 client allowed to call one API. Every field is always present (CAB-3221)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tenant_id: str = Field(min_length=1)
+    api_id: str = Field(min_length=1, description="Catalog UUID, which is also the id of the gateway route")
+    oauth_client_id: str = Field(min_length=1)
+    subscription_id: UUID
+    security_profile: Literal["oauth2_public", "oauth2_confidential", "fapi_baseline", "fapi_advanced"]
+    rate_limit: int | None = Field(gt=0, description="Requests per second allowed by the plan")
+    expires_at: UtcInstant | None
+    key_expires_at: UtcInstant | None
+    using_previous_key: bool
+
+
+class SubscriptionSnapshot(BaseModel):
+    """Every subscription one gateway may accept. It replaces the previous snapshot as a whole."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    gateway_id: UUID
+    generation: int = Field(gt=0)
+    generated_at: UtcInstant
+    subscriptions: list[SubscriptionSnapshotEntry]
+
+    def canonical(self) -> bytes:
+        """Return the bytes covered by ``sha256``: sorted keys, compact JSON, UTF-8."""
+        body = self.model_dump(mode="json", exclude={"sha256"})
+        return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def sha256(self) -> str:
+        """SHA-256 of the canonical form, as lowercase hexadecimal."""
+        return hashlib.sha256(self.canonical()).hexdigest()

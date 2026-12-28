@@ -7,6 +7,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
+from src.models.catalog import APICatalog
 from src.models.consumer import Consumer
 from src.models.plan import Plan
 from src.models.portal_application import PortalApplication
@@ -81,6 +82,27 @@ class SubscriptionRepository:
                     Subscription.status == SubscriptionStatus.ACTIVE,
                 )
             )
+        )
+        return result.scalar_one_or_none()
+
+    async def get_by_oauth_client_and_catalog_entry(
+        self, oauth_client_id: str, entry: APICatalog
+    ) -> Subscription | None:
+        """Get the active subscription of an OAuth2 client to one catalog entry, in the tenant of that entry.
+
+        A subscription stores either the slug or the UUID of the entry, so a client can hold
+        both. An expired row must not hide a live one.
+        """
+        result = await self.session.execute(
+            select(Subscription)
+            .where(
+                Subscription.oauth_client_id == oauth_client_id,
+                Subscription.tenant_id == entry.tenant_id,
+                Subscription.api_id.in_([entry.api_id, str(entry.id)]),
+                Subscription.status == SubscriptionStatus.ACTIVE,
+            )
+            .order_by(Subscription.expires_at.desc().nulls_first(), Subscription.created_at.desc())
+            .limit(1)
         )
         return result.scalar_one_or_none()
 

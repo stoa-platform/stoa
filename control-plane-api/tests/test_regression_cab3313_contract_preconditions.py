@@ -1,0 +1,142 @@
+# Copyright 2026 STOA Platform Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""The STOA adapter never overwrites a contract change it has not read (CAB-3313)."""
+
+import json
+from collections.abc import Callable
+
+import httpx
+import pytest
+
+from src.adapters.stoa.adapter import StoaGatewayAdapter
+
+KEY = "acme:payments"
+SPEC = {"name": "payments", "tenant_id": "acme", "version": "2.0.0"}
+
+
+class Gateway:
+    """Applies the gateway's entity tag rules to one contract."""
+
+    def __init__(self, version: str | None = "1.0.0", *, tags: bool = True) -> None:
+        self.version = version
+        self.tags = tags
+        self.revision = 1
+        self.requests: list[tuple[str, dict[str, str]]] = []
+        self.before_write: Callable[[], None] = lambda: None
+
+    def change(self) -> None:
+        self.version = "concurrent"
+        self.revision += 1
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        conditions = {k: v for k, v in request.headers.items() if k in ("if-match", "if-none-match")}
+        self.requests.append((request.method, conditions))
+        if request.method == "GET":
+            assert request.url.path == f"/admin/contracts/{KEY}"
+            if self.version is None:
+                return httpx.Response(404)
+            return httpx.Response(200, json={}, headers={"ETag": f'"{self.revision}"'} if self.tags else {})
+        self.before_write()
+        wanted = conditions.get("if-match")
+        if wanted and (self.version is None or wanted != f'"{self.revision}"'):
+            return httpx.Response(412)
+        if "if-none-match" in conditions and self.version is not None:
+            return httpx.Response(412)
+        self.revision += 1
+        if request.method == "DELETE":
+            self.version = None
+            return httpx.Response(204)
+        self.version = json.loads(request.content)["version"]
+        return httpx.Response(200, json={"name": "payments"})
+
+
+def _adapter(handler: Callable[[httpx.Request], httpx.Response]) -> StoaGatewayAdapter:
+    adapter = StoaGatewayAdapter({"base_url": "http://gateway.test"})
+    adapter._client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://gateway.test")
+    return adapter
+
+
+@pytest.mark.asyncio
+async def test_regression_cab3313_replacement_and_deletion_send_the_tag_read() -> None:
+    gateway = Gateway()
+    adapter = _adapter(gateway)
+    assert (await adapter.deploy_contract(SPEC)).success
+    assert gateway.version == "2.0.0"
+    assert (await adapter.delete_contract(KEY)).success
+    assert gateway.version is None
+    assert gateway.requests == [
+        ("GET", {}),
+        ("POST", {"if-match": '"1"'}),
+        ("GET", {}),
+        ("DELETE", {"if-match": '"2"'}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_regression_cab3313_creation_never_replaces() -> None:
+    gateway = Gateway(version=None)
+    assert (await _adapter(gateway).deploy_contract(SPEC)).success
+    assert gateway.requests == [("GET", {}), ("POST", {"if-none-match": "*"})]
+
+
+@pytest.mark.asyncio
+async def test_regression_cab3313_missing_contract_is_already_deleted() -> None:
+    gateway = Gateway(version=None)
+    assert (await _adapter(gateway).delete_contract(KEY)).success
+    assert gateway.requests == [("GET", {})]
+
+
+@pytest.mark.asyncio
+async def test_regression_cab3313_one_concurrent_change_is_read_again() -> None:
+    gateway = Gateway()
+    changes = iter([gateway.change])
+    gateway.before_write = lambda: next(changes, lambda: None)()
+    assert (await _adapter(gateway).deploy_contract(SPEC)).success
+    assert gateway.version == "2.0.0"
+    assert [conditions for method, conditions in gateway.requests if method == "POST"] == [
+        {"if-match": '"1"'},
+        {"if-match": '"2"'},
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["deploy_contract", "delete_contract"])
+async def test_regression_cab3313_repeated_conflict_is_a_clear_error(operation: str) -> None:
+    gateway = Gateway()
+    gateway.before_write = gateway.change
+    result = await getattr(_adapter(gateway), operation)(SPEC if operation == "deploy_contract" else KEY)
+    assert not result.success
+    assert "HTTP 412, the contract changed on the gateway" in result.error
+    assert gateway.version == "concurrent"
+    assert len(gateway.requests) == 4
+
+
+@pytest.mark.asyncio
+async def test_regression_cab3313_precondition_required_is_reported() -> None:
+    result = await _adapter(lambda request: httpx.Response(200 if request.method == "GET" else 428)).delete_contract(
+        KEY
+    )
+    assert not result.success
+    assert "HTTP 428" in result.error
+
+
+@pytest.mark.asyncio
+async def test_regression_cab3313_gateway_without_tags_still_accepts_writes() -> None:
+    gateway = Gateway(tags=False)
+    assert (await _adapter(gateway).deploy_contract(SPEC)).success
+    assert gateway.requests == [("GET", {}), ("POST", {})]
+
+
+@pytest.mark.asyncio
+async def test_regression_cab3313_failed_read_writes_nothing() -> None:
+    methods: list[str] = []
+
+    def failing(request: httpx.Request) -> httpx.Response:
+        methods.append(request.method)
+        return httpx.Response(503)
+
+    result = await _adapter(failing).deploy_contract(SPEC)
+    assert not result.success
+    assert "HTTP 503" in result.error
+    assert methods == ["GET"]

@@ -417,6 +417,8 @@ class TestEnableBinding:
 
         def mock_gateway(request: Request) -> Response:
             gateway_requests.append(request)
+            if request.method == "GET":
+                return Response(404)
             return Response(201, json={"name": "payment-service"})
 
         try:
@@ -457,8 +459,9 @@ class TestEnableBinding:
 
                 assert enabled.status_code == 200
                 deploy_contract.assert_awaited_once()
-                assert len(gateway_requests) == 1
-                request = gateway_requests[0]
+                # The adapter reads the contract, then writes it (CAB-3313).
+                assert [request.method for request in gateway_requests] == ["GET", "POST"]
+                request = gateway_requests[1]
                 assert (request.method, request.url.path) == ("POST", "/admin/contracts")
                 for payload in (deploy_contract.await_args.args[0], json.loads(request.content)):
                     assert ("policies" in payload) == ("policies" in policy_fields)

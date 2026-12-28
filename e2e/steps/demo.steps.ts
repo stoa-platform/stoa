@@ -32,6 +32,7 @@ export type DemoApi = {
   version: string;
   path: string;
   gatewayId: string;
+  consoleKey?: string;
   consumer?: Awaited<ReturnType<typeof consumeDemo>>;
 };
 const demoApis = new WeakMap<TestInfo, DemoApi>();
@@ -46,6 +47,18 @@ async function browserBearer(response: Response) {
   const authorization = await response.request().headerValue('authorization');
   if (!authorization?.startsWith('Bearer ')) throw new Error('Missing console bearer');
   return authorization;
+}
+
+async function consoleBearer(page: Page) {
+  const token = await page.evaluate(() => {
+    const keys = Object.keys(sessionStorage).filter((k) => k.startsWith('oidc.user:'));
+    if (keys.length !== 1) return null;
+    const raw = sessionStorage.getItem(keys[0]);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return typeof parsed?.access_token === 'string' && parsed.access_token ? parsed.access_token : null;
+  });
+  if (!token) throw new Error('Missing console bearer');
+  return `Bearer ${token}`;
 }
 
 // Observe the console submission, including the instant its response headers arrive.
@@ -195,8 +208,76 @@ When('I validate the draft and deploy it to dev in the console', async ({ page }
   }).toPass({ timeout: 60_000, intervals: [1000] });
 });
 
+When('I prepare an API key application and active subscription for the demo contract', async ({ page }) => {
+  const api = demoApi();
+  const { tenant_id, api_id, api_name, version } = api;
+  const apiBase = test.info().project.metadata.api;
+  const authorization = await consoleBearer(page);
+  const appName = `demo-console-${crypto.randomUUID()}`;
+
+  const appResponse = await fetch(new URL('/v1/applications', apiBase), {
+    method: 'POST',
+    headers: { authorization, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: appName,
+      display_name: appName,
+      security_profile: 'api_key',
+      tenant_id,
+    }),
+    credentials: 'omit',
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+  });
+  expect(appResponse.status).toBe(200);
+  const { api_key: apiKey, client_secret: _clientSecret, ...appMeta } = await appResponse.json();
+  expect(appMeta).toMatchObject({
+    id: expect.any(String),
+    name: appName,
+    tenant_id,
+    security_profile: 'api_key',
+    status: 'active',
+    api_key_prefix: expect.any(String),
+  });
+  if (
+    typeof apiKey !== 'string' ||
+    !/^stoa_sk_[a-f0-9]{32}$/.test(apiKey) ||
+    apiKey.slice(0, 12) !== appMeta.api_key_prefix
+  ) {
+    throw new Error('Invalid console demo API key');
+  }
+
+  const subResponse = await fetch(new URL('/v1/subscriptions', apiBase), {
+    method: 'POST',
+    headers: { authorization, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      application_id: appMeta.id,
+      application_name: appName,
+      api_id,
+      api_name,
+      api_version: version,
+      tenant_id,
+    }),
+    credentials: 'omit',
+    redirect: 'error',
+    signal: AbortSignal.timeout(20_000),
+  });
+  expect(subResponse.status).toBe(201);
+  expect(await subResponse.json()).toMatchObject({
+    application_id: appMeta.id,
+    application_name: appName,
+    api_id,
+    api_name,
+    api_version: version,
+    tenant_id,
+    status: 'active',
+  });
+
+  api.consoleKey = apiKey;
+});
+
 Then('I can publish it in the console and receive the authorized echo within ten seconds', async ({ page }) => {
-  const { tenant_id, api_id, gatewayId, path } = demoApi();
+  const { tenant_id, api_id, gatewayId, path, consoleKey } = demoApi();
+  if (!consoleKey) throw new Error('Missing subscribed console demo API key');
   await page.getByTestId('api-lifecycle-publish-environment').fill('dev');
   await page.getByTestId('api-lifecycle-publish-gateway').fill(gatewayId);
   const { response, received } = await submit(
@@ -210,21 +291,39 @@ Then('I can publish it in the console and receive the authorized echo within ten
     tenant_id, api_id, environment: 'dev', gateway_instance_id: gatewayId,
     publication_status: 'published', portal_published: true,
   });
-  const authorization = await browserBearer(response);
   const route = `${test.info().project.metadata.gateway}/apis/${api_id}${path}`;
   await expect.poll(async () => {
     const remaining = Math.floor(deadline - performance.now());
     if (remaining <= 0) throw new Error('Publication deadline exceeded');
     const echo = await fetch(route, {
-      headers: { authorization },
+      method: 'GET',
+      headers: { 'X-API-Key': consoleKey },
+      credentials: 'omit',
       redirect: 'error',
       signal: AbortSignal.timeout(remaining),
     });
-    return echo.status === 200 ? await echo.json() : echo.status;
+    if (echo.status === 200) return await echo.json();
+    await echo.body?.cancel().catch(() => {});
+    return echo.status;
   }, { timeout: Math.max(1, deadline - performance.now()), intervals: [100, 250, 500] })
     .toMatchObject({ ok: true, service: 'mock-backend', path });
   expect(performance.now()).toBeLessThanOrEqual(deadline);
   await expect(page.getByTestId('api-lifecycle-portal').locator('dd')).toHaveText('published');
+});
+
+Then('the unsubscribed console session bearer token is rejected by the gateway', async ({ page }) => {
+  const { api_id, path } = demoApi();
+  const authorization = await consoleBearer(page);
+  const route = `${test.info().project.metadata.gateway}/apis/${api_id}${path}`;
+  const unsubscribed = await fetch(route, {
+    method: 'GET',
+    headers: { authorization },
+    credentials: 'omit',
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+  });
+  await unsubscribed.body?.cancel().catch(() => {});
+  expect([401, 403]).toContain(unsubscribed.status);
 });
 
 When('a fresh viewer verifies the dev deployment, creates an application and subscribes with a plan requiring no approval', async ({ browser }) => {
@@ -234,9 +333,12 @@ When('a fresh viewer verifies the dev deployment, creates an application and sub
   api.consumer = await consumeDemo(browser, api, page => composeLogin(page, 'viewer', process.env.DEMO_CONSUMER_PASSWORD));
 });
 Then("the viewer's one-time key returns HTTP 200 directly and the private reports pass verification", async ({ page }) => {
-  const result = demoApi().consumer;
-  delete demoApi().consumer;
-  if (!result || result.status !== 200) throw new Error('Expected direct consumer HTTP 200');
+  const api = demoApi();
+  const result = api.consumer;
+  const consoleKey = api.consoleKey;
+  delete api.consumer;
+  delete api.consoleKey;
+  if (!result || result.status !== 200 || !consoleKey) throw new Error('Expected direct consumer HTTP 200');
   composeCheck('private evidence verification');
   try {
     const login = ['demo-admin', 'demo-consumer', process.env.DEMO_ADMIN_PASSWORD!, process.env.DEMO_CONSUMER_PASSWORD!];
@@ -248,7 +350,7 @@ Then("the viewer's one-time key returns HTTP 200 directly and the private report
         '<h1>Compose</h1><ol><li>Console publication and echo passed</li><li>Portal subscription active</li>' +
         `<li>Consumer HTTP ${result.status}</li></ol>`)],
     ]);
-    for (const value of [...login, ...sessions, result.key]) {
+    for (const value of [...login, ...sessions, consoleKey, result.key]) {
       if (!value) throw new Error('Missing evidence witness');
       const variants = [value, encodeURIComponent(value), JSON.stringify(value).slice(1, -1),
         value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')

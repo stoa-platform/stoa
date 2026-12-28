@@ -44,6 +44,9 @@ func (a *Adapter) request(ctx context.Context, method, path string, body Contrac
 	return doc, found, err
 }
 
+// mustNotExist makes a write fail when the contract already exists.
+const mustNotExist = "*"
+
 // Keep the opaque validator with this response, never in shared adapter state.
 func (a *Adapter) conditionalRequest(ctx context.Context, method, path string, body Contract, match string) (Contract, bool, string, error) {
 	var input io.Reader
@@ -60,7 +63,11 @@ func (a *Adapter) conditionalRequest(ctx context.Context, method, path string, b
 	}
 	req.Header.Set("Authorization", "Bearer "+a.token)
 	req.Header.Set("Content-Type", "application/json")
-	if match != "" {
+	switch match {
+	case "":
+	case mustNotExist:
+		req.Header.Set("If-None-Match", "*")
+	default:
 		req.Header.Set("If-Match", match)
 	}
 	resp, err := a.client.Do(req)
@@ -72,7 +79,7 @@ func (a *Adapter) conditionalRequest(ctx context.Context, method, path string, b
 		return nil, false, "", nil
 	}
 	if resp.StatusCode == http.StatusPreconditionFailed || resp.StatusCode == http.StatusPreconditionRequired {
-		return nil, false, "", fmt.Errorf("admin %s: HTTP %d (If-Match precondition failed or required); re-read the contract before retrying", method, resp.StatusCode)
+		return nil, false, "", fmt.Errorf("admin %s: HTTP %d (If-Match or If-None-Match precondition failed or required); re-read the contract before retrying", method, resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, false, "", fmt.Errorf("admin request: HTTP %d", resp.StatusCode)
@@ -162,6 +169,9 @@ func (a *Adapter) Publish(ctx context.Context, want Contract) (string, error) {
 	}
 	if existed && !owned(prev, want) {
 		return "", errors.New("drift collision: foreign-owned contract")
+	}
+	if !existed {
+		tag = mustNotExist
 	}
 	_, _, written, err := a.conditionalRequest(ctx, http.MethodPost, "/admin/contracts", want, tag)
 	if err != nil {

@@ -160,3 +160,28 @@ func TestRegressionCAB3313IfMatch(t *testing.T) {
 		}
 	}
 }
+
+// Another owner creates the contract between the read and the write.
+func TestRegressionCAB3313CreationNeverReplaces(t *testing.T) {
+	var live Contract
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusNotFound)
+			live = contract("9", "someone-else")
+			return
+		}
+		if r.Header.Get("If-None-Match") == "*" && live != nil {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&live)
+	}))
+	defer srv.Close()
+	_, err := New(srv.URL, srv.URL, "", srv.Client()).Publish(context.Background(), contract("1", "me"))
+	if err == nil || !strings.Contains(err.Error(), "412") {
+		t.Errorf("expected a precondition error, got %v", err)
+	}
+	if live.String("description") != "someone-else" || live.String("version") != "9" {
+		t.Errorf("replaced another owner's contract: %v", live)
+	}
+}

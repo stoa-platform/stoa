@@ -1,41 +1,58 @@
 # Security Policy
 
-## Supported Versions
+## Supported versions
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 2.x.x   | :white_check_mark: |
-| 1.x.x   | :x:                |
+The platform support policy covers **2.x**. Platform **1.x** is no longer
+supported. Component tags have independent version numbers. For example,
+a 1.x portal tag does not identify a 1.x platform release.
 
-## Reporting a Vulnerability
+These are the latest stable [GitHub releases](https://github.com/stoa-platform/stoa/releases)
+in each series as of 28 December 2026.
 
-We take the security of STOA Platform seriously. If you believe you have found a security vulnerability, please report it to us as described below.
+| Component | Release to identify in a report |
+| --- | --- |
+| Platform | [v2.3.0](https://github.com/stoa-platform/stoa/releases/tag/v2.3.0) |
+| Gateway | [stoa-gateway-v0.9.68](https://github.com/stoa-platform/stoa/releases/tag/stoa-gateway-v0.9.68) |
+| Go tools | [stoa-go-v0.3.12](https://github.com/stoa-platform/stoa/releases/tag/stoa-go-v0.3.12) |
+| Control plane API | [control-plane-api-v1.24.0](https://github.com/stoa-platform/stoa/releases/tag/control-plane-api-v1.24.0) |
+| Console | [control-plane-ui-v1.17.0](https://github.com/stoa-platform/stoa/releases/tag/control-plane-ui-v1.17.0) |
+| Portal | [portal-v1.8.0](https://github.com/stoa-platform/stoa/releases/tag/portal-v1.8.0) |
 
-### How to Report
+Report the version you actually run, even if it is older or you are unsure
+whether it is supported. A release tag alone does not establish a backport
+policy. Check the advisory for affected versions and upgrade guidance.
 
-**Please do not report security vulnerabilities through public GitHub issues.**
+## Reporting a vulnerability
 
-Instead, please report them via email to:
-- **Email**: security@gostoa.dev
+Please keep reports private. Use either of these channels.
 
-Please include the following information in your report:
+- Email [security@gostoa.dev](mailto:security@gostoa.dev).
+- [Report a vulnerability privately on GitHub](https://github.com/stoa-platform/stoa/security/advisories/new).
 
-- Type of issue (e.g., buffer overflow, SQL injection, cross-site scripting, etc.)
-- Full paths of source file(s) related to the manifestation of the issue
-- The location of the affected source code (tag/branch/commit or direct URL)
-- Any special configuration required to reproduce the issue
-- Step-by-step instructions to reproduce the issue
-- Proof-of-concept or exploit code (if possible)
-- Impact of the issue, including how an attacker might exploit it
+Do not post details in public issues, discussions or pull requests. Include
+the component, tag or commit, relevant configuration, steps to reproduce in
+an authorized test environment and the expected and observed impact. Remove
+credentials, personal data and other sensitive information from examples and logs.
 
-### Response Process
+### What happens next
 
-1. **Acknowledgment**: We will acknowledge receipt of your vulnerability report within 48 hours.
-2. **Assessment**: Our security team will assess the vulnerability and determine its severity.
-3. **Fix Development**: We will work on a fix for verified vulnerabilities.
-4. **Disclosure**: Once the fix is ready, we will coordinate disclosure timing with you.
+1. We acknowledge receipt within 48 hours.
+2. Maintainers assess severity, affected versions and possible mitigations privately.
+3. For confirmed vulnerabilities, maintainers work on a fix and coordinate disclosure with the reporter.
 
-See the [vulnerability handling process](docs/security/vulnerability-handling.md) for roles, triage, remediation, disclosure and notification practices.
+### Security advisories and CVEs
+
+Check [GitHub Security Advisories](https://github.com/stoa-platform/stoa/security/advisories)
+and the release notes for impact, affected and fixed versions, workarounds
+and upgrade instructions. Include any existing advisory or CVE identifier
+in your report. You can report an issue without one.
+
+For an eligible vulnerability without an existing CVE, maintainers can
+[request a CVE through GitHub](https://docs.github.com/en/code-security/security-advisories/working-with-repository-security-advisories/about-repository-security-advisories).
+Where assigned, the CVE is listed alongside the GitHub advisory identifier (GHSA).
+
+See the [vulnerability handling process](docs/security/vulnerability-handling.md)
+for triage, remediation, disclosure and notification practices.
 
 ### Safe Harbor
 

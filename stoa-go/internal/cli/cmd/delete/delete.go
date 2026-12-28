@@ -191,7 +191,11 @@ func runDeleteContract(_ *cobra.Command, args []string) error {
 			output.Warn("contract %q may still be served by a gateway: the answer of the API could not be read", id)
 			continue
 		}
-		warnContractGateways(id, result.Gateways)
+		contract := strconv.Quote(id)
+		if result.Name != "" { // Gateways know the contract as tenant:name, not by its ID.
+			contract = fmt.Sprintf("%q (ID %q)", c.TenantID()+":"+result.Name, id)
+		}
+		warnContractGateways(contract, result.Gateways)
 	}
 
 	if failed > 0 {
@@ -202,7 +206,7 @@ func runDeleteContract(_ *cobra.Command, args []string) error {
 }
 
 // warnContractGateways names the gateways where a deleted contract is, or may be, still served.
-func warnContractGateways(id string, gateways map[string]string) {
+func warnContractGateways(contract string, gateways map[string]string) {
 	var served, notChecked []string
 	for _, name := range slices.Sorted(maps.Keys(gateways)) {
 		switch gateways[name] {
@@ -214,12 +218,12 @@ func warnContractGateways(id string, gateways map[string]string) {
 		}
 	}
 	if len(served) > 0 {
-		output.Warn("a contract with the same tenant and name as %q is still served by: %s. Nothing was deleted on the gateways.",
-			id, strings.Join(served, ", "))
+		output.Warn("a contract with the same tenant and name as %s is still served by: %s. Nothing was deleted on the gateways.",
+			contract, strings.Join(served, ", "))
 	}
 	if len(notChecked) > 0 {
-		output.Warn("these gateways could not be checked and may still serve a contract with the same tenant and name as %q: %s",
-			id, strings.Join(notChecked, ", "))
+		output.Warn("these gateways could not be checked and may still serve a contract with the same tenant and name as %s: %s",
+			contract, strings.Join(notChecked, ", "))
 	}
 }
 

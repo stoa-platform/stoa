@@ -78,6 +78,7 @@ changes are covered by the version sections below and by the per-component
 
 ### Security
 
+- The gateway applies the security profile of the calling application on published routes that require authentication. `fapi_baseline` applications must send a DPoP header, and `fapi_advanced` applications must also present a client certificate, which needs `STOA_MTLS__ENABLED=true`. Calls without them were served and now get HTTP 403.
 - MCP calls require both the requested and canonical tool names to be allowed by the same federation or GuardrailPolicy allowlist snapshot. Signed agent role policies require both names too. A2A resolves tools and aliases within the authenticated tenant (CAB-2430).
 - The gateway builds MCP WebSocket identity headers from the verified JWT and counts discarded client identity headers, including the `X-Tenant` alias in any capitalization (CAB-2427).
 - Tenant access decisions are centralised in the control plane and applied to resources, policies, subscriptions, federation, tenant certificate authorities, billing and quota, MCP servers and tool permissions (#2878, #2918, #2921, #2936, #3009, #3018, #3021, #3022, #3024, #3025, #3029).

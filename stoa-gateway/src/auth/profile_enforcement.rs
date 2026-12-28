@@ -1,8 +1,9 @@
 //! Security Profile Enforcement Middleware (CAB-1744)
 //!
 //! Enforces per-subscription security requirements based on the `security_profile`
-//! field from `SubscriptionInfo`. Runs AFTER subscription validation middleware
-//! (which injects `SubscriptionInfo` into request extensions).
+//! field from `SubscriptionInfo`. Published routes call [`enforce_profile`] from the
+//! dynamic proxy, right after the subscription lookup. The middleware covers routes
+//! that already carry `SubscriptionInfo` in their request extensions.
 //!
 //! Profile requirements:
 //! - `api_key`: API key validated upstream (pass-through here)
@@ -72,76 +73,59 @@ impl IntoResponse for ProfileEnforcementError {
 
 /// Security profile enforcement middleware.
 ///
-/// Reads `SubscriptionInfo` from request extensions (set by subscription middleware)
-/// and enforces per-profile auth requirements:
-/// - `fapi_baseline`: DPoP header must be present
-/// - `fapi_advanced`: DPoP header + mTLS client certificate must be present
-///
-/// `api_key`, `oauth2_public`, and `oauth2_confidential` have no extra requirements
-/// beyond what the JWT auth middleware already validates.
+/// Reads `SubscriptionInfo` from request extensions and applies [`enforce_profile`].
+/// Requests without it are not subscription-checked and pass through.
 #[instrument(name = "auth.profile", skip_all, fields(otel.kind = "internal"))]
 pub async fn profile_enforcement_middleware(
     request: Request<Body>,
     next: Next,
 ) -> Result<Response, ProfileEnforcementError> {
-    // Only enforce if subscription info is present (set by subscription middleware)
-    let sub_info = match request.extensions().get::<SubscriptionInfo>() {
-        Some(info) => info.clone(),
-        None => {
-            // No subscription info → not a proxied route, skip
-            return Ok(next.run(request).await);
-        }
-    };
+    if let Some(info) = request.extensions().get::<SubscriptionInfo>() {
+        enforce_profile(&request, info)?;
+    }
+    Ok(next.run(request).await)
+}
 
-    let profile = sub_info.security_profile.as_str();
+/// Check a request against the security profile of the subscribed application:
+/// - `fapi_baseline`: DPoP header must be present
+/// - `fapi_advanced`: DPoP header + mTLS client certificate must be present
+///
+/// `api_key`, `oauth2_public`, and `oauth2_confidential` have no extra requirements
+/// beyond what the JWT validation already checks.
+///
+/// This only checks presence. `SenderVerifier` verifies the proof and the certificate,
+/// and only when the token is bound to them (`cnf.jkt`, `cnf.x5t#S256`).
+pub(crate) fn enforce_profile(
+    request: &Request<Body>,
+    info: &SubscriptionInfo,
+) -> Result<(), ProfileEnforcementError> {
+    let profile = info.security_profile.as_str();
 
     match profile {
-        "api_key" | "oauth2_public" | "oauth2_confidential" | "" => {
-            // No extra requirements beyond JWT
-            debug!(
-                security_profile = profile,
-                api_id = %sub_info.api_id,
-                "profile_enforcement: no extra requirements"
-            );
-            metrics::record_profile_enforcement("pass", profile);
-            Ok(next.run(request).await)
-        }
-        "fapi_baseline" => {
-            // Require DPoP proof header
-            enforce_dpop(&request, profile)?;
-
-            debug!(
-                security_profile = profile,
-                api_id = %sub_info.api_id,
-                "profile_enforcement: fapi_baseline requirements met"
-            );
-            metrics::record_profile_enforcement("pass", profile);
-            Ok(next.run(request).await)
-        }
+        "api_key" | "oauth2_public" | "oauth2_confidential" | "" => {}
+        "fapi_baseline" => enforce_dpop(request, profile)?,
         "fapi_advanced" => {
-            // Require DPoP proof header + mTLS client certificate
-            enforce_dpop(&request, profile)?;
-            enforce_mtls(&request, profile)?;
-
-            debug!(
-                security_profile = profile,
-                api_id = %sub_info.api_id,
-                "profile_enforcement: fapi_advanced requirements met"
-            );
-            metrics::record_profile_enforcement("pass", profile);
-            Ok(next.run(request).await)
+            enforce_dpop(request, profile)?;
+            enforce_mtls(request, profile)?;
         }
         unknown => {
             // Unknown profile — log but allow (fail-open for forward compatibility)
             warn!(
                 security_profile = "unknown",
-                api_id = %sub_info.api_id,
+                api_id = %info.api_id,
                 "profile_enforcement: unknown security profile, allowing request"
             );
             metrics::record_profile_enforcement("unknown_profile", unknown);
-            Ok(next.run(request).await)
+            return Ok(());
         }
     }
+    debug!(
+        security_profile = profile,
+        api_id = %info.api_id,
+        "profile_enforcement: {profile} requirements met"
+    );
+    metrics::record_profile_enforcement("pass", profile);
+    Ok(())
 }
 
 /// Check that DPoP header is present.

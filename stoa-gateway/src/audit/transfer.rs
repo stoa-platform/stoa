@@ -473,7 +473,7 @@ fn validate_identity(
 
 fn validate_fields(event: &TransferAuditEvent) -> Result<(), TransferChainError> {
     let seq = event.seq;
-    if event.transfer_id.trim().is_empty() {
+    if is_blank(&event.transfer_id) {
         return Err(TransferChainError::BlankTransferId { seq });
     }
     if !is_sha256_hex(&event.file_sha256) {
@@ -482,7 +482,7 @@ fn validate_fields(event: &TransferAuditEvent) -> Result<(), TransferChainError>
     if !is_utc_timestamp(&event.timestamp_utc) {
         return Err(TransferChainError::InvalidTimestamp { seq });
     }
-    if event.clock_source.trim().is_empty() {
+    if is_blank(&event.clock_source) {
         return Err(TransferChainError::BlankClockSource { seq });
     }
     validate_metadata(seq, event.stage, &event.metadata)
@@ -515,7 +515,7 @@ fn validate_metadata(
         if !metadata
             .approver
             .as_deref()
-            .is_some_and(|approver| !approver.trim().is_empty())
+            .is_some_and(|approver| !is_blank(approver))
         {
             return Err(TransferChainError::MissingApprover { seq });
         }
@@ -531,20 +531,14 @@ fn validate_metadata(
         return Err(unexpected("mode"));
     }
 
-    let filled = |text: &Option<String>| text.as_deref().map(|text| !text.trim().is_empty());
+    let filled = |text: &Option<String>| text.as_deref().map(|text| !is_blank(text));
     let sized = matches!(stage, TransferStage::Deposit | TransferStage::Verdict);
+    let scanned = stage == TransferStage::Scan;
+    let held = stage == TransferStage::Quarantine;
     for (field, expected, valid) in [
         ("size_bytes", sized, metadata.file_size_bytes.map(|_| true)),
-        (
-            "scanner",
-            stage == TransferStage::Scan,
-            filled(&metadata.scanner),
-        ),
-        (
-            "reason",
-            stage == TransferStage::Quarantine,
-            filled(&metadata.reason),
-        ),
+        ("scanner", scanned, filled(&metadata.scanner)),
+        ("reason", held, filled(&metadata.reason)),
     ] {
         if expected && valid != Some(true) {
             return Err(TransferChainError::MissingMetadata { seq, stage, field });
@@ -564,10 +558,17 @@ fn is_sha256_hex(value: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Same rule as the control plane, which also counts U+001C to U+001F as blank.
+fn is_blank(text: &str) -> bool {
+    text.chars()
+        .all(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+}
+
 fn is_utc_timestamp(value: &str) -> bool {
-    // Six fraction digits: any other precision changes the length.
+    // Six fraction digits: any other precision changes the length. No leap second.
     value.len() == "YYYY-MM-DDTHH:MM:SS.ffffffZ".len()
         && value.as_bytes()[10] == b'T'
+        && value.as_bytes()[17] < b'6'
         && value.ends_with('Z')
         && DateTime::parse_from_rfc3339(value).is_ok()
 }
@@ -689,7 +690,7 @@ mod tests {
     #[test]
     fn regression_cab3344_payload_fields_follow_the_shared_schema() {
         let mut journal = TransferAuditJournal::new(CLOCK_SOURCE_NTP_UTC);
-        let blank = Some("  ".to_owned());
+        let blank = Some(" \u{1c}\u{1f}".to_owned());
         for (stage, metadata, field) in [
             (
                 TransferStage::Deposit,
@@ -1254,6 +1255,7 @@ mod tests {
             "2026-12-20T10:00:00Z",
             "2026-12-20T10:00:00.000Z",
             "2026-12-20 10:00:00.000000Z",
+            "2026-12-31T23:59:60.000000Z",
             "2026-12-20T10:00:00+02:00",
             "2026-12-20T10:00:00+00:00",
             "2026-12-20T10:00:00",
@@ -1429,7 +1431,7 @@ mod tests {
             );
         }
         assert_eq!(
-            journal.append(" ", TransferStage::Scan, &file, scanned()),
+            journal.append(" \u{1c}", TransferStage::Scan, &file, scanned()),
             Err(TransferChainError::BlankTransferId { seq: 2 })
         );
 

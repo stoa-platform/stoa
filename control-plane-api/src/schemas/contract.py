@@ -4,6 +4,7 @@ Pydantic schemas for Contracts and Protocol Bindings API.
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -221,6 +222,17 @@ class ContractResponse(BaseModel):
                 "bindings": [],
             }
         },
+    )
+
+
+class DeleteContractResponse(BaseModel):
+    """Response after deleting a contract from the control plane."""
+
+    id: UUID
+    gateways: dict[str, Literal["served", "not_found", "not_checked"]] = Field(
+        ...,
+        description="State of the contract on each STOA gateway that the caller can see. `not_found` is the answer of "
+        "one replica: others may serve the contract. `not_checked` means that the gateway could not be read.",
     )
 
 

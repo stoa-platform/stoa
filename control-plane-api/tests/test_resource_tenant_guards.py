@@ -16,6 +16,7 @@ from src.database import get_db
 from src.models.backend_api import BackendApi
 from src.models.contract import Contract, McpGeneratedTool, ProtocolBinding
 from src.models.credential_mapping import CredentialMapping
+from src.models.gateway_instance import GatewayInstance
 from src.models.saas_api_key import SaasApiKey
 from src.routers import backend_apis, contracts, credential_mappings
 from src.services.cache_service import TTLCache
@@ -32,7 +33,7 @@ RESOURCES = {
 async def resource_app(monkeypatch):
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     metadata = MetaData()
-    for model in [*RESOURCES.values(), ProtocolBinding, McpGeneratedTool]:
+    for model in [*RESOURCES.values(), ProtocolBinding, McpGeneratedTool, GatewayInstance]:
         table = model.__table__.to_metadata(metadata)
         for column in table.columns:
             if isinstance(column.type, JSONB):
@@ -156,7 +157,7 @@ async def test_contract_admins_can_delete(resource_app, role, tenant):
     app, client, ids, statements = resource_app
     identify(app, role, tenant)
     response = await client.delete(f"/v1/tenants/tenant-a/contracts/{ids['contracts', 'tenant-a']}")
-    assert response.status_code == 204
+    assert response.status_code == 200
     assert statements
 
 

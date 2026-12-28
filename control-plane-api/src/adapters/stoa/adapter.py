@@ -321,18 +321,32 @@ class StoaGatewayAdapter(GatewayAdapterInterface):
         except Exception as e:
             return AdapterResult(success=False, error=str(e))
 
-    async def delete_contract(self, contract_name: str, auth_token: str | None = None) -> AdapterResult:
+    async def serves_contract(self, tenant_id: str, name: str) -> bool:
+        """Tell whether the gateway serves a contract. Raise if the answer is not certain.
+
+        Read the list: a 404 on the contract itself could also mean a wrong key or a wrong address.
+        """
+        resp = await self._http.get("/admin/contracts")
+        if resp.status_code != 200 or not isinstance(contracts := resp.json(), list):
+            raise ValueError(f"no list of contracts in the answer, HTTP {resp.status_code}")
+        return any(contract["tenant_id"] == tenant_id and contract["name"] == name for contract in contracts)
+
+    async def delete_contract(self, contract_key: str, auth_token: str | None = None) -> AdapterResult:
         """Delete a UAC contract from the gateway.
 
         Deletes the contract and cascades removal of generated routes and tools.
+        A missing contract counts as deleted, so refuse a key that is not tenant:name.
         """
+        tenant_id, _, name = contract_key.partition(":")
+        if not tenant_id or not name:
+            return AdapterResult(success=False, error="delete_contract failed: the key must be tenant:name")
         try:
-            path = _contract_path(contract_name)
+            path = _contract_path(contract_key)
             resp = await self._write_contract("DELETE", path, path)
             if resp.status_code in (200, 204):
-                return AdapterResult(success=True, resource_id=contract_name)
+                return AdapterResult(success=True, resource_id=contract_key)
             if resp.status_code == 404:
-                return AdapterResult(success=True, resource_id=contract_name)
+                return AdapterResult(success=True, resource_id=contract_key)
             return AdapterResult(
                 success=False,
                 error=f"delete_contract failed: {_write_error(resp)}",

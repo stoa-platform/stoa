@@ -7200,7 +7200,9 @@ export interface paths {
         post?: never;
         /**
          * Delete Contract
-         * @description Delete a contract and all its bindings.
+         * @description Delete a contract and all its bindings, and tell in `gateways` where it is still served.
+         *
+         *     Nothing is deleted on the gateways: the control plane cannot prove that it published what they serve.
          */
         delete: operations["delete_contract"];
         options?: never;
@@ -13007,6 +13009,24 @@ export interface components {
              * @default Bearer
              */
             token_type: string;
+        };
+        /**
+         * DeleteContractResponse
+         * @description Response after deleting a contract from the control plane.
+         */
+        DeleteContractResponse: {
+            /**
+             * Gateways
+             * @description State of the contract on each STOA gateway that the caller can see. `not_found` is the answer of one replica: others may serve the contract. `not_checked` means that the gateway could not be read.
+             */
+            gateways: {
+                [key: string]: "served" | "not_found" | "not_checked";
+            };
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
         };
         /**
          * DepartmentBudgetCreate
@@ -36366,11 +36386,13 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Successful Response */
-            204: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["DeleteContractResponse"];
+                };
             };
             /** @description Validation Error */
             422: {

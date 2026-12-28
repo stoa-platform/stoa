@@ -229,6 +229,7 @@ class DeleteContractResponse(BaseModel):
     """Response after deleting a contract from the control plane."""
 
     id: UUID
+    name: str
     gateways: dict[str, Literal["served", "not_found", "not_checked"]] = Field(
         ...,
         description="State of the contract on each STOA gateway that the caller can see. `not_found` is the answer of "

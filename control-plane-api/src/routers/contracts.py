@@ -481,7 +481,8 @@ async def delete_contract(
     if not contract:
         raise HTTPException(status_code=404, detail="Contract not found")
 
-    gateways = await _gateway_states(db, user, tenant_id, contract.name)
+    name = contract.name
+    gateways = await _gateway_states(db, user, tenant_id, name)
 
     await db.delete(contract)  # Cascade deletes bindings
 
@@ -496,7 +497,7 @@ async def delete_contract(
         gateways=gateways,
     )
 
-    return DeleteContractResponse(id=contract_id, gateways=gateways)
+    return DeleteContractResponse(id=contract_id, name=name, gateways=gateways)
 
 
 # ============ Publish Endpoint ============

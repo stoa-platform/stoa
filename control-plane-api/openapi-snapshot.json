@@ -8199,10 +8199,15 @@
             "format": "uuid",
             "title": "Id",
             "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
           }
         },
         "required": [
           "id",
+          "name",
           "gateways"
         ],
         "title": "DeleteContractResponse",

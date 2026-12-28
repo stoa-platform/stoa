@@ -52,7 +52,7 @@ def gateway(monkeypatch: pytest.MonkeyPatch) -> Gateway:
 
 @pytest.fixture
 async def delete(app_with_tenant_admin, monkeypatch):
-    """Register a gateway that the control plane may read, create a contract, delete it, return `gateways`."""
+    """Register a gateway that the control plane may read, create a contract, delete it, return the answer."""
     for column in GatewayInstance.__table__.columns:
         if isinstance(column.type, JSONB):
             monkeypatch.setattr(column, "type", column.type.with_variant(JSON(), "sqlite"))
@@ -68,7 +68,7 @@ async def delete(app_with_tenant_admin, monkeypatch):
         tables = [model.__table__ for model in (Contract, ProtocolBinding, GatewayInstance)]
         await connection.run_sync(Base.metadata.create_all, tables=tables)
 
-    async def run(**fields: Any) -> dict[str, str]:
+    async def run(**fields: Any) -> dict[str, Any]:
         fields = {"gateway_type": GatewayType.STOA, "source": "argocd", "base_url": "http://gateway.test", **fields}
         async with sessions.begin() as session:
             session.add(GatewayInstance(name="test-stoa", display_name="Test", environment="test", **fields))
@@ -78,7 +78,7 @@ async def delete(app_with_tenant_admin, monkeypatch):
             deleted = await client.delete(f"{URL}/{contract_id}")
             assert deleted.status_code == 200, deleted.text
             assert (await client.get(f"{URL}/{contract_id}")).status_code == 404
-        return deleted.json()["gateways"]
+        return deleted.json()
 
     yield run
     await engine.dispose()
@@ -86,13 +86,14 @@ async def delete(app_with_tenant_admin, monkeypatch):
 
 @pytest.mark.parametrize("status", list(GatewayInstanceStatus))
 async def test_regression_contract_delete_reports_and_keeps_a_served_contract(delete, gateway, status) -> None:
-    assert await delete(status=status) == {"test-stoa": "served"}
+    deleted = await delete(status=status)
+    assert (deleted.get("name"), deleted["gateways"]) == ("payments", {"test-stoa": "served"})
     assert gateway.requests == [("GET", "/admin/contracts")]
 
 
 async def test_regression_contract_delete_ignores_the_contract_of_another_tenant(delete, gateway) -> None:
     gateway.answer = httpx.Response(200, json=[{"tenant_id": "other", "name": "payments"}])
-    assert await delete() == {"test-stoa": "not_found"}
+    assert (await delete())["gateways"] == {"test-stoa": "not_found"}
 
 
 @pytest.mark.parametrize(
@@ -100,23 +101,21 @@ async def test_regression_contract_delete_ignores_the_contract_of_another_tenant
     [httpx.ConnectError("down"), None, httpx.Response(404, json=[]), httpx.Response(200), httpx.Response(200, json={})],
     ids=["unreachable", "slow", "not-found", "not-json", "not-a-list"],
 )
-async def test_regression_contract_delete_never_takes_a_failed_read_for_an_absence(
-    delete, gateway, monkeypatch, answer
-) -> None:
+async def test_regression_contract_delete_failed_read_is_not_an_absence(delete, gateway, monkeypatch, answer) -> None:
     monkeypatch.setattr(contracts_router, "_GATEWAY_READ_TIMEOUT_SECONDS", 0.05)
     gateway.answer = answer
-    assert await delete() == {"test-stoa": "not_checked"}
+    assert (await delete())["gateways"] == {"test-stoa": "not_checked"}
 
 
 @pytest.mark.parametrize("fields", [{}, {"gateway_type": GatewayType.STOA_SIDECAR, "deployment_mode": "connect"}])
 async def test_regression_contract_delete_reports_a_self_registered_gateway(delete, gateway, fields) -> None:
-    assert await delete(source="self_register", **fields) == {"test-stoa": "not_checked"}
+    assert (await delete(source="self_register", **fields))["gateways"] == {"test-stoa": "not_checked"}
     assert gateway.requests == []
 
 
 @pytest.mark.parametrize("fields", [{"tenant_id": "other"}, {"visibility": {"tenant_ids": ["other"]}}])
 async def test_regression_contract_delete_does_not_name_a_hidden_gateway(delete, gateway, fields) -> None:
-    assert await delete(**fields) == {}
+    assert (await delete(**fields))["gateways"] == {}
     assert gateway.requests == []
 
 

@@ -1,11 +1,15 @@
 //! Integration tests for UAC contract admin endpoints + REST/MCP binders.
 
 use axum::http::StatusCode;
+use axum::Router;
+use serde_json::Value;
 use tower::ServiceExt;
 
+use crate::config::Config;
 use crate::handlers::admin::test_helpers::{
     auth_json_req, auth_req, build_full_admin_router, create_test_state,
 };
+use crate::state::AppState;
 
 fn sample_contract_json() -> serde_json::Value {
     serde_json::json!({
@@ -231,6 +235,141 @@ async fn test_contract_policies_auto_refreshed() {
     let policies = data["required_policies"].as_array().unwrap();
     assert!(policies.contains(&serde_json::json!("mtls")));
     assert!(policies.contains(&serde_json::json!("audit-logging")));
+}
+
+// =============================================================================
+// Conditional writes (ETag, If-Match, If-None-Match)
+// =============================================================================
+
+const KEY: &str = "acme:payment-api";
+
+/// The sample contract at another version, with a second endpoint.
+fn contract_version(version: &str) -> Value {
+    let mut contract = sample_contract_json();
+    contract["version"] = version.into();
+    let mut endpoint = contract["endpoints"][0].clone();
+    endpoint["path"] = "/refunds".into();
+    contract["endpoints"].as_array_mut().unwrap().push(endpoint);
+    contract
+}
+
+/// Send one request. `POST` publishes `body`; other methods target `key`.
+async fn send(
+    app: &Router,
+    (method, key): (&str, &str),
+    body: Option<Value>,
+    condition: Option<(&'static str, &str)>,
+) -> (StatusCode, Option<String>) {
+    let mut request = match body {
+        Some(body) => auth_json_req(method, "/contracts", body),
+        None => auth_req(method, &format!("/contracts/{key}")),
+    };
+    if let Some((name, value)) = condition {
+        let headers = request.headers_mut();
+        headers.insert(name, value.parse().unwrap());
+    }
+    let response = app.clone().oneshot(request).await.unwrap();
+    let etag = response.headers().get("etag");
+    let etag = etag.map(|tag| tag.to_str().unwrap().to_string());
+    (response.status(), etag)
+}
+
+#[tokio::test]
+async fn regression_stale_contract_writes_are_refused_without_side_effects() {
+    let state = create_test_state(Some("secret"));
+    let app = build_full_admin_router(state.clone());
+    let (post, delete, get) = (("POST", KEY), ("DELETE", KEY), ("GET", KEY));
+    let original = Some(sample_contract_json());
+
+    let create = Some(("if-none-match", "*"));
+    let (status, first) = send(&app, post, original.clone(), create).await;
+    let first = first.expect("a created contract has an entity tag");
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(first.starts_with('"') && first.ends_with('"'), "{first}");
+    assert_eq!(send(&app, get, None, None).await.1, Some(first.clone()));
+
+    // Every write changes the tag, even with the same content.
+    let (status, current) = send(&app, post, original, Some(("if-match", &first))).await;
+    let current = current.expect("an updated contract has an entity tag");
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(current, first);
+
+    let weak = format!("W/{current}");
+    for (request, condition) in [
+        (post, ("if-none-match", "*")),
+        (post, ("if-none-match", weak.as_str())),
+        (post, ("if-match", first.as_str())),
+        (post, ("if-match", weak.as_str())),
+        (post, ("if-match", "")),
+        (delete, ("if-match", first.as_str())),
+    ] {
+        let body = (request == post).then(|| contract_version("2.0.0"));
+        let refused = send(&app, request, body, Some(condition)).await;
+        let expected = (StatusCode::PRECONDITION_FAILED, None);
+        assert_eq!(refused, expected, "{request:?} {condition:?}");
+        let served = state.contract_registry.get(KEY).unwrap();
+        assert_eq!(served.version, "1.0.0");
+        assert_eq!(state.route_registry.count(), 1);
+        assert_eq!(state.tool_registry.count(), 1);
+        assert_eq!(send(&app, get, None, None).await.1, Some(current.clone()));
+    }
+
+    // A list matches when it names the current tag.
+    let list = format!("{first}, {current}");
+    let (status, _) = send(&app, delete, None, Some(("if-match", &list))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // An update cannot bring back a deleted contract, and a new one gets a new tag.
+    let update = Some(contract_version("2.0.0"));
+    let (status, _) = send(&app, post, update.clone(), Some(("if-match", &current))).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(state.contract_registry.count(), 0);
+    let recreated = send(&app, post, update, create).await.1.unwrap();
+    assert!(recreated != first && recreated != current);
+}
+
+#[tokio::test]
+async fn regression_one_of_two_concurrent_contract_writes_wins() {
+    // Saving the snapshot suspends a write between its comparison and its commit.
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config {
+        admin_api_token: Some("secret".into()),
+        contract_state_path: Some(dir.path().join("contracts.json")),
+        ..Default::default()
+    };
+    let state = AppState::new(config.clone());
+    let app = build_full_admin_router(state.clone());
+    let (post, delete) = (("POST", KEY), ("DELETE", KEY));
+
+    let race = |condition: (&'static str, String)| {
+        let app = &app;
+        async move {
+            let condition = Some((condition.0, condition.1.as_str()));
+            let (a, b) = tokio::join!(
+                send(app, post, Some(contract_version("2.0.0")), condition),
+                send(app, post, Some(contract_version("3.0.0")), condition),
+            );
+            let lost = StatusCode::PRECONDITION_FAILED;
+            assert!((a.0 == lost) != (b.0 == lost), "{} and {}", a.0, b.0);
+            let (version, winner) = if b.0 == lost {
+                ("2.0.0", a)
+            } else {
+                ("3.0.0", b)
+            };
+            assert!(winner.0.is_success());
+            (version, winner.1.unwrap())
+        }
+    };
+    let (_, first) = race(("if-none-match", "*".into())).await;
+    let (version, _) = race(("if-match", first.clone())).await;
+    assert_eq!(state.contract_registry.get(KEY).unwrap().version, version);
+
+    // The restored contract is the first write of a new process. Its tag still differs.
+    let restored = AppState::new(config);
+    super::restore_contracts(&restored).await.unwrap();
+    let app = build_full_admin_router(restored);
+    let (status, _) = send(&app, delete, None, Some(("if-match", &first))).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED);
 }
 
 // =============================================================================
@@ -503,13 +642,33 @@ mod transactional {
     use std::sync::Arc;
 
     use async_trait::async_trait;
-    use axum::http::StatusCode;
-    use axum::response::IntoResponse;
+    use axum::http::{header::IF_MATCH, HeaderMap, StatusCode};
+    use axum::response::{IntoResponse, Response};
     use serde_json::{json, Value};
 
-    use crate::handlers::admin::contracts::{perform_delete, perform_upsert, ContractBinders};
+    use crate::handlers::admin::contracts::{self, ContractBinders};
     use crate::uac::registry::ContractRegistry;
     use crate::uac::schema::{ContractPolicy, ContractStatus, UacContractSpec, UacEndpoint};
+
+    /// Publish without preconditions.
+    async fn perform_upsert(
+        registry: Arc<ContractRegistry>,
+        binders: &dyn ContractBinders,
+        llm_enabled: bool,
+        contract: UacContractSpec,
+    ) -> Response {
+        let none = HeaderMap::new();
+        contracts::perform_upsert(registry, binders, llm_enabled, &none, contract).await
+    }
+
+    /// Delete without preconditions.
+    async fn perform_delete(
+        registry: Arc<ContractRegistry>,
+        binders: &dyn ContractBinders,
+        key: String,
+    ) -> Response {
+        contracts::perform_delete(registry, binders, &HeaderMap::new(), key).await
+    }
 
     /// Mock binder with per-method outcomes; remembers calls for assertions.
     struct MockBinders {
@@ -895,8 +1054,13 @@ mod transactional {
         assert_eq!((registry.count(), state.route_registry.count()), (1, 1));
         let saved = registry.read_entries().await.unwrap();
         assert!(stored.iter().all(|spec| saved.contains(spec)));
-        // An operator can still delete a quarantined contract.
+        // A quarantined contract is not served, so it has no entity tag for If-Match.
         let binders = super::super::RealBinders::from_state(&state);
+        let any = HeaderMap::from_iter([(IF_MATCH, "*".parse().unwrap())]);
+        let key = "tenant-a:catalog".to_string();
+        let refused = contracts::perform_delete(registry.clone(), &binders, &any, key).await;
+        assert_eq!(refused.status(), StatusCode::PRECONDITION_FAILED);
+        // An operator can still delete a quarantined contract.
         let response = perform_delete(registry.clone(), &binders, "tenant-a:catalog".into()).await;
         assert_eq!(response.status(), StatusCode::OK);
         let saved = registry.read_entries().await.unwrap();

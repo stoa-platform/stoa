@@ -263,6 +263,7 @@ impl ProxyService {
         let client = Client::builder()
             .pool_max_idle_per_host(settings.connection_pool_size)
             .timeout(Duration::from_secs(60))
+            .connect_timeout(settings.connect_timeout)
             .build()
             .expect("Failed to create HTTP client");
 
@@ -580,6 +581,25 @@ mod tests {
             strip_prefix: true,
             ..make_route(prefix, upstream)
         }
+    }
+
+    /// A backend that accepts TCP but never answers the TLS handshake.
+    #[tokio::test]
+    async fn regression_cab3110_unresponsive_backend_fails_at_the_connect_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream = format!("https://{}", listener.local_addr().unwrap());
+        let mut routes = RouteRegistry::new();
+        routes.add_route(make_route("/api", &upstream));
+        let settings = ProxySettings {
+            connect_timeout: Duration::from_millis(100),
+            ..ProxySettings::default()
+        };
+        let service = ProxyService::new(settings, routes);
+        let request = Request::get("/api/slow").body(Body::empty()).unwrap();
+
+        // The route itself allows 30 seconds.
+        let result = tokio::time::timeout(Duration::from_secs(5), service.handle(request)).await;
+        assert!(matches!(result, Ok(Err(ProxyError::Timeout))));
     }
 
     #[test]

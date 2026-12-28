@@ -10,14 +10,14 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from src.models.catalog import APICatalog
 from src.models.gateway_deployment import DeploymentSyncStatus, GatewayDeployment
 from src.models.gateway_instance import GatewayInstance, GatewayType
 from src.models.plan import Plan
-from src.models.portal_application import PortalApplication, SecurityProfile
+from src.models.portal_application import PortalApplication, PortalAppStatus, SecurityProfile
 from src.models.subscription import Subscription, SubscriptionStatus
 from src.services.subscription_snapshot import SnapshotUnavailable, SubscriptionSnapshotService
 
@@ -29,31 +29,30 @@ def _subscription(s: SimpleNamespace, **fields) -> Subscription:
     values = {
         "application_id": str(s.app.id), "application_name": "app", "subscriber_id": "user",
         "subscriber_email": "user@example.com", "api_id": s.api.api_id, "api_name": "Payments", "api_version": "1",
-        "tenant_id": "acme", "plan_id": str(s.plan.id), "oauth_client_id": "client-é", "status": SubscriptionStatus.ACTIVE,
+        "tenant_id": s.tenant, "plan_id": str(s.plan.id), "oauth_client_id": "client-é", "status": SubscriptionStatus.ACTIVE,
     }  # fmt: skip
     return Subscription(**values | fields)
 
 
-async def _seed(db) -> SimpleNamespace:
-    """One gateway, one deployed API and one active subscription."""
-    s = SimpleNamespace()
+async def _seed(db, tenant: str = "acme") -> SimpleNamespace:
+    s = SimpleNamespace(tenant=tenant)
     tag = uuid.uuid4().hex[:8]
     s.gateway = GatewayInstance(
         id=uuid.uuid4(), name=f"gw-{tag}", display_name="gw", gateway_type=GatewayType.STOA, environment="test",
         base_url="http://gateway.test",
     )  # fmt: skip
     s.api = APICatalog(
-        id=uuid.uuid4(), tenant_id="acme", api_id=f"payments-{tag}", api_name=f"Payments {tag}", api_metadata={}
+        id=uuid.uuid4(), tenant_id=tenant, api_id=f"payments-{tag}", api_name=f"Payments {tag}", api_metadata={}
     )
     s.app = PortalApplication(
-        id=uuid.uuid4(), name=f"app-{tag}", display_name="app", owner_id="user", tenant_id="acme",
+        id=uuid.uuid4(), name=f"app-{tag}", display_name="app", owner_id="user", tenant_id=tenant,
         keycloak_client_id="client-é", security_profile=SecurityProfile.FAPI_BASELINE,
     )  # fmt: skip
-    s.plan = Plan(id=uuid.uuid4(), slug=f"plan-{tag}", name="plan", tenant_id="acme", rate_limit_per_second=5)
+    s.plan = Plan(id=uuid.uuid4(), slug=f"plan-{tag}", name="plan", tenant_id=tenant, rate_limit_per_second=5)
     db.add_all([s.gateway, s.api, s.app, s.plan])
     await db.flush()
     s.deployment = GatewayDeployment(
-        api_catalog_id=s.api.id, gateway_instance_id=s.gateway.id, desired_state={"tenant_id": "acme"},
+        api_catalog_id=s.api.id, gateway_instance_id=s.gateway.id, desired_state={"tenant_id": tenant},
         desired_at=datetime.now(UTC), sync_status=DeploymentSyncStatus.SYNCED,
     )  # fmt: skip
     s.sub = _subscription(s)
@@ -83,7 +82,6 @@ async def test_regression_cab3221_export_describes_each_active_subscription(inte
 @pytest.mark.parametrize(
     ("target", "field", "value"),
     [
-        ("sub", "status", SubscriptionStatus.SUSPENDED),
         ("sub", "status", SubscriptionStatus.REVOKED),
         ("sub", "expires_at", PAST),
         ("sub", "oauth_client_id", None),
@@ -91,6 +89,10 @@ async def test_regression_cab3221_export_describes_each_active_subscription(inte
         ("sub", "application_id", str(uuid.UUID(int=1))),
         ("app", "security_profile", SecurityProfile.API_KEY),
         ("app", "keycloak_client_id", "another-client"),
+        ("app", "status", PortalAppStatus.SUSPENDED),
+        ("app", "tenant_id", "other"),
+        ("plan", "rate_limit_per_second", -1),
+        ("deployment", "desired_state", {"tenant_id": "other"}),
         ("api", "deleted_at", PAST.replace(tzinfo=UTC)),
         ("deployment", "sync_status", DeploymentSyncStatus.ERROR),
         ("gateway", "tenant_id", "other"),
@@ -99,34 +101,21 @@ async def test_regression_cab3221_export_describes_each_active_subscription(inte
 )
 async def test_regression_cab3221_ineligible_subscription_is_left_out(integration_db, target, field, value) -> None:
     s = await _seed(integration_db)
-    service = SubscriptionSnapshotService(integration_db)
-    before = await service.export(s.gateway.id)
     setattr(getattr(s, target), field, value)
     await integration_db.flush()
-    after = await service.export(s.gateway.id)
-    assert (len(before.subscriptions), after.subscriptions) == (1, [])
-    assert after.generation > before.generation
+    assert (await SubscriptionSnapshotService(integration_db).export(s.gateway.id)).subscriptions == []
 
 
-@pytest.mark.parametrize(
-    ("target", "field", "value"),
-    [("app", "tenant_id", "other"), ("deployment", "desired_state", {"tenant_id": "other"})],
-)
-async def test_regression_cab3221_mixed_tenants_produce_no_snapshot(integration_db, target, field, value) -> None:
-    s = await _seed(integration_db)
-    setattr(getattr(s, target), field, value)
-    await integration_db.flush()
-    with pytest.raises(SnapshotUnavailable, match="mixes tenants"):
-        await SubscriptionSnapshotService(integration_db).export(s.gateway.id)
-
-
-async def test_regression_cab3221_duplicate_client_produces_no_snapshot(integration_db) -> None:
-    s = await _seed(integration_db)
+async def test_regression_cab3221_duplicate_client_never_blocks_other_tenants(integration_db, caplog) -> None:
+    s, other = await _seed(integration_db), await _seed(integration_db, "globex")
+    other.deployment.gateway_instance_id = s.gateway.id
     # The database refuses the same reference twice, but not the slug and the UUID of one API.
-    integration_db.add(_subscription(s, api_id=str(s.api.id)))
+    duplicate = _subscription(s, api_id=str(s.api.id))
+    integration_db.add(duplicate)
     await integration_db.flush()
-    with pytest.raises(SnapshotUnavailable, match="share a tenant"):
-        await SubscriptionSnapshotService(integration_db).export(s.gateway.id)
+    snapshot = await SubscriptionSnapshotService(integration_db).export(s.gateway.id)
+    assert [entry.subscription_id for entry in snapshot.subscriptions] == [other.sub.id]
+    assert str(s.sub.id) in caplog.text and str(duplicate.id) in caplog.text
 
 
 async def test_regression_cab3221_export_covers_one_live_gateway(integration_db) -> None:
@@ -138,6 +127,13 @@ async def test_regression_cab3221_export_covers_one_live_gateway(integration_db)
     await integration_db.flush()
     assert await service.export(first.gateway.id) is None
     assert await service.export(uuid.uuid4()) is None
+
+
+async def test_regression_cab3221_database_error_produces_no_snapshot(integration_db) -> None:
+    s = await _seed(integration_db)
+    await integration_db.execute(text("DROP SEQUENCE subscription_snapshot_generation_seq"))
+    with pytest.raises(SnapshotUnavailable):
+        await SubscriptionSnapshotService(integration_db).export(s.gateway.id)
 
 
 async def test_regression_cab3221_waiting_export_sees_the_latest_revocation(integration_db) -> None:

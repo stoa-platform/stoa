@@ -150,6 +150,24 @@ contract changes atomically and restores bindings before listening. A missing
 file starts with an empty registry. An unreadable or invalid snapshot prevents
 startup.
 
+### Concurrent contract updates
+
+Each contract has a strong entity tag that changes with every write. The `ETag`
+header of `GET /admin/contracts/:key` and of a successful `POST /admin/contracts`
+carries it. Send it back to avoid overwriting a change you have not seen.
+
+| Request header | Effect |
+| --- | --- |
+| `If-None-Match: *` | `POST` creates the contract and never replaces one. |
+| `If-Match: "<tag>"` | `POST` or `DELETE` applies only while the contract still has this tag. |
+
+On `POST`, the conditions apply to the contract in the body. When one does not
+hold, the gateway answers `412 Precondition Failed` and changes nothing. Read the
+contract again before retrying. A write without these headers is unconditional.
+
+A tag is valid for one gateway process. Another replica or a restarted gateway
+refuses it, so send the read and the write to the same replica.
+
 ### Per-consumer REST quotas
 
 In `edge-mcp` mode, the gateway always enforces a published REST contract's

@@ -313,8 +313,18 @@ Then('I can publish it in the console and receive the authorized echo within ten
 
 Then('the unsubscribed console session bearer token is rejected by the gateway', async ({ page }) => {
   const { api_id, path } = demoApi();
+  const { api: apiBase, gateway } = test.info().project.metadata;
   const authorization = await consoleBearer(page);
-  const route = `${test.info().project.metadata.gateway}/apis/${api_id}${path}`;
+  const sessionCheck = await fetch(new URL('/v1/me', apiBase), {
+    method: 'GET',
+    headers: { authorization },
+    credentials: 'omit',
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+  });
+  await sessionCheck.body?.cancel().catch(() => {});
+  expect(sessionCheck.status).toBe(200);
+  const route = `${gateway}/apis/${api_id}${path}`;
   const unsubscribed = await fetch(route, {
     method: 'GET',
     headers: { authorization },

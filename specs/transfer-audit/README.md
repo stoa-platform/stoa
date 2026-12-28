@@ -14,6 +14,7 @@ root and in every payload. The [Python journal](../../control-plane-api/src/serv
 also supports extended payloads. Removing metadata from a recorded event changes its hash.
 
 - `seq` starts at 1 and increases by one per line. It defines event order even if the clock moves backwards.
+- Nonblank text has at least one character that is neither Unicode whitespace nor a separator from U+001C to U+001F.
 - `transfer_id` is a nonblank identifier. It and `file_sha256`, the SHA-256 digest of the file bytes, stay constant.
 - `timestamp_utc` is a UTC instant in `YYYY-MM-DDTHH:MM:SS.ffffffZ` form.
   `clock_source` is a nonblank clock label such as `system-utc` or `ntp-utc`.

@@ -62,6 +62,11 @@ class Gateway:
         return httpx.Response(200, json={"name": "payments"})
 
 
+def _once(action: Callable[[], None]) -> Callable[[], None]:
+    actions = iter([action])
+    return lambda: next(actions, lambda: None)()
+
+
 def _adapter(handler: Callable[[httpx.Request], httpx.Response]) -> StoaGatewayAdapter:
     adapter = StoaGatewayAdapter({"base_url": "http://gateway.test"})
     adapter._client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://gateway.test")
@@ -102,7 +107,7 @@ async def test_regression_cab3313_missing_contract_is_already_deleted() -> None:
 @pytest.mark.parametrize("operation", ["deploy_contract", "delete_contract"])
 async def test_regression_cab3313_concurrent_change_is_kept(operation: str) -> None:
     gateway = Gateway()
-    gateway.before_write = gateway.change
+    gateway.before_write = _once(gateway.change)
     result = await getattr(_adapter(gateway), operation)(SPEC if operation == "deploy_contract" else KEY)
     assert not result.success
     assert "HTTP 412, the contract changed on the gateway" in result.error
@@ -114,7 +119,7 @@ async def test_regression_cab3313_concurrent_change_is_kept(operation: str) -> N
 @pytest.mark.asyncio
 async def test_regression_cab3313_concurrent_creation_is_kept() -> None:
     gateway = Gateway(version=None)
-    gateway.before_write = gateway.change
+    gateway.before_write = _once(gateway.change)
     result = await _adapter(gateway).deploy_contract(SPEC)
     assert not result.success
     assert gateway.version == "concurrent"
@@ -124,8 +129,7 @@ async def test_regression_cab3313_concurrent_creation_is_kept() -> None:
 @pytest.mark.parametrize(("operation", "final"), [("deploy_contract", "2.0.0"), ("delete_contract", None)])
 async def test_regression_cab3313_new_tag_on_the_same_contract_is_retried(operation: str, final: str | None) -> None:
     gateway = Gateway()
-    restarts = iter([gateway.restart])
-    gateway.before_write = lambda: next(restarts, lambda: None)()
+    gateway.before_write = _once(gateway.restart)
     result = await getattr(_adapter(gateway), operation)(SPEC if operation == "deploy_contract" else KEY)
     assert result.success, result.error
     assert gateway.version == final

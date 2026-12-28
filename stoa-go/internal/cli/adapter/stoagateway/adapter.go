@@ -40,39 +40,58 @@ func New(adminURL, gatewayURL, token string, client *http.Client) *Adapter {
 }
 
 func (a *Adapter) request(ctx context.Context, method, path string, body Contract) (Contract, bool, error) {
+	doc, found, _, err := a.conditionalRequest(ctx, method, path, body, "")
+	return doc, found, err
+}
+
+// mustNotExist makes a write fail when the contract already exists.
+const mustNotExist = "*"
+
+// Keep the opaque validator with this response, never in shared adapter state.
+func (a *Adapter) conditionalRequest(ctx context.Context, method, path string, body Contract, match string) (Contract, bool, string, error) {
 	var input io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return nil, false, err
+			return nil, false, "", err
 		}
 		input = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, a.adminURL+path, input)
 	if err != nil {
-		return nil, false, errors.New("invalid admin request")
+		return nil, false, "", errors.New("invalid admin request")
 	}
 	req.Header.Set("Authorization", "Bearer "+a.token)
 	req.Header.Set("Content-Type", "application/json")
+	switch match {
+	case "":
+	case mustNotExist:
+		req.Header.Set("If-None-Match", "*")
+	default:
+		req.Header.Set("If-Match", match)
+	}
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return nil, false, errors.New("admin request failed")
+		return nil, false, "", errors.New("admin request failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == 404 && method == http.MethodGet {
-		return nil, false, nil
+		return nil, false, "", nil
+	}
+	if resp.StatusCode == http.StatusPreconditionFailed || resp.StatusCode == http.StatusPreconditionRequired {
+		return nil, false, "", fmt.Errorf("admin %s: HTTP %d (If-Match or If-None-Match precondition failed or required); re-read the contract before retrying", method, resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, false, fmt.Errorf("admin request: HTTP %d", resp.StatusCode)
+		return nil, false, "", fmt.Errorf("admin request: HTTP %d", resp.StatusCode)
 	}
 	if method != http.MethodGet {
-		return nil, true, nil
+		return nil, true, resp.Header.Get("ETag"), nil
 	}
 	var result Contract
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&result); err != nil {
-		return nil, false, errors.New("invalid contract response")
+		return nil, false, "", errors.New("invalid contract response")
 	}
-	return result, true, nil
+	return result, true, resp.Header.Get("ETag"), nil
 }
 func contractPath(c Contract) string { return "/admin/contracts/" + url.PathEscape(c.Key()) }
 func owned(live, want Contract) bool {
@@ -94,14 +113,14 @@ func (a *Adapter) Missing(ctx context.Context, want Contract) (bool, error) {
 	return !found || !owned(live, want) || live.String("version") != want.String("version") || live.String("status") != "published" || !verifiedAuth(live, want), err
 }
 func (a *Adapter) Delete(ctx context.Context, want Contract) error {
-	live, found, err := a.request(ctx, http.MethodGet, contractPath(want), nil)
+	live, found, tag, err := a.conditionalRequest(ctx, http.MethodGet, contractPath(want), nil, "")
 	if err != nil || !found {
 		return err
 	}
 	if !owned(live, want) {
 		return errors.New("refusing to delete foreign-owned contract")
 	}
-	_, _, err = a.request(ctx, http.MethodDelete, contractPath(want), nil)
+	_, _, _, err = a.conditionalRequest(ctx, http.MethodDelete, contractPath(want), nil, tag)
 	return err
 }
 func (a *Adapter) probe(ctx context.Context, c Contract) (string, error) {
@@ -144,14 +163,18 @@ func (a *Adapter) Publish(ctx context.Context, want Contract) (string, error) {
 	if want.String("name") == "" || want.String("tenant_id") == "" || want.String("version") == "" || want.String("description") == "" {
 		return "", errors.New("contract identity and ownership description are required")
 	}
-	prev, existed, err := a.request(ctx, http.MethodGet, contractPath(want), nil)
+	prev, existed, tag, err := a.conditionalRequest(ctx, http.MethodGet, contractPath(want), nil, "")
 	if err != nil {
 		return "", err
 	}
 	if existed && !owned(prev, want) {
 		return "", errors.New("drift collision: foreign-owned contract")
 	}
-	if _, _, err = a.request(ctx, http.MethodPost, "/admin/contracts", want); err != nil {
+	if !existed {
+		tag = mustNotExist
+	}
+	_, _, written, err := a.conditionalRequest(ctx, http.MethodPost, "/admin/contracts", want, tag)
+	if err != nil {
 		return "", err
 	}
 	live, found, err := a.request(ctx, http.MethodGet, contractPath(want), nil)
@@ -168,34 +191,37 @@ func (a *Adapter) Publish(ctx context.Context, want Contract) (string, error) {
 	// Rollback remains possible after caller cancellation, but has a fixed deadline.
 	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
-	if rb := a.rollback(rollbackCtx, want, prev, existed); rb != nil {
+	if rb := a.rollback(rollbackCtx, want, prev, existed, written); rb != nil {
 		return "", fmt.Errorf("%w; rollback: %v", err, rb)
 	}
 	return "", err
 }
-func (a *Adapter) rollback(ctx context.Context, want, previous Contract, existed bool) error {
-	live, found, err := a.request(ctx, http.MethodGet, contractPath(want), nil)
+func (a *Adapter) rollback(ctx context.Context, want, previous Contract, existed bool, written string) error {
+	live, found, tag, err := a.conditionalRequest(ctx, http.MethodGet, contractPath(want), nil, "")
 	if err != nil {
 		return err
 	}
 	if found && !owned(live, want) {
 		return errors.New("refusing rollback of foreign-owned contract")
 	}
+	if written != "" && (!found || tag != written) {
+		return errors.New("refusing rollback: published ETag changed")
+	}
 	if existed {
 		if !a.mayRestore(previous) {
 			if found {
-				if _, _, err = a.request(ctx, http.MethodDelete, contractPath(want), nil); err != nil {
+				if _, _, _, err = a.conditionalRequest(ctx, http.MethodDelete, contractPath(want), nil, tag); err != nil {
 					return err
 				}
 			}
 			return errors.New("refusing to restore open or generic-audience contract; classification H requires options.allowUnauthenticatedREST")
 		}
-		_, _, err = a.request(ctx, http.MethodPost, "/admin/contracts", previous)
+		_, _, _, err = a.conditionalRequest(ctx, http.MethodPost, "/admin/contracts", previous, tag)
 		return err
 	}
 	if !found {
 		return nil
 	}
-	_, _, err = a.request(ctx, http.MethodDelete, contractPath(want), nil)
+	_, _, _, err = a.conditionalRequest(ctx, http.MethodDelete, contractPath(want), nil, tag)
 	return err
 }

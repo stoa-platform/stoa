@@ -1,5 +1,10 @@
 # STOA quickstart
 
+<p align="center">
+  <img src="../docs/assets/quickstart-verify-demo.gif" alt="Terminal recording: docker compose up --wait starts the five quickstart services healthy, then verify.sh declares a route and prints 401 without a token, 401 with an invalid token, 200 with a token, and VERIFY_OK" width="900"><br>
+  <sub>A real run of <code>docker compose up --wait</code> and <code>./verify.sh</code>, recorded in December 2026 with startup waits shortened.</sub>
+</p>
+
 Start the control plane and STOA Gateway, declare one API, and check that the gateway enforces access control.
 
 Publisher: CAB Ingénierie — France. License: Apache 2.0.

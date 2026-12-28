@@ -806,6 +806,8 @@ async def enable_binding(
     # --- Best-effort UAC gateway dispatch ---
     # Deploy the contract to all online STOA gateways.  Failures are non-blocking:
     # the binding is already committed to the DB; generation_error stores the reason.
+    # The gateway replaces the whole contract, so sending one without endpoints would
+    # erase those it already serves, for example a contract published with stoactl.
     _stoa_types = [
         GatewayType.STOA,
         GatewayType.STOA_EDGE_MCP,
@@ -847,6 +849,11 @@ async def enable_binding(
                 source=gw.source,
                 gateway_name=gw.name,
             )
+            if not contract_spec["endpoints"]:
+                dispatch_errors.append(
+                    f"{gw.name}: contract not sent, the control plane has no endpoint to publish for it"
+                )
+                continue
             await adapter.connect()
             result = await adapter.deploy_contract(contract_spec)
             if not result.success:

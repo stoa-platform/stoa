@@ -42,6 +42,7 @@ changes are covered by the version sections below and by the per-component
 - Accessibility improvements across the Console and the Developer Portal, including form labels bound to their controls (#2870, #2895).
 
 ### Fixed
+- Enabling a protocol binding no longer empties a contract that a STOA gateway already serves. The control plane does not send a contract without endpoints and stores the reason in the `generation_error` field of the binding. It sends no contract to the gateways until it can include the endpoints; publish them with `stoactl`.
 - The Keycloak account console uses the STOA theme. Keycloak used to ignore it and show its default theme, because the theme extended `keycloak.v2`, which Keycloak 26 does not include.
 - The Keycloak pages no longer request fonts from Google.
 - "Try another way" and the registration of security keys work on the STOA login pages.

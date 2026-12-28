@@ -46,6 +46,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -491,6 +492,46 @@ def _self_test() -> int:
     return 0
 
 
+ZERO_SHA = "0" * 40
+MODES = ("warn", "enforce")
+
+
+def _sha(value: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{40}", value):
+        raise ValueError("invalid event commit SHA")
+    return value
+
+
+def event_commits(name: str, payload: dict) -> list[str]:
+    """Return only commits introduced by this event, independent of checkout HEAD."""
+    if name == "pull_request":
+        pr = payload["pull_request"]
+        base, head = pr["base"]["sha"], pr["head"]["sha"]
+    elif name == "merge_group":
+        group = payload["merge_group"]
+        base, head = group["base_sha"], group["head_sha"]
+    elif name == "push":
+        base, head = _sha(payload["before"]), _sha(payload["after"])
+        if head == ZERO_SHA and base != ZERO_SHA:
+            return []  # Ref deletion
+        if base == ZERO_SHA and head != ZERO_SHA:
+            # New ref: there is no previous tip. GitHub caps push payloads at 2048.
+            commits = payload["commits"]
+            if not isinstance(commits, list) or len(commits) >= 2048:
+                raise ValueError("incomplete new-ref commit list")
+            ids = [_sha(commit["id"]) for commit in commits]
+            if ZERO_SHA in ids or payload.get("size", len(ids)) != len(ids):
+                raise ValueError("invalid new-ref commit list")
+            return ids
+    else:
+        raise ValueError("unsupported event")
+
+    if ZERO_SHA in (base, head):
+        raise ValueError("missing range endpoint")
+    revision = f"{_sha(base)}..{_sha(head)}"
+    return subprocess.check_output(["git", "rev-list", revision], text=True).splitlines()
+
+
 def _main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="check-signed-commits.py",
@@ -500,8 +541,8 @@ def _main(argv: list[str]) -> int:
     parser.add_argument("--summary-file", help="append the markdown summary here")
     parser.add_argument(
         "--mode",
-        choices=("warn", "enforce"),
-        default=os.environ.get("SIGNED_COMMITS_MODE") or "warn",
+        choices=MODES,
+        default=os.environ.get("SIGNED_COMMITS_MODE", "warn"),
         help="warn: unverified human commits only warn; enforce: they fail",
     )
     parser.add_argument(
@@ -514,10 +555,27 @@ def _main(argv: list[str]) -> int:
         ),
     )
     parser.add_argument("--self-test", action="store_true", help="run fixture suite")
+    parser.add_argument("--event", choices=("pull_request", "merge_group", "push"))
     args = parser.parse_args(argv)
+    # argparse does not apply choices to a default read from the environment.
+    if args.mode not in MODES:
+        parser.error("SIGNED_COMMITS_MODE must be warn or enforce")
 
     if args.self_test:
         return _self_test()
+    if args.event:
+        if args.commits:
+            parser.error("cannot combine --event with explicit commits")
+        try:
+            with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event:
+                args.commits = event_commits(args.event, json.load(event))
+        except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError):
+            parser.error("could not determine the event commit range")
+        if not args.commits:
+            if args.summary_file:
+                with open(args.summary_file, "a", encoding="utf-8") as summary:
+                    summary.write("## Commit Signature Verification\n\n_No commits in range._\n")
+            return 0
     if not args.commits:
         parser.print_usage(sys.stderr)
         print("error: no commits given", file=sys.stderr)

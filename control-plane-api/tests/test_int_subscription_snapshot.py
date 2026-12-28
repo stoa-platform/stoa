@@ -136,6 +136,15 @@ async def test_regression_cab3221_database_error_produces_no_snapshot(integratio
         await SubscriptionSnapshotService(integration_db).export(s.gateway.id)
 
 
+async def test_regression_cab3221_missing_plan_is_reported(integration_db, caplog) -> None:
+    s = await _seed(integration_db)
+    s.sub.plan_id = str(uuid.UUID(int=1))
+    await integration_db.flush()
+    entry = (await SubscriptionSnapshotService(integration_db).export(s.gateway.id)).subscriptions[0]
+    assert entry.rate_limit is None
+    assert f"{s.sub.id} has no rate limit" in caplog.text
+
+
 async def test_regression_cab3221_waiting_export_sees_the_latest_revocation(integration_db) -> None:
     """An export that waited for another one must not number an older view higher."""
     engine = create_async_engine(os.environ["DATABASE_URL"])

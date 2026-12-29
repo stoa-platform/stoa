@@ -101,6 +101,8 @@ func (a *Agent) newSSEDispatcher(adapter adapters.GatewayAdapter, adminURL strin
 	switch adapter.(type) {
 	case *adapters.EnvoyAdapter, *adapters.KongAdapter:
 		d.Register("undeploy", func(ctx context.Context, data []byte) { a.handleSyncDeployment(ctx, adapter, adminURL, data) })
+	case *adapters.WebMethodsAdapter: // only the whole table tells whether another deployment has the same API name
+		d.Register("undeploy", func(ctx context.Context, _ []byte) { a.RunRouteSync(ctx, adapter, adminURL) })
 	}
 	d.Register("heartbeat", func(ctx context.Context, data []byte) {
 		// keepalive — deliberately empty

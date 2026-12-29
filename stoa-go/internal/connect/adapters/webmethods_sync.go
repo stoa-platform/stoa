@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -79,6 +80,13 @@ func (w *WebMethodsAdapter) hashesSet(name, hash string) {
 	w.syncedHashes[name] = hash
 }
 
+// hashesDelete forgets syncedHashes[name] under lock, to publish a removed API again.
+func (w *WebMethodsAdapter) hashesDelete(name string) {
+	w.hashesMu.Lock()
+	defer w.hashesMu.Unlock()
+	delete(w.syncedHashes, name)
+}
+
 // sendAPIWrite performs an authenticated POST/PUT to the webMethods API import
 // endpoint and returns (status, body, err). Used for the initial write and
 // for the 409→PUT fallback retry in C.2, so the call shape stays consistent.
@@ -110,7 +118,7 @@ func trackFailure(result *SyncResult, syncErrors *[]string, deploymentID, wmName
 
 // SyncRoutes pushes CP routes to webMethods via REST API import.
 // Idempotent: checks if API exists by name, uses PUT to update if so, POST only for new APIs.
-// Deactivated routes are deactivated on the gateway. Skips unchanged routes via SpecHash.
+// Deactivated routes are deactivated on the gateway, removed ones are deleted. Skips unchanged routes via SpecHash.
 //
 // The returned SyncResult.FailedRoutes map is allocated per call and never
 // shared between goroutines, so concurrent SyncRoutes invocations (polling +
@@ -152,7 +160,10 @@ func (w *WebMethodsAdapter) SyncRoutes(ctx context.Context, adminURL string, rou
 	nameCollisions := make(map[string]string)
 
 	for _, route := range routes {
-		wmName := sanitizeWMName("stoa-" + route.Name)
+		if route.Removing {
+			continue // after the publications, which can replace the removed API
+		}
+		wmName := WebMethodsAPIName(route.Name)
 		if prev, collision := nameCollisions[wmName]; collision && prev != route.Name {
 			log.Printf("warn: webmethods sanitizeWMName collision — routes %q and %q both map to %q; later PUT will overwrite earlier",
 				prev, route.Name, wmName)
@@ -331,9 +342,53 @@ func (w *WebMethodsAdapter) SyncRoutes(ctx context.Context, adminURL string, rou
 		}
 	}
 
+	for _, route := range routes {
+		if !route.Removing {
+			continue
+		}
+		if err := w.removeRoute(ctx, adminURL, route, routes, existingAPIs, result.FailedRoutes); err != nil {
+			trackFailure(&result, &syncErrors, route.DeploymentID, WebMethodsAPIName(route.Name),
+				fmt.Sprintf("webmethods removal failed: %v", err), fmt.Sprintf("removal failed: %v", err))
+		}
+	}
+
 	if len(syncErrors) > 0 {
 		return result, fmt.Errorf("webmethods api sync failed (%d/%d): %s", len(syncErrors), len(routes), strings.Join(syncErrors, "; "))
 	}
 
 	return result, nil
+}
+
+// removeRoute deletes the API of a deployment that the control plane removes.
+//
+// webMethods finds an API by its name, and two deployments, even of two tenants, can
+// share it. The API is then kept for the one that stays, and the removal is only done
+// once that one is published: until then, the gateway can still serve the removed API.
+func (w *WebMethodsAdapter) removeRoute(ctx context.Context, adminURL string, removal Route, routes []Route, existingAPIs, failed map[string]string) error {
+	if removal.Name == "" {
+		return errors.New("the route to remove has no name")
+	}
+	wmName := WebMethodsAPIName(removal.Name)
+	replaced := false
+	for _, route := range routes {
+		if route.Activated && WebMethodsAPIName(route.Name) == wmName {
+			if _, refused := failed[route.DeploymentID]; refused {
+				return errors.New("the publication that replaces the API could not be applied")
+			}
+			replaced = true
+		}
+	}
+	if replaced {
+		return nil
+	}
+	if removal.NameInUse {
+		return errors.New("another deployment of this gateway has the same API name and is not published")
+	}
+	if apiID, exists := existingAPIs[wmName]; exists {
+		if err := w.deleteAPIByID(ctx, adminURL, apiID); err != nil {
+			return err
+		}
+	}
+	w.hashesDelete(wmName)
+	return nil
 }

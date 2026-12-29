@@ -43,6 +43,7 @@ type Route struct {
 	OpenAPISpec  json.RawMessage `json:"openapi_spec,omitempty"`
 	Activated    bool            `json:"activated"`
 	Removing     bool            `json:"-"`                    // explicit CP deletion tombstone, distinct from an inactive route
+	NameInUse    bool            `json:"-"`                    // removal only: a deployment that stays has the same webMethods API name
 	Generation   int             `json:"generation,omitempty"` // CAB-1950: desired_generation from CP
 
 	// RequireAuth is absent from the events: only an explicit false allows

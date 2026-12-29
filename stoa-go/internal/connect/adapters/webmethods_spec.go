@@ -16,6 +16,9 @@ func sanitizeWMName(name string) string {
 	return wmNameRe.ReplaceAllString(name, "-")
 }
 
+// WebMethodsAPIName returns the name under which an API is published on webMethods.
+func WebMethodsAPIName(name string) string { return sanitizeWMName("stoa-" + name) }
+
 // safeMarshal re-encodes parsed JSON and returns the bytes only when they
 // round-trip to valid JSON. Any failure (marshal error, invalid bytes) falls
 // back to the original spec. Closes GO-1 H.5 — previously each transform

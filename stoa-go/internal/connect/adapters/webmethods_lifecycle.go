@@ -118,12 +118,16 @@ func (w *WebMethodsAdapter) DeleteAPI(ctx context.Context, adminURL string, apiN
 		}
 		return err
 	}
+	return w.deleteAPIByID(ctx, adminURL, apiID)
+}
 
-	// Step 1: deactivate (ignore errors, may already be inactive)
+// deleteAPIByID deactivates then deletes an API. forceDelete is required once an
+// application uses the API, and InjectCredentials creates such applications.
+func (w *WebMethodsAdapter) deleteAPIByID(ctx context.Context, adminURL, apiID string) error {
+	// Ignore errors: the API may already be inactive, and an active one is not deleted.
 	_ = w.DeactivateAPI(ctx, adminURL, apiID)
 
-	// Step 2: delete
-	reqURL := fmt.Sprintf("%s/rest/apigateway/apis/%s", adminURL, apiID)
+	reqURL := fmt.Sprintf("%s/rest/apigateway/apis/%s?forceDelete=true", adminURL, apiID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, reqURL, nil)
 	if err != nil {
 		return err
@@ -136,7 +140,8 @@ func (w *WebMethodsAdapter) DeleteAPI(ctx context.Context, adminURL string, apiN
 	}
 	_ = resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotFound {
+	// webMethods answers 204 on success, and 200 with the error when it kept the API.
+	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotFound {
 		return fmt.Errorf("webmethods api delete failed (%d)", resp.StatusCode)
 	}
 	return nil

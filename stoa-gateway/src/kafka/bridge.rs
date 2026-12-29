@@ -61,6 +61,18 @@ impl KafkaPublishTool {
     }
 }
 
+fn require_verified_tenant(ctx: &ToolContext) -> Result<(), ToolError> {
+    if ctx.raw_token.is_none()
+        || ctx.tenant_id.trim().is_empty()
+        || matches!(ctx.tenant_id.as_str(), "*" | "all")
+    {
+        return Err(ToolError::PermissionDenied(
+            "Verified tenant authentication required".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl Tool for KafkaPublishTool {
     fn name(&self) -> &str {
@@ -114,15 +126,12 @@ impl Tool for KafkaPublishTool {
         self.tenant_id.as_deref()
     }
 
+    fn check_caller(&self, ctx: &ToolContext) -> Result<(), ToolError> {
+        require_verified_tenant(ctx)
+    }
+
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
-        if ctx.raw_token.is_none()
-            || ctx.tenant_id.trim().is_empty()
-            || matches!(ctx.tenant_id.as_str(), "*" | "all")
-        {
-            return Err(ToolError::PermissionDenied(
-                "Verified tenant authentication required".into(),
-            ));
-        }
+        self.check_caller(ctx)?;
 
         let topic = args
             .get("topic")
@@ -282,15 +291,12 @@ impl Tool for KafkaSubscribeTool {
         self.tenant_id.as_deref()
     }
 
+    fn check_caller(&self, ctx: &ToolContext) -> Result<(), ToolError> {
+        require_verified_tenant(ctx)
+    }
+
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
-        if ctx.raw_token.is_none()
-            || ctx.tenant_id.trim().is_empty()
-            || matches!(ctx.tenant_id.as_str(), "*" | "all")
-        {
-            return Err(ToolError::PermissionDenied(
-                "Verified tenant authentication required".into(),
-            ));
-        }
+        self.check_caller(ctx)?;
 
         let limit = args
             .get("limit")

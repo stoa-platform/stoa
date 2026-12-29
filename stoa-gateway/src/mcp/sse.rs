@@ -952,7 +952,7 @@ async fn handle_tools_list(
         return JsonRpcResponse::error(request.id.clone(), -32003, "Missing tenant context");
     }
 
-    let tools = list_permitted_tools(state, &ctx.tenant_id).await;
+    let tools = list_permitted_tools(state, ctx).await;
 
     let result = json!({
         "tools": tools
@@ -1113,7 +1113,7 @@ async fn handle_resources_list(
     ctx: &ToolContext,
 ) -> JsonRpcResponse {
     // Map registered tools to MCP resources (each tool is also a resource)
-    let tools = list_permitted_tools(state, &ctx.tenant_id).await;
+    let tools = list_permitted_tools(state, ctx).await;
     let resources: Vec<serde_json::Value> = tools
         .iter()
         .map(|t| {
@@ -1308,7 +1308,7 @@ async fn handle_resources_read(
         }
     };
 
-    match read_permitted_tool_resource(state, &ctx.tenant_id, tool_name).await {
+    match read_permitted_tool_resource(state, ctx, tool_name).await {
         Some(tool) => {
             let tool_json = serde_json::to_string_pretty(&tool).unwrap_or_default();
             let result = json!({

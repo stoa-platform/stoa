@@ -1188,7 +1188,7 @@ impl UacEnforcer {
         tool_name: &str,
         action: Action,
     ) -> Result<(), String> {
-        self.check_with_source_rights(caller, tenant_id, tool_name, action, None)
+        self.check_with_source_rights(caller, tenant_id, tool_name, action, None, false)
     }
 
     pub(crate) fn check_with_source_rights(
@@ -1198,6 +1198,7 @@ impl UacEnforcer {
         tool_name: &str,
         action: Action,
         source_rights: Option<SourceRightsContext>,
+        listing: bool,
     ) -> Result<(), String> {
         let mut input = PolicyInput::new(
             caller.user_id,
@@ -1211,6 +1212,7 @@ impl UacEnforcer {
 
         input.resource_tenant_id = caller.resource_tenant_id;
         input.source_rights = source_rights;
+        input.listing = listing;
 
         match self.policy_engine.evaluate(&input) {
             PolicyDecision::Allow => Ok(()),

@@ -5007,6 +5007,406 @@ async fn source_rights_reaches_rego_before_mcp_execution() {
     }
 }
 
+/// Register `remote` with these upstream hints and answer its calls with `result`.
+async fn upstream_tool(fixture: &Fixture, hints: Value, result: Value, calls: u64) {
+    let url = format!("{}/upstream", fixture.server.uri());
+    let tool = crate::federation::upstream::federated_with("remote", url, hints);
+    fixture.state.tool_registry.register(Arc::new(tool));
+    override_permissions(fixture, vec![permission("remote", true)]).await;
+    Mock::given(path("/upstream/sse"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"result": result})))
+        .expect(calls)
+        .mount(&fixture.server)
+        .await;
+}
+
+#[tokio::test]
+async fn regression_undeclared_upstream_tools_need_the_write_scope() {
+    for (hints, read_only) in [
+        (Value::Null, false),
+        (json!({"readOnlyHint": false}), false),
+        (json!({"destructiveHint": false}), false),
+        (json!({"readOnlyHint": true}), true),
+    ] {
+        let fixture = Fixture::new(|config| config.a2a_enabled = true).await;
+        // Three transports with one or two callers. A read-only result is cached once per
+        // tenant for MCP, and A2A always calls the upstream.
+        let calls = 3;
+        let result = json!({"content": [{"type": "text", "text": "5"}]});
+        upstream_tool(&fixture, hints.clone(), result, calls).await;
+        let refused = (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN);
+        for (scope, allowed) in [("stoa:read", read_only), ("stoa:read stoa:write", true)] {
+            let token = fixture.token(json!({"scope": scope}));
+            let (visible, hidden): (&[&str], &[&str]) = if allowed {
+                (&["remote"], &[])
+            } else {
+                (&[], &["remote"])
+            };
+            assert_permission_catalog(&fixture.state, Some(&token), visible, hidden).await;
+            let status = call_tool_everywhere(&fixture, &token, "remote").await;
+            let expected = if allowed {
+                (StatusCode::OK, StatusCode::OK)
+            } else {
+                refused
+            };
+            assert_eq!(status, expected, "{hints} {scope}");
+        }
+        fixture.server.verify().await;
+    }
+}
+
+#[tokio::test]
+async fn regression_only_declared_reads_are_cached() {
+    let read = json!({"readOnlyHint": true});
+    let contradictory = json!({"readOnlyHint": true, "destructiveHint": true});
+    for (hints, calls) in [
+        (Value::Null, 2),
+        (json!({}), 2),
+        (contradictory, 2),
+        (read, 1),
+    ] {
+        let fixture = Fixture::new(|_| {}).await;
+        let result = json!({"content": [{"type": "text", "text": "5"}]});
+        upstream_tool(&fixture, hints, result, calls).await;
+        let token = fixture.token(json!({}));
+        for _ in 0..2 {
+            assert_eq!(tool_call(&fixture, &token, "remote").await, 200);
+        }
+        fixture.server.verify().await;
+    }
+}
+
+#[tokio::test]
+async fn regression_fallback_results_are_not_cached_for_the_primary() {
+    let fixture = Fixture::new(|config| {
+        config.fallback_enabled = true;
+        config.fallback_chains = Some(r#"{"primary":["remote"]}"#.into());
+    })
+    .await;
+    let items = ["primary", "remote"].map(|name| permission(name, true));
+    override_permissions(&fixture, items.into()).await;
+    // The primary only reads and always fails. Its fallback needs the write scope.
+    let result = json!({"content": [{"type": "text", "text": "5"}]});
+    upstream_tool(&fixture, Value::Null, result, 1).await;
+    let url = format!("{}/unavailable", fixture.server.uri());
+    let hints = json!({"readOnlyHint": true});
+    let primary = crate::federation::upstream::federated_with("primary", url, hints);
+    fixture.state.tool_registry.register(Arc::new(primary));
+    for (scope, status) in [("stoa:read stoa:write", 200), ("stoa:read", 500)] {
+        let token = fixture.token(json!({"scope": scope}));
+        let answer = tool_call(&fixture, &token, "primary").await;
+        assert_eq!(answer, status, "{scope}");
+    }
+    fixture.server.verify().await;
+}
+
+#[tokio::test]
+async fn regression_upstream_tool_errors_reach_the_client() {
+    let fixture = Fixture::new(|config| {
+        config.a2a_enabled = true;
+        config.cb_failure_threshold = 1;
+    })
+    .await;
+    // The text is JSON and the tool is read-only: a success would be cached.
+    let result = json!({"content": [{"type": "text", "text": "5"}], "isError": true});
+    upstream_tool(&fixture, json!({"readOnlyHint": true}), result, 5).await;
+    let token = fixture.token(json!({}));
+    let params = json!({"name": "remote", "arguments": {}});
+    let rpc = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params});
+    for _ in 0..2 {
+        let (status, rest) = fixture
+            .post("/mcp/tools/call", Some(&token), params.clone())
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, reply) = fixture.post("/mcp", Some(&token), rpc.clone()).await;
+        for result in [&rest, &reply["result"]] {
+            assert_eq!(result["isError"], true, "{result}");
+            assert_eq!(result["content"][0]["text"], "5");
+        }
+    }
+    let (_, task) = a2a_probe_request(&fixture, Some(&token), "remote", false).await;
+    assert_eq!(task["result"]["status"]["state"], "failed");
+    let breaker = fixture.state.circuit_breakers.get("tool:remote").unwrap();
+    assert_eq!(breaker.stats().failure_count, 0);
+    fixture.server.verify().await;
+}
+
+#[tokio::test]
+async fn regression_catalogs_apply_the_caller_scopes_without_side_effects() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("decisions");
+    let fixture = Fixture::new(|config| {
+        config.rate_limit_default = Some(1);
+        config.decisions_dir = Some(journal.clone());
+    })
+    .await;
+    for (name, method, approval) in [("purge", "DELETE", false), ("review", "GET", true)] {
+        let url = fixture.server.uri();
+        let tool = DynamicTool::new(name, "Test", url, method, empty_schema(), "tenant-a")
+            .with_human_approval(approval);
+        fixture.state.tool_registry.register(Arc::new(tool));
+    }
+    let items = ["echo_tool", "purge", "review"].map(|name| permission(name, true));
+    override_permissions(&fixture, items.into()).await;
+    let reader = fixture.token(json!({"scope": "stoa:read"}));
+    let writer = fixture.token(json!({"scope": "stoa:read stoa:write"}));
+    let unscoped = fixture.token(json!({"scope": "openid"}));
+    let all = ["echo_tool", "purge", "review"];
+    assert_permission_catalog(
+        &fixture.state,
+        Some(&reader),
+        &["echo_tool", "review"],
+        &["purge"],
+    )
+    .await;
+    assert_permission_catalog(&fixture.state, Some(&writer), &all, &[]).await;
+    assert_permission_catalog(&fixture.state, Some(&unscoped), &[], &all).await;
+
+    // Listing wrote no decision and left the single call of the budget.
+    let recorded = |dir: &std::path::Path| -> u64 {
+        // The first decision creates the directory.
+        let files = std::fs::read_dir(dir).into_iter().flatten();
+        files.map(|f| f.unwrap().metadata().unwrap().len()).sum()
+    };
+    assert_eq!(recorded(&journal), 0);
+    assert_eq!(tool_call(&fixture, &reader, "echo_tool").await, 200);
+    assert!(recorded(&journal) > 0);
+}
+
+#[tokio::test]
+async fn regression_catalogs_follow_the_sub_account_allowlist() {
+    let fixture = Fixture::new(|config| config.federation_enabled = true).await;
+    let counting = CountingTool(Arc::default());
+    fixture.state.tool_registry.register(Arc::new(counting));
+    let items = ["echo_tool", "counting_tool"].map(|name| permission(name, true));
+    override_permissions(&fixture, items.into()).await;
+    let allowlist = json!({"tools": [{"tool_name": "echo_tool"}]});
+    Mock::given(path(
+        "/v1/tenants/tenant-a/federation/accounts/master1/sub-accounts/sub1",
+    ))
+    .respond_with(ResponseTemplate::new(200).set_body_json(allowlist))
+    .expect(1)
+    .mount(&fixture.server)
+    .await;
+    let token = fixture.token(json!({"sub_account_id": "sub1", "master_account_id": "master1"}));
+    let (visible, hidden) = (["echo_tool"], ["counting_tool"]);
+    assert_permission_catalog(&fixture.state, Some(&token), &visible, &hidden).await;
+    fixture.server.verify().await;
+}
+
+#[tokio::test]
+async fn regression_catalogs_apply_custom_policies_to_each_tool() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let evidence =
+        "allow if {\n input.tool_name == \"echo_tool\"\n input.source_rights.verified\n}";
+    let listing = "allow if {\n input.listing\n input.tool_name == \"echo_tool\"\n}";
+    let both = format!("{evidence}\n{listing}");
+    for (rules, visible, call) in [
+        // Mentioning evidence does not lift the other denials of the policy.
+        (
+            "allow if input.tool_name == \"echo_tool\" # not input.source_rights",
+            true,
+            StatusCode::OK,
+        ),
+        (evidence, false, StatusCode::FORBIDDEN),
+        // The policy states which tools stay listed. The call still needs the evidence.
+        (&both, true, StatusCode::FORBIDDEN),
+    ] {
+        let policy = format!("package stoa.authz\ndefault allow := false\n{rules}\n");
+        std::fs::write(file.path(), policy).unwrap();
+        let fixture = Fixture::new(|config| {
+            config.policy_path = Some(file.path().display().to_string());
+            config.source_rights_jwks_file = config.policy_trust_jwks_file.clone();
+        })
+        .await;
+        let counting = CountingTool(Arc::default());
+        fixture.state.tool_registry.register(Arc::new(counting));
+        let items = ["echo_tool", "counting_tool"].map(|name| permission(name, true));
+        override_permissions(&fixture, items.into()).await;
+        let token = fixture.token(json!({}));
+        let (visible, hidden): (&[&str], &[&str]) = if visible {
+            (&["echo_tool"], &["counting_tool"])
+        } else {
+            (&[], &["counting_tool", "echo_tool"])
+        };
+        assert_permission_catalog(&fixture.state, Some(&token), visible, hidden).await;
+        assert_eq!(tool_call(&fixture, &token, "echo_tool").await, call);
+        assert_eq!(tool_call(&fixture, &token, "counting_tool").await, 403);
+    }
+}
+
+/// Reloads the policy when a listing reads its action, just before the policy decision.
+struct ReloadingTool(&'static str, Arc<crate::policy::opa::PolicyEngine>);
+
+#[async_trait]
+impl Tool for ReloadingTool {
+    fn name(&self) -> &str {
+        self.0
+    }
+    fn description(&self) -> &str {
+        "Reloads the policy"
+    }
+    fn input_schema(&self) -> ToolSchema {
+        empty_schema()
+    }
+    fn required_action(&self) -> Action {
+        self.1.reload().unwrap();
+        Action::Read
+    }
+    async fn execute(&self, _: Value, _: &ToolContext) -> Result<ToolResult, ToolError> {
+        Ok(ToolResult::text("executed".to_string()))
+    }
+}
+
+#[tokio::test]
+async fn regression_catalogs_follow_a_policy_reloaded_during_the_listing() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), include_str!("../../policies/default.rego")).unwrap();
+    let fixture =
+        Fixture::new(|config| config.policy_path = Some(file.path().display().to_string())).await;
+    for name in ["first", "second"] {
+        let engine = fixture.state.uac_enforcer.policy_engine().clone();
+        let tool = ReloadingTool(name, engine);
+        fixture.state.tool_registry.register(Arc::new(tool));
+    }
+    let items = ["first", "second"].map(|name| permission(name, true));
+    override_permissions(&fixture, items.into()).await;
+    // The listing starts with the built-in policy. This one decides on the tool name.
+    let policy =
+        "package stoa.authz\ndefault allow := false\nallow if input.tool_name == \"first\"";
+    std::fs::write(file.path(), policy).unwrap();
+    let token = fixture.token(json!({}));
+    assert_permission_catalog(&fixture.state, Some(&token), &["first"], &["second"]).await;
+}
+
+fn register_native_tools(state: &AppState) {
+    crate::mcp::tools::native_tool::register_native_tools(
+        &state.tool_registry,
+        state.http_client.clone(),
+        "",
+        crate::mcp::handlers::ToolCatalogAuthorization::from_state(state),
+        None,
+        None,
+        None,
+    );
+}
+
+#[tokio::test]
+async fn regression_catalogs_hide_tools_that_refuse_the_caller() {
+    use crate::federation::{ComposedTool, CompositionStep};
+
+    let admin_tools = ["platform_report", "stoa_cache_get", "stoa_platform_health"];
+    for (role, forward_token) in [
+        ("viewer", false),
+        ("viewer", true),
+        ("cpi-admin", false),
+        ("cpi-admin", true),
+    ] {
+        let fixture = Fixture::new(|config| config.mcp_forward_user_token = forward_token).await;
+        let state = &fixture.state;
+        register_native_tools(state);
+        // This tool needs the caller's token, which the gateway keeps only when it forwards it.
+        let events = Arc::new(crate::events::polling::EventBuffer::new());
+        let events = crate::kafka::bridge::KafkaSubscribeTool::new(events, None);
+        state.tool_registry.try_register(Arc::new(events)).unwrap();
+        let step = CompositionStep {
+            tool_name: "stoa_platform_health".into(),
+            input_mapping: HashMap::new(),
+            description: None,
+        };
+        let registry = state.tool_registry.clone();
+        let report = ComposedTool::new(
+            "platform_report",
+            "Report",
+            empty_schema(),
+            vec![step],
+            registry,
+        );
+        state.tool_registry.try_register(Arc::new(report)).unwrap();
+
+        let mut visible = vec!["stoa_tools"];
+        let mut hidden = Vec::new();
+        for (names, allowed) in [
+            (&admin_tools[..], role == "cpi-admin"),
+            (&["kafka_subscribe"], forward_token),
+        ] {
+            let target = if allowed { &mut visible } else { &mut hidden };
+            target.extend(names);
+        }
+        visible.sort_unstable();
+        // The signed permissions, scopes and policy allow every tool to every caller.
+        let names = visible.iter().chain(&hidden);
+        let items = names.map(|name| permission(name, true)).collect();
+        override_permissions(&fixture, items).await;
+        let token = fixture.token(json!({
+            "scope": "stoa:read", "realm_access": {"roles": [role]}
+        }));
+        assert_permission_catalog(state, Some(&token), &visible, &hidden).await;
+
+        for (names, allowed) in [(&visible, true), (&hidden, false)] {
+            for name in names {
+                for arguments in [
+                    json!({"action": "search", "query": name}),
+                    json!({"action": "schema", "tool_name": name}),
+                ] {
+                    let body = json!({"name": "stoa_tools", "arguments": arguments});
+                    let (_, reply) = fixture.post("/mcp/tools/call", Some(&token), body).await;
+                    let text = reply["content"][0]["text"].as_str().unwrap();
+                    let listed = text.contains(&format!("\"name\": \"{name}\""));
+                    assert_eq!(listed, allowed, "{role} {forward_token} {name}: {text}");
+                }
+            }
+        }
+        for name in hidden {
+            assert_eq!(tool_call(&fixture, &token, name).await, 500, "{name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn regression_cached_results_do_not_skip_the_caller_check() {
+    let fixture = Fixture::new(|_| {}).await;
+    register_native_tools(&fixture.state);
+    override_permissions(&fixture, vec![permission("stoa_platform_health", true)]).await;
+    let mut replies = Vec::new();
+    for (role, expected) in [("cpi-admin", 200), ("cpi-admin", 200), ("viewer", 500)] {
+        let token = fixture.token(json!({
+            "scope": "stoa:read", "realm_access": {"roles": [role]}
+        }));
+        let body = json!({"name": "stoa_platform_health", "arguments": {}});
+        let (status, reply) = fixture.post("/mcp/tools/call", Some(&token), body).await;
+        assert_eq!(status, expected, "{role}: {reply}");
+        replies.push(reply["content"][0]["text"].as_str().unwrap().to_owned());
+    }
+    // Administrators still share the cached report, which carries its creation time.
+    let [first, second] = [0, 1].map(|i| serde_json::from_str::<Value>(&replies[i]).unwrap());
+    assert_eq!(first["timestamp"], second["timestamp"]);
+    assert!(replies[2].contains("Platform administrator required"));
+}
+
+#[tokio::test]
+async fn regression_tool_catalog_results_are_not_shared_between_callers() {
+    let fixture = Fixture::new(|_| {}).await;
+    let state = &fixture.state;
+    register_native_tools(state);
+    let url = fixture.server.uri();
+    let purge = DynamicTool::new("purge", "Test", url, "DELETE", empty_schema(), "tenant-a");
+    state.tool_registry.register(Arc::new(purge));
+    let items = ["stoa_tools", "purge"].map(|name| permission(name, true));
+    override_permissions(&fixture, items.into()).await;
+    let list = json!({"name": "stoa_tools", "arguments": {"action": "list"}});
+    // The caller with more rights comes first and must not fill a shared cache.
+    for (scope, visible) in [("stoa:read stoa:write", true), ("stoa:read", false)] {
+        let token = fixture.token(json!({"scope": scope}));
+        let (status, response) = fixture
+            .post("/mcp/tools/call", Some(&token), list.clone())
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let text = response["content"][0]["text"].as_str().unwrap();
+        assert_eq!(text.contains("purge"), visible, "{scope}: {text}");
+    }
+}
+
 fn rpc_call(name: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
         "params": {"name": name, "arguments": {"note": "private-example"}}})

@@ -130,7 +130,9 @@ mod tests {
     /// Whether the gateway accepts an OAuth client and a consumer key.
     async fn accepted(gateway: &AppState) -> [bool; 2] {
         let (oauth, key) = tokio::join!(
-            gateway.subscription_validator.validate("caller", "orders"),
+            gateway
+                .subscription_validator
+                .validate("demo", "caller", "orders"),
             gateway.api_key_validator.validate("consumer")
         );
         [oauth.is_ok(), key.is_ok()]

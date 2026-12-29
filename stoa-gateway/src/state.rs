@@ -618,6 +618,7 @@ impl AppState {
             http_client.clone(),
         )
         .with_cache_ttl(Duration::from_secs(config.subscription_cache_ttl_secs));
+        subscription_validator = subscription_validator.with_snapshots(subscription_sync.clone());
         if let Some(key) = &config.control_plane_api_key {
             subscription_validator = subscription_validator.with_api_key(key.clone());
         }
@@ -1265,7 +1266,10 @@ mod tests {
         let body = serde_json::json!({"oauth_client_id": "consumer", "api_id": "orders"});
         let state = mock_validation(&server, "validate-subscription", body).await;
         let validator = state.subscription_validator;
-        validator.validate("consumer", "orders").await.unwrap();
+        validator
+            .validate("demo", "consumer", "orders")
+            .await
+            .unwrap();
     }
 
     fn make_disabled_enforcer() -> UacEnforcer {

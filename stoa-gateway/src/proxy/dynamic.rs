@@ -1374,12 +1374,15 @@ async fn require_published_route_jwt(
             .ok_or_else(denied)?;
         let info = state
             .subscription_validator
-            .validate(client, &route.id)
+            .validate(&route.tenant_id, client, &route.id)
             .await
             .map_err(|error| {
                 use crate::auth::subscription::SubscriptionError;
                 // Raw upstream errors can contain request URLs or response bodies.
                 match error {
+                    SubscriptionError::Unavailable(_) => {
+                        return Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response())
+                    }
                     SubscriptionError::NoActiveSubscription => debug!("No active subscription"),
                     SubscriptionError::MissingAzpClaim => debug!("Missing subscription client ID"),
                     SubscriptionError::NetworkError(_) => {
@@ -2368,6 +2371,7 @@ mod tests {
     }
 
     mod subscriptions {
+        mod snapshot;
         use super::*;
         use crate::auth::jwt::tests::{mint_tenant_payload, validator_against_test_key};
         use serde_json::json;

@@ -249,7 +249,9 @@ Without those inputs the gateway deliberately remains unready and denies calls.
 
 ### OAuth subscription snapshots
 
-This stage downloads and restores subscriptions. Authorization still uses the existing validator.
+When enabled, JWT subscription checks use only the last valid snapshot. Missing or stale
+snapshots return 503. Missing, revoked or expired grants return 403. Changes made during
+an outage become visible on the next successful pull. API key validation is unchanged.
 
 | Variable | Default | When enabled |
 | --- | --- | --- |

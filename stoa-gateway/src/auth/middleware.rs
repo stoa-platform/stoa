@@ -21,7 +21,7 @@ use tracing::{debug, instrument, warn};
 
 use super::claims::Claims;
 use super::jwt::{JwtError, JwtValidator, ValidatedToken};
-use super::subscription::{SubscriptionInfo, SubscriptionValidator};
+use super::subscription::{SubscriptionError, SubscriptionInfo, SubscriptionValidator};
 use crate::state::AppState;
 
 // =============================================================================
@@ -165,10 +165,10 @@ impl AuthError {
 
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
-        let status = if self.error == "forbidden" {
-            StatusCode::FORBIDDEN
-        } else {
-            StatusCode::UNAUTHORIZED
+        let status = match self.error.as_str() {
+            "forbidden" => StatusCode::FORBIDDEN,
+            "service_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+            _ => StatusCode::UNAUTHORIZED,
         };
 
         let mut response = (status, Json(self)).into_response();
@@ -510,7 +510,13 @@ pub async fn subscription_middleware(
     };
 
     // Validate subscription
-    match sub_state.validator.validate(&azp, &api_id).await {
+    // Keep the legacy owner check after the lookup, including for tenantless claims.
+    let tenant = if sub_state.validator.uses_snapshots() {
+        super::tenant::require_tenant(&user.claims)?
+    } else {
+        user.claims.tenant_id().unwrap_or_default()
+    };
+    match sub_state.validator.validate(tenant, &azp, &api_id).await {
         Ok(info) => {
             require_subscription_owner(&user, &info)?;
             debug!(
@@ -518,6 +524,13 @@ pub async fn subscription_middleware(
                 "Subscription validated"
             );
             request.extensions_mut().insert(info);
+        }
+        Err(SubscriptionError::Unavailable(_)) => {
+            return Err(AuthError {
+                error: "service_unavailable".into(),
+                message: "Subscription service unavailable".into(),
+                details: None,
+            })
         }
         Err(e) => {
             warn!(

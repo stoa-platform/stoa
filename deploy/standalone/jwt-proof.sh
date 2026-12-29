@@ -142,12 +142,12 @@ echo "POST /admin/contracts without token $admin_anon"
 protected="$(python3 -c 'import json,os; print(json.dumps({"name":"live-api","version":"1.0.0","tenant_id":"demo","status":"published","classification":"H","inboundAuth":"jwt","endpoints":[{"path":"/ping","methods":["GET"],"backend_url":os.environ["BACKEND_URL"]}]}))')"
 open="$(python3 -c 'import json,os; print(json.dumps({"name":"open-api","version":"1.0.0","tenant_id":"demo","status":"published","classification":"H","endpoints":[{"path":"/ping","methods":["GET"],"backend_url":os.environ["BACKEND_URL"]}]}))')"
 
-# shellcheck source=scripts/lib/contract-precondition.sh
-source "$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/lib/contract-precondition.sh"
-protected_status="$(post_fixture_contract http://127.0.0.1:18080 demo:live-api "$ADMIN_TOKEN" "$protected" /tmp/stoa-jwt-contract)"
+protected_status="$(curl -sS -o /tmp/stoa-jwt-contract -w '%{http_code}' -X POST http://127.0.0.1:18080/admin/contracts \
+  -H "authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' -d "$protected")"
 echo "POST protected contract $protected_status $(cat /tmp/stoa-jwt-contract)"
 
-open_status="$(post_fixture_contract http://127.0.0.1:18080 demo:open-api "$ADMIN_TOKEN" "$open" /tmp/stoa-jwt-open)"
+open_status="$(curl -sS -o /tmp/stoa-jwt-open -w '%{http_code}' -X POST http://127.0.0.1:18080/admin/contracts \
+  -H "authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' -d "$open")"
 echo "POST open contract $open_status $(cat /tmp/stoa-jwt-open)"
 
 anon="$(curl -sS -D /tmp/stoa-jwt-anon-hdr -o /tmp/stoa-jwt-anon -w '%{http_code}' http://127.0.0.1:18080/apis/demo/live-api/ping)"
@@ -186,8 +186,8 @@ echo "GET protected with wrong issuer $wrong $(cat /tmp/stoa-jwt-wrong)"
 
 test "$health" = 200
 test "$admin_anon" = 401
-[[ "$protected_status" == 201 || "$protected_status" == 200 ]]
-[[ "$open_status" == 201 || "$open_status" == 200 ]]
+test "$protected_status" = 201
+test "$open_status" = 201
 test "$anon" = 401
 test "$open_anon" = 200
 test "$authed" = 200

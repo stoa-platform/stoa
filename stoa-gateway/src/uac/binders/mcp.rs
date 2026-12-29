@@ -807,6 +807,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_kafka_bridge_names_are_reserved() {
+        use crate::events::polling::EventBuffer;
+        use crate::kafka::bridge::create_kafka_bridge_tools;
+        use crate::metering::{MeteringProducer, MeteringProducerConfig};
+
+        let registry = Arc::new(ToolRegistry::new());
+        let binder = McpBinder::new(registry.clone());
+        let producer = Arc::new(MeteringProducer::noop(MeteringProducerConfig {
+            brokers: "localhost:9092".to_string(),
+            metering_topic: "test.metering".to_string(),
+            errors_topic: "test.errors".to_string(),
+        }));
+        let tools = create_kafka_bridge_tools(producer, Arc::new(EventBuffer::new()), None);
+        assert_eq!(tools.len(), 2);
+        for tool in tools {
+            let name = tool.name().to_string();
+            let contract = named_contract("tenant-b", &name);
+            let error = binder.bind(&contract).await.unwrap_err();
+            assert!(error.contains("reserved"), "{name}: {error}");
+            // The platform can still register its own tool under that name.
+            registry.try_register(Arc::from(tool)).unwrap();
+            assert_eq!(registry.get(&name).unwrap().tenant_id(), None);
+        }
+        // Only the two exact names are reserved, not the whole prefix.
+        let contract = named_contract("tenant-b", "kafka_orders");
+        binder.bind(&contract).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn bind_batch_collision_preserves_previous_contract() {
         let registry = Arc::new(ToolRegistry::new());
         let binder = McpBinder::new(registry.clone());

@@ -327,7 +327,7 @@ class TestRetryDelivery:
         db.execute = AsyncMock(return_value=mock_result)
 
         svc = WebhookService(db)
-        result = await svc.retry_delivery(uuid4())
+        result = await svc.retry_delivery(uuid4(), uuid4())
         assert result is None
 
     async def test_not_failed_raises(self):
@@ -340,7 +340,7 @@ class TestRetryDelivery:
 
         svc = WebhookService(db)
         with pytest.raises(ValueError, match="only retry failed"):
-            await svc.retry_delivery(uuid4())
+            await svc.retry_delivery(uuid4(), uuid4())
 
     async def test_webhook_gone_raises(self):
         db = _mock_db()
@@ -354,7 +354,7 @@ class TestRetryDelivery:
         svc = WebhookService(db)
         svc.get_webhook = AsyncMock(return_value=None)
         with pytest.raises(ValueError, match="no longer exists"):
-            await svc.retry_delivery(uuid4())
+            await svc.retry_delivery(uuid4(), uuid4())
 
     async def test_retry_success(self):
         db = _mock_db()
@@ -370,7 +370,7 @@ class TestRetryDelivery:
         svc.get_webhook = AsyncMock(return_value=wh)
 
         with patch("src.services.webhook_service.asyncio.create_task", side_effect=_skip_delivery) as create_task:
-            result = await svc.retry_delivery(uuid4())
+            result = await svc.retry_delivery(uuid4(), uuid4())
         assert result is delivery
         assert delivery.attempt_count == 0
         create_task.assert_called_once()

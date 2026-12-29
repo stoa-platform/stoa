@@ -4,7 +4,7 @@ Allows users to create OAuth2 Service Accounts for MCP tool access.
 Each service account inherits the user's RBAC roles and tenant isolation.
 """
 
-
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -12,6 +12,8 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from ..auth.dependencies import User, get_current_user
 from ..services.keycloak_service import keycloak_service
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/service-accounts", tags=["Service Accounts"])
 
@@ -97,10 +99,11 @@ async def list_service_accounts(
     try:
         accounts = await keycloak_service.list_user_service_accounts(current_user.id)
         return accounts
-    except Exception as e:
+    except Exception:
+        logger.exception("Failed to list service accounts")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to list service accounts: {e!s}"
+            detail="Failed to list service accounts"
         )
 
 
@@ -139,10 +142,11 @@ async def create_service_account(
             client_secret=result["client_secret"],
             name=result["name"],
         )
-    except Exception as e:
+    except Exception:
+        logger.exception("Failed to create service account")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create service account: {e!s}"
+            detail="Failed to create service account"
         )
 
 
@@ -169,10 +173,11 @@ async def delete_service_account(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=str(e)
         )
-    except Exception as e:
+    except Exception:
+        logger.exception("Failed to delete service account")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete service account: {e!s}"
+            detail="Failed to delete service account"
         )
 
 
@@ -213,8 +218,9 @@ async def regenerate_secret(
         )
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
+        logger.exception("Failed to regenerate secret")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to regenerate secret: {e!s}"
+            detail="Failed to regenerate secret"
         )

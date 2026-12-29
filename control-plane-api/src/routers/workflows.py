@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import Permission, User, get_current_user, require_permission, require_tenant_access
@@ -36,8 +36,8 @@ router = APIRouter(
 async def list_templates(
     tenant_id: str,
     workflow_type: str | None = None,
-    page: int = 1,
-    page_size: int = 50,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -171,8 +171,8 @@ async def list_instances(
     tenant_id: str,
     workflow_type: str | None = None,
     status: str | None = None,
-    page: int = 1,
-    page_size: int = 50,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -262,13 +262,15 @@ async def reject_step(
 async def get_audit_trail(
     tenant_id: str,
     instance_id: UUID,
-    page: int = 1,
-    page_size: int = 50,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Get the audit trail for a workflow instance."""
     service = WorkflowService(db)
+    if not await service.get_instance(tenant_id, instance_id):
+        raise HTTPException(status_code=404, detail="Workflow instance not found")
     items, total = await service.get_audit_log(instance_id, page=page, page_size=page_size)
     return AuditListResponse(
         items=[AuditResponse.model_validate(a) for a in items],

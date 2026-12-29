@@ -362,7 +362,16 @@ class TestEndpointLlmValidation:
         doc["endpoints"][0]["llm"] = _endpoint_llm(tool_name=name)
         assert validate_uac_contract_strict(doc) == [f"endpoints[0].llm.tool_name '{name}' is reserved"]
 
-    @pytest.mark.parametrize("name", ["stoa", "stoa-custom", "stoacustom", "my_stoa_tool", "list_orders"])
+    @pytest.mark.parametrize("name", ["kafka_publish", "kafka_subscribe", "Kafka_Publish", " kafka_subscribe"])
+    def test_kafka_bridge_name_rejected(self, name: str) -> None:
+        doc = _minimal_contract()
+        doc["endpoints"][0]["llm"] = _endpoint_llm(tool_name=name)
+        assert validate_uac_contract_strict(doc) == [f"endpoints[0].llm.tool_name '{name}' is reserved"]
+
+    @pytest.mark.parametrize(
+        "name",
+        ["stoa", "stoa-custom", "stoacustom", "my_stoa_tool", "list_orders", "kafka_orders", "kafka_publish_order"],
+    )
     def test_names_outside_the_prefix_allowed(self, name: str) -> None:
         doc = _minimal_contract()
         doc["endpoints"][0]["llm"] = _endpoint_llm(tool_name=name)
@@ -375,6 +384,10 @@ class TestEndpointLlmValidation:
         names = set(re.findall(r'"(stoa_[a-z_]+)"', source))
         assert set(RESERVED_TOOL_NAMES) <= names
         assert all(is_reserved_tool_name(name) for name in names)
+        bridge = (tools.parents[1] / "kafka/bridge.rs").read_text(encoding="utf-8")
+        kafka_names = set(re.findall(r'fn name\(&self\) -> &str \{\s*"([a-z_]+)"', bridge))
+        assert kafka_names == {"kafka_publish", "kafka_subscribe"}
+        assert all(is_reserved_tool_name(name) for name in kafka_names)
 
     def test_legacy_endpoint_without_llm_still_valid(self) -> None:
         result = validate_uac_contract(_minimal_contract())

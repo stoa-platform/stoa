@@ -61,7 +61,6 @@ class TestRegisterOAuthClient:
             json={"client_name": "test"},
         )
         assert resp.status_code == 403
-        assert "tenant_id" in resp.json()["detail"].lower()
 
     def test_register_value_error_returns_400(self, client_as_tenant_admin):
         with patch(SVC_PATH) as MockSvc:

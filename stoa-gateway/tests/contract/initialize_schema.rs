@@ -18,7 +18,7 @@ use crate::common::TestApp;
 
 #[tokio::test]
 async fn initialize_reports_default_for_unknown_version() {
-    let app = TestApp::new();
+    let app = TestApp::with_mcp_auth().await;
 
     let body = json!({
         "jsonrpc": "2.0",
@@ -33,7 +33,12 @@ async fn initialize_reports_default_for_unknown_version() {
     .to_string();
 
     let (status, _headers, text) = app
-        .post_raw("/mcp/sse", &body, Some("application/json"), None)
+        .post_raw(
+            "/mcp/sse",
+            &body,
+            Some("application/json"),
+            Some(app.mcp_token()),
+        )
         .await;
     assert_eq!(status, axum::http::StatusCode::OK, "response body: {text}");
     regression_assert_default_protocol_version(&text);
@@ -50,7 +55,7 @@ fn regression_assert_default_protocol_version(body: &str) {
 
 #[tokio::test]
 async fn regression_cab_2110_experimental_entries_are_all_dicts() {
-    let app = TestApp::new();
+    let app = TestApp::with_mcp_auth().await;
 
     let body = json!({
         "jsonrpc": "2.0",
@@ -65,7 +70,12 @@ async fn regression_cab_2110_experimental_entries_are_all_dicts() {
     .to_string();
 
     let (status, _headers, text) = app
-        .post_raw("/mcp/sse", &body, Some("application/json"), None)
+        .post_raw(
+            "/mcp/sse",
+            &body,
+            Some("application/json"),
+            Some(app.mcp_token()),
+        )
         .await;
     assert_eq!(status, axum::http::StatusCode::OK);
     let parsed: Value = serde_json::from_str(&text).expect("body must parse as JSON");
@@ -97,7 +107,7 @@ async fn regression_cab_2110_experimental_entries_are_all_dicts() {
 
 #[tokio::test]
 async fn regression_cab_2110_initialize_result_shape_matches_spec() {
-    let app = TestApp::new();
+    let app = TestApp::with_mcp_auth().await;
 
     let body = json!({
         "jsonrpc": "2.0",
@@ -112,7 +122,12 @@ async fn regression_cab_2110_initialize_result_shape_matches_spec() {
     .to_string();
 
     let (_status, _headers, text) = app
-        .post_raw("/mcp/sse", &body, Some("application/json"), None)
+        .post_raw(
+            "/mcp/sse",
+            &body,
+            Some("application/json"),
+            Some(app.mcp_token()),
+        )
         .await;
     let parsed: Value = serde_json::from_str(&text).expect("body must parse as JSON");
     let result = parsed.get("result").expect("result required");

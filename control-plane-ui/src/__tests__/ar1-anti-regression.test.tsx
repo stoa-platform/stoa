@@ -45,7 +45,9 @@ describe('AR-1 anti-regression page copy', () => {
       if (url.includes('/token-binding')) {
         return Promise.resolve({ data: { label: 'Auto', description: 'Migration mode' } });
       }
-      if (url.includes('/governance/drift')) return Promise.resolve({ data: { items: [] } });
+      if (url.includes('/governance/drift')) {
+        return Promise.resolve({ data: { total_drifted: 0, entities: [] } });
+      }
       if (url.includes('/scans')) return Promise.resolve({ data: { scans: [] } });
       if (url.includes('/findings')) return Promise.resolve({ data: { findings: [] } });
       return Promise.resolve({ data: { events: [], summary: {} } });

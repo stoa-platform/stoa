@@ -1,4 +1,5 @@
 import { ErrorInfo } from 'react';
+import { config } from '../config';
 
 interface ErrorPayload {
   message: string;
@@ -9,7 +10,7 @@ interface ErrorPayload {
   extra?: Record<string, unknown>;
 }
 
-const endpoint = import.meta.env.VITE_ERROR_TRACKING_ENDPOINT as string | undefined;
+const { endpoint } = config.errorTracking;
 
 /**
  * Capture an exception and send to the configured error tracking endpoint.
@@ -26,7 +27,7 @@ export function captureException(
     message: error.message,
     stack: error.stack,
     timestamp: new Date().toISOString(),
-    url: window.location.href,
+    url: window.location.origin + window.location.pathname, // the query may hold an OAuth code
     ...context,
   };
 

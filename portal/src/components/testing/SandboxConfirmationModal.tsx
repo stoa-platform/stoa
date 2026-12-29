@@ -109,7 +109,7 @@ export function SandboxConfirmationModal({
             <p className="text-sm text-neutral-600 dark:text-neutral-400 mb-4">
               For safe testing without affecting production, consider using a non-production
               environment through the Development Portal at{' '}
-              <code className="bg-neutral-100 dark:bg-neutral-700 px-1.5 py-0.5 rounded text-xs dark:text-white">
+              <code className="bg-neutral-100 dark:bg-neutral-700 text-neutral-800 dark:text-neutral-100 px-1.5 py-0.5 rounded text-xs">
                 portal.dev.gostoa.dev
               </code>
             </p>

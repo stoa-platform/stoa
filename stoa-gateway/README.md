@@ -64,7 +64,7 @@ tests/
 
 | Feature | Crate | Purpose | Build Dep |
 |---------|-------|---------|-----------|
-| `kafka` | rdkafka | Kafka metering | cmake, libsasl2-dev |
+| `kafka` | rdkafka | Kafka metering, announced subscription revocations and suspensions | cmake, libsasl2-dev |
 | `k8s` | kube, k8s-openapi | K8s CRD watcher | None |
 
 Default features: **none** (lean community build).
@@ -108,8 +108,10 @@ All settings via `STOA_*` env vars or `config.yaml`. See `.env.example` for the 
 Key variables:
 - `STOA_KEYCLOAK_URL` / `STOA_KEYCLOAK_REALM` — Authentication
 - `STOA_CONTROL_PLANE_URL` — Control Plane API for tool sync
+- `STOA_SUBSCRIPTION_CACHE_TTL_SECS` — Longest delay before a revoked or suspended subscription or consumer key is refused (default 10, from 5 to 300). Past it, calls are refused while the control plane is unreachable. With `STOA_KAFKA_ENABLED=true` and the `kafka` feature, a revocation or suspension announced by the control plane applies at once
 - `STOA_GATEWAY_MODE` — Deployment mode (edge-mcp, sidecar, proxy, shadow)
 - `STOA_MCP_AUDIENCE` — Audience required on MCP tokens. No default; the gateway refuses to start in `prod` without it
+- `STOA_MCP_ANONYMOUS_HANDSHAKE` — Answer `initialize` and `ping` without a token (default `false`: they return 401 like every MCP method)
 - `STOA_KEYCLOAK_CLIENT_KEY_PATH` / `STOA_KEYCLOAK_CLIENT_KEY_ID` — Service identity using `private_key_jwt` (RFC 7523). Mount the key file from a Kubernetes Secret; its content is never logged
 - `STOA_SERVICE_TOKEN_MAX_TTL_SECS` — Upper bound on the cached service-token lifetime (default 300)
 
@@ -147,6 +149,24 @@ volume and give each gateway process its own snapshot file. The gateway saves
 contract changes atomically and restores bindings before listening. A missing
 file starts with an empty registry. An unreadable or invalid snapshot prevents
 startup.
+
+### Concurrent contract updates
+
+Each contract has a strong entity tag that changes with every write. The `ETag`
+header of `GET /admin/contracts/:key` and of a successful `POST /admin/contracts`
+carries it. Send it back to avoid overwriting a change you have not seen.
+
+| Request header | Effect |
+| --- | --- |
+| `If-None-Match: *` | `POST` creates the contract and never replaces one. |
+| `If-Match: "<tag>"` | `POST` or `DELETE` applies only while the contract still has this tag. |
+
+On `POST`, the conditions apply to the contract in the body. When one does not
+hold, the gateway answers `412 Precondition Failed` and changes nothing. Read the
+contract again before retrying. A write without these headers is unconditional.
+
+A tag is valid for one gateway process. Another replica or a restarted gateway
+refuses it, so send the read and the write to the same replica.
 
 ### Per-consumer REST quotas
 

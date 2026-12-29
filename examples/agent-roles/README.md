@@ -12,11 +12,25 @@
 ## Prerequisites
 
 - Docker Engine + Docker Compose v2
-- `openssl` and `python3` with the `cryptography` package installed on the host
+- `openssl` and `python3` on the host
+- The `cryptography` Python package on the host, for the base scenario only
 
 ## Run it
 
-From the repository root, prepare the images and run the base scenario.
+From the repository root, run the preview.
+
+```bash
+unset STOA_POC_DECISIONS_EXPORT_DIR
+make demo
+```
+
+It builds the images, delegates a token capped at `50 EUR` for `C-1042`, and
+shows one accepted refund and three refused calls. The first build compiles the
+gateway and can take 15 minutes or more. The script removes its containers,
+volumes, and images on exit.
+
+The base scenario also checks the parent agent's own `500 EUR` cap and keeps the
+images for later runs.
 
 ```bash
 cd examples/agent-roles
@@ -25,9 +39,10 @@ unset STOA_POC_DECISIONS_EXPORT_DIR
 ./scripts/run_demo.sh
 ```
 
-The `make demo` target requires caller-visible `decision_id` values and a
-gateway-written `decisions.ndjson` journal. Both are unavailable with the
-current gateway.
+Both scenarios check the HTTP and JSON-RPC results and the simulated backend's
+counters. The current gateway returns no `decision_id` and writes no
+`decisions.ndjson` journal for these calls. If `STOA_POC_DECISIONS_EXPORT_DIR`
+is set, both scenarios also require that journal and fail.
 
 ## Known limits (Preview)
 

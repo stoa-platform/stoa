@@ -27,6 +27,9 @@ DEFAULT_ROLES_MATRIX: dict[str, list[str]] = {
     "billing-admins": ["billing:read", "billing:write", "billing:admin"],
 }
 
+# Roles a client can carry: the ones this matrix grants, never a platform role such as cpi-admin
+ALLOWED_PRODUCT_ROLES = {role for roles in DEFAULT_ROLES_MATRIX.values() for role in roles}
+
 # Allowed grant types for DCR validation
 ALLOWED_GRANT_TYPES = {"client_credentials", "authorization_code", "refresh_token"}
 
@@ -136,7 +139,7 @@ class IdentityGovernanceService:
     ) -> OAuthClient:
         """Register a new OAuth client via DCR with SCIM-derived roles.
 
-        1. Validates metadata
+        1. Validates metadata and product roles
         2. Creates Keycloak client with protocol mappers
         3. Stores record in DB
         4. Records audit event
@@ -147,6 +150,10 @@ class IdentityGovernanceService:
             raise ValueError(f"Invalid oauth_metadata: {'; '.join(errors)}")
 
         roles = product_roles or []
+        unknown_roles = set(roles) - ALLOWED_PRODUCT_ROLES
+        if unknown_roles:
+            raise ValueError(f"Invalid product_roles: {', '.join(sorted(unknown_roles))}")
+
         client_id_str = str(uuid4())
         kc_client_id = f"{tenant_id}-{client_name}"
 

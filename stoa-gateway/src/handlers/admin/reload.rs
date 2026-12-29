@@ -459,7 +459,7 @@ mod tests {
         (mock_server, state)
     }
 
-    const CONTRACT_PREFIX: &str = "/apis/demo/catalog";
+    const CONTRACT_PREFIX: &str = "/apis/demo/catalog/tx";
     const CONTRACT_KEY: Option<&str> = Some("demo:catalog");
 
     fn seed(state: &AppState, id: &str, prefix: &str, key: Option<&str>) {
@@ -479,6 +479,22 @@ mod tests {
         assert!(registry.get("cp-1").is_some());
         let served = registry.find_by_path("/apis/demo/catalog/tx").unwrap();
         assert_eq!(served.contract_key.as_deref(), CONTRACT_KEY);
+    }
+
+    #[tokio::test]
+    async fn regression_reload_applies_declared_paths() {
+        let mut listed = route_json("listed", "/apis/listed", None);
+        listed["declared_paths"] = serde_json::json!(["/items"]);
+        let mut unlisted = route_json("unlisted", "/apis/unlisted", None);
+        unlisted["declared_paths"] = serde_json::Value::Null;
+        let (_cp, state) = stub_cp(vec![listed, unlisted], None).await;
+
+        assert_eq!(reload_routes_from_cp(&state).await.unwrap(), 2);
+
+        let served = |path: &str| state.route_registry.find_by_path(path).is_some();
+        assert!(served("/apis/listed/items"));
+        assert!(!served("/apis/listed/admin"));
+        assert!(served("/apis/unlisted/admin"));
     }
 
     #[tokio::test]

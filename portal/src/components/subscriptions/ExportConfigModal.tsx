@@ -18,7 +18,9 @@ import {
   Terminal,
   ExternalLink,
 } from 'lucide-react';
+import { config as portalConfig } from '../../config';
 import type { MCPSubscription } from '../../types';
+import { isSafeForCredentials, UNSAFE_EXPORT_MESSAGE } from '../../utils/credentialUrl';
 
 interface ExportConfigModalProps {
   subscription: MCPSubscription;
@@ -29,7 +31,6 @@ interface ExportConfigModalProps {
 // STOA logo URL for Claude Desktop display
 const STOA_LOGO_URL =
   'https://raw.githubusercontent.com/stoa-platform/stoa/main/docs/assets/logo.svg';
-const MCP_GATEWAY_URL = 'https://mcp.gostoa.dev';
 
 export function ExportConfigModal({ subscription, isOpen, onClose }: ExportConfigModalProps) {
   const [clientId, setClientId] = useState('');
@@ -45,15 +46,17 @@ export function ExportConfigModal({ subscription, isOpen, onClose }: ExportConfi
 
   const serverName = `stoa-${toolSlug}`;
 
+  const canExport = isSafeForCredentials(portalConfig.mcp.baseUrl);
+
   // Build MCP config using OAuth2 client credentials
   const buildConfig = () => {
-    if (clientId.trim() && clientSecret.trim()) {
+    if (canExport && clientId.trim() && clientSecret.trim()) {
       const bytes = new TextEncoder().encode(`${clientId}:${clientSecret}`);
       const encoded = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(''));
       return {
         mcpServers: {
           [serverName]: {
-            url: `${MCP_GATEWAY_URL}/mcp/sse`,
+            url: `${portalConfig.mcp.baseUrl}/mcp/sse`,
             transport: 'sse',
             headers: {
               Authorization: `Basic ${encoded}`,
@@ -288,6 +291,12 @@ export function ExportConfigModal({ subscription, isOpen, onClose }: ExportConfi
               </div>
             )}
           </div>
+
+          {!canExport && (
+            <p role="alert" className="px-6 pb-4 text-sm text-red-700 dark:text-red-400">
+              {UNSAFE_EXPORT_MESSAGE}
+            </p>
+          )}
 
           {copyFailed && (
             <p role="alert" className="px-6 pb-4 text-sm text-red-700 dark:text-red-400">

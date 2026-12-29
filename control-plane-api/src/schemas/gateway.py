@@ -7,7 +7,9 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from src.services.gateway_topology import endpoint_value, normalize_gateway_topology
+from src.config import is_valid_http_url
+from src.schemas.http_url import optional_http_url, required_http_url
+from src.services.gateway_topology import build_endpoints, endpoint_value, normalize_gateway_topology
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +215,14 @@ def merge_xds(
     return {**(data or {}), "xds_sync": state.model_dump(mode="json")}
 
 
+def http_endpoints(endpoints: dict | None) -> dict | None:
+    """Refuse a URL that is not http(s). A response takes its ui_url from here when the gateway has none."""
+    for name, url in build_endpoints(endpoints=endpoints).items():
+        if not is_valid_http_url(url):
+            raise ValueError(f"{name} must be an http or https URL")
+    return endpoints
+
+
 class GatewayInstanceCreate(BaseModel):
     """Schema for creating a new gateway instance."""
 
@@ -241,6 +251,10 @@ class GatewayInstanceCreate(BaseModel):
     capabilities: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
 
+    _check_base_url = field_validator("base_url")(required_http_url)
+    _check_urls = field_validator("target_gateway_url", "public_url", "ui_url")(optional_http_url)
+    _check_endpoints = field_validator("endpoints")(http_endpoints)
+
 
 class GatewayInstanceUpdate(BaseModel):
     """Schema for updating a gateway instance."""
@@ -261,6 +275,10 @@ class GatewayInstanceUpdate(BaseModel):
     protected: bool | None = Field(None, description="Toggle deletion protection")
     enabled: bool | None = Field(None, description="Enable/disable gateway for deployments")
     visibility: dict | None = Field(None, description="Restrict visibility to specific tenants (null = all)")
+
+    _check_base_url = field_validator("base_url")(required_http_url)
+    _check_urls = field_validator("target_gateway_url", "public_url", "ui_url")(optional_http_url)
+    _check_endpoints = field_validator("endpoints")(http_endpoints)
 
 
 class GatewayVisibility(BaseModel):

@@ -113,6 +113,7 @@ async fn test_proxy_timeout() {
         name: "timeout-api".to_string(),
         tenant_id: "acme".to_string(),
         path_prefix: "/apis/timeout".to_string(),
+        declared_paths: None,
         // 192.0.2.1 = TEST-NET-1 (RFC 5737) — non-routable, not SSRF-blocked
         backend_url: "http://192.0.2.1:9999".to_string(),
         methods: vec![],
@@ -135,13 +136,20 @@ async fn test_proxy_timeout() {
         .body(Body::empty())
         .expect("valid request");
 
+    let started = std::time::Instant::now();
     let response = router.oneshot(request).await.expect("should not panic");
+    let elapsed = started.elapsed();
     // Connection timeout → 504 Gateway Timeout or 502 Bad Gateway
     assert!(
         response.status() == StatusCode::GATEWAY_TIMEOUT
             || response.status() == StatusCode::BAD_GATEWAY,
         "Expected 504/502, got {}",
         response.status()
+    );
+    // One 5 s connect timeout and no retry, whichever HTTP client is compiled in.
+    assert!(
+        elapsed < std::time::Duration::from_secs(10),
+        "Connect timeout not enforced: took {elapsed:?}"
     );
 }
 
@@ -158,6 +166,7 @@ async fn test_deactivated_route_returns_503() {
         name: "inactive-api".to_string(),
         tenant_id: "acme".to_string(),
         path_prefix: "/apis/inactive".to_string(),
+        declared_paths: None,
         backend_url: "http://192.0.2.1:19999".to_string(),
         methods: vec![],
         spec_hash: "abc".to_string(),

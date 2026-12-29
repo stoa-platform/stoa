@@ -176,6 +176,8 @@ async fn serve(config: Config, http_addr: SocketAddr) -> GatewayResult {
 
     // Initialize Kafka CNS event bridge (CAB-1178: push Kafka events to SSE clients)
     init_kafka_cns_consumer(&config, &state);
+    #[cfg(feature = "kafka")]
+    stoa_gateway::events::revocation::start_revocation_consumer(&state);
 
     // Initialize K8s CRD watcher (Phase 7: CAB-1105)
     init_k8s_watcher(&config, &state).await;

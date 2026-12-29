@@ -78,6 +78,9 @@ Database upgrade/downgrade verification is a separate prerequisite for live roll
 | `stoaGateway.keycloakUrl` | `http://keycloak:8080` | OIDC provider |
 | `stoaGateway.mode` | `edge-mcp` | Gateway mode (edge-mcp, sidecar, proxy, shadow) |
 | `stoaGateway.autoRegister` | `true` | Register with control plane on startup |
+| `stoaGateway.auditSpool.size` | `128Mi` | Volume size of the audit queue; must exceed `STOA_AUDIT_SPOOL_CAPACITY_BYTES` (64 MiB) |
+| `stoaGateway.auditSpool.persistence.enabled` | `false` | `false` keeps unsent audit events in an `emptyDir`, lost with the pod. `true` gives each pod a persistent volume and renders a StatefulSet instead of the Deployment |
+| `stoaGateway.auditSpool.persistence.storageClassName` | `""` | Storage class of these volumes; empty uses the cluster default |
 | `stoaGateway.ingress.enabled` | `true` | Create Ingress resource |
 | `stoaGateway.ingress.host` | `mcp.<YOUR_DOMAIN>` | Ingress hostname |
 | `stoaGateway.serviceMonitor.enabled` | `true` | Create Prometheus ServiceMonitor |

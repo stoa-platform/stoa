@@ -122,7 +122,7 @@ export function Consumers() {
     }
 
     return result;
-  }, [consumers, debouncedSearch, statusFilter, certFilter, activeTenant]);
+  }, [consumers, debouncedSearch, statusFilter, certFilter]);
 
   // Pagination
   const paginatedConsumers = useMemo(() => {

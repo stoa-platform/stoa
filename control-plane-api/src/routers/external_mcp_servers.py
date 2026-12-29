@@ -408,7 +408,7 @@ async def test_connection(
             logger.warning("Vault unavailable — testing connection without credentials: %s", type(e).__name__)
 
     # Test connection
-    mcp_client = get_mcp_client_service()
+    mcp_client = get_mcp_client_service(public_only=server.tenant_id is not None)
     result = await mcp_client.test_connection(
         base_url=server.base_url,
         transport=server.transport.value,
@@ -463,7 +463,7 @@ async def sync_tools(
 
     # Discover tools — platform servers use configured gateway URL instead of sentinel
     sync_url = settings.MCP_GATEWAY_URL if server.is_platform else server.base_url
-    mcp_client = get_mcp_client_service()
+    mcp_client = get_mcp_client_service(public_only=server.tenant_id is not None)
     try:
         discovered_tools = await mcp_client.list_tools(
             base_url=sync_url,

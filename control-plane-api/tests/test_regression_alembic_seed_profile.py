@@ -58,9 +58,9 @@ def test_regression_alembic_seed_profile(
 SEEDED_TABLES = ("api_catalog", "gateway_instances", "plans", "gateway_deployments", "api_gateway_assignments")
 
 
-def _alembic_upgrade(url: str, profile: str, revision: str = "head") -> None:
+def _alembic_upgrade(url: str, profile: str, revision: str = "head", command: str = "upgrade") -> None:
     subprocess.run(  # noqa: S603 - Fixed command.
-        [sys.executable, "-m", "alembic", "upgrade", revision],
+        [sys.executable, "-m", "alembic", command, revision],
         cwd=Path(__file__).resolve().parents[1],
         env=os.environ | {"DATABASE_URL": url, "STOA_DB_SEED_PROFILE": profile},
         check=True,
@@ -129,4 +129,55 @@ async def test_regression_none_profile_keeps_existing_rows(empty_database: str) 
         rows = await _count_rows(connection)
         assert (rows["api_catalog"], rows["gateway_instances"]) == (1, 1)
         assert await connection.scalar(text("SELECT base_url FROM gateway_instances")) == "https://kong.gostoa.dev"
+    await engine.dispose()
+
+
+@pytest.mark.integration
+async def test_regression_079_downgrade_keeps_the_gateways_in_use(empty_database: str) -> None:
+    """A rollback removes the untouched seeds only, and never writes a documentation address."""
+    _alembic_upgrade(empty_database, "none", "078_create_signed_certificates")
+    engine = create_async_engine(empty_database)
+    insert = text(
+        "INSERT INTO gateway_instances (id, name, display_name, gateway_type, environment, base_url) "
+        "VALUES (gen_random_uuid(), :name, :name, 'kong', 'production', :url)"
+    )
+    async with engine.begin() as connection:
+        await connection.execute(insert, {"name": "kong-vps", "url": "http://kong.internal.test:8001"})
+        # The upgrade skips this name: the row belongs to the user.
+        await connection.execute(insert, {"name": "link-kong", "url": "http://link.internal.test:9200"})
+    _alembic_upgrade(empty_database, "full", "079_update_gateway_dns_urls")
+
+    async with engine.begin() as connection:
+        await connection.execute(
+            text("UPDATE gateway_instances SET base_url = 'https://edited.test' WHERE name = 'kong-vps'")
+        )
+        # An agent reported its health, and an API is deployed on another seeded gateway.
+        await connection.execute(
+            text("UPDATE gateway_instances SET last_health_check = NOW() WHERE name = 'connect-kong'")
+        )
+        await connection.execute(
+            text(
+                "WITH api AS (INSERT INTO api_catalog (id, tenant_id, api_id, metadata) "
+                "VALUES (gen_random_uuid(), 'acme', 'orders', '{}') RETURNING id) "
+                "INSERT INTO gateway_deployments (id, api_catalog_id, gateway_instance_id, desired_state, desired_at) "
+                "SELECT gen_random_uuid(), api.id, gw.id, '{}', NOW() FROM api, gateway_instances gw "
+                "WHERE gw.name = 'connect-gravitee'"
+            )
+        )
+    _alembic_upgrade(empty_database, "full", "078_create_signed_certificates", command="downgrade")
+
+    async with engine.connect() as connection:
+        rows = await connection.execute(text("SELECT name, base_url FROM gateway_instances"))
+        assert dict(rows.tuples().all()) == {
+            "kong-vps": "https://edited.test",
+            "link-kong": "http://link.internal.test:9200",
+            "connect-kong": "https://connect-kong.gostoa.dev",
+            "connect-gravitee": "https://connect-gravitee.gostoa.dev",
+        }
+        assert await connection.scalar(text("SELECT count(*) FROM gateway_deployments")) == 1
+
+    # The migration can run again.
+    _alembic_upgrade(empty_database, "full", "079_update_gateway_dns_urls")
+    async with engine.connect() as connection:
+        assert await connection.scalar(text("SELECT count(*) FROM gateway_instances")) == 7
     await engine.dispose()

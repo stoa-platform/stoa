@@ -2,9 +2,9 @@
 
 Uses Fernet (AES-128-CBC with HMAC-SHA256) for symmetric encryption at-rest.
 Key comes from BACKEND_ENCRYPTION_KEY; outside production a fixed dev key is used.
-In production a missing key, or the public dev key set explicitly, is logged;
-with BACKEND_ENCRYPTION_KEY_REQUIRED=true it stops startup instead, and a
-malformed key is refused at startup too (see ensure_backend_encryption_key).
+Production refuses to start when the key is missing, malformed, or the public
+dev key set explicitly (see ensure_backend_encryption_key). With
+BACKEND_ENCRYPTION_KEY_REQUIRED=false it logs an error and uses the dev key.
 """
 
 import base64
@@ -35,9 +35,7 @@ class BackendEncryptionKeyMissingError(RuntimeError):
     """Production runs without a private BACKEND_ENCRYPTION_KEY while the key is required."""
 
     def __init__(self) -> None:
-        super().__init__(
-            "BACKEND_ENCRYPTION_KEY is required in production (BACKEND_ENCRYPTION_KEY_REQUIRED=true); refusing to start"
-        )
+        super().__init__("BACKEND_ENCRYPTION_KEY must be set to a private Fernet key in production; refusing to start")
 
 
 class BackendEncryptionKeyInvalidError(RuntimeError):
@@ -72,10 +70,9 @@ def ensure_backend_encryption_key() -> None:
     """Startup check for the backend encryption key.
 
     Production without a private key (unset, or the public dev key) always
-    logs an error. It raises only when BACKEND_ENCRYPTION_KEY_REQUIRED is
-    true, so the default keeps today's behaviour (a deployment without the
-    secret can still read what it stored). When required, a key that is set
-    must also be a valid Fernet key.
+    logs an error, and refuses to start. A key that is set must also be a
+    valid Fernet key. With BACKEND_ENCRYPTION_KEY_REQUIRED=false it starts
+    anyway, so a deployment can still read what it stored with the dev key.
     """
     if _key_missing_in_production():
         logger.error(_MISSING_KEY_MESSAGE)
@@ -96,10 +93,10 @@ def _get_fernet() -> Fernet:
     if _fernet is None:
         key = settings.BACKEND_ENCRYPTION_KEY
         if _key_missing_in_production():
-            # The dev key is public (it is in this repository). Refused only
-            # when BACKEND_ENCRYPTION_KEY_REQUIRED is set: otherwise a
-            # deployment without the secret would lose access to what it
-            # already stored. Set BACKEND_ENCRYPTION_KEY from Vault.
+            # The dev key is public (it is in this repository). Used only
+            # when BACKEND_ENCRYPTION_KEY_REQUIRED is false, so a deployment
+            # can still read what it stored with it. Set
+            # BACKEND_ENCRYPTION_KEY from Vault.
             if settings.BACKEND_ENCRYPTION_KEY_REQUIRED:
                 raise BackendEncryptionKeyMissingError()
             logger.error(_MISSING_KEY_MESSAGE)

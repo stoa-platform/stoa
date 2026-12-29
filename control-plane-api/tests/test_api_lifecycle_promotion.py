@@ -276,6 +276,7 @@ def _gateway(
     tenant_id: str | None = None,
     environment: str = "dev",
     name: str = "stoa-dev",
+    status: str = "online",
 ) -> GatewayTarget:
     return GatewayTarget(
         id=gateway_id or uuid4(),
@@ -286,6 +287,7 @@ def _gateway(
         tenant_id=tenant_id,
         enabled=True,
         public_url=f"https://gateway.{environment}.example",
+        status=status,
     )
 
 

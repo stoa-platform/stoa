@@ -73,7 +73,7 @@ async def create_policy(
 @router.get("", response_model=list[GatewayPolicyResponse])
 async def list_policies(
     tenant_id: str | None = Query(None, description="Filter by tenant"),
-    policy_type: str | None = Query(None, description="Filter by type"),
+    policy_type: PolicyType | None = Query(None, description="Filter by type"),
     environment: str | None = Query(None, description="Filter by environment"),
     db: AsyncSession = Depends(get_db),
     user=Depends(require_role(["cpi-admin", "tenant-admin"])),
@@ -83,8 +83,7 @@ async def list_policies(
     if tenant is not None:
         tenant_id = tenant
     repo = GatewayPolicyRepository(db)
-    pt = PolicyType(policy_type) if policy_type else None
-    policies = await repo.list_all(tenant_id=tenant_id, policy_type=pt, environment=environment)
+    policies = await repo.list_all(tenant_id=tenant_id, policy_type=policy_type, environment=environment)
     return [_to_response(p) for p in policies if tenant is None or p.tenant_id == tenant]
 
 

@@ -4,6 +4,8 @@ import { useGatewayPlatformInfo } from '../hooks/useGatewayStatus';
 import { useGatewayHealthSummary, useGatewayInstances } from '../hooks/usePlatformMetrics';
 import { config } from '../config';
 import { observabilityPath, logsPath } from '../utils/navigation';
+import { canUseExpertMode, isScreenEnabled } from '../advancedScreens';
+import { useAuth } from '../contexts/AuthContext';
 import { SubNav } from '../components/SubNav';
 import { gatewayTabs } from '../components/subNavGroups';
 import { SloMetricTile } from '../components/gateway/SloMetricTile';
@@ -57,10 +59,14 @@ function isStoa(type: string): boolean {
 // with PlatformMetricsDashboard recording rules.
 function sloQueriesForGateway(job: string) {
   const j = job.replace(/"/g, '\\"');
+  // Traffic without any 5xx is a real 0. No traffic at all has no value, never 100% availability.
+  const errors = (window: string) =>
+    `sum(rate(stoa_http_requests_total{job="${j}",status=~"5.."}[${window}]))`;
+  const total = (window: string) => `sum(rate(stoa_http_requests_total{job="${j}"}[${window}]))`;
   return {
-    availability: `(1 - (sum(rate(stoa_http_requests_total{job="${j}",status=~"5.."}[1h])) or vector(0)) / (sum(rate(stoa_http_requests_total{job="${j}"}[1h])) or vector(1))) * 100`,
+    availability: `(1 - (${errors('1h')} or vector(0)) / ${total('1h')}) * 100`,
     p95Latency: `histogram_quantile(0.95, sum(rate(stoa_http_request_duration_seconds_bucket{job="${j}"}[5m])) by (le)) * 1000`,
-    errorRate: `sum(rate(stoa_http_requests_total{job="${j}",status=~"5.."}[5m])) / sum(rate(stoa_http_requests_total{job="${j}"}[5m])) * 100`,
+    errorRate: `(${errors('5m')} or vector(0)) / ${total('5m')} * 100`,
   } as const;
 }
 
@@ -305,6 +311,7 @@ function HealthBadge({ status }: { status: string }) {
 
 export default function GatewayStatus() {
   const navigate = useNavigate();
+  const expertMode = canUseExpertMode(useAuth().hasRole);
   const platform = useGatewayPlatformInfo();
   const healthSummary = useGatewayHealthSummary();
   const gatewayInstances = useGatewayInstances();
@@ -514,22 +521,26 @@ export default function GatewayStatus() {
               className="flex items-center w-full p-2 rounded-md hover:bg-neutral-50 dark:hover:bg-neutral-700 text-sm text-neutral-700 dark:text-neutral-300 text-left"
             >
               <BarChart3 className="w-4 h-4 mr-2 text-orange-500" />
-              Grafana Dashboards
+              Gateway metrics
             </button>
-            <button
-              onClick={() => navigate(observabilityPath(config.services.prometheus.url))}
-              className="flex items-center w-full p-2 rounded-md hover:bg-neutral-50 dark:hover:bg-neutral-700 text-sm text-neutral-700 dark:text-neutral-300 text-left"
-            >
-              <Search className="w-4 h-4 mr-2 text-red-500" />
-              Prometheus
-            </button>
-            <button
-              onClick={() => navigate(logsPath())}
-              className="flex items-center w-full p-2 rounded-md hover:bg-neutral-50 dark:hover:bg-neutral-700 text-sm text-neutral-700 dark:text-neutral-300 text-left"
-            >
-              <Activity className="w-4 h-4 mr-2 text-green-500" />
-              Logs Explorer
-            </button>
+            {expertMode && isScreenEnabled('/observability/grafana') && (
+              <button
+                onClick={() => navigate(observabilityPath(config.services.prometheus.url))}
+                className="flex items-center w-full p-2 rounded-md hover:bg-neutral-50 dark:hover:bg-neutral-700 text-sm text-neutral-700 dark:text-neutral-300 text-left"
+              >
+                <Search className="w-4 h-4 mr-2 text-red-500" />
+                Prometheus
+              </button>
+            )}
+            {isScreenEnabled('/logs') && (
+              <button
+                onClick={() => navigate(logsPath())}
+                className="flex items-center w-full p-2 rounded-md hover:bg-neutral-50 dark:hover:bg-neutral-700 text-sm text-neutral-700 dark:text-neutral-300 text-left"
+              >
+                <Activity className="w-4 h-4 mr-2 text-green-500" />
+                Logs Explorer
+              </button>
+            )}
           </div>
         </div>
 
@@ -577,44 +588,50 @@ export default function GatewayStatus() {
               </p>
             </div>
           ) : null}
-          <button
-            onClick={() => navigate(observabilityPath(`${config.services.prometheus.url}/alerts`))}
-            className="mt-3 inline-flex items-center text-xs text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300"
-          >
-            View Alerts
-          </button>
+          {expertMode && isScreenEnabled('/observability/grafana') && (
+            <button
+              onClick={() =>
+                navigate(observabilityPath(`${config.services.prometheus.url}/alerts`))
+              }
+              className="mt-3 inline-flex items-center text-xs text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300"
+            >
+              View Alerts
+            </button>
+          )}
         </div>
       </div>
 
       {/* Gateway Arena */}
-      <div className="bg-white dark:bg-neutral-800 rounded-lg border border-neutral-200 dark:border-neutral-700 shadow-sm p-5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center">
-            <div className="p-2 bg-purple-50 dark:bg-purple-900/30 rounded-lg">
-              <Gauge className="w-5 h-5 text-purple-600 dark:text-purple-400" />
+      {expertMode && isScreenEnabled('/observability/benchmarks') && (
+        <div className="bg-white dark:bg-neutral-800 rounded-lg border border-neutral-200 dark:border-neutral-700 shadow-sm p-5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center">
+              <div className="p-2 bg-purple-50 dark:bg-purple-900/30 rounded-lg">
+                <Gauge className="w-5 h-5 text-purple-600 dark:text-purple-400" />
+              </div>
+              <div className="ml-3">
+                <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                  Gateway Arena
+                </h3>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                  Continuous benchmark leaderboard — STOA vs Kong vs Gravitee
+                </p>
+              </div>
             </div>
-            <div className="ml-3">
-              <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
-                Gateway Arena
-              </h3>
-              <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                Continuous benchmark leaderboard — STOA vs Kong vs Gravitee
-              </p>
-            </div>
+            <button
+              onClick={() =>
+                navigate(
+                  `/observability/benchmarks?url=${encodeURIComponent(config.services.grafana.arenaDashboardUrl)}`
+                )
+              }
+              className="inline-flex items-center gap-2 px-3 py-2 text-sm font-medium text-white bg-purple-600 rounded-lg hover:bg-purple-700 transition-colors"
+            >
+              <BarChart3 className="w-4 h-4" />
+              View Benchmarks
+            </button>
           </div>
-          <button
-            onClick={() =>
-              navigate(
-                `/observability/benchmarks?url=${encodeURIComponent(config.services.grafana.arenaDashboardUrl)}`
-              )
-            }
-            className="inline-flex items-center gap-2 px-3 py-2 text-sm font-medium text-white bg-purple-600 rounded-lg hover:bg-purple-700 transition-colors"
-          >
-            <BarChart3 className="w-4 h-4" />
-            View Benchmarks
-          </button>
         </div>
-      </div>
+      )}
 
       {/* Info Banner */}
       <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4">

@@ -1,0 +1,107 @@
+# Copyright 2026 STOA Platform Authors
+# SPDX-License-Identifier: Apache-2.0
+
+name: "\U0001F6E0 Community Engineering"
+description: Scope a larger piece of work that a contributor can own from design to merge
+title: "[Community] "
+labels: ["community", "help wanted"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For work beyond a good first issue. Someone new to the component should be able to judge the scope.
+        This issue is public. Report vulnerabilities through [SECURITY.md](https://github.com/stoa-platform/stoa/blob/main/SECURITY.md) instead.
+
+  - type: dropdown
+    id: level
+    attributes:
+      label: Level
+      description: A maintainer adds the matching difficulty label during triage.
+      options:
+        - intermediate (some familiarity with the component)
+        - advanced (deep knowledge of the component)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - control-plane-api (FastAPI backend)
+        - control-plane-ui (Console UI)
+        - portal (Developer Portal)
+        - stoa-gateway (STOA Gateway)
+        - stoa-go (stoactl and stoa-connect)
+        - helm (Charts / Kubernetes)
+        - docs (Documentation)
+        - platform-wide
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it matters
+      description: Who benefits, and what they cannot do today.
+    validations:
+      required: true
+
+  - type: textarea
+    id: skills
+    attributes:
+      label: Skills needed
+      placeholder: "Rust and async I/O; basic Prometheus knowledge"
+    validations:
+      required: true
+
+  - type: textarea
+    id: pointers
+    attributes:
+      label: Files and code pointers
+      description: Paths, functions, existing tests and documentation to read first.
+      placeholder: "- `stoa-gateway/src/...`: current behavior"
+    validations:
+      required: true
+
+  - type: textarea
+    id: success
+    attributes:
+      label: Success criteria
+      description: Verifiable results, including the tests that must pass.
+      placeholder: "- [ ] ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: freedom
+    attributes:
+      label: Design freedom
+      description: What the contributor decides, and what is fixed (API contracts, compatibility, dependencies).
+    validations:
+      required: true
+
+  - type: input
+    id: effort
+    attributes:
+      label: Estimated effort
+      placeholder: "2 to 4 days"
+    validations:
+      required: true
+
+  - type: input
+    id: reviewer
+    attributes:
+      label: Reviewer
+      description: GitHub username of the maintainer who answers questions and reviews the pull request. Leave empty if unknown.
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched open and closed issues and pull requests, and this work is not already covered
+          required: true
+        - label: This issue contains no secrets, personal or customer data, private links, internal identifiers, or undisclosed vulnerability details
+          required: true

@@ -283,9 +283,10 @@ func (c *Client) DeletePlan(id string) error {
 
 // ---- Webhook Methods (CAB-2053) ----
 
-// ListWebhooks fetches all webhooks for the current tenant
+// ListWebhooks fetches all webhooks for the current tenant. Unlike the other
+// resources, the API serves the webhooks without the /v1 prefix.
 func (c *Client) ListWebhooks() (*types.WebhookListResponse, error) {
-	resp, err := c.do("GET", fmt.Sprintf("/v1/tenants/%s/webhooks", c.tenant), nil)
+	resp, err := c.do("GET", fmt.Sprintf("/tenants/%s/webhooks", c.tenant), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +307,7 @@ func (c *Client) ListWebhooks() (*types.WebhookListResponse, error) {
 
 // GetWebhook fetches a single webhook by ID
 func (c *Client) GetWebhook(id string) (*types.Webhook, error) {
-	resp, err := c.do("GET", fmt.Sprintf("/v1/tenants/%s/webhooks/%s", c.tenant, id), nil)
+	resp, err := c.do("GET", fmt.Sprintf("/tenants/%s/webhooks/%s", c.tenant, id), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +332,7 @@ func (c *Client) GetWebhook(id string) (*types.Webhook, error) {
 
 // DeleteWebhook deletes a webhook by ID
 func (c *Client) DeleteWebhook(id string) error {
-	resp, err := c.do("DELETE", fmt.Sprintf("/v1/tenants/%s/webhooks/%s", c.tenant, id), nil)
+	resp, err := c.do("DELETE", fmt.Sprintf("/tenants/%s/webhooks/%s", c.tenant, id), nil)
 	if err != nil {
 		return err
 	}

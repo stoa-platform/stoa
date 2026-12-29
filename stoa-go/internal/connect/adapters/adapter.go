@@ -44,6 +44,13 @@ type Route struct {
 	Activated    bool            `json:"activated"`
 	Removing     bool            `json:"-"`                    // explicit CP deletion tombstone, distinct from an inactive route
 	Generation   int             `json:"generation,omitempty"` // CAB-1950: desired_generation from CP
+
+	// RequireAuth is absent from the events: only an explicit false allows
+	// anonymous requests.
+	RequireAuth *bool `json:"require_auth,omitempty"`
+
+	// GatewayInstanceID is the gateway that the deployment targets.
+	GatewayInstanceID string `json:"gateway_instance_id,omitempty"`
 }
 
 // Credential represents a consumer credential fetched from Vault for injection.

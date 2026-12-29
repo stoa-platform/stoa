@@ -1,4 +1,5 @@
 import { memo } from 'react';
+import { useTranslation } from 'react-i18next';
 import { usePrometheusQuery, scalarValue } from '../../hooks/usePrometheus';
 
 /**
@@ -19,6 +20,7 @@ export const SloMetricTile = memo(function SloMetricTile({
   digits?: number;
   testId: string;
 }) {
+  const { t } = useTranslation();
   const { data, loading, error } = usePrometheusQuery(query);
   const value = scalarValue(data);
   return (
@@ -26,12 +28,13 @@ export const SloMetricTile = memo(function SloMetricTile({
       <p className="text-xs text-neutral-500 dark:text-neutral-400">{label}</p>
       {loading ? (
         <div className="animate-pulse mt-1 h-7 w-20 rounded bg-neutral-100 dark:bg-neutral-700" />
-      ) : error ? (
-        <p className="mt-1 text-sm text-red-600 dark:text-red-400" title={error}>
-          Unavailable
-        </p>
-      ) : value === null ? (
-        <p className="mt-1 text-sm text-muted">—</p>
+      ) : error || value === null ? (
+        <div>
+          <p className="mt-1 text-xl font-semibold text-neutral-900 dark:text-white">—</p>
+          <p className="text-xs text-muted" title={error ?? undefined}>
+            {t('common.unavailable')}
+          </p>
+        </div>
       ) : (
         <p className="mt-1 text-xl font-semibold text-neutral-900 dark:text-white">
           {value.toFixed(digits)}

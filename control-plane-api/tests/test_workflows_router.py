@@ -689,6 +689,7 @@ class TestGetAuditTrail:
         instance_id = uuid4()
 
         with patch(WF_SVC_PATH) as MockSvc:
+            MockSvc.return_value.get_instance = AsyncMock()
             MockSvc.return_value.get_audit_log = AsyncMock(return_value=([], 0))
             resp = client_as_tenant_admin.get(f"{BASE_URL}/audit/{instance_id}")
 
@@ -703,6 +704,7 @@ class TestGetAuditTrail:
         a2 = _make_audit_entry(instance_id=instance_id, event_type="step_rejected")
 
         with patch(WF_SVC_PATH) as MockSvc:
+            MockSvc.return_value.get_instance = AsyncMock()
             MockSvc.return_value.get_audit_log = AsyncMock(return_value=([a1, a2], 2))
 
             with patch("src.routers.workflows.AuditResponse") as MockResp:
@@ -722,6 +724,7 @@ class TestGetAuditTrail:
 
         with patch(WF_SVC_PATH) as MockSvc:
             mock_svc = MockSvc.return_value
+            mock_svc.get_instance = AsyncMock()
             mock_svc.get_audit_log = AsyncMock(return_value=([], 0))
 
             resp = client_as_tenant_admin.get(f"{BASE_URL}/audit/{instance_id}?page=2&page_size=5")
@@ -737,6 +740,7 @@ class TestGetAuditTrail:
         instance_id = uuid4()
 
         with patch(WF_SVC_PATH) as MockSvc:
+            MockSvc.return_value.get_instance = AsyncMock()
             MockSvc.return_value.get_audit_log = AsyncMock(return_value=([], 0))
             resp = client_as_cpi_admin.get(f"{BASE_URL}/audit/{instance_id}")
 

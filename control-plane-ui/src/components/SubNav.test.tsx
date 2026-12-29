@@ -4,7 +4,10 @@
 
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { config } from '../config';
+import { useAuth } from '../contexts/AuthContext';
+import { createAuthMock } from '../test/helpers';
 import { SubNav } from './SubNav';
 import {
   apiCatalogTabs,
@@ -13,6 +16,8 @@ import {
   gatewayTabs,
   observabilityTabs,
 } from './subNavGroups';
+
+vi.mock('../contexts/AuthContext', () => ({ useAuth: vi.fn() }));
 
 function renderSubNav(tabs: typeof apiCatalogTabs, initialPath = '/') {
   return render(
@@ -23,6 +28,10 @@ function renderSubNav(tabs: typeof apiCatalogTabs, initialPath = '/') {
 }
 
 describe('SubNav', () => {
+  beforeEach(() => {
+    vi.mocked(useAuth).mockReturnValue(createAuthMock('cpi-admin'));
+  });
+
   it('renders all tabs with labels', () => {
     renderSubNav(apiCatalogTabs);
     expect(screen.getByText('APIs')).toBeInTheDocument();
@@ -59,6 +68,72 @@ describe('SubNav', () => {
     renderSubNav(apiCatalogTabs);
     const nav = screen.getByRole('navigation', { name: 'Sub-navigation' });
     expect(nav).toBeInTheDocument();
+  });
+
+  describe('tabs of advanced screens', () => {
+    const initial = config.features.enableAdvancedScreens;
+    afterEach(() => {
+      config.features.enableAdvancedScreens = initial;
+    });
+
+    const groups = {
+      consumers: {
+        tabs: consumersTabs,
+        available: { Consumers: '/consumers', 'Credential Mappings': '/credential-mappings' },
+        advanced: { Certificates: '/certificates' },
+      },
+      applications: {
+        tabs: applicationsTabs,
+        available: { Applications: '/applications', Webhooks: '/webhooks' },
+        advanced: { 'Security Profiles': '/security-posture' },
+      },
+      observability: {
+        tabs: observabilityTabs,
+        available: {
+          'Gateway Health': '/observability',
+          'Live Calls': '/observability/live-calls',
+        },
+        advanced: {
+          'Security & Guardrails': '/observability/security',
+          'Expert Mode': '/observability/grafana',
+        },
+      },
+    };
+
+    it.each(
+      Object.entries(groups).flatMap(([name, group]) =>
+        [false, true].map((enabled) => ({ name, enabled, ...group }))
+      )
+    )('$name, enabled: $enabled', ({ tabs, available, advanced, enabled }) => {
+      config.features.enableAdvancedScreens = enabled;
+      renderSubNav(tabs);
+      const links = screen.getAllByRole('link');
+      expect(
+        Object.fromEntries(links.map((link) => [link.textContent, link.getAttribute('href')]))
+      ).toEqual(enabled ? { ...available, ...advanced } : available);
+    });
+  });
+
+  describe('tab of the expert screen', () => {
+    const initial = config.features.enableAdvancedScreens;
+    afterEach(() => {
+      config.features.enableAdvancedScreens = initial;
+    });
+
+    it.each(
+      (['cpi-admin', 'devops', 'tenant-admin', 'viewer'] as const).flatMap((role) =>
+        [false, true].map((enabled) => ({ role, enabled }))
+      )
+    )('$role, enabled: $enabled', ({ role, enabled }) => {
+      vi.mocked(useAuth).mockReturnValue(createAuthMock(role));
+      config.features.enableAdvancedScreens = enabled;
+      renderSubNav(observabilityTabs);
+      const isOperator = role === 'cpi-admin' || role === 'devops';
+      expect(screen.queryAllByRole('link', { name: 'Expert Mode' })).toHaveLength(
+        enabled && isOperator ? 1 : 0
+      );
+      expect(screen.getByRole('link', { name: 'Live Calls' })).toBeVisible();
+    });
   });
 
   describe('tab group definitions', () => {

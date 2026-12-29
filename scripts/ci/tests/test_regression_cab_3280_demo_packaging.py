@@ -26,6 +26,13 @@ IMAGES = {
     repo: f"ghcr.io/stoa-platform/{repo}:sha-{REVISION[:7]}@sha256:{digest}"
     for repo, digest in INDEXES.items()
 }
+# The demo pins a newer gateway than this release candidate.
+IMAGES["stoa-gateway"] = (
+    "ghcr.io/stoa-platform/stoa-gateway:sha-51d5bef@sha256:"
+    "9c2beacceb299fe7f09a7cee55a474f09f53480df6d108e1d8f3c57f22b8f611"
+)
+# SHA-256 of the image block that demo_candidate_images.py prints for the rendered demo.
+DEMO_IMAGES_SHA = "b83472b00123bd46eea9cf449bf80c97937ab22c2b6925f23dde408e3c22d6ba"
 PORTAL = {
     "VITE_TEST_GATEWAY_URL": "http://localhost:${PORT_GATEWAY:-8081}",
     "VITE_PORTAL_MODE": "non-production",
@@ -65,10 +72,16 @@ def test_regression_cab_3280_demo_packaging(services):
 
 
 def test_demo_images_match_release_candidate_text(services):
-    # Reproduce candidate-manifest offline so changing both the pins and INDEXES
-    # still requires a match against the original nine-service release artifact.
+    # Fingerprint the digests of all nine product services from the overlay alone,
+    # so changing both the pins and IMAGES still fails.
     model = {"services": {name: services[name] for name in REPOS}}
+    block = manifest(model, {}) + "\n"
+    assert sha256(block.encode()).hexdigest() == DEMO_IMAGES_SHA
+
+    # Reproduce candidate-manifest offline with the gateway of the release candidate:
+    # the other images must still match the original nine-service release artifact.
     refs = {repo: services[repo]["image"].replace(f":sha-{REVISION[:7]}@", "@") for repo in INDEXES}
+    refs["stoa-gateway"] = f"ghcr.io/stoa-platform/stoa-gateway@sha256:{INDEXES['stoa-gateway']}"
     candidate = (
         f"revision {REVISION}\n"
         "tag control-plane-ui-v1.16.0\n"
@@ -87,7 +100,7 @@ def test_demo_images_match_release_candidate_text(services):
             "ghcr.io/stoa-platform/portal:sha-ff0f03a@sha256:"
             "4900deb20db7d2a2de8cc9db5844918ffe5e978fc215c28bab8b41d0b4e94ca0",
         ),
-        ("stoa-gateway-staging", "image", IMAGES["stoa-gateway"].replace("sha-ff0f03a", "other")),
+        ("stoa-gateway-staging", "image", IMAGES["stoa-gateway"].replace("sha-51d5bef", "other")),
         ("portal", "VITE_TEST_GATEWAY_URL", None),
         ("portal", "VITE_TEST_GATEWAY_URL", "http://localhost:8081"),
         ("portal", "VITE_PORTAL_MODE", None),

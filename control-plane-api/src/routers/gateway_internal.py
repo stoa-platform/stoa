@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
-from src.auth.gateway_key import gateway_key_is_valid, require_gateway_key
+from src.auth.gateway_key import gateway_key_is_valid, require_gateway_key, require_snapshot_scope
 from src.config import settings
 from src.database import get_db
 from src.models.gateway_deployment import DeploymentSyncStatus
@@ -34,9 +34,11 @@ from src.repositories.gateway_instance import GatewayInstanceRepository
 from src.repositories.gateway_policy import GatewayPolicyRepository
 from src.schemas.contract import McpToolDefinition, TenantToolsResponse
 from src.schemas.gateway import GatewayInstanceResponse, XdsObservation, envoy_error, envoy_steps, merge_xds, xds_state
+from src.schemas.subscription import SubscriptionSnapshot
 from src.services.envoy_policy_inventory import envoy_inventory, policy_inventory_item
 from src.services.gateway_topology import GatewayTopology, gateway_target, normalize_gateway_topology
 from src.services.promotion_service import PromotionService
+from src.services.subscription_snapshot import SnapshotUnavailable, SubscriptionSnapshotService
 from src.services.uac_tool_generator import UacToolGenerator
 
 logger = logging.getLogger(__name__)
@@ -134,6 +136,7 @@ class GatewayRouteItem(BaseModel):
     methods: list[str] = []
     spec_hash: str = ""
     openapi_spec: dict | None = None
+    declared_paths: list[str] | None = None
     activated: bool = True
     require_auth: bool = True
     generation: int = 1
@@ -187,6 +190,31 @@ async def list_gateway_routes(
             routes.append(item)
 
     return routes
+
+
+@router.get(
+    "/{gateway_id}/subscription-snapshot",
+    response_model=SubscriptionSnapshot,
+    dependencies=[Depends(require_snapshot_scope)],
+    include_in_schema=False,
+)
+async def get_subscription_snapshot(gateway_id: UUID, db: AsyncSession = Depends(get_db)) -> SubscriptionSnapshot:
+    """Return every OAuth2 subscription a gateway may accept (CAB-3221).
+
+    The snapshot replaces the previous one as a whole, and an empty list revokes every
+    client. After an error, the gateway keeps its last snapshot until the grace period ends.
+
+    401: missing or invalid key. 403: the key has no scope for this gateway. 404: no such
+    gateway. 503: access is not configured, or a complete snapshot cannot be produced.
+    """
+    try:
+        snapshot = await SubscriptionSnapshotService(db).export(gateway_id)
+    except SnapshotUnavailable as exc:
+        logger.error("Subscription snapshot of gateway %s unavailable: %s", gateway_id, exc)
+        raise HTTPException(status_code=503, detail="Subscription snapshot unavailable") from exc
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="Gateway not found")
+    return snapshot
 
 
 # --- Pydantic Schemas ---

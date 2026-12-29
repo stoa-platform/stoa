@@ -14,7 +14,7 @@ async def test_regression_loki_activity_escapes_both_labels(
 ) -> None:
     monkeypatch.setattr(settings, "LOKI_ENABLED", True)
     route = respx_mock.get(path="/loki/api/v1/query_range").mock(
-        return_value=httpx.Response(200, json={"status": "success", "data": {"result": []}})
+        return_value=httpx.Response(200, json={"status": "success", "data": {"resultType": "streams", "result": []}})
     )
 
     await LokiClient().get_recent_activity(tenant_id='café"\\north\n1', user_id='zoë"\\test\n2')

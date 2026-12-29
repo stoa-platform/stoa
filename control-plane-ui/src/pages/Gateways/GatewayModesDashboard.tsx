@@ -62,6 +62,8 @@ const modeConfigs: ModeConfig[] = [
   },
 ];
 
+const NO_DATA = '—';
+
 interface ModeStats {
   mode: string;
   total: number;
@@ -98,8 +100,10 @@ export function GatewayModesDashboard() {
     }
   }, [isReady, loadStats]);
 
-  const getModeStat = (modeId: string): ModeStats => {
-    const found = stats?.modes.find((m) => m.mode === modeId);
+  // null means unknown. A mode missing from a loaded answer has no instance.
+  const getModeStat = (modeId: string): ModeStats | null => {
+    if (!stats) return null;
+    const found = stats.modes.find((m) => m.mode === modeId);
     return found || { mode: modeId, total: 0, online: 0, offline: 0, degraded: 0 };
   };
 
@@ -147,7 +151,7 @@ export function GatewayModesDashboard() {
         <div className="flex items-center justify-between">
           <div>
             <p className="text-indigo-100 text-sm font-medium">Total STOA Gateways</p>
-            <p className="text-4xl font-bold mt-1">{stats?.total_gateways || 0}</p>
+            <p className="text-4xl font-bold mt-1">{stats?.total_gateways ?? NO_DATA}</p>
           </div>
           <div className="text-right">
             <p className="text-indigo-100 text-sm">Unified Architecture</p>
@@ -187,7 +191,7 @@ export function GatewayModesDashboard() {
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-2xl font-bold text-neutral-900 dark:text-white">
-                      {stat.total}
+                      {stat?.total ?? NO_DATA}
                     </span>
                     <span className="text-sm text-neutral-500 dark:text-neutral-400">
                       instances
@@ -195,16 +199,18 @@ export function GatewayModesDashboard() {
                   </div>
                   <div className="grid grid-cols-3 gap-2 text-center">
                     <div className="bg-white dark:bg-neutral-800 rounded-lg px-2 py-1.5 shadow-sm">
-                      <div className="text-green-600 font-semibold">{stat.online}</div>
+                      <div className="text-green-600 font-semibold">{stat?.online ?? NO_DATA}</div>
                       <div className="text-xs text-neutral-500 dark:text-neutral-400">online</div>
                     </div>
                     <div className="bg-white dark:bg-neutral-800 rounded-lg px-2 py-1.5 shadow-sm">
-                      <div className="text-yellow-600 font-semibold">{stat.degraded}</div>
+                      <div className="text-yellow-600 font-semibold">
+                        {stat?.degraded ?? NO_DATA}
+                      </div>
                       <div className="text-xs text-neutral-500 dark:text-neutral-400">degraded</div>
                     </div>
                     <div className="bg-white dark:bg-neutral-800 rounded-lg px-2 py-1.5 shadow-sm">
                       <div className="text-neutral-600 dark:text-neutral-400 font-semibold">
-                        {stat.offline}
+                        {stat?.offline ?? NO_DATA}
                       </div>
                       <div className="text-xs text-neutral-500 dark:text-neutral-400">offline</div>
                     </div>

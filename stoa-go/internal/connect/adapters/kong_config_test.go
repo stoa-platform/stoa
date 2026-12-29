@@ -32,6 +32,7 @@ routes:
 plugins:
 - {id: p1, name: cors, service: s1, route: null}
 - {id: p2, name: key-auth, service: s2, route: null}
+- {id: p5, name: jwt, service: null, route: null}
 - {id: p3, name: rate-limiting, service: s3, route: null}
 - {id: p4, name: acl, service: null, route: rt3}
 `)
@@ -44,18 +45,26 @@ services:
 - {id: s2, name: stoa-kept, host: new.internal, port: 443, protocol: https, path: /v1, enabled: true, tags: [stoa-managed, stoa-route-r2], retries: 9}
 - {id: s4, name: stoa-shared, host: shared.internal, tags: [stoa-managed, stoa-route-r4]}
 - {id: s5, name: stoa-unlisted, host: unlisted.internal, tags: [stoa-managed, stoa-route-r6]}
-- {name: stoa-new, host: new.internal, port: 8080, protocol: http, path: null, enabled: true, tags: [stoa-managed, stoa-route-r5]}
+- {id: added, name: stoa-new, host: new.internal, port: 8080, protocol: http, path: null, enabled: true, tags: [stoa-managed, stoa-route-r5]}
 routes:
 - {id: rt1, name: billing-route, service: s1, paths: [/billing], tags: null}
 - {id: rt2, name: stoa-kept-route, service: s2, paths: [/kept], methods: null, tags: [stoa-managed, stoa-route-r2], strip_path: false}
 - {id: rt4, name: by-hand, service: s4, paths: [/hand]}
-- {name: stoa-new-route, service: stoa-new, paths: [/new], methods: [GET], tags: [stoa-managed, stoa-route-r5]}
+- {id: added, name: stoa-new-route, service: stoa-new, paths: [/new], methods: [GET], tags: [stoa-managed, stoa-route-r5]}
 plugins:
 - {id: p1, name: cors, service: s1, route: null}
 - {id: p2, name: key-auth, service: s2, route: null}
+- {id: p5, name: jwt, service: null, route: null}
 `)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	// Kong gives an id to the entities added here, once they are loaded.
+	for _, entity := range append(want.entities("services"), want.entities("routes")...) {
+		if entity["id"] == "added" {
+			delete(entity, "id")
+		}
 	}
 
 	routes := []Route{
@@ -80,6 +89,7 @@ plugins:
 
 func TestKongConfigRefusesWhatItCannotWrite(t *testing.T) {
 	config, err := parseKongConfig(`
+_format_version: '3.0'
 services:
 - {id: s1, name: stoa-taken, host: by-hand.internal}
 - {id: s2, name: stoa-twin, host: twin.internal, tags: [stoa-managed, stoa-route-r2]}

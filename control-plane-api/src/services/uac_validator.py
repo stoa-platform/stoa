@@ -21,15 +21,17 @@ _SCHEMA: dict | None = None
 
 # Mirror is_reserved_tool_name in stoa-gateway/src/mcp/tools/stoa_tools.rs.
 _RESERVED_TOOL_PREFIX = "stoa_"
+_RESERVED_TOOL_NAMES = frozenset({"kafka_publish", "kafka_subscribe"})
 
 
 def is_reserved_tool_name(name: str) -> bool:
     """Tell whether a tool name belongs to the platform.
 
-    The gateway reserves the exact prefix. Case and whitespace variants are
-    refused here too, because they would pass for platform tools.
+    The gateway reserves the exact prefix and names. Case and whitespace variants
+    are refused here too, because they would pass for platform tools.
     """
-    return "".join(name.split()).casefold().startswith(_RESERVED_TOOL_PREFIX)
+    normalized = "".join(name.split()).casefold()
+    return normalized.startswith(_RESERVED_TOOL_PREFIX) or normalized in _RESERVED_TOOL_NAMES
 
 
 def _load_schema() -> dict:
@@ -104,6 +106,7 @@ def validate_uac_contract_strict(document: dict) -> list[str]:
 def _validate_semantics(document: dict, result: UacValidationResult) -> None:
     """Semantic validation beyond JSON Schema structural checks."""
     _check_classification_policy_consistency(document, result)
+    _check_endpoint_paths(document, result)
     _check_endpoint_uniqueness(document, result)
     _check_naming_conventions(document, result)
     _check_endpoint_llm_rules(document, result)
@@ -132,6 +135,13 @@ def _check_classification_policy_consistency(document: dict, result: UacValidati
     if extra:
         # Extra policies are fine — it's stricter than required
         pass
+
+
+def _check_endpoint_paths(document: dict, result: UacValidationResult) -> None:
+    """Require a leading '/', like the gateway. The shared JSON Schema does not check it."""
+    for i, ep in enumerate(document.get("endpoints", [])):
+        if not ep["path"].startswith("/"):
+            result.add_error(f"endpoints[{i}].path must start with '/'")
 
 
 def _check_endpoint_uniqueness(document: dict, result: UacValidationResult) -> None:

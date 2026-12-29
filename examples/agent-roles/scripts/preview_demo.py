@@ -152,7 +152,7 @@ def load_journal(export_dir: Path) -> list[tuple[str, str]]:
     return decisions
 
 
-def load_preview_trace(path: Path) -> tuple[list[dict], int]:
+def load_preview_trace(path: Path, *, journal: bool) -> tuple[list[dict], int]:
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError
@@ -170,16 +170,19 @@ def load_preview_trace(path: Path) -> tuple[list[dict], int]:
         if not strict_int(status) or status != 200:
             raise ValueError
         item: dict = {"step": step, "http_status": status}
-        if exp_cid:
+        if journal and exp_cid:
             cid = canonical_uuid(entry.get("decision_id"))
             item["decision_id"] = cid
-        elif "decision_id" in entry:
+        elif journal and "decision_id" in entry:
             raise ValueError
         if exp_err is not None:
             if entry.get("error_message") != exp_err or entry.get("error_code") != -32003:
                 raise ValueError
             item["error_message"] = exp_err
             item["error_code"] = -32003
+            if not journal:
+                out.append(item)
+                continue
             ev = entry.get("evidence")
             if not isinstance(ev, dict):
                 raise ValueError
@@ -242,7 +245,7 @@ def load_preview_journal(export_dir: Path, trace: list[dict]) -> tuple[list[tupl
     return decisions, len(rows), correlated
 
 
-def render_preview(trace: list[dict], decisions: list[tuple[str, str]], row_count: int, correlated: int, caller_auth_seen: int) -> None:
+def render_preview(trace: list[dict], journal: tuple[list[tuple[str, str]], int, int] | None, caller_auth_seen: int) -> None:
     use_color = sys.stdout.isatty() or os.environ.get("FORCE_COLOR") == "1"
     bold = "\033[1m" if use_color else ""
     dim = "\033[2m" if use_color else ""
@@ -252,11 +255,18 @@ def render_preview(trace: list[dict], decisions: list[tuple[str, str]], row_coun
     reset = "\033[0m" if use_color else ""
 
     print(f"{bold}STOA — Agent Roles Preview{reset} {dim}(local, no IdP, simulated refunds){reset}\n")
+    decisions, row_count, correlated = journal or ([], 0, 0)
     dec_iter = iter(decisions)
     for idx, (entry, (step, label, _, _, sig, _, exp_cid)) in enumerate(zip(trace, PREVIEW_CALLS), 1):
         if sig is None:
             badge = f"{cyan}SETUP  {reset}"
             detail = f"HTTP {entry['http_status']}"
+        elif journal is None:
+            detail = f"HTTP {entry['http_status']}"
+            badge = f"{cyan}REVOKE {reset}" if step == "revoke" else f"{green}ALLOW  {reset}"
+            if "error_message" in entry:
+                badge = f"{red}REFUSED{reset}"
+                detail = f"JSON-RPC error {entry['error_code']}: {entry['error_message']}"
         else:
             did, reason = next(dec_iter)
             if step == "child_refund_50":
@@ -282,20 +292,23 @@ def render_preview(trace: list[dict], decisions: list[tuple[str, str]], row_coun
         print(f"  {idx}/{len(PREVIEW_CALLS)}  {badge}  {label:<44} {detail}")
 
     print()
-    print(f"  {green}Journal {reset} · {row_count} rows verified in decisions.ndjson (0 gaps, {correlated}/{correlated} client decision_id == journal)")
+    if journal is not None:
+        print(f"  {green}Journal {reset} · {row_count} rows verified in decisions.ndjson (0 gaps, {correlated}/{correlated} client decision_id == journal)")
     print(f"  {green}Upstream{reset} · 1 simulated refund executed, 0 refused calls reached backend, caller_auth_headers_seen={caller_auth_seen}")
 
 
 def main() -> int:
     try:
-        if len(sys.argv) == 5 and sys.argv[1] == "--preview" and sys.argv[4].isdigit():
-            trace, first_refusal_ms = load_preview_trace(Path(sys.argv[2]))
-            decisions, row_count, correlated = load_preview_journal(Path(sys.argv[3]), trace)
-            caller_auth_seen = int(sys.argv[4])
+        # --preview <trace> [<journal export dir>] <caller_auth_headers_seen>
+        if len(sys.argv) in (4, 5) and sys.argv[1] == "--preview" and sys.argv[-1].isdigit():
+            with_journal = len(sys.argv) == 5
+            trace, first_refusal_ms = load_preview_trace(Path(sys.argv[2]), journal=with_journal)
+            journal = load_preview_journal(Path(sys.argv[3]), trace) if with_journal else None
+            caller_auth_seen = int(sys.argv[-1])
             timing_file = os.environ.get("STOA_DEMO_TIMING_FILE")
             if timing_file:
                 Path(timing_file).write_text(f"{first_refusal_ms}\n", encoding="utf-8")
-            render_preview(trace, decisions, row_count, correlated, caller_auth_seen)
+            render_preview(trace, journal, caller_auth_seen)
             return 0
         if len(sys.argv) != 4 or not sys.argv[3].isdigit():
             raise ValueError

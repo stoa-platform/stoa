@@ -11,6 +11,7 @@ vi.mock('../../contexts/AuthContext', () => ({
 
 vi.mock('../../config', () => ({
   config: {
+    app: { baseDomain: 'gostoa.dev' },
     services: {
       grafana: {
         url: '/grafana/',

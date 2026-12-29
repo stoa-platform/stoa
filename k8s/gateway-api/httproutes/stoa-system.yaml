@@ -75,6 +75,23 @@ spec:
   hostnames:
     - api.gostoa.dev
   rules:
+    # /internal is not for this public address: callers inside the cluster use the service.
+    # The Gateway API has no filter that simply refuses a request, so these go to a path that
+    # the API does not serve and get its usual 404. /v1/internal stays open, because gateways
+    # outside the cluster register and synchronize through this address.
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /internal
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /not-found
+      backendRefs:
+        - name: stoa-control-plane-api
+          port: 8000
     - backendRefs:
         - name: stoa-control-plane-api
           port: 8000

@@ -214,7 +214,7 @@ async def update_conversation(
 
 
 @router.delete(
-    "/conversations/{conversation_id}",
+    "/conversations/{conversation_id:uuid}",  # The type leaves /conversations/purge to its own route.
     status_code=204,
     summary="Delete a chat conversation",
 )
@@ -282,7 +282,7 @@ async def archive_conversation(
 async def delete_tenant_conversations(
     tenant_id: str,
     request: Request,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_role(["cpi-admin", "tenant-admin"])),
     svc: ChatService = Depends(_service),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -317,7 +317,7 @@ async def purge_conversations(
     tenant_id: str,
     request: Request,
     retention_days: int = Query(90, ge=1, le=3650),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_role(["cpi-admin", "tenant-admin"])),
     svc: ChatService = Depends(_service),
     db: AsyncSession = Depends(get_db),
 ) -> dict:

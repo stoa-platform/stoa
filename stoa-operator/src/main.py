@@ -21,10 +21,9 @@ def configure_logging() -> None:
 @kopf.on.startup()
 async def on_startup(settings: kopf.OperatorSettings, **_kwargs: object) -> None:
     """Configure operator, start metrics server, and connect to CP API."""
-    # Use status subresource for progress storage — avoids update → handler loops
-    settings.persistence.progress_storage = kopf.StatusProgressStorage(
-        field="status.kopf",
-    )
+    # The CRDs do not declare status.kopf: Kubernetes drops it, and the retry delays with it.
+    # kopf ignores its own annotations when it looks for changes, so they start no handler.
+    settings.persistence.progress_storage = kopf.AnnotationsProgressStorage()
     # Import handlers to register them with kopf
     import src.handlers.gateway_binding  # noqa: F401
     import src.handlers.gateway_instance  # noqa: F401

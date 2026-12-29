@@ -23,7 +23,8 @@ from src.models.gateway_instance import GatewayInstance
 from src.repositories.gateway_deployment import GatewayDeploymentRepository
 from src.repositories.gateway_instance import GatewayInstanceRepository
 from src.schemas.gateway import merge_xds
-from src.services.gateway_topology import gateway_target
+from src.services.credential_resolver import is_agent_managed
+from src.services.gateway_topology import gateway_target, wire_value
 from src.services.kafka_service import Topics, kafka_service
 from src.services.sync_step_tracker import SyncStepTracker
 
@@ -41,6 +42,29 @@ def _envoy_segment(value: str) -> str:
     if re.fullmatch(r"[a-zA-Z0-9_.:-]+", value) and value not in (".", ".."):
         return value
     return "~" + value.encode().hex()
+
+
+def _is_agent_managed_kong(gateway: GatewayInstance | None) -> bool:
+    """Only the agent of such a gateway can remove a route from it."""
+    return (
+        gateway is not None
+        and gateway_target(gateway) == "kong"
+        and is_agent_managed(
+            gateway.source, wire_value(gateway.gateway_type), gateway.deployment_mode, gateway.topology
+        )
+    )
+
+
+def _named_like_route_table(desired_state: dict | None, api_catalog_id: UUID) -> dict | None:
+    """Give an event the id, name and path that the polled route table gives the same route."""
+    state = desired_state or {}
+    # Envoy states already have them. Without a name, the route table would invent one.
+    if state.get("target_gateway_type") == "envoy" or not (state.get("api_name") or state.get("apiName")):
+        return desired_state
+    from src.adapters.stoa.mappers import map_api_spec_to_stoa
+
+    route = map_api_spec_to_stoa({"api_catalog_id": str(api_catalog_id), **state}, "")
+    return {**state, **{key: route[key] for key in ("id", "name", "path_prefix")}}
 
 
 def _prefixes_overlap(left: str, right: str) -> bool:
@@ -271,7 +295,7 @@ class GatewayDeploymentService:
             existing = await self.deploy_repo.get_by_api_and_gateway(api_catalog_id, gw_id)
             if existing:
                 deleting = existing.sync_status == DeploymentSyncStatus.DELETING
-                if existing.desired_state == desired_state and not (envoy and deleting):
+                if existing.desired_state == desired_state and not deleting:
                     if envoy:
                         unchanged_envoy.add(existing.id)
                     deployments.append(existing)
@@ -329,7 +353,9 @@ class GatewayDeploymentService:
     async def undeploy(self, deployment_id: UUID) -> None:
         """Undeploy an API from a gateway.
 
-        Keep a deletion tombstone for Envoy, SSE and previously synced resources.
+        Keep a deletion tombstone for Envoy, SSE, previously synced resources and Kong
+        behind an agent: that agent acknowledges a route without any resource ID, so
+        only the tombstone tells it to remove the route.
         """
         deployment = await self.deploy_repo.get_by_id(deployment_id)
         if not deployment:
@@ -337,7 +363,12 @@ class GatewayDeploymentService:
         await self._raise_if_lifecycle_managed_deployment(deployment)
 
         envoy = await self._envoy_for_retry(deployment)
-        if envoy or deployment.gateway_resource_id or settings.is_sse_enabled:
+        if (
+            envoy
+            or deployment.gateway_resource_id
+            or settings.is_sse_enabled
+            or _is_agent_managed_kong(await self.db.get(GatewayInstance, deployment.gateway_instance_id))
+        ):
             if envoy:
                 if deployment.sync_status == DeploymentSyncStatus.DELETING:
                     return
@@ -362,7 +393,8 @@ class GatewayDeploymentService:
         envoy = await self._envoy_for_retry(deployment)
         if envoy:
             self._pending_xds(deployment, envoy)
-        if not envoy or deployment.sync_status != DeploymentSyncStatus.DELETING:
+        # A retry must not publish again an API that is being removed.
+        if deployment.sync_status != DeploymentSyncStatus.DELETING:
             deployment.sync_status = DeploymentSyncStatus.PENDING
         deployment.sync_error = None
         deployment.sync_attempts = 0
@@ -415,7 +447,7 @@ class GatewayDeploymentService:
                 "api_catalog_id": str(dep.api_catalog_id),
                 "gateway_instance_id": str(dep.gateway_instance_id),
                 "sync_status": dep.sync_status.value,
-                "desired_state": dep.desired_state,
+                "desired_state": _named_like_route_table(dep.desired_state, dep.api_catalog_id),
                 "desired_generation": dep.desired_generation,
             },
             gateway_id=str(dep.gateway_instance_id),

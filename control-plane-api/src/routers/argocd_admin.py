@@ -96,7 +96,7 @@ async def trigger_sync(
         )
     except Exception as e:
         logger.error("ArgoCD sync failed for %s: %s", app_name, e)
-        raise HTTPException(status_code=502, detail=f"ArgoCD sync failed: {e}")
+        raise HTTPException(status_code=502, detail="ArgoCD sync failed")
 
 
 @router.get("/diff/{app_name}", response_model=ArgoCDDiffResponse)
@@ -112,7 +112,7 @@ async def get_application_diff(
         return ArgoCDDiffResponse(**diff)
     except Exception as e:
         logger.error("ArgoCD diff failed for %s: %s", app_name, e)
-        raise HTTPException(status_code=502, detail=f"ArgoCD diff failed: {e}")
+        raise HTTPException(status_code=502, detail="ArgoCD diff failed")
 
 
 @router.get("/status", response_model=ArgoCDPlatformStatusResponse, operation_id="admin_argocd_get_platform_status")
@@ -127,4 +127,4 @@ async def get_platform_status(
         return ArgoCDPlatformStatusResponse(**status)
     except Exception as e:
         logger.error("ArgoCD status failed: %s", e)
-        raise HTTPException(status_code=502, detail=f"ArgoCD status failed: {e}")
+        raise HTTPException(status_code=502, detail="ArgoCD status failed")

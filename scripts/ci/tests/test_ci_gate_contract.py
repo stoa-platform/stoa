@@ -297,8 +297,28 @@ def test_tenant_claim_inputs_select_helm_contracts(tmp_path: Path, rel: str) -> 
 @pytest.mark.parametrize(
     ("rel", "selected"),
     (
+        ("specs/transfer-audit/transfer-event.schema.json", ("control-plane-api", "stoa-gateway")),
+        ("specs/transfer-audit/vectors/valid-complete.jsonl", ("control-plane-api", "stoa-gateway")),
+        ("specs/transfer-audit/README.md", ()),
+    ),
+)
+def test_regression_cab3345_shared_vectors_select_both_components(
+    tmp_path: Path, rel: str, selected: tuple
+) -> None:
+    repo, base = _repo(tmp_path)
+    path = repo / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("shared contract\n", encoding="utf-8")
+    head = _commit(repo, "change shared contract")
+    _assert_selected(_detect(repo, base, head), *selected)
+
+
+@pytest.mark.parametrize(
+    ("rel", "selected"),
+    (
         ("scripts/ci/tests/test_regression_gateway_chart_capabilities.py", ("helm",)),
         ("stoa-gateway/Dockerfile", ("stoa-gateway", "helm")),
+        ("stoa-gateway/policies/default.rego", ("stoa-gateway", "helm")),
         (".github/workflows/reusable-docker-ghcr.yml", ("helm", "gate-contract")),
         (".github/workflows/stoa-gateway-ci.yml", ("stoa-gateway", "helm", "gate-contract")),
     ),

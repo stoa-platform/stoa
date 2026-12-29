@@ -2,9 +2,9 @@
 
 <!-- 1-3 bullets: what changed and why -->
 
-## Linear Ticket
+## Related Issue
 
-<!-- Link the Linear ticket, e.g. CAB-1234 -->
+<!-- Link the GitHub issue, e.g. Closes #123. Write "None" if there is no issue. -->
 
 ## Type of Change
 

@@ -19,6 +19,7 @@ expression: "Config::default()"
   "keycloak_internal_url": null,
   "mcp_forward_user_token": false,
   "mcp_audience": null,
+  "mcp_anonymous_handshake": false,
   "ext_authz_grpc_addr": null,
   "ext_authz_audience": null,
   "ext_authz_required_scopes": [],
@@ -133,6 +134,7 @@ expression: "Config::default()"
     "mtls_required": false
   },
   "quota_enforcement_enabled": false,
+  "subscription_cache_ttl_secs": 10,
   "quota_sync_interval_secs": 60,
   "quota_default_rate_per_minute": 60,
   "quota_default_daily_limit": 10000,

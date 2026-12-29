@@ -259,7 +259,7 @@ export function ServiceCatalog() {
                         )}
                         <span className="flex items-center gap-1 ml-auto">
                           <Clock className="h-3 w-3" />
-                          {new Date(api.updatedAt).toLocaleDateString()}
+                          {api.updatedAt ? new Date(api.updatedAt).toLocaleDateString() : '—'}
                         </span>
                       </div>
                       {api.tags && api.tags.length > 0 && (

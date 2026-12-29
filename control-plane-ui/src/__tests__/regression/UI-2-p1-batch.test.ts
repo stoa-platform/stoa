@@ -16,7 +16,6 @@
  *   - src/test/services/api/list-shape-guard.test.ts — P1-8
  *   - src/contexts/AuthContext.jwt.test.ts  — P1-5, P1-15
  *   - src/contexts/AuthContext.lifecycle.test.tsx — P1-6, P1-7
- *   - src/pages/APIMonitoring.test.tsx      — P1-1 canary (partial failure no clobber)
  *   - src/pages/AITools/ToolDetail.test.tsx — P1-1 canary
  *   - src/pages/GatewayGuardrails/GuardrailsDashboard.test.tsx — P1-1 canary
  *

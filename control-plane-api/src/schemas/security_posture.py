@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from enum import StrEnum
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
@@ -188,7 +189,7 @@ class ScanHistoryResponse(BaseModel):
 class IngestFindingsRequest(BaseModel):
     """Bulk ingest findings from a scanner."""
 
-    scan_id: str
+    scan_id: UUID
     scanner: ScannerType
     findings: list[dict] = Field(..., description="Raw findings from scanner")
 

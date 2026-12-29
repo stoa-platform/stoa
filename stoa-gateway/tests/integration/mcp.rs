@@ -284,7 +284,7 @@ async fn test_explicit_local_dev_allows_rest_and_mcp_tools_list_without_idp_or_c
     let (disc_status, _) = app.get("/mcp").await;
     assert_eq!(disc_status, StatusCode::OK);
 
-    // JSON-RPC initialize on POST /mcp stays public.
+    // Without a JWT validator, JSON-RPC initialize on POST /mcp needs no token.
     let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"solo","version":"1.0"}}}"#;
     let (init_status, init_body) = app.post_json("/mcp", init).await;
     assert_eq!(init_status, StatusCode::OK);

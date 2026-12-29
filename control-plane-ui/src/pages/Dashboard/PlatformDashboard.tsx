@@ -396,7 +396,7 @@ export function PlatformDashboard() {
               </div>
               {gatewayInstances.data && gatewayInstances.data.items.length > 0 ? (
                 <div className="space-y-2">
-                  {gatewayInstances.data.items.map((gw: any) => {
+                  {gatewayInstances.data.items.map((gw) => {
                     const cfg = STATUS_CONFIG[gw.status] || STATUS_CONFIG.offline;
                     return (
                       <div

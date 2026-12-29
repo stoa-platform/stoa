@@ -80,7 +80,7 @@ vi.mock('react-oidc-context', () => ({
 vi.mock('../config', () => ({
   config: {
     api: { baseUrl: 'https://api.test' },
-    features: { enableI18n: true },
+    features: { enableI18n: true, enableAdvancedScreens: true },
     app: {
       version: '0.0.0-dev',
     },

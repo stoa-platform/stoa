@@ -81,8 +81,9 @@ describe('TokenExchangePanel', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Exchanged Token')).toBeInTheDocument();
-      expect(screen.getByText('new-access-token-abc')).toBeInTheDocument();
     });
+    fireEvent.click(screen.getByRole('button', { name: 'Show exchanged token' }));
+    expect(screen.getByText('new-access-token-abc')).toBeInTheDocument();
   });
 
   it('should show expires_in on success', async () => {

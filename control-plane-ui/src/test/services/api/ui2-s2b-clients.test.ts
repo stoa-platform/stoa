@@ -140,34 +140,30 @@ describe('UI-2 S2b domain clients', () => {
       webhooksClient.retryDelivery('tenant-1', 'wh-1', 'delivery-1')
     ).resolves.toBeUndefined();
 
-    expect(mockHttpClient.get).toHaveBeenNthCalledWith(1, '/v1/tenants/tenant-1/webhooks');
-    expect(mockHttpClient.get).toHaveBeenNthCalledWith(2, '/v1/tenants/tenant-1/webhooks/wh-1');
-    expect(mockHttpClient.post).toHaveBeenNthCalledWith(1, '/v1/tenants/tenant-1/webhooks', {
+    expect(mockHttpClient.get).toHaveBeenNthCalledWith(1, '/tenants/tenant-1/webhooks');
+    expect(mockHttpClient.get).toHaveBeenNthCalledWith(2, '/tenants/tenant-1/webhooks/wh-1');
+    expect(mockHttpClient.post).toHaveBeenNthCalledWith(1, '/tenants/tenant-1/webhooks', {
       name: 'Ops',
       url: 'https://example.com/hook',
       events: ['subscription.created'],
     });
-    expect(mockHttpClient.patch).toHaveBeenCalledWith('/v1/tenants/tenant-1/webhooks/wh-1', {
+    expect(mockHttpClient.patch).toHaveBeenCalledWith('/tenants/tenant-1/webhooks/wh-1', {
       name: 'Ops v2',
     });
-    expect(mockHttpClient.delete).toHaveBeenCalledWith('/v1/tenants/tenant-1/webhooks/wh-1');
-    expect(mockHttpClient.post).toHaveBeenNthCalledWith(
-      2,
-      '/v1/tenants/tenant-1/webhooks/wh-1/test',
-      {
-        event_type: 'subscription.created',
-      }
-    );
+    expect(mockHttpClient.delete).toHaveBeenCalledWith('/tenants/tenant-1/webhooks/wh-1');
+    expect(mockHttpClient.post).toHaveBeenNthCalledWith(2, '/tenants/tenant-1/webhooks/wh-1/test', {
+      event_type: 'subscription.created',
+    });
     expect(mockHttpClient.get).toHaveBeenNthCalledWith(
       3,
-      '/v1/tenants/tenant-1/webhooks/wh-1/deliveries',
+      '/tenants/tenant-1/webhooks/wh-1/deliveries',
       {
         params: { limit: 15 },
       }
     );
     expect(mockHttpClient.post).toHaveBeenNthCalledWith(
       3,
-      '/v1/tenants/tenant-1/webhooks/wh-1/deliveries/delivery-1/retry'
+      '/tenants/tenant-1/webhooks/wh-1/deliveries/delivery-1/retry'
     );
   });
 

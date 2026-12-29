@@ -28,6 +28,7 @@ import {
   normalizeEnvironment,
   type CanonicalEnvironment,
 } from '@stoa/shared/constants/environments';
+import { errorMessage } from '../utils/errors';
 
 const PAGE_SIZE = 12;
 
@@ -230,8 +231,8 @@ export function Applications() {
       await apiService.createApplication(selectedTenant, app);
       setShowCreateModal(false);
       loadTenantData(selectedTenant);
-    } catch (err: any) {
-      setError(err.message || 'Failed to create application');
+    } catch (err) {
+      setError(errorMessage(err) || 'Failed to create application');
     }
   }
 
@@ -240,8 +241,8 @@ export function Applications() {
       await apiService.updateApplication(selectedTenant, appId, app);
       setEditingApp(null);
       loadTenantData(selectedTenant);
-    } catch (err: any) {
-      setError(err.message || 'Failed to update application');
+    } catch (err) {
+      setError(errorMessage(err) || 'Failed to update application');
     }
   }
 
@@ -258,8 +259,8 @@ export function Applications() {
       await apiService.deleteApplication(selectedTenant, appId);
       toast.success('Application deleted', `${appName} has been removed`);
       loadTenantData(selectedTenant);
-    } catch (err: any) {
-      toast.error('Delete failed', err.message || 'Failed to delete application');
+    } catch (err) {
+      toast.error('Delete failed', errorMessage(err) || 'Failed to delete application');
     }
   }
 

@@ -111,7 +111,7 @@ async def deploy_api(
 
 @router.get("", response_model=PaginatedGatewayDeployments, operation_id="admin_list_deployments")
 async def list_deployments(
-    sync_status: str | None = Query(None, description="Filter by sync status"),
+    sync_status: DeploymentSyncStatus | None = Query(None, description="Filter by sync status"),
     gateway_instance_id: UUID | None = Query(None),
     environment: str | None = Query(None, description="Filter by gateway environment (dev/staging/prod)"),
     gateway_type: str | None = Query(None, description="Filter by gateway type (stoa, kong, gravitee, etc.)"),
@@ -123,10 +123,9 @@ async def list_deployments(
     """List deployments owned by the effective tenant."""
     deploy_repo = GatewayDeploymentRepository(db)
     tenant_id = resolve_effective_tenant(user)
-    status_filter = DeploymentSyncStatus(sync_status) if sync_status else None
     items, total = await deploy_repo.list_all(
         tenant_id=tenant_id,
-        sync_status=status_filter,
+        sync_status=sync_status,
         gateway_instance_id=gateway_instance_id,
         environment=environment,
         gateway_type=gateway_type,

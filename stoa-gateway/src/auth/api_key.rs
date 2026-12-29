@@ -3,7 +3,7 @@
 //! Validates API keys against Control Plane with moka cache.
 #![allow(dead_code)]
 
-use super::validation_cache::{Cached, ValidationExpiry};
+use super::validation_cache::{Cached, Revocations, ValidationExpiry};
 use aws_lc_rs::{error::Unspecified, hmac, rand::SystemRandom};
 use axum::{
     extract::{Request, State},
@@ -14,7 +14,7 @@ use axum::{
 use moka::{future::Cache as AsyncCache, sync::Cache};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
 use crate::config::Config;
@@ -87,7 +87,9 @@ pub struct ApiKeyValidator {
     cache_key: CacheKey,
     cache: Cache<[u8; 32], Cached<ApiKeyInfo>>,
     rejections: Cache<[u8; 32], ()>,
-    in_flight: AsyncCache<[u8; 32], ValidationOutcome>,
+    in_flight: AsyncCache<(u64, [u8; 32]), ValidationOutcome>,
+    cache_ttl: Duration,
+    revocations: Revocations,
     standalone: bool,
     control_plane_url: String,
     gateway_key: Option<String>,
@@ -110,7 +112,7 @@ impl ApiKeyValidator {
         http_client: reqwest::Client,
     ) -> Self {
         let cache_key = cache_key(cell, generate);
-        // Cache with 5 min TTL, max 10k entries
+        // Entries live for `subscription_cache_ttl_secs` at most, max 10k entries
         let cache = Cache::builder()
             .expire_after(ValidationExpiry)
             .max_capacity(10_000)
@@ -125,6 +127,8 @@ impl ApiKeyValidator {
                 .build(),
             // Share concurrent initializers without retaining completed lookups.
             in_flight: AsyncCache::new(0),
+            cache_ttl: Duration::from_secs(config.subscription_cache_ttl_secs),
+            revocations: Revocations::new(Duration::from_secs(config.subscription_cache_ttl_secs)),
             standalone: config.standalone,
             gateway_key: config.control_plane_api_key.clone(),
             control_plane_url: config.control_plane_url.clone().unwrap_or_default(),
@@ -149,7 +153,7 @@ impl ApiKeyValidator {
         }
 
         self.in_flight
-            .try_get_with(digest, async {
+            .try_get_with((self.revocations.count(), digest), async {
                 // Another lookup may have finished since the first cache check.
                 if let Some(outcome) = self.cached_outcome(&digest) {
                     return Ok(outcome);
@@ -169,9 +173,14 @@ impl ApiKeyValidator {
             .into_result()
     }
 
+    /// Ask the control plane again for every accepted key of this tenant.
+    pub fn on_revocation(&self, tenant_id: &str) {
+        self.revocations.announce(tenant_id);
+    }
+
     fn cached_outcome(&self, digest: &[u8; 32]) -> Option<ValidationOutcome> {
         if let Some(entry) = self.cache.get(digest) {
-            if entry.is_live() {
+            if self.revocations.allow(&entry.value.tenant_id, &entry) {
                 debug!("API key cache hit");
                 return Some(ValidationOutcome::Accepted(entry));
             }
@@ -198,6 +207,7 @@ impl ApiKeyValidator {
         if let Some(key) = &self.gateway_key {
             request = request.header("X-Gateway-Key", key);
         }
+        let asked_at = Instant::now();
         let response = request
             .json(&serde_json::json!({"api_key": api_key}))
             .timeout(Duration::from_secs(5))
@@ -216,7 +226,10 @@ impl ApiKeyValidator {
             match cp_resp["valid"].as_bool() {
                 Some(true) => {}
                 // Keep invalid deadlines and missing grace periods retryable.
-                Some(false) if Cached::from_response((), &cp_resp).is_ok_and(|e| e.is_live()) => {
+                Some(false)
+                    if Cached::from_response((), &cp_resp, asked_at, self.cache_ttl)
+                        .is_ok_and(|e| e.is_live()) =>
+                {
                     return Ok(ValidationOutcome::Rejected);
                 }
                 _ => return Err(ApiKeyError::Invalid),
@@ -230,7 +243,7 @@ impl ApiKeyValidator {
                 scopes: vec![],
                 valid: true,
             };
-            Cached::from_response(info, &cp_resp)
+            Cached::from_response(info, &cp_resp, asked_at, self.cache_ttl)
                 .map(ValidationOutcome::Accepted)
                 .map_err(|reason| ApiKeyError::ParseError(reason.into()))
         } else if status.as_u16() == 403 {

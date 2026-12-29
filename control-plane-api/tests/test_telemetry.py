@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from src.adapters.gateway_adapter_interface import AdapterResult
 from src.adapters.telemetry_interface import TelemetryAdapterInterface
@@ -249,10 +250,14 @@ class TestTelemetryCollector:
 
 
 class TestTelemetryRouter:
+    @pytest.fixture(autouse=True)
+    def internal_key(self, monkeypatch):
+        monkeypatch.setattr("src.routers.telemetry.settings.TELEMETRY_INTERNAL_API_KEY", SecretStr("sample"))
+
     def test_ingest_endpoint_accepts_valid_payload(self):
         from src.main import app
 
-        client = TestClient(app, raise_server_exceptions=False)
+        client = TestClient(app, raise_server_exceptions=False, headers={"X-Internal-Api-Key": "sample"})
         payload = {
             "entries": [
                 {
@@ -276,7 +281,7 @@ class TestTelemetryRouter:
     def test_ingest_endpoint_rejects_empty_entries(self):
         from src.main import app
 
-        client = TestClient(app, raise_server_exceptions=False)
+        client = TestClient(app, raise_server_exceptions=False, headers={"X-Internal-Api-Key": "sample"})
         payload = {"entries": []}
         response = client.post("/internal/telemetry/ingest", json=payload)
         assert response.status_code == 422
@@ -284,7 +289,7 @@ class TestTelemetryRouter:
     def test_ingest_endpoint_returns_429_on_backpressure(self):
         from src.main import app
 
-        client = TestClient(app, raise_server_exceptions=False)
+        client = TestClient(app, raise_server_exceptions=False, headers={"X-Internal-Api-Key": "sample"})
         payload = {"entries": [{"gateway_type": "kong", "method": "GET", "path": "/", "status": 200}]}
         with patch("src.services.telemetry_collector.log_writer") as mock_writer:
             mock_writer.add = AsyncMock(return_value=False)
@@ -294,7 +299,7 @@ class TestTelemetryRouter:
     def test_status_endpoint(self):
         from src.main import app
 
-        client = TestClient(app, raise_server_exceptions=False)
+        client = TestClient(app, raise_server_exceptions=False, headers={"X-Internal-Api-Key": "sample"})
         with patch("src.opensearch.log_writer.log_writer") as mock_writer:
             mock_writer.buffer_count.return_value = 42
             mock_writer._circuit_open = False

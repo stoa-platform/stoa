@@ -15,6 +15,8 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
+from ..auth import User
+from ..auth.rbac import require_role
 from ..config import settings
 from ..logging_config import get_logger
 from ..services.docs_embedding_service import (
@@ -412,11 +414,12 @@ async def search_docs(
 
 @router.post("/admin/reindex", response_model=ReindexResponse)
 async def reindex_docs(
+    _user: User = Depends(require_role(["cpi-admin"])),
     embed_svc: DocsEmbeddingService = Depends(get_docs_embedding_service),
 ) -> ReindexResponse:
     """Trigger full re-embed pipeline: fetch llms-full.txt, chunk, embed, index to OpenSearch.
 
-    Admin endpoint, gated by DOCS_REINDEX_ENABLED config flag.
+    Requires the cpi-admin role and the DOCS_REINDEX_ENABLED config flag.
     """
     if not settings.DOCS_REINDEX_ENABLED:
         raise HTTPException(status_code=403, detail="Reindex is disabled (set DOCS_REINDEX_ENABLED=true)")

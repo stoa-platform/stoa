@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { observabilityPath, logsPath, isAllowedEmbedUrl } from './navigation';
+import { observabilityPath, logsPath, isAllowedEmbedUrl, isHttpUrl } from './navigation';
 
 describe('observabilityPath', () => {
   it('returns base path without target URL', () => {
@@ -57,5 +57,29 @@ describe('isAllowedEmbedUrl', () => {
 
   it('rejects non-relative invalid URLs', () => {
     expect(isAllowedEmbedUrl('javascript:alert(1)')).toBe(false);
+  });
+});
+
+describe('isHttpUrl', () => {
+  it.each(['https://docs.example.com/openapi.json', 'http://gateway:8080', 'HTTPS://Example.com'])(
+    'accepts %s',
+    (url) => {
+      expect(isHttpUrl(url)).toBe(true);
+    }
+  );
+
+  it.each([
+    'javascript:alert(1)',
+    ' java\nscript:alert(1)',
+    'data:text/html,x',
+    'file:///etc/hosts',
+    'gateway:8080',
+    '//docs.example.com/openapi.json',
+    '/openapi.json',
+    '',
+    null,
+    undefined,
+  ])('rejects %j', (url) => {
+    expect(isHttpUrl(url)).toBe(false);
   });
 });

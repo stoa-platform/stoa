@@ -44,7 +44,8 @@ func (w *WebMethodsAdapter) InjectCredentials(ctx context.Context, adminURL stri
 		_ = resp.Body.Close()
 
 		if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusConflict {
-			return fmt.Errorf("webmethods app create failed (%d): %s", resp.StatusCode, string(respBody))
+			// Without the answer: webMethods quotes the key in it.
+			return fmt.Errorf("webmethods refused to create the application stoa-%s (%d)", cred.ConsumerID, resp.StatusCode)
 		}
 
 		var appResp struct {

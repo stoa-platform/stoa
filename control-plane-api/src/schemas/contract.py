@@ -6,7 +6,9 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .http_url import optional_http_url
 
 
 class ProtocolType(StrEnum):
@@ -153,6 +155,8 @@ class ContractCreate(BaseModel):
     )
     policies: list[ContractPolicy] | None = None
 
+    _check_url = field_validator("openapi_spec_url")(optional_http_url)
+
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
@@ -175,6 +179,8 @@ class ContractUpdate(BaseModel):
     status: ContractStatus | None = None
     openapi_spec_url: str | None = Field(None, max_length=512)
     policies: list[ContractPolicy] | None = None
+
+    _check_url = field_validator("openapi_spec_url")(optional_http_url)
 
 
 class ContractResponse(BaseModel):

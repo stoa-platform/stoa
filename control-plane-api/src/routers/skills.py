@@ -42,7 +42,7 @@ async def create_skill(
 async def list_skills(
     tenant_id: str,
     scope: SkillScope | None = None,
-    limit: int = Query(default=100, le=500),
+    limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     repo: SkillRepository = Depends(_repo),
 ) -> SkillListResponse:

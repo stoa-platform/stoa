@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Trash2, Send, Loader2 } from 'lucide-react';
 import { config } from '../../config';
-import { buildRequestUrl, supportsBody, verbs } from './http';
+import { buildRequestUrl, isSensitiveName, maskPath, supportsBody, verbs } from './http';
 import '../../i18n';
 
 export interface Header {
@@ -74,6 +74,9 @@ export function RequestBuilder({
   const [headers, setHeaders] = useState(initial?.headers ?? defaults);
   const [queryParams, setQueryParams] = useState<Header[]>(initial?.queryParams ?? []);
   const [body, setBody] = useState(initial?.body ?? '');
+  const [shown, setShown] = useState<string[]>([]);
+  const toggleShown = (id: string) =>
+    setShown((ids) => (ids.includes(id) ? ids.filter((other) => other !== id) : [...ids, id]));
   const [activeTab, setActiveTab] = useState<'params' | 'headers' | 'body'>('params');
 
   const addHeader = () => {
@@ -87,6 +90,7 @@ export function RequestBuilder({
   };
 
   const removeHeader = (index: number) => {
+    setShown([]); // indexes shift: hide everything again
     setHeaders(headers.filter((_, i) => i !== index));
   };
 
@@ -101,6 +105,7 @@ export function RequestBuilder({
   };
 
   const removeQueryParam = (index: number) => {
+    setShown([]); // indexes shift: hide everything again
     setQueryParams(queryParams.filter((_, i) => i !== index));
   };
 
@@ -167,8 +172,11 @@ export function RequestBuilder({
       {/* Full URL Preview */}
       <div className="text-xs text-neutral-500 dark:text-neutral-400">
         <span className="font-medium">Full URL:</span>{' '}
-        <code className="bg-neutral-100 dark:bg-neutral-700 px-2 py-0.5 rounded break-all">
-          {buildRequestUrl(baseUrl + path, queryParams)}
+        <code className="bg-neutral-100 dark:bg-neutral-700 text-neutral-800 dark:text-neutral-100 px-2 py-0.5 rounded break-all">
+          {buildRequestUrl(
+            baseUrl + maskPath(path),
+            queryParams.map((p) => (isSensitiveName(p.key) ? { ...p, value: '***' } : p))
+          )}
         </code>
       </div>
 
@@ -277,15 +285,28 @@ export function RequestBuilder({
                       index: index + 1,
                     }
                   )}
-                  type="text"
+                  type={
+                    isSensitiveName(param.key) && !shown.includes(`param-${index}`)
+                      ? 'password'
+                      : 'text'
+                  }
+                  autoComplete="off"
                   value={param.value}
                   onChange={(e) => updateQueryParam(index, 'value', e.target.value)}
                   placeholder="Value"
                   disabled={disabled}
                   className="flex-1 px-3 py-1.5 border border-neutral-300 dark:border-neutral-600 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-700 dark:bg-neutral-800 dark:text-white"
                 />
+                {isSensitiveName(param.key) && (
+                  <ShowValueButton
+                    index={index + 1}
+                    visible={shown.includes(`param-${index}`)}
+                    onToggle={() => toggleShown(`param-${index}`)}
+                  />
+                )}
                 <button
                   type="button"
+                  aria-label={`Remove parameter ${index + 1}`}
                   onClick={() => removeQueryParam(index)}
                   disabled={disabled}
                   className="p-1.5 text-muted hover:text-red-500 dark:hover:text-red-400 transition-colors disabled:opacity-50"
@@ -336,15 +357,28 @@ export function RequestBuilder({
                   aria-label={label('testing.headerValue', 'Header value {{index}}', {
                     index: index + 1,
                   })}
-                  type="text"
+                  type={
+                    isSensitiveName(header.key) && !shown.includes(`header-${index}`)
+                      ? 'password'
+                      : 'text'
+                  }
+                  autoComplete="off"
                   value={header.value}
                   onChange={(e) => updateHeader(index, 'value', e.target.value)}
                   placeholder="Value"
                   disabled={disabled}
                   className="flex-1 px-3 py-1.5 border border-neutral-300 dark:border-neutral-600 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-700 dark:bg-neutral-800 dark:text-white"
                 />
+                {isSensitiveName(header.key) && (
+                  <ShowValueButton
+                    index={index + 1}
+                    visible={shown.includes(`header-${index}`)}
+                    onToggle={() => toggleShown(`header-${index}`)}
+                  />
+                )}
                 <button
                   type="button"
+                  aria-label={`Remove header ${index + 1}`}
                   onClick={() => removeHeader(index)}
                   disabled={disabled}
                   className="p-1.5 text-muted hover:text-red-500 dark:hover:text-red-400 transition-colors disabled:opacity-50"
@@ -401,6 +435,20 @@ export function RequestBuilder({
         )}
       </div>
     </form>
+  );
+}
+
+function ShowValueButton(props: { index: number; visible: boolean; onToggle: () => void }) {
+  const action = props.visible ? 'Hide' : 'Show';
+  return (
+    <button
+      type="button"
+      aria-label={`${action} value ${props.index}`}
+      onClick={props.onToggle}
+      className="px-1.5 text-xs font-medium text-neutral-600 dark:text-neutral-400 underline"
+    >
+      {action}
+    </button>
   );
 }
 

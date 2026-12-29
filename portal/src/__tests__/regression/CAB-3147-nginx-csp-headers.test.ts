@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -355,5 +355,30 @@ describe('regression/CAB-3147 portal nginx CSP and security headers', () => {
         `${label}: Content-Security-Policy should stay aligned with server block`
       ).toBe(serverCsp);
     }
+  });
+
+  it('allows no inline script', () => {
+    const csp = findHeader(parsed.serverAddHeaders, 'Content-Security-Policy')?.value ?? '';
+    expect(parseCspDirectives(csp).get('script-src')).toEqual(["'self'"]);
+  });
+
+  it('caches for a year only the files named after their content', () => {
+    const cached = parsed.locations.find(({ body }) => body.includes('expires 1y'))?.pattern ?? '';
+    const pattern = new RegExp(cached.replace('~* ', ''), 'i');
+
+    expect('/assets/index-1VHPSY4r.js').toMatch(pattern);
+    for (const name of readdirSync(path.resolve(currentDir, '../../../public'))) {
+      expect(`/${name}`).not.toMatch(pattern);
+    }
+  });
+
+  it('turns off unused browser features and hides the nginx version', () => {
+    for (const { pattern, addHeaders } of parsed.locations.filter((l) => l.addHeaders.length)) {
+      expect(findHeader(addHeaders, 'Permissions-Policy')?.value, pattern).toBe(
+        'camera=(), microphone=(), geolocation=(), payment=()'
+      );
+      expect(findHeader(addHeaders, 'Content-Type'), pattern).toBeUndefined(); // sent twice
+    }
+    expect(parsed.serverDirectives).toContain('server_tokens off');
   });
 });

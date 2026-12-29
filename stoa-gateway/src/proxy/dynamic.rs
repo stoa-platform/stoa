@@ -69,6 +69,11 @@ thread_local! {
 
 use crate::routes::registry::UpstreamHttpVersion;
 
+/// Bounds on every upstream exchange, shared by the reqwest clients and the Pingora pool.
+pub(super) const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Covers the whole exchange, from the connection to the last byte of the body.
+pub(super) const UPSTREAM_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Per-HTTP-version proxy clients (CAB-1832).
 ///
 /// Three clients cover all upstream scenarios without per-upstream overhead:
@@ -86,8 +91,8 @@ impl ProxyClients {
         let base = || {
             tls.builder()
                 .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(30))
-                .connect_timeout(Duration::from_secs(5))
+                .timeout(UPSTREAM_REQUEST_TIMEOUT)
+                .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
                 .pool_max_idle_per_host(256)
                 .pool_idle_timeout(Duration::from_secs(90))
                 .tcp_keepalive(Duration::from_secs(60))
@@ -132,7 +137,8 @@ fn record_proxy_status(code: u16) {
 
 /// Dynamic proxy handler — catch-all fallback route.
 ///
-/// 1. Look up request path in RouteRegistry (longest prefix match)
+/// 1. Look up request path in RouteRegistry (declared path for a contract
+///    route, longest prefix match otherwise)
 /// 2. If found + activated: proxy to backend_url
 /// 3. If found but not activated: 503
 /// 4. If not found: 404
@@ -531,8 +537,8 @@ async fn proxy_route(
         None
     };
 
-    // Build target URL: replace path_prefix with backend
-    let remaining_path = path.strip_prefix(&route.path_prefix).unwrap_or("");
+    // Build target URL: replace the literal part of the route path with the backend
+    let remaining_path = path.strip_prefix(route.base_path()).unwrap_or("");
     let Some(target_url) =
         super::target_url::assemble(&selected_backend, remaining_path, request.uri().query())
     else {
@@ -657,12 +663,13 @@ async fn proxy_route(
 
     // Pingora path: use shared connection pool when available (CAB-1849).
     // Falls back to reqwest when pingora feature is disabled or pool is absent.
+    // The pool has no TLS backend: only reqwest can reach and verify `https://` upstreams.
     #[cfg(feature = "pingora")]
-    let mut response = if let Some(pool) = state
-        .pingora_pool
-        .as_ref()
-        .filter(|_| pinned.is_none() && state.config.upstream_ca_cert.is_none())
-    {
+    let mut response = if let Some(pool) = state.pingora_pool.as_ref().filter(|_| {
+        target_url.starts_with("http://")
+            && pinned.is_none()
+            && state.config.upstream_ca_cert.is_none()
+    }) {
         forward_request_pingora(
             pool,
             request,
@@ -1502,6 +1509,7 @@ mod tests {
             name: "ping".into(),
             tenant_id: "demo".into(),
             path_prefix: "/apis/demo/live-api/ping".into(),
+            declared_paths: None,
             backend_url: "http://127.0.0.1:9".into(),
             methods: vec!["GET".into()],
             spec_hash: "1".into(),
@@ -1901,6 +1909,59 @@ mod tests {
         assert!(other.received_requests().await.unwrap().is_empty());
     }
 
+    /// POST is never retried, so its response shows which client was used first.
+    /// An untrusted certificate must stop the exchange before the request is sent.
+    #[tokio::test]
+    async fn regression_https_upstream_receives_post_over_verified_tls() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_rustls::rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+        use tokio_rustls::{rustls::ServerConfig, TlsAcceptor};
+
+        // Self-signed for 127.0.0.1 with the test signing key, so it is its own root.
+        const CERT: &str = "tests/fixtures/upstream-loopback.crt";
+        let key = crate::auth::jwt::tests::test_signing_pem();
+        let config = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_file(CERT).unwrap()],
+                PrivateKeyDer::from_pem_slice(key.as_bytes()).unwrap(),
+            )
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+
+        for (root, status) in [(Some(CERT), 200), (None, 502)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("https://{}", listener.local_addr().unwrap());
+            let mut state = state_allowing(origin.clone());
+            // Set the root on the clients only: `upstream_ca_cert` would bypass the pool.
+            let tls = super::super::upstream_tls::UpstreamTls::load(root).unwrap();
+            state.proxy_clients = Arc::new(ProxyClients::new(&tls));
+            let mut route = admin_ping_route(origin);
+            route.methods = vec!["POST".into()];
+            route.public = true;
+            let request = Request::post(route.path_prefix.as_str())
+                .header("content-length", 4)
+                .body(Body::from("ping"))
+                .unwrap();
+            state.route_registry.upsert(route);
+
+            let upstream = async {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut tls = acceptor.accept(tcp).await.ok()?;
+                let mut received = Vec::new();
+                while !received.ends_with(b"\r\n\r\nping") {
+                    assert!(tls.read_buf(&mut received).await.unwrap() > 0);
+                }
+                let reply = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
+                tls.write_all(reply).await.unwrap();
+                Some(received)
+            };
+            let (response, received) = tokio::join!(dynamic_proxy(State(state), request), upstream);
+            assert_eq!(response.status(), status, "trusted root: {root:?}");
+            assert_eq!(received.is_some(), root.is_some());
+        }
+    }
+
     mod upstream_target {
         use super::*;
 
@@ -1947,6 +2008,131 @@ mod tests {
                 let got = send("/apis/t/pay", "/v1", &format!("/apis/t/pay/{tail}")).await;
                 assert_eq!(got, (400, vec![]), "{tail}");
             }
+        }
+
+        #[tokio::test]
+        async fn regression_contract_serves_declared_paths_only() {
+            use crate::uac::binders::{rest::RestBinder, ProtocolBinder};
+
+            let backend = ping_backend().await;
+            let state = state_allowing(backend.uri());
+            let base = backend.uri();
+            let contract = serde_json::from_value(serde_json::json!({
+                "name": "shop", "tenant_id": "demo", "version": "1",
+                "status": "published", "public": true,
+                "endpoints": [
+                    {"path": "/orders", "methods": ["POST"],
+                     "backend_url": format!("{base}/v1/orders")},
+                    // The two backend URL styles in use: with and without the template.
+                    {"path": "/orders/{id}", "methods": ["GET"],
+                     "backend_url": format!("{base}/v1/orders")},
+                    {"path": "/orders/{id}/lines", "methods": ["GET"],
+                     "backend_url": format!("{base}/v1/orders/{{id}}/lines")}
+                ]
+            }))
+            .unwrap();
+            let binder = RestBinder::new(state.route_registry.clone());
+            binder.bind(&contract).await.unwrap();
+
+            for (method, path, expected) in [
+                ("POST", "/orders", 200),
+                ("GET", "/orders/42?full=1", 200),
+                ("GET", "/orders/a%20b/lines", 200),
+                ("GET", "/orders/42/internal", 404),
+                ("GET", "/orders/42/lines/../../admin", 404),
+                ("GET", "/orders/42%2Finternal", 404),
+                ("POST", "/orders/", 404),
+                ("GET", "/orders/..", 400),
+                ("DELETE", "/orders/42", 405),
+            ] {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(format!("/apis/demo/shop{path}"))
+                    .body(Body::empty())
+                    .unwrap();
+                let response = dynamic_proxy(State(state.clone()), request).await;
+                assert_eq!(response.status().as_u16(), expected, "{method} {path}");
+            }
+            let received = backend.received_requests().await.unwrap();
+            let targets: Vec<_> = received
+                .iter()
+                .map(|r| &r.url[url::Position::BeforePath..])
+                .collect();
+            let expected = ["", "/42?full=1", "/a%20b/lines"].map(|t| format!("/v1/orders{t}"));
+            assert_eq!(targets, expected);
+        }
+
+        /// Two published APIs called with a consumer key: the spec of `listed` declares
+        /// only `GET /get`, `unlisted` has no spec and keeps serving any path.
+        #[tokio::test]
+        async fn regression_published_api_serves_declared_paths_and_refuses_others() {
+            use serde_json::json;
+            use tower::ServiceExt;
+            use wiremock::matchers::{any, body_json};
+            use wiremock::{Mock, MockServer, ResponseTemplate};
+
+            let backend = ping_backend().await;
+            let control_plane = MockServer::start().await;
+            let state = AppState::new(crate::config::Config {
+                control_plane_url: Some(control_plane.uri()),
+                standalone: false,
+                poc_outbound_allowed_origins: vec![backend.uri()],
+                ..Default::default()
+            });
+            // Registers an API as the admin endpoint does, and returns a key valid for it.
+            let publish = async |id: &str, methods: &[&str], declared_paths: Option<&[&str]>| {
+                let route = json!({
+                    "id": id, "name": id, "tenant_id": "demo", "path_prefix": format!("/apis/{id}"),
+                    "backend_url": backend.uri(), "trusted_backend": true, "methods": methods,
+                    "declared_paths": declared_paths, "require_auth": true,
+                    "spec_hash": "1", "activated": true
+                });
+                let route = serde_json::from_value(route).unwrap();
+                state.route_registry.upsert(route);
+                let key = uuid::Uuid::new_v4().to_string();
+                let valid = json!({"valid": true, "tenant_id": "demo", "api_id": id,
+                    "subscription_id": "sub", "expires_at": null});
+                Mock::given(body_json(json!({"api_key": key})))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(valid))
+                    .mount(&control_plane)
+                    .await;
+                key
+            };
+            let listed = &*publish("listed", &["GET"], Some(&["/get"])).await;
+            let unlisted = &*publish("unlisted", &["GET", "POST"], None).await;
+            // The control plane does not know any other key.
+            Mock::given(any())
+                .respond_with(ResponseTemplate::new(401))
+                .mount(&control_plane)
+                .await;
+
+            let gateway = crate::build_router(state);
+            for (case, key, method, path, expected) in [
+                ("declared", listed, "GET", "/apis/listed/get?q=1", 200),
+                ("undeclared", listed, "GET", "/apis/listed/admin", 404),
+                ("below", listed, "GET", "/apis/listed/get/admin", 404),
+                ("root", listed, "GET", "/apis/listed", 404),
+                ("method", listed, "POST", "/apis/listed/get", 405),
+                ("no key", "", "GET", "/apis/listed/get", 401),
+                ("wrong key", "wrong", "GET", "/apis/listed/get", 401),
+                ("no spec", unlisted, "GET", "/apis/unlisted/admin", 200),
+                ("no spec", unlisted, "POST", "/apis/unlisted/get/admin", 200),
+            ] {
+                let mut request = Request::builder().method(method).uri(path);
+                if !key.is_empty() {
+                    request = request.header("x-api-key", key);
+                }
+                let request = request.body(Body::empty()).unwrap();
+                let response = gateway.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), expected, "{case}: {method} {path}");
+            }
+            // The backend got the accepted calls only.
+            let received = backend.received_requests().await.unwrap();
+            let received: Vec<_> = received
+                .iter()
+                .map(|r| format!("{} {}", r.method, &r.url[url::Position::BeforePath..]))
+                .collect();
+            assert_eq!(received, ["GET /get?q=1", "GET /admin", "POST /get/admin"]);
         }
 
         #[tokio::test]

@@ -23,11 +23,13 @@ Feature: Demo - Console Admin Path
     When I navigate to the analytics dashboard
     Then I see the API monitoring page
 
-  @regression @pi2-demo
+  @regression @pi2-demo @subscribed-echo
   Scenario: Publish and consume the demo HTTP echo contract on the local Compose gateway
     Given the bootstrap tenant administrator signs in to the Compose console
     When I register "specs/uac/demo-httpbin.uac.json" as a lifecycle draft in the console
     And I validate the draft and deploy it to dev in the console
+    And I prepare an API key application and active subscription for the demo contract
     Then I can publish it in the console and receive the authorized echo within ten seconds
+    And the unsubscribed console session bearer token is rejected by the gateway
     When a fresh viewer verifies the dev deployment, creates an application and subscribes with a plan requiring no approval
     Then the viewer's one-time key returns HTTP 200 directly and the private reports pass verification

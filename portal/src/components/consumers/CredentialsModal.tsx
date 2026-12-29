@@ -11,6 +11,8 @@ import { Modal, ModalTitle } from '@stoa/shared/components/Modal';
 import { useState } from 'react';
 import { X, Copy, Check, AlertTriangle, Key, Terminal } from 'lucide-react';
 import type { ConsumerCredentials } from '../../types';
+import { SecretText } from '../common/SecretText';
+import { shellQuote } from '../../utils/shell';
 import { TokenExchangePanel } from './TokenExchangePanel';
 
 interface CredentialsModalProps {
@@ -31,17 +33,25 @@ export function CredentialsModal({
   consumerId,
 }: CredentialsModalProps) {
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
 
   const copyToClipboard = async (value: string, field: string) => {
-    await navigator.clipboard.writeText(value);
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      setCopiedField(null);
+      setCopyFailed(true);
+      return;
+    }
+    setCopyFailed(false);
     setCopiedField(field);
     setTimeout(() => setCopiedField(null), 2000);
   };
 
-  const curlSnippet = `curl -X POST ${credentials.token_endpoint} \\
-  -d "grant_type=${credentials.grant_type}" \\
-  -d "client_id=${credentials.client_id}" \\
-  -d "client_secret=${credentials.client_secret}"`;
+  const curlSnippet = `curl -X POST ${shellQuote(credentials.token_endpoint)} \\
+  --data-urlencode ${shellQuote(`grant_type=${credentials.grant_type}`)} \\
+  --data-urlencode ${shellQuote(`client_id=${credentials.client_id}`)} \\
+  --data-urlencode "client_secret=$STOA_CLIENT_SECRET"`;
 
   if (!isOpen) return null;
 
@@ -83,6 +93,12 @@ export function CredentialsModal({
               </div>
             </div>
 
+            {copyFailed && (
+              <p role="alert" className="text-sm text-red-700 dark:text-red-400">
+                Could not copy. Show the value and copy it manually.
+              </p>
+            )}
+
             {/* Client ID */}
             <CredentialField
               label="Client ID"
@@ -97,6 +113,7 @@ export function CredentialsModal({
               label="Client Secret"
               value={credentials.client_secret}
               fieldKey="client_secret"
+              secret
               copiedField={copiedField}
               onCopy={copyToClipboard}
             />
@@ -179,12 +196,14 @@ function CredentialField({
   label,
   value,
   fieldKey,
+  secret = false,
   copiedField,
   onCopy,
 }: {
   label: string;
   value: string;
   fieldKey: string;
+  secret?: boolean;
   copiedField: string | null;
   onCopy: (value: string, field: string) => void;
 }) {
@@ -196,7 +215,9 @@ function CredentialField({
       <div className="flex items-center gap-2">
         <div className="flex-1 flex items-center gap-2 px-4 py-2 bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg font-mono text-sm">
           <Key className="h-4 w-4 text-muted flex-shrink-0" />
-          <span className="flex-1 truncate text-neutral-700 dark:text-neutral-300">{value}</span>
+          <span className="flex-1 truncate text-neutral-700 dark:text-neutral-300">
+            {secret ? <SecretText value={value} label={label} /> : value}
+          </span>
         </div>
         <button
           onClick={() => onCopy(value, fieldKey)}

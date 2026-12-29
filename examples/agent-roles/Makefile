@@ -1,7 +1,7 @@
 # STOA — Agent Roles Preview Demo
 .PHONY: demo prepare show test help
 
-demo: ## Build isolated local stack, run preview scenario, verify exact decision_id correlation, clean up
+demo: ## Build isolated local stack, run preview scenario, verify outcomes, clean up
 	./scripts/run_demo.sh --preview
 
 prepare: ## Pre-build local Compose images for repeated operator runs

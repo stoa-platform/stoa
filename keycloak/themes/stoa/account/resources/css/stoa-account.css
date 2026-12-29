@@ -1,303 +1,126 @@
-/* STOA Platform - Keycloak Account Console Theme
-   PatternFly 4 overrides for STOA branding
-   Aligned with login theme design system
-   ================================================ */
+/*
+ * STOA Platform - Keycloak account console theme
+ *
+ * Colours are the design tokens of shared/tailwind/tokens.js, passed on to the PatternFly 5
+ * variables of the console. Keycloak sets .pf-v5-theme-dark when the browser asks for dark mode
+ * and "Dark mode" is on in the realm.
+ */
 
-/* CSS Variables - STOA Design Tokens (same as login theme) */
 :root {
-    /* Backgrounds */
-    --stoa-bg-primary: #0a0a0a;
-    --stoa-bg-secondary: #111111;
-    --stoa-bg-card: #18181b;
-    --stoa-bg-input: #27272a;
+    color-scheme: light;
 
-    /* Borders */
-    --stoa-border: #3f3f46;
-    --stoa-border-focus: #10b981;
-
-    /* Colors */
-    --stoa-gradient: linear-gradient(135deg, #10b981 0%, #059669 50%, #047857 100%);
-    --stoa-emerald: #10b981;
-    --stoa-emerald-hover: #047857;
-    --stoa-emerald-dark: #059669;
-
-    /* Text */
-    --stoa-text-primary: #fafafa;
-    --stoa-text-secondary: #a1a1aa;
-    --stoa-text-muted: #71717a;
-
-    /* Misc */
-    --stoa-radius: 8px;
-    --stoa-radius-lg: 12px;
-
-    /* PatternFly 4 overrides */
-    --pf-global--primary-color--100: #10b981;
-    --pf-global--primary-color--200: #047857;
-    --pf-global--link--Color: #10b981;
-    --pf-global--link--Color--hover: #047857;
-    --pf-global--link--Color--visited: #10b981;
-    --pf-global--BackgroundColor--dark-100: #0a0a0a;
-    --pf-global--BackgroundColor--dark-200: #111111;
-    --pf-global--BackgroundColor--100: #18181b;
-    --pf-global--BackgroundColor--200: #27272a;
-    --pf-global--Color--100: #fafafa;
-    --pf-global--Color--200: #a1a1aa;
-    --pf-global--BorderColor--100: #3f3f46;
-    --pf-global--BorderColor--200: #27272a;
-    --pf-global--active-color--100: #10b981;
-    --pf-global--active-color--200: #047857;
+    --stoa-surface: #ffffff;
+    --stoa-surface-muted: #f5f5f5;
+    --stoa-border: #d4d4d4;
+    --stoa-text: #171717;
+    --stoa-text-muted: #525252;
+    --stoa-link: #047857;
+    --stoa-link-hover: #065f46;
+    --stoa-focus: #047857;
+    --stoa-button: #047857;
+    --stoa-button-hover: #065f46;
+    --stoa-on-button: #ffffff;
 }
 
-/* Dark mode background for entire page */
-html, body {
-    background-color: var(--stoa-bg-primary) !important;
-    color: var(--stoa-text-primary);
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+@media (prefers-color-scheme: dark) {
+    :root.pf-v5-theme-dark {
+        color-scheme: dark;
+
+        --stoa-surface: #171717;
+        --stoa-surface-muted: #262626;
+        --stoa-border: #404040;
+        --stoa-text: #fafafa;
+        --stoa-text-muted: #a3a3a3;
+        --stoa-link: #34d399;
+        --stoa-link-hover: #6ee7b7;
+        --stoa-focus: #6ee7b7;
+
+        --pf-v5-global--BackgroundColor--400: #404040;
+    }
 }
 
-/* Page background with gradient */
-.pf-c-page {
-    background-color: var(--stoa-bg-primary);
-    background-image:
-        radial-gradient(ellipse 80% 50% at 50% -20%, rgba(5, 150, 105, 0.1), transparent),
-        radial-gradient(circle at 20% 80%, rgba(5, 150, 105, 0.05), transparent);
+:root {
+    --stoa-font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+
+    --pf-v5-global--FontFamily--text: var(--stoa-font);
+    --pf-v5-global--FontFamily--heading: var(--stoa-font);
+    --pf-v5-global--BorderRadius--sm: 0.5rem;
+
+    --pf-v5-global--Color--100: var(--stoa-text);
+    --pf-v5-global--Color--200: var(--stoa-text-muted);
+    --pf-v5-global--BackgroundColor--100: var(--stoa-surface);
+    --pf-v5-global--BackgroundColor--200: var(--stoa-surface-muted);
+    --pf-v5-global--BackgroundColor--300: var(--stoa-surface-muted);
+    --pf-v5-global--BackgroundColor--light-100: var(--stoa-surface);
+    --pf-v5-global--BackgroundColor--light-300: var(--stoa-surface-muted);
+    --pf-v5-global--BorderColor--100: var(--stoa-border);
+    --pf-v5-global--active-color--100: var(--stoa-link);
+    --pf-v5-global--primary-color--100: var(--stoa-link);
+    --pf-v5-global--primary-color--200: var(--stoa-link-hover);
+    --pf-v5-global--link--Color: var(--stoa-link);
+    --pf-v5-global--link--Color--hover: var(--stoa-link-hover);
+
+    /* The same colours again, as cards, lists and tables read them */
+    --pf-v5-global--Color--dark-100: var(--stoa-text);
+    --pf-v5-global--Color--dark-200: var(--stoa-text-muted);
+    --pf-v5-global--BorderColor--dark-100: var(--stoa-border);
+    --pf-v5-global--primary-color--dark-100: var(--stoa-link);
+    --pf-v5-global--link--Color--dark: var(--stoa-link);
+    --pf-v5-global--link--Color--dark--hover: var(--stoa-link-hover);
 }
 
-/* Header styling - gradient like login */
-.pf-c-page__header {
-    background: var(--stoa-gradient) !important;
-    border-bottom: none !important;
+.pf-v5-c-button {
+    --pf-v5-c-button--m-primary--Color: var(--stoa-on-button);
+    --pf-v5-c-button--m-primary--BackgroundColor: var(--stoa-button);
+    --pf-v5-c-button--m-primary--hover--Color: var(--stoa-on-button);
+    --pf-v5-c-button--m-primary--hover--BackgroundColor: var(--stoa-button-hover);
+    --pf-v5-c-button--m-primary--focus--Color: var(--stoa-on-button);
+    --pf-v5-c-button--m-primary--focus--BackgroundColor: var(--stoa-button-hover);
+    --pf-v5-c-button--m-primary--active--Color: var(--stoa-on-button);
+    --pf-v5-c-button--m-primary--active--BackgroundColor: var(--stoa-button-hover);
 }
 
-.pf-c-page__header-brand {
-    background: transparent !important;
+:focus-visible {
+    outline: 2px solid var(--stoa-focus);
 }
 
-/* Hide Keycloak logo, show STOA branding */
-.pf-c-brand {
-    display: none !important;
+/* PatternFly draws the masthead and the sidebar light on dark. STOA draws them like the page. */
+.pf-v5-c-masthead,
+.pf-v5-c-page__sidebar {
+    --pf-v5-c-masthead--BackgroundColor: var(--stoa-surface);
+    --pf-v5-c-page__sidebar--BackgroundColor: var(--stoa-surface);
+    --pf-v5-global--BackgroundColor--dark-100: var(--stoa-surface);
+    --pf-v5-global--BackgroundColor--dark-200: var(--stoa-surface-muted);
+    --pf-v5-global--BackgroundColor--dark-400: var(--stoa-surface-muted);
+    --pf-v5-global--BorderColor--light-100: var(--stoa-border);
+    --pf-v5-global--Color--light-100: var(--stoa-text);
+    --pf-v5-global--Color--light-200: var(--stoa-text-muted);
+    --pf-v5-global--active-color--400: var(--stoa-link);
 }
 
-/* Header brand link */
-.pf-c-page__header-brand-link {
-    color: white !important;
-    font-weight: 700;
+.pf-v5-c-masthead .pf-v5-c-toolbar {
+    --pf-v5-c-toolbar--BackgroundColor: transparent;
+}
+
+.pf-v5-c-masthead {
+    border-block-end: 1px solid var(--stoa-border);
+}
+
+.pf-v5-c-page__sidebar {
+    border-inline-end: 1px solid var(--stoa-border);
+    box-shadow: none;
+}
+
+.pf-v5-c-masthead__brand {
+    display: flex;
+    gap: 0.75rem;
+    align-items: center;
     font-size: 1.25rem;
+    font-weight: 700;
+    color: var(--stoa-text);
+    text-decoration: none;
 }
 
-.pf-c-page__header-brand-link::before {
-    content: "STOA Identity";
-}
-
-/* Sidebar styling */
-.pf-c-page__sidebar {
-    background-color: var(--stoa-bg-secondary) !important;
-    border-right: 1px solid var(--stoa-border);
-}
-
-.pf-c-page__sidebar-body {
-    background-color: var(--stoa-bg-secondary);
-}
-
-/* Navigation */
-.pf-c-nav {
-    background-color: transparent;
-}
-
-.pf-c-nav__link {
-    color: var(--stoa-text-secondary) !important;
-    border-radius: var(--stoa-radius);
-}
-
-.pf-c-nav__link:hover {
-    color: var(--stoa-text-primary) !important;
-    background-color: var(--stoa-bg-input) !important;
-}
-
-.pf-c-nav__link.pf-m-current {
-    color: var(--stoa-emerald) !important;
-    background-color: rgba(5, 150, 105, 0.1) !important;
-    border-left: 3px solid var(--stoa-emerald);
-}
-
-/* Main content area */
-.pf-c-page__main {
-    background-color: var(--stoa-bg-primary);
-}
-
-.pf-c-page__main-section {
-    background-color: transparent;
-}
-
-/* Cards */
-.pf-c-card {
-    background-color: var(--stoa-bg-card) !important;
-    border: 1px solid var(--stoa-border) !important;
-    border-radius: var(--stoa-radius-lg) !important;
-    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.3) !important;
-}
-
-.pf-c-card__header,
-.pf-c-card__title,
-.pf-c-card__body {
-    color: var(--stoa-text-primary);
-}
-
-/* Form elements */
-.pf-c-form-control {
-    background-color: var(--stoa-bg-input) !important;
-    border-color: var(--stoa-border) !important;
-    color: var(--stoa-text-primary) !important;
-    border-radius: var(--stoa-radius) !important;
-}
-
-.pf-c-form-control:focus {
-    border-color: var(--stoa-emerald) !important;
-    box-shadow: 0 0 0 2px rgba(5, 150, 105, 0.2) !important;
-}
-
-.pf-c-form-control::placeholder {
-    color: var(--stoa-text-muted);
-}
-
-/* Labels */
-.pf-c-form__label-text {
-    color: var(--stoa-text-secondary) !important;
-}
-
-/* Buttons - Primary */
-.pf-c-button.pf-m-primary {
-    background: var(--stoa-gradient) !important;
-    border: none !important;
-    border-radius: var(--stoa-radius) !important;
-    font-weight: 600;
-    transition: all 0.2s ease;
-}
-
-.pf-c-button.pf-m-primary:hover {
-    opacity: 0.9;
-    transform: translateY(-1px);
-}
-
-/* Buttons - Secondary */
-.pf-c-button.pf-m-secondary {
-    background-color: transparent !important;
-    border: 1px solid var(--stoa-border) !important;
-    color: var(--stoa-text-primary) !important;
-    border-radius: var(--stoa-radius) !important;
-}
-
-.pf-c-button.pf-m-secondary:hover {
-    background-color: var(--stoa-bg-input) !important;
-    border-color: var(--stoa-emerald) !important;
-}
-
-/* Buttons - Link */
-.pf-c-button.pf-m-link {
-    color: var(--stoa-emerald) !important;
-}
-
-.pf-c-button.pf-m-link:hover {
-    color: var(--stoa-emerald-hover) !important;
-}
-
-/* Titles and headings */
-.pf-c-title {
-    color: var(--stoa-text-primary) !important;
-}
-
-/* Description list (used in account details) */
-.pf-c-description-list__term {
-    color: var(--stoa-text-secondary) !important;
-}
-
-.pf-c-description-list__description {
-    color: var(--stoa-text-primary) !important;
-}
-
-/* Alerts */
-.pf-c-alert {
-    border-radius: var(--stoa-radius) !important;
-}
-
-.pf-c-alert.pf-m-success {
-    background-color: rgba(34, 197, 94, 0.1) !important;
-    border-color: #22c55e !important;
-}
-
-.pf-c-alert.pf-m-warning {
-    background-color: rgba(234, 179, 8, 0.1) !important;
-    border-color: #eab308 !important;
-}
-
-.pf-c-alert.pf-m-danger {
-    background-color: rgba(239, 68, 68, 0.1) !important;
-    border-color: #ef4444 !important;
-}
-
-/* Tables */
-.pf-c-table {
-    background-color: var(--stoa-bg-card) !important;
-}
-
-.pf-c-table tr {
-    border-color: var(--stoa-border) !important;
-}
-
-.pf-c-table th,
-.pf-c-table td {
-    color: var(--stoa-text-primary);
-}
-
-/* Badges */
-.pf-c-badge {
-    background-color: var(--stoa-emerald) !important;
-    color: white !important;
-    border-radius: 9999px !important;
-}
-
-/* Dropdown menus */
-.pf-c-dropdown__menu {
-    background-color: var(--stoa-bg-card) !important;
-    border: 1px solid var(--stoa-border) !important;
-    border-radius: var(--stoa-radius) !important;
-}
-
-.pf-c-dropdown__menu-item {
-    color: var(--stoa-text-primary) !important;
-}
-
-.pf-c-dropdown__menu-item:hover {
-    background-color: var(--stoa-bg-input) !important;
-}
-
-/* User avatar/header */
-.pf-c-page__header-tools {
-    color: white;
-}
-
-/* Scrollbar styling */
-::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-}
-
-::-webkit-scrollbar-track {
-    background: var(--stoa-bg-secondary);
-}
-
-::-webkit-scrollbar-thumb {
-    background: var(--stoa-border);
-    border-radius: 4px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-    background: var(--stoa-text-muted);
-}
-
-/* Hide Keycloak footer/branding text */
-.pf-c-page__main-footer,
-#kc-info-wrapper,
-.pf-c-login__footer {
-    display: none !important;
+.pf-v5-c-masthead__brand::after {
+    content: "STOA";
 }

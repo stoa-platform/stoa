@@ -157,8 +157,7 @@ describe('GatewayObservabilityDashboard', () => {
     expect(screen.getByText(label)).toBeVisible();
   });
 
-  // The dashboard currently throws when it receives an unrecognized status.
-  it.fails('shows UNKNOWN for an unrecognized gateway status', async () => {
+  it('shows UNKNOWN for an unrecognized gateway status', async () => {
     getGatewayMetrics.mockResolvedValueOnce({ ...metrics, overall_status: 'unrecognized' });
 
     await renderSettledDashboard();
@@ -296,8 +295,7 @@ describe('GatewayObservabilityDashboard', () => {
     expect(screen.getByText('0.81')).toBeVisible();
   });
 
-  // Manual refresh currently bypasses the authentication readiness check.
-  it.fails('does not request metrics on manual refresh before auth is ready', async () => {
+  it('does not request metrics on manual refresh before auth is ready', async () => {
     mockUseAuth.mockReturnValue({ ...createAuthMock('cpi-admin'), isReady: false });
     await renderSettledDashboard();
 
@@ -346,7 +344,21 @@ describe('GatewayObservabilityDashboard', () => {
     expectMetricsRequests(3);
   });
 
+  it.each(
+    (['cpi-admin', 'devops', 'tenant-admin', 'viewer'] as const).flatMap((role) =>
+      [false, true].map((enabled) => ({ role, enabled }))
+    )
+  )('links to the expert screen for $role, enabled: $enabled', async ({ role, enabled }) => {
+    vi.spyOn(config.features, 'enableAdvancedScreens', 'get').mockReturnValue(enabled);
+    mockUseAuth.mockReturnValue(createAuthMock(role));
+    await renderSettledDashboard();
+    const count = enabled && (role === 'cpi-admin' || role === 'devops') ? 1 : 0;
+    expect(screen.queryAllByRole('button', { name: 'Grafana Expert' })).toHaveLength(count);
+    expect(screen.queryAllByRole('link', { name: 'Expert Mode' })).toHaveLength(count);
+  });
+
   it('opens the Gateway Overview dashboard from Grafana Expert', async () => {
+    vi.spyOn(config.features, 'enableAdvancedScreens', 'get').mockReturnValue(true);
     const navigate = vi.fn();
     vi.spyOn(router, 'useNavigate').mockReturnValue(navigate);
     await renderSettledDashboard();

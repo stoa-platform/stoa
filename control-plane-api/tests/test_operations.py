@@ -37,7 +37,7 @@ class TestGetOperationsMetrics:
         assert body["uptime"] == 99.95
         assert body["active_alerts"] == 3
 
-    def test_prometheus_disabled_returns_zeros(self, client_as_cpi_admin):
+    def test_prometheus_disabled_returns_null(self, client_as_cpi_admin):
         mock_prom = MagicMock()
         mock_prom.is_enabled = False
 
@@ -46,13 +46,9 @@ class TestGetOperationsMetrics:
 
         assert resp.status_code == 200
         body = resp.json()
-        assert body["error_rate"] == 0.0
-        assert body["p95_latency_ms"] == 0.0
-        assert body["requests_per_minute"] == 0.0
-        assert body["active_alerts"] == 0
-        assert body["uptime"] == 100.0
+        assert set(body.values()) == {None}
 
-    def test_prometheus_query_error_returns_defaults(self, client_as_cpi_admin):
+    def test_prometheus_query_error_returns_null(self, client_as_cpi_admin):
         mock_prom = MagicMock()
         mock_prom.is_enabled = True
         mock_prom.query = AsyncMock(side_effect=RuntimeError("Prometheus down"))
@@ -62,8 +58,7 @@ class TestGetOperationsMetrics:
 
         assert resp.status_code == 200
         body = resp.json()
-        assert body["error_rate"] == 0.0
-        assert body["uptime"] == 100.0
+        assert set(body.values()) == {None}
 
     def test_viewer_forbidden(self, client_as_no_tenant_user):
         """Viewer role is not in allowed_roles for operations metrics."""
@@ -94,7 +89,7 @@ class TestExtractScalar:
 
     def test_non_vector_type_returns_default(self):
         result = {"resultType": "matrix", "result": []}
-        assert _extract_scalar(result) == 0.0
+        assert _extract_scalar(result) is None
 
     def test_inf_returns_default(self):
         result = {"resultType": "vector", "result": [{"value": [0, "Inf"]}]}

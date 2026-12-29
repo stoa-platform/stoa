@@ -29,6 +29,7 @@ import {
 import { useApplicationSubscriptions } from '../../hooks/useSubscriptions';
 import { CredentialsViewer } from '../../components/apps/CredentialsViewer';
 import type { APISubscription } from '../../types';
+import { safeHref } from '../../utils/safeHref';
 
 type TabType = 'overview' | 'credentials' | 'subscriptions';
 
@@ -290,14 +291,18 @@ export function ApplicationDetail() {
                   {application.redirect_uris.map((url, index) => (
                     <li key={index} className="flex items-center gap-2 text-sm">
                       <ExternalLink className="h-4 w-4 text-muted" />
-                      <a
-                        href={url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-primary-600 hover:text-primary-700 hover:underline font-mono"
-                      >
-                        {url}
-                      </a>
+                      {safeHref(url) ? (
+                        <a
+                          href={safeHref(url)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-primary-600 hover:text-primary-700 hover:underline font-mono"
+                        >
+                          {url}
+                        </a>
+                      ) : (
+                        <span className="font-mono">{url}</span>
+                      )}
                     </li>
                   ))}
                 </ul>

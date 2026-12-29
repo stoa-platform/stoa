@@ -10,6 +10,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from src.auth import User, get_current_user
 from src.main import app
 from src.routers.docs_search import (
     DocsSearchResponse,
@@ -1008,6 +1009,9 @@ class TestReindexEndpoint:
     def test_disabled_by_default(self):
         mock_embed_svc = MagicMock(spec=DocsEmbeddingService)
         app.dependency_overrides[get_docs_embedding_service] = lambda: mock_embed_svc
+        app.dependency_overrides[get_current_user] = lambda: User(
+            id="u1", email="u1@example.com", username="u1", roles=["cpi-admin"]
+        )
         client = TestClient(app)
 
         resp = client.post("/v1/docs/admin/reindex")

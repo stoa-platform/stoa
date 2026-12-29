@@ -367,7 +367,7 @@ async def block_consumer(
 async def get_consumer_credentials(
     tenant_id: str,
     consumer_id: UUID,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_role(["cpi-admin", "tenant-admin", "devops"])),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -441,7 +441,7 @@ async def exchange_consumer_token(
     tenant_id: str,
     consumer_id: UUID,
     request: TokenExchangeRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_role(["cpi-admin", "tenant-admin", "devops"])),
     db: AsyncSession = Depends(get_db),
 ):
     """

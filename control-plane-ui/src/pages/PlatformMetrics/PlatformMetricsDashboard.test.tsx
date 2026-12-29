@@ -3,6 +3,7 @@ import { screen, fireEvent, waitFor } from '@testing-library/react';
 import { PlatformMetricsDashboard } from './PlatformMetricsDashboard';
 import { createAuthMock, renderWithProviders } from '../../test/helpers';
 import { useAuth } from '../../contexts/AuthContext';
+import { apiService } from '../../services/api';
 import type { PersonaRole } from '../../test/helpers';
 
 // Mock dependencies
@@ -104,6 +105,18 @@ describe('PlatformMetricsDashboard', () => {
     expect(errorRateElements.length).toBeGreaterThan(0);
     expect(screen.getAllByText(/P95 Latency/i).length).toBeGreaterThan(0);
     expect(screen.getByText(/Services Up/i)).toBeInTheDocument();
+  });
+
+  it('regression: tells unavailable API usage from an empty one', async () => {
+    vi.mocked(apiService.getTopAPIs)
+      .mockRejectedValueOnce(new Error('503'))
+      .mockResolvedValueOnce([]);
+    renderWithProviders(<PlatformMetricsDashboard />);
+    expect(await screen.findByText('API usage is unavailable')).toBeInTheDocument();
+    expect(screen.queryByText('No API data available')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Refresh'));
+    expect(await screen.findByText('No API data available')).toBeInTheDocument();
   });
 
   it('renders SLO section', async () => {

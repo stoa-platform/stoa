@@ -14,6 +14,7 @@ from src.models.gateway_instance import GatewayInstance
 from src.models.promotion import Promotion, PromotionStatus
 from src.services.catalog_api_definition import environment_matches
 from src.services.gateway_deployment_service import GatewayDeploymentService
+from src.services.gateway_overview_service import GatewayOverviewService
 
 from .ports import GatewayDeploymentSnapshot, GatewayDeploymentSyncStep, GatewayTarget, PromotionSnapshot
 
@@ -117,7 +118,8 @@ class SqlAlchemyApiLifecycleRepository:
         gateways = [
             gateway
             for gateway in result.scalars().all()
-            if gateway.tenant_id in (None, tenant_id) and environment_matches(gateway.environment, environment)
+            if GatewayOverviewService.visible_to_tenant(gateway, tenant_id)
+            and environment_matches(gateway.environment, environment)
         ]
         return [_gateway_target_from_model(gateway) for gateway in gateways]
 
@@ -256,6 +258,7 @@ def _gateway_target_from_model(gateway: GatewayInstance) -> GatewayTarget:
         tenant_id=gateway.tenant_id,
         enabled=bool(gateway.enabled),
         public_url=gateway.public_url,
+        status=str(getattr(gateway.status, "value", gateway.status)),
     )
 
 

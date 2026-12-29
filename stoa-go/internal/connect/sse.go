@@ -3,9 +3,11 @@ package connect
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -74,7 +76,8 @@ func (a *Agent) streamEvents(ctx context.Context, adapter adapters.GatewayAdapte
 	dispatcher := a.newSSEDispatcher(adapter, adminURL)
 	gatewayID := a.state.GatewayID()
 	var ready func(context.Context)
-	if _, ok := adapter.(*adapters.EnvoyAdapter); ok {
+	switch adapter.(type) {
+	case *adapters.EnvoyAdapter, *adapters.KongAdapter: // what changed before the subscription
 		ready = func(ctx context.Context) { a.RunRouteSync(ctx, adapter, adminURL) }
 	}
 	return a.sse.run(ctx, gatewayID, ready, func(evCtx context.Context, ev rawEvent) error {
@@ -94,6 +97,9 @@ func (a *Agent) newSSEDispatcher(adapter adapters.GatewayAdapter, adminURL strin
 	})
 	if _, ok := adapter.(*adapters.EnvoyAdapter); ok {
 		d.Register("sync-policy", func(ctx context.Context, _ []byte) { a.RunSync(ctx, adapter, adminURL) })
+	}
+	switch adapter.(type) {
+	case *adapters.EnvoyAdapter, *adapters.KongAdapter:
 		d.Register("undeploy", func(ctx context.Context, data []byte) { a.handleSyncDeployment(ctx, adapter, adminURL, data) })
 	}
 	d.Register("heartbeat", func(ctx context.Context, data []byte) {
@@ -124,6 +130,11 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 	if event.GatewayInstanceID != "" && event.GatewayInstanceID != a.state.GatewayID() {
 		return
 	}
+	if _, ok := adapter.(*adapters.KongAdapter); ok && event.GatewayInstanceID == "" {
+		log.Printf("sse-stream: refused deployment %s: it does not name its gateway", event.DeploymentID)
+		span.SetStatus(codes.Error, "deployment without a gateway")
+		return
+	}
 	log.Printf("sse-stream: received deployment %s (status=%s)", event.DeploymentID, event.SyncStatus)
 
 	var route adapters.Route
@@ -152,6 +163,7 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 	}
 	route.DeploymentID = event.DeploymentID
 	route.Generation = event.Generation
+	route.GatewayInstanceID = event.GatewayInstanceID
 	if route.APICatalogID == "" {
 		route.APICatalogID = event.APICatalogID
 	}
@@ -168,9 +180,38 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 		syncErr = err
 		results = routeSyncResults([]adapters.Route{route}, outcome, err)
 	} else {
-		results, syncErr = syncer.Sync(ctx, adminURL, []adapters.Route{route})
+		batch := []adapters.Route{route}
+		if _, ok := adapter.(*adapters.KongAdapter); ok {
+			// Kong finds its entities by the id of the API. An adapter that finds
+			// them by name could change the API of another tenant.
+			nameLikeRouteTable(&route, event.DesiredState)
+			batch[0] = route
+			switch {
+			case route.Removing:
+				batch, syncErr = a.reconcileRemoval(ctx, event.APICatalogID, route)
+			case !statesActivation(event.DesiredState):
+				syncErr = errors.New("the deployment does not tell whether the route is active")
+			case !route.Activated:
+				syncErr = a.confirmDeactivation(ctx, event.APICatalogID, route)
+			default:
+				if route, syncErr = a.currentPublication(ctx, event.APICatalogID, route); syncErr == nil {
+					batch[0] = route
+				}
+			}
+		}
+		if syncErr != nil {
+			results = routeSyncResults([]adapters.Route{route}, adapters.SyncResult{}, syncErr)
+		} else {
+			results, syncErr = syncer.Sync(ctx, adminURL, batch)
+		}
+	}
+	if syncErr == nil && len(results) > 0 && results[0].Status == "failed" {
+		syncErr = errors.New(results[0].Error) // reported for this route only
 	}
 
+	if syncErr == nil && slices.ContainsFunc(results, func(r SyncedRouteResult) bool { return r.Status == "failed" }) {
+		syncErr = errors.New("the gateway refused a route") // the details are acknowledged
+	}
 	if syncErr != nil {
 		span.RecordError(syncErr)
 		span.SetStatus(codes.Error, "sync failed")
@@ -182,6 +223,28 @@ func (a *Agent) handleSyncDeployment(ctx context.Context, adapter adapters.Gatew
 
 	for _, result := range results {
 		a.ackRouteResult(ctx, result)
+	}
+	// After the acknowledgement, because this stops the stream.
+	if _, ok := adapter.(*adapters.KongAdapter); ok && route.Removing && len(results) > 0 && results[0].Status == "failed" {
+		a.state.removalRefused(a.state.GatewayID())
+	}
+}
+
+// nameLikeRouteTable gives a route received as an event the id, name and path
+// that the polled route table gives it: the desired state has none of them.
+func nameLikeRouteTable(route *adapters.Route, desiredState json.RawMessage) {
+	var state struct {
+		APIName string `json:"api_name"`
+	}
+	_ = json.Unmarshal(desiredState, &state) // already decoded once
+	if route.ID == "" {
+		route.ID = route.APICatalogID
+	}
+	if route.Name == "" {
+		route.Name = state.APIName
+	}
+	if route.PathPrefix == "" && route.APIID != "" {
+		route.PathPrefix = "/apis/" + route.APIID
 	}
 }
 

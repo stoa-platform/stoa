@@ -9,10 +9,11 @@ Endpoints:
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.dependencies import User, get_current_user
+from ..auth.rbac import require_role
 from ..database import get_db
 from ..repositories.oauth_client import OAuthClientRepository
 from ..schemas.oauth_client import OAuthClientCreate, OAuthClientListResponse, OAuthClientResponse
@@ -21,12 +22,13 @@ from ..services.identity_governance import IdentityGovernanceService
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/oauth-clients", tags=["OAuth Clients"])
+_require_client_admin = require_role(["cpi-admin", "tenant-admin"])
 
 
 @router.post("/", response_model=OAuthClientResponse, status_code=201)
 async def register_oauth_client(
     body: OAuthClientCreate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_require_client_admin),
     db: AsyncSession = Depends(get_db),
 ) -> OAuthClientResponse:
     """Register a new OAuth client via DCR with SCIM-derived product roles."""
@@ -59,8 +61,8 @@ async def register_oauth_client(
 
 @router.get("/", response_model=OAuthClientListResponse)
 async def list_oauth_clients(
-    page: int = 1,
-    page_size: int = 20,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     status: str | None = None,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -100,7 +102,7 @@ async def get_oauth_client(
 @router.delete("/{client_id}", status_code=204)
 async def revoke_oauth_client(
     client_id: str,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_require_client_admin),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     """Revoke (soft-delete) an OAuth client."""

@@ -3,6 +3,7 @@ kind: Kustomization
 namespace: gateway-staging
 resources:
   - ../../base
+  - ../../../../stoa-gateway/policies
   - gateway-instances.yaml
   - ingress.yaml
 patches:
@@ -10,6 +11,12 @@ patches:
       kind: Deployment
       name: stoa-gateway
     patch: |
+      # Built from main at f5dd468cb. Pinned here and not in the base, which the
+      # production overlay shares: outside dev this version does not start without
+      # the policy engine, nor in prod without STOA_MCP_AUDIENCE.
+      - op: replace
+        path: /spec/template/spec/containers/0/image
+        value: ghcr.io/stoa-platform/stoa-gateway@sha256:9862235802bc829ca0692811a0d0116989d712c24b61b7fd0085399ee8cb9fc4
       - op: add
         path: /spec/template/spec/containers/0/env/-
         value:
@@ -45,6 +52,33 @@ patches:
         value:
           name: STOA_TOPOLOGY
           value: "native-edge"
+  # The gateway refuses to start in staging without an enabled policy engine and a policy file.
+  - target:
+      kind: Deployment
+      name: stoa-gateway
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: stoa-gateway
+      spec:
+        template:
+          spec:
+            containers:
+              - name: stoa-gateway
+                env:
+                  - name: STOA_POLICY_ENABLED
+                    value: "true"
+                  - name: STOA_POLICY_PATH
+                    value: /etc/stoa/policies/default.rego
+                volumeMounts:
+                  - name: policies
+                    mountPath: /etc/stoa/policies
+                    readOnly: true
+            volumes:
+              - name: policies
+                configMap:
+                  name: stoa-gateway-policies
   - target:
       kind: Deployment
       name: stoa-link-wm

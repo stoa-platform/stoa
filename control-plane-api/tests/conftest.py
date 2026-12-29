@@ -31,6 +31,8 @@ for mod in _modules_to_remove:
 from unittest.mock import AsyncMock, MagicMock, patch
 import os
 
+from cryptography.fernet import Fernet
+
 # Set environment variables to disable workers before any imports
 os.environ["ENABLE_SNAPSHOT_CONSUMER"] = "false"
 # CAB-2085: master gate that disables every Kafka-backed consumer during tests.
@@ -49,8 +51,9 @@ os.environ["STOA_ENABLE_KAFKA_CONSUMERS"] = "false"
 os.environ.setdefault("GIT_PROVIDER", "gitlab")
 os.environ.setdefault("GITLAB_TOKEN", "test-token")
 os.environ.setdefault("GITLAB_PROJECT_ID", "1")
-# Same reason: production refuses to start while this one is unset.
+# Same reason: production refuses to start while these are unset.
 os.environ.setdefault("INTERNAL_AUDIT_HMAC_SECRET", "test-value")
+os.environ.setdefault("BACKEND_ENCRYPTION_KEY", Fernet.generate_key().decode())
 
 # Create mock services that will be patched into src.main
 _mock_kafka_service = MagicMock()

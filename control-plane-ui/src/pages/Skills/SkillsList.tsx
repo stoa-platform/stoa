@@ -140,7 +140,10 @@ export function SkillsList() {
 
       {/* Error */}
       {error && (
-        <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 px-4 py-3 rounded-lg flex items-center gap-2">
+        <div
+          role="alert"
+          className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 px-4 py-3 rounded-lg flex items-center gap-2"
+        >
           <AlertTriangle className="h-4 w-4 flex-shrink-0" />
           {error instanceof Error ? error.message : 'Failed to load skills'}
         </div>
@@ -161,7 +164,7 @@ export function SkillsList() {
       </div>
 
       {/* Table */}
-      {items.length === 0 ? (
+      {error && items.length === 0 ? null : items.length === 0 ? (
         <div className="bg-white dark:bg-neutral-800 rounded-lg shadow">
           <EmptyState
             variant="default"

@@ -336,13 +336,9 @@ async def get_trace(
     Includes all steps with timing and error details.
     Tenant isolation: non-admin users can only view their own tenant's traces.
     """
+    tenant_id = _require_tenant_scope(user)
     trace = await service.get(trace_id)
-    if not trace:
-        raise HTTPException(404, f"Trace not found: {trace_id}")
-
-    # Tenant isolation check
-    tenant_id = _tenant_filter(user)
-    if tenant_id and trace.tenant_id != tenant_id:
+    if not trace or (tenant_id and trace.tenant_id != tenant_id):
         raise HTTPException(404, f"Trace not found: {trace_id}")
 
     return trace.to_dict()
@@ -359,13 +355,9 @@ async def get_trace_timeline(
 
     Returns steps in a format optimized for timeline rendering.
     """
+    tenant_id = _require_tenant_scope(user)
     trace = await service.get(trace_id)
-    if not trace:
-        raise HTTPException(404, f"Trace not found: {trace_id}")
-
-    # Tenant isolation check
-    tenant_id = _tenant_filter(user)
-    if tenant_id and trace.tenant_id != tenant_id:
+    if not trace or (tenant_id and trace.tenant_id != tenant_id):
         raise HTTPException(404, f"Trace not found: {trace_id}")
 
     timeline = []
@@ -517,7 +509,7 @@ async def get_ai_session_stats(
     Returns per-worker stats, daily time series, totals, model breakdown, and WoW cost delta.
     Tenant isolation: non-admin users see only their tenant's sessions.
     """
-    return await service.get_ai_session_stats(days, worker, tenant_id=_tenant_filter(user))
+    return await service.get_ai_session_stats(days, worker, tenant_id=_require_tenant_scope(user))
 
 
 @router.get("/export/ai-sessions")
@@ -533,7 +525,7 @@ async def export_ai_sessions_csv(
     Returns a downloadable CSV with session details including cost, tokens, and model.
     Tenant isolation: non-admin users see only their tenant's sessions.
     """
-    csv_content = await service.export_ai_sessions_csv(days, worker, tenant_id=_tenant_filter(user))
+    csv_content = await service.export_ai_sessions_csv(days, worker, tenant_id=_require_tenant_scope(user))
     return StreamingResponse(
         iter([csv_content]),
         media_type="text/csv",

@@ -63,7 +63,7 @@ def assert_image_build_contract(workflow, dockerfile):
 def missing_features(documents, features):
     missing = set()
     for document in documents:
-        if not document or document.get("kind") != "Deployment":
+        if not document or document.get("kind") not in ("Deployment", "StatefulSet"):
             continue
         for container in document["spec"]["template"]["spec"]["containers"]:
             if container["name"] != "stoa-gateway":

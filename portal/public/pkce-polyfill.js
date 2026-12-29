@@ -8,8 +8,8 @@
  * polyfill provides the same capability for the Portal's oidc-client-ts.
  *
  * Guards (defense-in-depth):
- *   1. index.html only loads this script when isSecureContext === false
- *   2. index.html only loads this script on *.local / *.localhost hostnames
+ *   1. pkce-loader.js only loads this script when isSecureContext === false
+ *   2. pkce-loader.js only loads this script on *.local / *.localhost hostnames
  *   3. This script re-checks both conditions before patching
  *
  * On production (HTTPS), none of these conditions are met — the script is
@@ -22,7 +22,7 @@
 (function () {
   'use strict';
 
-  // Defense-in-depth: re-check guards even though index.html already checked
+  // Defense-in-depth: re-check guards even though pkce-loader.js already checked
   if (window.isSecureContext) return;
   var h = location.hostname;
   if (!(h.endsWith('.local') || h.endsWith('.localhost') || h === 'localhost')) return;

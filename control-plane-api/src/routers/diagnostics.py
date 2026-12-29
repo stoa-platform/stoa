@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.auth.dependencies import User
-from src.auth.rbac import require_role
+from src.auth.rbac import decide_tenant_access, require_role
 from src.database import get_db
 from src.schemas.diagnostic import (
     ConnectivityResult,
@@ -22,6 +22,13 @@ router = APIRouter(
 )
 
 
+def _tenant_scope(user: User) -> str:
+    """Return the caller's tenant. Only a platform administrator can have none."""
+    if "cpi-admin" not in user.roles:
+        decide_tenant_access(user, mode="filter")
+    return user.tenant_id or ""
+
+
 @router.get("/summary", response_model=DiagnosticSummaryResponse)
 async def get_diagnostic_summary(
     time_range_minutes: int = Query(default=60, ge=1, le=1440),
@@ -30,7 +37,7 @@ async def get_diagnostic_summary(
 ) -> DiagnosticSummaryResponse:
     """Aggregated error stats: top error categories, RCA distribution."""
     svc = DiagnosticService(db)
-    tenant_id = user.tenant_id or ""
+    tenant_id = _tenant_scope(user)
     return await svc.get_summary(
         tenant_id=tenant_id,
         time_range_minutes=time_range_minutes,
@@ -47,7 +54,7 @@ async def run_diagnostic(
 ) -> DiagnosticReport:
     """Run auto-RCA on recent errors for a gateway."""
     svc = DiagnosticService(db)
-    tenant_id = user.tenant_id or ""
+    tenant_id = _tenant_scope(user)
     return await svc.diagnose(
         tenant_id=tenant_id,
         gateway_id=str(gateway_id),
@@ -64,7 +71,7 @@ async def check_connectivity(
 ) -> ConnectivityResult:
     """Test connectivity chain: DNS -> TCP -> TLS -> HTTP health."""
     svc = DiagnosticService(db)
-    tenant_id = user.tenant_id or ""
+    tenant_id = _tenant_scope(user)
     return await svc.check_connectivity(tenant_id=tenant_id, gateway_id=str(gateway_id))
 
 
@@ -77,5 +84,5 @@ async def get_diagnostic_history(
 ) -> DiagnosticListResponse:
     """Past diagnostic reports for a gateway."""
     svc = DiagnosticService(db)
-    tenant_id = user.tenant_id or ""
+    tenant_id = _tenant_scope(user)
     return await svc.get_history(tenant_id=tenant_id, gateway_id=str(gateway_id), limit=limit)

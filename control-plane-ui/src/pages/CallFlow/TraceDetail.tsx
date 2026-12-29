@@ -18,6 +18,7 @@ import {
 import { StatCard } from '@stoa/shared/components/StatCard';
 import { CardSkeleton } from '@stoa/shared/components/Skeleton';
 import { SubNav } from '../../components/SubNav';
+import { isScreenEnabled } from '../../advancedScreens';
 import { observabilityTabs } from '../../components/subNavGroups';
 import { buildTraceparent } from './traceparent';
 
@@ -664,15 +665,17 @@ export function TraceDetail() {
         </div>
       </div>
 
-      <div className="flex items-center justify-end">
-        <button
-          onClick={() => navigate(logsPath)}
-          className="inline-flex items-center gap-2 border border-neutral-300 dark:border-neutral-600 text-neutral-700 dark:text-neutral-300 px-3 py-2 rounded-lg text-sm hover:bg-neutral-50 dark:hover:bg-neutral-700"
-        >
-          <ScrollText className="h-4 w-4" />
-          View logs for trace
-        </button>
-      </div>
+      {isScreenEnabled(logsPath) && (
+        <div className="flex items-center justify-end">
+          <button
+            onClick={() => navigate(logsPath)}
+            className="inline-flex items-center gap-2 border border-neutral-300 dark:border-neutral-600 text-neutral-700 dark:text-neutral-300 px-3 py-2 rounded-lg text-sm hover:bg-neutral-50 dark:hover:bg-neutral-700"
+          >
+            <ScrollText className="h-4 w-4" />
+            View logs for trace
+          </button>
+        </div>
+      )}
 
       <TraceContextGrid detail={detail} responseHeaders={responseHeaders} />
 

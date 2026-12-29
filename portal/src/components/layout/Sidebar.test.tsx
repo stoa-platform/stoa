@@ -20,6 +20,7 @@ vi.mock('../../config', () => ({
     },
     app: { version: '1.0.0' },
     baseDomain: 'example.com',
+    api: { baseUrl: 'https://api.example.com' },
   },
 }));
 

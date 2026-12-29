@@ -226,7 +226,7 @@ async def get_platform_status(
             status_code=503,
             detail={
                 "error": "deployments_unavailable",
-                "detail": str(e),
+                "detail": "Failed to get platform status",
             },
         ) from e
 
@@ -249,7 +249,7 @@ async def list_platform_components(
 
     except Exception as e:
         logger.error(f"Failed to list components: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to list components: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to list components")
 
 
 @router.get("/components/{name}", response_model=ComponentStatus)
@@ -310,7 +310,7 @@ async def sync_component(
 
     except Exception as e:
         logger.error(f"Failed to sync component {name}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to sync: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to sync")
 
 
 @router.get("/events", response_model=list[PlatformEvent])
@@ -363,7 +363,7 @@ async def list_platform_events(
 
     except Exception as e:
         logger.error(f"Failed to list events: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to list events: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to list events")
 
 
 @router.get("/components/{name}/diff", response_model=ApplicationDiffResponse)
@@ -409,7 +409,7 @@ async def get_component_diff(
 
     except Exception as e:
         logger.error(f"Failed to get diff for {name}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to get diff: {e!s}")
+        raise HTTPException(status_code=500, detail="Failed to get diff")
 
 
 # ============================================================================

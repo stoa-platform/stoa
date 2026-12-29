@@ -3,7 +3,9 @@
 package client
 
 import (
+	"cmp"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -123,8 +125,8 @@ func TestListTools(t *testing.T) {
 		if r.Method != http.MethodGet {
 			t.Errorf("Expected GET request, got %s", r.Method)
 		}
-		if r.URL.Path != "/v1/admin/mcp/servers/srv-1" {
-			t.Errorf("Expected path /v1/admin/mcp/servers/srv-1, got %s", r.URL.Path)
+		if r.URL.Path != "/v1/mcp/servers/srv-1" {
+			t.Errorf("Expected path /v1/mcp/servers/srv-1, got %s", r.URL.Path)
 		}
 
 		w.Header().Set("Content-Type", "application/json")
@@ -209,82 +211,31 @@ func TestListToolsServerNotFound(t *testing.T) {
 
 // --- AC8/AC9/AC10: CallTool ---
 
-// TestCallTool tests AC8: call tool returns result (AC18: client method test)
-func TestCallTool(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			t.Errorf("Expected POST request, got %s", r.Method)
-		}
-		if r.URL.Path != "/v1/admin/mcp/servers/srv-1/tools/invoke" {
-			t.Errorf("Expected path /v1/admin/mcp/servers/srv-1/tools/invoke, got %s", r.URL.Path)
-		}
+// TestRegressionCallTool checks the request of the invocation route, which
+// takes the tool in the path and the input under "arguments", and its answer.
+func TestRegressionCallTool(t *testing.T) {
+	for name, input := range map[string]string{"with input": `{"limit":10}`, "without input": ""} {
+		t.Run(name, func(t *testing.T) {
+			var request string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				request = r.Method + " " + r.URL.EscapedPath() + " " + string(body)
+				_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"Fido"}],"isError":true}`))
+			}))
+			defer server.Close()
 
-		// Verify request body contains tool_name and input
-		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Errorf("Failed to decode request body: %v", err)
-		}
-		if body["tool_name"] != "list-pets" {
-			t.Errorf("Expected tool_name 'list-pets', got %v", body["tool_name"])
-		}
-		if body["input"] == nil {
-			t.Error("Expected input to be set")
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(types.MCPToolCallResponse{
-			Result: json.RawMessage(`{"pets": [{"name": "Fido"}, {"name": "Rex"}]}`),
+			resp, err := NewWithConfig(server.URL, "test-tenant", "test-token").CallTool("pets/list", json.RawMessage(input))
+			if err != nil {
+				t.Fatalf("CallTool() error = %v", err)
+			}
+			want := "POST /v1/mcp/tools/pets%2Flist/invoke {\"arguments\":" + cmp.Or(input, "{}") + "}"
+			if request != want {
+				t.Errorf("request = %s, want %s", request, want)
+			}
+			if string(resp.Content) != `[{"type":"text","text":"Fido"}]` || !resp.IsError {
+				t.Errorf("CallTool() = %s, isError %v", resp.Content, resp.IsError)
+			}
 		})
-	}))
-	defer server.Close()
-
-	c := NewWithConfig(server.URL, "test-tenant", "test-token")
-
-	input := json.RawMessage(`{"limit": 10}`)
-	resp, err := c.CallTool("srv-1", "list-pets", input)
-	if err != nil {
-		t.Fatalf("CallTool() error = %v", err)
-	}
-	if resp.Result == nil {
-		t.Fatal("CallTool() result = nil, want non-nil")
-	}
-	if resp.Error != "" {
-		t.Errorf("CallTool() error field = %q, want empty", resp.Error)
-	}
-}
-
-// TestCallToolWithEmptyInput tests edge case: no input defaults to {}
-func TestCallToolWithEmptyInput(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Errorf("Failed to decode request body: %v", err)
-		}
-		// input should be an empty object when nil is passed
-		input, ok := body["input"]
-		if !ok {
-			t.Error("Expected input field in request body")
-		}
-		inputMap, ok := input.(map[string]any)
-		if !ok || len(inputMap) != 0 {
-			t.Errorf("Expected empty object for input, got %v", input)
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(types.MCPToolCallResponse{
-			Result: json.RawMessage(`{"ok": true}`),
-		})
-	}))
-	defer server.Close()
-
-	c := NewWithConfig(server.URL, "test-tenant", "test-token")
-
-	resp, err := c.CallTool("srv-1", "echo", nil)
-	if err != nil {
-		t.Fatalf("CallTool() with nil input error = %v", err)
-	}
-	if resp.Result == nil {
-		t.Error("CallTool() result = nil, want non-nil")
 	}
 }
 
@@ -298,7 +249,7 @@ func TestCallToolError(t *testing.T) {
 
 	c := NewWithConfig(server.URL, "test-tenant", "test-token")
 
-	_, err := c.CallTool("srv-1", "fail-tool", json.RawMessage(`{}`))
+	_, err := c.CallTool("fail-tool", json.RawMessage(`{}`))
 	if err == nil {
 		t.Error("CallTool() error = nil, want error for 500 response")
 	}
@@ -306,39 +257,29 @@ func TestCallToolError(t *testing.T) {
 
 // --- AC11/AC12: MCPHealth ---
 
-// TestMCPHealth tests AC11: health returns status info (AC18: client method test)
-func TestMCPHealth(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			t.Errorf("Expected GET request, got %s", r.Method)
+// TestRegressionMCPHealth checks that the health comes from the state of the
+// registered gateways, which serve the MCP tools.
+func TestRegressionMCPHealth(t *testing.T) {
+	for answer, want := range map[string]types.MCPHealthResponse{
+		`{"online":2,"total_gateways":2}`: {Status: "healthy", GatewaysOnline: 2, GatewaysTotal: 2},
+		`{"online":1,"total_gateways":2}`: {Status: "degraded", GatewaysOnline: 1, GatewaysTotal: 2},
+		`{"online":0,"total_gateways":2}`: {Status: "offline", GatewaysTotal: 2},
+		`{"online":0,"total_gateways":0}`: {Status: "no gateway"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if got := r.Method + " " + r.URL.Path; got != "GET /v1/admin/gateways/health-summary" {
+				t.Errorf("request = %s", got)
+			}
+			_, _ = w.Write([]byte(answer))
+		}))
+		resp, err := NewWithConfig(server.URL, "test-tenant", "test-token").MCPHealth()
+		server.Close()
+		if err != nil {
+			t.Fatalf("MCPHealth() error = %v", err)
 		}
-		if r.URL.Path != "/v1/admin/mcp/servers/health" {
-			t.Errorf("Expected path /v1/admin/mcp/servers/health, got %s", r.URL.Path)
+		if *resp != want {
+			t.Errorf("MCPHealth() for %s = %+v, want %+v", answer, *resp, want)
 		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(types.MCPHealthResponse{
-			Status:  "healthy",
-			Version: "0.42.0",
-			Uptime:  "3d 14h 22m",
-		})
-	}))
-	defer server.Close()
-
-	c := NewWithConfig(server.URL, "test-tenant", "test-token")
-
-	resp, err := c.MCPHealth()
-	if err != nil {
-		t.Fatalf("MCPHealth() error = %v", err)
-	}
-	if resp.Status != "healthy" {
-		t.Errorf("MCPHealth() status = %q, want %q", resp.Status, "healthy")
-	}
-	if resp.Version != "0.42.0" {
-		t.Errorf("MCPHealth() version = %q, want %q", resp.Version, "0.42.0")
-	}
-	if resp.Uptime != "3d 14h 22m" {
-		t.Errorf("MCPHealth() uptime = %q, want %q", resp.Uptime, "3d 14h 22m")
 	}
 }
 

@@ -1,8 +1,11 @@
 //! MCP capability-negotiation public-method matrix.
 //!
-//! CAB-2109 locked `initialize` / `ping` / `notifications/*` as anonymously
-//! reachable so claude.ai, MCP Inspector and claude-code can complete the
-//! MCP handshake before attaching an OAuth token.
+//! Without a token every method returns the 401 OAuth challenge, including
+//! `initialize`. MCP clients start their OAuth flow from that challenge.
+//!
+//! CAB-2109 made `initialize` / `ping` / `notifications/*` anonymously
+//! reachable for clients that attach their token after the handshake. That
+//! behaviour is now opt-in through `mcp_anonymous_handshake`.
 //!
 //! CAB-2121 then tightened the surface: `tools/list`, `resources/*`,
 //! `prompts/*`, `completion/*`, `roots/list`, `logging/setLevel` were
@@ -15,11 +18,19 @@
 //! part of the anon surface.
 
 use serde_json::{json, Value};
+use stoa_gateway::config::Config;
 
 use crate::common::TestApp;
 
-/// Every MCP method that an unauthenticated client is allowed to call
-/// during capability negotiation. Pair is `(method, params)`.
+fn anonymous_handshake_app() -> TestApp {
+    TestApp::with_config(Config {
+        mcp_anonymous_handshake: true,
+        ..Config::default()
+    })
+}
+
+/// Every MCP method that an unauthenticated client may call during
+/// capability negotiation once `mcp_anonymous_handshake` is enabled. Pair is `(method, params)`.
 fn discovery_methods() -> Vec<(&'static str, Value)> {
     vec![
         (
@@ -57,11 +68,10 @@ fn gated_read_methods() -> Vec<(&'static str, Value)> {
 }
 
 /// Regression for CAB-2109: every discovery method above must be
-/// reachable without an `Authorization` header. 401 on any of them
-/// re-opens the claude.ai connector bug.
+/// reachable without an `Authorization` header when the operator opts in.
 #[tokio::test]
 async fn regression_cab_2109_discovery_methods_are_public() {
-    let app = TestApp::new();
+    let app = anonymous_handshake_app();
 
     for (method, params) in discovery_methods() {
         let body = json!({
@@ -105,11 +115,11 @@ async fn regression_cab_2109_discovery_methods_are_public() {
 }
 
 /// `notifications/*` are fire-and-forget client messages — must stay
-/// accepted anonymously (HTTP 204, no JSON body) so the client can
-/// complete the handshake without auth.
+/// accepted anonymously (HTTP 204, no JSON body) when the operator opts in,
+/// so the client can complete the handshake without auth.
 #[tokio::test]
 async fn regression_cab_2109_notifications_initialized_anonymous() {
-    let app = TestApp::new();
+    let app = anonymous_handshake_app();
     let body = json!({
         "jsonrpc": "2.0",
         "method": "notifications/initialized"
@@ -132,7 +142,8 @@ async fn regression_cab_2109_notifications_initialized_anonymous() {
 /// OAuth flow instead of receiving a leaked tool/resource inventory.
 #[tokio::test]
 async fn regression_cab_2121_gated_methods_require_auth() {
-    let app = TestApp::new();
+    // Opting in to the anonymous handshake must not open these methods.
+    let app = anonymous_handshake_app();
 
     for (method, params) in gated_read_methods() {
         let body = json!({
@@ -208,4 +219,45 @@ async fn regression_cab_2109_tools_call_still_requires_auth() {
         "401 must carry a Bearer challenge header, got: {:?}",
         www
     );
+}
+
+/// By default the handshake methods are refused like any other method, on
+/// both HTTP entry points, and a valid token opens them.
+#[tokio::test]
+async fn regression_handshake_requires_a_token_by_default() {
+    let anonymous = TestApp::new();
+    let authenticated = TestApp::with_mcp_auth().await;
+    let mut calls = discovery_methods();
+    calls.push(("notifications/initialized", json!({})));
+    calls.push(("notifications/cancelled", json!({"requestId": 1})));
+
+    for uri in ["/mcp", "/mcp/sse"] {
+        for (method, params) in &calls {
+            let mut body = json!({"jsonrpc": "2.0", "method": method, "params": params});
+            let notification = method.starts_with("notifications/");
+            if !notification {
+                body["id"] = json!(1);
+            }
+            let body = body.to_string();
+
+            let (status, headers, text) = anonymous
+                .post_raw(uri, &body, Some("application/json"), None)
+                .await;
+            assert_eq!(status.as_u16(), 401, "{uri} {method}: {text}");
+            assert!(headers["www-authenticate"]
+                .to_str()
+                .unwrap()
+                .starts_with("Bearer"));
+            assert!(!headers.contains_key("mcp-session-id"));
+            let error: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(error["error"]["code"], -32001);
+
+            let token = Some(authenticated.mcp_token());
+            let (status, _, text) = authenticated
+                .post_raw(uri, &body, Some("application/json"), token)
+                .await;
+            let expected = if notification { 204 } else { 200 };
+            assert_eq!(status.as_u16(), expected, "{uri} {method}: {text}");
+        }
+    }
 }

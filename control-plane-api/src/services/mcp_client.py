@@ -25,6 +25,7 @@ import httpx
 import httpx_sse
 
 from ..schemas.mcp_connector import mask_connector_url
+from .outbound_url import public_client
 
 logger = logging.getLogger(__name__)
 
@@ -84,8 +85,13 @@ class MCPClientService:
     - Various auth methods (none, api_key, bearer_token, oauth2)
     """
 
-    def __init__(self, timeout: int = 30):
+    def __init__(self, timeout: int = 30, *, public_only: bool = False):
         self.timeout = timeout
+        self.public_only = public_only
+
+    def _client(self) -> httpx.AsyncClient:
+        """Servers of a tenant are reached at public addresses only; platform servers can be internal."""
+        return public_client(self.timeout) if self.public_only else httpx.AsyncClient(timeout=self.timeout)
 
     def _build_auth_headers(
         self,
@@ -200,9 +206,9 @@ class MCPClientService:
             },
         )
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with self._client() as client:
             try:
-                response = await client.post(base_url, json=init_request, headers=headers, follow_redirects=True)
+                response = await client.post(base_url, json=init_request, headers=headers)
 
                 if response.status_code == 200:
                     result = response.json()
@@ -266,7 +272,7 @@ class MCPClientService:
         headers = self._build_auth_headers(auth_type, credentials)
         headers["Content-Type"] = "application/json"
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with self._client() as client:
             # Initialize
             init_request = _jsonrpc_request(
                 "initialize",
@@ -320,7 +326,7 @@ class MCPClientService:
 
         sse_url = _sse_url(base_url)
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with self._client() as client:
             # Step 1: Connect SSE and get endpoint
             endpoint_url = None
             async with httpx_sse.aconnect_sse(
@@ -403,7 +409,7 @@ class MCPClientService:
         """Connect to SSE, get endpoint, send initialize. Returns (endpoint_url, server_info)."""
         sse_url = _sse_url(base_url)
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with self._client() as client:
             try:
                 async with httpx_sse.aconnect_sse(
                     client,
@@ -459,7 +465,7 @@ class MCPClientService:
 
         try:
             async with (
-                httpx.AsyncClient(timeout=self.timeout) as client,
+                self._client() as client,
                 httpx_sse.aconnect_sse(
                     client,
                     "GET",
@@ -535,8 +541,11 @@ class MCPClientService:
 _mcp_client_service: MCPClientService | None = None
 
 
-def get_mcp_client_service() -> MCPClientService:
-    """Get or create the global MCP client service instance."""
+def get_mcp_client_service(*, public_only: bool = False) -> MCPClientService:
+    """Get the global MCP client service, or one limited to public addresses for the server of a tenant."""
+    if public_only:
+        return MCPClientService(timeout=30, public_only=True)
+
     global _mcp_client_service
 
     if _mcp_client_service is None:

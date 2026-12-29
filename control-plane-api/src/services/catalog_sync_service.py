@@ -8,7 +8,7 @@ from sqlalchemy import cast, func, select, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.config import settings
+from src.config import is_valid_http_url, settings
 from src.models.catalog import APICatalog, CatalogSyncStatus, SyncStatus, SyncType
 from src.models.mcp_subscription import (
     MCPServer,
@@ -25,6 +25,7 @@ from src.services.catalog_api_definition import (
 )
 from src.services.catalog_deployment_reconciler import CatalogDeploymentReconciler
 from src.services.git_provider import GitProvider
+from src.services.mcp_sync_service import synced_documentation_url
 from src.tenant_id import is_valid_new_tenant_id
 
 logger = logging.getLogger(__name__)
@@ -319,6 +320,12 @@ class CatalogSyncService:
             )
         api = {**api, "tags": tags}
 
+        # The Portal treats a text as a link. The usual form is an object that names files of the catalog.
+        documentation = api.get("documentation")
+        if isinstance(documentation, str) and documentation and not is_valid_http_url(documentation):
+            logger.warning(f"API {tenant_id}/{api_id}: documentation link not synced, it must be an http or https URL")
+            del api["documentation"]
+
         # Extract explicit target gateways from api.yaml. Environment-only
         # deployments (e.g. deployments.dev=true) are not enough to identify a
         # runtime target, so they stay out of target_gateways.
@@ -579,7 +586,7 @@ class CatalogSyncService:
             existing.auto_approve_roles = server_data.get("auto_approve_roles", [])
             existing.status = MCPServerStatus.ACTIVE
             existing.version = server_data.get("version", "1.0.0")
-            existing.documentation_url = server_data.get("documentation_url", "")
+            existing.documentation_url = synced_documentation_url(server_name, server_data)
             existing.git_path = server_data.get("git_path", "")
             existing.git_commit_sha = commit_sha
             existing.last_synced_at = now
@@ -607,7 +614,7 @@ class CatalogSyncService:
                 auto_approve_roles=server_data.get("auto_approve_roles", []),
                 status=MCPServerStatus.ACTIVE,
                 version=server_data.get("version", "1.0.0"),
-                documentation_url=server_data.get("documentation_url", ""),
+                documentation_url=synced_documentation_url(server_name, server_data),
                 git_path=server_data.get("git_path", ""),
                 git_commit_sha=commit_sha,
                 last_synced_at=now,

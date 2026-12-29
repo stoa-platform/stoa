@@ -6,6 +6,8 @@ import { Copy, Check, ExternalLink } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { config } from '../../../config';
+import { shellQuote } from '../../../utils/shell';
+import { SecretText } from '../../common/SecretText';
 import type { Application, API } from '../../../types';
 import type { UseCase } from './ChooseUseCase';
 
@@ -69,10 +71,10 @@ export function FirstCall({ app, selectedApi, useCase, onFinish }: FirstCallProp
   const curlCommand = demo
     ? `curl -i -X GET "${gateway}/apis/demo-api-client/get" -H "X-API-Key: $STOA_API_KEY"`
     : selectedApi
-      ? `curl -X GET "${apiBaseUrl}/v1/portal/apis/${selectedApi.id}" \\
+      ? `curl -X GET ${shellQuote(`${apiBaseUrl}/v1/portal/apis/${encodeURIComponent(selectedApi.id)}`)} \\
   -H "Authorization: Bearer $TOKEN" \\
   -H "Content-Type: application/json"`
-      : `curl -X GET "${apiBaseUrl}/v1/portal/apis" \\
+      : `curl -X GET ${shellQuote(`${apiBaseUrl}/v1/portal/apis`)} \\
   -H "Authorization: Bearer $TOKEN"`;
 
   const mcpConfig = app
@@ -145,7 +147,7 @@ export function FirstCall({ app, selectedApi, useCase, onFinish }: FirstCallProp
                 </dt>
                 <dd className="flex items-center gap-2">
                   <code className="font-mono text-xs bg-yellow-50 dark:bg-yellow-900/20 text-yellow-800 dark:text-yellow-300 px-2 py-0.5 rounded">
-                    {app.client_secret}
+                    <SecretText value={app.client_secret} label={t('firstCall.clientSecret')} />
                   </code>
                   <button
                     onClick={() => handleCopy(app.client_secret!, 'secret')}

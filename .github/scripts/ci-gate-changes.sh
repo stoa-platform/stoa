@@ -37,13 +37,15 @@ check() {
 }
 
 common='^\.github/workflows/ci-gate\.yml$|^\.github/actions/'
-check control-plane-api "^control-plane-api/|^\.github/workflows/(control-plane-api-ci|reusable-python-ci)\.yml$|${common}"
-check stoa-gateway "^stoa-gateway/|^\.github/workflows/(stoa-gateway-ci|reusable-rust-ci)\.yml$|${common}"
+# The control plane and the gateway both test these files (CAB-3224).
+transfer_audit='^specs/transfer-audit/(transfer-event\.schema\.json$|vectors/)'
+check control-plane-api "^control-plane-api/|^\.github/workflows/(control-plane-api-ci|reusable-python-ci)\.yml$|${common}|${transfer_audit}"
+check stoa-gateway "^stoa-gateway/|^\.github/workflows/(stoa-gateway-ci|reusable-rust-ci)\.yml$|${common}|${transfer_audit}"
 check control-plane-ui "^control-plane-ui/|^shared/|^\.github/workflows/(control-plane-ui-ci|reusable-node-ci)\.yml$|${common}"
 check portal "^portal/|^shared/|^\.github/workflows/(stoa-portal-ci|reusable-node-ci)\.yml$|${common}"
 check stoa-go "^stoa-go/|^\.github/workflows/stoa-go-ci\.yml$|^\.github/workflows/ci-gate\.yml$"
 check stoa-operator "^stoa-operator/|^\.github/workflows/(stoa-operator-ci|reusable-python-ci)\.yml$|^\.github/workflows/ci-gate\.yml$|^\.github/actions/"
 tenant_claim_inputs='^deploy/keycloak/tenant-id-mapper\.json$|^deploy/docker-compose/init/keycloak-realm\.json$|^deploy/platform-bootstrap/scopes/stoa-scopes\.yaml$|^scripts/security/(test_regression_cab_2262_tenant_claim|helm_contract_support|keycloak_audit_lib/common)\.py$'
-check helm "^stoa-gateway/Dockerfile$|^charts/|^scripts/ci/tests/test_regression_gateway_chart_capabilities\.py$|^\.github/workflows/(stoa-gateway-ci|reusable-docker-ghcr)\.yml$|^\.github/workflows/helm-lint\.yml$|^\.github/workflows/ci-gate\.yml$|${tenant_claim_inputs}"
+check helm "^stoa-gateway/(Dockerfile|policies/default\.rego)$|^charts/|^scripts/ci/tests/test_regression_gateway_chart_capabilities\.py$|^\.github/workflows/(stoa-gateway-ci|reusable-docker-ghcr)\.yml$|^\.github/workflows/helm-lint\.yml$|^\.github/workflows/ci-gate\.yml$|${tenant_claim_inputs}"
 agent_inputs='^(deploy/poc-roles-agents|examples/agent-roles)/requirements-agent\.txt$|^scripts/ci/tests/test_regression_agent_requirements_sync\.py$'
 check gate-contract '^\.github/scripts/ci-gate-.*\.sh$|^scripts/ci/tests/test_ci_gate_contract\.py$|^\.github/workflows/|^\.github/scripts/security-scan-changes\.py$|^scripts/ci/tests/test_security_scan_paths\.py$|^control-plane-api/(requirements.*\.txt|requirements-(lock|bench)\.in|Dockerfile)$|^scripts/ci/tests/test_regression_requirements_lock\.py$|'"${agent_inputs}"

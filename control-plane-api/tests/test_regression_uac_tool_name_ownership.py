@@ -56,7 +56,7 @@ async def _stored(db: AsyncSession) -> list[tuple[str, str]]:
     return sorted((tenant, name) for tenant, name in rows)
 
 
-@pytest.mark.parametrize("name", ["stoa_tools", "stoa_custom", "STOA_custom", " stoa_custom"])
+@pytest.mark.parametrize("name", ["stoa_tools", "stoa_custom", "STOA_custom", " stoa_custom", "kafka_publish"])
 async def test_regression_reserved_name_refused_and_current_tools_kept(db: AsyncSession, name: str) -> None:
     contract = await _contract(db)
     generator = UacToolGenerator(db)

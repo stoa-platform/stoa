@@ -76,6 +76,15 @@ async def resolve_gateway_auth_config(auth_config: dict[str, Any] | None) -> dic
     return resolved
 
 
+def is_agent_managed(source: str | None, gateway_type: str, deployment_mode: object, topology: object) -> bool:
+    """Tell whether an agent pulls the configuration, so that nothing can be pushed to the gateway."""
+    return source == "self_register" and (
+        gateway_type in _PULL_MODEL_GATEWAY_TYPES
+        or str(deployment_mode or "").strip().lower() in _PULL_MODEL_DEPLOYMENT_MODES
+        or str(topology or "").strip().lower() in _PULL_MODEL_TOPOLOGIES
+    )
+
+
 async def create_adapter_with_credentials(
     gateway_type: str,
     base_url: str,
@@ -95,13 +104,7 @@ async def create_adapter_with_credentials(
             push-capable and should not be blocked.
         CredentialResolutionError: if required credentials cannot be retrieved.
     """
-    deployment_mode = str(extra_config.get("deployment_mode") or "").strip().lower()
-    topology = str(extra_config.get("topology") or "").strip().lower()
-    if source == "self_register" and (
-        gateway_type in _PULL_MODEL_GATEWAY_TYPES
-        or deployment_mode in _PULL_MODEL_DEPLOYMENT_MODES
-        or topology in _PULL_MODEL_TOPOLOGIES
-    ):
+    if is_agent_managed(source, gateway_type, extra_config.get("deployment_mode"), extra_config.get("topology")):
         logger.info(
             "Blocked adapter creation for agent-managed gateway %s (type=%s)",
             gateway_name or "unknown",

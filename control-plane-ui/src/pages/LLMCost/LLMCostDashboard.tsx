@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   RefreshCw,
   DollarSign,
@@ -60,7 +60,9 @@ interface LlmBudget {
 
 export function LLMCostDashboard() {
   const { user, hasPermission } = useAuth();
-  const [providers, setProviders] = useState<LlmProvider[]>([]);
+  // null means unavailable: a failed request is neither an empty list nor a zero,
+  // and an older answer must not pass for the current one.
+  const [providers, setProviders] = useState<LlmProvider[] | null>(null);
   const [budget, setBudget] = useState<LlmBudget | null>(null);
   const [usage, setUsage] = useState<LlmUsageResponse | null>(null);
   const [timeseries, setTimeseries] = useState<LlmTimeseriesResponse | null>(null);
@@ -72,7 +74,10 @@ export function LLMCostDashboard() {
   const tenantId = localStorage.getItem(ACTIVE_TENANT_KEY) || user?.tenant_id || '';
   const canManageProviders = hasPermission('admin:servers');
 
+  const latestRequest = useRef(0);
+
   const fetchData = useCallback(async () => {
+    const requestId = ++latestRequest.current;
     try {
       const [providersRes, budgetRes, usageRes, tsRes, costBreakdownRes] = await Promise.allSettled(
         [
@@ -84,26 +89,24 @@ export function LLMCostDashboard() {
         ]
       );
 
-      if (providersRes.status === 'fulfilled') {
-        setProviders(providersRes.value.data);
-      }
-      if (budgetRes.status === 'fulfilled') {
-        setBudget(budgetRes.value.data);
-      }
-      if (usageRes.status === 'fulfilled') {
-        setUsage(usageRes.value);
-      }
-      if (tsRes.status === 'fulfilled') {
-        setTimeseries(tsRes.value);
-      }
-      if (costBreakdownRes.status === 'fulfilled') {
-        setProviderCosts((costBreakdownRes.value as LlmProviderBreakdownResponse).providers || []);
-      }
+      // A newer request, for another period for example, has replaced this one.
+      if (requestId !== latestRequest.current) return;
+      setProviders(providersRes.status === 'fulfilled' ? providersRes.value.data : null);
+      setBudget(budgetRes.status === 'fulfilled' ? budgetRes.value.data : null);
+      setUsage(usageRes.status === 'fulfilled' ? usageRes.value : null);
+      setTimeseries(tsRes.status === 'fulfilled' ? tsRes.value : null);
+      setProviderCosts(
+        costBreakdownRes.status === 'fulfilled'
+          ? (costBreakdownRes.value as LlmProviderBreakdownResponse).providers || []
+          : []
+      );
     } catch {
       // errors handled per-request above
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (requestId === latestRequest.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [tenantId, period]);
 
@@ -120,14 +123,14 @@ export function LLMCostDashboard() {
     if (!confirm('Are you sure you want to delete this provider?')) return;
     try {
       await apiService.delete(`/v1/tenants/${tenantId}/llm/providers/${providerId}`);
-      setProviders((prev) => prev.filter((p) => p.id !== providerId));
+      setProviders((prev) => prev && prev.filter((p) => p.id !== providerId));
     } catch {
       alert('Failed to delete provider');
     }
   };
 
-  const activeProviders = providers.filter((p) => p.status === 'active').length;
-  const rateLimitedProviders = providers.filter((p) => p.status === 'rate_limited').length;
+  const activeProviders = providers?.filter((p) => p.status === 'active').length ?? 'N/A';
+  const rateLimitedProviders = providers?.filter((p) => p.status === 'rate_limited').length ?? 0;
 
   if (loading) {
     return (
@@ -142,8 +145,9 @@ export function LLMCostDashboard() {
   }
 
   const usagePct = budget?.usage_pct ?? 0;
-  const usageColor =
+  const budgetColor =
     usagePct >= 90 ? 'text-red-500' : usagePct >= 70 ? 'text-yellow-500' : 'text-green-500';
+  const usageColor = budget ? budgetColor : undefined;
 
   return (
     <div className="space-y-6 p-6">
@@ -206,7 +210,7 @@ export function LLMCostDashboard() {
         />
         <StatCard
           label="Current Spend"
-          value={budget ? `$${Number(budget.current_spend_usd).toFixed(2)}` : '$0.00'}
+          value={budget ? `$${Number(budget.current_spend_usd).toFixed(2)}` : 'N/A'}
           icon={TrendingUp}
           colorClass={usageColor}
         />
@@ -218,7 +222,7 @@ export function LLMCostDashboard() {
         />
         <StatCard
           label="Budget Usage"
-          value={budget ? `${usagePct.toFixed(0)}%` : '0%'}
+          value={budget ? `${usagePct.toFixed(0)}%` : 'N/A'}
           icon={AlertTriangle}
           colorClass={usageColor}
         />
@@ -320,13 +324,15 @@ export function LLMCostDashboard() {
             className="divide-y divide-gray-200 bg-white dark:divide-gray-700 dark:bg-gray-900"
             data-testid="providers-table-body"
           >
-            {providers.length === 0 ? (
+            {!providers?.length ? (
               <tr>
                 <td
                   colSpan={canManageProviders ? 6 : 5}
                   className="px-6 py-8 text-center text-sm text-gray-500 dark:text-gray-400"
                 >
-                  No LLM providers configured for this tenant.
+                  {providers
+                    ? 'No LLM providers configured for this tenant.'
+                    : 'LLM providers are unavailable.'}
                 </td>
               </tr>
             ) : (

@@ -18,7 +18,7 @@ function FavoriteCard({
   isRemoving: boolean;
 }) {
   const href =
-    favorite.item_type === 'api' ? `/apis/${favorite.item_id}` : `/mcp-servers/${favorite.item_id}`;
+    (favorite.item_type === 'api' ? '/apis/' : '/servers/') + encodeURIComponent(favorite.item_id);
 
   return (
     <div className="flex items-start gap-4 p-4 bg-white dark:bg-neutral-800 rounded-xl border border-neutral-200 dark:border-neutral-700">

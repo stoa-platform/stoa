@@ -10,6 +10,8 @@ the sync engine's drift detection.
 """
 
 import logging
+from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -19,6 +21,33 @@ from . import mappers
 logger = logging.getLogger(__name__)
 
 _NOT_SUPPORTED = "Not supported by STOA gateway"
+
+
+def _contract_path(key: str) -> str:
+    return f"/admin/contracts/{quote(key, safe=':')}"
+
+
+def _write_error(resp: httpx.Response) -> str:
+    if resp.status_code in (412, 428):
+        return (
+            f"HTTP {resp.status_code}, the contract changed on the gateway since it was read; check it, then try again"
+        )
+    return f"HTTP {resp.status_code}"
+
+
+def _same_contract(before: httpx.Response, after: httpx.Response) -> bool:
+    if before.status_code != after.status_code:
+        return False
+    if before.status_code != 200 or before.content == after.content:
+        return True
+    try:
+        contracts = [resp.json() for resp in (before, after)]
+    except ValueError:
+        return False
+    # The gateway returns required_policies in an order that varies between writes.
+    for contract in contracts:
+        contract["required_policies"] = sorted(contract.get("required_policies") or [])
+    return contracts[0] == contracts[1]
 
 
 class StoaGatewayAdapter(GatewayAdapterInterface):
@@ -237,6 +266,36 @@ class StoaGatewayAdapter(GatewayAdapterInterface):
 
     # --- UAC Contracts (CAB-1299) ---
 
+    async def _write_contract(self, method: str, url: str, path: str, **kwargs: Any) -> httpx.Response:
+        """Write a contract only if nobody changed it since it was read (CAB-3313).
+
+        The gateway answers 412 when the entity tag differs and 428 when it wants
+        one. A restarted gateway or another replica gives new tags to the same
+        contract, so retry once if the content is the same. Never replace a
+        change made in between: return the refusal to the caller.
+        """
+
+        async def write(current: httpx.Response) -> httpx.Response:
+            if current.status_code == 404:
+                headers = {"If-None-Match": "*"}
+            else:
+                # Gateways without entity tags get an unconditional write, as before.
+                etag = current.headers.get("ETag")
+                headers = {"If-Match": etag} if etag else {}
+            return await self._http.request(method, url, headers=headers, **kwargs)
+
+        current = await self._http.get(path)
+        if current.status_code not in (200, 404) or (method == "DELETE" and current.status_code == 404):
+            return current
+        resp = await write(current)
+        if resp.status_code in (412, 428):
+            again = await self._http.get(path)
+            if method == "DELETE" and again.status_code == 404:
+                return again
+            if _same_contract(current, again):
+                return await write(again)
+        return resp
+
     async def deploy_contract(self, contract_spec: dict, auth_token: str | None = None) -> AdapterResult:
         """Deploy a UAC contract to the gateway.
 
@@ -245,7 +304,8 @@ class StoaGatewayAdapter(GatewayAdapterInterface):
         """
         try:
             payload = mappers.map_uac_to_stoa_contract(contract_spec)
-            resp = await self._http.post("/admin/contracts", json=payload)
+            path = _contract_path(f"{payload['tenant_id']}:{payload['name']}")
+            resp = await self._write_contract("POST", "/admin/contracts", path, json=payload)
 
             if resp.status_code in (200, 201):
                 data = resp.json()
@@ -256,7 +316,7 @@ class StoaGatewayAdapter(GatewayAdapterInterface):
                 )
             return AdapterResult(
                 success=False,
-                error=f"deploy_contract failed: HTTP {resp.status_code} — {resp.text}",
+                error=f"deploy_contract failed: {_write_error(resp)} — {resp.text}",
             )
         except Exception as e:
             return AdapterResult(success=False, error=str(e))
@@ -267,14 +327,15 @@ class StoaGatewayAdapter(GatewayAdapterInterface):
         Deletes the contract and cascades removal of generated routes and tools.
         """
         try:
-            resp = await self._http.delete(f"/admin/contracts/{contract_name}")
+            path = _contract_path(contract_name)
+            resp = await self._write_contract("DELETE", path, path)
             if resp.status_code in (200, 204):
                 return AdapterResult(success=True, resource_id=contract_name)
             if resp.status_code == 404:
                 return AdapterResult(success=True, resource_id=contract_name)
             return AdapterResult(
                 success=False,
-                error=f"delete_contract failed: HTTP {resp.status_code}",
+                error=f"delete_contract failed: {_write_error(resp)}",
             )
         except Exception as e:
             return AdapterResult(success=False, error=str(e))

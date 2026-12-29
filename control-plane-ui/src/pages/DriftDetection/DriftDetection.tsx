@@ -8,6 +8,7 @@ import {
   Server,
   RotateCcw,
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { useAuth } from '../../contexts/AuthContext';
 
 import { apiService } from '../../services/api';
@@ -60,13 +61,23 @@ const fallbackStatus = {
   label: 'Unknown',
 };
 
-function SummaryCard({ label, value, color }: { label: string; value: number; color: string }) {
+function SummaryCard({
+  label,
+  value,
+  color,
+}: {
+  label: string;
+  value: number | null;
+  color: string;
+}) {
+  const { t } = useTranslation();
   return (
     <div className="bg-white dark:bg-neutral-800 rounded-lg border border-neutral-200 dark:border-neutral-700 px-4 py-3">
       <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400 uppercase">
         {label}
       </p>
-      <p className={`text-2xl font-bold ${color}`}>{value}</p>
+      <p className={`text-2xl font-bold ${color}`}>{value ?? '—'}</p>
+      {value === null && <p className="text-xs text-muted">{t('common.unavailable')}</p>}
     </div>
   );
 }
@@ -77,10 +88,12 @@ export function DriftDetection() {
   const [confirm, ConfirmDialog] = useConfirm();
 
   const [gateways, setGateways] = useState<GatewayInstance[]>([]);
+  const [gatewaysLoaded, setGatewaysLoaded] = useState(false);
   const [driftedDeployments, setDriftedDeployments] = useState<GatewayDeployment[]>([]);
   const [summary, setSummary] = useState<Schemas['DeploymentStatusSummary'] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [incomplete, setIncomplete] = useState(false);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [gatewayTypeFilter, setGatewayTypeFilter] = useState<string>('');
 
@@ -108,6 +121,7 @@ export function DriftDetection() {
 
     if (gatewaysResult.status === 'fulfilled') {
       setGateways(gatewaysResult.value.items);
+      setGatewaysLoaded(true);
     } else {
       console.error('Failed to load gateway instances');
     }
@@ -124,9 +138,9 @@ export function DriftDetection() {
       console.error('Failed to load drift summary');
     }
 
-    const allFailed = [gatewaysResult, driftedResult, errorResult, summaryResult].every(
-      (r) => r.status === 'rejected'
-    );
+    const results = [gatewaysResult, driftedResult, errorResult, summaryResult];
+    setIncomplete(results.some((r) => r.status === 'rejected'));
+    const allFailed = results.every((r) => r.status === 'rejected');
     if (allFailed) {
       const err = gatewaysResult.status === 'rejected' ? gatewaysResult.reason : undefined;
       const msg =
@@ -231,12 +245,12 @@ export function DriftDetection() {
   const unhealthyGateways = filteredGateways.filter(
     (g) => g.status === 'offline' || g.status === 'degraded'
   ).length;
-  const driftedCount = summary?.drifted ?? 0;
-  const errorCount = summary?.error ?? 0;
+  // Without a summary the number of drifted deployments is unknown, not zero
+  const driftCount = summary ? summary.drifted + summary.error : null;
 
   // Global status: combine gateway health + deployment drift
   const hasHealthIssues = unhealthyGateways > 0;
-  const hasDriftIssues = driftedCount > 0 || errorCount > 0;
+  const hasDriftIssues = (driftCount ?? 0) > 0;
   const allClear = !hasHealthIssues && !hasDriftIssues;
 
   return (
@@ -283,7 +297,18 @@ export function DriftDetection() {
       <SubNav tabs={gatewayTabs} />
 
       {/* Global Status Banner */}
-      {allClear ? (
+      {allClear && incomplete ? (
+        <div
+          role="status"
+          data-testid="drift-incomplete"
+          className="bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg px-4 py-3 flex items-center gap-3"
+        >
+          <AlertTriangle className="w-5 h-5 text-yellow-500 flex-shrink-0" />
+          <p className="text-sm font-medium text-yellow-800 dark:text-yellow-300">
+            Some data could not be loaded, so the overall status is unknown
+          </p>
+        </div>
+      ) : allClear ? (
         <div className="bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg px-4 py-3 flex items-center gap-3">
           <CheckCircle2 className="w-5 h-5 text-green-500 flex-shrink-0" />
           <div>
@@ -291,7 +316,8 @@ export function DriftDetection() {
               All systems healthy
             </p>
             <p className="text-xs text-green-600 dark:text-green-400">
-              {filteredGateways.length} gateways online, no deployment drift detected
+              {healthyGateways} of {filteredGateways.length} gateways online, no deployment drift
+              detected
             </p>
           </div>
         </div>
@@ -323,7 +349,7 @@ export function DriftDetection() {
                 `${unhealthyGateways} gateway${unhealthyGateways > 1 ? 's' : ''} degraded or offline`}
               {hasHealthIssues && hasDriftIssues && ' — '}
               {hasDriftIssues &&
-                `${driftedCount + errorCount} deployment${driftedCount + errorCount > 1 ? 's' : ''} drifted or errored`}
+                `${driftCount} deployment${driftCount === 1 ? '' : 's'} drifted or errored`}
             </p>
           </div>
         </div>
@@ -333,12 +359,12 @@ export function DriftDetection() {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <SummaryCard
           label="Total Gateways"
-          value={filteredGateways.length}
+          value={gatewaysLoaded ? filteredGateways.length : null}
           color="text-neutral-900 dark:text-white"
         />
         <SummaryCard
           label="Healthy"
-          value={healthyGateways}
+          value={gatewaysLoaded ? healthyGateways : null}
           color={
             healthyGateways === filteredGateways.length
               ? 'text-green-600'
@@ -347,15 +373,13 @@ export function DriftDetection() {
         />
         <SummaryCard
           label="Degraded / Offline"
-          value={unhealthyGateways}
+          value={gatewaysLoaded ? unhealthyGateways : null}
           color={unhealthyGateways > 0 ? 'text-red-600' : 'text-neutral-900 dark:text-white'}
         />
         <SummaryCard
           label="Drifted Deployments"
-          value={driftedCount + errorCount}
-          color={
-            driftedCount + errorCount > 0 ? 'text-orange-600' : 'text-neutral-900 dark:text-white'
-          }
+          value={driftCount}
+          color={hasDriftIssues ? 'text-orange-600' : 'text-neutral-900 dark:text-white'}
         />
       </div>
 
@@ -367,7 +391,9 @@ export function DriftDetection() {
         <p className="text-xs text-neutral-500 dark:text-neutral-400 mb-3">
           Process-level health — is each gateway responding to health checks?
         </p>
-        {filteredGateways.length === 0 ? (
+        {!gatewaysLoaded ? (
+          <EmptyState title="Gateway list unavailable" description="Refresh to try again." />
+        ) : filteredGateways.length === 0 ? (
           <EmptyState
             title={gatewayTypeFilter ? 'No gateways of this type' : 'No gateways registered'}
             description={
@@ -431,7 +457,9 @@ export function DriftDetection() {
         <p className="text-xs text-neutral-500 dark:text-neutral-400 mb-3">
           Config-level sync — are API configurations on gateways matching the desired state?
         </p>
-        {driftedDeployments.length === 0 ? (
+        {driftedDeployments.length === 0 && incomplete ? (
+          <EmptyState title="Deployment sync unavailable" description="Refresh to try again." />
+        ) : driftedDeployments.length === 0 ? (
           <div className="bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg p-6 text-center">
             <CheckCircle2 className="w-6 h-6 text-green-500 mx-auto mb-2" />
             <p className="text-sm text-neutral-700 dark:text-neutral-300">

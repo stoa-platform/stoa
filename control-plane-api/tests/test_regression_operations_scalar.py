@@ -30,5 +30,5 @@ def test_regression_operations_keeps_valid_metrics(client_as_cpi_admin: TestClie
         "p95_latency_ms": 150.0,
         "requests_per_minute": 42.5,
         "uptime": 99.95,
-        "active_alerts": 0,
+        "active_alerts": None,
     }

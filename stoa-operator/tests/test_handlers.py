@@ -329,7 +329,7 @@ async def test_gwb_update_triggers_sync(mock_cp):
 
     patch = FakePatch()
     old_spec = {"apiRef": {"name": "petstore"}, "gatewayRef": {"name": "kong-prod"}}
-    new_spec = {"apiRef": {"name": "petstore-v2"}, "gatewayRef": {"name": "kong-prod"}}
+    new_spec = {**old_spec, "policies": [{"name": "limit"}]}
     result = await on_gwb_update(
         spec=new_spec,
         old={"spec": old_spec},

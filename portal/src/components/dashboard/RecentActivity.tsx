@@ -6,6 +6,7 @@
 
 import { Link } from 'react-router-dom';
 import {
+  AlertTriangle,
   CreditCard,
   CheckCircle,
   XCircle,
@@ -19,6 +20,9 @@ import type { RecentActivityItem, ActivityType } from '../../types';
 interface RecentActivityProps {
   activity: RecentActivityItem[];
   isLoading?: boolean;
+  /** The activity could not be read, which is not the same as an empty one */
+  isUnavailable?: boolean;
+  onRetry?: () => void;
 }
 
 const activityConfig: Record<
@@ -84,7 +88,12 @@ function ActivitySkeleton() {
   );
 }
 
-export function RecentActivity({ activity, isLoading }: RecentActivityProps) {
+export function RecentActivity({
+  activity,
+  isLoading,
+  isUnavailable,
+  onRetry,
+}: RecentActivityProps) {
   return (
     <div className="bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-700">
       <div className="px-5 py-4 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
@@ -108,6 +117,22 @@ export function RecentActivity({ activity, isLoading }: RecentActivityProps) {
             <ActivitySkeleton />
             <ActivitySkeleton />
           </>
+        ) : isUnavailable ? (
+          <div role="alert" data-testid="activity-unavailable" className="px-5 py-8 text-center">
+            <AlertTriangle className="h-8 w-8 text-amber-500 mx-auto mb-2" aria-hidden="true" />
+            <p className="text-neutral-700 dark:text-neutral-300 text-sm">
+              Recent activity is unavailable
+            </p>
+            {onRetry && (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="mt-2 text-sm font-medium text-primary-600 hover:text-primary-700 underline"
+              >
+                Retry
+              </button>
+            )}
+          </div>
         ) : activity.length === 0 ? (
           <div className="px-5 py-8 text-center">
             <Clock className="h-8 w-8 text-neutral-300 dark:text-neutral-600 mx-auto mb-2" />

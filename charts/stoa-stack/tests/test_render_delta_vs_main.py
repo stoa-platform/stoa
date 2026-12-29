@@ -19,6 +19,11 @@ Expected delta, and nothing else:
 - ``stoa-platform`` in all four scenarios: CAB-3270 makes the
   ``gateway-openapi-sync-manual`` hook Job filter the gateway API by
   ``apiVersion`` as well as ``apiName``, like the CronJob.
+- ``stoa-platform`` in all four scenarios: the ``stoa-gateway`` Deployment gets an
+  ``emptyDir`` for its audit queue and ``STOA_AUDIT_SPOOL_DIR`` set to that folder.
+- ``stoa-platform`` in all four scenarios: ``default.rego`` in the
+  ``stoa-gateway-policies`` ConfigMap is the current gateway policy, copied from
+  ``stoa-gateway/policies/default.rego``.
 - ``stoa-observability`` default, ``values-dev.yaml`` and ``values-prod.yaml``:
   identical to main
 - ``stoa-stack`` does not exist on main. Its default render equals
@@ -47,14 +52,15 @@ CONTROL_PLANE_ENVIRONMENT = re.compile(
     re.S,
 )
 
-# SHA-256 of the normalized main render with the CAB-2628 liveness change
-# and the CAB-3270 hook Job apiVersion filter.
+# SHA-256 of the normalized main render with the CAB-2628 liveness change,
+# the CAB-3270 hook Job apiVersion filter, the audit queue volume and the
+# current gateway policy.
 # Staging and prod still use main's "dev" control-plane label for hashing.
 EXPECTED_SHA256 = {
-    "stoa-platform--default": "ee9e01bf62aca8251da0aa44fceb4ebba26cf4e752f8194beab4cf0980090679",
-    "stoa-platform--values-dev": "86f1064cb07269b86e0c8ff1fdc561156335c8ace66d6acc662a32eaba8a127e",
-    "stoa-platform--values-staging": "6cdc7c9542498eaf6d0458c57396bfd5fd1b2c1ff006b0dcfd0b42c38631ef41",
-    "stoa-platform--values-prod": "c8f1d5b50ededd45341edf3e7527b9f58258c46c75f0989d230e0abb9c8bd123",
+    "stoa-platform--default": "4915226318fc56dc13b6a131d1d15cb11f5f36fe065c08625e5c435f41b749c1",
+    "stoa-platform--values-dev": "8611aad6ce01f74cd454a6e14f1ef3235e45449c316b5ff8f8c00350d12e3583",
+    "stoa-platform--values-staging": "afcea4342010044105905c66d6f6b2ea983662bcce93cabc07b80710d593e898",
+    "stoa-platform--values-prod": "f5165ae62f4c8529eecd7612f984f178f4a72ac1694242b8d27180572eaeb98c",
     "stoa-observability--default": "0e5f8e5a4ecba43f43404a219637e6d6f5ea394081de6a8f0ae045e534af9da7",
     "stoa-observability--values-dev": "a7518f140a9e6178c1cd626bbcfb2095a71d511c0e692d5f0630377bbf9192de",
     "stoa-observability--values-prod": "6044a25eac9f0c634f268fafe884ff9a271fb9e1c917b3fa058e25c59a756b1e",

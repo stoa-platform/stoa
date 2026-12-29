@@ -11,7 +11,6 @@ from contextlib import asynccontextmanager, suppress
 import httpx
 import sqlalchemy.exc
 from fastapi import FastAPI, Request
-from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -207,7 +206,7 @@ async def lifespan(app: FastAPI):
         version=settings.VERSION,
         environment=settings.ENVIRONMENT,
     )
-    # Refuses to start only when BACKEND_ENCRYPTION_KEY_REQUIRED is set.
+    # Refuses production without a private key, unless BACKEND_ENCRYPTION_KEY_REQUIRED=false.
     ensure_backend_encryption_key()
     ensure_internal_audit_hmac_secret()
     if not settings.audit_demo_fallback_enabled:
@@ -710,11 +709,7 @@ app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 
 # === CAB-1122: Global exception handlers — structured error taxonomy ===
 @app.exception_handler(RequestValidationError)
-async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
-    route_path = getattr(request.scope.get("route"), "path", "")
-    if not route_path.startswith((external_mcp_servers_admin_router.prefix, tenant_mcp_servers_router.prefix)):
-        return await request_validation_exception_handler(request, exc)
-
+async def validation_error_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
     # A missing field can attach the entire unvalidated body, including credentials.
     detail = [{key: error[key] for key in ("loc", "msg", "type")} for error in exc.errors()]
     return JSONResponse(status_code=422, content={"detail": detail})
@@ -831,6 +826,8 @@ app.include_router(traces.router)
 app.include_router(gateway.router)
 app.include_router(subscriptions.router)
 app.include_router(tenant_webhooks.router)
+# The Console, stoactl and the gateway configuration call these routes under /v1.
+app.include_router(tenant_webhooks.router, prefix="/v1", include_in_schema=False)
 app.include_router(certificates.router)
 app.include_router(search_router, prefix="/v1/search", tags=["Search"])
 app.include_router(usage.router)

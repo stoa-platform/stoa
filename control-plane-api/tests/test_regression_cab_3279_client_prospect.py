@@ -48,8 +48,10 @@ async def test_regression_rest_windows_and_loki_degradation(respx_mock):
     assert summary.this_month.success_rate == 80
     assert summary.today.avg_latency_ms == 7
     assert summary.daily_calls[-1].calls == 1
+    assert summary.rest_calls_included is True
     route.mock(side_effect=httpx.ConnectTimeout("offline"))
-    assert (await service.get_usage_summary("owner", "tenant", [sub])).today.total_calls == 1
+    partial = await service.get_usage_summary("owner", "tenant", [sub])
+    assert (partial.today.total_calls, partial.rest_calls_included) == (1, False)
 
 
 @pytest.mark.integration

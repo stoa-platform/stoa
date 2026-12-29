@@ -3,7 +3,9 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .http_url import required_http_url
 
 
 class WebhookEventTypeEnum(StrEnum):
@@ -46,6 +48,8 @@ class WebhookCreate(BaseModel):
         description="Custom headers to include in webhook requests"
     )
 
+    _check_url = field_validator("url")(required_http_url)
+
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
@@ -67,6 +71,8 @@ class WebhookUpdate(BaseModel):
     secret: str | None = Field(None, min_length=16, max_length=512)
     headers: dict | None = None
     enabled: bool | None = None
+
+    _check_url = field_validator("url")(required_http_url)
 
     model_config = ConfigDict(
         json_schema_extra={

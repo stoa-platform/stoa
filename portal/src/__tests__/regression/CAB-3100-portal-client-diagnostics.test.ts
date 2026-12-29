@@ -145,7 +145,13 @@ describe('regression/CAB-3100 portal client diagnostics', () => {
         value: { writeText: vi.fn().mockRejectedValue(new Error('synthetic-copy-detail')) },
       });
 
-      render(React.createElement(TryItForm, { schema, toolName: 'synthetic-tool' }));
+      render(
+        React.createElement(TryItForm, {
+          schema,
+          toolName: 'synthetic-tool',
+          onInvoke: vi.fn().mockResolvedValue({ ok: true }),
+        })
+      );
       fireEvent.change(screen.getByPlaceholderText('Enter query...'), {
         target: { value: 'synthetic-value' },
       });

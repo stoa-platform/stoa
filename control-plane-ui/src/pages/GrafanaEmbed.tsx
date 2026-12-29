@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { config } from '../config';
+import { canUseExpertMode } from '../advancedScreens';
 import { isAllowedEmbedUrl } from '../utils/navigation';
 import { ExternalLink, RefreshCw, Maximize2, Minimize2, Gauge, Shield } from 'lucide-react';
 import { useServiceHealth } from '../hooks/useServiceHealth';
@@ -49,9 +50,7 @@ export function GrafanaEmbed() {
     window.open(iframeUrl, '_blank', 'noopener,noreferrer');
   };
 
-  const canAccessExpertMode = hasRole('cpi-admin') || hasRole('devops');
-
-  if (!canAccessExpertMode) {
+  if (!canUseExpertMode(hasRole)) {
     return (
       <div className="flex min-h-[360px] items-center justify-center">
         <div className="max-w-md rounded-lg border border-neutral-200 bg-white p-6 text-center shadow dark:border-neutral-700 dark:bg-neutral-900">

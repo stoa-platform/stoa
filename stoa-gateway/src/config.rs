@@ -124,6 +124,13 @@ pub struct Config {
     /// refuses to start with `environment: prod`. Env: STOA_MCP_AUDIENCE.
     #[serde(default)]
     pub mcp_audience: Option<String>,
+
+    /// Answer `initialize`, `ping` and the client lifecycle notifications
+    /// without a bearer token, for MCP clients that attach their token only
+    /// after the handshake. Default: false, so these methods return 401 like
+    /// every other MCP method. Env: STOA_MCP_ANONYMOUS_HANDSHAKE.
+    #[serde(default)]
+    pub mcp_anonymous_handshake: bool,
     /// Optional Envoy authorization listener; no implicit audience.
     pub ext_authz_grpc_addr: Option<std::net::SocketAddr>,
     pub ext_authz_audience: Option<String>,
@@ -515,7 +522,8 @@ pub struct Config {
     pub native_tools_enabled: bool,
 
     // === Kafka Metering (Phase 3: CAB-1105) ===
-    /// Enable Kafka metering (default: false — explicit opt-in)
+    /// Enable Kafka metering, and subscription revocations and suspensions
+    /// announced by the control plane (default: false — explicit opt-in)
     /// Env: STOA_KAFKA_ENABLED
     #[serde(default)]
     pub kafka_enabled: bool,
@@ -588,6 +596,13 @@ pub struct Config {
     /// Env: STOA_QUOTA_ENFORCEMENT_ENABLED
     #[serde(default)]
     pub quota_enforcement_enabled: bool,
+
+    /// Longest time an accepted subscription or consumer key is reused before
+    /// the control plane is asked again, so the longest delay before a
+    /// revocation or suspension applies. From 5 to 300 seconds, default 10.
+    /// Env: STOA_SUBSCRIPTION_CACHE_TTL_SECS
+    #[serde(default = "default_subscription_cache_ttl_secs")]
+    pub subscription_cache_ttl_secs: u64,
 
     /// Quota sync interval in seconds (for background reset check)
     /// Env: STOA_QUOTA_SYNC_INTERVAL_SECS
@@ -1199,6 +1214,7 @@ impl fmt::Debug for Config {
             .field("jwt_issuer", &self.jwt_issuer)
             .field("keycloak_url", &self.keycloak_url)
             .field("mcp_audience", &self.mcp_audience)
+            .field("mcp_anonymous_handshake", &self.mcp_anonymous_handshake)
             .field("mcp_server_id", &self.mcp_server_id)
             .field("keycloak_client_key_path", &self.keycloak_client_key_path)
             .field("keycloak_client_key_id", &self.keycloak_client_key_id)
@@ -1309,6 +1325,10 @@ impl fmt::Debug for Config {
             .field("dpop", &self.dpop)
             .field("sender_constraint", &self.sender_constraint)
             .field("quota_enforcement_enabled", &self.quota_enforcement_enabled)
+            .field(
+                "subscription_cache_ttl_secs",
+                &self.subscription_cache_ttl_secs,
+            )
             .field("quota_sync_interval_secs", &self.quota_sync_interval_secs)
             .field(
                 "quota_default_rate_per_minute",

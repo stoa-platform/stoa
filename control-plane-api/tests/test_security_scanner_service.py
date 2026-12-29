@@ -164,12 +164,12 @@ class TestResolveFinding:
     @pytest.mark.asyncio
     async def test_success(self, svc, mock_db):
         mock_db.execute = AsyncMock(return_value=MagicMock(rowcount=1))
-        assert await svc.resolve_finding(str(uuid.uuid4()), mock_db) is True
+        assert await svc.resolve_finding("acme", str(uuid.uuid4()), mock_db) is True
 
     @pytest.mark.asyncio
     async def test_not_found(self, svc, mock_db):
         mock_db.execute = AsyncMock(return_value=MagicMock(rowcount=0))
-        assert await svc.resolve_finding(str(uuid.uuid4()), mock_db) is False
+        assert await svc.resolve_finding("acme", str(uuid.uuid4()), mock_db) is False
 
 
 class TestScanManagement:
@@ -180,7 +180,7 @@ class TestScanManagement:
 
     @pytest.mark.asyncio
     async def test_complete_scan(self, svc, mock_db):
-        await svc.complete_scan(str(uuid.uuid4()), 85.0, mock_db)
+        await svc.complete_scan("t1", str(uuid.uuid4()), 85.0, mock_db)
         mock_db.execute.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -705,7 +705,7 @@ class TestResolveFindingEdgeCases:
     @pytest.mark.asyncio
     async def test_invalid_uuid_raises(self, svc, mock_db):
         with pytest.raises(ValueError):
-            await svc.resolve_finding("not-a-uuid", mock_db)
+            await svc.resolve_finding("acme", "not-a-uuid", mock_db)
 
 
 # ---------- score_to_grade boundaries (CAB-1565) ----------

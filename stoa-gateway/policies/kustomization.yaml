@@ -1,0 +1,7 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Lets the k8s/gateways overlays mount the policy without keeping a copy of it.
+configMapGenerator:
+  - name: stoa-gateway-policies
+    files:
+      - default.rego

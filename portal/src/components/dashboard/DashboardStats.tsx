@@ -123,7 +123,11 @@ export function DashboardStats({ stats, isLoading }: DashboardStatsProps) {
       <StatCard
         title="API Calls"
         value={stats?.api_calls_this_week ?? '—'}
-        subtitle="This week"
+        subtitle={
+          stats?.rest_calls_included === false && stats.api_calls_this_week !== null
+            ? 'This week, MCP calls only: REST calls are unavailable'
+            : 'This week'
+        }
         icon={<Activity className="h-6 w-6" />}
         color="cyan"
         trend={stats?.calls_trend}

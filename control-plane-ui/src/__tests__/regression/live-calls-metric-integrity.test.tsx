@@ -162,7 +162,7 @@ describe('regression/live-calls-metric-integrity', () => {
       expect(get).not.toHaveBeenCalled();
 
       click('Refresh');
-      expect(get).toHaveBeenCalledTimes(20);
+      expect(get).toHaveBeenCalledTimes(19);
 
       for (const seconds of [15, 30, 60]) {
         click(`${seconds}s`);
@@ -171,7 +171,7 @@ describe('regression/live-calls-metric-integrity', () => {
         await advance(seconds * 1000 - 1);
         expect(get).not.toHaveBeenCalled();
         await advance(1);
-        expect(get).toHaveBeenCalledTimes(20);
+        expect(get).toHaveBeenCalledTimes(19);
       }
     } finally {
       vi.useRealTimers();

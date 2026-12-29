@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import String, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.auth.dependencies import User
 from src.auth.rbac import require_role
 from src.database import get_db
 from src.models.gateway_instance import GatewayInstance, GatewayInstanceStatus
@@ -32,6 +33,16 @@ router = APIRouter(
     prefix="/v1/admin/gateways",
     tags=["Gateways"],
 )
+
+
+async def _get_visible_gateway(svc: GatewayInstanceService, gateway_id: UUID, user: User) -> GatewayInstance:
+    """Return the gateway, or a 404 when it does not exist or the caller's tenant cannot see it."""
+    instance = await svc.get_by_id(gateway_id)
+    if not instance or (
+        "cpi-admin" not in user.roles and not GatewayOverviewService.visible_to_tenant(instance, user.tenant_id)
+    ):
+        raise HTTPException(status_code=404, detail="Gateway instance not found")
+    return instance
 
 
 @router.post("", response_model=GatewayInstanceResponse, status_code=201)
@@ -151,12 +162,7 @@ async def get_gateway(
 ):
     """Get gateway instance details."""
     svc = GatewayInstanceService(db)
-    instance = await svc.get_by_id(gateway_id)
-    if not instance or (
-        "cpi-admin" not in user.roles and not GatewayOverviewService.visible_to_tenant(instance, user.tenant_id)
-    ):
-        raise HTTPException(status_code=404, detail="Gateway instance not found")
-    return instance
+    return await _get_visible_gateway(svc, gateway_id, user)
 
 
 @router.get("/{gateway_id}/overview", response_model=GatewayOverviewResponse)
@@ -184,9 +190,7 @@ async def get_gateway_tools(
     import httpx
 
     svc = GatewayInstanceService(db)
-    instance = await svc.get_by_id(gateway_id)
-    if not instance:
-        raise HTTPException(status_code=404, detail="Gateway instance not found")
+    instance = await _get_visible_gateway(svc, gateway_id, user)
 
     if instance.status == GatewayInstanceStatus.OFFLINE:
         raise HTTPException(status_code=503, detail="Gateway is offline")
@@ -204,7 +208,7 @@ async def get_gateway_tools(
         raise HTTPException(status_code=502, detail=f"Gateway returned {e.response.status_code}")
     except Exception as e:
         logger.error("Failed to proxy tools for gateway %s: %s", gateway_id, e)
-        raise HTTPException(status_code=502, detail=f"Gateway error: {e!s}")
+        raise HTTPException(status_code=502, detail="Gateway error")
 
 
 @router.put("/{gateway_id}", response_model=GatewayInstanceResponse)
@@ -265,6 +269,8 @@ async def check_gateway_health(
 ):
     """Trigger a health check on a gateway instance."""
     svc = GatewayInstanceService(db)
+    if "cpi-admin" not in user.roles:
+        await _get_visible_gateway(svc, gateway_id, user)
     try:
         result = await svc.health_check(gateway_id)
         await db.commit()

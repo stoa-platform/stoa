@@ -29,26 +29,29 @@ const AUTO_REFRESH_INTERVAL = 30_000; // 30 seconds
 const dashboards = config.services.grafana.dashboards;
 
 // PromQL queries — combines Gateway (stoa_http_requests_total, label: status)
-// and Control Plane API (stoa_control_plane_http_requests_total, label: status_code)
+// and Control Plane API (stoa_control_plane_http_requests_total, label: status_code).
+// A missing series must stay missing, so that the card shows no value. Only counters that have no
+// series before their first event (5xx, tool calls) fall back to 0, once their source is measured.
 export const QUERIES = {
   // SLO: availability = 1 - error_rate across both Gateway + API (1h window)
   availability:
-    '(1 - (sum(increase(stoa_http_requests_total{status=~"5.."}[1h])) + sum(increase(stoa_control_plane_http_requests_total{status_code=~"5.."}[1h])) or vector(0)) / (sum(increase(stoa_http_requests_total[1h])) + sum(increase(stoa_control_plane_http_requests_total[1h])) or vector(1))) * 100',
+    '(1 - ((sum(increase(stoa_http_requests_total{status=~"5.."}[1h])) or vector(0)) + (sum(increase(stoa_control_plane_http_requests_total{status_code=~"5.."}[1h])) or vector(0))) / (sum(increase(stoa_http_requests_total[1h])) + sum(increase(stoa_control_plane_http_requests_total[1h])))) * 100',
   // SLO: error rate percentage (Gateway + API combined)
   errorRate:
-    '((sum(increase(stoa_http_requests_total{status=~"5.."}[1h])) or vector(0)) + (sum(increase(stoa_control_plane_http_requests_total{status_code=~"5.."}[1h])) or vector(0))) / ((sum(increase(stoa_http_requests_total[1h])) or vector(1)) + (sum(increase(stoa_control_plane_http_requests_total[1h])) or vector(1))) * 100',
+    '((sum(increase(stoa_http_requests_total{status=~"5.."}[1h])) or vector(0)) + (sum(increase(stoa_control_plane_http_requests_total{status_code=~"5.."}[1h])) or vector(0))) / (sum(increase(stoa_http_requests_total[1h])) + sum(increase(stoa_control_plane_http_requests_total[1h]))) * 100',
   // SLO: p95 latency in ms (Gateway — primary user-facing)
   latencyP95:
-    'histogram_quantile(0.95, sum(rate(stoa_http_request_duration_seconds_bucket[1h])) by (le)) * 1000 or vector(0)',
+    'histogram_quantile(0.95, sum(rate(stoa_http_request_duration_seconds_bucket[1h])) by (le)) * 1000',
   // SLO: error budget remaining (target 99.9%, 24h rolling — 30d needs longer retention)
   errorBudget:
-    '(1 - ((sum(increase(stoa_http_requests_total{status=~"5.."}[24h])) or vector(0)) / (sum(increase(stoa_http_requests_total[24h])) or vector(1))) / 0.001) * 100',
+    '(1 - ((sum(increase(stoa_http_requests_total{status=~"5.."}[24h])) or vector(0)) / sum(increase(stoa_http_requests_total[24h]))) / 0.001) * 100',
   // Platform health: total requests/h (shows activity, not CUJ)
-  platformRequests: 'sum(increase(stoa_control_plane_http_requests_total[1h])) or vector(0)',
+  platformRequests: 'sum(increase(stoa_control_plane_http_requests_total[1h]))',
   // API backend: requests in progress
-  apiInProgress: 'sum(stoa_control_plane_http_requests_in_progress) or vector(0)',
-  // MCP: active tool calls
-  mcpToolCalls: 'sum(increase(stoa_mcp_tools_calls_total[1h])) or vector(0)',
+  apiInProgress: 'sum(stoa_control_plane_http_requests_in_progress)',
+  // MCP: tool calls (0 when the Gateway reports traffic but no tool call yet)
+  mcpToolCalls:
+    'sum(increase(stoa_mcp_tools_calls_total[1h])) or 0 * sum(increase(stoa_http_requests_total[1h]))',
 };
 
 interface RecentDeployment {
@@ -59,24 +62,38 @@ interface RecentDeployment {
   timestamp: string;
 }
 
+/** Statuses sent by the API, then the ArgoCD names. Any other status reads as pending. */
+const DEPLOYMENT_STATUS = new Map<string, RecentDeployment['status']>([
+  ['success', 'synced'],
+  ['in_progress', 'syncing'],
+  ['failed', 'failed'],
+  ['Synced', 'synced'],
+  ['Syncing', 'syncing'],
+  ['Failed', 'failed'],
+]);
+
 function DeploymentItem({ deployment }: { deployment: RecentDeployment }) {
   const statusCfg = {
     synced: {
+      label: 'Synced',
       icon: CheckCircle,
       color: 'text-green-600',
       bg: 'bg-green-100 dark:bg-green-900/30',
     },
     syncing: {
+      label: 'Syncing',
       icon: RefreshCw,
       color: 'text-blue-600',
       bg: 'bg-blue-100 dark:bg-blue-900/30',
     },
     failed: {
+      label: 'Failed',
       icon: XCircle,
       color: 'text-red-600',
       bg: 'bg-red-100 dark:bg-red-900/30',
     },
     pending: {
+      label: 'Pending',
       icon: Clock,
       color: 'text-yellow-600',
       bg: 'bg-yellow-100 dark:bg-yellow-900/30',
@@ -90,6 +107,8 @@ function DeploymentItem({ deployment }: { deployment: RecentDeployment }) {
     <div className="flex items-center gap-3 py-2">
       <div className={`p-1.5 rounded ${cfg.bg}`}>
         <Icon
+          role="img"
+          aria-label={cfg.label}
           className={`h-4 w-4 ${cfg.color} ${deployment.status === 'syncing' ? 'animate-spin' : ''}`}
         />
       </div>
@@ -191,14 +210,7 @@ export function OperationsDashboard() {
       id: String(event.id || idx),
       name: event.component,
       version: event.revision?.slice(0, 7) || 'latest',
-      status:
-        event.status === 'Synced'
-          ? 'synced'
-          : event.status === 'Syncing'
-            ? 'syncing'
-            : event.status === 'Failed'
-              ? 'failed'
-              : 'pending',
+      status: DEPLOYMENT_STATUS.get(event.status) ?? 'pending',
       timestamp: new Date(event.timestamp).toLocaleString('fr-FR', {
         day: '2-digit',
         month: 'short',
@@ -207,11 +219,11 @@ export function OperationsDashboard() {
       }),
     })) || [];
 
-  // ArgoCD component health
-  const healthyComponents =
-    platformStatus?.gitops?.components?.filter((c) => c.health_status === 'Healthy').length || 0;
-  const totalComponents = platformStatus?.gitops?.components?.length || 1;
-  const platformHealth = Math.round((healthyComponents / totalComponents) * 100);
+  // ArgoCD component health, null when no component was reported
+  const components = platformStatus?.gitops?.components ?? [];
+  const healthyComponents = components.filter((c) => c.health_status === 'Healthy').length;
+  const platformHealth =
+    components.length > 0 ? Math.round((healthyComponents / components.length) * 100) : null;
 
   return (
     <div className="space-y-6">
@@ -346,7 +358,7 @@ export function OperationsDashboard() {
               <div className="flex items-center gap-2 mb-4">
                 <Shield className="h-4 w-4 text-neutral-500" />
                 <h3 className="text-sm font-medium text-neutral-700 dark:text-neutral-300">
-                  Infrastructure Sync — {platformHealth}% Healthy
+                  Infrastructure Sync{platformHealth !== null && ` — ${platformHealth}% Healthy`}
                 </h3>
               </div>
               {platformStatus?.gitops?.components ? (
@@ -432,7 +444,7 @@ export function OperationsDashboard() {
               </div>
             ) : (
               <p className="text-sm text-neutral-500 dark:text-neutral-400 text-center py-8">
-                No recent deployments
+                {platformStatus ? 'No recent deployments' : 'Recent deployments unavailable'}
               </p>
             )}
           </div>

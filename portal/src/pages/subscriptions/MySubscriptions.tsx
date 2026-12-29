@@ -294,6 +294,7 @@ export function MySubscriptions() {
             size="sm"
             onClick={refetchAll}
             disabled={isLoading}
+            aria-label="Refresh"
             title="Refresh"
           >
             <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />

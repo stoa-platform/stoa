@@ -185,7 +185,7 @@ describe.each<PersonaRole>(['cpi-admin', 'tenant-admin', 'devops', 'viewer'])(
       await waitFor(() => {
         expect(screen.getByText('firstCall.credentials')).toBeInTheDocument();
         expect(screen.getByText('client-123')).toBeInTheDocument();
-        expect(screen.getByText('secret-xyz')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /^Show / })).toBeInTheDocument();
       });
     });
 

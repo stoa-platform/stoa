@@ -39,9 +39,9 @@ class TestBusinessRouter:
         assert data["active_tenants"] == 5
         assert data["new_tenants_30d"] == 2
         assert "tenant_growth" in data
-        assert "apdex_score" in data
-        assert "total_tokens" in data
-        assert "total_calls" in data
+        assert data["apdex_score"] is None
+        assert data["total_tokens"] is None
+        assert data["total_calls"] is None
 
     def test_get_business_metrics_with_prometheus(self, app_with_cpi_admin, mock_db_session):
         """GET /metrics includes Prometheus data when available."""
@@ -119,15 +119,14 @@ class TestBusinessRouter:
         assert data[0]["calls"] == 1000
 
     def test_get_top_apis_prometheus_disabled(self, app_with_cpi_admin):
-        """GET /top-apis returns empty list when Prometheus is disabled."""
+        """GET /top-apis returns 503 when Prometheus is disabled."""
         with patch("src.routers.business.prometheus_client") as mock_prom:
             mock_prom.is_enabled = False
 
             with TestClient(app_with_cpi_admin) as client:
                 response = client.get("/v1/business/top-apis")
 
-        assert response.status_code == 200
-        assert response.json() == []
+        assert response.status_code == 503
 
     def test_get_top_apis_403_tenant_admin(self, app_with_tenant_admin):
         """GET /top-apis returns 403 for non-admin roles."""
@@ -151,7 +150,7 @@ class TestBusinessHelpers:
         """_extract_scalar returns default for empty result."""
         from src.routers.business import _extract_scalar
 
-        assert _extract_scalar(None) == 0.0
+        assert _extract_scalar(None) is None
         assert _extract_scalar(None, 99.0) == 99.0
 
     def test_extract_scalar_nan(self):

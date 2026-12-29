@@ -9,6 +9,7 @@ import (
 
 	"github.com/stoa-platform/stoa-go/internal/cli/cmdflags"
 	"github.com/stoa-platform/stoa-go/pkg/output"
+	"github.com/stoa-platform/stoa-go/pkg/types"
 )
 
 var outputFormat string
@@ -148,22 +149,22 @@ func newGatewayHealthCmd() *cobra.Command {
 			case output.FormatYAML:
 				return printer.PrintYAML(health)
 			default:
-				status := health.Status
-				if status == "healthy" || status == "ok" {
-					fmt.Printf("Gateway %s: HEALTHY", args[0])
-				} else {
-					fmt.Printf("Gateway %s: %s", args[0], status)
-				}
-				if health.Version != "" {
-					fmt.Printf(" (version: %s)", health.Version)
-				}
-				if health.Uptime != "" {
-					fmt.Printf(" (uptime: %s)", health.Uptime)
-				}
-				fmt.Println()
+				fmt.Println(healthLine(args[0], health))
 			}
 
 			return nil
 		},
 	}
+}
+
+// healthLine sums up a health check. The API answers with the state of the
+// instance: online, offline, degraded or maintenance.
+func healthLine(id string, health *types.GatewayHealthResponse) string {
+	if health.Status == "online" {
+		return fmt.Sprintf("Gateway %s: HEALTHY", id)
+	}
+	if reason, ok := health.Details["error"]; ok {
+		return fmt.Sprintf("Gateway %s: %s (%v)", id, health.Status, reason)
+	}
+	return fmt.Sprintf("Gateway %s: %s", id, health.Status)
 }

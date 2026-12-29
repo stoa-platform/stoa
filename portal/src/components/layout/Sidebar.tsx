@@ -160,7 +160,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
           {/* Tenant context badge */}
           <TenantBadge className="mb-3" />
           <a
-            href={`https://api.${config.baseDomain}/docs`}
+            href={`${config.api.baseUrl}/docs`}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-2 text-xs text-primary-600 dark:text-primary-400 hover:text-primary-700 dark:hover:text-primary-300 mb-2 transition-colors"

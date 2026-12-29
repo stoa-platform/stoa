@@ -51,6 +51,8 @@ struct SpoolState {
     // Keep the highest assigned ID even after compaction so stale cursors stay invalid.
     last_segment_id: u64,
     bytes_on_disk: u64,
+    /// Segment that a failed append may have left with a partial line, and its size before.
+    torn_segment: Option<(u64, u64)>,
 }
 
 struct StoredRecord {
@@ -97,6 +99,7 @@ impl AuditSpool {
         let line_len = line.len() as u64;
 
         let mut state = self.state.lock();
+        restore_torn_segment(&self.config.dir, &mut state)?;
         if state.bytes_on_disk.saturating_add(line_len) > self.config.capacity_bytes {
             return Err(SpoolError::GapDeclared(
                 "audit spool capacity exhausted".into(),
@@ -123,9 +126,18 @@ impl AuditSpool {
             .append(true)
             .open(&path)
             .map_err(|err| SpoolError::GapDeclared(format!("open segment: {err}")))?;
-        file.write_all(&line)
-            .and_then(|()| file.sync_all())
-            .map_err(|err| SpoolError::GapDeclared(format!("durable append failed: {err}")))?;
+        let intact_bytes = file
+            .metadata()
+            .map_err(|err| SpoolError::GapDeclared(format!("read segment size: {err}")))?
+            .len();
+        if let Err(err) = file.write_all(&line).and_then(|()| file.sync_all()) {
+            state.torn_segment = Some((segment_id, intact_bytes));
+            let mut gap = format!("durable append failed: {err}");
+            if let Err(err) = restore_torn_segment(&self.config.dir, &mut state) {
+                gap = format!("{gap}; {err}");
+            }
+            return Err(SpoolError::GapDeclared(gap));
+        }
 
         state.last_segment_id = segment_id;
         let segment = state.segments.entry(segment_id).or_default();
@@ -287,6 +299,21 @@ fn recover_segment(
     Ok(records)
 }
 
+/// Cut a segment back to its size before a failed append. No event is accepted until this
+/// succeeds, so the segment stays the last one, where `recover` removes a partial line.
+fn restore_torn_segment(dir: &Path, state: &mut SpoolState) -> Result<(), SpoolError> {
+    let Some((segment_id, intact_bytes)) = state.torn_segment else {
+        return Ok(());
+    };
+    File::options()
+        .write(true)
+        .open(segment_path(dir, segment_id))
+        .and_then(|file| file.set_len(intact_bytes).and_then(|()| file.sync_all()))
+        .map_err(|err| SpoolError::GapDeclared(format!("restore segment {segment_id}: {err}")))?;
+    state.torn_segment = None;
+    Ok(())
+}
+
 fn compact_acked_segments(dir: &Path, state: &mut SpoolState) -> Result<(), SpoolError> {
     let removable = state
         .segments
@@ -300,6 +327,7 @@ fn compact_acked_segments(dir: &Path, state: &mut SpoolState) -> Result<(), Spoo
         fs::remove_file(segment_path(dir, segment_id))
             .map_err(|err| SpoolError::GapDeclared(format!("remove acked segment: {err}")))?;
         state.segments.remove(&segment_id);
+        state.torn_segment.take_if(|(id, _)| *id == segment_id);
         let SpoolState {
             records,
             tenant_bytes,
@@ -535,6 +563,104 @@ mod tests {
         let drained = recovered.drain_oldest(10);
         assert_eq!(drained.len(), 1);
         assert_eq!(drained[0].1.resource_id, "tool-1");
+    }
+
+    /// A full disk cuts a write in the middle of a line. A file size limit does the same, but
+    /// for the whole process, so the appends run in a child process of this test.
+    #[cfg(unix)]
+    #[test]
+    fn regression_a_failed_append_does_not_stop_the_next_start() {
+        const NAME: &str =
+            "audit::spool::tests::regression_a_failed_append_does_not_stop_the_next_start";
+        const DIR: &str = "STOA_TEST_AUDIT_SPOOL_DIR";
+        if let Some(dir) = std::env::var_os(DIR) {
+            return append_around_a_full_disk(dir.into());
+        }
+        let dir = tempdir().unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env(DIR, dir.path())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&child.stderr);
+        assert!(child.status.success(), "{stderr}");
+
+        let recovered = AuditSpool::open(config(dir.path().into())).unwrap();
+        assert_eq!(queued_tools(&recovered), ["tool-1", "tool-3"]);
+    }
+
+    #[cfg(unix)]
+    fn append_around_a_full_disk(dir: PathBuf) {
+        let limit_file_size = |bytes| {
+            let limit = libc::rlimit {
+                rlim_cur: bytes,
+                rlim_max: libc::RLIM_INFINITY,
+            };
+            // SAFETY: plain libc calls with a valid pointer, in a process that runs one test.
+            unsafe {
+                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+            }
+        };
+        let segment = segment_path(&dir, 1);
+        let spool = AuditSpool::open(config(dir)).unwrap();
+        spool.append(event(1)).unwrap();
+        limit_file_size(fs::metadata(&segment).unwrap().len() + 10);
+        // Longer than the limit: macOS does not count what the file already holds.
+        let long = AuditEvent {
+            reason: "x".repeat(1000),
+            ..event(2)
+        };
+        assert!(spool.append(long).is_err());
+        limit_file_size(libc::RLIM_INFINITY);
+        spool.append(event(3)).unwrap();
+        let on_disk = fs::metadata(&segment).unwrap().len();
+        assert_eq!(spool.state.lock().bytes_on_disk, on_disk);
+    }
+
+    #[test]
+    fn regression_nothing_is_appended_to_a_segment_that_cannot_be_restored() {
+        let dir = tempdir().unwrap();
+        let spool = AuditSpool::open(config(dir.path().into())).unwrap();
+        spool.append(event(1)).unwrap();
+        let (segment, aside) = (segment_path(dir.path(), 1), dir.path().join("aside"));
+        let intact = fs::read(&segment).unwrap();
+        let tear = || {
+            fs::write(&segment, [&intact[..], br#"{"idempotency"#].concat()).unwrap();
+            spool.state.lock().torn_segment = Some((1, intact.len() as u64));
+        };
+
+        // A directory in place of the file cannot be opened for writing, even by root.
+        tear();
+        fs::rename(&segment, &aside).unwrap();
+        fs::create_dir(&segment).unwrap();
+        let Err(SpoolError::GapDeclared(gap)) = spool.append(event(2)) else {
+            panic!("the segment still ends with a partial line");
+        };
+        assert!(gap.starts_with("restore segment 1"), "{gap}");
+        assert!(!segment_path(dir.path(), 2).exists());
+
+        // Accepted again as soon as the segment can be restored.
+        fs::remove_dir(&segment).unwrap();
+        fs::rename(&aside, &segment).unwrap();
+        spool.append(event(3)).unwrap();
+        let on_disk = fs::metadata(&segment).unwrap().len();
+        assert_eq!(spool.state.lock().bytes_on_disk, on_disk);
+        let recovered = AuditSpool::open(config(dir.path().into())).unwrap();
+        assert_eq!(queued_tools(&recovered), ["tool-1", "tool-3"]);
+
+        // Nothing is left to restore once the segment is sent and removed.
+        tear();
+        for (cursor, _) in spool.drain_oldest(10) {
+            spool.ack(cursor).unwrap();
+        }
+        spool.append(event(4)).unwrap();
+        assert_eq!(queued_tools(&spool), ["tool-4"]);
+    }
+
+    fn queued_tools(spool: &AuditSpool) -> Vec<String> {
+        let queued = spool.drain_oldest(10).into_iter();
+        queued.map(|(_, event)| event.resource_id).collect()
     }
 
     #[test]

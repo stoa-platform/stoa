@@ -34,9 +34,10 @@ script would have failed before we shipped them to prod.
     STOA_GATEWAY_URL=https://mcp.gostoa.dev/mcp/sse # post-deploy probe
     python mcp_sdk_smoke.py
 
-``STOA_GATEWAY_BEARER`` (optional) is attached as ``Authorization: Bearer``
-on post-deploy runs that want to exercise authenticated paths such as
-``tools/call``; omit it for the capability-negotiation-only gate.
+``STOA_GATEWAY_BEARER`` (optional) is attached as ``Authorization: Bearer``.
+Without it, the gateway is expected to refuse ``initialize`` with the 401 OAuth
+challenge, and the run stops there. A gateway that opted in to the anonymous
+handshake (``STOA_MCP_ANONYMOUS_HANDSHAKE``) goes on to ``initialize`` / ``ping``.
 """
 
 from __future__ import annotations
@@ -65,6 +66,33 @@ class StageResult:
     data: Any = field(default=None, repr=False)
 
 
+async def auth_challenge(client: httpx2.AsyncClient, url: str) -> StageResult | None:
+    """Check the refusal of an ``initialize`` sent without a token.
+
+    Returns ``None`` when the gateway answers anything other than 401.
+    """
+    response = await client.post(
+        url,
+        headers={"Accept": "application/json, text/event-stream"},
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "stoa-sdk-smoke", "version": "1"},
+            },
+        },
+    )
+    if response.status_code != 401:
+        return None
+    challenge = response.headers.get("www-authenticate", "")
+    ok = challenge.startswith("Bearer") and "resource_metadata=" in challenge
+    detail = f"401 without a token, WWW-Authenticate: {challenge or 'missing'}"
+    return StageResult("initialize:auth-challenge", ok, detail)
+
+
 async def run_smoke(
     url: str, bearer: str | None, call_tool: bool
 ) -> list[StageResult]:
@@ -82,6 +110,11 @@ async def run_smoke(
         # D'où le `async with` ci-dessous ; l'omettre fuirait des connexions à
         # chaque exécution.
         async with httpx2.AsyncClient(headers=headers) as http_client:
+            if bearer is None:
+                refused = await auth_challenge(http_client, url)
+                if refused is not None:
+                    return [refused]
+
             # 2.x ne rend que DEUX flux : `get_session_id` a disparu du tuple
             # (la 1.x en rendait trois). Il n'était lié nulle part ailleurs ici.
             async with streamable_http_client(url, http_client=http_client) as (
@@ -101,7 +134,7 @@ async def run_smoke(
                         )
                     )
 
-                    # `ping` stays anonymous — part of PUBLIC_METHODS per CAB-2109.
+                    # Without a bearer, `ping` is only open with the anonymous handshake.
                     ping = await session.send_ping()
                     results.append(StageResult("ping", True, str(ping), ping))
 

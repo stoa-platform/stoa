@@ -744,7 +744,7 @@ export function Subscriptions() {
 // Stats Cards Component
 function StatsCards({ stats }: { stats: SubscriptionStats }) {
   const approvalRate =
-    stats.total > 0 ? Math.round(((stats.by_status['active'] || 0) / stats.total) * 100) : 0;
+    stats.total > 0 ? Math.round(((stats.by_status['active'] || 0) / stats.total) * 100) : null;
 
   const cards = [
     {
@@ -763,7 +763,7 @@ function StatsCards({ stats }: { stats: SubscriptionStats }) {
     },
     {
       label: 'Approval Rate',
-      value: `${approvalRate}%`,
+      value: approvalRate === null ? '—' : `${approvalRate}%`,
       icon: TrendingUp,
       color: 'text-green-600 dark:text-green-400',
       bg: 'bg-green-50 dark:bg-green-900/20',

@@ -7,8 +7,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
-    response::{IntoResponse, Response},
+    http::{
+        header::{ETAG, IF_MATCH, IF_NONE_MATCH},
+        HeaderMap, HeaderName, StatusCode,
+    },
+    response::{AppendHeaders, IntoResponse, Response},
     Json,
 };
 use serde::Deserialize;
@@ -80,9 +83,39 @@ impl ContractBinders for RealBinders {
     }
 }
 
+/// Whether `header` lists the `current` entity tag. `*` stands for any served contract.
+fn lists_etag(headers: &HeaderMap, header: HeaderName, current: Option<&str>) -> bool {
+    let Some(current) = current else {
+        return false;
+    };
+    // Only If-None-Match accepts weak tags.
+    let weak = header == IF_NONE_MATCH;
+    let values = headers.get_all(header).into_iter();
+    values
+        .flat_map(|value| value.as_bytes().split(|byte| *byte == b','))
+        .map(|tag| match tag.trim_ascii() {
+            tag if weak => tag.strip_prefix(b"W/").unwrap_or(tag),
+            tag => tag,
+        })
+        .any(|tag| tag == b"*" || tag == current.as_bytes())
+}
+
+/// Refuse a write whose preconditions (RFC 9110, section 13) do not hold for `current`, the
+/// entity tag of the served contract. Callers hold the `bindings` lock until they have written.
+fn refuse_stale_write(headers: &HeaderMap, current: Option<&str>) -> Option<Response> {
+    let changed = headers.contains_key(IF_MATCH) && !lists_etag(headers, IF_MATCH, current);
+    if !changed && !lists_etag(headers, IF_NONE_MATCH, current) {
+        return None;
+    }
+    let message = "If-Match or If-None-Match does not hold. Read the contract again before writing";
+    let body = serde_json::json!({"status": "error", "message": message});
+    Some((StatusCode::PRECONDITION_FAILED, Json(body)).into_response())
+}
+
 /// POST /admin/contracts — register or update a UAC contract.
 pub async fn upsert_contract(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(contract): Json<UacContractSpec>,
 ) -> Response {
     // Complete an active mutation even if the client drops the request.
@@ -92,6 +125,7 @@ pub async fn upsert_contract(
             state.contract_registry,
             &binders,
             state.config.llm_enabled,
+            &headers,
             contract,
         )
         .await
@@ -217,6 +251,7 @@ pub(crate) async fn perform_upsert(
     registry: Arc<ContractRegistry>,
     binders: &dyn ContractBinders,
     llm_enabled: bool,
+    headers: &HeaderMap,
     mut contract: UacContractSpec,
 ) -> Response {
     if let Err(errors) = validate_contract(&mut contract) {
@@ -230,6 +265,9 @@ pub(crate) async fn perform_upsert(
     let llm_capabilities = expand_contract(&mut contract, llm_enabled);
     let key = contract.canonical_key();
     let _mutation = registry.bindings.write().await;
+    if let Some(refusal) = refuse_stale_write(headers, registry.etag(&key).as_deref()) {
+        return refusal;
+    }
     let previous = registry.get(&key);
     if let Err(error) = binders.check_mcp(&contract) {
         let mut status = StatusCode::BAD_REQUEST;
@@ -295,7 +333,7 @@ pub(crate) async fn perform_upsert(
         return storage_failure_response(&error);
     }
 
-    let response_key = contract.key.clone().unwrap_or(key);
+    let response_key = contract.key.clone().unwrap_or_else(|| key.clone());
     let existed = registry
         .upsert_bound(contract, (llm_capabilities > 0).then_some(declarative))
         .is_some();
@@ -306,6 +344,7 @@ pub(crate) async fn perform_upsert(
     };
     (
         status,
+        AppendHeaders(registry.etag(&key).map(|etag| (ETAG, etag))),
         Json(serde_json::json!({
             "key": response_key,
             "status": "ok",
@@ -327,8 +366,8 @@ pub async fn get_contract(
     State(state): State<AppState>,
     Path(key): Path<String>,
 ) -> impl IntoResponse {
-    match state.contract_registry.get(&key) {
-        Some(contract) => Json(contract).into_response(),
+    match state.contract_registry.get_with_etag(&key) {
+        Some((contract, etag)) => ([(ETAG, etag)], Json(contract)).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -339,10 +378,14 @@ pub async fn get_contract(
 /// contract from the registry. If either unbind fails, the registry is
 /// left untouched and the caller receives a `500` — prevents orphaned
 /// routes/tools persisting after the contract disappears.
-pub async fn delete_contract(State(state): State<AppState>, Path(key): Path<String>) -> Response {
+pub async fn delete_contract(
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+    headers: HeaderMap,
+) -> Response {
     tokio::spawn(async move {
         let binders = RealBinders::from_state(&state);
-        perform_delete(state.contract_registry, &binders, key).await
+        perform_delete(state.contract_registry, &binders, &headers, key).await
     })
     .await
     .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
@@ -352,6 +395,7 @@ pub async fn delete_contract(State(state): State<AppState>, Path(key): Path<Stri
 pub(crate) async fn perform_delete(
     registry: Arc<ContractRegistry>,
     binders: &dyn ContractBinders,
+    headers: &HeaderMap,
     key: String,
 ) -> Response {
     let _mutation = registry.bindings.write().await;
@@ -361,6 +405,10 @@ pub(crate) async fn perform_delete(
     let old_contract = match registry.get(&key) {
         Some(c) => c,
         None if registry.quarantined.read().contains_key(&key) => {
+            // Nothing is served, so there is no entity tag to match.
+            if let Some(refusal) = refuse_stale_write(headers, None) {
+                return refusal;
+            }
             if let Err(error) = registry.persist_change(&key, None).await {
                 return storage_failure_response(&error);
             }
@@ -369,6 +417,9 @@ pub(crate) async fn perform_delete(
         }
         None => return (StatusCode::NOT_FOUND, "Contract not found").into_response(),
     };
+    if let Some(refusal) = refuse_stale_write(headers, registry.etag(&key).as_deref()) {
+        return refusal;
+    }
 
     // ── unbind-first ──────────────────────────────────────────
     let routes_removed = match binders.unbind_rest(&key).await {

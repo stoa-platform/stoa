@@ -3,12 +3,29 @@
 from __future__ import annotations
 
 
+def _declared_paths(openapi_spec: object) -> list[str] | None:
+    """Path templates that an API declares, relative to its backend URL.
+
+    None when it declares none: the gateway then accepts any path. The spec that
+    the platform writes for an API created without one does not count.
+    """
+    items = openapi_spec.get("paths") if isinstance(openapi_spec, dict) else None
+    if not isinstance(items, dict):
+        return None
+    return [path for path, item in items.items() if str(path).startswith("/") and not _is_generated(item)] or None
+
+
+def _is_generated(path_item: object) -> bool:
+    operations = path_item.values() if isinstance(path_item, dict) else ()
+    return any(isinstance(operation, dict) and operation.get("x-stoa-generated") for operation in operations)
+
+
 def map_api_spec_to_stoa(api_spec: dict, tenant_id: str) -> dict:
     """Map CP desired_state / api_spec to stoa-gateway admin API payload.
 
     The stoa-gateway admin API expects:
     {id, name, tenant_id, path_prefix, backend_url, methods, spec_hash,
-     openapi_spec (optional), activated, require_auth}
+     openapi_spec (optional), declared_paths (optional), activated, require_auth}
     """
     api_name = api_spec.get("api_name", api_spec.get("apiName", "unknown"))
     api_id = api_spec.get("api_id", api_name)
@@ -28,6 +45,8 @@ def map_api_spec_to_stoa(api_spec: dict, tenant_id: str) -> dict:
     # Pass through raw OpenAPI spec for outbound-only delivery to on-premise gateways (CAB-1929)
     if api_spec.get("openapi_spec") is not None:
         result["openapi_spec"] = api_spec["openapi_spec"]
+    if declared_paths := _declared_paths(api_spec.get("openapi_spec")):
+        result["declared_paths"] = declared_paths
     return result
 
 

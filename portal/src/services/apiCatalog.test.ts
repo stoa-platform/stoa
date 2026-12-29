@@ -47,6 +47,14 @@ afterEach(() => {
 });
 
 describe('apiCatalogService.listAPIs', () => {
+  it('reads a null date as a missing one', async () => {
+    const api = { id: 'a', name: 'a', created_at: null, updated_at: null };
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: { apis: [api], total: 1 } });
+
+    const [item] = (await apiCatalogService.listAPIs()).items;
+    expect([item.createdAt, item.updatedAt]).toEqual([undefined, undefined]);
+  });
+
   it('returns a real empty catalog when the server responds with no APIs', async () => {
     vi.mocked(apiClient.get).mockResolvedValueOnce({
       data: { apis: [], total: 0, page: 1, page_size: 20 },

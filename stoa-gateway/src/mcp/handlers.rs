@@ -271,9 +271,20 @@ pub(crate) async fn check_tool_permission_quiet(
     }
 }
 
-/// Filter the tenant catalog using one signed-policy state and the quiet call decision.
-/// An unavailable decision yields an empty catalog.
+/// List the tools that both the signed policy and the tenant allowlist let the tenant
+/// call. An unavailable decision yields an empty catalog.
 pub(super) async fn list_permitted_tools(state: &AppState, tenant_id: &str) -> Vec<ToolDefinition> {
+    let mut tools = list_policy_permitted_tools(state, tenant_id).await;
+    tools.retain(|tool| {
+        state
+            .guardrail_policy_store
+            .is_tool_call_allowed(tenant_id, &tool.name, &tool.name)
+    });
+    tools
+}
+
+/// Filter the tenant catalog using one signed-policy state and the quiet call decision.
+async fn list_policy_permitted_tools(state: &AppState, tenant_id: &str) -> Vec<ToolDefinition> {
     let Some(permissions) = &state.tool_permissions else {
         if state.is_standalone_dev() {
             return state.tool_registry.list(Some(tenant_id));

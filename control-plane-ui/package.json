@@ -1,6 +1,6 @@
 {
   "name": "control-plane-ui",
-  "version": "1.18.0",
+  "version": "1.19.2",
   "license": "Apache-2.0",
   "private": true,
   "type": "module",
@@ -26,7 +26,7 @@
     "i18next": "^26.7.2",
     "js-yaml": "^4.3.3",
     "lucide-react": "^1.92.0",
-    "node-forge": "^1.4.5",
+    "node-forge": "^1.5.0",
     "oidc-client-ts": "^3.5.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

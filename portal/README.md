@@ -60,6 +60,20 @@ Key variables:
 - `VITE_MCP_URL` — MCP Gateway base URL
 - `VITE_KEYCLOAK_URL` — Keycloak base URL
 
+In the container, the Content-Security-Policy lets the page call these addresses, and no other host
+of the domain:
+
+- the three services above, by default `api`, `mcp` and `auth` on `VITE_BASE_DOMAIN`
+- the sandbox gateway: `VITE_TEST_GATEWAY_URL`, by default `apis` on the domain. A portal whose
+  `VITE_PORTAL_MODE` is not `production` has one per name in `VITE_AVAILABLE_ENVIRONMENTS`, such as
+  `apis.dev`
+- `VITE_ERROR_TRACKING_ENDPOINT`
+- the environments the API lists by default: `api`, `staging-api` and `dev-api` on the domain
+
+If the API lists other environments (`STOA_ENVIRONMENTS`), even on the same domain, add their
+addresses to `CSP_CONNECT_SRC`, separated by spaces:
+`CSP_CONNECT_SRC="https://api.staging.example.com https://*.example.org"`.
+
 ## Dependencies
 
 - **Depends on**: control-plane-api (REST API), stoa-gateway (MCP API), Keycloak (auth)

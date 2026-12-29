@@ -9,8 +9,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::RwLock as AsyncRwLock;
+use uuid::Uuid;
 
 use super::schema::UacContractSpec;
 
@@ -18,6 +20,7 @@ struct RegisteredContract {
     bound: UacContractSpec,
     declarative: Option<UacContractSpec>,
     quotas: Option<Arc<HashMap<String, u32>>>,
+    etag: String,
 }
 
 /// Thread-safe registry of UAC contracts.
@@ -28,6 +31,10 @@ pub struct ContractRegistry {
     state_path: Option<PathBuf>,
     /// Writers hold this through binding and persistence. REST readers capture route policy under it.
     pub(crate) bindings: AsyncRwLock<()>,
+    /// Last revision written. All contracts share it, so a recreated one never reuses a tag.
+    revision: AtomicU64,
+    /// Tells apart the revisions of two processes, because a restart counts from one again.
+    instance: Uuid,
 }
 
 impl Default for ContractRegistry {
@@ -48,6 +55,8 @@ impl ContractRegistry {
             quarantined: RwLock::new(HashMap::new()),
             state_path,
             bindings: AsyncRwLock::new(()),
+            revision: AtomicU64::new(0),
+            instance: Uuid::new_v4(),
         }
     }
 
@@ -74,9 +83,30 @@ impl ContractRegistry {
                     bound,
                     declarative,
                     quotas,
+                    etag: self.next_etag(),
                 },
             )
             .map(|entry| entry.bound)
+    }
+
+    fn next_etag(&self) -> String {
+        let revision = self.revision.fetch_add(1, Ordering::Relaxed) + 1;
+        format!("\"{}-{revision}\"", self.instance.simple())
+    }
+
+    /// Strong entity tag of a served contract. It changes with every write.
+    pub(crate) fn etag(&self, key: &str) -> Option<String> {
+        self.contracts
+            .read()
+            .get(key)
+            .map(|entry| entry.etag.clone())
+    }
+
+    /// A served contract with the entity tag of that same revision.
+    pub(crate) fn get_with_etag(&self, key: &str) -> Option<(UacContractSpec, String)> {
+        let contracts = self.contracts.read();
+        let entry = contracts.get(key)?;
+        Some((entry.bound.clone(), entry.etag.clone()))
     }
 
     /// Remove a contract by composite key (tenant_id:name). Returns the removed contract.

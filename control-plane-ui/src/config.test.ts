@@ -132,6 +132,31 @@ describe('config', () => {
     expect(config.features.enableAITools).toBe(true);
   });
 
+  it.each([
+    [undefined, '', false],
+    ['true', '', true],
+    ['false', 'true', false],
+    ['', 'true', true],
+    ['yes', '', false],
+  ])('reads advanced screens from runtime %s, build %s as %s', async (runtime, build, expected) => {
+    vi.stubEnv('VITE_ENABLE_ADVANCED_SCREENS', build);
+    if (runtime !== undefined) {
+      vi.stubGlobal('__STOA_RUNTIME__', { VITE_ENABLE_ADVANCED_SCREENS: runtime });
+    }
+    const { config } = await importConfig();
+    vi.unstubAllGlobals();
+    expect(config.features.enableAdvancedScreens).toBe(expected);
+  });
+
+  it('declares every runtime setting in both the image and its entrypoint', () => {
+    const root = path.resolve(__dirname, '..');
+    const script = fs.readFileSync(`${root}/docker-entrypoint.d/19-envsubst-custom.sh`, 'utf8');
+    const image = fs.readFileSync(`${root}/Dockerfile`, 'utf8').split('AS runtime')[1];
+    const keys = [...script.matchAll(/^ {2}(VITE_\w+): "\$\{\1:-\}",$/gm)].map(([, key]) => key);
+    expect(keys).toContain('VITE_ENABLE_ADVANCED_SCREENS');
+    expect([...image.matchAll(/(VITE_\w+)=""/g)].map(([, key]) => key)).toEqual(keys);
+  });
+
   it('defaults UI configuration', async () => {
     const { config } = await importConfig();
     expect(config.ui.itemsPerPage).toBe(20);

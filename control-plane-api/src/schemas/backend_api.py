@@ -4,7 +4,9 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .http_url import optional_http_url, required_http_url
 
 
 class BackendApiAuthTypeEnum(StrEnum):
@@ -50,6 +52,9 @@ class BackendApiCreate(BaseModel):
         description="Backend credentials (api_key, bearer token, basic user/pass, oauth2 client_id/secret+token_url)",
     )
 
+    _check_backend_url = field_validator("backend_url")(required_http_url)
+    _check_spec_url = field_validator("openapi_spec_url")(optional_http_url)
+
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
@@ -75,6 +80,9 @@ class BackendApiUpdate(BaseModel):
     auth_type: BackendApiAuthTypeEnum | None = None
     auth_config: dict | None = None
     status: BackendApiStatusEnum | None = None
+
+    _check_backend_url = field_validator("backend_url")(required_http_url)
+    _check_spec_url = field_validator("openapi_spec_url")(optional_http_url)
 
 
 class BackendApiResponse(BaseModel):

@@ -7,7 +7,7 @@
 # on the host before Compose starts. The MCP invoker private key never leaves it.
 
 x-gateway-image: &gateway_image
-  image: ghcr.io/stoa-platform/stoa-gateway:sha-ff0f03a@sha256:6f211f2294b2c0676a16a50d35d38200c1a15ff85678b02a0994f39916c48350
+  image: ghcr.io/stoa-platform/stoa-gateway:sha-51d5bef@sha256:9c2beacceb299fe7f09a7cee55a474f09f53480df6d108e1d8f3c57f22b8f611
 
 # Third-party mirrors serve the same pinned indexes as the upstream registries.
 services:

@@ -281,7 +281,7 @@ describe('InstancesTab', () => {
 
   it('renders status filter dropdown', async () => {
     await switchToInstances();
-    expect(screen.getByText('All statuses')).toBeInTheDocument();
+    expect(await screen.findByText('All statuses')).toBeInTheDocument();
   });
 
   it('shows error state on API failure', async () => {

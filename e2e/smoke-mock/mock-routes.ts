@@ -19,9 +19,35 @@ const MOCK_USER_INFO = {
   email: 'parzival@high-five.io',
   name: 'Parzival',
   preferred_username: 'parzival',
-  realm_access: { roles: ['tenant-admin'] },
-  resource_access: { 'control-plane-ui': { roles: ['tenant-admin'] } },
+  tenant_id: 'tenant-1',
 };
+
+const NO_GATEWAY = { total_gateways: 0, online: 0, offline: 0, degraded: 0, maintenance: 0, health_percentage: 0 };
+
+/** Empty answers that do not have the shape of a list. Shapes come from the API schema. */
+const EMPTY_ANSWERS: [path: string, body: object][] = [
+  ['tenants', [MOCK_TENANT]],
+  // Prometheus proxy: a success without any series, as when Prometheus is down
+  ['metrics/**', { status: 'success', data: { resultType: 'vector', result: [] } }],
+  ['environments', { current: 'production', environments: [] }],
+  ['subscriptions/tenant/*/stats', { total: 0, by_status: {}, by_tenant: {}, recent_24h: 0 }],
+  ['mcp/tools?*', { tools: [] }],
+  ['mcp/tools/tags', { tags: [] }],
+  ['gateway/admin/skills', []],
+  ['traces?*', { traces: [], total: 0 }],
+  ['traces/stats', { total: 0, by_status: {}, avg_duration_ms: 0, success_rate: 0 }],
+  [
+    'platform/status',
+    {
+      gitops: { status: 'unknown', components: [], checked_at: '2026-01-01T00:00:00Z' },
+      events: [],
+      external_links: { argocd: '', grafana: '', prometheus: '', logs: '' },
+      timestamp: '2026-01-01T00:00:00Z',
+    },
+  ],
+  ['admin/gateways/health-summary', NO_GATEWAY],
+  ['admin/gateways/metrics', { overall_status: 'unknown', health: NO_GATEWAY, sync: { total_deployments: 0, sync_percentage: 0 } }],
+];
 
 export async function setupMockRoutes(page: Page): Promise<void> {
   // Mock Keycloak OIDC discovery
@@ -40,28 +66,19 @@ export async function setupMockRoutes(page: Page): Promise<void> {
     }),
   );
 
-  // Mock Keycloak userinfo
-  await page.route('**/auth/realms/stoa/protocol/openid-connect/userinfo', (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(MOCK_USER_INFO) }),
-  );
-
   // Mock Keycloak certs (empty — we don't validate tokens in mock mode)
   await page.route('**/auth/realms/stoa/protocol/openid-connect/certs', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ keys: [] }) }),
   );
 
+  // Catch-all for the API. It must come first: Playwright uses the last matching route.
+  await page.route('**/api/v1/**', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [], total: 0 }) }),
+  );
+
   // Mock API health
   await page.route('**/api/health', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok' }) }),
-  );
-
-  // Mock tenants
-  await page.route('**/api/v1/tenants**', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ items: [MOCK_TENANT], total: 1 }),
-    }),
   );
 
   // Mock APIs catalog
@@ -104,11 +121,6 @@ export async function setupMockRoutes(page: Page): Promise<void> {
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [], total: 0 }) }),
   );
 
-  // Mock metrics/analytics
-  await page.route('**/api/v1/metrics**', (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({}) }),
-  );
-
   // Mock analytics
   await page.route('**/api/v1/analytics**', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({}) }),
@@ -124,36 +136,42 @@ export async function setupMockRoutes(page: Page): Promise<void> {
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [], total: 0 }) }),
   );
 
-  // Catch-all for other API routes — return empty success
-  await page.route('**/api/v1/**', (route) => {
-    if (!route.request().url().includes('already-handled')) {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ items: [], total: 0 }),
-      });
-    }
-    return route.continue();
-  });
+  for (const [path, body] of EMPTY_ANSWERS) {
+    await page.route(`**/api/v1/${path}`, (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }),
+    );
+  }
 }
+
+export type Role = 'cpi-admin' | 'tenant-admin' | 'devops' | 'viewer';
+
+const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
 
 /**
  * Inject mock OIDC auth state into the page's sessionStorage.
- * This simulates a logged-in user without needing Keycloak.
+ * This simulates a logged-in user without needing Keycloak. The signature is not a real one.
  */
-export async function injectMockAuth(page: Page): Promise<void> {
-  const mockToken = 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLTEiLCJlbWFpbCI6InBhcnppdmFsQGhpZ2gtZml2ZS5pbyIsIm5hbWUiOiJQYXJ6aXZhbCIsInByZWZlcnJlZF91c2VybmFtZSI6InBhcnppdmFsIiwicmVhbG1fYWNjZXNzIjp7InJvbGVzIjpbInRlbmFudC1hZG1pbiJdfSwicmVzb3VyY2VfYWNjZXNzIjp7ImNvbnRyb2wtcGxhbmUtdWkiOnsicm9sZXMiOlsidGVuYW50LWFkbWluIl19fSwiZXhwIjo5OTk5OTk5OTk5LCJpYXQiOjE3MDAwMDAwMDAsImlzcyI6Imh0dHA6Ly9sb2NhbGhvc3Q6NDE3My9hdXRoL3JlYWxtcy9zdG9hIn0.mock-signature';
-
-  const oidcKey = `oidc.user:http://localhost:4173/auth/realms/stoa:control-plane-ui`;
+export async function injectMockAuth(page: Page, role: Role = 'tenant-admin'): Promise<void> {
+  const profile = {
+    ...MOCK_USER_INFO,
+    realm_access: { roles: [role] },
+    resource_access: { 'control-plane-ui': { roles: [role] } },
+  };
+  const claims = { ...profile, exp: 9999999999, iat: 1700000000 };
   const oidcData = JSON.stringify({
-    access_token: mockToken,
+    access_token: `${encode({ alg: 'RS256', typ: 'JWT' })}.${encode(claims)}.mock-signature`,
     token_type: 'Bearer',
     scope: 'openid profile email',
-    profile: MOCK_USER_INFO,
+    profile,
     expires_at: 9999999999,
   });
 
+  await page.route('**/auth/realms/stoa/protocol/openid-connect/userinfo', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(profile) }),
+  );
+
+  // One script only: Playwright does not guarantee the order of several init scripts.
   await page.addInitScript((data: { key: string; value: string }) => {
     sessionStorage.setItem(data.key, data.value);
-  }, { key: oidcKey, value: oidcData });
+  }, { key: 'oidc.user:http://localhost:4173/auth/realms/stoa:control-plane-ui', value: oidcData });
 }

@@ -19,6 +19,7 @@ import type {
   ExternalMCPTransport,
   ExternalMCPAuthType,
 } from '../../types';
+import { errorMessage } from '../../utils/errors';
 
 interface ExternalMCPServerModalProps {
   server?: ExternalMCPServer;
@@ -107,8 +108,8 @@ export function ExternalMCPServerModal({ server, onClose, onSubmit }: ExternalMC
       } else {
         await onSubmit(submitData);
       }
-    } catch (err: any) {
-      setError(err.message || 'Failed to save server');
+    } catch (err) {
+      setError(errorMessage(err) || 'Failed to save server');
     } finally {
       setLoading(false);
     }
@@ -128,10 +129,10 @@ export function ExternalMCPServerModal({ server, onClose, onSubmit }: ExternalMC
           ? `Connected! ${result.tools_discovered !== undefined ? `Found ${result.tools_discovered} tools.` : ''} Latency: ${result.latency_ms}ms`
           : `Failed: ${result.error}`,
       });
-    } catch (err: any) {
+    } catch (err) {
       setTestResult({
         success: false,
-        message: err.message || 'Connection test failed',
+        message: errorMessage(err) || 'Connection test failed',
       });
     } finally {
       setTesting(false);

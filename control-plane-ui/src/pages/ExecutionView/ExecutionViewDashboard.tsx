@@ -57,6 +57,8 @@ interface TaxonomyResponse {
   error_rate: number;
 }
 
+const NO_DATA = '—';
+
 const STATUS_COLORS: Record<string, string> = {
   success: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
   error: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400',
@@ -148,7 +150,7 @@ export function ExecutionViewDashboard() {
   };
 
   const totalPages = Math.ceil(total / pageSize);
-  const successCount = taxonomy ? taxonomy.total_executions - taxonomy.total_errors : 0;
+  const successCount = taxonomy ? taxonomy.total_executions - taxonomy.total_errors : NO_DATA;
 
   return (
     <div className="space-y-6">
@@ -170,7 +172,7 @@ export function ExecutionViewDashboard() {
         <div className="bg-white dark:bg-neutral-800 rounded-lg shadow dark:shadow-none p-4">
           <p className="text-sm text-neutral-500 dark:text-neutral-400">Total Calls</p>
           <p className="text-2xl font-bold text-neutral-900 dark:text-white">
-            {taxonomy?.total_executions ?? 0}
+            {taxonomy?.total_executions ?? NO_DATA}
           </p>
         </div>
         <div className="bg-white dark:bg-neutral-800 rounded-lg shadow dark:shadow-none p-4">
@@ -179,12 +181,12 @@ export function ExecutionViewDashboard() {
         </div>
         <div className="bg-white dark:bg-neutral-800 rounded-lg shadow dark:shadow-none p-4">
           <p className="text-sm text-neutral-500 dark:text-neutral-400">Errors</p>
-          <p className="text-2xl font-bold text-red-600">{taxonomy?.total_errors ?? 0}</p>
+          <p className="text-2xl font-bold text-red-600">{taxonomy?.total_errors ?? NO_DATA}</p>
         </div>
         <div className="bg-white dark:bg-neutral-800 rounded-lg shadow dark:shadow-none p-4">
           <p className="text-sm text-neutral-500 dark:text-neutral-400">Error Rate</p>
           <p className="text-2xl font-bold text-neutral-900 dark:text-white">
-            {taxonomy?.error_rate ?? 0}%
+            {taxonomy ? `${taxonomy.error_rate}%` : NO_DATA}
           </p>
         </div>
       </div>
@@ -239,7 +241,7 @@ export function ExecutionViewDashboard() {
           <div className="p-8 text-center text-neutral-500 dark:text-neutral-400">Loading...</div>
         ) : executions.length === 0 ? (
           <div className="p-8 text-center text-neutral-500 dark:text-neutral-400">
-            No executions found
+            {error ? 'Executions are unavailable' : 'No executions found'}
           </div>
         ) : (
           <table className="min-w-full divide-y divide-neutral-200 dark:divide-neutral-700">

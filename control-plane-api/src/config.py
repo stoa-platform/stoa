@@ -66,7 +66,7 @@ _ENVIRONMENT_ALIASES: Final[dict[str, str]] = {
 }
 
 
-def _is_valid_http_url(url: str) -> bool:
+def is_valid_http_url(url: str) -> bool:
     """Accept http(s) with non-empty netloc.
 
     Permissive on path/query/fragment so self-hosted GitLab under a
@@ -603,6 +603,9 @@ class Settings(BaseSettings):
     # Gateway Auto-Registration (ADR-028)
     # Comma-separated list of valid API keys for gateway self-registration
     GATEWAY_API_KEYS: str = ""
+    # Comma-separated "<SHA-256 of a gateway key, in hex>:<gateway UUID>" pairs. Each pair lets that key
+    # read the subscription snapshot of that gateway (CAB-3221). Empty: no key may read any snapshot.
+    GATEWAY_SUBSCRIPTION_SNAPSHOT_SCOPES: str = ""
     # Comma-separated keys accepted in X-Operator-Key (ADR-042), which grants cpi-admin.
     # Empty disables the header. A key also listed in GATEWAY_API_KEYS is ignored here.
     OPERATOR_API_KEYS: SecretStr = Field(default=SecretStr(""), exclude=True)
@@ -610,6 +613,11 @@ class Settings(BaseSettings):
         default=SecretStr(INTERNAL_AUDIT_HMAC_SECRET_PLACEHOLDER),
         exclude=True,
         description="Shared HMAC secret for /v1/internal/audit/emit; production refuses to start without it.",
+    )
+    TELEMETRY_INTERNAL_API_KEY: SecretStr = Field(
+        default=SecretStr(""),
+        exclude=True,
+        description="Key expected in X-Internal-Api-Key on /internal/telemetry; the routes refuse calls without it.",
     )
     # Heartbeat timeout in seconds (gateway marked OFFLINE after this)
     GATEWAY_HEARTBEAT_TIMEOUT_SECONDS: int = 90
@@ -764,10 +772,10 @@ class Settings(BaseSettings):
 
     # Backend API encryption (Fernet key for BYOK credential storage)
     BACKEND_ENCRYPTION_KEY: str = ""
-    # When true, production refuses to start without BACKEND_ENCRYPTION_KEY
-    # instead of falling back to the public development key. Off by default
-    # until every deployment is confirmed to set the key.
-    BACKEND_ENCRYPTION_KEY_REQUIRED: bool = False
+    # Production refuses to start without a private BACKEND_ENCRYPTION_KEY.
+    # False falls back to the public development key, for a deployment that
+    # still has to read what it stored with that key.
+    BACKEND_ENCRYPTION_KEY_REQUIRED: bool = True
 
     # Database (PostgreSQL)
     DATABASE_URL: str = "postgresql+asyncpg://stoa:stoa@localhost:5432/stoa"
@@ -992,7 +1000,7 @@ class Settings(BaseSettings):
                 offender_msgs.append("GIT_PROVIDER=gitlab but GITLAB_TOKEN is empty")
             if not git.gitlab.project_id:
                 offender_msgs.append("GIT_PROVIDER=gitlab but GITLAB_PROJECT_ID is empty")
-            if not _is_valid_http_url(git.gitlab.url):
+            if not is_valid_http_url(git.gitlab.url):
                 offender_msgs.append(
                     f"GIT_PROVIDER=gitlab but GITLAB_URL is not a valid http(s) URL " f"(got {git.gitlab.url!r})"
                 )

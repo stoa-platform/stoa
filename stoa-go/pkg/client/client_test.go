@@ -872,3 +872,19 @@ func TestRegressionCAB3154ListDeploymentsQueryEncoding(t *testing.T) {
 		})
 	}
 }
+
+// TestRegressionGatewayHealthRequest checks the method: the route triggers a
+// check, so the API only serves it as POST.
+func TestRegressionGatewayHealthRequest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Method + " " + r.URL.Path; got != "POST /v1/admin/gateways/gw-1/health" {
+			t.Errorf("request = %s", got)
+		}
+		_, _ = w.Write([]byte(`{"status":"online"}`))
+	}))
+	defer server.Close()
+
+	if health, err := NewWithConfig(server.URL, "acme", "test").GatewayHealth("gw-1"); err != nil || health.Status != "online" {
+		t.Errorf("GatewayHealth() = %+v, %v", health, err)
+	}
+}

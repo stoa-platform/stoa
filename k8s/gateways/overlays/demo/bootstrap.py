@@ -18,7 +18,7 @@ def reconcile(check=False):
         route = dict(id='demo-' + name, name='demo-' + name, tenant_id='demo',
                      path_prefix='/apis/demo/' + name,
                      backend_url='http://demo-echo:8080/apis/demo/' + name,
-                     methods=[], spec_hash='', activated=True)
+                     methods=[], spec_hash='', activated=True, public=True)
         if check:
             if any(actual.get(route['id'], {}).get(k) != v for k, v in route.items()):
                 raise ValueError('Routes not ready')

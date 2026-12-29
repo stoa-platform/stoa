@@ -10,12 +10,14 @@ Provides REST API for:
 - Token binding status (DPoP / mTLS)
 """
 
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel as _BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.dependencies import User, get_current_user
-from ..auth.rbac import require_tenant_access
+from ..auth.rbac import require_role, require_tenant_access
 from ..config import settings
 from ..database import get_db
 from ..opensearch.opensearch_integration import OpenSearchService
@@ -68,6 +70,7 @@ class TokenBindingResponse(_BaseModel):
 
 
 router = APIRouter(prefix="/v1/security", tags=["Security Posture"])
+_require_writer = require_role(["cpi-admin", "tenant-admin", "devops"])
 
 
 # --- Score ---
@@ -131,13 +134,13 @@ async def list_findings(
 async def ingest_findings(
     tenant_id: str,
     request: IngestFindingsRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_require_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """Bulk ingest findings from a scanner. Requires cpi-admin or devops role."""
     count = await security_scanner_service.ingest_findings(
         tenant_id,
-        request.scan_id,
+        str(request.scan_id),
         request.scanner.value,
         request.findings,
         db,
@@ -150,12 +153,12 @@ async def ingest_findings(
 @require_tenant_access
 async def resolve_finding(
     tenant_id: str,
-    finding_id: str,
-    user: User = Depends(get_current_user),
+    finding_id: UUID,
+    user: User = Depends(_require_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """Mark a finding as resolved."""
-    resolved = await security_scanner_service.resolve_finding(finding_id, db)
+    resolved = await security_scanner_service.resolve_finding(tenant_id, str(finding_id), db)
     if not resolved:
         raise HTTPException(status_code=404, detail="Finding not found")
     await db.commit()
@@ -182,7 +185,7 @@ async def get_scan_history(
 async def create_scan(
     tenant_id: str,
     scanner: str = Query(...),
-    user: User = Depends(get_current_user),
+    user: User = Depends(_require_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """Create a new scan record. Requires cpi-admin or devops role."""
@@ -210,7 +213,7 @@ async def get_drift_report(
 async def set_baseline(
     tenant_id: str,
     request: SetBaselineRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(_require_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """Set or update golden state baseline for a tenant."""

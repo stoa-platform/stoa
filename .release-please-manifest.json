@@ -1,7 +1,7 @@
 {
-  "control-plane-api": "1.26.1",
-  "control-plane-ui": "1.18.0",
-  "portal": "1.8.0",
-  "stoa-gateway": "0.9.67",
-  "stoa-go": "0.3.14"
+  "control-plane-api": "1.27.1",
+  "control-plane-ui": "1.19.2",
+  "portal": "1.9.1",
+  "stoa-gateway": "0.9.71",
+  "stoa-go": "0.3.15"
 }

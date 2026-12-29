@@ -54,7 +54,7 @@ pub enum SnapshotError {
     InvalidEntry,
     #[error("the snapshot is too large")]
     TooLarge,
-    #[error("the snapshot could not be saved: {0}")]
+    #[error("the snapshot is used but could not be saved: {0}")]
     NotSaved(ErrorKind),
     #[error("the saved snapshot could not be read: {0}")]
     NotRead(ErrorKind),
@@ -142,7 +142,7 @@ impl SubscriptionSnapshotRegistry {
         }
     }
 
-    /// Save each snapshot to this file before it is published.
+    /// Save each published snapshot to this file.
     pub fn with_file(mut self, path: PathBuf) -> Self {
         self.path = Some(path);
         self
@@ -164,8 +164,10 @@ impl SubscriptionSnapshotRegistry {
         }
     }
 
-    /// Check a snapshot, save it and publish it. `false` means that it is not newer than
-    /// the current one, which keeps its age. After an error, the current one stays too.
+    /// Check a snapshot, publish it and save it. `false` means that it is not newer than
+    /// the current one, which keeps its age. After an error, the current one stays too,
+    /// except [`SnapshotError::NotSaved`]: the new one is used, but a restart would load
+    /// the last one that was saved.
     /// This may write to the disk: do not call it from an async task.
     pub fn apply(&self, body: &[u8]) -> Result<bool, SnapshotError> {
         self.apply_at(body, Instant::now(), Utc::now())
@@ -197,9 +199,9 @@ impl SubscriptionSnapshotRegistry {
         if (current.as_ref()).is_some_and(|state| state.generation >= next.generation) {
             return Ok(false);
         }
-        save()?;
+        // First in memory: a full disk must not delay a revocation.
         self.state.store(Some(Arc::new(next)));
-        Ok(true)
+        save().map(|()| true)
     }
 
     fn check(

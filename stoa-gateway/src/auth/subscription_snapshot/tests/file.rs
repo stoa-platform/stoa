@@ -104,38 +104,44 @@ fn regression_cab3221_unsafe_or_damaged_file_is_never_restored() {
 }
 
 #[test]
-fn regression_cab3221_failed_save_keeps_the_previous_snapshot() {
+fn regression_cab3221_failed_save_still_applies_the_snapshot() {
     let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("subscriptions.json");
     let (start, now) = (Instant::now(), at("10:00:01"));
     let registry = saved_in(directory.path());
     let body = sealed(vector());
     registry.apply_at(&body, start, now).unwrap();
-    let mut empty = generation(8, "10:00:00");
-    empty["subscriptions"] = json!([]);
+    let revoked = |number| {
+        let mut value = generation(number, "10:00:00");
+        value["subscriptions"] = json!([]);
+        sealed(value)
+    };
 
-    // No new file can be created here.
+    // No new file can be created here: the client is revoked all the same.
     fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o500)).unwrap();
-    let result = registry.apply_at(&sealed(empty.clone()), start, now);
+    let result = registry.apply_at(&revoked(8), start, now);
     fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(
         result,
         Err(SnapshotError::NotSaved(ErrorKind::PermissionDenied))
     );
-    assert!(registry.decide_at(KEY, start, now).is_ok());
-    let path = directory.path().join("subscriptions.json");
+    assert_eq!(
+        registry.decide_at(KEY, start, now).unwrap_err(),
+        Refusal::NotSubscribed
+    );
     assert_eq!(fs::read(&path).unwrap(), body);
 
     // The temporary file does not survive a failed rename.
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
-    let failed = registry.apply_at(&sealed(empty.clone()), start, now);
+    let failed = registry.apply_at(&revoked(9), start, now);
     assert!(matches!(failed, Err(SnapshotError::NotSaved(_))));
     assert_eq!(names(directory.path()), ["subscriptions.json"]);
 
-    // The next attempt works once the disk does.
+    // The next snapshot is saved once the disk works.
     fs::remove_dir(&path).unwrap();
-    assert_eq!(registry.apply_at(&sealed(empty), start, now), Ok(true));
-    assert!(registry.decide_at(KEY, start, now).is_err());
+    assert_eq!(registry.apply_at(&revoked(10), start, now), Ok(true));
+    assert_eq!(fs::read(&path).unwrap(), revoked(10));
 }
 
 #[test]

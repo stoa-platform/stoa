@@ -19,6 +19,10 @@ on:
   pull_request:
     paths:
       - 'scripts/ci/**'
+      - 'scripts/lib/contract-precondition.sh'
+      - 'scripts/tests/regression_cab3313_contract_clients.sh'
+      - 'examples/mcp-quickstart/common/lib.sh'
+      - 'examples/mcp-quickstart/01-hello-mcp/contract.json'
       - 'control-plane-api/requirements*.txt'
       - 'control-plane-api/requirements-lock.in'
       - 'control-plane-api/requirements-bench.in'

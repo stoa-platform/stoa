@@ -8,6 +8,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from datetime import UTC, datetime
 from hashlib import sha256
+from typing import cast
 from uuid import UUID, uuid4
 
 from src.models.catalog import APICatalog
@@ -956,15 +957,19 @@ class ApiLifecycleService:
         target_environment: str | None = None,
     ) -> GatewayTarget:
         try:
+            if gateway_role == "source" and not gateway_instance_id:
+                return await self._select_promotion_source(api, environment)
             if gateway_role == "target" and not gateway_instance_id:
                 return await self._select_promotion_target(api, source_environment or environment, environment)
             return await self._resolve_gateway_target(tenant_id, environment, gateway_instance_id)
         except (
             ApiLifecycleGatewayNotFoundError,
+            ApiLifecycleNotFoundError,
             ApiLifecycleGatewayAmbiguousError,
             ApiLifecycleValidationError,
         ) as exc:
-            failure_status = 404 if isinstance(exc, ApiLifecycleGatewayNotFoundError) else 409
+            missing = isinstance(exc, (ApiLifecycleGatewayNotFoundError, ApiLifecycleNotFoundError))
+            failure_status = 404 if missing else 409
             if isinstance(exc, ApiLifecycleValidationError):
                 failure_status = 422
             await self._audit_promotion_failure(
@@ -972,11 +977,38 @@ class ApiLifecycleService:
                 actor,
                 source_environment=source_environment or environment,
                 target_environment=target_environment or environment,
-                code=f"{gateway_role}_gateway_{exc.__class__.__name__}",
+                code=(
+                    "source_deployment_not_found"
+                    if isinstance(exc, ApiLifecycleNotFoundError)
+                    else f"{gateway_role}_gateway_{exc.__class__.__name__}"
+                ),
                 message=str(exc),
                 status_code=failure_status,
             )
             raise
+
+    async def _select_promotion_source(self, api: APICatalog, environment: str) -> GatewayTarget:
+        """Only visible gateways serving this catalog API can be implicit sources."""
+        gateways = await self.repository.list_gateway_targets(cast(str, api.tenant_id), environment)
+        if not gateways:
+            raise ApiLifecycleGatewayNotFoundError(f"No gateway target found for environment '{environment}'")
+
+        synced = {
+            deployment.gateway_instance_id
+            for deployment in await self.repository.list_gateway_deployments(cast(UUID, api.id))
+            if deployment.sync_status == DeploymentSyncStatus.SYNCED.value
+            and deployment.synced_generation == deployment.desired_generation
+        }
+        candidates = [gateway for gateway in gateways if gateway.id in synced]
+        if not candidates:
+            scope = f"gateway '{gateways[0].name}'" if len(gateways) == 1 else f"environment '{environment}'"
+            raise ApiLifecycleNotFoundError(f"No source GatewayDeployment found for {scope}")
+        if len(candidates) > 1:
+            raise ApiLifecycleGatewayAmbiguousError(
+                f"Multiple synchronized sources found for environment '{environment}': {_describe_gateways(candidates)}. "
+                "Provide source_gateway_instance_id explicitly."
+            )
+        return candidates[0]
 
     async def _select_promotion_target(
         self,

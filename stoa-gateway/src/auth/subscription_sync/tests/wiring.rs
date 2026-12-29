@@ -195,3 +195,81 @@ fn regression_cab3221_snapshot_env() {
         Ok(())
     });
 }
+
+fn capture_startup(run: impl FnOnce()) -> String {
+    use crate::control_plane::tool_proxy::tests::LogBuffer;
+    let logs = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .finish();
+    tracing::subscriber::with_default(subscriber, run);
+    let bytes = logs.0.lock().clone();
+    String::from_utf8(bytes).unwrap()
+}
+
+#[test]
+fn regression_cab3221_snapshot_rejects_url_credentials() {
+    for userinfo in ["fixture", ":fixture", "fixture:fixture", "%66ixture"] {
+        let c = config(
+            format!("https://{userinfo}@cp.example.test"),
+            "/state/subs".into(),
+        );
+        let err = c.validate().unwrap_err().to_string();
+        assert!(!err.contains("fixture"));
+        assert!(!err.contains("cp.example.test"));
+    }
+}
+
+#[test]
+fn regression_cab3221_snapshot_load_does_not_log_unvalidated_url() {
+    figment::Jail::expect_with(|jail| {
+        jail.clear_env();
+        jail.set_env("STOA_CONTROL_PLANE_URL", "https://fixture@cp.example.test");
+        jail.set_env("STOA_SUBSCRIPTION_SNAPSHOT_ENABLED", "true");
+        let captured = capture_startup(|| {
+            let c = Config::load().unwrap();
+            assert!(c.subscription_snapshot_enabled);
+            assert!(c.normalized_control_plane_url().is_some());
+        });
+        assert!(captured.contains("Configuration loaded"));
+        assert!(!captured.contains("fixture"));
+        assert!(!captured.contains("cp.example.test"));
+        Ok(())
+    });
+}
+
+#[tokio::test]
+async fn regression_cab3221_snapshot_warns_only_for_remote_http() {
+    for (url, enabled, warn) in [
+        ("http://cp.example.test:8080/private", true, true),
+        ("http://192.0.2.1:8080", true, true),
+        ("http://[2001:db8::1]", true, true),
+        ("http://localhost.example.test", true, true),
+        ("https://cp.example.test", true, false),
+        ("http://localhost:8080", true, false),
+        ("http://127.0.0.2", true, false),
+        ("http://[::1]:8080", true, false),
+        ("http://cp.example.test", false, false),
+    ] {
+        let mut c = config(url.to_owned(), "/state/subs".into());
+        c.subscription_snapshot_enabled = enabled;
+        let captured = capture_startup(|| {
+            c.validate().unwrap();
+            let _state = AppState::new(c);
+        });
+        let warnings: Vec<_> = captured
+            .lines()
+            .filter(|l| l.contains("WARN") && l.contains("HTTPS"))
+            .collect();
+        assert_eq!(warnings.len(), usize::from(warn), "{url}");
+        for line in warnings {
+            assert!(
+                !line.contains("://")
+                    && !line.contains("example.test")
+                    && !line.contains("private")
+                    && !line.contains(KEY)
+            );
+        }
+    }
+}

@@ -601,6 +601,10 @@ impl AppState {
 
         // OAuth2 subscription validator — reuses shared HTTP client (Council adj #6)
         let subscription_sync = config.snapshot_settings()?.map(|s| {
+            // Tracing is initialized after Config::validate.
+            if s.remote_http {
+                tracing::warn!("Subscription snapshots use HTTP beyond loopback. Use HTTPS to protect the gateway key and subscription data.");
+            }
             let registry = crate::auth::subscription_snapshot::SubscriptionSnapshotRegistry::new(
                 s.gateway, s.grace,
             )

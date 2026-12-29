@@ -261,6 +261,11 @@ an outage become visible on the next successful pull. API key validation is unch
 | `STOA_SUBSCRIPTION_SNAPSHOT_GRACE_SECS` | 900 | 1–86400 seconds from production |
 | `STOA_SUBSCRIPTION_SNAPSHOT_PATH` | unset | Dedicated absolute path without `..`, separate from contract state |
 
+Use HTTPS for `STOA_CONTROL_PLANE_URL` to protect the gateway key and subscription
+data in transit. With snapshots enabled, URLs containing a username or password
+prevent startup. HTTP remains supported for cluster deployments. The gateway warns
+at startup for HTTP destinations outside localhost and loopback addresses.
+
 Only gateways listening to Kafka lifecycle events refresh immediately on revocation
 or suspension. A failed event refresh retries after one second. Without an announcement,
 allow up to one period plus download time (normally under ten seconds at the five-second

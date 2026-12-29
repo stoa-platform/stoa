@@ -125,8 +125,8 @@ pub enum ConfigError {
     )]
     MtlsEnabledWithoutTrustedProxies,
 
-    /// Enabling `federation_enabled` with no upstreams is almost certainly a
-    /// misconfiguration — the feature silently does nothing.
+    /// `federation_enabled` requires a non-empty list, although its entries are
+    /// not applied (see [`Config::warn_unapplied_settings`]).
     #[error(
         "federation_enabled=true requires at least one federation_upstream \
          (set `STOA_FEDERATION_UPSTREAMS` as a JSON array or the YAML list)"
@@ -381,6 +381,21 @@ impl Config {
         );
 
         Ok(config)
+    }
+
+    /// Warn about settings that are accepted but have no effect.
+    ///
+    /// Call it once logging is initialized: `validate` runs before that, so its
+    /// own warnings are not recorded at startup. Never logs the entries, whose
+    /// URLs and tokens may be secret.
+    pub fn warn_unapplied_settings(&self) {
+        if !self.federation_upstreams.is_empty() {
+            tracing::warn!(
+                upstream_count = self.federation_upstreams.len(),
+                "STOA_FEDERATION_UPSTREAMS is set but not applied: no tool is registered from it. \
+                 Declare each upstream MCP server as a ToolSet resource (STOA_K8S_ENABLED=true)"
+            );
+        }
     }
 
     /// Validate configuration invariants.
@@ -1125,6 +1140,30 @@ mod tests {
                 "expected FederationEnabledWithoutUpstreams, got {:?}",
                 other
             ),
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_unapplied_federation_upstreams_warn_without_credentials() {
+        use crate::control_plane::tool_proxy::tests::capture_logs;
+
+        let mut config = Config::default();
+        let ((), logs) = capture_logs(async { config.warn_unapplied_settings() }).await;
+        assert!(logs.is_empty(), "{logs}");
+
+        config.federation_enabled = true;
+        config.federation_upstreams = serde_json::from_value(serde_json::json!([{
+            "url": "https://user:url-marker@upstream.test/mcp", "auth_token": "REPLACE_ME"
+        }]))
+        .unwrap();
+        config.validate().expect("existing deployments still start");
+        let ((), logs) = capture_logs(async { config.warn_unapplied_settings() }).await;
+        assert_eq!(logs.lines().count(), 1);
+        for expected in ["WARN", "not applied", "ToolSet", "upstream_count=1"] {
+            assert!(logs.contains(expected), "missing {expected}: {logs}");
+        }
+        for hidden in ["url-marker", "REPLACE_ME", "upstream.test"] {
+            assert!(!logs.contains(hidden), "unexpected {hidden}: {logs}");
         }
     }
 

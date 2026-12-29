@@ -71,6 +71,9 @@ pub async fn federation_cache_invalidate(
 // -----------------------------------------------------------------------------
 
 /// GET /admin/federation/upstreams — list configured upstream MCP servers.
+///
+/// These entries are only reported: the gateway registers no tool from them.
+/// Upstream MCP servers are federated through `ToolSet` resources.
 #[derive(Serialize)]
 pub struct FederationUpstreamEntry {
     pub url: String,
@@ -96,6 +99,7 @@ pub async fn federation_upstreams(
 
     Json(FederationUpstreamsResponse {
         enabled: state.config.federation_enabled,
+        applied: false,
         upstream_count: upstreams.len(),
         upstreams,
     })
@@ -104,6 +108,8 @@ pub async fn federation_upstreams(
 #[derive(Serialize)]
 pub struct FederationUpstreamsResponse {
     pub enabled: bool,
+    /// Whether the gateway registers tools from `upstreams`; always false today.
+    pub applied: bool,
     pub upstream_count: usize,
     pub upstreams: Vec<FederationUpstreamEntry>,
 }
@@ -243,5 +249,32 @@ mod tests {
         assert_eq!(data["enabled"], false);
         assert_eq!(data["upstream_count"], 0);
         assert!(data["upstreams"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn regression_configured_upstreams_are_reported_as_not_applied() {
+        let state = AppState::new(Config {
+            admin_api_token: Some("secret".to_string()),
+            federation_upstreams: vec![crate::config::FederationUpstreamConfig {
+                url: "https://upstream.test/mcp".into(),
+                transport: None,
+                auth_token: None,
+                timeout_secs: None,
+            }],
+            ..Config::default()
+        });
+        let registry = state.tool_registry.clone();
+        let response = build_full_admin_router(state)
+            .oneshot(auth_req("GET", "/federation/upstreams"))
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(data["applied"], false);
+        assert_eq!(data["upstream_count"], 1);
+        assert_eq!(data["upstreams"][0]["url"], "https://upstream.test/mcp");
+        assert_eq!(registry.count(), 0);
     }
 }

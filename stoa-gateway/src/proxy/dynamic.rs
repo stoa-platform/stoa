@@ -22,14 +22,32 @@ use crate::auth::jwt::{JwtError, JwtValidator, ValidatedToken};
 use crate::auth::middleware::AuthenticatedUser;
 use crate::auth::tenant::is_identity_header;
 use crate::lb::LoadBalancer;
+use crate::metrics::{tenant_free_label, GENERIC_ROUTE_UPSTREAM, URL_UPSTREAM};
 use crate::proxy::credentials::{AuthType, BackendCredential};
 use crate::proxy::hop_detection;
 use crate::quota::{add_rate_limit_headers, quota_error_response, ContractQuotaKey};
-use crate::resilience::RetryConfig;
+use crate::resilience::{CircuitBreaker, RetryConfig};
 use crate::routes::ApiRoute;
 use crate::state::AppState;
 
 use super::observe_only_guardrails;
+
+/// Circuit of a single-backend route. The route id may embed the tenant, so the exported
+/// label is derived from it instead of being the id itself.
+fn route_circuit(state: &AppState, route: &ApiRoute) -> Arc<CircuitBreaker> {
+    state
+        .circuit_breakers
+        .get_or_create_with_metrics_upstream(&route.id, || {
+            tenant_free_label(&route.id, &route.tenant_id, GENERIC_ROUTE_UPSTREAM)
+        })
+}
+
+/// Circuit of one load-balanced upstream, keyed by its URL.
+fn upstream_circuit(state: &AppState, url: &str) -> Arc<CircuitBreaker> {
+    state
+        .circuit_breakers
+        .get_or_create_with_metrics_upstream(url, || URL_UPSTREAM)
+}
 
 /// Resolve a BackendCredential into a (header_name, header_value) tuple.
 /// For OAuth2ClientCredentials, fetches/caches a token via the credential store.
@@ -512,7 +530,7 @@ async fn proxy_route(
         }
     } else {
         // Single-backend path: use per-route circuit breaker (CAB-362)
-        let cb = state.circuit_breakers.get_or_create(&route.id);
+        let cb = route_circuit(&state, &route);
         if !cb.allow_request() {
             warn!(
                 route_id = %route.id,
@@ -532,7 +550,7 @@ async fn proxy_route(
 
     // Per-upstream circuit breaker for single-backend routes
     let cb = if lb_info.is_none() {
-        Some(state.circuit_breakers.get_or_create(&route.id))
+        Some(route_circuit(&state, &route))
     } else {
         None
     };
@@ -755,7 +773,7 @@ async fn proxy_route(
         }
     } else {
         // Multi-upstream: record on the selected upstream URL's circuit breaker
-        let upstream_cb = state.circuit_breakers.get_or_create(&selected_backend);
+        let upstream_cb = upstream_circuit(&state, &selected_backend);
         if response.status().is_server_error() {
             upstream_cb.record_failure();
         } else {
@@ -790,7 +808,7 @@ async fn proxy_route(
             "open"
         }
     } else {
-        let upstream_cb = state.circuit_breakers.get_or_create(&selected_backend);
+        let upstream_cb = upstream_circuit(&state, &selected_backend);
         if upstream_cb.allow_request() {
             "closed"
         } else {
@@ -1691,6 +1709,71 @@ mod tests {
             .mount(&backend)
             .await;
         backend
+    }
+
+    #[tokio::test]
+    async fn regression_route_circuit_label_excludes_its_tenant() {
+        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+
+        const TENANT: &str = "route-label-tenant";
+        // (route id, unique exported label or none when the generic one is expected)
+        for (id, unique) in [
+            (
+                format!("{TENANT}-circuit-label-echo"),
+                Some("circuit-label-echo"),
+            ),
+            (format!("echo-{}", TENANT.to_uppercase()), None),
+        ] {
+            let backend = MockServer::start().await;
+            Mock::given(any())
+                .respond_with(ResponseTemplate::new(200))
+                .up_to_n_times(1)
+                .mount(&backend)
+                .await;
+            Mock::given(any())
+                .respond_with(ResponseTemplate::new(500))
+                .mount(&backend)
+                .await;
+            let state = AppState::new(crate::config::Config {
+                poc_outbound_allowed_origins: vec![backend.uri()],
+                cb_failure_threshold: 1,
+                ..Default::default()
+            });
+            let mut route = admin_ping_route(backend.uri());
+            route.id = id.clone();
+            route.tenant_id = TENANT.into();
+            route.public = true;
+            state.route_registry.upsert(route);
+
+            let label = unique.unwrap_or(GENERIC_ROUTE_UPSTREAM);
+            for (status, gauge) in [(200, "0"), (500, "1"), (503, "1")] {
+                assert_eq!(call(state.clone(), None).await.status().as_u16(), status);
+                // Other metrics legitimately carry a tenant label.
+                let rendered = prometheus::TextEncoder::new()
+                    .encode_to_string(&prometheus::gather())
+                    .expect("encode Prometheus metrics");
+                let series: Vec<_> = rendered
+                    .lines()
+                    .filter(|line| line.starts_with("stoa_circuit_breaker_"))
+                    .collect();
+                assert!(!series.iter().any(|line| line.contains(TENANT)));
+
+                // Other tests may share the generic label, so its value is not checked.
+                let state_series = format!("stoa_circuit_breaker_state{{upstream=\"{label}\"}} ");
+                let value = series.iter().find_map(|l| l.strip_prefix(&state_series));
+                assert!(value.is_some(), "missing `{state_series}`");
+                if unique.is_some() {
+                    assert_eq!(value, Some(gauge));
+                }
+                let opened = format!(
+                    "stoa_circuit_breaker_transitions_total{{from=\"closed\",to=\"open\",upstream=\"{label}\"}} "
+                );
+                if status != 200 {
+                    assert!(series.iter().any(|line| line.starts_with(&opened)));
+                }
+            }
+            assert!(state.circuit_breakers.get(&id).is_some(), "key unchanged");
+        }
     }
 
     mod logging_gw2 {

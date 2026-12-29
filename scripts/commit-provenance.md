@@ -99,3 +99,16 @@ The checker runs `git interpret-trailers --parse` and verifies that:
 - all `AI-Generated-By`, `Signed-off-by`, and `Human-Verified-By` lines sit inside the final contiguous trailer block (not split by blank lines or trailing text),
 - every `AI-Generated-By` and `Signed-off-by` line is recognized by `git interpret-trailers`,
 - `Human-Verified-By` does not coexist with a `human verification pending` or `review pending` body notice.
+
+The required `Verify Signed Commits` check runs the same script with
+`--signoff-commits`. That mode only requires a `Signed-off-by: Name <email>`
+trailer on each commit that is not a merge. It checks no other trailer:
+
+```bash
+git rev-list origin/main..HEAD | python3 scripts/check_commit_trailers.py --signoff-commits
+```
+
+On a pull request, the check runs the script from the base branch, so a change
+to the script applies to the pull requests that come after it. A merge commit
+is skipped even if it contains changes that are in neither parent: those changes
+are not covered by any sign-off, and a reviewer has to look for them.

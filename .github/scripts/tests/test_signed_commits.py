@@ -44,7 +44,6 @@ class RangeTests(unittest.TestCase):
     def test_event_boundaries_and_no_count_limit(self):
         commits = [f"{i:040x}" for i in range(1, 15)]
         events = {
-            "pull_request": {"pull_request": {"base": {"sha": BASE}, "head": {"sha": HEAD}}},
             "merge_group": {"merge_group": {"base_sha": BASE, "head_sha": HEAD}},
             "push": {"before": BASE, "after": HEAD},
         }
@@ -62,6 +61,8 @@ class RangeTests(unittest.TestCase):
             ("merge_group", {}),
             ("push", {"before": "not-a-sha", "after": HEAD}),
             ("pull_request", {"pull_request": {"base": {"sha": BASE}}}),
+            # HEAD of this checkout is not the merge commit of that pull request.
+            ("pull_request", {"pull_request": {"base": {"sha": BASE}, "head": {"sha": HEAD}}}),
         ]:
             with self.subTest(name=name), self.assertRaises((KeyError, ValueError)):
                 checker.event_commits(name, payload)

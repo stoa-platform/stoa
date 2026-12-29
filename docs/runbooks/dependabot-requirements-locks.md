@@ -47,6 +47,6 @@ gh pr checkout <PR_NUMBER>
 scripts/ci/regenerate-requirements-locks.sh
 python3 -m pytest scripts/ci/tests/test_regression_requirements_lock.py -v
 git add control-plane-api/requirements-lock.txt control-plane-api/requirements-bench.txt
-git commit -m "chore(deps): regenerate requirements locks"
+git commit -S -s -m "chore(deps): regenerate requirements locks"
 git push
 ```

@@ -337,6 +337,12 @@ impl Tool for DynamicTool {
         }
     }
 
+    fn circuit_breaker_upstream(&self) -> &str {
+        // A public tool hides its owner from `tenant_id()`, but its name can still carry it.
+        let owner = Some(self.tenant_id.as_str()).filter(|id| *id != PUBLIC_TENANT_MARKER);
+        super::tenant_free_upstream(&self.name, owner)
+    }
+
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
         self.execute_with_approval(args, ctx, None).await
     }
@@ -699,6 +705,27 @@ pub(crate) mod tests {
     use crate::proxy::credentials::{BackendCredential, OAuth2Config};
     use serde_json::json;
     use std::collections::HashMap;
+
+    #[test]
+    fn regression_public_tool_circuit_label_excludes_its_hidden_owner() {
+        let label = |name: &str, tenant: &str| {
+            let schema = schema_from_value(&serde_json::json!({}));
+            let tool = DynamicTool::new(name, "", "http://localhost", "GET", schema, tenant);
+            let tool = tool.into_public();
+            assert_eq!(tool.tenant_id(), None);
+            tool.circuit_breaker_upstream().to_string()
+        };
+        assert_eq!(
+            label("acme-corp:orders:get_order", "acme-corp"),
+            "get_order"
+        );
+        assert_eq!(
+            label("acme-corp:orders:get_ACME_corp", "acme-corp"),
+            "mcp_tool"
+        );
+        // The coarse catalog does not say which tenant owns the API.
+        assert_eq!(label("acme-corp-orders", PUBLIC_TENANT_MARKER), "mcp_tool");
+    }
 
     #[test]
     fn test_dynamic_tool_creation() {

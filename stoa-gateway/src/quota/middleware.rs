@@ -3,6 +3,10 @@
 //! Axum middleware that runs AFTER auth but BEFORE handlers.
 //! Checks both rate limits and daily/monthly quotas per consumer.
 //!
+//! `POST /mcp`, `/mcp/sse` and `/mcp/ws` authenticate inside their handler, so no
+//! consumer is known here. Their handler charges each `tools/call` through
+//! [`admit_request`] once the caller is authenticated (see `mcp/refusals.rs`).
+//!
 //! Consumer identification:
 //! - From `AuthenticatedUser` request extension (JWT auth) — uses `user_id`
 //! - Fallback to API key consumer if no JWT
@@ -16,12 +20,14 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use chrono::{Datelike, Months, NaiveDate, NaiveTime, Utc};
 use serde::Serialize;
 use tracing::{debug, instrument, warn};
 
 use super::rate_limiter::RateLimitInfo;
 use crate::auth::middleware::AuthenticatedUser;
 use crate::diagnostics::latency::{SharedTracker, Stage};
+use crate::mcp::refusals;
 use crate::metrics;
 use crate::state::AppState;
 
@@ -80,64 +86,58 @@ pub async fn quota_middleware(
         }
     };
 
-    // 1. Check rate limit (per-second / per-minute)
-    let rate_limit_info = match state.consumer_rate_limiter.check_rate_limit(&consumer_id) {
-        Ok(info) => info,
-        Err(quota_error) => {
-            if let Some(ref t) = tracker {
-                if let Ok(mut guard) = t.lock() {
-                    guard.end_stage();
-                }
-            }
-            warn!(
-                consumer_id = %consumer_id,
-                error = %quota_error,
-                "Rate limit exceeded"
-            );
-            return quota_error_response(&quota_error);
-        }
-    };
+    // Count the request before the handler runs
+    let admitted = admit_request(&state, &consumer_id);
 
-    // 2. Check daily/monthly quota
-    if let Err(quota_error) = state.quota_manager.check_quota(&consumer_id) {
-        if let Some(ref t) = tracker {
-            if let Ok(mut guard) = t.lock() {
-                guard.end_stage();
-            }
-        }
-        warn!(
-            consumer_id = %consumer_id,
-            error = %quota_error,
-            "Quota exceeded"
-        );
-        return quota_error_response(&quota_error);
-    }
-
-    // End quota stage — checks passed, handler execution is tracked separately
+    // End quota stage — handler execution is tracked separately
     if let Some(ref t) = tracker {
         if let Ok(mut guard) = t.lock() {
             guard.end_stage();
         }
     }
+    let rate_limit_info = match admitted {
+        Ok(info) => info,
+        Err(error) => return refusals::quota_http(&state, &consumer_id, &error, request).await,
+    };
 
-    // 3. Execute the handler
     let mut response = next.run(request).await;
-
-    // 4. Record the request (only on success path)
-    state.quota_manager.record_request(&consumer_id);
-
-    // 4b. Emit quota remaining metrics
-    if let Some(stats) = state.quota_manager.get_stats(&consumer_id) {
-        metrics::update_quota_remaining(&consumer_id, "daily", stats.daily_remaining as f64);
-        metrics::update_quota_remaining(&consumer_id, "monthly", stats.monthly_remaining as f64);
-    }
-
-    // 5. Add rate limit headers to response
-    if rate_limit_info.limit > 0 {
+    // A refusal by another limit already describes the limit to wait for.
+    if rate_limit_info.limit > 0 && !response.headers().contains_key("retry-after") {
         add_rate_limit_headers(&mut response, &rate_limit_info);
     }
 
     response
+}
+
+/// Count one request against the consumer's rate limit and daily/monthly quotas.
+///
+/// The REST middleware and the JSON-RPC `tools/call` handler share this function,
+/// and each request goes through exactly one of them.
+pub(crate) fn admit_request(
+    state: &AppState,
+    consumer_id: &str,
+) -> Result<RateLimitInfo, QuotaError> {
+    let info = state
+        .consumer_rate_limiter
+        .check_rate_limit(consumer_id)
+        .and_then(|info| {
+            state
+                .quota_manager
+                .check_and_record(consumer_id)
+                .map(|()| info)
+        })
+        .inspect_err(|error| {
+            let limit = match error {
+                QuotaError::RateLimit { .. } => "Rate limit",
+                _ => "Quota",
+            };
+            warn!(consumer_id = %consumer_id, %error, "{limit} exceeded");
+        })?;
+    if let Some(stats) = state.quota_manager.get_stats(consumer_id) {
+        metrics::update_quota_remaining(consumer_id, "daily", stats.daily_remaining as f64);
+        metrics::update_quota_remaining(consumer_id, "monthly", stats.monthly_remaining as f64);
+    }
+    Ok(info)
 }
 
 pub(crate) fn add_rate_limit_headers(response: &mut Response, info: &RateLimitInfo) {
@@ -178,6 +178,12 @@ fn extract_consumer_id(request: &Request<Body>) -> Option<String> {
 
 /// Build a 429 response from a QuotaError.
 pub(crate) fn quota_error_response(error: &QuotaError) -> Response {
+    let now = Utc::now();
+    let today = now.date_naive();
+    let secs_until = |day: Option<NaiveDate>| {
+        let wait = day?.and_time(NaiveTime::MIN).and_utc() - now;
+        Some((wait.num_milliseconds().max(1) as u64).div_ceil(1000))
+    };
     let (retry_after, message) = match error {
         QuotaError::RateLimit {
             retry_after_secs,
@@ -191,14 +197,18 @@ pub(crate) fn quota_error_response(error: &QuotaError) -> Response {
             ),
         ),
         QuotaError::DailyQuota { used, limit } => (
-            None,
+            secs_until(today.succ_opt()),
             format!(
                 "Daily quota exceeded: {}/{} requests used. Resets at midnight UTC.",
                 used, limit
             ),
         ),
         QuotaError::MonthlyQuota { used, limit } => (
-            None,
+            secs_until(
+                today
+                    .with_day(1)
+                    .and_then(|d| d.checked_add_months(Months::new(1))),
+            ),
             format!(
                 "Monthly quota exceeded: {}/{} requests used. Resets at month start.",
                 used, limit
@@ -266,6 +276,18 @@ mod tests {
         assert_eq!(json["error"], "quota_exceeded");
         assert_eq!(json["retry_after_secs"], 1);
         assert!(json["message"].is_string());
+    }
+
+    #[test]
+    fn regression_daily_and_monthly_quota_refusals_carry_retry_after() {
+        for (error, longest) in [
+            (QuotaError::DailyQuota { used: 1, limit: 1 }, 86_400),
+            (QuotaError::MonthlyQuota { used: 1, limit: 1 }, 31 * 86_400),
+        ] {
+            let response = quota_error_response(&error);
+            let secs = response.headers()["retry-after"].to_str().unwrap();
+            assert!((1..=longest).contains(&secs.parse::<u64>().unwrap()));
+        }
     }
 
     async fn echo_handler() -> &'static str {

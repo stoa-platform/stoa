@@ -21,7 +21,9 @@ use tracing::{debug, instrument, warn};
 
 use super::claims::Claims;
 use super::jwt::{JwtError, JwtValidator, ValidatedToken};
+use super::sender_constraint::SenderRefused;
 use super::subscription::{SubscriptionInfo, SubscriptionValidator};
+use crate::mcp::{handlers::ToolsCallRequest, refusals};
 use crate::state::AppState;
 
 // =============================================================================
@@ -291,7 +293,15 @@ pub async fn mcp_jwt_required(
                 return next.run(request).await;
             }
             warn!("JWT validator not configured — /mcp/* request denied");
-            return mcp_jwt_unavailable_response();
+            let response = mcp_jwt_unavailable_response();
+            return refusals::http(
+                &state,
+                "authentication_unavailable",
+                None,
+                request,
+                response,
+            )
+            .await;
         }
     };
 
@@ -303,20 +313,23 @@ pub async fn mcp_jwt_required(
     let header = match auth_header {
         Some(h) => h,
         None => {
-            return mcp_auth_challenge(
+            let response = mcp_auth_challenge(
                 r#"Bearer resource_metadata="/.well-known/oauth-protected-resource""#,
                 "Missing Authorization header",
             );
+            return refusals::http(&state, "authentication_required", None, request, response)
+                .await;
         }
     };
 
     let extracted = match JwtValidator::extract_token(header) {
         Ok(t) => t,
         Err(_) => {
-            return mcp_auth_challenge(
+            let response = mcp_auth_challenge(
                 r#"Bearer error="invalid_token", resource_metadata="/.well-known/oauth-protected-resource""#,
                 "Malformed Authorization header",
             );
+            return refusals::http(&state, "invalid_token", None, request, response).await;
         }
     };
 
@@ -330,7 +343,8 @@ pub async fn mcp_jwt_required(
         Ok(c) => c,
         Err(e) => {
             if matches!(e, JwtError::TenantRequired) {
-                return super::tenant::tenant_required().into_response();
+                let response = super::tenant::tenant_required().into_response();
+                return refusals::http(&state, "tenant_required", None, request, response).await;
             }
             let msg = match e {
                 JwtError::Expired => "Token expired",
@@ -343,24 +357,35 @@ pub async fn mcp_jwt_required(
                 _ => "Invalid token",
             };
             warn!(reason = msg, "JWT validation failed on /mcp/* route");
-            return mcp_auth_challenge(
+            let response = mcp_auth_challenge(
                 r#"Bearer error="invalid_token", resource_metadata="/.well-known/oauth-protected-resource""#,
                 msg,
             );
+            let reason = refusals::auth_reason(msg);
+            return refusals::http(&state, reason, None, request, response).await;
         }
     };
 
     // Reject a missing binding before the optional policy fast path. The sender
     // middleware verifies the actual proof once, after certificate extraction.
     if let Err(error) = validator.sender.check_scheme(extracted, &claims) {
-        return error.into_response();
+        let response = error.into_response();
+        return refusals::http(&state, "invalid_token", None, request, response).await;
     }
     let validated = ValidatedToken::new(extracted.token.to_string(), claims);
     let user = AuthenticatedUser::from_token(validated);
     debug!(outcome = "success", "MCP request authenticated");
     request.extensions_mut().insert(user);
 
-    next.run(request).await
+    let tool_call = refusals::is_tool_call(request.uri().path());
+    let response = next.run(request).await;
+    if tool_call && response.extensions().get::<SenderRefused>().is_some() {
+        // The sender middleware refused after the body was handed over, so the tool is
+        // unknown. The token is not proven to be the caller's: its identity is left out.
+        let call = Some(ToolsCallRequest::default());
+        return refusals::auth(&state, "Invalid sender proof", call, response).await;
+    }
+    response
 }
 
 /// Require a validated JWT, including when no validator is configured.

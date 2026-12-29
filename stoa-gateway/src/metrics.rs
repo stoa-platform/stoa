@@ -239,6 +239,16 @@ pub static AUDIT_GAPS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
     .expect("Failed to create stoa_audit_gaps_total metric")
 });
 
+/// Refusals missing from the decision journal, by reason: `budget` | `capacity` | `write_failed`.
+pub static DECISION_JOURNAL_SKIPPED_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    register_int_counter_vec!(
+        "stoa_decision_journal_skipped_total",
+        "Authentication and consumer quota refusals not written to the decision journal",
+        &["reason"]
+    )
+    .expect("Failed to create stoa_decision_journal_skipped_total metric")
+});
+
 // === Session Metrics ===
 
 /// Gauge of active MCP sessions
@@ -1875,6 +1885,7 @@ pub fn init_all_metrics() {
     Lazy::force(&AUDIT_SPOOL_DEPTH);
     Lazy::force(&AUDIT_SPOOL_OLDEST_AGE_SECONDS);
     Lazy::force(&AUDIT_GAPS_TOTAL);
+    Lazy::force(&DECISION_JOURNAL_SKIPPED_TOTAL);
     Lazy::force(&MCP_WS_IGNORED_IDENTITY_HEADERS_TOTAL);
     Lazy::force(&MCP_WS_CONNECTIONS_ACTIVE);
     Lazy::force(&WS_PROXY_CONNECTIONS_ACTIVE);

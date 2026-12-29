@@ -16,7 +16,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::instrument::WithSubscriber;
@@ -191,7 +191,7 @@ pub(crate) fn check_tool_policy(
     tool: &dyn Tool,
     ctx: &ToolContext,
 ) -> Result<(), String> {
-    check_tool_policy_with(&state.uac_enforcer, tool, ctx, None)
+    check_tool_policy_with(&state.uac_enforcer, tool, ctx, None, false)
 }
 
 fn check_tool_policy_with(
@@ -199,6 +199,7 @@ fn check_tool_policy_with(
     tool: &dyn Tool,
     ctx: &ToolContext,
     source_rights: Option<SourceRightsContext>,
+    listing: bool,
 ) -> Result<(), String> {
     enforcer.check_with_source_rights(
         PolicyCallerCtx {
@@ -212,6 +213,7 @@ fn check_tool_policy_with(
         tool.name(),
         tool.required_action(),
         source_rights,
+        listing,
     )
 }
 
@@ -322,15 +324,11 @@ pub struct ToolCatalogAuthorization {
     federation_cache: Arc<FederationCache>,
     federation_enabled: bool,
     standalone_dev: bool,
-    source_rights_enabled: bool,
 }
 
 struct CatalogAccess {
     permissions: Option<PermissionState>,
     federation: CatalogFederationAccess,
-    /// The policy can grant a call from evidence sent with its arguments. A listing
-    /// carries neither, so a policy denial is not final and the tool stays visible.
-    policy_needs_call: bool,
 }
 
 enum CatalogFederationAccess {
@@ -360,7 +358,6 @@ impl ToolCatalogAuthorization {
             federation_cache: state.federation_cache.clone(),
             federation_enabled: state.config.federation_enabled,
             standalone_dev: state.is_standalone_dev(),
-            source_rights_enabled: state.source_rights_trust.is_some(),
         }
     }
 
@@ -384,9 +381,6 @@ impl ToolCatalogAuthorization {
         let Some(access) = self.load_access(ctx, dispatch).await else {
             return Vec::new();
         };
-        // The built-in policy decides from the action and the owner, not from the name.
-        let shared_decisions = self.uac_enforcer.policy_engine().is_builtin();
-        let mut decisions = HashMap::new();
 
         tracing::dispatcher::with_default(&tracing::Dispatch::none(), || {
             registry
@@ -394,16 +388,7 @@ impl ToolCatalogAuthorization {
                 .into_iter()
                 .filter(|tool| name.is_none_or(|name| name == tool.name()))
                 .filter(|tool| self.is_in_scope(&access, ctx, tool.name(), tool.as_ref()))
-                .filter(|tool| {
-                    let key = (
-                        tool.required_action(),
-                        tool.tenant_id().map(str::to_owned),
-                        (!shared_decisions).then(|| tool.name().to_owned()),
-                    );
-                    *decisions
-                        .entry(key)
-                        .or_insert_with(|| self.policy_allows(&access, ctx, tool.as_ref()))
-                })
+                .filter(|tool| self.policy_allows(ctx, tool.as_ref()))
                 .collect()
         })
     }
@@ -422,7 +407,7 @@ impl ToolCatalogAuthorization {
                 .get_for_tenant(requested, &ctx.tenant_id)
                 .filter(|tool| {
                     self.is_in_scope(&access, ctx, requested, tool.as_ref())
-                        && self.policy_allows(&access, ctx, tool.as_ref())
+                        && self.policy_allows(ctx, tool.as_ref())
                 })
         })
     }
@@ -467,8 +452,6 @@ impl ToolCatalogAuthorization {
         Some(CatalogAccess {
             permissions,
             federation,
-            policy_needs_call: self.source_rights_enabled
-                && self.uac_enforcer.policy_engine().mentions("source_rights"),
         })
     }
 
@@ -497,9 +480,10 @@ impl ToolCatalogAuthorization {
             && require_admin_action(ctx.admin_authorization, tool.required_action()).is_ok()
     }
 
-    fn policy_allows(&self, access: &CatalogAccess, ctx: &ToolContext, tool: &dyn Tool) -> bool {
-        check_tool_policy_with(&self.uac_enforcer, tool, ctx, None).is_ok()
-            || access.policy_needs_call
+    /// A listing carries no arguments or evidence. `input.listing` lets a policy keep a
+    /// tool visible when its decision needs them.
+    fn policy_allows(&self, ctx: &ToolContext, tool: &dyn Tool) -> bool {
+        check_tool_policy_with(&self.uac_enforcer, tool, ctx, None, true).is_ok()
     }
 }
 
@@ -1705,7 +1689,8 @@ async fn mcp_tools_call_inner(
     let _opa_span = tracing::info_span!("policy.opa", otel.kind = "internal").entered();
     let t_policy_start = Instant::now();
     let rights = source_rights::context(state.source_rights_trust.as_deref(), &headers, &arguments);
-    if let Err(e) = check_tool_policy_with(&state.uac_enforcer, tool.as_ref(), &ctx, rights) {
+    if let Err(e) = check_tool_policy_with(&state.uac_enforcer, tool.as_ref(), &ctx, rights, false)
+    {
         let t_gateway = start.elapsed().as_millis() as u64;
         warn!(
             tool = %request.name,
@@ -1879,6 +1864,8 @@ async fn mcp_tools_call_inner(
         .await;
 
     record_tool_result(&tool_cb, &primary_result);
+    // A fallback has its own authorization, which a cache hit on the primary would skip.
+    let cacheable = cacheable && primary_result.is_ok();
 
     // CAB-708: Fallback chain — try alternate providers if primary failed.
     // Each target is authorized like the primary call before it runs.

@@ -5077,6 +5077,30 @@ async fn regression_only_declared_reads_are_cached() {
 }
 
 #[tokio::test]
+async fn regression_fallback_results_are_not_cached_for_the_primary() {
+    let fixture = Fixture::new(|config| {
+        config.fallback_enabled = true;
+        config.fallback_chains = Some(r#"{"primary":["remote"]}"#.into());
+    })
+    .await;
+    let items = ["primary", "remote"].map(|name| permission(name, true));
+    override_permissions(&fixture, items.into()).await;
+    // The primary only reads and always fails. Its fallback needs the write scope.
+    let result = json!({"content": [{"type": "text", "text": "5"}]});
+    upstream_tool(&fixture, Value::Null, result, 1).await;
+    let url = format!("{}/unavailable", fixture.server.uri());
+    let hints = json!({"readOnlyHint": true});
+    let primary = crate::federation::upstream::federated_with("primary", url, hints);
+    fixture.state.tool_registry.register(Arc::new(primary));
+    for (scope, status) in [("stoa:read stoa:write", 200), ("stoa:read", 500)] {
+        let token = fixture.token(json!({"scope": scope}));
+        let answer = tool_call(&fixture, &token, "primary").await;
+        assert_eq!(answer, status, "{scope}");
+    }
+    fixture.server.verify().await;
+}
+
+#[tokio::test]
 async fn regression_upstream_tool_errors_reach_the_client() {
     let fixture = Fixture::new(|config| {
         config.a2a_enabled = true;
@@ -5171,37 +5195,28 @@ async fn regression_catalogs_follow_the_sub_account_allowlist() {
 }
 
 #[tokio::test]
-async fn regression_catalogs_keep_tools_whose_policy_needs_the_call() {
+async fn regression_catalogs_apply_custom_policies_to_each_tool() {
     let file = tempfile::NamedTempFile::new().unwrap();
-    for (rule, trust, visible, hidden) in [
-        // A custom policy can decide on the name, so no decision is shared.
+    let evidence =
+        "allow if {\n input.tool_name == \"echo_tool\"\n input.source_rights.verified\n}";
+    let listing = "allow if {\n input.listing\n input.tool_name == \"echo_tool\"\n}";
+    let both = format!("{evidence}\n{listing}");
+    for (rules, visible, call) in [
+        // Mentioning evidence does not lift the other denials of the policy.
         (
-            r#"input.tool_name == "echo_tool""#,
+            "allow if input.tool_name == \"echo_tool\" # not input.source_rights",
             true,
-            &["echo_tool"][..],
-            &["counting_tool"][..],
+            StatusCode::OK,
         ),
-        (
-            "input.source_rights.verified",
-            true,
-            &["counting_tool", "echo_tool"][..],
-            &[][..],
-        ),
-        // Without evidence keys no call can satisfy this rule.
-        (
-            "input.source_rights.verified",
-            false,
-            &[][..],
-            &["counting_tool", "echo_tool"][..],
-        ),
+        (evidence, false, StatusCode::FORBIDDEN),
+        // The policy states which tools stay listed. The call still needs the evidence.
+        (&both, true, StatusCode::FORBIDDEN),
     ] {
-        let policy = format!("package stoa.authz\ndefault allow := false\nallow if {rule}\n");
+        let policy = format!("package stoa.authz\ndefault allow := false\n{rules}\n");
         std::fs::write(file.path(), policy).unwrap();
         let fixture = Fixture::new(|config| {
             config.policy_path = Some(file.path().display().to_string());
-            if trust {
-                config.source_rights_jwks_file = config.policy_trust_jwks_file.clone();
-            }
+            config.source_rights_jwks_file = config.policy_trust_jwks_file.clone();
         })
         .await;
         let counting = CountingTool(Arc::default());
@@ -5209,8 +5224,59 @@ async fn regression_catalogs_keep_tools_whose_policy_needs_the_call() {
         let items = ["echo_tool", "counting_tool"].map(|name| permission(name, true));
         override_permissions(&fixture, items.into()).await;
         let token = fixture.token(json!({}));
+        let (visible, hidden): (&[&str], &[&str]) = if visible {
+            (&["echo_tool"], &["counting_tool"])
+        } else {
+            (&[], &["counting_tool", "echo_tool"])
+        };
         assert_permission_catalog(&fixture.state, Some(&token), visible, hidden).await;
+        assert_eq!(tool_call(&fixture, &token, "echo_tool").await, call);
+        assert_eq!(tool_call(&fixture, &token, "counting_tool").await, 403);
     }
+}
+
+/// Reloads the policy when a listing reads its action, just before the policy decision.
+struct ReloadingTool(&'static str, Arc<crate::policy::opa::PolicyEngine>);
+
+#[async_trait]
+impl Tool for ReloadingTool {
+    fn name(&self) -> &str {
+        self.0
+    }
+    fn description(&self) -> &str {
+        "Reloads the policy"
+    }
+    fn input_schema(&self) -> ToolSchema {
+        empty_schema()
+    }
+    fn required_action(&self) -> Action {
+        self.1.reload().unwrap();
+        Action::Read
+    }
+    async fn execute(&self, _: Value, _: &ToolContext) -> Result<ToolResult, ToolError> {
+        Ok(ToolResult::text("executed".to_string()))
+    }
+}
+
+#[tokio::test]
+async fn regression_catalogs_follow_a_policy_reloaded_during_the_listing() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), include_str!("../../policies/default.rego")).unwrap();
+    let fixture =
+        Fixture::new(|config| config.policy_path = Some(file.path().display().to_string())).await;
+    for name in ["first", "second"] {
+        let engine = fixture.state.uac_enforcer.policy_engine().clone();
+        let tool = ReloadingTool(name, engine);
+        fixture.state.tool_registry.register(Arc::new(tool));
+    }
+    let items = ["first", "second"].map(|name| permission(name, true));
+    override_permissions(&fixture, items.into()).await;
+    // The listing starts with the built-in policy. This one decides on the tool name.
+    let policy =
+        "package stoa.authz\ndefault allow := false\nallow if input.tool_name == \"first\"";
+    std::fs::write(file.path(), policy).unwrap();
+    let token = fixture.token(json!({}));
+    assert_permission_catalog(&fixture.state, Some(&token), &["first"], &["second"]).await;
 }
 
 #[tokio::test]

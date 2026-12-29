@@ -263,31 +263,37 @@ async fn read_event_stream(mut response: Response, id: &Value) -> Result<Value, 
             .chunk()
             .await
             .map_err(|e| UpstreamError::ConnectionFailed(e.without_url().to_string()))?;
-        // A blank line completes an event that the server left unterminated.
-        let bytes = chunk.as_deref().unwrap_or(b"\n\n");
+        // An event that the end of the stream leaves unterminated is discarded.
+        let Some(bytes) = chunk else {
+            return Err(UpstreamError::ParseError(
+                "Event stream ended without a response".into(),
+            ));
+        };
         received += bytes.len();
         if received > MAX_EVENT_STREAM_BYTES {
             return Err(UpstreamError::ParseError("Event stream too large".into()));
         }
-        for data in parser.push(bytes) {
+        for data in parser.push(&bytes) {
             match serde_json::from_slice::<Value>(&data) {
                 Ok(message) if is_response_to(&message, id) => return Ok(message),
                 _ => debug!("Skipping unrelated upstream event"),
             }
         }
-        if chunk.is_none() {
-            return Err(UpstreamError::ParseError(
-                "Event stream ended without a response".into(),
-            ));
-        }
     }
 }
 
-/// A server request can reuse the same id, but it carries a method.
+/// Whether this is a well-formed JSON-RPC response: version 2.0 and either a result or an
+/// error object. A server request can reuse the same id, but it carries a method.
 fn is_response_to(message: &Value, id: &Value) -> bool {
-    message.get("id") == Some(id)
+    let outcome = match (message.get("result"), message.get("error")) {
+        (Some(_), None) => true,
+        (None, Some(error)) => error["code"].is_i64() && error["message"].is_string(),
+        _ => false,
+    };
+    outcome
+        && message["jsonrpc"] == "2.0"
+        && message.get("id") == Some(id)
         && message.get("method").is_none()
-        && (message.get("result").is_some() || message.get("error").is_some())
 }
 
 /// Incremental `text/event-stream` parser. It keeps only the `data` field: JSON-RPC
@@ -297,6 +303,7 @@ struct SseParser {
     line: Vec<u8>,
     data: Vec<u8>,
     after_cr: bool,
+    started: bool,
 }
 
 impl SseParser {
@@ -315,11 +322,14 @@ impl SseParser {
     }
 
     fn end_line(&mut self) -> Option<Vec<u8>> {
-        let line = std::mem::take(&mut self.line);
+        let mut line = std::mem::take(&mut self.line);
+        // Only the start of the stream can carry a byte order mark.
+        if !std::mem::replace(&mut self.started, true) && line.starts_with(b"\xef\xbb\xbf") {
+            line.drain(..3);
+        }
         if line.is_empty() {
             return Some(std::mem::take(&mut self.data)).filter(|data| !data.is_empty());
         }
-        let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&line);
         // Comments start with a colon, so their field name is empty.
         let mut parts = line.splitn(2, |byte| *byte == b':');
         if parts.next() == Some(b"data".as_slice()) {
@@ -810,6 +820,10 @@ mod tests {
         format!("http://{address}/mcp")
     }
 
+    fn event(message: Value) -> String {
+        format!("data: {message}\n\n")
+    }
+
     fn streaming_client(url: String, timeout: Duration) -> UpstreamMcpClient {
         UpstreamMcpClient::new(UpstreamMcpConfig {
             url,
@@ -831,10 +845,12 @@ mod tests {
             [
                 ": keep-alive\r\nretry: 10\r\nid: 0\r\ndata:\r\n\r\n".to_string(),
                 "event: other\rdata: not json\r\r".to_string(),
-                "data: {\"method\": \"notifications/progress\", \"params\": {}}\n\n".to_string(),
-                format!("data: {{\"id\": {id}, \"method\": \"ping\", \"result\": 0}}\n\n"),
-                "data: {\"id\": 99, \"result\": {\"tools\": []}}\n\n".to_string(),
-                format!("event: message\r\ndata: {{\"id\": {id},\r\n: note\r\n"),
+                event(json!({"jsonrpc": "2.0", "method": "notifications/progress"})),
+                event(json!({"jsonrpc": "2.0", "id": id, "method": "ping", "result": 0})),
+                event(json!({"jsonrpc": "2.0", "id": 99, "result": {"tools": []}})),
+                format!(
+                    "event: message\r\ndata: {{\"jsonrpc\": \"2.0\", \"id\": {id},\r\n: note\r\n"
+                ),
                 format!("data:\"result\": {result}}}\r\n\r\n"),
             ]
             .concat()
@@ -851,6 +867,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_event_streams_skip_malformed_responses() {
+        let url = event_server(|request| {
+            let id = &request["id"];
+            let error = json!({"code": -32000, "message": "refused"});
+            let malformed = [
+                json!({"id": id, "result": {}}),
+                json!({"jsonrpc": "1.0", "id": id, "result": {}}),
+                json!({"jsonrpc": "2.0", "id": id}),
+                json!({"jsonrpc": "2.0", "id": id, "result": {}, "error": error}),
+                json!({"jsonrpc": "2.0", "id": id, "error": null}),
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": "-1", "message": "no"}}),
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -1}}),
+            ];
+            let mut body = "\u{feff}: byte order mark\n\n".to_string();
+            body.extend(malformed.map(event));
+            body + &event(json!({"jsonrpc": "2.0", "id": id, "error": error}))
+        })
+        .await;
+        let client = streaming_client(url, Duration::from_secs(20));
+        let error = client.call_tool("get", json!({})).await.unwrap_err();
+        assert!(error.to_string().contains("refused"), "{error}");
+    }
+
+    #[tokio::test]
     async fn regression_event_streams_keep_time_and_size_limits() {
         let url = event_server(|_| ": waiting\n\n".into()).await;
         let client = streaming_client(url, Duration::from_millis(200));
@@ -861,7 +901,13 @@ mod tests {
         let client = streaming_client(server.uri(), Duration::from_secs(60));
         for (body, expected) in [
             (
-                "data: {\"id\": 99, \"result\": {}}\n\n".to_string(),
+                event(json!({"jsonrpc": "2.0", "id": 99, "result": {}})),
+                "ended",
+            ),
+            // The response is complete, but no blank line terminates its event.
+            (
+                "data: {\"jsonrpc\": \"2.0\", \"id\": 2, \"result\": {\"tools\": []}}\n"
+                    .to_string(),
                 "ended",
             ),
             (

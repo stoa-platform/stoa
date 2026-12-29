@@ -10,7 +10,13 @@ The gateway sends `Accept: application/json, text/event-stream` with `initialize
 `tools/list` and `tools/call`, and reads either format. In an event stream it skips
 notifications, server requests and unrelated events, and stops at the response to its
 request. The `timeoutSeconds` of the `ToolSet` covers the whole stream, and a stream is
-limited to 16 MiB. The upstream must accept requests without an `Mcp-Session-Id` header.
+limited to 16 MiB. An event that is not a well-formed JSON-RPC response, or that the end
+of the stream cuts off, is not used as the response.
+
+The gateway does not support MCP sessions: it does not send the `Mcp-Session-Id` that an
+upstream returns. The upstream must run in stateless mode. FastAPI `app.mcp()` is
+stateless. FastMCP in the MCP Python SDK opens sessions by default and needs
+`stateless_http=True`.
 
 ## Tool hints and required scopes
 
@@ -45,6 +51,9 @@ tools, in calls and in listings. For each tool, choose one of these:
 
 A custom policy that matches `input.action == "Read"` for these tools needs the same review.
 
+A result that comes from a fallback tool is never cached, whatever the hints of the primary
+tool, because the fallback has its own authorization.
+
 ## Tool errors
 
 A result with `isError: true` keeps its content and `isError` on `POST /mcp` and
@@ -60,6 +69,14 @@ administrative checks and the authorization policy. A listing writes no decision
 and uses no rate limit or budget.
 
 - Tools that need human approval stay listed.
-- When source rights evidence is configured and the policy uses `input.source_rights`,
-  the decision depends on the call. Tools that this policy refuses stay listed, and the
-  call is still checked.
+- A listing has no source rights evidence, so a tool that a custom policy allows only with
+  `input.source_rights` is hidden by default. `input.listing` is true for a listing and
+  absent for a call. Use it to keep such a tool visible; the call still needs the evidence:
+
+```rego
+allow if {
+	input.listing
+	input.tool_name == "fetch_page"
+	"stoa:read" in input.scopes
+}
+```

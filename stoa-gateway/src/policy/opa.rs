@@ -66,6 +66,9 @@ pub struct PolicyInput {
     /// Set only by the gateway after inspecting the signed request header.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub(crate) source_rights: Option<super::source_rights::SourceRightsContext>,
+    /// True only when the gateway filters a tool listing, absent for a call.
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) listing: bool,
 }
 
 impl PolicyInput {
@@ -89,6 +92,7 @@ impl PolicyInput {
             scopes,
             roles,
             source_rights: None,
+            listing: false,
         }
     }
 }
@@ -282,23 +286,6 @@ impl PolicyEngine {
         self.config.enabled
     }
 
-    /// Whether the active policy is the built-in one, which never reads the tool name.
-    pub(crate) fn is_builtin(&self) -> bool {
-        self.engine.read().get_policies().is_ok_and(|policies| {
-            // The chart strips the final newline of the same file.
-            matches!(policies.as_slice(), [policy]
-                if policy.get_contents().trim_end() == DEFAULT_POLICY.trim_end())
-        })
-    }
-
-    /// Whether the active policy mentions this input field, even in a comment.
-    pub(crate) fn mentions(&self, field: &str) -> bool {
-        self.engine
-            .read()
-            .get_policies()
-            .is_ok_and(|policies| policies.iter().any(|p| p.get_contents().contains(field)))
-    }
-
     /// Whether the active engine contains a validated policy.
     pub fn is_loaded(&self) -> bool {
         self.engine
@@ -346,6 +333,7 @@ mod tests {
             scopes: scopes.iter().map(|s| s.to_string()).collect(),
             roles: roles.iter().map(|s| s.to_string()).collect(),
             source_rights: None,
+            listing: false,
         }
     }
 

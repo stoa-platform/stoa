@@ -153,9 +153,17 @@ impl SubscriptionValidator {
         self.revocations.allow(&entry.value.tenant_id, entry)
     }
 
-    /// Ask the control plane again for every subscription of this tenant.
+    #[cfg(all(test, feature = "kafka"))]
+    pub(crate) fn announcements(&self) -> u64 {
+        self.revocations.count()
+    }
+
+    /// Refresh the full snapshot or invalidate cached grants for the tenant.
     pub fn on_revocation(&self, tenant_id: &str) {
         self.revocations.announce(tenant_id);
+        if let Some(sync) = &self.snapshots {
+            sync.request_refresh();
+        }
     }
 
     async fn validate_with_control_plane(

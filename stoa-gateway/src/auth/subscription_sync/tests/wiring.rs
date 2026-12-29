@@ -22,7 +22,7 @@ fn regression_cab3221_snapshot_config_bounds() {
             c.subscription_snapshot_interval_secs,
             c.subscription_snapshot_grace_secs
         ),
-        (30, 900)
+        (5, 900)
     );
     c.validate().unwrap();
     macro_rules! invalid {

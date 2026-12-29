@@ -2,7 +2,7 @@
 //!
 //! An announcement makes the gateway ask the control plane again at once. When
 //! none arrives (no `kafka` feature, broker down), the validators still ask
-//! again after `subscription_cache_ttl_secs`.
+//! again after the cache TTL or on the next scheduled snapshot pull.
 
 use crate::state::AppState;
 use rdkafka::consumer::{Consumer, StreamConsumer};
@@ -55,7 +55,7 @@ pub fn start_revocation_consumer(state: &AppState) {
     let consumer = match consumer {
         Ok(consumer) => consumer,
         Err(error) => {
-            tracing::error!(%error, "Revocation consumer not started; the cache TTL applies");
+            tracing::error!(%error, "Revocation consumer not started; scheduled refresh or cache TTL applies");
             return;
         }
     };
@@ -71,7 +71,7 @@ pub fn start_revocation_consumer(state: &AppState) {
                         keys.on_revocation(&tenant);
                         tracing::info!(
                             tenant_id = %tenant,
-                            "Subscription revocation or suspension applied"
+                            "Subscription revocation or suspension received"
                         );
                     }
                 }

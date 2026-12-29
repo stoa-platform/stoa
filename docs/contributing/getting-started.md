@@ -105,11 +105,9 @@ git config commit.gpgsign true
 [CLA.md](../../CLA.md#configure-git-for-automatic-sign-off). The
 `Verify Signed Commits` job of
 [required-checks.yml](../../.github/workflows/required-checks.yml) inspects
-each commit's GitHub verification status. Unverified commits from bots fail;
-unverified human commits authored on or after 2026-04-25 produce a warning
-(a failure once `SIGNED_COMMITS_MODE` is `enforce`), and the project asks for
-GPG-signed commits. Matching your
-GitHub identity also keeps the DCO trailer consistent after the squash merge
+each commit's GitHub verification status and its DCO sign-off. A commit that
+GitHub does not show as Verified fails the check, so add your signing key to
+your GitHub account and use an email address of that account
 (see [CONTRIBUTING.md](../../CONTRIBUTING.md#the-dco-check-and-squash-merges)).
 
 ## 3. Start the components locally
@@ -222,8 +220,8 @@ git commit -s -S -m "feat(gateway): add rate limiting per tenant"
 - Allowed types and scopes, subject up to 72 characters, header up to 100:
   [commitlint.config.js](../../commitlint.config.js). The `commit-msg` hook
   rejects anything else.
-- The `Signed-off-by:` trailer is mandatory and verified during review; no CI
-  check enforces it since 2026-03-05
+- The `Signed-off-by:` trailer is mandatory. The `Verify Signed Commits` check
+  fails if a commit other than a merge has none
   ([CONTRIBUTING.md](../../CONTRIBUTING.md#the-dco-check-and-squash-merges)).
   Forgot it? `git commit --amend -s --no-edit` ([CLA.md](../../CLA.md#faq)).
 - Fixing a bug? Add a regression test or the `Regression Test Guard` fails: a
@@ -249,7 +247,7 @@ Required by the branch protection of `main` (read 2026-11-05):
 | Check | Defined in | What it does |
 |---|---|---|
 | `ci-gate` | [ci-gate.yml](../../.github/workflows/ci-gate.yml) | Runs the CI of each touched component (paths in [ci-gate-changes.sh](../../.github/scripts/ci-gate-changes.sh)) and [security-scan.yml](../../.github/workflows/security-scan.yml), then aggregates the results and enforces image pinning |
-| `License Compliance`, `SBOM Generation`, `Verify Signed Commits` | [required-checks.yml](../../.github/workflows/required-checks.yml) | Offline licence check, SBOM artefacts, commit verification (bots must be Verified) |
+| `License Compliance`, `SBOM Generation`, `Verify Signed Commits` | [required-checks.yml](../../.github/workflows/required-checks.yml) | Offline licence check, SBOM artefacts, commit verification (all commits must be Verified) and DCO sign-off |
 | `Regression Test Guard` | [regression-guard.yml](../../.github/workflows/regression-guard.yml) | Fix pull requests must add a regression test |
 | `purged-paths-guard` | [purged-paths-guard.yml](../../.github/workflows/purged-paths-guard.yml) | Blocks the return of paths removed from the repository |
 

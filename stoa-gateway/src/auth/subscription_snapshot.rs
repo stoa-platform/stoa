@@ -5,6 +5,8 @@
 //! state without network or disk access. Without a recent valid snapshot, no client is
 //! accepted.
 
+mod file;
+
 use super::{subscription::SubscriptionInfo, validation_cache::Deadline};
 use arc_swap::ArcSwapOption;
 use chrono::{DateTime, Utc};
@@ -13,7 +15,9 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::io::ErrorKind;
 use std::num::{NonZeroU32, NonZeroU64};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -22,6 +26,9 @@ use uuid::Uuid;
 /// The clocks of two hosts never agree exactly. A small lead of the control plane is
 /// accepted, and the grace period then starts at reception.
 const MAX_CLOCK_LEAD: Duration = Duration::from_secs(30);
+
+/// Largest accepted snapshot: about 90,000 subscriptions.
+pub const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 const PROFILES: [&str; 4] = [
     "oauth2_public",
@@ -45,6 +52,14 @@ pub enum SnapshotError {
     Expired,
     #[error("the snapshot has an inconsistent entry")]
     InvalidEntry,
+    #[error("the snapshot is too large")]
+    TooLarge,
+    #[error("the snapshot is used but could not be saved: {0}")]
+    NotSaved(ErrorKind),
+    #[error("the saved snapshot could not be read: {0}")]
+    NotRead(ErrorKind),
+    #[error("the saved snapshot is not a regular file private to its owner")]
+    UnsafeFile,
 }
 
 /// Why a client is not accepted.
@@ -110,6 +125,7 @@ struct State {
 pub struct SubscriptionSnapshotRegistry {
     gateway_id: Uuid,
     grace: Duration,
+    path: Option<PathBuf>,
     state: ArcSwapOption<State>,
     publication: Mutex<()>,
 }
@@ -120,13 +136,39 @@ impl SubscriptionSnapshotRegistry {
         Self {
             gateway_id,
             grace,
+            path: None,
             state: ArcSwapOption::empty(),
             publication: Mutex::new(()),
         }
     }
 
-    /// Check a snapshot and publish it. `false` means that it is not newer than the
-    /// current one, which keeps its age. After an error, the current one stays too.
+    /// Save each published snapshot to this file.
+    pub fn with_file(mut self, path: PathBuf) -> Self {
+        self.path = Some(path);
+        self
+    }
+
+    /// Load the saved snapshot, with its original age. `false` means that there is none.
+    /// This reads the disk: call it before the gateway serves requests.
+    pub fn restore(&self) -> Result<bool, SnapshotError> {
+        self.restore_at(Instant::now(), Utc::now())
+    }
+
+    fn restore_at(&self, instant: Instant, now: DateTime<Utc>) -> Result<bool, SnapshotError> {
+        let Some(path) = &self.path else {
+            return Ok(false);
+        };
+        match file::read(path)? {
+            None => Ok(false),
+            Some(body) => self.publish(self.check(&body, instant, now)?, || Ok(())),
+        }
+    }
+
+    /// Check a snapshot, publish it and save it. `false` means that it is not newer than
+    /// the current one, which keeps its age. After an error, the current one stays too,
+    /// except [`SnapshotError::NotSaved`]: the new one is used, but a restart would load
+    /// the last one that was saved.
+    /// This may write to the disk: do not call it from an async task.
     pub fn apply(&self, body: &[u8]) -> Result<bool, SnapshotError> {
         self.apply_at(body, Instant::now(), Utc::now())
     }
@@ -138,13 +180,28 @@ impl SubscriptionSnapshotRegistry {
         now: DateTime<Utc>,
     ) -> Result<bool, SnapshotError> {
         let next = self.check(body, instant, now)?;
+        self.publish(next, || match &self.path {
+            None => Ok(()),
+            Some(path) => {
+                file::write(path, body).map_err(|error| SnapshotError::NotSaved(error.kind()))
+            }
+        })
+    }
+
+    /// The lock covers the save, so that the file never goes back to an older generation.
+    fn publish(
+        &self,
+        next: State,
+        save: impl FnOnce() -> Result<(), SnapshotError>,
+    ) -> Result<bool, SnapshotError> {
         let _one_at_a_time = self.publication.lock();
         let current = self.state.load();
         if (current.as_ref()).is_some_and(|state| state.generation >= next.generation) {
             return Ok(false);
         }
+        // First in memory: a full disk must not delay a revocation.
         self.state.store(Some(Arc::new(next)));
-        Ok(true)
+        save().map(|()| true)
     }
 
     fn check(
@@ -153,6 +210,9 @@ impl SubscriptionSnapshotRegistry {
         instant: Instant,
         now: DateTime<Utc>,
     ) -> Result<State, SnapshotError> {
+        if body.len() > MAX_BYTES {
+            return Err(SnapshotError::TooLarge);
+        }
         let snapshot = parse(body)?;
         if snapshot.gateway_id != self.gateway_id {
             return Err(SnapshotError::WrongGateway);

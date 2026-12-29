@@ -1,6 +1,8 @@
 use super::*;
 use serde_json::json;
 
+mod file;
+
 const API: &str = "00000000-0000-0000-0000-0000000000a1";
 const CLIENT: &str = "client-é \"東京\"\n";
 const KEY: (&str, &str, &str) = ("acme", API, CLIENT);

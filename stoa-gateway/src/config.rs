@@ -801,6 +801,9 @@ pub struct Config {
     pub federation_cache_max_entries: u64,
 
     /// Configured upstream MCP servers for federation (CAB-1752)
+    ///
+    /// Not applied: no tool is registered from this list, use `ToolSet` resources.
+    /// `federation_enabled` still requires at least one entry.
     /// Env: STOA_FEDERATION_UPSTREAMS (JSON array)
     #[serde(default)]
     pub federation_upstreams: Vec<FederationUpstreamConfig>,

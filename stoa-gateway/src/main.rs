@@ -78,6 +78,7 @@ async fn serve(config: Config, http_addr: SocketAddr) -> GatewayResult {
         otel_active = stoa_gateway::telemetry::is_otel_active(),
         "Starting STOA Gateway"
     );
+    config.warn_unapplied_settings();
 
     // Force-initialize all Prometheus metrics so they appear on /metrics
     // even before any traffic arrives (fixes: only rate_limit_buckets visible)

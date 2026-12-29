@@ -42,6 +42,9 @@ changes are covered by the version sections below and by the per-component
 - Accessibility improvements across the Console and the Developer Portal, including form labels bound to their controls (#2870, #2895).
 
 ### Fixed
+- The gateway keeps trying to reach the upstream MCP server of a `ToolSet`, with a delay growing from 1 to 60 seconds. An upstream that was down when the gateway started used to leave the `ToolSet` without tools until it was edited. A slow upstream no longer delays the other `ToolSet` resources, and updating or deleting a `ToolSet` removes exactly the tools it had registered.
+- The gateway warns at startup that `STOA_FEDERATION_UPSTREAMS` is not applied, and `GET /admin/federation/upstreams` returns `"applied": false`. No tool was ever registered from this setting: use `ToolSet` resources.
+- The `stoa-platform` chart ships the `GuardrailPolicy` CRD and lets the gateway read these policies. Helm does not add CRDs on upgrade: apply `charts/stoa-platform/crds/guardrailpolicies.gostoa.dev.yaml` first.
 - The Keycloak account console uses the STOA theme. Keycloak used to ignore it and show its default theme, because the theme extended `keycloak.v2`, which Keycloak 26 does not include.
 - The Keycloak pages no longer request fonts from Google.
 - "Try another way" and the registration of security keys work on the STOA login pages.

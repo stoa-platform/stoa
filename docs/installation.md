@@ -16,7 +16,7 @@ and [default values](../charts/stoa-platform/values.yaml):
 | Internal Secret and API configuration ConfigMaps | Created by the chart; configuration alone does not deploy the API |
 | ServiceMonitor objects | Enabled by default for the Rust gateway, legacy MCP gateway and Control Plane API; require an existing Prometheus Operator |
 | OpenAPI sync CronJob and post-install/upgrade Job | Enabled by default; require an existing Control Plane API, webMethods gateway and credentials |
-| Five CRDs in `crds/` | Tool, ToolSet, Skill, GatewayInstance and GatewayBinding definitions; Helm installs missing CRDs on initial installation |
+| Six CRDs in `crds/` | Tool, ToolSet, Skill, GuardrailPolicy, GatewayInstance and GatewayBinding definitions; Helm installs missing CRDs on initial installation |
 | Optional resources | Ingress, watcher RBAC, ExternalSecret, HPA/PDB, sidecar, bootstrap Jobs and other integration resources depend on their values |
 
 ### Not Yet Provided by the Chart

@@ -112,6 +112,25 @@ to an existing Secret containing the non-empty JSON upstream array consumed by
 `timeout_secs`, and optional `auth_token`. Tokens must only come from that Secret;
 never put token values in Helm values. This chart does not create the Secret.
 
+**The upstream list is not applied.** The gateway validates it and shows it at
+`GET /admin/federation/upstreams` with `"applied": false`, but registers no tool
+from it and logs a warning at startup. It is still mandatory when
+`federation.enabled` is `true`, which controls sub-account tool allowlists. To
+expose the tools of an upstream MCP server, set `stoaGateway.k8s.enabled: true`
+and create a [`ToolSet`](examples/toolset-upstream.yaml) in the tenant namespace.
+`upstream.auth.secretRef` names a Secret in that namespace; this chart does not
+grant the `stoa-gateway` service account `get` on it, so add a Role and
+RoleBinding for that Secret.
+
+### ToolSet synchronization
+
+The gateway connects to each `ToolSet` upstream in the background. While the
+upstream is unavailable, it tries again after 1 second, then doubles the delay up
+to 60 seconds, until it succeeds or the `ToolSet` is updated or deleted. The tools
+of the last successful synchronization stay available meanwhile. An invalid URL
+and HTTP 4xx answers are not retried until the `ToolSet` is updated, except 403,
+404, 408, 421, 425, 429, and 401 when `upstream.auth` is set.
+
 `apiProxy.backends` maps lowercase backend identifiers to gateway snake_case
 fields, rendered as `STOA_API_PROXY__BACKENDS__<NAME>__<FIELD>`:
 
@@ -228,6 +247,7 @@ Custom Resource Definitions in `crds/` (applied separately, not managed by Helm 
 | `toolsets.gostoa.dev` | gostoa.dev/v1alpha1 | Tool groupings |
 | `gatewayinstances.gostoa.dev` | gostoa.dev/v1alpha1 | Gateway instance registration |
 | `skills.gostoa.dev` | gostoa.dev/v1alpha1 | MCP Skill definitions |
+| `guardrailpolicies.gostoa.dev` | gostoa.dev/v1alpha1 | Guardrail overrides of a tenant, one per namespace |
 | `gatewaybindings.gostoa.dev` | gostoa.dev/v1alpha1 | Gateway-to-tool bindings |
 
 ## Architecture

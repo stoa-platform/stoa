@@ -29,6 +29,7 @@ expression: "Config::default()"
   "gateway_external_url": "http://localhost:8080",
   "control_plane_url": null,
   "standalone": false,
+  "contract_require_precondition": true,
   "contract_state_path": null,
   "control_plane_api_key": null,
   "audit_spool_dir": "/var/lib/stoa-gateway/audit-spool",

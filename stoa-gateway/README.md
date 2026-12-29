@@ -246,3 +246,11 @@ Before rollout, provision the Control Plane signing key and key identifier,
 mount the corresponding gateway trust file, and configure startup policy tenants.
 The signing endpoint and an initial signed policy must be available to the gateway.
 Without those inputs the gateway deliberately remains unready and denies calls.
+
+### Contract write preconditions
+
+`STOA_CONTRACT_REQUIRE_PRECONDITION` defaults to true. A replacement or deletion without
+`If-Match` or `If-None-Match` returns 428. Read the current ETag and send it with
+`If-Match`. Use `If-None-Match: *` for creation or to target an unserved quarantined
+entry. Setting the flag to false temporarily accepts unconditional writes, which can
+overwrite concurrent changes. Explicit conditions still apply and can return 412.

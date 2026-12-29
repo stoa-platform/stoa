@@ -102,7 +102,15 @@ fn lists_etag(headers: &HeaderMap, header: HeaderName, current: Option<&str>) ->
 
 /// Refuse a write whose preconditions (RFC 9110, section 13) do not hold for `current`, the
 /// entity tag of the served contract. Callers hold the `bindings` lock until they have written.
-fn refuse_stale_write(headers: &HeaderMap, current: Option<&str>) -> Option<Response> {
+fn refuse_stale_write(
+    headers: &HeaderMap,
+    current: Option<&str>,
+    required: bool,
+) -> Option<Response> {
+    if required && !headers.contains_key(IF_MATCH) && !headers.contains_key(IF_NONE_MATCH) {
+        let body = serde_json::json!({"status":"error","message":"Supply If-Match or If-None-Match before replacing or deleting a contract"});
+        return Some((StatusCode::PRECONDITION_REQUIRED, Json(body)).into_response());
+    }
     let changed = headers.contains_key(IF_MATCH) && !lists_etag(headers, IF_MATCH, current);
     if !changed && !lists_etag(headers, IF_NONE_MATCH, current) {
         return None;
@@ -125,6 +133,7 @@ pub async fn upsert_contract(
             state.contract_registry,
             &binders,
             state.config.llm_enabled,
+            state.config.contract_require_precondition,
             &headers,
             contract,
         )
@@ -251,6 +260,7 @@ pub(crate) async fn perform_upsert(
     registry: Arc<ContractRegistry>,
     binders: &dyn ContractBinders,
     llm_enabled: bool,
+    strict: bool,
     headers: &HeaderMap,
     mut contract: UacContractSpec,
 ) -> Response {
@@ -265,7 +275,9 @@ pub(crate) async fn perform_upsert(
     let llm_capabilities = expand_contract(&mut contract, llm_enabled);
     let key = contract.canonical_key();
     let _mutation = registry.bindings.write().await;
-    if let Some(refusal) = refuse_stale_write(headers, registry.etag(&key).as_deref()) {
+    let current = registry.etag(&key);
+    let replacing = current.is_some() || registry.quarantined.read().contains_key(&key);
+    if let Some(refusal) = refuse_stale_write(headers, current.as_deref(), strict && replacing) {
         return refusal;
     }
     let previous = registry.get(&key);
@@ -385,7 +397,14 @@ pub async fn delete_contract(
 ) -> Response {
     tokio::spawn(async move {
         let binders = RealBinders::from_state(&state);
-        perform_delete(state.contract_registry, &binders, &headers, key).await
+        perform_delete(
+            state.contract_registry,
+            &binders,
+            state.config.contract_require_precondition,
+            &headers,
+            key,
+        )
+        .await
     })
     .await
     .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
@@ -395,6 +414,7 @@ pub async fn delete_contract(
 pub(crate) async fn perform_delete(
     registry: Arc<ContractRegistry>,
     binders: &dyn ContractBinders,
+    strict: bool,
     headers: &HeaderMap,
     key: String,
 ) -> Response {
@@ -406,7 +426,7 @@ pub(crate) async fn perform_delete(
         Some(c) => c,
         None if registry.quarantined.read().contains_key(&key) => {
             // Nothing is served, so there is no entity tag to match.
-            if let Some(refusal) = refuse_stale_write(headers, None) {
+            if let Some(refusal) = refuse_stale_write(headers, None, strict) {
                 return refusal;
             }
             if let Err(error) = registry.persist_change(&key, None).await {
@@ -417,7 +437,7 @@ pub(crate) async fn perform_delete(
         }
         None => return (StatusCode::NOT_FOUND, "Contract not found").into_response(),
     };
-    if let Some(refusal) = refuse_stale_write(headers, registry.etag(&key).as_deref()) {
+    if let Some(refusal) = refuse_stale_write(headers, registry.etag(&key).as_deref(), strict) {
         return refusal;
     }
 

@@ -75,16 +75,20 @@ CONTRACT_PAYLOAD=$(cat <<EOF
 EOF
 )
 
-status=$(curl -s -o /dev/null -w '%{http_code}' \
+created=$(curl -D - -s -o /dev/null -w '%{http_code}' \
   -X POST \
+  -H "If-None-Match: *" \
   -H "Content-Type: application/json" \
   $(auth_header) \
   -d "$CONTRACT_PAYLOAD" \
   "$GATEWAY_URL/admin/contracts")
-if [ "$status" = "200" ] || [ "$status" = "201" ]; then
+status=$(printf '%s' "$created" | tail -n 1)
+etag=$(printf '%s' "$created" | awk 'tolower($1) == "etag:" {sub(/\r$/, "", $2); print $2}')
+if [ "$status" = "201" ] && [ -n "$etag" ]; then
   pass "POST /admin/contracts → $status"
 else
-  fail "POST /admin/contracts" "status=$status"
+  fail "POST /admin/contracts" "expected 201 with ETag, got $status"
+  exit 1
 fi
 
 # --- Scenario 3: List contracts and verify ours exists ---
@@ -127,6 +131,7 @@ fi
 
 status=$(curl -s -o /dev/null -w '%{http_code}' \
   -X DELETE \
+  -H "If-Match: $etag" \
   $(auth_header) \
   "$GATEWAY_URL/admin/contracts/$CONTRACT_KEY")
 if [ "$status" = "200" ] || [ "$status" = "204" ]; then

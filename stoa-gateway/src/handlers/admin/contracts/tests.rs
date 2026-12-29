@@ -11,6 +11,15 @@ use crate::handlers::admin::test_helpers::{
 };
 use crate::state::AppState;
 
+fn existing(
+    mut request: axum::http::Request<axum::body::Body>,
+) -> axum::http::Request<axum::body::Body> {
+    request
+        .headers_mut()
+        .insert("if-match", "*".parse().unwrap());
+    request
+}
+
 fn sample_contract_json() -> serde_json::Value {
     serde_json::json!({
         "name": "payment-api",
@@ -59,7 +68,11 @@ async fn test_contract_upsert_update() {
 
     // Update (same name+tenant = update)
     let response = app
-        .oneshot(auth_json_req("POST", "/contracts", sample_contract_json()))
+        .oneshot(existing(auth_json_req(
+            "POST",
+            "/contracts",
+            sample_contract_json(),
+        )))
         .await
         .unwrap();
 
@@ -137,7 +150,7 @@ async fn test_contract_delete() {
     // Delete
     let response = app
         .clone()
-        .oneshot(auth_req("DELETE", "/contracts/acme:payment-api"))
+        .oneshot(existing(auth_req("DELETE", "/contracts/acme:payment-api")))
         .await
         .unwrap();
 
@@ -424,7 +437,7 @@ async fn test_contract_delete_cascades_routes() {
 
     // Delete contract → cascades route removal
     let response = app
-        .oneshot(auth_req("DELETE", "/contracts/acme:payment-api"))
+        .oneshot(existing(auth_req("DELETE", "/contracts/acme:payment-api")))
         .await
         .unwrap();
 
@@ -474,7 +487,7 @@ async fn test_contract_re_upsert_replaces_routes() {
     });
 
     let response = app
-        .oneshot(auth_json_req("POST", "/contracts", two_endpoints))
+        .oneshot(existing(auth_json_req("POST", "/contracts", two_endpoints)))
         .await
         .unwrap();
 
@@ -604,7 +617,7 @@ async fn test_contract_delete_cascades_tools() {
 
     // Delete contract → cascades tool removal
     let response = app
-        .oneshot(auth_req("DELETE", "/contracts/acme:payment-api"))
+        .oneshot(existing(auth_req("DELETE", "/contracts/acme:payment-api")))
         .await
         .unwrap();
 
@@ -658,7 +671,7 @@ mod transactional {
         contract: UacContractSpec,
     ) -> Response {
         let none = HeaderMap::new();
-        contracts::perform_upsert(registry, binders, llm_enabled, &none, contract).await
+        contracts::perform_upsert(registry, binders, llm_enabled, false, &none, contract).await
     }
 
     /// Delete without preconditions.
@@ -667,7 +680,7 @@ mod transactional {
         binders: &dyn ContractBinders,
         key: String,
     ) -> Response {
-        contracts::perform_delete(registry, binders, &HeaderMap::new(), key).await
+        contracts::perform_delete(registry, binders, false, &HeaderMap::new(), key).await
     }
 
     /// Mock binder with per-method outcomes; remembers calls for assertions.
@@ -1058,7 +1071,7 @@ mod transactional {
         let binders = super::super::RealBinders::from_state(&state);
         let any = HeaderMap::from_iter([(IF_MATCH, "*".parse().unwrap())]);
         let key = "tenant-a:catalog".to_string();
-        let refused = contracts::perform_delete(registry.clone(), &binders, &any, key).await;
+        let refused = contracts::perform_delete(registry.clone(), &binders, true, &any, key).await;
         assert_eq!(refused.status(), StatusCode::PRECONDITION_FAILED);
         // An operator can still delete a quarantined contract.
         let response = perform_delete(registry.clone(), &binders, "tenant-a:catalog".into()).await;
@@ -1589,3 +1602,5 @@ mod transactional {
         );
     }
 }
+
+mod strict;

@@ -381,6 +381,7 @@ impl Default for Config {
             gateway_external_url: default_gateway_external_url(),
             control_plane_url: None,
             standalone: false,
+            contract_require_precondition: true,
             contract_state_path: None,
             control_plane_api_key: None,
             decisions_dir: None,

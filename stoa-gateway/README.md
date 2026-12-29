@@ -222,6 +222,23 @@ the per-minute user quota also set `X-RateLimit-Limit`, `X-RateLimit-Remaining` 
 and code, without `Retry-After`. A batch stays HTTP `200` and a WebSocket has no status:
 read `error.code` and `error.data.retry_after_secs` of each response.
 
+### LLM provider concurrency
+
+**Upgrade impact.** With the LLM router enabled, the default `max_concurrent` limit
+of 50 takes effect immediately on upgrade. If a gateway already sends more than
+50 concurrent calls to the same provider, excess calls will receive HTTP 429.
+Set `max_concurrent: 0` for unlimited concurrency or `enabled: false` to disable
+the provider.
+
+Each enabled provider entry has its own limit per gateway process. Subscription
+mappings to the same backend share capacity. Static requests use the first enabled entry of
+the same provider type matching the configured base URL, allowing a trailing
+`/v1` on the provider. Unregistered static endpoints retain their previous behavior.
+
+Saturation returns 429 with `Retry-After: 1` before token reservation and dispatch.
+A buffered response releases the slot after the upstream body is read. An SSE
+response holds it through forwarding and delivery, including buffered events.
+
 ### Decision journal
 
 `STOA_DECISIONS_DIR` enables an append-only JSON Lines journal with one record per
@@ -329,20 +346,3 @@ to prevent permission changes on restart. After restoring the control plane data
 advance `subscription_snapshot_generation_seq` beyond every generation already published.
 A failed save increments the sync failure counter. Memory keeps the new generation,
 but a restart can only recover the last saved copy within its original grace period.
-
-### LLM provider concurrency
-
-**Upgrade impact.** With the LLM router enabled, the default `max_concurrent` limit
-of 50 takes effect immediately on upgrade. If a gateway already sends more than
-50 concurrent calls to the same provider, excess calls will receive HTTP 429.
-Set `max_concurrent: 0` for unlimited concurrency or `enabled: false` to disable
-the provider.
-
-Each enabled provider entry has its own limit per gateway process. Subscription
-mappings to the same backend share capacity. Static requests use the first enabled entry of
-the same provider type matching the configured base URL, allowing a trailing
-`/v1` on the provider. Unregistered static endpoints retain their previous behavior.
-
-Saturation returns 429 with `Retry-After: 1` before token reservation and dispatch.
-A buffered response releases the slot after the upstream body is read. An SSE
-response holds it through forwarding and delivery, including buffered events.

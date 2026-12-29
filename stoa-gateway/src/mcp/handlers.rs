@@ -1793,7 +1793,7 @@ async fn mcp_tools_call_inner(
     }
 
     let tool_cb_key = tool.circuit_breaker_key(&ctx);
-    let tool_cb_upstream = metrics::circuit_breaker_tool_upstream(&request.name);
+    let tool_cb_upstream = metrics::circuit_breaker_tool_upstream(tool.name());
     let tool_cb = state
         .circuit_breakers
         .get_or_create_with_metrics_upstream(&tool_cb_key, tool_cb_upstream);

@@ -163,7 +163,11 @@ pub async fn execute_or_direct(
             continue;
         }
 
-        let breaker = circuit_breakers.get_or_create(&fallback_tool.circuit_breaker_key(ctx));
+        // The key may embed a tenant. Export the same label as the primary call path.
+        let breaker = circuit_breakers.get_or_create_with_metrics_upstream(
+            &fallback_tool.circuit_breaker_key(ctx),
+            metrics::circuit_breaker_tool_upstream(fallback_tool.name()),
+        );
         if !breaker.allow_request() {
             warn!(
                 fallback = %fallback_name,
@@ -646,5 +650,81 @@ mod tests {
         .await;
 
         assert_primary_error(result);
+    }
+
+    #[tokio::test]
+    async fn regression_fallback_created_circuit_does_not_export_tenant() {
+        const TENANT: &str = "fallback-label-secret-tenant";
+        let mut ctx = test_ctx();
+        ctx.tenant_id = TENANT.into();
+        let gate = caller(&ctx, &ALLOW_ALL);
+
+        // (tool name, owner, unchanged registry key, exported label)
+        let cases = [
+            (
+                format!("{TENANT}:billing:fallback_label_generated"),
+                Some(TENANT),
+                format!("tool:{TENANT}:billing:fallback_label_generated"),
+                "fallback_label_generated",
+            ),
+            (
+                format!("uac:{TENANT}:billing:fallback_label_uac"),
+                Some(TENANT),
+                format!("tool:uac:{TENANT}:billing:fallback_label_uac"),
+                "fallback_label_uac",
+            ),
+            (
+                "fallback_label_shared".to_string(),
+                None,
+                format!("tool:fallback_label_shared:{TENANT}"),
+                "fallback_label_shared",
+            ),
+        ];
+
+        for (name, owner, key, label) in cases {
+            let chains = json!({"fallback_label_primary": [&name]}).to_string();
+            let chain = FallbackChain::new(true, Some(&chains), 5000);
+            let cb = Arc::new(CircuitBreakerRegistry::new(CircuitBreakerConfig {
+                failure_threshold: 1,
+                ..Default::default()
+            }));
+            let registry = Arc::new(ToolRegistry::new());
+            registry.register(success_tool(&name, owner));
+
+            // The primary never touched this circuit: the fallback path creates it.
+            assert!(cb.get(&key).is_none());
+            let result = execute_or_direct(
+                &chain,
+                &cb,
+                &registry,
+                "fallback_label_primary",
+                json!({}),
+                &gate,
+                Err(ToolError::ExecutionFailed("primary failed".into())),
+            )
+            .await;
+            assert!(result.is_ok());
+
+            // Trip it so that both the gauge and the transition counter are exported.
+            cb.get(&key)
+                .expect("registry key must not change")
+                .record_failure();
+
+            let rendered = prometheus::TextEncoder::new()
+                .encode_to_string(&prometheus::gather())
+                .expect("encode Prometheus metrics");
+            assert!(
+                !rendered.contains(TENANT),
+                "tenant leaked into /metrics through `{key}`"
+            );
+            for series in [
+                format!("stoa_circuit_breaker_state{{upstream=\"{label}\"}} 1"),
+                format!(
+                    "stoa_circuit_breaker_transitions_total{{from=\"closed\",to=\"open\",upstream=\"{label}\"}} 1"
+                ),
+            ] {
+                assert!(rendered.contains(&series), "missing `{series}`");
+            }
+        }
     }
 }

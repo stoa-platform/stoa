@@ -1078,8 +1078,8 @@ mod tests {
 
         // Direct record_failure must materialize Open -> HalfOpen BEFORE updating last_failure_time,
         // then immediately transition HalfOpen -> Open.
+        // Assert on the exported series only: state() would re-check the short reset_timeout.
         cb.record_failure();
-        assert_eq!(cb.state(), CircuitState::Open);
         assert_eq!(transition_count(name, "open", "half_open"), 1);
         assert_eq!(transition_count(name, "half_open", "open"), 1);
         assert_eq!(gauge_value(name), 1.0);
@@ -1377,21 +1377,21 @@ mod tests {
     #[test]
     fn test_circuit_breaker_metrics_sanitize_raw_url_and_tenant_id() {
         let url_cb = CircuitBreaker::new(
-            "https://secret-tenant.internal.example.com:8443/v1/orders?token=leaked",
+            "https://cb-sanitize-host.internal.example.com:8443/v1/orders?token=cb-sanitize-leaked",
             CircuitBreakerConfig {
                 failure_threshold: 1,
                 ..Default::default()
             },
         );
         let tenant_cb = CircuitBreaker::new(
-            "tenant-acme:550e8400-e29b-41d4-a716-446655440000:billing-api",
+            "tenant-cb-sanitize-a:c5a1712e-0b7d-4c1e-9d53-7a4e0f6b2d18:cb-sanitize-billing-api",
             CircuitBreakerConfig {
                 failure_threshold: 1,
                 ..Default::default()
             },
         );
         let uuid_only_cb = CircuitBreaker::new(
-            "tenant-beta/550e8400-e29b-41d4-a716-446655440000",
+            "tenant-cb-sanitize-b/c5a1712e-0b7d-4c1e-9d53-7a4e0f6b2d18",
             CircuitBreakerConfig {
                 failure_threshold: 1,
                 ..Default::default()
@@ -1407,12 +1407,11 @@ mod tests {
             .expect("encode Prometheus metrics");
 
         for forbidden in [
-            "secret-tenant",
-            "internal.example.com",
-            "token=leaked",
-            "tenant-acme",
-            "tenant-beta",
-            "550e8400-e29b-41d4-a716-446655440000",
+            "cb-sanitize-host",
+            "token=cb-sanitize-leaked",
+            "tenant-cb-sanitize-a",
+            "tenant-cb-sanitize-b",
+            "c5a1712e-0b7d-4c1e-9d53-7a4e0f6b2d18",
         ] {
             assert!(
                 !rendered.contains(forbidden),
@@ -1425,7 +1424,7 @@ mod tests {
             "expected sanitized url_upstream label in /metrics"
         );
         assert!(
-            rendered.contains("upstream=\"billing-api\""),
+            rendered.contains("upstream=\"cb-sanitize-billing-api\""),
             "expected sanitized service segment label in /metrics"
         );
         assert!(
@@ -1436,15 +1435,18 @@ mod tests {
 
     #[test]
     fn test_circuit_breaker_shared_bucket_gauge_does_not_hide_open_circuit() {
+        // Different namespaces, same sanitized label. The bucket is process-global, so its
+        // name must stay unique to this test.
+        let shared_label = "shared-bucket-open-test";
         let cb_a = CircuitBreaker::new(
-            "https://shared-bucket-a.internal.example.com/v1",
+            "shared-bucket-ns-a:shared-bucket-open-test",
             CircuitBreakerConfig {
                 failure_threshold: 1,
                 ..Default::default()
             },
         );
         let cb_b = CircuitBreaker::new(
-            "https://shared-bucket-b.internal.example.com/v2",
+            "shared-bucket-ns-b/shared-bucket-open-test",
             CircuitBreakerConfig {
                 failure_threshold: 1,
                 ..Default::default()
@@ -1453,27 +1455,15 @@ mod tests {
 
         cb_a.record_failure();
         cb_b.record_failure();
-        assert_eq!(
-            metrics::circuit_breaker_state_gauge("https://shared-bucket-a.internal.example.com/v1")
-                .get(),
-            1.0
-        );
+        assert_eq!(gauge_value(shared_label), 1.0);
 
-        // Closing one circuit in the shared `url_upstream` bucket must not hide the still-open sibling.
+        // Closing one circuit in the shared bucket must not hide the still-open sibling.
         cb_b.reset();
-        assert_eq!(
-            metrics::circuit_breaker_state_gauge("https://shared-bucket-a.internal.example.com/v1")
-                .get(),
-            1.0
-        );
+        assert_eq!(gauge_value(shared_label), 1.0);
 
         // Once every circuit in the shared bucket is closed, the aggregated gauge returns to 0.
         cb_a.reset();
-        assert_eq!(
-            metrics::circuit_breaker_state_gauge("https://shared-bucket-a.internal.example.com/v1")
-                .get(),
-            0.0
-        );
+        assert_eq!(gauge_value(shared_label), 0.0);
     }
 
     #[test]
@@ -1615,19 +1605,19 @@ mod tests {
 
         let cases = [
             (
-                "tool:acme:billing:create_invoice",
-                "acme:billing:create_invoice",
-                "create_invoice",
+                "tool:cb-label-tenant:billing:cb_label_create_invoice",
+                "cb-label-tenant:billing:cb_label_create_invoice",
+                "cb_label_create_invoice",
             ),
             (
-                "tool:uac:acme:payments:list_payments",
-                "uac:acme:payments:list_payments",
-                "list_payments",
+                "tool:uac:cb-label-tenant:payments:cb_label_list_payments",
+                "uac:cb-label-tenant:payments:cb_label_list_payments",
+                "cb_label_list_payments",
             ),
             (
-                "tool:demo:bank:get-customer-by-number:secret-caller-tenant",
-                "demo:bank:get-customer-by-number",
-                "get-customer-by-number",
+                "tool:demo:bank:cb-label-get-customer:secret-caller-tenant",
+                "demo:bank:cb-label-get-customer",
+                "cb-label-get-customer",
             ),
         ];
 
@@ -1646,7 +1636,7 @@ mod tests {
             .expect("encode Prometheus metrics");
 
         for forbidden in [
-            "upstream=\"acme\"",
+            "upstream=\"cb-label-tenant\"",
             "upstream=\"uac\"",
             "secret-caller-tenant",
         ] {

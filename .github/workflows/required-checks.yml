@@ -69,7 +69,9 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Self-test signed-commits checker
-        run: python3 .github/scripts/check-signed-commits.py --self-test
+        run: |
+          python3 .github/scripts/check-signed-commits.py --self-test
+          python3 .github/scripts/tests/test_signed_commits.py
 
       - name: Verify commit signatures
         shell: bash
@@ -79,28 +81,6 @@ jobs:
           SIGNED_COMMITS_MODE: ${{ vars.SIGNED_COMMITS_MODE || 'warn' }}
         run: |
           set -u
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            BASE_SHA="${{ github.event.pull_request.base.sha }}"
-            HEAD_SHA="${{ github.event.pull_request.head.sha }}"
-            if git cat-file -e "$BASE_SHA" 2>/dev/null && git cat-file -e "$HEAD_SHA" 2>/dev/null; then
-              mapfile -t COMMITS < <(git log --format='%H' "${BASE_SHA}..${HEAD_SHA}")
-            else
-              echo "::warning::Could not resolve PR commit range, falling back to last 10 commits"
-              mapfile -t COMMITS < <(git log --format='%H' -10)
-            fi
-          else
-            mapfile -t COMMITS < <(git log --format='%H' -10)
-          fi
-
-          if [ "${#COMMITS[@]}" -eq 0 ]; then
-            {
-              echo "## Commit Signature Verification"
-              echo ""
-              echo "_No commits in range._"
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
           # Fail-closed: grandfathering is opt-in and only for push events.
           GRANDFATHER_ARGS=()
           if [ "$EVENT_NAME" = "push" ]; then
@@ -110,7 +90,7 @@ jobs:
           python3 .github/scripts/check-signed-commits.py \
             --summary-file "$GITHUB_STEP_SUMMARY" \
             "${GRANDFATHER_ARGS[@]}" \
-            "${COMMITS[@]}"
+            --event "$EVENT_NAME"
 
   # ==========================================================================
   # 2. License Compliance — offline after checkout

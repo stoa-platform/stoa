@@ -557,11 +557,14 @@ async def deprovision_on_revocation(
     subscription: Subscription,
     auth_token: str | None,
     correlation_id: str,
+    adapter: GatewayAdapterInterface | None = None,
 ) -> None:
     """Remove a gateway application when a subscription is revoked.
 
     Uses its own DB session to avoid idle-in-transaction locks
     when called via asyncio.create_task().
+
+    Pass the adapter if the API has no synced deployment left to find it with.
     """
     if not subscription.gateway_app_id:
         return
@@ -579,13 +582,13 @@ async def deprovision_on_revocation(
                 sub = await repo.get_by_id(subscription.id)
                 if sub is None:
                     return
-                await _deprovision_with_session(own_db, sub, auth_token, correlation_id)
+                await _deprovision_with_session(own_db, sub, auth_token, correlation_id, adapter)
                 await own_db.commit()
                 return
         except Exception as e:
             logger.warning("Own DB session failed for deprovision (%s), using shared", e)
 
-    await _deprovision_with_session(db, subscription, auth_token, correlation_id)
+    await _deprovision_with_session(db, subscription, auth_token, correlation_id, adapter)
 
 
 async def _mark_deprovisioned(db: AsyncSession, subscription: Subscription) -> None:
@@ -599,6 +602,7 @@ async def _deprovision_with_session(
     subscription: Subscription,
     auth_token: str | None,
     correlation_id: str,
+    adapter: GatewayAdapterInterface | None = None,
 ) -> None:
     """Internal deprovisioning logic with a given DB session."""
     if uses_demo_route(subscription):
@@ -608,10 +612,11 @@ async def _deprovision_with_session(
     subscription.provisioning_status = ProvisioningStatus.DEPROVISIONING
     await db.commit()
 
-    try:
-        adapter = await _resolve_adapter(db, subscription.api_id, subscription.tenant_id)
-    except CredentialResolutionError:
-        adapter = None
+    if adapter is None:
+        try:
+            adapter = await _resolve_adapter(db, subscription.api_id, subscription.tenant_id)
+        except CredentialResolutionError:
+            adapter = None
     if adapter is None:
         subscription.provisioning_status = ProvisioningStatus.DEPROVISIONING_FAILED
         subscription.provisioning_error = "Deprovision failed: no gateway adapter resolved for existing gateway_app_id"

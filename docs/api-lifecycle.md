@@ -342,6 +342,24 @@ Successful response shape:
 }
 ```
 
+## Delete an API
+
+`DELETE /v1/tenants/{tenant_id}/apis/{api_id}` deletes the API with everything
+that depends on it, lifecycle-managed or not. In one transaction, it:
+
+- marks the catalog row as deleted;
+- takes the API off every gateway. A deployment stays in `deleting` when its
+  gateway still has to remove the route, and the row goes away once the gateway
+  confirms it. Otherwise, the row is deleted at once;
+- revokes the `pending`, `active` and `suspended` subscriptions, with the reason
+  `API deleted`.
+
+If one of these steps fails, nothing changes. After the commit, the control plane
+sends the same notifications as when a subscription is revoked, and removes the
+gateway applications. The STOA gateway stops serving the API at its next poll of
+the route table. The webMethods agent learns about a removal only over SSE: in
+`legacy` deploy mode it keeps the route.
+
 ## Legacy Deployment Hardening
 
 The lifecycle path is the only write path for lifecycle-managed APIs. A catalog
@@ -355,8 +373,9 @@ APIs:
   `Deployment` rows.
 - `GatewayDeploymentService.deploy_api()` refuses direct/admin deploys and does
   not reset an unchanged existing `GatewayDeployment` to `pending`.
-- `GatewayDeploymentService.undeploy()` and `force_sync()` refuse lifecycle
-  deployments.
+- `DELETE /v1/admin/deployments/{id}` and `POST /v1/admin/deployments/{id}/sync`
+  return `409` for a deployment of a live lifecycle API and name the endpoint to
+  use instead. A deployment that a deleted API left behind can still be removed.
 - `DeploymentOrchestrationService.deploy_api_to_env()` refuses lifecycle APIs,
   and promotion auto-deploy skips lifecycle-managed APIs.
 

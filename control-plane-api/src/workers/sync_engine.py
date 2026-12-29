@@ -386,7 +386,9 @@ class SyncEngine:
                     if not any(s.get("name") == skip_name for s in tracker.to_list()):
                         tracker.skip(skip_name, reason="previous step failed")
 
-                deployment.sync_status = DeploymentSyncStatus.ERROR
+                # ERROR would make the next run publish again an API that is being removed.
+                if deployment.sync_status != DeploymentSyncStatus.DELETING:
+                    deployment.sync_status = DeploymentSyncStatus.ERROR
                 deployment.sync_error = tracker.first_error() or str(e)[:500]
                 deployment.sync_steps = tracker.to_list()
                 deployment.sync_attempts += 1

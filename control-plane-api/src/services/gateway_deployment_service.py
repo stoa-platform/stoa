@@ -31,10 +31,15 @@ from src.services.sync_step_tracker import SyncStepTracker
 logger = logging.getLogger(__name__)
 
 LIFECYCLE_DEPLOYMENT_ENDPOINT = "POST /v1/tenants/{tenant_id}/apis/{api_id}/lifecycle/deployments"
+API_DELETION_ENDPOINT = "DELETE /v1/tenants/{tenant_id}/apis/{api_id}"
 
 
 class EnvoyPrefixConflict(ValueError):
     """Another tenant owns an overlapping route on this gateway."""
+
+
+class LifecycleManagedDeploymentError(ValueError):
+    """The deployment exists, but only an operation on its API may change it."""
 
 
 def _envoy_segment(value: str) -> str:
@@ -351,44 +356,69 @@ class GatewayDeploymentService:
         return deployments
 
     async def undeploy(self, deployment_id: UUID) -> None:
-        """Undeploy an API from a gateway.
+        """Undeploy an API from a gateway."""
+        deployment = await self.deploy_repo.get_by_id(deployment_id)
+        if not deployment:
+            raise ValueError("Deployment not found")
+        await self._raise_if_lifecycle_managed_deployment(deployment, removal=True)
+
+        if await self._remove(deployment) and settings.is_sync_engine_enabled:
+            await self._emit_sync_request(deployment)
+
+    async def undeploy_deleted_api(self, api_catalog_id: UUID) -> list[GatewayDeployment]:
+        """Take an API that is being deleted off every gateway, lifecycle-managed or not.
+
+        Once the deletion is committed, the caller passes the result to request_sync().
+        """
+        deployments = await self.deploy_repo.list_by_api(api_catalog_id)
+        # Always lock the gateways in the same order.
+        deployments.sort(key=lambda deployment: str(deployment.gateway_instance_id))
+        return [
+            deployment
+            for deployment in deployments
+            if deployment.sync_status != DeploymentSyncStatus.DELETING and await self._remove(deployment)
+        ]
+
+    async def request_sync(self, deployments: list[GatewayDeployment], tenant_id: str) -> None:
+        """Ask the sync engine to handle committed deployments now."""
+        if settings.is_sync_engine_enabled:
+            await self._emit_sync_requests(deployments, tenant_id)
+
+    async def _remove(self, deployment: GatewayDeployment) -> bool:
+        """Remove a deployment. Return True if its gateway must still remove the route.
 
         Keep a deletion tombstone for Envoy, SSE, previously synced resources and Kong
         behind an agent: that agent acknowledges a route without any resource ID, so
         only the tombstone tells it to remove the route.
         """
-        deployment = await self.deploy_repo.get_by_id(deployment_id)
-        if not deployment:
-            raise ValueError("Deployment not found")
-        await self._raise_if_lifecycle_managed_deployment(deployment)
-
         envoy = await self._envoy_for_retry(deployment)
-        if (
+        if not (
             envoy
             or deployment.gateway_resource_id
             or settings.is_sse_enabled
             or _is_agent_managed_kong(await self.db.get(GatewayInstance, deployment.gateway_instance_id))
         ):
-            if envoy:
-                if deployment.sync_status == DeploymentSyncStatus.DELETING:
-                    return
-                self._pending_xds(deployment, envoy)
-            deployment.sync_status = DeploymentSyncStatus.DELETING
-            deployment.desired_generation = (deployment.desired_generation or 0) + 1
-            await self.deploy_repo.update(deployment)
-            if settings.is_sync_engine_enabled:
-                await self._emit_sync_request(deployment)
-            if settings.is_sse_enabled:
-                await self._emit_sse_events([deployment], (deployment.desired_state or {}).get("tenant_id", ""))
-        else:
             await self.deploy_repo.delete(deployment)
+            return False
+        if envoy:
+            if deployment.sync_status == DeploymentSyncStatus.DELETING:
+                return False
+            self._pending_xds(deployment, envoy)
+        deployment.sync_status = DeploymentSyncStatus.DELETING
+        deployment.desired_generation = (deployment.desired_generation or 0) + 1
+        await self.deploy_repo.update(deployment)
+        if settings.is_sse_enabled:
+            await self._emit_sse_events([deployment], (deployment.desired_state or {}).get("tenant_id", ""))
+        return True
 
     async def force_sync(self, deployment_id: UUID) -> GatewayDeployment:
         """Force re-sync a deployment (reset to PENDING, emit Kafka)."""
         deployment = await self.deploy_repo.get_by_id(deployment_id)
         if not deployment:
             raise ValueError("Deployment not found")
-        await self._raise_if_lifecycle_managed_deployment(deployment)
+        # Retrying a removal publishes nothing.
+        removal = deployment.sync_status == DeploymentSyncStatus.DELETING
+        await self._raise_if_lifecycle_managed_deployment(deployment, removal=removal)
 
         envoy = await self._envoy_for_retry(deployment)
         if envoy:
@@ -461,14 +491,23 @@ class GatewayDeploymentService:
             except Exception as e:
                 logger.warning("Failed to emit SSE event for deployment %s: %s", dep.id, e)
 
-    async def _raise_if_lifecycle_managed_deployment(self, deployment: GatewayDeployment) -> None:
+    async def _raise_if_lifecycle_managed_deployment(self, deployment: GatewayDeployment, *, removal: bool) -> None:
+        """Let only the lifecycle change a live API. What a deleted API left behind can still be removed."""
         result = await self.db.execute(select(APICatalog).where(APICatalog.id == deployment.api_catalog_id))
         api_catalog = result.scalar_one_or_none()
-        if _is_lifecycle_managed_catalog(api_catalog):
-            raise ValueError(
-                f"GatewayDeployment '{deployment.id}' belongs to lifecycle-managed API "
-                f"'{api_catalog.api_id}'. Use lifecycle operations instead."
-            )
+        if api_catalog is None or not _is_lifecycle_managed_catalog(api_catalog):
+            return
+        if api_catalog.deleted_at is not None:
+            if removal:
+                return
+            instead = "This API is deleted: remove the deployment instead."
+        elif removal:
+            instead = f"Delete the API with {API_DELETION_ENDPOINT} to remove its routes."
+        else:
+            instead = f"Use {LIFECYCLE_DEPLOYMENT_ENDPOINT} with force=true instead."
+        raise LifecycleManagedDeploymentError(
+            f"GatewayDeployment '{deployment.id}' belongs to lifecycle-managed API '{api_catalog.api_id}'. {instead}"
+        )
 
 
 def _is_lifecycle_managed_catalog(api_catalog: object) -> bool:

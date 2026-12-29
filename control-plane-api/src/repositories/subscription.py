@@ -242,6 +242,18 @@ class SubscriptionRepository:
 
         return list(subscriptions), total
 
+    async def list_open_for_api(self, tenant_id: str, api_ids: list[str]) -> list[Subscription]:
+        """List the subscriptions of an API that are active, or that can still become active."""
+        open_statuses = (SubscriptionStatus.PENDING, SubscriptionStatus.ACTIVE, SubscriptionStatus.SUSPENDED)
+        result = await self.session.execute(
+            select(Subscription).where(
+                Subscription.tenant_id == tenant_id,
+                Subscription.api_id.in_(api_ids),
+                Subscription.status.in_(open_statuses),
+            )
+        )
+        return list(result.scalars().all())
+
     async def update_status(
         self,
         subscription: Subscription,

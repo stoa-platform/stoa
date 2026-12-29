@@ -259,5 +259,9 @@ and client (subject if no client is present), API keys by subscription. Anonymou
 requests share one pool. Leave headroom between the consumer and API limits for
 other callers. Admission follows authentication and quota checks, so a rejected
 attempt can count toward a rate limit. Excess requests receive 429 and
-`Retry-After: 1` without waiting for a slot. Monitor `stoa_bulkhead_in_flight`
-and `stoa_bulkhead_rejections_total` by scope (api or consumer).
+`Retry-After: 1` without waiting for a slot.
+
+`stoa_bulkhead_in_flight` counts requests holding a slot only when at least one
+limit is enabled. With both limits disabled, the gauge stays at zero even while
+the gateway serves traffic. `stoa_bulkhead_rejections_total` counts refusals by
+scope (api or consumer).

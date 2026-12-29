@@ -19,7 +19,7 @@ use prometheus::{
 pub(crate) static BULKHEAD_IN_FLIGHT: Lazy<prometheus::IntGauge> = Lazy::new(|| {
     prometheus::register_int_gauge!(
         "stoa_bulkhead_in_flight",
-        "Published requests holding concurrency slots"
+        "Published requests counted only when at least one concurrency limit is enabled. With both limits disabled the gauge stays zero regardless of traffic."
     )
     .unwrap()
 });

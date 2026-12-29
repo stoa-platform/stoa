@@ -142,6 +142,13 @@ async fn regression_cab3110_consumer_only_and_disabled() {
     drop(first);
 }
 
+fn reqwest_only(_state: &mut AppState) {
+    #[cfg(feature = "pingora")]
+    {
+        _state.pingora_pool = None;
+    }
+}
+
 #[tokio::test]
 async fn regression_cab3110_timeout_releases_request() {
     let mut f = Fixture::new(1, 1).await;
@@ -155,10 +162,7 @@ async fn regression_cab3110_timeout_releases_request() {
         h1: client(),
         h2: client(),
     });
-    #[cfg(feature = "pingora")]
-    {
-        f.state.pingora_pool = None;
-    }
+    reqwest_only(&mut f.state);
     let task = f.held().await;
     refused(&f, "a").await;
     let r = tokio::time::timeout(Duration::from_secs(6), task)
@@ -228,42 +232,75 @@ async fn regression_cab3110_jwt_identity_uses_issuer_and_client() {
     assert_eq!(call(state, Some(&jwt("alpha", "one"))).await.status(), 200);
 }
 
-#[tokio::test]
-async fn regression_cab3110_truncated_body_releases_on_error() {
-    use futures::StreamExt;
+// Keep the socket open after one byte. Redirect later calls to a healthy backend
+// so a second admission proves the slot was actually returned.
+async fn partial_response(
+    configure: impl FnOnce(&mut AppState),
+) -> (
+    AppState,
+    MockServer,
+    tokio::net::TcpStream,
+    tokio::task::JoinHandle<Response>,
+) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let (close, signal) = tokio::sync::oneshot::channel();
-    tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut buf = [0; 4096];
-        let _ = socket.read(&mut buf).await.unwrap();
-        socket
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nx")
-            .await
-            .unwrap();
-        let _ = signal.await;
-    });
     let backend = ping_backend().await;
-    let state = AppState::new(Config {
+    let mut state = AppState::new(Config {
         poc_outbound_allowed_origins: vec![url.clone(), backend.uri()],
         max_inflight_per_api: 1,
         ..Default::default()
     });
+    configure(&mut state);
     let mut route = admin_ping_route(url);
     route.public = true;
     state.route_registry.upsert(route.clone());
-    let mut stream = call(state.clone(), None)
+    let request = tokio::spawn(call(state.clone(), None));
+    let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
         .await
-        .into_body()
-        .into_data_stream();
-    assert_eq!(stream.next().await.unwrap().unwrap(), "x");
+        .unwrap()
+        .unwrap();
+    assert!(socket.read(&mut [0; 4096]).await.unwrap() > 0);
+    socket
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nx")
+        .await
+        .unwrap();
     route.backend_url = backend.uri();
     state.route_registry.upsert(route);
+    (state, backend, socket, request)
+}
+
+#[tokio::test]
+async fn regression_cab3110_truncated_body_releases_on_error() {
+    use futures::StreamExt;
+    let (state, _backend, socket, request) = partial_response(reqwest_only).await;
+    let mut stream = request.await.unwrap().into_body().into_data_stream();
+    assert_eq!(stream.next().await.unwrap().unwrap(), "x");
     assert_eq!(call(state.clone(), None).await.status(), 429);
-    close.send(()).unwrap();
+    drop(socket);
     assert!(stream.next().await.unwrap().is_err());
+    assert_eq!(call(state, None).await.status(), 200);
+}
+
+#[cfg(feature = "pingora")]
+#[tokio::test]
+async fn regression_cab3110_pingora_timeout_releases_partial_response() {
+    let (state, _backend, _socket, request) =
+        partial_response(|state| assert!(state.pingora_pool.is_some())).await;
+    assert_eq!(call(state.clone(), None).await.status(), 429);
+    // Pingora buffers the entire body. Skip time only after the upstream has
+    // accepted the request, while the rest of the response is outstanding.
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    let response = tokio::time::timeout(Duration::from_secs(40), request)
+        .await
+        .unwrap()
+        .unwrap();
+    let elapsed = start.elapsed().as_secs();
+    tokio::time::resume();
+    assert_eq!(response.status(), 504);
+    assert!((25..=30).contains(&elapsed), "waited {elapsed}s");
+    drop(response);
     assert_eq!(call(state, None).await.status(), 200);
 }
 
@@ -276,6 +313,12 @@ async fn regression_cab3110_metrics_have_only_scope_labels() {
     assert!(scrape
         .lines()
         .any(|l| l.starts_with("stoa_bulkhead_in_flight ")));
+    let help = scrape
+        .lines()
+        .find(|line| line.starts_with("# HELP stoa_bulkhead_in_flight "))
+        .unwrap();
+    assert!(help.contains("only when at least one concurrency limit is enabled"));
+    assert!(help.contains("zero regardless of traffic"));
     let labels: Vec<_> = scrape
         .lines()
         .filter(|l| l.starts_with("stoa_bulkhead_rejections_total{"))

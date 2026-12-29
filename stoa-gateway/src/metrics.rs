@@ -19,6 +19,60 @@ use prometheus::{
 
 use crate::resilience::CircuitState;
 
+pub(crate) struct SnapshotMetrics {
+    pub failures: IntCounter,
+    pub unavailable: IntCounterVec,
+}
+
+impl Default for SnapshotMetrics {
+    fn default() -> Self {
+        let unavailable = IntCounterVec::new(
+            Opts::new(
+                "stoa_subscription_snapshot_unavailable_total",
+                "Subscription decisions refused with HTTP 503",
+            ),
+            &["reason"],
+        )
+        .unwrap();
+        for reason in ["missing", "expired"] {
+            unavailable.with_label_values(&[reason]);
+        }
+        Self {
+            failures: IntCounter::new(
+                "stoa_subscription_snapshot_sync_failures_total",
+                "Failed subscription downloads, checks or saves",
+            )
+            .unwrap(),
+            unavailable,
+        }
+    }
+}
+
+impl SnapshotMetrics {
+    // Scrape-local gauges keep concurrent scrapes from mixing two generations.
+    pub fn collect(&self, (generation, age): (u64, i64)) -> Vec<MetricFamily> {
+        let mut families = self.failures.collect();
+        families.extend(self.unavailable.collect());
+        for (name, help, value) in [
+            (
+                "stoa_subscription_snapshot_generation",
+                "Published generation or zero",
+                generation as f64,
+            ),
+            (
+                "stoa_subscription_snapshot_age_seconds",
+                "Age since production or -1 without snapshot",
+                age as f64,
+            ),
+        ] {
+            let gauge = Gauge::new(name, help).unwrap();
+            gauge.set(value);
+            families.extend(gauge.collect());
+        }
+        families
+    }
+}
+
 // === HTTP Metrics (all requests) ===
 
 /// Counter of all HTTP requests by method, normalized route, and status code.

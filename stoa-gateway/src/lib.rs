@@ -1168,6 +1168,9 @@ async fn prometheus_metrics(axum::extract::State(state): axum::extract::State<Ap
     state.circuit_breakers.sync_all();
     let encoder = prometheus::TextEncoder::new();
     let mut metric_families = prometheus::gather();
+    if let Some(sync) = &state.subscription_sync {
+        metric_families.extend(sync.metrics.collect(sync.registry.observation()));
+    }
     // Export independently of the optional policy families, including in standalone mode.
     let configured = IntGauge::new(
         "stoa_tool_permission_service_configured",

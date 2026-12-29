@@ -33,6 +33,13 @@ logger = logging.getLogger(__name__)
 LIFECYCLE_DEPLOYMENT_ENDPOINT = "POST /v1/tenants/{tenant_id}/apis/{api_id}/lifecycle/deployments"
 API_DELETION_ENDPOINT = "DELETE /v1/tenants/{tenant_id}/apis/{api_id}"
 
+# Announced at registration by the agents that also remove the routes of a webMethods gateway.
+ROUTE_REMOVAL_CAPABILITY = "route_removal"
+REMOVAL_NOT_SUPPORTED = (
+    "The agent of this gateway does not remove routes: the gateway may still serve this API. "
+    "Upgrade stoa-connect, and the new version will remove it."
+)
+
 
 class EnvoyPrefixConflict(ValueError):
     """Another tenant owns an overlapping route on this gateway."""
@@ -49,15 +56,25 @@ def _envoy_segment(value: str) -> str:
     return "~" + value.encode().hex()
 
 
-def _is_agent_managed_kong(gateway: GatewayInstance | None) -> bool:
+def _is_removed_by_agent(gateway: GatewayInstance | None) -> bool:
     """Only the agent of such a gateway can remove a route from it."""
     return (
         gateway is not None
-        and gateway_target(gateway) == "kong"
+        and gateway_target(gateway) in ("kong", "webmethods")
         and is_agent_managed(
             gateway.source, wire_value(gateway.gateway_type), gateway.deployment_mode, gateway.topology
         )
     )
+
+
+def _removal_warning(gateway: GatewayInstance | None) -> str | None:
+    """Tell why nobody will confirm a removal: older agents ignore those of a webMethods gateway."""
+    if gateway is None or gateway_target(gateway) != "webmethods" or not _is_removed_by_agent(gateway):
+        return None
+    if ROUTE_REMOVAL_CAPABILITY in (gateway.capabilities or []):
+        return None
+    logger.warning("The agent of gateway %s does not remove routes: upgrade stoa-connect", gateway.name)
+    return REMOVAL_NOT_SUPPORTED
 
 
 def _named_like_route_table(desired_state: dict | None, api_catalog_id: UUID) -> dict | None:
@@ -387,17 +404,13 @@ class GatewayDeploymentService:
     async def _remove(self, deployment: GatewayDeployment) -> bool:
         """Remove a deployment. Return True if its gateway must still remove the route.
 
-        Keep a deletion tombstone for Envoy, SSE, previously synced resources and Kong
-        behind an agent: that agent acknowledges a route without any resource ID, so
-        only the tombstone tells it to remove the route.
+        Keep a deletion tombstone for Envoy, SSE, previously synced resources and Kong or
+        webMethods behind an agent: that agent acknowledges a route without any resource
+        ID, so only the tombstone tells it to remove the route.
         """
         envoy = await self._envoy_for_retry(deployment)
-        if not (
-            envoy
-            or deployment.gateway_resource_id
-            or settings.is_sse_enabled
-            or _is_agent_managed_kong(await self.db.get(GatewayInstance, deployment.gateway_instance_id))
-        ):
+        gateway = await self.db.get(GatewayInstance, deployment.gateway_instance_id)
+        if not (envoy or deployment.gateway_resource_id or settings.is_sse_enabled or _is_removed_by_agent(gateway)):
             await self.deploy_repo.delete(deployment)
             return False
         if envoy:
@@ -405,6 +418,7 @@ class GatewayDeploymentService:
                 return False
             self._pending_xds(deployment, envoy)
         deployment.sync_status = DeploymentSyncStatus.DELETING
+        deployment.sync_error = _removal_warning(gateway) or deployment.sync_error
         deployment.desired_generation = (deployment.desired_generation or 0) + 1
         await self.deploy_repo.update(deployment)
         if settings.is_sse_enabled:
@@ -424,9 +438,11 @@ class GatewayDeploymentService:
         if envoy:
             self._pending_xds(deployment, envoy)
         # A retry must not publish again an API that is being removed.
+        deployment.sync_error = None
         if deployment.sync_status != DeploymentSyncStatus.DELETING:
             deployment.sync_status = DeploymentSyncStatus.PENDING
-        deployment.sync_error = None
+        else:
+            deployment.sync_error = _removal_warning(await self.db.get(GatewayInstance, deployment.gateway_instance_id))
         deployment.sync_attempts = 0
         deployment.desired_generation = (deployment.desired_generation or 0) + 1
         await self.deploy_repo.update(deployment)

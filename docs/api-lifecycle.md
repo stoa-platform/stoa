@@ -357,8 +357,12 @@ that depends on it, lifecycle-managed or not. In one transaction, it:
 If one of these steps fails, nothing changes. After the commit, the control plane
 sends the same notifications as when a subscription is revoked, and removes the
 gateway applications. The STOA gateway stops serving the API at its next poll of
-the route table. The webMethods agent learns about a removal only over SSE: in
-`legacy` deploy mode it keeps the route.
+the route table.
+
+The webMethods agent deletes the API from webMethods at its next poll, or on the
+removal event, then confirms it. An agent that is too old to do this keeps the
+route: the deployment stays in `deleting`, with an error that asks to upgrade
+`stoa-connect`. The upgraded agent then removes the route by itself.
 
 ## Legacy Deployment Hardening
 

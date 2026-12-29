@@ -9,16 +9,18 @@
 //! record is over budget or cannot be written, the caller still gets the original
 //! 401, 403 or 429 and `stoa_decision_journal_skipped_total` counts the omission.
 
-use std::time::Duration;
+use std::{io::ErrorKind, time::Duration};
 
 use axum::{
     body::{to_bytes, Body},
-    http::Request,
+    http::{Method, Request},
     response::Response,
 };
 use serde_json::{json, Value};
 
-use super::handlers::{auth_context_from_claims, AuthContext, ToolsCallRequest, DECISION_HEADER};
+use super::handlers::{
+    verified_tool_auth_context, AuthContext, InvokeMessage, ToolsCallRequest, DECISION_HEADER,
+};
 use crate::audit::decision_journal::{args_sha256, bounded, DecisionJournal, DecisionRecord};
 use crate::audit::AuditDecision;
 use crate::auth::middleware::AuthenticatedUser;
@@ -64,16 +66,22 @@ pub(super) fn rpc_tool_call(body: &Value) -> Option<ToolsCallRequest> {
     })
 }
 
-/// Read the tool call from a refused REST request. Only budgeted refusals get here, and
+/// Read the tool call from a refused REST request, with the types of the route handlers
+/// so that the record names the tool they would run. Only budgeted refusals get here, and
 /// the size and time limits keep an unauthenticated caller from holding the connection.
-async fn rest_tool_call(body: Body) -> Option<ToolsCallRequest> {
+async fn rest_tool_call(path: &str, body: Body) -> Option<ToolsCallRequest> {
     let read = tokio::time::timeout(Duration::from_secs(1), to_bytes(body, 64 * 1024));
-    let mut body: Value = serde_json::from_slice(&read.await.ok()?.ok()?).ok()?;
-    let name = body.get("name").or_else(|| body.get("tool"))?.as_str()?;
-    Some(ToolsCallRequest {
-        name: name.to_owned(),
-        arguments: body["arguments"].take(),
-    })
+    let body = read.await.ok()?.ok()?;
+    if path == "/mcp/tools/call" {
+        return serde_json::from_slice(&body).ok();
+    }
+    match serde_json::from_slice(&body).ok()? {
+        InvokeMessage::Call(call) => Some(ToolsCallRequest {
+            name: call.tool,
+            arguments: call.arguments,
+        }),
+        InvokeMessage::Reply { .. } => None,
+    }
 }
 
 /// Verified callers have their own budget. Refused logins share one for tool calls and
@@ -124,7 +132,7 @@ async fn append(
             args_sha256: args_sha256(arguments)?,
             policy_version: None,
         };
-        journal.append(record).await
+        journal.append_refusal(record).await
     };
     match written.await {
         Ok(()) => {
@@ -133,8 +141,12 @@ async fn append(
         }
         Err(error) => {
             tracing::error!(%error, reason, "Failed to persist MCP refusal");
+            let skipped = match error.kind() {
+                ErrorKind::QuotaExceeded | ErrorKind::StorageFull => "capacity",
+                _ => "write_failed",
+            };
             DECISION_JOURNAL_SKIPPED_TOTAL
-                .with_label_values(&["write_failed"])
+                .with_label_values(&[skipped])
                 .inc();
         }
     }
@@ -155,6 +167,27 @@ pub(crate) async fn auth(
     }
 }
 
+/// Record a client certificate refused before the transport saw the request. The body is
+/// gone with the request, so the tool is unknown.
+pub(crate) async fn certificate(
+    state: &AppState,
+    method: &Method,
+    path: &str,
+    response: Response,
+) -> Response {
+    if method != Method::POST {
+        return response;
+    }
+    let call = is_tool_call(path).then(ToolsCallRequest::default);
+    if call.is_none() && !matches!(path, "/mcp" | "/mcp/sse") {
+        return response;
+    }
+    match budgeted_journal(state, None, call.is_some()) {
+        Some(journal) => append(journal, "client_certificate_refused", None, call, response).await,
+        None => response,
+    }
+}
+
 /// Record a refusal made by a REST middleware, before the body was read.
 pub(crate) async fn http(
     state: &AppState,
@@ -166,10 +199,13 @@ pub(crate) async fn http(
     if !is_tool_call(request.uri().path()) {
         return response;
     }
-    let caller = user.and_then(|u| auth_context_from_claims(state, &u.claims, "").ok());
+    // The handler has not run yet. Without its checks, an unaccepted delegation would
+    // look verified, so such a caller stays unnamed.
+    let caller = user.and_then(|u| verified_tool_auth_context(state, u.clone()).ok());
     match budgeted_journal(state, caller.as_ref(), true) {
         Some(journal) => {
-            let call = rest_tool_call(request.into_body()).await;
+            let (parts, body) = request.into_parts();
+            let call = rest_tool_call(parts.uri.path(), body).await;
             append(journal, reason, caller.as_ref(), call, response).await
         }
         None => response,

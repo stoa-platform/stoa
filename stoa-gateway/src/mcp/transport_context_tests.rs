@@ -5304,8 +5304,130 @@ async fn regression_consumer_quota_refusals_are_journaled_with_verified_identity
 }
 
 #[tokio::test]
+async fn regression_quota_refusals_do_not_record_an_unaccepted_delegation() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("decisions");
+    let claims = json!({"sub_account_id": "sub", "master_account_id": "main"});
+    for (enabled, identity) in [
+        (false, ["", "", ""]),
+        (true, ["tenant-a", "test-user", "test-client"]),
+    ] {
+        let journal = journal.join(enabled.to_string());
+        let fixture = Fixture::new(|c| {
+            c.decisions_dir = Some(journal.clone());
+            c.federation_enabled = enabled;
+            c.quota_enforcement_enabled = true;
+            c.quota_default_daily_limit = 1;
+            c.quota_default_rate_per_minute = 0;
+        })
+        .await;
+        fixture.state.quota_manager.record_request("test-user");
+        let token = fixture.token(claims.clone());
+        let call = json!({"name": "echo_tool"});
+        let (status, headers, _) = post_raw(&fixture, "/mcp/tools/call", Some(&token), &call).await;
+        assert_eq!(status, 429);
+        let record = new_record(&journal, &mut 0, &headers);
+        assert_eq!(record["reason"], "quota_daily_exceeded");
+        assert_eq!(record["tool"], "echo_tool");
+        assert_eq!(
+            ["tenant_id", "user", "client"].map(|k| &record[k]),
+            identity
+        );
+        let chain = if enabled {
+            json!(["main", "sub"])
+        } else {
+            json!([])
+        };
+        assert_eq!(record["delegation_chain"], chain);
+    }
+}
+
+#[tokio::test]
+async fn regression_refusal_records_name_the_tool_the_route_would_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("decisions");
+    let fixture = Fixture::new(|c| c.decisions_dir = Some(journal.clone())).await;
+    let token = fixture.token(json!({}));
+    let mut seen = 0;
+    for (uri, tool) in [
+        ("/mcp/tools/call", "by_name"),
+        ("/mcp/v1/tools/invoke", "by_tool"),
+    ] {
+        let body = json!({"name": "by_name", "tool": "by_tool", "arguments": {"n": 1}});
+        // The pipeline records the tool it looked up. The refusal must agree with it.
+        for (token, outcome_reason) in [
+            (Some(&token), None),
+            (None, Some("authentication_required")),
+        ] {
+            let token = token.map(String::as_str);
+            let (_, headers, _) = post_raw(&fixture, uri, token, &body).await;
+            let record = new_record(&journal, &mut seen, &headers);
+            assert_eq!(record["tool"], tool, "{uri}");
+            if let Some(reason) = outcome_reason {
+                assert_eq!(record["reason"], reason);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn regression_refused_client_certificates_are_journaled_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("decisions");
+    let fixture = Fixture::new(|c| {
+        c.decisions_dir = Some(journal.clone());
+        c.mtls.enabled = true;
+        c.mtls.allowed_issuers = vec!["CN=trusted".into()];
+    })
+    .await;
+    let token = fixture.token(json!({}));
+    let send = |method: &str, uri: &str, issuer: &str| {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {token}"))
+            .header("X-SSL-Client-Verify", "SUCCESS")
+            .header("X-SSL-Client-Fingerprint", "ab".repeat(32))
+            .header("X-SSL-Client-S-DN", "CN=private-example")
+            .header("X-SSL-Client-I-DN", issuer)
+            .body(Body::from(rpc_call("echo_tool").to_string()))
+            .unwrap();
+        crate::build_router(fixture.state.clone()).oneshot(request)
+    };
+    let mut seen = 0;
+    for uri in [
+        "/mcp",
+        "/mcp/sse",
+        "/mcp/tools/call",
+        "/mcp/v1/tools/invoke",
+    ] {
+        let response = send("POST", uri, "CN=other").await.unwrap();
+        assert_eq!(response.status(), 403, "{uri}");
+        let record = new_record(&journal, &mut seen, response.headers());
+        assert_eq!(record["outcome"], "deny");
+        assert_eq!(record["reason"], "client_certificate_refused", "{uri}");
+        // Neither the token nor the certificate counts as an identity here.
+        for unknown in ["tenant_id", "user", "client", "tool"] {
+            assert_eq!(record[unknown], "", "{uri}");
+        }
+        assert!(!record.to_string().contains("private-example"));
+    }
+    // Discovery and catalogue requests are not tool decisions.
+    for (method, uri) in [("GET", "/mcp"), ("POST", "/mcp/tools/list")] {
+        let response = send(method, uri, "CN=other").await.unwrap();
+        assert_eq!(response.status(), 403, "{uri}");
+        assert!(!response.headers().contains_key("x-stoa-decision-id"));
+    }
+    let accepted = send("POST", "/mcp", "CN=trusted").await.unwrap();
+    assert_eq!(accepted.status(), 200);
+    let record = new_record(&journal, &mut seen, accepted.headers());
+    assert_eq!(record["outcome"], "allow");
+}
+
+#[tokio::test]
 async fn regression_refusal_records_never_block_callers() {
-    use crate::audit::decision_journal::REFUSALS_PER_MINUTE;
+    use crate::audit::decision_journal::{REFUSALS_PER_MINUTE, REFUSAL_BYTES};
 
     let dir = tempfile::tempdir().unwrap();
     let journal = dir.path().join("decisions");
@@ -5333,6 +5455,21 @@ async fn regression_refusal_records_never_block_callers() {
         new_record(&journal, &mut seen, &headers)["outcome"],
         "allow"
     );
+
+    // Once refusals fill their disk space, only their records stop.
+    let full = dir.path().join("full");
+    std::fs::create_dir(&full).unwrap();
+    let segment = std::fs::File::create(full.join("decisions-refused-old.seg")).unwrap();
+    segment.set_len(REFUSAL_BYTES).unwrap();
+    let fixture = Fixture::new(|c| c.decisions_dir = Some(full)).await;
+    let (status, headers, _) = post_raw(&fixture, "/mcp", None, &call).await;
+    assert_eq!(status, 401);
+    assert!(headers.contains_key("www-authenticate"));
+    assert!(!headers.contains_key("x-stoa-decision-id"));
+    let token = fixture.token(json!({}));
+    let (status, headers, _) = post_raw(&fixture, "/mcp", Some(&token), &call).await;
+    assert_eq!(status, 200);
+    assert!(headers.contains_key("x-stoa-decision-id"));
 
     // An unwritable journal still stops admitted calls, but does not hide the challenge.
     let file = tempfile::NamedTempFile::new().unwrap();

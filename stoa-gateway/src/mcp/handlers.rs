@@ -553,14 +553,13 @@ async fn tool_auth_context(
     let Some(Extension(sender)) = sender else {
         return extract_auth_context(state, headers).await;
     };
-    verified_tool_auth_context(state, sender)
+    verified_tool_auth_context(state, sender.into_user())
 }
 
-fn verified_tool_auth_context(
+pub(super) fn verified_tool_auth_context(
     state: &AppState,
-    sender: VerifiedSender,
+    user: crate::auth::middleware::AuthenticatedUser,
 ) -> Result<AuthContext, AuthError> {
-    let user = sender.into_user();
     if user.claims.sub.trim().is_empty() {
         return Err((StatusCode::UNAUTHORIZED, "A subject claim is required"));
     }
@@ -569,7 +568,7 @@ fn verified_tool_auth_context(
     auth_context_from_claims(state, &user.claims, &user.raw_token)
 }
 
-pub(super) fn auth_context_from_claims(
+fn auth_context_from_claims(
     state: &AppState,
     claims: &crate::auth::claims::Claims,
     token: &str,
@@ -1038,7 +1037,7 @@ pub async fn mcp_tools_call(
     Json(request): Json<ToolsCallRequest>,
 ) -> Response {
     let auth = match sender
-        .map(|Extension(s)| verified_tool_auth_context(&state, s))
+        .map(|Extension(s)| verified_tool_auth_context(&state, s.into_user()))
         .transpose()
     {
         Ok(auth) => auth,

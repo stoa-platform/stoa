@@ -165,7 +165,7 @@ pub static AUDIT_GAPS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
     .expect("Failed to create stoa_audit_gaps_total metric")
 });
 
-/// Refusals missing from the decision journal, by reason: `budget` | `write_failed`.
+/// Refusals missing from the decision journal, by reason: `budget` | `capacity` | `write_failed`.
 pub static DECISION_JOURNAL_SKIPPED_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
     register_int_counter_vec!(
         "stoa_decision_journal_skipped_total",

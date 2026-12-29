@@ -232,29 +232,38 @@ Requests refused before the tool pipeline are recorded too, as `"outcome": "deny
 | `reason` | Refusal |
 | --- | --- |
 | `authentication_required`, `invalid_token`, `subject_required`, `authentication_unavailable` | 401 |
-| `tenant_required`, `tenant_validation_failed` | 403 |
+| `tenant_required`, `tenant_validation_failed`, `client_certificate_refused` | 403 |
 | `quota_rate_exceeded`, `quota_daily_exceeded`, `quota_monthly_exceeded` | 429, user quota |
 
 - Authentication refusals leave `tenant_id`, `user` and `client` empty. The gateway never
-  copies claims from a token it refused. Quota refusals carry the verified identity.
+  copies claims from a token or a certificate it refused. Quota refusals carry the
+  verified identity, or none when the token holds a delegation the gateway does not accept.
 - `tool` is what the caller asked for, without control characters and cut to 255
   characters. It is empty when unknown: another method, a batch with several calls, an
-  unreadable or large REST body, or a REST call refused for its DPoP or mTLS binding.
-  Arguments appear only as a hash.
+  unreadable or large REST body, a refused client certificate, or a REST call refused for
+  its DPoP or mTLS binding. Arguments appear only as a hash.
 - A batch refused during authentication gets one record.
 - `POST /mcp` and `POST /mcp/sse` record authentication refusals for every method. REST
   records them for `/mcp/tools/call` and `/mcp/v1/tools/invoke`. Refused WebSocket
-  connections are not recorded.
+  connections are not recorded, nor are supervision and security profile refusals.
 
 Anyone can trigger an authentication refusal, and each record is flushed to disk. The
 gateway therefore writes at most 60 of these records per minute for unauthenticated tool
-calls, 60 for other unauthenticated requests, and 60 per user for quota refusals. A
-record is smaller than 2 KiB, so unauthenticated callers can add at most about 350 MB per
-day and per replica. Beyond the budget, or if the write fails, the caller still gets the
-original 401, 403 or 429, without a decision ID, and
-`stoa_decision_journal_skipped_total{reason="budget"|"write_failed"}` increases. Calls
-that reach the tool pipeline do not use this budget and still fail with `503` when their
-decision cannot be written.
+calls, 60 for other unauthenticated requests, and 60 per user for quota refusals.
+
+These records also have a fixed disk cap of 256 MiB per journal directory. They go to
+their own `decisions-refused-*.seg` files, next to the `decisions-*.seg` files of the tool
+pipeline, and the cap counts only them, including those of earlier runs. At the cap the
+gateway stops recording these refusals until you move or delete old
+`decisions-refused-*.seg` files. Size the volume for the pipeline records plus 256 MiB.
+Replicas that share a directory share the cap, and each extra replica can exceed it by
+one 16 MiB segment.
+
+When a record is skipped, the caller still gets the original 401, 403 or 429, without a
+decision ID, and `stoa_decision_journal_skipped_total` increases with `reason` set to
+`budget` (rate), `capacity` (disk cap or full volume) or `write_failed`. Calls that reach
+the tool pipeline use neither limit and still fail with `503` when their decision cannot
+be written.
 
 ## Dependencies
 

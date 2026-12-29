@@ -62,13 +62,24 @@ composed tool stops at the first step that returns one.
 
 ## Tool listings
 
-`tools/list`, `resources/list`, `resources/read` and their REST equivalents show the
-tools that the caller may call, for built-in, contract and federated tools alike. They
-apply the signed tool permissions, the tenant and sub-account allowlists, the
-administrative checks and the authorization policy. A listing writes no decision record
-and uses no rate limit or budget.
+`tools/list`, `resources/list`, `resources/read`, their REST equivalents and the
+`stoa_tools` catalog filter tools with the checks on the caller that need no call
+arguments. This applies to built-in, contract and federated tools. A listing applies:
+
+- the signed tool permissions, and the tenant and sub-account allowlists;
+- the administrative checks and the authorization policy;
+- the checks on the caller that a tool makes when it runs. `stoa_platform_health` and the
+  `stoa_cache_*` tools need the `cpi-admin` role. A composed tool needs the checks of all
+  its steps to pass.
+
+A listing writes no decision record and uses no rate limit or budget. It does not promise
+that a call succeeds:
 
 - Tools that need human approval stay listed.
+- Checks on the arguments, rate limits, budgets, guardrails and open circuits apply only to
+  the call. So do refusals by the Control Plane or by the backend of a tool.
+- Tools that the gateway relays to the Control Plane stay listed when the Control Plane
+  itself asks for the list, although it cannot call them through the gateway.
 - A listing has no source rights evidence, so a tool that a custom policy allows only with
   `input.source_rights` is hidden by default. `input.listing` is true for a listing and
   absent for a call. Use it to keep such a tool visible; the call still needs the evidence:

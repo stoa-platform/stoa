@@ -84,6 +84,14 @@ impl ComposedTool {
         self
     }
 
+    /// The registered tools of the steps, within the scope of this composition.
+    fn step_tools(&self) -> impl Iterator<Item = Arc<dyn Tool>> + '_ {
+        self.steps.iter().filter_map(|step| match self.tenant_id() {
+            Some(owner) => self.registry.get_for_tenant(&step.tool_name, owner),
+            None => self.registry.get_global(&step.tool_name),
+        })
+    }
+
     /// Resolve input mappings for a step
     fn resolve_inputs(
         &self,
@@ -146,19 +154,19 @@ impl Tool for ComposedTool {
     fn required_action(&self) -> Action {
         // Return the most "dangerous" action from all steps
         let mut max_action = Action::Read;
-        for step in &self.steps {
-            let tool = match self.tenant_id() {
-                Some(owner) => self.registry.get_for_tenant(&step.tool_name, owner),
-                None => self.registry.get_global(&step.tool_name),
-            };
-            if let Some(tool) = tool {
-                let action = tool.required_action();
-                if action_severity(&action) > action_severity(&max_action) {
-                    max_action = action;
-                }
+        for tool in self.step_tools() {
+            let action = tool.required_action();
+            if action_severity(&action) > action_severity(&max_action) {
+                max_action = action;
             }
         }
         max_action
+    }
+
+    /// Each step checks the caller when it runs, so one refused step fails the composition.
+    fn check_caller(&self, ctx: &ToolContext) -> Result<(), ToolError> {
+        self.step_tools()
+            .try_for_each(|tool| tool.check_caller(ctx))
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError> {

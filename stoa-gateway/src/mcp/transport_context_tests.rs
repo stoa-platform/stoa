@@ -5279,21 +5279,116 @@ async fn regression_catalogs_follow_a_policy_reloaded_during_the_listing() {
     assert_permission_catalog(&fixture.state, Some(&token), &["first"], &["second"]).await;
 }
 
-#[tokio::test]
-async fn regression_tool_catalog_results_are_not_shared_between_callers() {
-    use crate::mcp::handlers::ToolCatalogAuthorization;
-
-    let fixture = Fixture::new(|_| {}).await;
-    let state = &fixture.state;
+fn register_native_tools(state: &AppState) {
     crate::mcp::tools::native_tool::register_native_tools(
         &state.tool_registry,
         state.http_client.clone(),
         "",
-        ToolCatalogAuthorization::from_state(state),
+        crate::mcp::handlers::ToolCatalogAuthorization::from_state(state),
         None,
         None,
         None,
     );
+}
+
+#[tokio::test]
+async fn regression_catalogs_hide_tools_that_refuse_the_caller() {
+    use crate::federation::{ComposedTool, CompositionStep};
+
+    let admin_tools = ["platform_report", "stoa_cache_get", "stoa_platform_health"];
+    for (role, forward_token) in [
+        ("viewer", false),
+        ("viewer", true),
+        ("cpi-admin", false),
+        ("cpi-admin", true),
+    ] {
+        let fixture = Fixture::new(|config| config.mcp_forward_user_token = forward_token).await;
+        let state = &fixture.state;
+        register_native_tools(state);
+        // This tool needs the caller's token, which the gateway keeps only when it forwards it.
+        let events = Arc::new(crate::events::polling::EventBuffer::new());
+        let events = crate::kafka::bridge::KafkaSubscribeTool::new(events, None);
+        state.tool_registry.try_register(Arc::new(events)).unwrap();
+        let step = CompositionStep {
+            tool_name: "stoa_platform_health".into(),
+            input_mapping: HashMap::new(),
+            description: None,
+        };
+        let registry = state.tool_registry.clone();
+        let report = ComposedTool::new(
+            "platform_report",
+            "Report",
+            empty_schema(),
+            vec![step],
+            registry,
+        );
+        state.tool_registry.try_register(Arc::new(report)).unwrap();
+
+        let mut visible = vec!["stoa_tools"];
+        let mut hidden = Vec::new();
+        for (names, allowed) in [
+            (&admin_tools[..], role == "cpi-admin"),
+            (&["kafka_subscribe"], forward_token),
+        ] {
+            let target = if allowed { &mut visible } else { &mut hidden };
+            target.extend(names);
+        }
+        visible.sort_unstable();
+        // The signed permissions, scopes and policy allow every tool to every caller.
+        let names = visible.iter().chain(&hidden);
+        let items = names.map(|name| permission(name, true)).collect();
+        override_permissions(&fixture, items).await;
+        let token = fixture.token(json!({
+            "scope": "stoa:read", "realm_access": {"roles": [role]}
+        }));
+        assert_permission_catalog(state, Some(&token), &visible, &hidden).await;
+
+        for (names, allowed) in [(&visible, true), (&hidden, false)] {
+            for name in names {
+                for arguments in [
+                    json!({"action": "search", "query": name}),
+                    json!({"action": "schema", "tool_name": name}),
+                ] {
+                    let body = json!({"name": "stoa_tools", "arguments": arguments});
+                    let (_, reply) = fixture.post("/mcp/tools/call", Some(&token), body).await;
+                    let text = reply["content"][0]["text"].as_str().unwrap();
+                    let listed = text.contains(&format!("\"name\": \"{name}\""));
+                    assert_eq!(listed, allowed, "{role} {forward_token} {name}: {text}");
+                }
+            }
+        }
+        for name in hidden {
+            assert_eq!(tool_call(&fixture, &token, name).await, 500, "{name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn regression_cached_results_do_not_skip_the_caller_check() {
+    let fixture = Fixture::new(|_| {}).await;
+    register_native_tools(&fixture.state);
+    override_permissions(&fixture, vec![permission("stoa_platform_health", true)]).await;
+    let mut replies = Vec::new();
+    for (role, expected) in [("cpi-admin", 200), ("cpi-admin", 200), ("viewer", 500)] {
+        let token = fixture.token(json!({
+            "scope": "stoa:read", "realm_access": {"roles": [role]}
+        }));
+        let body = json!({"name": "stoa_platform_health", "arguments": {}});
+        let (status, reply) = fixture.post("/mcp/tools/call", Some(&token), body).await;
+        assert_eq!(status, expected, "{role}: {reply}");
+        replies.push(reply["content"][0]["text"].as_str().unwrap().to_owned());
+    }
+    // Administrators still share the cached report, which carries its creation time.
+    let [first, second] = [0, 1].map(|i| serde_json::from_str::<Value>(&replies[i]).unwrap());
+    assert_eq!(first["timestamp"], second["timestamp"]);
+    assert!(replies[2].contains("Platform administrator required"));
+}
+
+#[tokio::test]
+async fn regression_tool_catalog_results_are_not_shared_between_callers() {
+    let fixture = Fixture::new(|_| {}).await;
+    let state = &fixture.state;
+    register_native_tools(state);
     let url = fixture.server.uri();
     let purge = DynamicTool::new("purge", "Test", url, "DELETE", empty_schema(), "tenant-a");
     state.tool_registry.register(Arc::new(purge));

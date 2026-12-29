@@ -478,6 +478,7 @@ impl ToolCatalogAuthorization {
                 canonical,
             )
             && require_admin_action(ctx.admin_authorization, tool.required_action()).is_ok()
+            && tool.check_caller(ctx).is_ok()
     }
 
     /// A listing carries no arguments or evidence. `input.listing` lets a policy keep a
@@ -1751,10 +1752,12 @@ async fn mcp_tools_call_inner(
 
     // Phase 6: Check semantic cache for tools explicitly published as read-only.
     // The tenant shares this cache, but the `stoa_tools` catalog depends on the caller.
+    // A caller that the tool refuses must reach its check instead of a cached result.
     let read_only_hint = tool.definition().annotations.and_then(|a| a.read_only_hint);
     let cacheable = SemanticCache::is_cacheable(read_only_hint)
         && !required_action.is_write()
-        && tool.name() != "stoa_tools";
+        && tool.name() != "stoa_tools"
+        && tool.check_caller(&ctx).is_ok();
 
     if cacheable {
         let cache_result = async {

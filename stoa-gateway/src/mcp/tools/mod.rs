@@ -284,6 +284,12 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// The checks on the caller that `execute` enforces and that need no arguments.
+    /// Catalogs hide a tool that fails them, and the shared result cache is not used.
+    fn check_caller(&self, _ctx: &ToolContext) -> Result<(), ToolError> {
+        Ok(())
+    }
+
     async fn execute_with_approval(
         &self,
         args: Value,

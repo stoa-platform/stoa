@@ -896,7 +896,7 @@ async fn visible_poc_tools(
             .get_for_tenant(&def.name, &claims.tenant_id);
         if decide_poc_tool_access(state, &ctx, &def.name, registered.as_deref(), false)
             .await
-            .is_ok()
+            .is_ok_and(|tool| tool.check_caller(&ctx).is_ok())
         {
             tools.push(def);
         }
@@ -1493,6 +1493,7 @@ mod tests {
             "stoa_tools",
             "unknown_alias",
             "dangling_alias",
+            "stoa_platform_health",
         ];
         let dir = tempfile::tempdir().unwrap();
         let signer = PolicyFixtureSigner::new();
@@ -1577,6 +1578,13 @@ mod tests {
         assert_eq!(state.poc_admission.chain_used(&claims.chain_id), 0);
         assert_eq!(call("legacy_tools").await.unwrap()["isError"], false);
         assert_eq!(state.poc_admission.chain_used(&claims.chain_id), 1);
+        // The policies allow the platform health tool, but it refuses this role.
+        let allowed = names.map(String::from).into();
+        let listed = visible_poc_tools(&state, &claims, &allowed).await;
+        let listed: Vec<_> = listed.iter().map(|tool| tool.name.as_str()).collect();
+        assert_eq!(listed, ["stoa_tools"]);
+        let refused = call("stoa_platform_health").await;
+        assert_eq!(refused, Err((-32000, "Tool execution failed")));
     }
 
     #[tokio::test]

@@ -13,9 +13,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::debug;
 
-/// Default maximum revocation delay for JWT and API key subscription checks.
-/// Revocations are only announced with Kafka, so accepted entries expire fast.
-pub const DEFAULT_SUBSCRIPTION_CACHE_TTL: Duration = Duration::from_secs(10);
+/// Maximum reuse of a positive API key or non-snapshot OAuth2 check by default.
+/// The next control-plane lookup has a separate timeout.
+pub const DEFAULT_SUBSCRIPTION_CACHE_TTL: Duration = Duration::from_secs(5);
 
 /// Cached subscription info returned by the Control Plane API.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -316,7 +316,7 @@ mod tests {
         use serde_json::json;
         use wiremock::{matchers::path_regex, Mock, MockServer, ResponseTemplate};
 
-        assert!(DEFAULT_SUBSCRIPTION_CACHE_TTL <= Duration::from_secs(10));
+        assert_eq!(DEFAULT_SUBSCRIPTION_CACHE_TTL, Duration::from_secs(5));
         let server = MockServer::start().await;
         let accepted = json!({"valid": true, "tenant_id": "demo", "api_id": "orders",
             "oauth_client_id": "caller", "subscription_id": "sub", "expires_at": null});

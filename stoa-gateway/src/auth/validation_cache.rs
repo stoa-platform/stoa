@@ -190,6 +190,23 @@ mod tests {
     }
 
     #[test]
+    fn regression_cab3316_default_grant_expires_five_seconds_after_lookup_started() {
+        let start = Instant::now();
+        let now = Utc::now();
+        let ttl = Duration::from_secs(crate::config::Config::default().subscription_cache_ttl_secs);
+        let entry = Cached::at((), &json!({"expires_at": null}), start, now, ttl).unwrap();
+        let delay = Duration::from_millis(250);
+        let limit = Duration::from_secs(5);
+        assert_eq!(
+            ValidationExpiry.expire_after_create(&(), &entry, start + delay),
+            Some(limit - delay)
+        );
+        let before = limit - Duration::from_millis(1);
+        assert!(entry.live_at(start + before, now + before));
+        assert!(!entry.live_at(start + limit, now + limit));
+    }
+
+    #[test]
     fn regression_ttl_is_a_non_sliding_upper_bound() {
         let start = Instant::now();
         let now = Utc::now();

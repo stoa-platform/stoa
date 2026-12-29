@@ -616,9 +616,8 @@ pub struct Config {
     #[serde(default)]
     pub quota_enforcement_enabled: bool,
 
-    /// Longest time an accepted subscription or consumer key is reused before
-    /// the control plane is asked again, so the longest delay before a
-    /// revocation or suspension applies. From 5 to 300 seconds, default 10.
+    /// Maximum reuse of positive API key and non-snapshot OAuth2 subscription
+    /// checks in seconds (5 to 300, default 5). Revalidation takes extra time.
     /// Env: STOA_SUBSCRIPTION_CACHE_TTL_SECS
     #[serde(default = "default_subscription_cache_ttl_secs")]
     pub subscription_cache_ttl_secs: u64,

@@ -9,7 +9,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use crate::resilience::{CircuitBreakerConfig, CircuitBreakerRegistry};
+use crate::metrics::{tenant_free_label, GENERIC_SKILL_UPSTREAM};
+use crate::resilience::{CircuitBreaker, CircuitBreakerConfig, CircuitBreakerRegistry};
 
 /// Per-skill health statistics.
 #[derive(Debug, Clone, Serialize)]
@@ -43,6 +44,16 @@ impl SkillHealthTracker {
         }
     }
 
+    /// Circuit of a skill. Its key is `{namespace}/{name}`, where the namespace is the
+    /// tenant and the name can repeat it. Without a namespace, the tenant is unknown.
+    fn circuit(&self, skill_key: &str) -> Arc<CircuitBreaker> {
+        let tenant = skill_key.split_once('/').map_or("", |(ns, _)| ns);
+        self.circuit_breakers
+            .get_or_create_with_metrics_upstream(skill_key, || {
+                tenant_free_label(skill_key, tenant, GENERIC_SKILL_UPSTREAM)
+            })
+    }
+
     /// Get or create counters for a skill key.
     fn get_counters(&self, skill_key: &str) -> Arc<SkillCounters> {
         {
@@ -66,7 +77,7 @@ impl SkillHealthTracker {
 
     /// Check if a skill execution should be allowed (circuit breaker check).
     pub fn allow_execution(&self, skill_key: &str) -> bool {
-        let cb = self.circuit_breakers.get_or_create(skill_key);
+        let cb = self.circuit(skill_key);
         cb.allow_request()
     }
 
@@ -74,7 +85,7 @@ impl SkillHealthTracker {
     pub fn record_success(&self, skill_key: &str) {
         let counters = self.get_counters(skill_key);
         counters.successes.fetch_add(1, Ordering::Relaxed);
-        let cb = self.circuit_breakers.get_or_create(skill_key);
+        let cb = self.circuit(skill_key);
         cb.record_success();
     }
 
@@ -82,7 +93,7 @@ impl SkillHealthTracker {
     pub fn record_failure(&self, skill_key: &str) {
         let counters = self.get_counters(skill_key);
         counters.failures.fetch_add(1, Ordering::Relaxed);
-        let cb = self.circuit_breakers.get_or_create(skill_key);
+        let cb = self.circuit(skill_key);
         cb.record_failure();
     }
 
@@ -105,7 +116,7 @@ impl SkillHealthTracker {
             1.0
         };
 
-        let cb = self.circuit_breakers.get_or_create(skill_key);
+        let cb = self.circuit(skill_key);
         let state = cb.state();
 
         SkillHealthStats {
@@ -193,6 +204,28 @@ mod tests {
             success_threshold: 2,
             window_size: Duration::from_secs(60),
         }
+    }
+
+    #[test]
+    fn regression_skill_circuit_label_excludes_its_namespace() {
+        let tracker = SkillHealthTracker::new(default_config());
+        for key in [
+            "skill-label-ns/skill-label-review",
+            "skill-label-ns/review-Skill_Label_NS",
+            "skill-label-ns-without-separator",
+        ] {
+            tracker.record_failure(key);
+            assert!(tracker.circuit_breakers.get(key).is_some());
+        }
+
+        let rendered = prometheus::TextEncoder::new()
+            .encode_to_string(&prometheus::gather())
+            .expect("encode Prometheus metrics");
+        let state = |label: &str| format!("stoa_circuit_breaker_state{{upstream=\"{label}\"}} ");
+        assert!(rendered.contains(&state("skill-label-review")));
+        assert!(rendered.contains(&state("skill")));
+        assert!(!rendered.contains("skill-label-ns"));
+        assert!(!rendered.contains("skill_label_ns"));
     }
 
     #[test]

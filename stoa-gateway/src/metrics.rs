@@ -6,7 +6,8 @@
 //! - SSE connection duration
 //! - Rate limit and session gauges
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
@@ -15,6 +16,62 @@ use prometheus::{
     register_histogram_vec, register_int_counter, register_int_counter_vec, CounterVec, Gauge,
     GaugeVec, HistogramVec, IntCounter, IntCounterVec, IntGaugeVec, Opts,
 };
+
+use crate::resilience::CircuitState;
+
+pub(crate) struct SnapshotMetrics {
+    pub failures: IntCounter,
+    pub unavailable: IntCounterVec,
+}
+
+impl Default for SnapshotMetrics {
+    fn default() -> Self {
+        let unavailable = IntCounterVec::new(
+            Opts::new(
+                "stoa_subscription_snapshot_unavailable_total",
+                "Subscription decisions refused with HTTP 503",
+            ),
+            &["reason"],
+        )
+        .unwrap();
+        for reason in ["missing", "expired"] {
+            unavailable.with_label_values(&[reason]);
+        }
+        Self {
+            failures: IntCounter::new(
+                "stoa_subscription_snapshot_sync_failures_total",
+                "Failed subscription downloads, checks or saves",
+            )
+            .unwrap(),
+            unavailable,
+        }
+    }
+}
+
+impl SnapshotMetrics {
+    // Scrape-local gauges keep concurrent scrapes from mixing two generations.
+    pub fn collect(&self, (generation, age): (u64, i64)) -> Vec<MetricFamily> {
+        let mut families = self.failures.collect();
+        families.extend(self.unavailable.collect());
+        for (name, help, value) in [
+            (
+                "stoa_subscription_snapshot_generation",
+                "Published generation or zero",
+                generation as f64,
+            ),
+            (
+                "stoa_subscription_snapshot_age_seconds",
+                "Age since production or -1 without snapshot",
+                age as f64,
+            ),
+        ] {
+            let gauge = Gauge::new(name, help).unwrap();
+            gauge.set(value);
+            families.extend(gauge.collect());
+        }
+        families
+    }
+}
 
 // === HTTP Metrics (all requests) ===
 
@@ -162,6 +219,16 @@ pub static AUDIT_GAPS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
     .expect("Failed to create stoa_audit_gaps_total metric")
 });
 
+/// Refusals missing from the decision journal, by reason: `budget` | `capacity` | `write_failed`.
+pub static DECISION_JOURNAL_SKIPPED_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    register_int_counter_vec!(
+        "stoa_decision_journal_skipped_total",
+        "Authentication and consumer quota refusals not written to the decision journal",
+        &["reason"]
+    )
+    .expect("Failed to create stoa_decision_journal_skipped_total metric")
+});
+
 // === Session Metrics ===
 
 /// Gauge of active MCP sessions
@@ -248,6 +315,18 @@ pub static CIRCUIT_BREAKER_STATE: Lazy<GaugeVec> = Lazy::new(|| {
         &["upstream"]
     )
     .expect("Failed to create stoa_circuit_breaker_state metric")
+});
+
+/// Counter of circuit breaker state transitions per upstream.
+pub static CIRCUIT_BREAKER_TRANSITIONS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    register_int_counter_vec!(
+        "stoa_circuit_breaker_transitions_total",
+        "Total circuit breaker state transitions per upstream",
+        // The client indexes series by concatenated values, without separators. The
+        // free-form label must stay last, after the prefix-free state names.
+        &["from", "to", "upstream"]
+    )
+    .expect("Failed to create stoa_circuit_breaker_transitions_total metric")
 });
 
 // === mTLS Metrics (CAB-864) ===
@@ -1161,12 +1240,218 @@ pub fn update_rate_limit_buckets(count: usize) {
 
 // === Circuit Breaker metrics helpers ===
 
-/// Update circuit breaker state for an upstream.
-/// State values: 0 = closed, 1 = open, 2 = half_open
-pub fn update_circuit_breaker_state(upstream: &str, state: f64) {
-    CIRCUIT_BREAKER_STATE
-        .with_label_values(&[upstream])
-        .set(state);
+const MAX_CIRCUIT_BREAKER_UPSTREAMS: usize = 128;
+const MAX_UPSTREAM_LABEL_LEN: usize = 64;
+/// Label of the MCP tool circuits whose name may identify a tenant.
+pub(crate) const GENERIC_TOOL_UPSTREAM: &str = "mcp_tool";
+/// Label of the REST route circuits whose route id may identify a tenant.
+pub(crate) const GENERIC_ROUTE_UPSTREAM: &str = "rest_route";
+/// Label of the skill circuits whose key may identify a tenant.
+pub(crate) const GENERIC_SKILL_UPSTREAM: &str = "skill";
+/// Label of the circuits keyed by a raw URL.
+pub(crate) const URL_UPSTREAM: &str = "url_upstream";
+
+static CIRCUIT_BREAKER_UPSTREAMS: Lazy<Mutex<HashSet<String>>> =
+    Lazy::new(|| Mutex::new(HashSet::new()));
+
+/// Buckets by exported label. Bounded like the labels themselves, so entries are kept.
+static CIRCUIT_BREAKER_BUCKETS: Lazy<Mutex<HashMap<String, Arc<Mutex<CircuitBreakerBucket>>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// Live circuits sharing one exported label, counted by state.
+struct CircuitBreakerBucket {
+    closed: usize,
+    open: usize,
+    half_open: usize,
+    gauge: Gauge,
+}
+
+impl CircuitBreakerBucket {
+    fn count_mut(&mut self, state: CircuitState) -> &mut usize {
+        match state {
+            CircuitState::Closed => &mut self.closed,
+            CircuitState::Open => &mut self.open,
+            CircuitState::HalfOpen => &mut self.half_open,
+        }
+    }
+
+    /// Open wins over HalfOpen, which wins over Closed, so that a healthy circuit
+    /// never masks an unhealthy one behind the same label.
+    fn publish(&self) {
+        let state = if self.open > 0 {
+            CircuitState::Open
+        } else if self.half_open > 0 {
+            CircuitState::HalfOpen
+        } else {
+            CircuitState::Closed
+        };
+        self.gauge.set(state.as_gauge_value());
+    }
+}
+
+/// One circuit's contribution to `stoa_circuit_breaker_state`, released on drop.
+///
+/// Each circuit owns its handle, so circuits with the same name never overwrite each
+/// other. The bucket lock is a leaf lock: nothing else is locked while it is held.
+pub(crate) struct CircuitBreakerGauge {
+    bucket: Arc<Mutex<CircuitBreakerBucket>>,
+    state: CircuitState,
+}
+
+impl CircuitBreakerGauge {
+    /// Register a closed circuit under the sanitized form of `upstream`.
+    pub(crate) fn new(upstream: &str) -> Self {
+        let label = sanitize_circuit_breaker_upstream(upstream);
+        let bucket = CIRCUIT_BREAKER_BUCKETS
+            .lock()
+            .entry(label)
+            .or_insert_with_key(|label| {
+                Arc::new(Mutex::new(CircuitBreakerBucket {
+                    closed: 0,
+                    open: 0,
+                    half_open: 0,
+                    gauge: CIRCUIT_BREAKER_STATE.with_label_values(&[label.as_str()]),
+                }))
+            })
+            .clone();
+        let state = CircuitState::Closed;
+        {
+            let mut bucket = bucket.lock();
+            *bucket.count_mut(state) += 1;
+            bucket.publish();
+        }
+        Self { bucket, state }
+    }
+
+    /// Move this circuit to `state`. The gauge is written under the bucket lock, so
+    /// concurrent updates are never published out of order.
+    pub(crate) fn set(&mut self, state: CircuitState) {
+        let mut bucket = self.bucket.lock();
+        *bucket.count_mut(self.state) -= 1;
+        *bucket.count_mut(state) += 1;
+        self.state = state;
+        bucket.publish();
+    }
+}
+
+impl Drop for CircuitBreakerGauge {
+    fn drop(&mut self) {
+        let mut bucket = self.bucket.lock();
+        *bucket.count_mut(self.state) -= 1;
+        bucket.publish();
+    }
+}
+
+fn normalize_circuit_breaker_upstream(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "unknown".to_string();
+    }
+    // Never expose raw URLs (scheme, host, credentials, path, or query) in /metrics.
+    if trimmed.contains("://") {
+        return URL_UPSTREAM.to_string();
+    }
+    // Raw tool keys embed the tenant in a position that depends on the tool source.
+    // Tool circuits get their label from `Tool::circuit_breaker_upstream` instead.
+    if trimmed.starts_with("tool:") {
+        return GENERIC_TOOL_UPSTREAM.to_string();
+    }
+    // Strip leading tenant/namespace qualifiers (e.g. "tenant-acme:billing" or "acme/orders").
+    let candidate = trimmed
+        .rsplit([':', '/'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(trimmed);
+
+    let lower = candidate.to_ascii_lowercase();
+    if lower.starts_with("tenant-")
+        || lower.starts_with("tenant_")
+        || (lower.len() >= 8 && lower.chars().all(|c| c.is_ascii_hexdigit() || c == '-'))
+        || lower.chars().all(|c| c.is_ascii_digit())
+    {
+        return "other".to_string();
+    }
+
+    let mut sanitized: String = lower
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    sanitized = sanitized.trim_matches('_').to_string();
+    if sanitized.len() > MAX_UPSTREAM_LABEL_LEN {
+        sanitized.truncate(MAX_UPSTREAM_LABEL_LEN);
+        // The cut can expose a separator that was inside the name.
+        sanitized.truncate(sanitized.trim_end_matches(['-', '_']).len());
+    }
+    if sanitized.is_empty() {
+        "unknown".to_string()
+    } else {
+        sanitized
+    }
+}
+
+/// Whether the label exported for `upstream` could identify `tenant`.
+///
+/// Case and separators are ignored: `Acme-Corp` must also match `acme_corp`. The raw value
+/// is checked too, because truncation can export only the beginning of the tenant. A tenant
+/// without any ASCII letter or digit cannot be compared, so it always matches.
+pub(crate) fn exposes_tenant(upstream: &str, tenant: &str) -> bool {
+    let fold = |value: &str| -> String {
+        value
+            .chars()
+            .flat_map(char::to_lowercase)
+            .filter(char::is_ascii_alphanumeric)
+            .collect()
+    };
+    let tenant = fold(tenant);
+    fold(upstream).contains(&tenant)
+        || fold(&normalize_circuit_breaker_upstream(upstream)).contains(&tenant)
+}
+
+/// Reduce `name` to a label source that cannot identify `tenant`: drop a leading tenant and
+/// its separators, then fall back to `generic` when the tenant remains or is empty.
+pub(crate) fn tenant_free_label<'a>(name: &'a str, tenant: &str, generic: &'a str) -> &'a str {
+    let is_separator = |c: char| !c.is_alphanumeric();
+    let label = name
+        .strip_prefix(tenant)
+        .filter(|rest| rest.starts_with(is_separator))
+        .map_or(name, |rest| rest.trim_start_matches(is_separator));
+    if exposes_tenant(label, tenant) {
+        generic
+    } else {
+        label
+    }
+}
+
+/// Sanitize and cardinality-bound a circuit breaker upstream label for Prometheus.
+///
+/// Strips raw URLs, tenant prefixes, and UUID/numeric IDs, and caps distinct
+/// exported label values to `MAX_CIRCUIT_BREAKER_UPSTREAMS` (overflow maps to `"other"`).
+pub fn sanitize_circuit_breaker_upstream(upstream: &str) -> String {
+    let normalized = normalize_circuit_breaker_upstream(upstream);
+    let mut tracked = CIRCUIT_BREAKER_UPSTREAMS.lock();
+    if tracked.contains(&normalized) {
+        return normalized;
+    }
+    if tracked.len() < MAX_CIRCUIT_BREAKER_UPSTREAMS {
+        tracked.insert(normalized.clone());
+        normalized
+    } else {
+        "other".to_string()
+    }
+}
+
+/// Record a circuit breaker state transition for an upstream.
+/// `from` and `to` use the bounded state label strings (`closed`, `open`, `half_open`).
+pub fn record_circuit_breaker_transition(upstream: &str, from: &str, to: &str) {
+    let label = sanitize_circuit_breaker_upstream(upstream);
+    CIRCUIT_BREAKER_TRANSITIONS_TOTAL
+        .with_label_values(&[from, to, label.as_str()])
+        .inc();
 }
 
 // === Quota metrics helpers ===
@@ -1578,12 +1863,14 @@ pub fn init_all_metrics() {
     Lazy::force(&AUDIT_SPOOL_DEPTH);
     Lazy::force(&AUDIT_SPOOL_OLDEST_AGE_SECONDS);
     Lazy::force(&AUDIT_GAPS_TOTAL);
+    Lazy::force(&DECISION_JOURNAL_SKIPPED_TOTAL);
     Lazy::force(&MCP_WS_IGNORED_IDENTITY_HEADERS_TOTAL);
     Lazy::force(&MCP_WS_CONNECTIONS_ACTIVE);
     Lazy::force(&WS_PROXY_CONNECTIONS_ACTIVE);
     Lazy::force(&RATE_LIMIT_HITS);
     Lazy::force(&RATE_LIMIT_BUCKETS);
     Lazy::force(&CIRCUIT_BREAKER_STATE);
+    Lazy::force(&CIRCUIT_BREAKER_TRANSITIONS_TOTAL);
     Lazy::force(&GUARDRAILS_PII_DETECTED);
     Lazy::force(&GUARDRAILS_INJECTION_BLOCKED);
     Lazy::force(&GUARDRAILS_CONTENT_FILTERED);
@@ -1690,6 +1977,66 @@ pub fn get_error_rate() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regression_transition_series_do_not_share_an_index_entry() {
+        // Both series had the same concatenated values while `upstream` came first.
+        let short = "transition-index-collision-";
+        let long = format!("{short}half_");
+        CIRCUIT_BREAKER_TRANSITIONS_TOTAL
+            .with_label_values(&["half_open", "closed", short])
+            .inc();
+        CIRCUIT_BREAKER_TRANSITIONS_TOTAL
+            .with_label_values(&["open", "closed", &long])
+            .inc_by(2);
+
+        let rendered = prometheus::TextEncoder::new()
+            .encode_to_string(&prometheus::gather())
+            .expect("encode Prometheus metrics");
+        for (from, upstream, count) in [("half_open", short, 1), ("open", long.as_str(), 2)] {
+            let series = format!(
+                "stoa_circuit_breaker_transitions_total{{from=\"{from}\",to=\"closed\",upstream=\"{upstream}\"}} {count}\n"
+            );
+            assert!(rendered.contains(&series), "missing `{series}`");
+        }
+    }
+
+    #[test]
+    fn regression_truncated_upstream_label_has_no_trailing_separator() {
+        let prefix = "p".repeat(MAX_UPSTREAM_LABEL_LEN - 5);
+        for name in ["half_status", "half-status", "ha_-_status"] {
+            let label = normalize_circuit_breaker_upstream(&format!("{prefix}{name}"));
+            assert!(label.starts_with(&prefix));
+            assert!(label.ends_with(|c: char| c.is_ascii_alphanumeric()));
+        }
+    }
+
+    #[test]
+    fn regression_tenant_free_label_checks_the_exported_form() {
+        let label = |name, tenant| tenant_free_label(name, tenant, GENERIC_ROUTE_UPSTREAM);
+        assert_eq!(label("demo-echo", "demo"), "echo");
+        assert_eq!(label("acme/corp:orders", "acme/corp"), "orders");
+        assert_eq!(label("orders", "demo"), "orders");
+
+        // Truncation keeps only a part of the tenant.
+        let cut = format!(
+            "{}-acme-corporation",
+            "x".repeat(MAX_UPSTREAM_LABEL_LEN - 5)
+        );
+        for (name, tenant) in [
+            ("demo", "demo"),
+            ("demo-demo-echo", "demo"),
+            ("uac:demo:live-api:0", "demo"),
+            ("echo-ACME_corp", "acme-corp"),
+            // The accent is exported as `_`, which leaves `de_mo`.
+            ("echo-de\u{e9}mo", "demo"),
+            (cut.as_str(), "acme-corporation"),
+            ("orders", ""),
+            ("orders", "--"),
+        ] {
+            assert_eq!(label(name, tenant), GENERIC_ROUTE_UPSTREAM, "{name}");
+        }
+    }
 
     #[test]
     fn tool_policy_refresh_failures_start_at_zero_for_each_reason() {

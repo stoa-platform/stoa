@@ -14,7 +14,7 @@ The STOA Platform runs 9 automated security checks on every push to `main`/`deve
 
 | # | Job | Tool | Scope | Fail Criteria |
 |---|-----|------|-------|---------------|
-| 1 | `verify-signatures` | GitHub commit verification (API) | All commits | Unverified automation commit; unverified human commit when `SIGNED_COMMITS_MODE=enforce` (warning otherwise) |
+| 1 | `verify-signatures` | GitHub commit verification (API) | All commits | Unverified commit (`SIGNED_COMMITS_MODE=warn` turns human commits into a warning); pull request commit without a DCO sign-off, merges excepted |
 | 2 | `sast-rust` | Clippy (strict) | stoa-gateway | Any warning or denied lint |
 | 3 | `sast-python` | Bandit | control-plane-api | Medium+ severity |
 | 4 | `sast-javascript` | ESLint Security | control-plane-ui, portal | Error-level findings |
@@ -55,8 +55,9 @@ SBOM artifacts are retained for 90 days and downloadable from the GitHub Actions
 - Any detected secret blocks the pipeline
 
 ### Signed Commits
-- Commit signatures are verified but not enforced (warning only)
-- Contributors are encouraged to sign commits with GPG or SSH keys
+- Every commit must be verified by GitHub: sign with a GPG or SSH key added to your account
+- Every pull request commit, merges excepted, needs a `Signed-off-by` trailer (DCO)
+- Release Please commits are recreated with the workflow token, so GitHub signs them (`scripts/ci/sign_release_commits.py`)
 
 ## AI Governance
 

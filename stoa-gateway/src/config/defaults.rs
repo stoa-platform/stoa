@@ -132,6 +132,14 @@ pub(super) fn default_otel_sample_rate() -> f64 {
     1.0 // Sample all traces by default
 }
 
+pub(super) fn default_subscription_snapshot_interval_secs() -> u64 {
+    30
+}
+
+pub(super) fn default_subscription_snapshot_grace_secs() -> u64 {
+    900
+}
+
 pub(super) fn default_subscription_cache_ttl_secs() -> u64 {
     crate::auth::subscription::DEFAULT_SUBSCRIPTION_CACHE_TTL.as_secs()
 }
@@ -383,6 +391,11 @@ impl Default for Config {
             standalone: false,
             contract_require_precondition: true,
             contract_state_path: None,
+            subscription_snapshot_enabled: false,
+            subscription_snapshot_gateway_id: None,
+            subscription_snapshot_interval_secs: default_subscription_snapshot_interval_secs(),
+            subscription_snapshot_grace_secs: default_subscription_snapshot_grace_secs(),
+            subscription_snapshot_path: None,
             control_plane_api_key: None,
             decisions_dir: None,
             decisions_signing_key_file: None,

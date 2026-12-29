@@ -132,7 +132,9 @@ impl LazyMcpDiscovery {
         upstream_url: &str,
     ) -> Result<UpstreamCapabilities, DiscoveryError> {
         let cb_key = format!("mcp-discovery:{upstream_url}");
-        let cb = self.circuit_breakers.get_or_create(&cb_key);
+        let cb = self
+            .circuit_breakers
+            .get_or_create_with_metrics_upstream(&cb_key, || crate::metrics::URL_UPSTREAM);
 
         // Check circuit state before attempting
         if !cb.allow_request() {

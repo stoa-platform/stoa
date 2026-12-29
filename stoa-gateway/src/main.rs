@@ -86,6 +86,7 @@ async fn serve(config: Config, http_addr: SocketAddr) -> GatewayResult {
     // Initialize application state
     let state =
         AppState::try_with_memory_monitor(config.clone(), MemoryMonitor::for_runtime(&config))?;
+    state.restore_subscriptions();
     stoa_gateway::handlers::admin::restore_contracts(&state)
         .await
         .map_err(|error| format!("Could not restore contract snapshot: {error}"))?;

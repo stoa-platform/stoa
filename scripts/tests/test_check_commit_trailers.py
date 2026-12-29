@@ -257,5 +257,67 @@ class CommitTrailerValidationTests(unittest.TestCase):
             self.assertIn("AI-Generated-By", proc_file_fail.stderr)
 
 
+class SignoffTests(unittest.TestCase):
+    SIGNOFF = "Signed-off-by: Jane Doe <jane@example.org>"
+
+    def test_signoff_needs_a_recognized_trailer_with_name_and_email(self) -> None:
+        accepted = (
+            f"fix: a\n\n{self.SIGNOFF}\n",
+            f"fix: a\n\nBody.\n\nCo-Authored-By: X <x@example.org>\n{self.SIGNOFF}\n",
+            "chore: a\n\nSigned-off-by: dependabot[bot] <support@github.com>\n",
+        )
+        refused = (
+            "fix: a\n",
+            f"fix: a\n\n{self.SIGNOFF}\n\nMore text after the sign-off.\n",
+            "fix: a\n\nSigned-off-by: Jane Doe\n",
+            "fix: a\n\nSigned-off-by: <jane@example.org>\n",
+            "fix: a\n\nSigned-off-by:\n",
+            "fix: a\n\nReviewed-by: Jane Doe <jane@example.org>\n",
+        )
+        for message in accepted:
+            with self.subTest(message=message):
+                self.assertTrue(validator.has_signoff(message))
+        for message in refused:
+            with self.subTest(message=message):
+                self.assertFalse(validator.has_signoff(message))
+
+    def test_regression_unicode_separator_does_not_start_a_trailer(self) -> None:
+        # Git ends a line on LF only: this is one Co-Authored-By trailer.
+        for name, separator in (("U+2028", "\u2028"), ("U+2029", "\u2029"), ("U+0085", "\u0085")):
+            with self.subTest(separator=name):
+                message = f"fix: a\n\nCo-Authored-By: X{separator}{self.SIGNOFF}\n"
+                self.assertFalse(validator.has_signoff(message))
+                self.assertEqual(
+                    validator.parse_trailers(message),
+                    [("Co-Authored-By", f"X{separator}{self.SIGNOFF}")],
+                )
+
+    def test_regression_recorded_message_is_not_cleaned_up_like_an_editor_file(self) -> None:
+        cut = "# -- >8 --"
+        cases = (
+            ("text after a cut line", f"fix: a\n\n{self.SIGNOFF}\n{cut}\n\nMore text.\n", False),
+            ("sign-off after a cut line", f"fix: a\n\nBody.\n{cut}\n\n{self.SIGNOFF}\n", True),
+            ("bare CR in a trailer", f"fix: a\n\nCo-Authored-By: X\r{self.SIGNOFF}\n", False),
+            ("bare CR in the body", f"fix: a\n\nBody.\r\r{self.SIGNOFF}\n", False),
+            ("CRLF line endings", f"fix: a\r\n\r\n{self.SIGNOFF}\r\n", True),
+        )
+        for name, message, expected in cases:
+            with self.subTest(case=name):
+                self.assertEqual(validator.has_signoff(message), expected)
+
+    def test_unreadable_commit_is_an_error(self) -> None:
+        for sha in ("0" * 40, "main", "--all"):
+            with self.subTest(sha=sha):
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPT_PATH), "--signoff-commits"],
+                    input=sha,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("error:", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

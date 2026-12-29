@@ -21,12 +21,89 @@ use tracing::info;
 use super::path_safety::is_path_outside_safe_prefixes;
 use super::Config;
 
+pub(crate) struct SnapshotSettings<'a> {
+    pub url: &'a str,
+    pub key: reqwest::header::HeaderValue,
+    pub gateway: uuid::Uuid,
+    pub path: std::path::PathBuf,
+    pub interval: std::num::NonZeroU64,
+    pub grace: std::time::Duration,
+}
+
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let parent = |p: &std::path::Path| std::path::absolute(p).ok()?.parent()?.canonicalize().ok();
+    std::path::absolute(b).is_ok_and(|path| path == a)
+        || (a.file_name() == b.file_name() && parent(a).is_some_and(|dir| Some(dir) == parent(b)))
+}
+
+impl Config {
+    pub(crate) fn snapshot_settings(&self) -> Result<Option<SnapshotSettings<'_>>, &'static str> {
+        if !self.subscription_snapshot_enabled {
+            return Ok(None);
+        }
+        let url = self
+            .normalized_control_plane_url()
+            .filter(|u| {
+                !self.standalone
+                    && url::Url::parse(u).is_ok_and(|v| {
+                        matches!(v.scheme(), "http" | "https")
+                            && v.has_host()
+                            && v.query().is_none()
+                            && v.fragment().is_none()
+                    })
+            })
+            .ok_or("requires a control plane URL")?;
+        let key = self
+            .control_plane_api_key
+            .as_deref()
+            .filter(|k| !k.trim().is_empty())
+            .and_then(|k| reqwest::header::HeaderValue::from_str(k).ok())
+            .ok_or("requires a valid control plane key")?;
+        let gateway = self
+            .subscription_snapshot_gateway_id
+            .as_deref()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .filter(|id| !id.is_nil())
+            .ok_or("requires a non-nil gateway UUID")?;
+        let path = self
+            .subscription_snapshot_path
+            .as_ref()
+            .filter(|p| {
+                p.is_absolute()
+                    && p.file_name().is_some()
+                    && !p.components().any(|c| c == std::path::Component::ParentDir)
+                    && !self
+                        .contract_state_path
+                        .as_ref()
+                        .is_some_and(|other| same_file(p, other))
+            })
+            .ok_or("requires a dedicated absolute file path without ..")?;
+        let grace = self.subscription_snapshot_grace_secs;
+        if !(1..=86400).contains(&grace) {
+            return Err("grace must be 1..=86400 seconds");
+        }
+        let interval = std::num::NonZeroU64::new(self.subscription_snapshot_interval_secs)
+            .filter(|i| i.get() < grace)
+            .ok_or("interval must be positive and shorter than grace")?;
+        Ok(Some(SnapshotSettings {
+            url,
+            key,
+            gateway,
+            path: path.clone(),
+            interval,
+            grace: std::time::Duration::from_secs(grace),
+        }))
+    }
+}
+
 /// Errors returned by [`Config::load`] / [`Config::validate`].
 ///
 /// Variants are exhaustive: the gateway refuses to start on any of these
 /// instead of silently proceeding with an inconsistent configuration.
 #[derive(Debug, Error)]
 pub enum ConfigError {
+    #[error("invalid subscription snapshot configuration: {0}")]
+    Snapshot(&'static str),
     /// Figment failed to load/parse the config (YAML syntax, type mismatch, etc.).
     #[error("configuration loading failed: {0}")]
     Load(#[from] figment::Error),
@@ -315,6 +392,7 @@ impl Config {
     /// plane URL) so the gateway can still boot in dev environments.
     #[allow(clippy::result_large_err)]
     pub fn validate(&self) -> Result<(), ConfigError> {
+        self.snapshot_settings().map_err(ConfigError::Snapshot)?;
         // --- Hard invariants (refuse boot) ---
 
         if self.port == 0 {

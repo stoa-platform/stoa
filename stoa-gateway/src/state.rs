@@ -64,6 +64,7 @@ pub struct AppState {
     pub pending_requests: Arc<PendingRequestTracker>,
     pub rate_limiter: Arc<RateLimiter>,
     pub api_key_validator: Arc<ApiKeyValidator>,
+    pub(crate) subscription_sync: Option<Arc<crate::auth::subscription_sync::SubscriptionSync>>,
     /// OAuth2 subscription validator — validates JWT azp claim against active subscriptions
     pub subscription_validator: Arc<SubscriptionValidator>,
     pub uac_enforcer: Arc<UacEnforcer>,
@@ -599,6 +600,19 @@ impl AppState {
             .map_err(|e| format!("Failed to build LLM proxy client: {e}"))?;
 
         // OAuth2 subscription validator — reuses shared HTTP client (Council adj #6)
+        let subscription_sync = config.snapshot_settings()?.map(|s| {
+            let registry = crate::auth::subscription_snapshot::SubscriptionSnapshotRegistry::new(
+                s.gateway, s.grace,
+            )
+            .with_file(s.path);
+            Arc::new(crate::auth::subscription_sync::SubscriptionSync::new(
+                Arc::new(registry),
+                http_client.clone(),
+                s.url,
+                s.key,
+                s.interval,
+            ))
+        });
         let mut subscription_validator = SubscriptionValidator::new(
             config.control_plane_url.clone().unwrap_or_default(),
             http_client.clone(),
@@ -826,6 +840,7 @@ impl AppState {
             pending_requests: Arc::new(PendingRequestTracker::new()),
             rate_limiter,
             api_key_validator,
+            subscription_sync,
             subscription_validator: Arc::new(subscription_validator),
             uac_enforcer,
             source_rights_trust,
@@ -909,8 +924,23 @@ impl AppState {
             && self.config.policy_boot_tenants.is_empty()
     }
 
+    pub fn restore_subscriptions(&self) {
+        if let Some(sync) = &self.subscription_sync {
+            if let Err(error) = sync.registry.restore() {
+                tracing::warn!(%error,"Could not restore subscription snapshot");
+            }
+        }
+    }
+
+    pub(crate) fn start_subscription_sync(&self) {
+        if let Some(sync) = &self.subscription_sync {
+            sync.start();
+        }
+    }
+
     /// Start background tasks
     pub fn start_background_tasks(&self) {
+        self.start_subscription_sync();
         if self.config.allows_explicit_local_dev_access() {
             tracing::warn!(
                 mode = "explicit_local_dev",

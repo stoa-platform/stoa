@@ -186,7 +186,7 @@ pub async fn llm_proxy_handler(State(state): State<AppState>, request: Request<B
             headers,
             provider,
             slots,
-        } => (url, Some(headers), provider, Some(slots)),
+        } => (url, Some(headers), provider, slots),
         UpstreamResolution::Static {
             url,
             provider,
@@ -588,7 +588,7 @@ enum UpstreamResolution {
         url: String,
         headers: Vec<(String, String)>,
         provider: LlmProvider,
-        slots: Arc<Semaphore>,
+        slots: Option<Arc<Semaphore>>,
     },
     /// Static routing: base_url + request_path, API key resolved separately.
     Static {
@@ -650,12 +650,12 @@ fn resolve_upstream(
             let mapping = &state.config.llm_router.subscription_mapping;
             if !mapping.is_empty() {
                 if let Some(provider) = router.select_for_subscription(subscription_id, mapping) {
-                    let Some(slots) = router
+                    let slots = router
                         .registry()
-                        .capacity_for(|p| p.backend_id == provider.backend_id)
-                    else {
+                        .capacity_for(|p| p.backend_id == provider.backend_id);
+                    if provider.max_concurrent != 0 && slots.is_none() {
                         return UpstreamResolution::Error("LLM backend unavailable".into());
-                    };
+                    }
                     // Azure OpenAI provider — use transform_request for URL + headers
                     if provider.provider == crate::llm::LlmProvider::AzureOpenAi {
                         match crate::llm::transform_request(provider) {
@@ -695,7 +695,7 @@ fn resolve_upstream(
                     return UpstreamResolution::Static {
                         url,
                         provider: provider.provider,
-                        slots: Some(slots),
+                        slots,
                     };
                 }
                 // Subscription not in mapping — fall through to static routing

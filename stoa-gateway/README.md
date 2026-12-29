@@ -249,9 +249,14 @@ Without those inputs the gateway deliberately remains unready and denies calls.
 
 ### LLM provider concurrency
 
-With the LLM router enabled, each enabled provider entry has its own local
-`max_concurrent` limit (default 50, zero admits no requests). Subscription mappings
-to the same backend share capacity. Static requests use the first enabled entry of
+**Upgrade impact.** With the LLM router enabled, the default `max_concurrent` limit
+of 50 takes effect immediately on upgrade. If a gateway already sends more than
+50 concurrent calls to the same provider, excess calls will receive HTTP 429.
+Set `max_concurrent: 0` for unlimited concurrency or `enabled: false` to disable
+the provider.
+
+Each enabled provider entry has its own limit per gateway process. Subscription
+mappings to the same backend share capacity. Static requests use the first enabled entry of
 the same provider type matching the configured base URL, allowing a trailing
 `/v1` on the provider. Unregistered static endpoints retain their previous behavior.
 

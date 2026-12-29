@@ -88,7 +88,8 @@ pub struct ProviderConfig {
     #[serde(default)]
     pub default_model: Option<String>,
 
-    /// Maximum concurrent requests to this provider.
+    /// Maximum concurrent requests to this provider (default 50).
+    /// Zero removes the limit. Set `enabled: false` to disable the provider.
     #[serde(default = "default_max_concurrent")]
     pub max_concurrent: u32,
 
@@ -141,7 +142,7 @@ fn default_priority() -> u32 {
 #[derive(Debug, Clone)]
 pub struct ProviderRegistry {
     providers: Vec<ProviderConfig>,
-    slots: Vec<Arc<Semaphore>>,
+    slots: Vec<Option<Arc<Semaphore>>>,
 }
 
 impl ProviderRegistry {
@@ -151,9 +152,11 @@ impl ProviderRegistry {
         let slots = providers
             .iter()
             .map(|p| {
-                Arc::new(Semaphore::new(
-                    (p.max_concurrent as usize).min(Semaphore::MAX_PERMITS),
-                ))
+                (p.max_concurrent != 0).then(|| {
+                    Arc::new(Semaphore::new(
+                        (p.max_concurrent as usize).min(Semaphore::MAX_PERMITS),
+                    ))
+                })
             })
             .collect();
         Self { providers, slots }
@@ -173,7 +176,7 @@ impl ProviderRegistry {
             .iter()
             .zip(&self.slots)
             .find(|(p, _)| matches(p))
-            .map(|(_, slots)| slots.clone())
+            .and_then(|(_, slots)| slots.clone())
     }
 
     /// Get a provider config by type. Returns the first matching enabled provider.

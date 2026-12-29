@@ -151,11 +151,24 @@ async fn regression_cab3110_llm_timeout_error_and_json_release() {
 }
 
 #[tokio::test]
-async fn regression_cab3110_llm_zero_capacity_is_closed() {
+async fn regression_cab3110_llm_zero_capacity_is_unlimited() {
     let upstream = MockServer::start().await;
     let (state, _cp) = gateway(upstream.uri(), 0).await;
-    refused(&state, "a").await;
-    assert!(upstream.received_requests().await.unwrap().is_empty());
+    mock(
+        &upstream,
+        ResponseTemplate::new(200).set_body_raw("data: first\n\n", "text/event-stream"),
+    )
+    .await;
+    // Keep more streams open than the default would allow, including a static route.
+    let mut responses = Vec::new();
+    for _ in 0..50 {
+        let response = call(&state, "a").await;
+        assert_eq!(response.status(), 200);
+        responses.push(response);
+    }
+    assert_eq!(call(&state, "alias").await.status(), 200);
+    assert_eq!(call(&state, "other").await.status(), 200);
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 52);
 }
 
 #[tokio::test]
@@ -220,7 +233,7 @@ async fn regression_cab3110_llm_static_anthropic_matches_configured_endpoint_onl
     let mut p = make_openai_provider("anthropic");
     p.provider = LlmProvider::Anthropic;
     p.base_url = format!("{}/v1/", upstream.uri());
-    p.max_concurrent = 0;
+    p.max_concurrent = 1;
     let config = Config {
         llm_proxy_enabled: true,
         llm_proxy_skip_validation: true,
@@ -234,20 +247,30 @@ async fn regression_cab3110_llm_static_anthropic_matches_configured_endpoint_onl
         ..Default::default()
     };
     let state = AppState::new(config.clone());
+    Mock::given(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw("data: first\n\n", "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+    let active = call_llm_proxy(&state, "/v1/messages").await;
+    assert_eq!(active.status(), 200);
     for path in ["/v1/messages", "/v1/messages/count_tokens"] {
         assert_eq!(call_llm_proxy(&state, path).await.status(), 429);
     }
-    assert!(upstream.received_requests().await.unwrap().is_empty());
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
+    assert_eq!(
+        axum::body::to_bytes(active.into_body(), 1024)
+            .await
+            .unwrap(),
+        "data: first\n\n"
+    );
+    assert_eq!(call_llm_proxy(&state, "/v1/messages").await.status(), 200);
+
     let mut other = config;
     other.llm_router.providers[0].base_url = "https://elsewhere.example".into();
-    Mock::given(path("/v1/messages"))
-        .respond_with(ResponseTemplate::new(200))
-        .mount(&upstream)
-        .await;
-    assert_eq!(
-        call_llm_proxy(&AppState::new(other), "/v1/messages")
-            .await
-            .status(),
-        200
-    );
+    let other = AppState::new(other);
+    let active = call_llm_proxy(&other, "/v1/messages").await;
+    assert_eq!(active.status(), 200);
+    assert_eq!(call_llm_proxy(&other, "/v1/messages").await.status(), 200);
 }

@@ -48,37 +48,41 @@ jobs:
   # 1. Verify Signed Commits (GitHub verification, CAB-2689)
   # ==========================================================================
   # Policy: every commit is checked against GitHub's own verification
-  # (commits API), not against the author name. Unverified automation commits
-  # (GitHub Bot accounts, [bot] names, service accounts) fail the job whatever
-  # their author date; unverified human commits warn, or fail when the
-  # repository variable SIGNED_COMMITS_MODE is set to "enforce". Author-date
-  # grandfathering (forgeable) is off for pull_request and merge_group ranges,
-  # whose commits are new by definition, and only enabled on push (CAB-2695).
-  # Rules live in .github/scripts/check-signed-commits.py.
+  # (commits API), not against the author name. Any unverified commit fails the
+  # job. The repository variable SIGNED_COMMITS_MODE set to "warn" turns this
+  # into a warning for human commits, never for automation. On push only, human
+  # commits that Git shows as part of the history before the policy started are
+  # accepted. Rules live in .github/scripts/check-signed-commits.py.
+  # The same job checks the DCO sign-off of the commits a pull request brings,
+  # because this check is already required by the branch protection.
   verify-signatures:
     name: Verify Signed Commits
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
+      # No ref: a pull request runs the workflow of its merge commit, so the
+      # scripts must come from that commit too. The head of an older branch may
+      # not have them.
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      - name: Self-test signed-commits checker
+      - name: Self-test signed-commits and sign-off checkers
         run: |
           python3 .github/scripts/check-signed-commits.py --self-test
           python3 .github/scripts/tests/test_signed_commits.py
+          python3 .github/scripts/tests/test_regression_commit_provenance.py
+          python3 scripts/tests/test_check_commit_trailers.py
 
       - name: Verify commit signatures
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           GITHUB_TOKEN: ${{ github.token }}
-          SIGNED_COMMITS_MODE: ${{ vars.SIGNED_COMMITS_MODE || 'warn' }}
+          SIGNED_COMMITS_MODE: ${{ vars.SIGNED_COMMITS_MODE || 'enforce' }}
         run: |
           set -u
           # Fail-closed: grandfathering is opt-in and only for push events.
@@ -91,6 +95,19 @@ jobs:
             --summary-file "$GITHUB_STEP_SUMMARY" \
             "${GRANDFATHER_ARGS[@]}" \
             --event "$EVENT_NAME"
+
+      # Runs even if the signature step failed, so one run reports both.
+      # Not on push: those commits already passed on their pull request.
+      - name: Verify DCO sign-off
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          commits="$(python3 .github/scripts/check-signed-commits.py \
+            --event "$EVENT_NAME" --list-commits)"
+          python3 scripts/check_commit_trailers.py --signoff-commits <<< "$commits"
 
   # ==========================================================================
   # 2. License Compliance — offline after checkout

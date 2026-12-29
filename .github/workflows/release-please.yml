@@ -59,6 +59,30 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
+  # Release Please commits are unsigned: they are made with a user token, and
+  # GitHub only signs API commits made by an app. Recreate them with the
+  # workflow token (signed), then move the branch with the release token so the
+  # pull request checks run. No other job needs this one.
+  sign-release-commits:
+    needs: maintain-release-pr
+    concurrency:
+      group: sign-release-commits-${{ github.ref }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Sign the commits of open release pull requests
+        env:
+          SIGNING_TOKEN: ${{ github.token }}
+          PUSH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: python3 -B scripts/ci/sign_release_commits.py
+
   resolve-candidate:
     needs: maintain-release-pr
     if: >-

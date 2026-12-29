@@ -257,5 +257,43 @@ class CommitTrailerValidationTests(unittest.TestCase):
             self.assertIn("AI-Generated-By", proc_file_fail.stderr)
 
 
+class SignoffTests(unittest.TestCase):
+    SIGNOFF = "Signed-off-by: Jane Doe <jane@example.org>"
+
+    def test_signoff_needs_a_recognized_trailer_with_name_and_email(self) -> None:
+        accepted = (
+            f"fix: a\n\n{self.SIGNOFF}\n",
+            f"fix: a\n\nBody.\n\nCo-Authored-By: X <x@example.org>\n{self.SIGNOFF}\n",
+            "chore: a\n\nSigned-off-by: dependabot[bot] <support@github.com>\n",
+        )
+        refused = (
+            "fix: a\n",
+            f"fix: a\n\n{self.SIGNOFF}\n\nMore text after the sign-off.\n",
+            "fix: a\n\nSigned-off-by: Jane Doe\n",
+            "fix: a\n\nSigned-off-by: <jane@example.org>\n",
+            "fix: a\n\nSigned-off-by:\n",
+            "fix: a\n\nReviewed-by: Jane Doe <jane@example.org>\n",
+        )
+        for message in accepted:
+            with self.subTest(message=message):
+                self.assertTrue(validator.has_signoff(message))
+        for message in refused:
+            with self.subTest(message=message):
+                self.assertFalse(validator.has_signoff(message))
+
+    def test_unreadable_commit_is_an_error(self) -> None:
+        for sha in ("0" * 40, "main", "--all"):
+            with self.subTest(sha=sha):
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPT_PATH), "--signoff-commits"],
+                    input=sha,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("error:", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

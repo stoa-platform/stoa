@@ -246,3 +246,18 @@ Before rollout, provision the Control Plane signing key and key identifier,
 mount the corresponding gateway trust file, and configure startup policy tenants.
 The signing endpoint and an initial signed policy must be available to the gateway.
 Without those inputs the gateway deliberately remains unready and denies calls.
+
+### Published REST concurrency
+
+Set `STOA_MAX_INFLIGHT_PER_API` and `STOA_MAX_INFLIGHT_PER_CONSUMER` independently.
+Both default to zero (disabled). Each gateway counts admitted requests to `/apis/`
+until the response body ends or is dropped. All endpoints of a contract share the
+same API limit. Other routes use the catalog ID. Both keys are tenant-scoped.
+
+The consumer limit applies within each API. JWT callers share a slot pool by issuer
+and client (subject if no client is present), API keys by subscription. Anonymous
+requests share one pool. Leave headroom between the consumer and API limits for
+other callers. Admission follows authentication and quota checks, so a rejected
+attempt can count toward a rate limit. Excess requests receive 429 and
+`Retry-After: 1` without waiting for a slot. Monitor `stoa_bulkhead_in_flight`
+and `stoa_bulkhead_rejections_total` by scope (api or consumer).

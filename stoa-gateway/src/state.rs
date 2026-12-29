@@ -89,6 +89,7 @@ pub struct AppState {
     pub fallback_chain: FallbackChain,
     /// mTLS validation stats (CAB-864)
     pub mtls_stats: Arc<MtlsStats>,
+    pub(crate) bulkhead: Arc<crate::proxy::dynamic::Bulkhead>,
     /// Per-consumer rate limiter (CAB-1121 P4)
     pub consumer_rate_limiter: Arc<ConsumerRateLimiter>,
     /// Daily/monthly quota manager (CAB-1121 P4)
@@ -840,6 +841,7 @@ impl AppState {
             circuit_breakers,
             fallback_chain,
             mtls_stats,
+            bulkhead: Default::default(),
             consumer_rate_limiter,
             quota_manager,
             credential_store,

@@ -16,6 +16,26 @@ use prometheus::{
     GaugeVec, HistogramVec, IntCounter, IntCounterVec, IntGaugeVec, Opts,
 };
 
+pub(crate) static BULKHEAD_IN_FLIGHT: Lazy<prometheus::IntGauge> = Lazy::new(|| {
+    prometheus::register_int_gauge!(
+        "stoa_bulkhead_in_flight",
+        "Published requests holding concurrency slots"
+    )
+    .unwrap()
+});
+pub(crate) static BULKHEAD_REJECTIONS: Lazy<IntCounterVec> = Lazy::new(|| {
+    let counts = register_int_counter_vec!(
+        "stoa_bulkhead_rejections_total",
+        "Published requests refused at concurrency limits",
+        &["scope"]
+    )
+    .unwrap();
+    for scope in ["api", "consumer"] {
+        counts.with_label_values(&[scope]);
+    }
+    counts
+});
+
 // === HTTP Metrics (all requests) ===
 
 /// Counter of all HTTP requests by method, normalized route, and status code.
@@ -1567,6 +1587,8 @@ pub static CONTRACT_QUARANTINE_TOTAL: Lazy<CounterVec> = Lazy::new(|| {
 /// Force-initialize all Lazy metrics so they appear in /metrics output
 /// even before any traffic arrives. Call this once at startup.
 pub fn init_all_metrics() {
+    Lazy::force(&BULKHEAD_IN_FLIGHT);
+    Lazy::force(&BULKHEAD_REJECTIONS);
     // Touch each Lazy static to force registration with the global Prometheus registry
     Lazy::force(&HTTP_REQUESTS_TOTAL);
     Lazy::force(&HTTP_REQUEST_DURATION);

@@ -178,6 +178,12 @@ pub struct Config {
     #[serde(default)]
     pub standalone: bool,
 
+    #[serde(default)]
+    pub max_inflight_per_api: u32,
+
+    #[serde(default)]
+    pub max_inflight_per_consumer: u32,
+
     /// Optional contract snapshot path. Env: STOA_CONTRACT_STATE_PATH.
     #[serde(default)]
     pub contract_state_path: Option<PathBuf>,
@@ -1235,6 +1241,8 @@ impl fmt::Debug for Config {
             .field("gateway_external_url", &self.gateway_external_url)
             .field("control_plane_url", &self.control_plane_url)
             .field("standalone", &self.standalone)
+            .field("max_inflight_per_api", &self.max_inflight_per_api)
+            .field("max_inflight_per_consumer", &self.max_inflight_per_consumer)
             .field("contract_state_path", &self.contract_state_path)
             .field("control_plane_api_key", &r(&self.control_plane_api_key))
             .field("audit_spool_dir", &self.audit_spool_dir)

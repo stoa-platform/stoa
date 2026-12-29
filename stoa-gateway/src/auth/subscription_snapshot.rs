@@ -148,6 +148,10 @@ impl SubscriptionSnapshotRegistry {
         self
     }
 
+    pub fn gateway_id(&self) -> Uuid {
+        self.gateway_id
+    }
+
     /// Load the saved snapshot, with its original age. `false` means that there is none.
     /// This reads the disk: call it before the gateway serves requests.
     pub fn restore(&self) -> Result<bool, SnapshotError> {
@@ -321,4 +325,4 @@ fn sha256_hex(value: &Value) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

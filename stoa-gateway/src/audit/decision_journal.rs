@@ -3,10 +3,12 @@
 
 //! Append-only MCP admission records, independent of audit delivery and acknowledgements.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -197,10 +199,53 @@ pub(crate) fn args_sha256(mut args: serde_json::Value) -> io::Result<String> {
     Ok(hex)
 }
 
+/// Callers choose this text. Keep what fits on one short line of a record.
+pub(crate) fn bounded(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(255).collect()
+}
+
+/// Records written per minute and per key for requests refused before the tool pipeline.
+pub(crate) const REFUSALS_PER_MINUTE: u32 = 60;
+
+/// Such refusals cost the caller nothing, while each record is flushed to disk.
+/// The budget bounds how fast they are written, [`REFUSAL_BYTES`] how much they occupy.
+#[derive(Default)]
+struct RefusalBudget {
+    started: Option<Instant>,
+    used: HashMap<String, u32>,
+}
+
+impl RefusalBudget {
+    fn admit(&mut self, key: &str, now: Instant) -> bool {
+        if self
+            .started
+            .is_none_or(|started| now.duration_since(started) >= Duration::from_secs(60))
+        {
+            self.started = Some(now);
+            self.used.clear();
+        }
+        let used = self.used.entry(key.to_owned()).or_default();
+        *used = used.saturating_add(1);
+        *used <= REFUSALS_PER_MINUTE
+    }
+}
+
+const SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Disk space for these refusals. They have their own segments, so the cap holds across
+/// restarts, never counts or delays admitted calls, and lifts when segments are archived.
+pub(crate) const REFUSAL_BYTES: u64 = 256 * 1024 * 1024;
+const REFUSED_PREFIX: &str = "decisions-refused-";
+
+/// Path and size of the segment being written.
+type ActiveSegment = Mutex<Option<(PathBuf, u64)>>;
+
 pub(crate) struct DecisionJournal {
     dir: PathBuf,
     signer: Option<DecisionSigner>,
-    active: Mutex<Option<(PathBuf, u64)>>,
+    refusals: Mutex<RefusalBudget>,
+    active: ActiveSegment,
+    active_refused: ActiveSegment,
 }
 
 impl DecisionJournal {
@@ -223,11 +268,27 @@ impl DecisionJournal {
         Ok(Some(Arc::new(Self {
             dir: dir.clone(),
             signer,
+            refusals: Mutex::default(),
             active: Mutex::default(),
+            active_refused: Mutex::default(),
         })))
     }
 
+    /// Whether a refusal charged to `key` may still be written this minute.
+    pub(crate) fn admit_refusal(&self, key: &str) -> bool {
+        self.refusals.lock().admit(key, Instant::now())
+    }
+
     pub(crate) async fn append(self: &Arc<Self>, record: DecisionRecord) -> io::Result<()> {
+        self.store(record, false).await
+    }
+
+    /// Store a refusal made before the tool pipeline, within [`REFUSAL_BYTES`].
+    pub(crate) async fn append_refusal(self: &Arc<Self>, record: DecisionRecord) -> io::Result<()> {
+        self.store(record, true).await
+    }
+
+    async fn store(self: &Arc<Self>, record: DecisionRecord, refused: bool) -> io::Result<()> {
         let journal = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
             let mut value = serde_json::to_value(record)?;
@@ -237,14 +298,38 @@ impl DecisionJournal {
                 None => serde_json::to_vec(&value)?,
             };
             line.push(b'\n');
-            journal.write_line(&line)
+            journal.write_line(&line, refused)
         })
         .await?
     }
 
-    fn write_line(&self, line: &[u8]) -> io::Result<()> {
-        const SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
-        let mut active = self.active.lock();
+    /// Fail unless a whole new segment of refusals fits under the cap.
+    fn check_refusal_space(&self) -> io::Result<()> {
+        let mut used = SEGMENT_BYTES;
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with(REFUSED_PREFIX) {
+                // Failed writes can leave empty files. Counting a block bounds them too.
+                used = used.saturating_add(entry.metadata()?.len().max(4096));
+            }
+        }
+        if used > REFUSAL_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::QuotaExceeded,
+                "Refusal records reached their disk cap; archive decisions-refused-*.seg",
+            ));
+        }
+        Ok(())
+    }
+
+    fn write_line(&self, line: &[u8], refused: bool) -> io::Result<()> {
+        let (active, prefix) = if refused {
+            (&self.active_refused, REFUSED_PREFIX)
+        } else {
+            (&self.active, "decisions-")
+        };
+        let mut active = active.lock();
         // Each writer starts a new segment on restart or after a failed append.
         // Never concatenate a later record onto a possibly incomplete line.
         let (path, size) = match active.take() {
@@ -254,10 +339,10 @@ impl DecisionJournal {
                     return Err(io::Error::other("Empty decision journal directory"));
                 }
                 fs::create_dir_all(&self.dir)?;
-                (
-                    self.dir.join(format!("decisions-{}.seg", Uuid::new_v4())),
-                    0,
-                )
+                if refused {
+                    self.check_refusal_space()?;
+                }
+                (self.dir.join(format!("{prefix}{}.seg", Uuid::new_v4())), 0)
             }
         };
         let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
@@ -319,6 +404,60 @@ mod tests {
             tool: "echo".into(),
             args_sha256: args_sha256(json!({"n": 1})).unwrap(),
             policy_version: Some(3),
+        }
+    }
+
+    #[test]
+    fn regression_refusal_records_are_bounded_per_key_and_minute() {
+        let mut budget = RefusalBudget::default();
+        let start = Instant::now();
+        for _ in 0..REFUSALS_PER_MINUTE {
+            assert!(budget.admit("anonymous", start));
+        }
+        assert!(!budget.admit("anonymous", start));
+        assert!(budget.admit("user", start), "one key cannot starve another");
+        let next_window = start + Duration::from_secs(60);
+        assert!(budget.admit("anonymous", next_window));
+        assert_eq!(budget.used.len(), 1, "idle keys do not accumulate");
+        assert_eq!(
+            bounded(&format!("a\n\u{0}{}", "é".repeat(400)))
+                .chars()
+                .count(),
+            255
+        );
+    }
+
+    #[test]
+    fn regression_refusal_records_stop_at_a_disk_cap_without_affecting_admitted_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            decisions_dir: Some(dir.path().into()),
+            ..Config::default()
+        };
+        // Each restart counts what earlier runs left in the directory.
+        let restart = || {
+            DecisionJournal::from_config(&config, None)
+                .unwrap()
+                .unwrap()
+        };
+        // Admitted calls never use the space reserved for refusals.
+        let admitted = File::create(dir.path().join("decisions-old.seg")).unwrap();
+        admitted.set_len(REFUSAL_BYTES).unwrap();
+        let old = dir.path().join(format!("{REFUSED_PREFIX}old.seg"));
+        let earlier = File::create(&old).unwrap();
+
+        earlier.set_len(REFUSAL_BYTES - SEGMENT_BYTES).unwrap();
+        let journal = restart();
+        journal.write_line(b"{}\n", true).unwrap();
+        // The segment opened above fits under the cap even when full. The next does not.
+        journal.active_refused.lock().as_mut().unwrap().1 = SEGMENT_BYTES;
+        for journal in [journal, restart()] {
+            let error = journal.write_line(b"{}\n", true).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::QuotaExceeded);
+            journal.write_line(b"{}\n", false).unwrap();
+            fs::rename(&old, dir.path().join("archived")).unwrap();
+            journal.write_line(b"{}\n", true).unwrap();
+            fs::rename(dir.path().join("archived"), &old).unwrap();
         }
     }
 
@@ -468,12 +607,12 @@ mod tests {
         let first = DecisionJournal::from_config(&config, None)
             .unwrap()
             .unwrap();
-        first.write_line(b"{\"n\":1}\n").unwrap();
+        first.write_line(b"{\"n\":1}\n", false).unwrap();
         drop(first);
         let second = DecisionJournal::from_config(&config, None)
             .unwrap()
             .unwrap();
-        second.write_line(b"{\"n\":2}\n").unwrap();
+        second.write_line(b"{\"n\":2}\n", true).unwrap();
         let spool = crate::audit::AuditSpool::open(crate::audit::SpoolConfig {
             dir: path.clone(),
             capacity_bytes: 4096,

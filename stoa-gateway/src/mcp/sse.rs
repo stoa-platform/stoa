@@ -25,6 +25,7 @@ use crate::mcp::handlers::{
     extract_auth_context, list_permitted_tools, AuthContext, AuthError, JournalUnavailable,
     ToolsCallRequest, DECISION_HEADER,
 };
+use crate::mcp::refusals;
 use crate::mcp::resources::read_permitted_tool_resource;
 use crate::mcp::session::{Session, SessionOwner};
 use crate::mcp::tools::ToolContext;
@@ -64,6 +65,15 @@ pub struct JsonRpcError {
 }
 
 const JOURNAL_UNAVAILABLE: i32 = -32053;
+/// Tenant rate limit, consumer quota or budget. A single POST also gets HTTP 429.
+const RATE_LIMITED: i32 = -32029;
+/// Copied from the refused tool call to the HTTP 429 response.
+const RATE_LIMIT_HEADERS: [&str; 4] = [
+    "retry-after",
+    "x-ratelimit-limit",
+    "x-ratelimit-remaining",
+    "x-ratelimit-reset",
+];
 
 impl JsonRpcResponse {
     fn decision_header(&self) -> Option<axum::http::HeaderValue> {
@@ -107,7 +117,12 @@ pub const INTERNAL_ERROR: i32 = -32603;
 
 // Every method needs a verified identity. The stateless anonymous handshake is opt-in.
 
-fn rpc_auth_failure(error: AuthError, id: Option<Value>) -> Response {
+async fn rpc_auth_failure(
+    state: &AppState,
+    error: AuthError,
+    id: Option<Value>,
+    call: Option<ToolsCallRequest>,
+) -> Response {
     let (status, message) = error;
     let mut response = (status, Json(JsonRpcResponse::error(id, -32001, message))).into_response();
     if status == StatusCode::UNAUTHORIZED {
@@ -118,7 +133,7 @@ fn rpc_auth_failure(error: AuthError, id: Option<Value>) -> Response {
             ),
         );
     }
-    response
+    refusals::auth(state, message, call, response).await
 }
 
 fn identity_context(auth: AuthContext) -> ToolContext {
@@ -292,7 +307,11 @@ async fn handle_sse_post_inner(
     let headers = parts.headers;
     let auth = match crate::mcp::handlers::auth_context_from_identity(&state, identity) {
         Ok(auth) => auth,
-        Err(error) => return rpc_auth_failure(error, request.id),
+        Err(error) => {
+            let call = json!({"method": request.method, "params": request.params});
+            let call = refusals::rpc_tool_call(&call);
+            return rpc_auth_failure(&state, error, request.id, call).await;
+        }
     };
     let owner = SessionOwner::from_auth(&auth);
 
@@ -317,11 +336,14 @@ async fn handle_sse_post_inner(
     let ctx = identity_context(auth.clone());
 
     // Route to handler
+    let mut limits = HeaderMap::new();
     let response = match request.method.as_str() {
         "initialize" => handle_initialize(&state, &request, &session_id).await,
         "ping" => handle_ping(&request),
         "tools/list" => handle_tools_list(&state, &request, &ctx).await,
-        "tools/call" => handle_tools_call(&state, &request, &headers, &session_id, auth).await,
+        "tools/call" => {
+            handle_tools_call(&state, &request, &headers, &session_id, auth, &mut limits).await
+        }
         "resources/list" => handle_resources_list(&state, &request, &ctx).await,
         "resources/read" => handle_resources_read(&state, &request, &ctx).await,
         "resources/templates/list" => handle_resources_templates_list(&request),
@@ -354,7 +376,9 @@ async fn handle_sse_post_inner(
     // `Accept` favors `text/event-stream`, wrap the JSON-RPC response in an
     // SSE frame; otherwise keep the legacy `application/json` body for
     // back-compat with curl / claude-code CLI callers that omit Accept.
-    let mut resp = if accepts_event_stream(&headers) {
+    // HTTP errors are always JSON, like the authentication refusals.
+    let has_code = |code| response.error.as_ref().is_some_and(|e| e.code == code);
+    let mut resp = if !has_code(RATE_LIMITED) && accepts_event_stream(&headers) {
         build_sse_single_response(&response)
     } else {
         Json(&response).into_response()
@@ -362,12 +386,12 @@ async fn handle_sse_post_inner(
     if let Some(id) = response.decision_header() {
         resp.headers_mut().insert(DECISION_HEADER, id);
     }
-    if response
-        .error
-        .as_ref()
-        .is_some_and(|e| e.code == JOURNAL_UNAVAILABLE)
-    {
+    if has_code(JOURNAL_UNAVAILABLE) {
         *resp.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+    }
+    if has_code(RATE_LIMITED) {
+        *resp.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+        resp.headers_mut().extend(limits);
     }
     if let Ok(header_value) = session_id.parse() {
         resp.headers_mut().insert("Mcp-Session-Id", header_value);
@@ -624,7 +648,10 @@ async fn handle_batch_request(
     let headers = parts.headers;
     let auth = match crate::mcp::handlers::auth_context_from_identity(&state, identity) {
         Ok(auth) => auth,
-        Err(error) => return rpc_auth_failure(error, None),
+        Err(error) => {
+            let call = refusals::rpc_tool_call(&batch);
+            return rpc_auth_failure(&state, error, None, call).await;
+        }
     };
     let requests: Vec<Value> = match batch.as_array() {
         Some(arr) => arr.clone(),
@@ -750,7 +777,12 @@ async fn process_authenticated_request(
         "initialize" => handle_initialize(state, &request, &session_id).await,
         "ping" => handle_ping(&request),
         "tools/list" => handle_tools_list(state, &request, &ctx).await,
-        "tools/call" => handle_tools_call(state, &request, headers, &session_id, auth).await,
+        "tools/call" => {
+            // A batch or a WebSocket has no HTTP status per call: the JSON-RPC error
+            // carries the refusal and the other results stay readable.
+            let limits = &mut HeaderMap::new();
+            handle_tools_call(state, &request, headers, &session_id, auth, limits).await
+        }
         "resources/list" => handle_resources_list(state, &request, &ctx).await,
         "resources/read" => handle_resources_read(state, &request, &ctx).await,
         "resources/templates/list" => handle_resources_templates_list(&request),
@@ -937,6 +969,7 @@ async fn handle_tools_call(
     headers: &HeaderMap,
     session_id: &str,
     auth: AuthContext,
+    limits: &mut HeaderMap,
 ) -> JsonRpcResponse {
     let params = match &request.params {
         Some(params) => params,
@@ -954,13 +987,26 @@ async fn handle_tools_call(
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    let response = crate::mcp::handlers::mcp_tools_call_with_auth(
-        state.clone(),
-        headers.clone(),
-        ToolsCallRequest { name, arguments },
-        Some(auth),
-    )
-    .await;
+    let call = ToolsCallRequest { name, arguments };
+    let response = match refusals::charge_rpc_call(state, &auth, &call).await {
+        Some(refused) => refused,
+        None => {
+            crate::mcp::handlers::mcp_tools_call_with_auth(
+                state.clone(),
+                headers.clone(),
+                call,
+                Some(auth),
+            )
+            .await
+        }
+    };
+    if response.status() == StatusCode::TOO_MANY_REQUESTS {
+        for name in RATE_LIMIT_HEADERS {
+            if let Some(value) = response.headers().get(name) {
+                limits.insert(name, value.clone());
+            }
+        }
+    }
     if response.extensions().get::<JournalUnavailable>().is_some() {
         return JsonRpcResponse::error(
             request.id.clone(),
@@ -974,6 +1020,11 @@ async fn handle_tools_call(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     let mut reply = tool_call_reply(state, request, session_id, response).await;
+    let retry_after = limits.get("retry-after").and_then(|v| v.to_str().ok());
+    if let (Some(error), Some(secs)) = (&mut reply.error, retry_after) {
+        error.data.get_or_insert_with(|| json!({}))["retry_after_secs"] =
+            json!(secs.parse::<u64>().ok());
+    }
     if let Some(id) = id {
         if let Some(error) = &mut reply.error {
             error.data.get_or_insert_with(|| json!({}))["decision_id"] = json!(id);
@@ -1022,7 +1073,7 @@ async fn tool_call_reply(
             | StatusCode::FORBIDDEN
             | StatusCode::BAD_REQUEST
             | StatusCode::SERVICE_UNAVAILABLE => -32001,
-            StatusCode::TOO_MANY_REQUESTS => -32029,
+            StatusCode::TOO_MANY_REQUESTS => RATE_LIMITED,
             StatusCode::NOT_FOUND => METHOD_NOT_FOUND,
             _ => INTERNAL_ERROR,
         };

@@ -13,7 +13,8 @@ use std::time::Duration;
 use tracing::{debug, error, info, warn};
 
 use crate::mcp::tools::{
-    Tool, ToolAnnotations, ToolContext, ToolDefinition, ToolError, ToolResult, ToolSchema,
+    tenant_free_upstream, Tool, ToolAnnotations, ToolContext, ToolDefinition, ToolError,
+    ToolResult, ToolSchema,
 };
 use crate::uac::Action;
 
@@ -351,6 +352,11 @@ impl Tool for FederatedTool {
     }
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn circuit_breaker_upstream(&self) -> &str {
+        // The registered name is `{prefix}{tenant}_{tool}`, with a free-form prefix.
+        tenant_free_upstream(&self.upstream_name, Some(&self.tenant_id))
     }
 
     fn description(&self) -> &str {

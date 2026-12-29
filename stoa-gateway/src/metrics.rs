@@ -7,6 +7,7 @@
 //! - Rate limit and session gauges
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
@@ -15,6 +16,8 @@ use prometheus::{
     register_histogram_vec, register_int_counter, register_int_counter_vec, CounterVec, Gauge,
     GaugeVec, HistogramVec, IntCounter, IntCounterVec, IntGaugeVec, Opts,
 };
+
+use crate::resilience::CircuitState;
 
 // === HTTP Metrics (all requests) ===
 
@@ -1173,26 +1176,98 @@ pub fn update_rate_limit_buckets(count: usize) {
 
 const MAX_CIRCUIT_BREAKER_UPSTREAMS: usize = 128;
 const MAX_UPSTREAM_LABEL_LEN: usize = 64;
+/// Label of the MCP tool circuits whose name may identify a tenant.
+pub(crate) const GENERIC_TOOL_UPSTREAM: &str = "mcp_tool";
 
 static CIRCUIT_BREAKER_UPSTREAMS: Lazy<Mutex<HashSet<String>>> =
     Lazy::new(|| Mutex::new(HashSet::new()));
 
-static CIRCUIT_BREAKER_STATES: Lazy<Mutex<HashMap<String, HashMap<String, f64>>>> =
+/// Buckets by exported label. Bounded like the labels themselves, so entries are kept.
+static CIRCUIT_BREAKER_BUCKETS: Lazy<Mutex<HashMap<String, Arc<Mutex<CircuitBreakerBucket>>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
-fn aggregate_circuit_breaker_state(states: impl Iterator<Item = f64>) -> f64 {
-    // Open (1.0) takes precedence over HalfOpen (2.0), which takes precedence over Closed (0.0)
-    // so closing one circuit never masks another open circuit sharing the same sanitized label.
-    let mut agg = 0.0_f64;
-    for state in states {
-        if (state - 1.0).abs() < f64::EPSILON {
-            return 1.0;
-        }
-        if (state - 2.0).abs() < f64::EPSILON {
-            agg = 2.0;
+/// Live circuits sharing one exported label, counted by state.
+struct CircuitBreakerBucket {
+    closed: usize,
+    open: usize,
+    half_open: usize,
+    gauge: Gauge,
+}
+
+impl CircuitBreakerBucket {
+    fn count_mut(&mut self, state: CircuitState) -> &mut usize {
+        match state {
+            CircuitState::Closed => &mut self.closed,
+            CircuitState::Open => &mut self.open,
+            CircuitState::HalfOpen => &mut self.half_open,
         }
     }
-    agg
+
+    /// Open wins over HalfOpen, which wins over Closed, so that a healthy circuit
+    /// never masks an unhealthy one behind the same label.
+    fn publish(&self) {
+        let state = if self.open > 0 {
+            CircuitState::Open
+        } else if self.half_open > 0 {
+            CircuitState::HalfOpen
+        } else {
+            CircuitState::Closed
+        };
+        self.gauge.set(state.as_gauge_value());
+    }
+}
+
+/// One circuit's contribution to `stoa_circuit_breaker_state`, released on drop.
+///
+/// Each circuit owns its handle, so circuits with the same name never overwrite each
+/// other. The bucket lock is a leaf lock: nothing else is locked while it is held.
+pub(crate) struct CircuitBreakerGauge {
+    bucket: Arc<Mutex<CircuitBreakerBucket>>,
+    state: CircuitState,
+}
+
+impl CircuitBreakerGauge {
+    /// Register a closed circuit under the sanitized form of `upstream`.
+    pub(crate) fn new(upstream: &str) -> Self {
+        let label = sanitize_circuit_breaker_upstream(upstream);
+        let bucket = CIRCUIT_BREAKER_BUCKETS
+            .lock()
+            .entry(label)
+            .or_insert_with_key(|label| {
+                Arc::new(Mutex::new(CircuitBreakerBucket {
+                    closed: 0,
+                    open: 0,
+                    half_open: 0,
+                    gauge: CIRCUIT_BREAKER_STATE.with_label_values(&[label.as_str()]),
+                }))
+            })
+            .clone();
+        let state = CircuitState::Closed;
+        {
+            let mut bucket = bucket.lock();
+            *bucket.count_mut(state) += 1;
+            bucket.publish();
+        }
+        Self { bucket, state }
+    }
+
+    /// Move this circuit to `state`. The gauge is written under the bucket lock, so
+    /// concurrent updates are never published out of order.
+    pub(crate) fn set(&mut self, state: CircuitState) {
+        let mut bucket = self.bucket.lock();
+        *bucket.count_mut(self.state) -= 1;
+        *bucket.count_mut(state) += 1;
+        self.state = state;
+        bucket.publish();
+    }
+}
+
+impl Drop for CircuitBreakerGauge {
+    fn drop(&mut self) {
+        let mut bucket = self.bucket.lock();
+        *bucket.count_mut(self.state) -= 1;
+        bucket.publish();
+    }
 }
 
 fn normalize_circuit_breaker_upstream(raw: &str) -> String {
@@ -1204,16 +1279,16 @@ fn normalize_circuit_breaker_upstream(raw: &str) -> String {
     if trimmed.contains("://") {
         return "url_upstream".to_string();
     }
-    // Shared MCP tools use "tool:<tool>:<tenant>"; extract <tool> so trailing tenant IDs never leak.
-    let candidate = if let Some(rest) = trimmed.strip_prefix("tool:") {
-        rest.split(':').find(|s| !s.is_empty()).unwrap_or("tool")
-    } else {
-        // Strip leading tenant/namespace qualifiers (e.g. "tenant-acme:billing" or "acme/orders").
-        trimmed
-            .rsplit([':', '/'])
-            .find(|s| !s.is_empty())
-            .unwrap_or(trimmed)
-    };
+    // Raw tool keys embed the tenant in a position that depends on the tool source.
+    // Tool circuits get their label from `Tool::circuit_breaker_upstream` instead.
+    if trimmed.starts_with("tool:") {
+        return GENERIC_TOOL_UPSTREAM.to_string();
+    }
+    // Strip leading tenant/namespace qualifiers (e.g. "tenant-acme:billing" or "acme/orders").
+    let candidate = trimmed
+        .rsplit([':', '/'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(trimmed);
 
     let lower = candidate.to_ascii_lowercase();
     if lower.starts_with("tenant-")
@@ -1261,50 +1336,6 @@ pub fn sanitize_circuit_breaker_upstream(upstream: &str) -> String {
     } else {
         "other".to_string()
     }
-}
-
-/// Return a cached Prometheus gauge handle for a circuit breaker upstream.
-///
-/// Caching the handle on `CircuitBreaker` keeps gauge updates inside the
-/// state write lock free of label-map lookups.
-pub fn circuit_breaker_state_gauge(upstream: &str) -> Gauge {
-    let label = sanitize_circuit_breaker_upstream(upstream);
-    CIRCUIT_BREAKER_STATE.with_label_values(&[label.as_str()])
-}
-
-/// Extract the operation segment of an MCP tool name for Prometheus `upstream` labels.
-///
-/// Generated tools use `{tenant}:{contract}:{operation}` (or `uac:{tenant}:{contract}:{operation}`)
-/// and shared tools use `{namespace}:{contract}:{operation}`; taking the final non-empty segment
-/// keeps tenant identifiers out of `/metrics`.
-pub fn circuit_breaker_tool_upstream(tool_name: &str) -> &str {
-    tool_name
-        .rsplit(':')
-        .find(|s| !s.is_empty())
-        .unwrap_or(tool_name)
-}
-
-/// Update circuit breaker state for a specific circuit under an explicit upstream label,
-/// aggregating across circuits that share the same sanitized label bucket while holding
-/// the bucket lock so concurrent updates never write out of order.
-/// State values: 0 = closed, 1 = open, 2 = half_open
-pub fn update_circuit_breaker_state_for_label(circuit_id: &str, upstream: &str, state: f64) {
-    let label = sanitize_circuit_breaker_upstream(upstream);
-    let mut buckets = CIRCUIT_BREAKER_STATES.lock();
-    let bucket = buckets.entry(label.clone()).or_default();
-    bucket.insert(circuit_id.to_string(), state);
-    let aggregated = aggregate_circuit_breaker_state(bucket.values().copied());
-    CIRCUIT_BREAKER_STATE
-        .with_label_values(&[label.as_str()])
-        .set(aggregated);
-}
-
-/// Update circuit breaker state for an upstream, aggregating across circuits
-/// that share a sanitized label bucket so closing one circuit never hides
-/// another open circuit.
-/// State values: 0 = closed, 1 = open, 2 = half_open
-pub fn update_circuit_breaker_state(upstream: &str, state: f64) {
-    update_circuit_breaker_state_for_label(upstream, upstream, state);
 }
 
 /// Record a circuit breaker state transition for an upstream.

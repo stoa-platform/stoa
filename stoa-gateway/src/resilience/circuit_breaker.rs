@@ -39,7 +39,7 @@ impl CircuitState {
     }
 
     /// Numeric Prometheus gauge value (0 = closed, 1 = open, 2 = half_open).
-    const fn as_gauge_value(self) -> f64 {
+    pub(crate) const fn as_gauge_value(self) -> f64 {
         match self {
             CircuitState::Closed => 0.0,
             CircuitState::Open => 1.0,
@@ -105,6 +105,21 @@ struct CircuitBreakerState {
     half_open_successes: u32,
     last_failure_time: Option<Instant>,
     last_state_change: Option<Instant>,
+    /// This instance's share of the exported gauge, released when the breaker is dropped
+    gauge: metrics::CircuitBreakerGauge,
+}
+
+impl CircuitBreakerState {
+    /// Move to `to` and update the gauge while the caller holds the state write lock, so
+    /// concurrent completions cannot regress it. Returns the transition to publish.
+    fn transition_to(&mut self, to: CircuitState) -> (CircuitState, CircuitState) {
+        let from = self.state;
+        self.state = to;
+        self.half_open_successes = 0;
+        self.last_state_change = Some(Instant::now());
+        self.gauge.set(to);
+        (from, to)
+    }
 }
 
 /// Thread-safe circuit breaker
@@ -136,11 +151,7 @@ impl CircuitBreaker {
     ) -> Arc<Self> {
         let name = name.into();
         let metrics_upstream = metrics_upstream.into();
-        metrics::update_circuit_breaker_state_for_label(
-            &name,
-            &metrics_upstream,
-            CircuitState::Closed.as_gauge_value(),
-        );
+        let gauge = metrics::CircuitBreakerGauge::new(&metrics_upstream);
         Arc::new(Self {
             name,
             metrics_upstream,
@@ -151,6 +162,7 @@ impl CircuitBreaker {
                 half_open_successes: 0,
                 last_failure_time: None,
                 last_state_change: Some(Instant::now()),
+                gauge,
             }),
             success_count: AtomicU64::new(0),
             failure_count: AtomicU64::new(0),
@@ -246,8 +258,7 @@ impl CircuitBreaker {
     }
 
     /// Materialize an elapsed `Open -> HalfOpen` transition in place while holding
-    /// the state write lock, updating the cached gauge under the lock so concurrent
-    /// completions cannot regress it. Returns the transition to publish after unlock.
+    /// the state write lock. Returns the transition to publish after unlock.
     fn materialize_half_open_locked(
         &self,
         state: &mut CircuitBreakerState,
@@ -256,15 +267,7 @@ impl CircuitBreaker {
             if let Some(last_failure) = state.last_failure_time {
                 if last_failure.elapsed() >= self.config.reset_timeout {
                     debug!(circuit = %self.name, "Circuit transitioning to half-open");
-                    state.state = CircuitState::HalfOpen;
-                    state.half_open_successes = 0;
-                    state.last_state_change = Some(Instant::now());
-                    metrics::update_circuit_breaker_state_for_label(
-                        &self.name,
-                        &self.metrics_upstream,
-                        CircuitState::HalfOpen.as_gauge_value(),
-                    );
-                    return Some((CircuitState::Open, CircuitState::HalfOpen));
+                    return Some(state.transition_to(CircuitState::HalfOpen));
                 }
             }
         }
@@ -316,7 +319,7 @@ impl CircuitBreaker {
 
         let (first, second) = {
             let mut state = self.state.write();
-            let mut first = self.materialize_half_open_locked(&mut state);
+            let first = self.materialize_half_open_locked(&mut state);
             let mut second = None;
 
             // Add success entry to rolling window and prune old entries
@@ -336,47 +339,13 @@ impl CircuitBreaker {
                             "Circuit closing after {} successes in half-open",
                             state.half_open_successes
                         );
-                        state.state = CircuitState::Closed;
                         state.window.clear();
-                        state.half_open_successes = 0;
-                        state.last_state_change = Some(Instant::now());
-                        metrics::update_circuit_breaker_state_for_label(
-                            &self.name,
-                            &self.metrics_upstream,
-                            CircuitState::Closed.as_gauge_value(),
-                        );
-                        second = Some((CircuitState::HalfOpen, CircuitState::Closed));
+                        second = Some(state.transition_to(CircuitState::Closed));
                     }
                 }
                 CircuitState::Open => {
-                    // Defensive branch: success recorded while still Open (before timeout)
-                    state.state = CircuitState::HalfOpen;
-                    state.half_open_successes = 1;
-                    state.last_state_change = Some(Instant::now());
-                    metrics::update_circuit_breaker_state_for_label(
-                        &self.name,
-                        &self.metrics_upstream,
-                        CircuitState::HalfOpen.as_gauge_value(),
-                    );
-                    first = Some((CircuitState::Open, CircuitState::HalfOpen));
-
-                    if state.half_open_successes >= self.config.success_threshold {
-                        info!(
-                            circuit = %self.name,
-                            "Circuit closing after {} successes in half-open",
-                            state.half_open_successes
-                        );
-                        state.state = CircuitState::Closed;
-                        state.window.clear();
-                        state.half_open_successes = 0;
-                        state.last_state_change = Some(Instant::now());
-                        metrics::update_circuit_breaker_state_for_label(
-                            &self.name,
-                            &self.metrics_upstream,
-                            CircuitState::Closed.as_gauge_value(),
-                        );
-                        second = Some((CircuitState::HalfOpen, CircuitState::Closed));
-                    }
+                    // Late success of a request admitted before the circuit opened. It is
+                    // not a recovery probe: stay open until the reset timeout elapses.
                 }
             }
 
@@ -419,15 +388,8 @@ impl CircuitBreaker {
                             "Circuit opening after {} failures in window",
                             failures_in_window
                         );
-                        state.state = CircuitState::Open;
-                        state.last_state_change = Some(Instant::now());
                         self.open_count.fetch_add(1, Ordering::Relaxed);
-                        metrics::update_circuit_breaker_state_for_label(
-                            &self.name,
-                            &self.metrics_upstream,
-                            CircuitState::Open.as_gauge_value(),
-                        );
-                        second = Some((CircuitState::Closed, CircuitState::Open));
+                        second = Some(state.transition_to(CircuitState::Open));
                     }
                 }
                 CircuitState::HalfOpen => {
@@ -436,16 +398,8 @@ impl CircuitBreaker {
                         circuit = %self.name,
                         "Circuit reopening after failure in half-open state"
                     );
-                    state.state = CircuitState::Open;
-                    state.half_open_successes = 0;
-                    state.last_state_change = Some(Instant::now());
                     self.open_count.fetch_add(1, Ordering::Relaxed);
-                    metrics::update_circuit_breaker_state_for_label(
-                        &self.name,
-                        &self.metrics_upstream,
-                        CircuitState::Open.as_gauge_value(),
-                    );
-                    second = Some((CircuitState::HalfOpen, CircuitState::Open));
+                    second = Some(state.transition_to(CircuitState::Open));
                 }
                 CircuitState::Open => {
                     // Already open, just update last failure time
@@ -500,21 +454,10 @@ impl CircuitBreaker {
             let first = self.materialize_half_open_locked(&mut state);
             let previous = state.state;
             info!(circuit = %self.name, previous_state = ?previous, "Circuit manually reset to closed");
-            state.state = CircuitState::Closed;
             state.window.clear();
-            state.half_open_successes = 0;
             state.last_failure_time = None;
-            state.last_state_change = Some(Instant::now());
-            metrics::update_circuit_breaker_state_for_label(
-                &self.name,
-                &self.metrics_upstream,
-                CircuitState::Closed.as_gauge_value(),
-            );
-            let second = if previous != CircuitState::Closed {
-                Some((previous, CircuitState::Closed))
-            } else {
-                None
-            };
+            let transition = state.transition_to(CircuitState::Closed);
+            let second = (previous != CircuitState::Closed).then_some(transition);
             (previous, first, second)
         };
 
@@ -1106,24 +1049,6 @@ mod tests {
         assert_eq!(transition_count(name_t1, "half_open", "closed"), 1);
         assert_eq!(gauge_value(name_t1), 0.0);
 
-        // Defensive record_success() while Open before timeout with success_threshold = 1
-        let name_def = "cb-defensive-open-success-t1";
-        let cb_def = CircuitBreaker::new(
-            name_def,
-            CircuitBreakerConfig {
-                failure_threshold: 1,
-                reset_timeout: Duration::from_secs(60),
-                success_threshold: 1,
-                ..Default::default()
-            },
-        );
-        cb_def.record_failure();
-        cb_def.record_success();
-        assert_eq!(cb_def.state(), CircuitState::Closed);
-        assert_eq!(transition_count(name_def, "open", "half_open"), 1);
-        assert_eq!(transition_count(name_def, "half_open", "closed"), 1);
-        assert_eq!(gauge_value(name_def), 0.0);
-
         // success_threshold = 2 via call() after timeout
         let name_t2 = "cb-call-after-timeout-t2";
         let cb2 = CircuitBreaker::new(
@@ -1568,93 +1493,125 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn regression_late_success_on_open_circuit_is_not_a_recovery_probe() {
+        let name = "cb-late-success-before-timeout";
+        let cb = CircuitBreaker::new(
+            name,
+            CircuitBreakerConfig {
+                failure_threshold: 1,
+                reset_timeout: Duration::from_millis(200),
+                success_threshold: 1,
+                ..Default::default()
+            },
+        );
+
+        // A request admitted while Closed succeeds after another one opened the circuit.
+        assert!(cb.allow_request());
+        cb.record_failure();
+        cb.record_success();
+
+        assert_eq!(cb.stats().success_count, 1);
+        assert!(!cb.allow_request());
+        assert_eq!(gauge_value(name), 1.0);
+        assert_eq!(transition_count(name, "closed", "open"), 1);
+        assert_eq!(transition_count(name, "open", "half_open"), 0);
+        assert_eq!(transition_count(name, "half_open", "closed"), 0);
+
+        // The late success does not prevent the normal recovery.
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        assert!(cb.allow_request());
+        cb.record_success();
+        assert_eq!(cb.state(), CircuitState::Closed);
+        assert_eq!(gauge_value(name), 0.0);
+        assert_eq!(transition_count(name, "open", "half_open"), 1);
+        assert_eq!(transition_count(name, "half_open", "closed"), 1);
+    }
+
     #[test]
-    fn test_circuit_breaker_tool_key_strips_trailing_tenant_id() {
-        let tool_cb = CircuitBreaker::new(
-            "tool:weather-lookup:acme-secret-tenant",
+    fn regression_same_name_circuits_do_not_hide_an_open_one() {
+        let name = "cb-same-name-instances";
+        let config = CircuitBreakerConfig {
+            failure_threshold: 1,
+            ..Default::default()
+        };
+        // A dedicated breaker and a registry entry can share a raw name.
+        let dedicated = CircuitBreaker::new(name, config.clone());
+        dedicated.record_failure();
+        assert_eq!(gauge_value(name), 1.0);
+
+        let registry = CircuitBreakerRegistry::new(config);
+        let routed = registry.get_or_create(name);
+        assert_eq!(gauge_value(name), 1.0);
+        routed.record_failure();
+        routed.reset();
+        assert_eq!(gauge_value(name), 1.0);
+
+        dedicated.reset();
+        assert_eq!(gauge_value(name), 0.0);
+    }
+
+    #[test]
+    fn regression_dropped_circuit_releases_its_gauge_contribution() {
+        let label = "cb-dropped-instance";
+        let config = CircuitBreakerConfig {
+            failure_threshold: 1,
+            reset_timeout: Duration::ZERO,
+            ..Default::default()
+        };
+        let half_open = CircuitBreaker::new(label, config.clone());
+        half_open.record_failure();
+        assert_eq!(half_open.state(), CircuitState::HalfOpen);
+
+        let registry = CircuitBreakerRegistry::new(config);
+        registry.get_or_create(label).record_failure();
+        assert_eq!(gauge_value(label), 1.0);
+
+        drop(registry);
+        assert_eq!(gauge_value(label), 2.0);
+        drop(half_open);
+        assert_eq!(gauge_value(label), 0.0);
+    }
+
+    #[test]
+    fn regression_concurrent_create_trip_and_drop_leaves_no_residue() {
+        let label = "cb-concurrent-create-drop";
+        let survivor = CircuitBreaker::new(
+            label,
             CircuitBreakerConfig {
                 failure_threshold: 1,
                 ..Default::default()
             },
         );
-        tool_cb.record_failure();
-
-        let rendered = prometheus::TextEncoder::new()
-            .encode_to_string(&prometheus::gather())
-            .expect("encode Prometheus metrics");
-
-        assert!(
-            !rendered.contains("acme-secret-tenant"),
-            "trailing tenant ID leaked into /metrics:\n{rendered}"
-        );
-        assert!(
-            rendered.contains("upstream=\"weather-lookup\""),
-            "expected tool name label in /metrics:\n{rendered}"
-        );
-
-        tool_cb.reset();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        let cb = CircuitBreaker::new(label, survivor.config.clone());
+                        cb.record_failure();
+                        assert_eq!(gauge_value(label), 1.0);
+                    }
+                });
+            }
+        });
+        assert_eq!(gauge_value(label), 0.0);
+        survivor.record_failure();
+        assert_eq!(gauge_value(label), 1.0);
     }
 
     #[test]
-    fn test_circuit_breaker_generated_and_shared_tool_labels_exclude_tenant() {
-        let registry = CircuitBreakerRegistry::new(CircuitBreakerConfig {
-            failure_threshold: 1,
-            reset_timeout: Duration::from_secs(60),
-            ..Default::default()
-        });
-
-        let cases = [
-            (
-                "tool:cb-label-tenant:billing:cb_label_create_invoice",
-                "cb-label-tenant:billing:cb_label_create_invoice",
-                "cb_label_create_invoice",
-            ),
-            (
-                "tool:uac:cb-label-tenant:payments:cb_label_list_payments",
-                "uac:cb-label-tenant:payments:cb_label_list_payments",
-                "cb_label_list_payments",
-            ),
-            (
-                "tool:demo:bank:cb-label-get-customer:secret-caller-tenant",
-                "demo:bank:cb-label-get-customer",
-                "cb-label-get-customer",
-            ),
-        ];
-
-        let mut breakers = Vec::new();
-        for (cb_key, tool_name, expected_label) in cases {
-            let upstream = metrics::circuit_breaker_tool_upstream(tool_name);
-            assert_eq!(upstream, expected_label);
-            let cb = registry.get_or_create_with_metrics_upstream(cb_key, upstream);
-            cb.record_failure();
-            assert_eq!(gauge_value(expected_label), 1.0);
-            breakers.push(cb);
-        }
+    fn regression_raw_tool_key_never_exports_its_tenant() {
+        let _breakers = [
+            "tool:raw-key-lookup:raw-key-tenant",
+            "tool:raw-key-tenant:billing:lookup",
+            "tool:raw-key-tenant_lookup",
+        ]
+        .map(|key| CircuitBreaker::new(key, CircuitBreakerConfig::default()));
 
         let rendered = prometheus::TextEncoder::new()
             .encode_to_string(&prometheus::gather())
             .expect("encode Prometheus metrics");
-
-        for forbidden in [
-            "upstream=\"cb-label-tenant\"",
-            "upstream=\"uac\"",
-            "secret-caller-tenant",
-        ] {
-            assert!(
-                !rendered.contains(forbidden),
-                "tenant or namespace leaked into /metrics (`{forbidden}`):\n{rendered}"
-            );
-        }
-
-        for (_, _, expected_label) in cases {
-            assert!(
-                rendered.contains(&format!("upstream=\"{expected_label}\"")),
-                "expected upstream=\"{expected_label}\" in /metrics:\n{rendered}"
-            );
-        }
-
-        for cb in breakers {
-            cb.reset();
-        }
+        assert!(!rendered.contains("raw-key-tenant"));
+        assert!(rendered.contains("stoa_circuit_breaker_state{upstream=\"mcp_tool\"}"));
     }
 }

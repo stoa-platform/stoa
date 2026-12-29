@@ -166,7 +166,7 @@ pub async fn execute_or_direct(
         // The key may embed a tenant. Export the same label as the primary call path.
         let breaker = circuit_breakers.get_or_create_with_metrics_upstream(
             &fallback_tool.circuit_breaker_key(ctx),
-            metrics::circuit_breaker_tool_upstream(fallback_tool.name()),
+            fallback_tool.circuit_breaker_upstream(),
         );
         if !breaker.allow_request() {
             warn!(
@@ -217,6 +217,8 @@ pub async fn execute_or_direct(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::federation::upstream::{UpstreamMcpClient, UpstreamMcpConfig};
+    use crate::federation::FederatedTool;
     use crate::mcp::tools::{Tool, ToolContent, ToolSchema};
     use crate::resilience::CircuitBreakerConfig;
     use crate::uac::Action;
@@ -659,41 +661,104 @@ mod tests {
         ctx.tenant_id = TENANT.into();
         let gate = caller(&ctx, &ALLOW_ALL);
 
-        // (tool name, owner, unchanged registry key, exported label)
-        let cases = [
+        let crd_tool = |name: &str| {
+            Arc::new(crate::mcp::tools::dynamic_tool::DynamicTool::new(
+                name,
+                "Tool CRD",
+                "http://127.0.0.1:1",
+                "GET",
+                success_tool("schema", None).input_schema(),
+                TENANT,
+            ))
+        };
+        let toolset_tool = |name: &str, upstream_name: &str| {
+            let definition = success_tool(upstream_name, None).definition();
+            let client = UpstreamMcpClient::new(UpstreamMcpConfig {
+                url: "http://127.0.0.1:1".into(),
+                ..Default::default()
+            });
+            Arc::new(FederatedTool::new(
+                name.into(),
+                definition,
+                Arc::new(client),
+                upstream_name.into(),
+                TENANT.into(),
+            ))
+        };
+
+        // (tool, unchanged registry key, exported label)
+        let cases: [(Arc<dyn Tool>, String, &str); 9] = [
             (
-                format!("{TENANT}:billing:fallback_label_generated"),
-                Some(TENANT),
+                success_tool(
+                    &format!("{TENANT}:billing:fallback_label_generated"),
+                    Some(TENANT),
+                ),
                 format!("tool:{TENANT}:billing:fallback_label_generated"),
                 "fallback_label_generated",
             ),
             (
-                format!("uac:{TENANT}:billing:fallback_label_uac"),
-                Some(TENANT),
+                success_tool(
+                    &format!("uac:{TENANT}:billing:fallback_label_uac"),
+                    Some(TENANT),
+                ),
                 format!("tool:uac:{TENANT}:billing:fallback_label_uac"),
                 "fallback_label_uac",
             ),
             (
-                "fallback_label_shared".to_string(),
-                None,
-                format!("tool:fallback_label_shared:{TENANT}"),
-                "fallback_label_shared",
+                crd_tool(&format!("{TENANT}_fallback_label_crd")),
+                format!("tool:{TENANT}_fallback_label_crd"),
+                "fallback_label_crd",
+            ),
+            (
+                crd_tool(&format!("{TENANT}_get_{TENANT}_orders")),
+                format!("tool:{TENANT}_get_{TENANT}_orders"),
+                "mcp_tool",
+            ),
+            (
+                toolset_tool(
+                    &format!("ext_{TENANT}_fallback_label_toolset"),
+                    "fallback_label_toolset",
+                ),
+                format!("tool:ext_{TENANT}_fallback_label_toolset"),
+                "fallback_label_toolset",
+            ),
+            (
+                toolset_tool(&format!("{TENANT}_{TENANT}_get"), &format!("{TENANT}-get")),
+                format!("tool:{TENANT}_{TENANT}_get"),
+                "mcp_tool",
+            ),
+            // Any other source that puts the owner in the middle of the name.
+            (
+                success_tool(&format!("ext_{TENANT}_other"), Some(TENANT)),
+                format!("tool:ext_{TENANT}_other"),
+                "mcp_tool",
+            ),
+            // Shared tools: only names fixed in the gateway source are known to be safe.
+            (
+                success_tool("stoa_catalog", None),
+                format!("tool:stoa_catalog:{TENANT}"),
+                "stoa_catalog",
+            ),
+            (
+                success_tool(&format!("{TENANT}_relayed"), None),
+                format!("tool:{TENANT}_relayed:{TENANT}"),
+                "mcp_tool",
             ),
         ];
 
-        for (name, owner, key, label) in cases {
-            let chains = json!({"fallback_label_primary": [&name]}).to_string();
+        for (tool, key, label) in cases {
+            let chains = json!({"fallback_label_primary": [tool.name()]}).to_string();
             let chain = FallbackChain::new(true, Some(&chains), 5000);
             let cb = Arc::new(CircuitBreakerRegistry::new(CircuitBreakerConfig {
                 failure_threshold: 1,
                 ..Default::default()
             }));
             let registry = Arc::new(ToolRegistry::new());
-            registry.register(success_tool(&name, owner));
+            registry.register(tool);
 
             // The primary never touched this circuit: the fallback path creates it.
             assert!(cb.get(&key).is_none());
-            let result = execute_or_direct(
+            let _ = execute_or_direct(
                 &chain,
                 &cb,
                 &registry,
@@ -703,12 +768,11 @@ mod tests {
                 Err(ToolError::ExecutionFailed("primary failed".into())),
             )
             .await;
-            assert!(result.is_ok());
 
             // Trip it so that both the gauge and the transition counter are exported.
-            cb.get(&key)
-                .expect("registry key must not change")
-                .record_failure();
+            // CRD tools have no reachable backend here and may already have tripped it.
+            let breaker = cb.get(&key).expect("registry key must not change");
+            breaker.record_failure();
 
             let rendered = prometheus::TextEncoder::new()
                 .encode_to_string(&prometheus::gather())
@@ -719,8 +783,9 @@ mod tests {
             );
             for series in [
                 format!("stoa_circuit_breaker_state{{upstream=\"{label}\"}} 1"),
+                // No value: other tests also use the generic label.
                 format!(
-                    "stoa_circuit_breaker_transitions_total{{from=\"closed\",to=\"open\",upstream=\"{label}\"}} 1"
+                    "stoa_circuit_breaker_transitions_total{{from=\"closed\",to=\"open\",upstream=\"{label}\"}} "
                 ),
             ] {
                 assert!(rendered.contains(&series), "missing `{series}`");

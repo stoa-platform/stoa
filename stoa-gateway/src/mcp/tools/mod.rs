@@ -18,6 +18,7 @@ pub mod stoa_tools;
 pub mod validation;
 
 use super::elicitation::HumanApproval;
+use crate::metrics::GENERIC_TOOL_UPSTREAM;
 use crate::resilience::CircuitBreaker;
 use crate::uac::Action;
 
@@ -275,6 +276,12 @@ pub trait Tool: Send + Sync {
         }
     }
 
+    /// Prometheus `upstream` label of this tool's circuit. It must not identify a tenant.
+    /// Override it when the tool knows more than its public name and visibility.
+    fn circuit_breaker_upstream(&self) -> &str {
+        tenant_free_upstream(self.name(), self.tenant_id())
+    }
+
     fn requires_human_approval(&self) -> bool {
         false
     }
@@ -304,6 +311,39 @@ pub trait Tool: Send + Sync {
             annotations: Some(annotations),
             tenant_id: self.tenant_id().map(|s| s.to_string()),
         }
+    }
+}
+
+/// Reduce a tool name to a label that cannot contain the tenant owning the tool.
+///
+/// `{tenant}:{contract}:{operation}` names keep their operation and `{tenant}_{tool}` names
+/// lose their prefix. The generic label is used when the result still contains the owner,
+/// and when the owner is unknown, since nothing then proves that the name is tenant-free.
+pub(crate) fn tenant_free_upstream<'a>(name: &'a str, owner: Option<&str>) -> &'a str {
+    if stoa_tools::is_builtin_tool_name(name) {
+        return name;
+    }
+    let Some(owner) = owner else {
+        return GENERIC_TOOL_UPSTREAM;
+    };
+    let operation = name.rsplit(':').find(|s| !s.is_empty()).unwrap_or(name);
+    let operation = operation
+        .strip_prefix(owner)
+        .and_then(|rest| rest.strip_prefix('_'))
+        .unwrap_or(operation);
+
+    // Ignore case and separators: `Acme-Corp` must also match `acme_corp`.
+    let fold = |value: &str| -> String {
+        value
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    if fold(operation).contains(&fold(owner)) {
+        GENERIC_TOOL_UPSTREAM
+    } else {
+        operation
     }
 }
 

@@ -201,6 +201,25 @@ window. Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and
 Restarting restores contracts and caps and starts fresh counters. Each replica
 counts requests independently.
 
+### Published REST concurrency
+
+Set `STOA_MAX_INFLIGHT_PER_API` and `STOA_MAX_INFLIGHT_PER_CONSUMER` independently.
+Both default to zero (disabled). Each gateway counts admitted requests to `/apis/`
+until the response body ends or is dropped. All endpoints of a contract share the
+same API limit. Other routes use the catalog ID. Both keys are tenant-scoped.
+
+The consumer limit applies within each API. JWT callers share a slot pool by issuer
+and client (subject if no client is present), API keys by subscription. Anonymous
+requests share one pool. Leave headroom between the consumer and API limits for
+other callers. Admission follows authentication and quota checks, so a rejected
+attempt can count toward a rate limit. Excess requests receive 429 and
+`Retry-After: 1` without waiting for a slot.
+
+`stoa_bulkhead_in_flight` counts requests holding a slot only when at least one
+limit is enabled. With both limits disabled, the gauge stays at zero even while
+the gateway serves traffic. `stoa_bulkhead_rejections_total` counts refusals by
+scope (api or consumer).
+
 ### Rate limits and quotas on MCP tool calls
 
 Two independent limits apply to tool calls:
@@ -329,22 +348,3 @@ to prevent permission changes on restart. After restoring the control plane data
 advance `subscription_snapshot_generation_seq` beyond every generation already published.
 A failed save increments the sync failure counter. Memory keeps the new generation,
 but a restart can only recover the last saved copy within its original grace period.
-
-### Published REST concurrency
-
-Set `STOA_MAX_INFLIGHT_PER_API` and `STOA_MAX_INFLIGHT_PER_CONSUMER` independently.
-Both default to zero (disabled). Each gateway counts admitted requests to `/apis/`
-until the response body ends or is dropped. All endpoints of a contract share the
-same API limit. Other routes use the catalog ID. Both keys are tenant-scoped.
-
-The consumer limit applies within each API. JWT callers share a slot pool by issuer
-and client (subject if no client is present), API keys by subscription. Anonymous
-requests share one pool. Leave headroom between the consumer and API limits for
-other callers. Admission follows authentication and quota checks, so a rejected
-attempt can count toward a rate limit. Excess requests receive 429 and
-`Retry-After: 1` without waiting for a slot.
-
-`stoa_bulkhead_in_flight` counts requests holding a slot only when at least one
-limit is enabled. With both limits disabled, the gauge stays at zero even while
-the gateway serves traffic. `stoa_bulkhead_rejections_total` counts refusals by
-scope (api or consumer).

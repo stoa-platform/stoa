@@ -42,13 +42,17 @@ pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>, SnapshotError> {
 
 fn is_private(metadata: &fs::Metadata) -> bool {
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.mode() & 0o077 != 0 {
-            return false;
-        }
-    }
-    metadata.is_file()
+    // SAFETY: geteuid has no arguments or preconditions.
+    let safe = private_for(metadata, unsafe { libc::geteuid() });
+    #[cfg(not(unix))]
+    let safe = true;
+    safe && metadata.is_file()
+}
+
+#[cfg(unix)]
+fn private_for(metadata: &fs::Metadata, uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    metadata.mode() & 0o077 == 0 && metadata.uid() == uid
 }
 
 /// Replace the saved snapshot. The previous one stays whole until the rename.
@@ -78,4 +82,13 @@ pub(super) fn write(path: &Path, body: &[u8]) -> io::Result<()> {
         tracing::warn!(kind = ?error.kind(), "Could not flush the subscription snapshot directory");
     }
     Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn regression_cab3221_foreign_owner_is_unsafe() {
+    let f = tempfile::tempfile().unwrap();
+    let metadata = f.metadata().unwrap();
+    use std::os::unix::fs::MetadataExt;
+    assert!(!private_for(&metadata, metadata.uid().wrapping_add(1)));
 }

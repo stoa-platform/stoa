@@ -47,27 +47,35 @@ impl From<reqwest::Error> for SyncError {
 
 /// Keeps one registry up to date.
 pub struct SubscriptionSync {
-    registry: Arc<SubscriptionSnapshotRegistry>,
+    pub(crate) registry: Arc<SubscriptionSnapshotRegistry>,
+    pub(crate) metrics: crate::metrics::SnapshotMetrics,
+    started: std::sync::Once,
+    interval: std::num::NonZeroU64,
     client: reqwest::Client,
     url: String,
-    gateway_key: String,
+    gateway_key: reqwest::header::HeaderValue,
     timeout: Duration,
 }
 
 impl SubscriptionSync {
     /// `client` must not follow redirects, which would send the gateway key elsewhere.
-    pub fn new(
+    pub(crate) fn new(
         registry: Arc<SubscriptionSnapshotRegistry>,
         client: reqwest::Client,
         control_plane_url: &str,
-        gateway_key: String,
+        mut gateway_key: reqwest::header::HeaderValue,
+        interval: std::num::NonZeroU64,
     ) -> Self {
         let url = format!(
             "{}/v1/internal/gateways/{}/subscription-snapshot",
             control_plane_url.trim_end_matches('/'),
             registry.gateway_id()
         );
+        gateway_key.set_sensitive(true);
         Self {
+            interval,
+            started: std::sync::Once::new(),
+            metrics: Default::default(),
             registry,
             client,
             url,
@@ -78,6 +86,14 @@ impl SubscriptionSync {
 
     /// Download one snapshot and apply it.
     pub async fn pull(&self) -> Result<(), SyncError> {
+        let result = self.download().await;
+        if !matches!(result, Ok(()) | Err(SyncError::NotNewer)) {
+            self.metrics.failures.inc();
+        }
+        result
+    }
+
+    async fn download(&self) -> Result<(), SyncError> {
         let request = self.client.get(&self.url).timeout(self.timeout);
         let mut response = request
             .header("X-Gateway-Key", &self.gateway_key)
@@ -103,9 +119,14 @@ impl SubscriptionSync {
         }
     }
 
-    /// Download a snapshot now, then after each `every`, one attempt at a time.
-    pub async fn run(self, every: Duration) {
-        let mut ticks = tokio::time::interval(every);
+    pub(crate) fn start(self: &Arc<Self>) {
+        self.started.call_once(|| {
+            let every = Duration::from_secs(self.interval.get());
+            tokio::spawn(self.clone().run(tokio::time::interval(every)));
+        });
+    }
+
+    async fn run(self: Arc<Self>, mut ticks: tokio::time::Interval) {
         // After a slow attempt, wait for a whole period instead of catching up.
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {

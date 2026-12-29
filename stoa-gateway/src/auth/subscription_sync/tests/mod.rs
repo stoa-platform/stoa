@@ -31,7 +31,13 @@ fn sync(server: &MockServer) -> SubscriptionSync {
         .build()
         .unwrap();
     let url = format!("{}/", server.uri());
-    SubscriptionSync::new(Arc::new(registry), client, &url, KEY.into())
+    SubscriptionSync::new(
+        Arc::new(registry),
+        client,
+        &url,
+        KEY.parse().unwrap(),
+        std::num::NonZeroU64::MIN,
+    )
 }
 
 async fn answer(server: &MockServer, response: ResponseTemplate) {
@@ -119,7 +125,7 @@ async fn regression_cab3221_run_recovers_by_itself_without_overlap() {
     let sync = sync(&server);
     let registry = Arc::clone(&sync.registry);
     answer(&server, ResponseTemplate::new(503)).await;
-    let task = tokio::spawn(sync.run(Duration::from_millis(20)));
+    let task = tokio::spawn(Arc::new(sync).run(tokio::time::interval(Duration::from_millis(20))));
     let deadline = Instant::now() + Duration::from_secs(10);
     while server.received_requests().await.unwrap().len() < 2 {
         assert!(Instant::now() < deadline, "the first attempts never came");
@@ -139,3 +145,5 @@ async fn regression_cab3221_run_recovers_by_itself_without_overlap() {
     assert!((1..=6).contains(&sent), "{sent}");
     task.abort();
 }
+
+mod wiring;

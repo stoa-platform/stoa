@@ -1795,7 +1795,7 @@ async fn mcp_tools_call_inner(
     let tool_cb_key = tool.circuit_breaker_key(&ctx);
     let tool_cb = state
         .circuit_breakers
-        .get_or_create_with_metrics_upstream(&tool_cb_key, tool.circuit_breaker_upstream());
+        .get_or_create_with_metrics_upstream(&tool_cb_key, || tool.circuit_breaker_upstream());
     let cb_allowed = {
         let _cb_span =
             tracing::info_span!("resilience.circuit_breaker", otel.kind = "internal").entered();

@@ -523,11 +523,11 @@ impl CircuitBreakerRegistry {
     }
 
     /// Get an existing circuit breaker or create a new one with an explicit
-    /// Prometheus `upstream` label source.
-    pub fn get_or_create_with_metrics_upstream(
+    /// Prometheus `upstream` label source, computed only on creation.
+    pub fn get_or_create_with_metrics_upstream<S: Into<String>>(
         &self,
         name: &str,
-        metrics_upstream: &str,
+        metrics_upstream: impl FnOnce() -> S,
     ) -> Arc<CircuitBreaker> {
         // Fast path: read lock
         {
@@ -545,7 +545,7 @@ impl CircuitBreakerRegistry {
 
         let cb = CircuitBreaker::new_with_metrics_upstream(
             name,
-            metrics_upstream,
+            metrics_upstream(),
             self.default_config.clone(),
         );
         breakers.insert(name.to_string(), cb.clone());
@@ -905,7 +905,7 @@ mod tests {
 
     fn transition_count(upstream: &str, from: &str, to: &str) -> u64 {
         metrics::CIRCUIT_BREAKER_TRANSITIONS_TOTAL
-            .with_label_values(&[upstream, from, to])
+            .with_label_values(&[from, to, upstream])
             .get()
     }
 

@@ -258,7 +258,9 @@ pub static CIRCUIT_BREAKER_TRANSITIONS_TOTAL: Lazy<IntCounterVec> = Lazy::new(||
     register_int_counter_vec!(
         "stoa_circuit_breaker_transitions_total",
         "Total circuit breaker state transitions per upstream",
-        &["upstream", "from", "to"]
+        // The client indexes series by concatenated values, without separators. The
+        // free-form label must stay last, after the prefix-free state names.
+        &["from", "to", "upstream"]
     )
     .expect("Failed to create stoa_circuit_breaker_transitions_total metric")
 });
@@ -1178,6 +1180,12 @@ const MAX_CIRCUIT_BREAKER_UPSTREAMS: usize = 128;
 const MAX_UPSTREAM_LABEL_LEN: usize = 64;
 /// Label of the MCP tool circuits whose name may identify a tenant.
 pub(crate) const GENERIC_TOOL_UPSTREAM: &str = "mcp_tool";
+/// Label of the REST route circuits whose route id may identify a tenant.
+pub(crate) const GENERIC_ROUTE_UPSTREAM: &str = "rest_route";
+/// Label of the skill circuits whose key may identify a tenant.
+pub(crate) const GENERIC_SKILL_UPSTREAM: &str = "skill";
+/// Label of the circuits keyed by a raw URL.
+pub(crate) const URL_UPSTREAM: &str = "url_upstream";
 
 static CIRCUIT_BREAKER_UPSTREAMS: Lazy<Mutex<HashSet<String>>> =
     Lazy::new(|| Mutex::new(HashSet::new()));
@@ -1277,7 +1285,7 @@ fn normalize_circuit_breaker_upstream(raw: &str) -> String {
     }
     // Never expose raw URLs (scheme, host, credentials, path, or query) in /metrics.
     if trimmed.contains("://") {
-        return "url_upstream".to_string();
+        return URL_UPSTREAM.to_string();
     }
     // Raw tool keys embed the tenant in a position that depends on the tool source.
     // Tool circuits get their label from `Tool::circuit_breaker_upstream` instead.
@@ -1312,11 +1320,46 @@ fn normalize_circuit_breaker_upstream(raw: &str) -> String {
     sanitized = sanitized.trim_matches('_').to_string();
     if sanitized.len() > MAX_UPSTREAM_LABEL_LEN {
         sanitized.truncate(MAX_UPSTREAM_LABEL_LEN);
+        // The cut can expose a separator that was inside the name.
+        sanitized.truncate(sanitized.trim_end_matches(['-', '_']).len());
     }
     if sanitized.is_empty() {
         "unknown".to_string()
     } else {
         sanitized
+    }
+}
+
+/// Whether the label exported for `upstream` could identify `tenant`.
+///
+/// Case and separators are ignored: `Acme-Corp` must also match `acme_corp`. The raw value
+/// is checked too, because truncation can export only the beginning of the tenant. A tenant
+/// without any ASCII letter or digit cannot be compared, so it always matches.
+pub(crate) fn exposes_tenant(upstream: &str, tenant: &str) -> bool {
+    let fold = |value: &str| -> String {
+        value
+            .chars()
+            .flat_map(char::to_lowercase)
+            .filter(char::is_ascii_alphanumeric)
+            .collect()
+    };
+    let tenant = fold(tenant);
+    fold(upstream).contains(&tenant)
+        || fold(&normalize_circuit_breaker_upstream(upstream)).contains(&tenant)
+}
+
+/// Reduce `name` to a label source that cannot identify `tenant`: drop a leading tenant and
+/// its separators, then fall back to `generic` when the tenant remains or is empty.
+pub(crate) fn tenant_free_label<'a>(name: &'a str, tenant: &str, generic: &'a str) -> &'a str {
+    let is_separator = |c: char| !c.is_alphanumeric();
+    let label = name
+        .strip_prefix(tenant)
+        .filter(|rest| rest.starts_with(is_separator))
+        .map_or(name, |rest| rest.trim_start_matches(is_separator));
+    if exposes_tenant(label, tenant) {
+        generic
+    } else {
+        label
     }
 }
 
@@ -1343,7 +1386,7 @@ pub fn sanitize_circuit_breaker_upstream(upstream: &str) -> String {
 pub fn record_circuit_breaker_transition(upstream: &str, from: &str, to: &str) {
     let label = sanitize_circuit_breaker_upstream(upstream);
     CIRCUIT_BREAKER_TRANSITIONS_TOTAL
-        .with_label_values(&[label.as_str(), from, to])
+        .with_label_values(&[from, to, label.as_str()])
         .inc();
 }
 
@@ -1869,6 +1912,66 @@ pub fn get_error_rate() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regression_transition_series_do_not_share_an_index_entry() {
+        // Both series had the same concatenated values while `upstream` came first.
+        let short = "transition-index-collision-";
+        let long = format!("{short}half_");
+        CIRCUIT_BREAKER_TRANSITIONS_TOTAL
+            .with_label_values(&["half_open", "closed", short])
+            .inc();
+        CIRCUIT_BREAKER_TRANSITIONS_TOTAL
+            .with_label_values(&["open", "closed", &long])
+            .inc_by(2);
+
+        let rendered = prometheus::TextEncoder::new()
+            .encode_to_string(&prometheus::gather())
+            .expect("encode Prometheus metrics");
+        for (from, upstream, count) in [("half_open", short, 1), ("open", long.as_str(), 2)] {
+            let series = format!(
+                "stoa_circuit_breaker_transitions_total{{from=\"{from}\",to=\"closed\",upstream=\"{upstream}\"}} {count}\n"
+            );
+            assert!(rendered.contains(&series), "missing `{series}`");
+        }
+    }
+
+    #[test]
+    fn regression_truncated_upstream_label_has_no_trailing_separator() {
+        let prefix = "p".repeat(MAX_UPSTREAM_LABEL_LEN - 5);
+        for name in ["half_status", "half-status", "ha_-_status"] {
+            let label = normalize_circuit_breaker_upstream(&format!("{prefix}{name}"));
+            assert!(label.starts_with(&prefix));
+            assert!(label.ends_with(|c: char| c.is_ascii_alphanumeric()));
+        }
+    }
+
+    #[test]
+    fn regression_tenant_free_label_checks_the_exported_form() {
+        let label = |name, tenant| tenant_free_label(name, tenant, GENERIC_ROUTE_UPSTREAM);
+        assert_eq!(label("demo-echo", "demo"), "echo");
+        assert_eq!(label("acme/corp:orders", "acme/corp"), "orders");
+        assert_eq!(label("orders", "demo"), "orders");
+
+        // Truncation keeps only a part of the tenant.
+        let cut = format!(
+            "{}-acme-corporation",
+            "x".repeat(MAX_UPSTREAM_LABEL_LEN - 5)
+        );
+        for (name, tenant) in [
+            ("demo", "demo"),
+            ("demo-demo-echo", "demo"),
+            ("uac:demo:live-api:0", "demo"),
+            ("echo-ACME_corp", "acme-corp"),
+            // The accent is exported as `_`, which leaves `de_mo`.
+            ("echo-de\u{e9}mo", "demo"),
+            (cut.as_str(), "acme-corporation"),
+            ("orders", ""),
+            ("orders", "--"),
+        ] {
+            assert_eq!(label(name, tenant), GENERIC_ROUTE_UPSTREAM, "{name}");
+        }
+    }
 
     #[test]
     fn tool_policy_refresh_failures_start_at_zero_for_each_reason() {

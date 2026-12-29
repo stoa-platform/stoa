@@ -139,13 +139,13 @@ async fn test_cb_half_open_recovery() {
 
     let upstream = "r1-recovery-metrics";
     let closed_to_open_before = stoa_gateway::metrics::CIRCUIT_BREAKER_TRANSITIONS_TOTAL
-        .with_label_values(&[upstream, "closed", "open"])
+        .with_label_values(&["closed", "open", upstream])
         .get();
     let open_to_half_open_before = stoa_gateway::metrics::CIRCUIT_BREAKER_TRANSITIONS_TOTAL
-        .with_label_values(&[upstream, "open", "half_open"])
+        .with_label_values(&["open", "half_open", upstream])
         .get();
     let half_open_to_open_before = stoa_gateway::metrics::CIRCUIT_BREAKER_TRANSITIONS_TOTAL
-        .with_label_values(&[upstream, "half_open", "open"])
+        .with_label_values(&["half_open", "open", upstream])
         .get();
 
     // Open the CB
@@ -172,7 +172,7 @@ async fn test_cb_half_open_recovery() {
     // Verify transitions and final gauge after the failed half-open probe
     assert_eq!(
         stoa_gateway::metrics::CIRCUIT_BREAKER_TRANSITIONS_TOTAL
-            .with_label_values(&[upstream, "closed", "open"])
+            .with_label_values(&["closed", "open", upstream])
             .get()
             - closed_to_open_before,
         1,
@@ -180,7 +180,7 @@ async fn test_cb_half_open_recovery() {
     );
     assert_eq!(
         stoa_gateway::metrics::CIRCUIT_BREAKER_TRANSITIONS_TOTAL
-            .with_label_values(&[upstream, "open", "half_open"])
+            .with_label_values(&["open", "half_open", upstream])
             .get()
             - open_to_half_open_before,
         1,
@@ -188,7 +188,7 @@ async fn test_cb_half_open_recovery() {
     );
     assert_eq!(
         stoa_gateway::metrics::CIRCUIT_BREAKER_TRANSITIONS_TOTAL
-            .with_label_values(&[upstream, "half_open", "open"])
+            .with_label_values(&["half_open", "open", upstream])
             .get()
             - half_open_to_open_before,
         1,

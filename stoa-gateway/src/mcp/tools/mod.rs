@@ -18,7 +18,7 @@ pub mod stoa_tools;
 pub mod validation;
 
 use super::elicitation::HumanApproval;
-use crate::metrics::GENERIC_TOOL_UPSTREAM;
+use crate::metrics::{exposes_tenant, GENERIC_TOOL_UPSTREAM};
 use crate::resilience::CircuitBreaker;
 use crate::uac::Action;
 
@@ -332,15 +332,7 @@ pub(crate) fn tenant_free_upstream<'a>(name: &'a str, owner: Option<&str>) -> &'
         .and_then(|rest| rest.strip_prefix('_'))
         .unwrap_or(operation);
 
-    // Ignore case and separators: `Acme-Corp` must also match `acme_corp`.
-    let fold = |value: &str| -> String {
-        value
-            .chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect()
-    };
-    if fold(operation).contains(&fold(owner)) {
+    if exposes_tenant(operation, owner) {
         GENERIC_TOOL_UPSTREAM
     } else {
         operation

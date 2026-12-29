@@ -164,10 +164,10 @@ pub async fn execute_or_direct(
         }
 
         // The key may embed a tenant. Export the same label as the primary call path.
-        let breaker = circuit_breakers.get_or_create_with_metrics_upstream(
-            &fallback_tool.circuit_breaker_key(ctx),
-            fallback_tool.circuit_breaker_upstream(),
-        );
+        let breaker = circuit_breakers
+            .get_or_create_with_metrics_upstream(&fallback_tool.circuit_breaker_key(ctx), || {
+                fallback_tool.circuit_breaker_upstream()
+            });
         if !breaker.allow_request() {
             warn!(
                 fallback = %fallback_name,

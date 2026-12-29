@@ -26,12 +26,12 @@ fn at(time: &str) -> DateTime<Utc> {
     format!("2026-12-28T{time}Z").parse().unwrap()
 }
 
-fn vector() -> Value {
+pub(in crate::auth) fn vector() -> Value {
     serde_json::from_str(CANONICAL).unwrap()
 }
 
 /// The body sent by the control plane for these fields.
-fn sealed(mut value: Value) -> Vec<u8> {
+pub(in crate::auth) fn sealed(mut value: Value) -> Vec<u8> {
     value.sort_all_objects();
     let hash = sha256_hex(&value);
     value["sha256"] = hash.into();

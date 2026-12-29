@@ -10,9 +10,21 @@ use wiremock::matchers::body_json;
 const CHAT: &str = "/v1/chat/completions";
 
 async fn gateway(base: String, limit: u32) -> (AppState, MockServer) {
+    with_share(base, limit, 0).await
+}
+async fn with_share(base: String, limit: u32, share: u32) -> (AppState, MockServer) {
     let cp = MockServer::start().await;
-    for name in ["a", "b", "other", "alias"] {
-        let body = json!({"valid":true,"tenant_id":"demo","subscription_id":name,"api_id":"chat","expires_at":null});
+    for name in ["a", "b", "other", "alias", "same", "another"] {
+        let tenant = if name == "another" { "demo2" } else { "demo" };
+        let sub = if matches!(name, "same" | "another") {
+            "a"
+        } else {
+            name
+        };
+        let body = json!({
+            "valid": true, "tenant_id": tenant, "subscription_id": sub,
+            "api_id": "chat", "expires_at": null
+        });
         Mock::given(path("/v1/subscriptions/validate-key"))
             .and(body_json(json!({"api_key":name})))
             .respond_with(ResponseTemplate::new(200).set_body_json(body))
@@ -23,7 +35,9 @@ async fn gateway(base: String, limit: u32) -> (AppState, MockServer) {
         let mut p = make_openai_provider(name);
         p.max_concurrent = limit;
         p.base_url = base.clone();
-        p
+        let mut value = serde_json::to_value(p).unwrap();
+        value["max_concurrent_per_subscription"] = json!(share);
+        serde_json::from_value(value).unwrap()
     };
     let config = Config {
         control_plane_url: Some(cp.uri()),
@@ -273,4 +287,208 @@ async fn regression_cab3110_llm_static_anthropic_matches_configured_endpoint_onl
     let active = call_llm_proxy(&other, "/v1/messages").await;
     assert_eq!(active.status(), 200);
     assert_eq!(call_llm_proxy(&other, "/v1/messages").await.status(), 200);
+}
+
+#[tokio::test]
+async fn regression_cab3110_llm_tcp_stalled_reader() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpSocket},
+    };
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (mut state, _cp) = gateway(format!("http://{}", upstream.local_addr().unwrap()), 1).await;
+    state.llm_proxy_client = Client::builder()
+        .timeout(Duration::from_secs(300))
+        .build()
+        .unwrap();
+    let tracker = Arc::new(crate::guardrails::TokenBudgetTracker::new(100, 3600));
+    state.token_budget = Some(tracker.clone());
+    let (full, blocked) = tokio::sync::oneshot::channel();
+    let provider = tokio::spawn(async move {
+        let (mut socket, _) = upstream.accept().await.unwrap();
+        let mut buf = [0; 4096];
+        socket.read_exact(&mut buf[..1]).await.unwrap();
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":14}}\n\n").await.unwrap();
+        let block = b": ignored padding\n\n".repeat(4096);
+        for _ in 0..2048 {
+            if timeout(Duration::from_millis(450), socket.write_all(&block))
+                .await
+                .is_err()
+            {
+                full.send(()).unwrap();
+                let _ = socket.read_to_end(&mut Vec::new()).await;
+                return;
+            }
+        }
+        panic!("TCP buffers did not fill")
+    });
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = server.local_addr().unwrap();
+    let app = axum::Router::new()
+        .route(CHAT, axum::routing::post(llm_proxy_handler))
+        .with_state(state.clone());
+    let task = tokio::spawn(async move { axum::serve(server, app).await.unwrap() });
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(4096).unwrap();
+    let mut client = socket.connect(addr).await.unwrap();
+    client.write_all(format!("POST {CHAT} HTTP/1.1\r\nHost: localhost\r\nx-api-key: a\r\nContent-Length: {}\r\n\r\n{REQUEST}",REQUEST.len()).as_bytes()).await.unwrap();
+    let mut status = [0; 12];
+    timeout(Duration::from_secs(5), client.read_exact(&mut status))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&status, b"HTTP/1.1 200");
+    timeout(Duration::from_secs(10), blocked)
+        .await
+        .unwrap()
+        .unwrap();
+    refused(&state, "alias").await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    timeout(Duration::from_secs(3), provider)
+        .await
+        .expect("provider connection still open")
+        .unwrap();
+    let key = llm_budget_key("demo", "a").unwrap();
+    timeout(Duration::from_secs(2), async {
+        while tracker.usage_pct(&key) != 25.0 {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let slots = state
+        .llm_router
+        .as_ref()
+        .unwrap()
+        .registry()
+        .capacity_for(|_| true)
+        .unwrap();
+    assert!(slots.acquire(&key).is_ok());
+    drop(client);
+    task.abort();
+}
+
+fn rejections(reason: &str) -> f64 {
+    for family in prometheus::gather() {
+        if family.get_name() != "stoa_llm_concurrency_rejections_total" {
+            continue;
+        }
+        for metric in family.get_metric() {
+            let labels = metric.get_label();
+            assert_eq!(labels.len(), 2);
+            let has = |key: &str, value: &str| {
+                labels
+                    .iter()
+                    .any(|l| l.get_name() == key && l.get_value() == value)
+            };
+            if has("provider", "openai") && has("reason", reason) {
+                return metric.get_counter().get_value();
+            }
+        }
+    }
+    0.0
+}
+
+#[tokio::test]
+async fn regression_cab3110_llm_validated_share_and_labels() {
+    let upstream = MockServer::start().await;
+    mock(
+        &upstream,
+        ResponseTemplate::new(200).set_body_raw("data: live\n\n", "text/event-stream"),
+    )
+    .await;
+    for limit in [2, 0] {
+        let (state, _cp) = with_share(upstream.uri(), limit, 1).await;
+        let active = call(&state, "a").await;
+        assert_eq!(active.status(), 200);
+        let before = rejections("subscription");
+        let req = Request::post(CHAT)
+            .header("x-api-key", "same")
+            .header("x-tenant-id", "spoof")
+            .header("x-subscription-id", "spoof")
+            .body(Body::from(REQUEST))
+            .unwrap();
+        assert_eq!(
+            llm_proxy_handler(State(state.clone()), req).await.status(),
+            429
+        );
+        assert!(rejections("subscription") > before);
+        let other = call(&state, "another").await;
+        assert_eq!(other.status(), 200);
+        if limit > 0 {
+            let before = rejections("subscription");
+            refused(&state, "a").await;
+            assert!(rejections("subscription") > before);
+            let before = rejections("provider");
+            refused(&state, "alias").await;
+            assert!(rejections("provider") > before);
+        }
+        drop(other);
+        drop(active);
+        tokio::task::yield_now().await;
+        assert_eq!(call(&state, "same").await.status(), 200);
+    }
+}
+
+#[tokio::test]
+async fn regression_cab3110_llm_progress_and_silent_provider() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (state, _cp) = gateway(format!("http://{}", listener.local_addr().unwrap()), 1).await;
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.read_exact(&mut [0]).await.unwrap();
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        while rx.recv().await.is_some() {
+            socket.write_all(b"data: yes\n\n").await.unwrap();
+        }
+    });
+    let mut stream = call(&state, "a").await.into_body().into_data_stream();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(40)).await;
+    tokio::time::resume();
+    for _ in 0..4 {
+        tx.send(()).await.unwrap();
+        sleep(Duration::from_millis(40)).await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(20)).await;
+        tokio::time::resume();
+        assert_eq!(stream.next().await.unwrap().unwrap(), "data: yes\n\n");
+    }
+}
+
+#[tokio::test]
+async fn regression_cab3110_llm_stale_chunk_is_not_delivered() {
+    let upstream = MockServer::start().await;
+    mock(
+        &upstream,
+        ResponseTemplate::new(200).set_body_raw("data: partial\n\n", "text/event-stream"),
+    )
+    .await;
+    let (mut state, _cp) = with_share(upstream.uri(), 1, 1).await;
+    let tracker = Arc::new(crate::guardrails::TokenBudgetTracker::new(100, 3600));
+    state.token_budget = Some(tracker.clone());
+    let mut body = call(&state, "a").await.into_body().into_data_stream();
+    sleep(Duration::from_millis(80)).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    sleep(Duration::from_millis(20)).await;
+    assert!(body.next().await.unwrap().is_err());
+    assert_eq!(
+        tracker
+            .usage_pct(&llm_budget_key("demo", "a").unwrap())
+            .round() as u64,
+        RESERVE
+    );
+    assert_eq!(call(&state, "a").await.status(), 429);
+    assert_eq!(call(&state, "alias").await.status(), 200);
 }

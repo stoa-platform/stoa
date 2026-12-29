@@ -4,10 +4,11 @@
 //! The registry filters disabled providers at construction time and provides
 //! sorted views for different routing strategies.
 
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
-use tokio::sync::Semaphore;
 
 /// Supported LLM provider types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -93,6 +94,10 @@ pub struct ProviderConfig {
     #[serde(default = "default_max_concurrent")]
     pub max_concurrent: u32,
 
+    /// Per validated tenant and subscription on this provider. Zero disables the limit.
+    #[serde(default)]
+    pub max_concurrent_per_subscription: u32,
+
     /// Whether this provider is enabled.
     #[serde(default = "default_enabled")]
     pub enabled: bool,
@@ -138,11 +143,62 @@ fn default_priority() -> u32 {
     10
 }
 
+#[derive(Debug, Default)]
+struct Active {
+    total: usize,
+    subscriptions: HashMap<String, usize>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Capacity {
+    limit: usize,
+    share: usize,
+    active: Mutex<Active>,
+}
+
+pub(crate) struct Slot(Arc<Capacity>, Option<String>);
+
+impl Capacity {
+    pub(crate) fn acquire(self: Arc<Self>, key: &str) -> Result<Slot, &'static str> {
+        let mut active = self.active.lock();
+        if self.share > 0 && active.subscriptions.get(key).copied().unwrap_or(0) >= self.share {
+            return Err("subscription");
+        }
+        if self.limit > 0 && active.total >= self.limit {
+            return Err("provider");
+        }
+        active.total += 1;
+        let identity = (self.share > 0).then(|| {
+            *active.subscriptions.entry(key.to_owned()).or_default() += 1;
+            key.to_owned()
+        });
+        drop(active);
+        Ok(Slot(self, identity))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut active = self.0.active.lock();
+        active.total -= 1;
+        if let Some(key) = &self.1 {
+            let count = active
+                .subscriptions
+                .get_mut(key)
+                .expect("active subscription");
+            *count -= 1;
+            if *count == 0 {
+                active.subscriptions.remove(key);
+            }
+        }
+    }
+}
+
 /// Registry of enabled LLM providers, filterable by cost and priority.
 #[derive(Debug, Clone)]
 pub struct ProviderRegistry {
     providers: Vec<ProviderConfig>,
-    slots: Vec<Option<Arc<Semaphore>>>,
+    slots: Vec<Option<Arc<Capacity>>>,
 }
 
 impl ProviderRegistry {
@@ -152,10 +208,14 @@ impl ProviderRegistry {
         let slots = providers
             .iter()
             .map(|p| {
-                (p.max_concurrent != 0).then(|| {
-                    Arc::new(Semaphore::new(
-                        (p.max_concurrent as usize).min(Semaphore::MAX_PERMITS),
-                    ))
+                let limit = p.max_concurrent as usize;
+                let share = p.max_concurrent_per_subscription as usize;
+                (limit != 0 || share != 0).then(|| {
+                    Arc::new(Capacity {
+                        limit,
+                        share,
+                        active: Mutex::default(),
+                    })
                 })
             })
             .collect();
@@ -171,7 +231,7 @@ impl ProviderRegistry {
     pub(crate) fn capacity_for(
         &self,
         matches: impl Fn(&ProviderConfig) -> bool,
-    ) -> Option<Arc<Semaphore>> {
+    ) -> Option<Arc<Capacity>> {
         self.providers
             .iter()
             .zip(&self.slots)
@@ -251,6 +311,7 @@ mod tests {
             api_key_env: None,
             default_model: None,
             max_concurrent: 50,
+            max_concurrent_per_subscription: 0,
             enabled,
             cost_per_1m_input: cost_input,
             cost_per_1m_output: cost_input * 3.0,

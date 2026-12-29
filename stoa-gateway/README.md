@@ -237,7 +237,17 @@ the same provider type matching the configured base URL, allowing a trailing
 
 Saturation returns 429 with `Retry-After: 1` before token reservation and dispatch.
 A buffered response releases the slot after the upstream body is read. An SSE
-response holds it through forwarding and delivery, including buffered events.
+response holds it while forwarding. If the HTTP body takes 30 seconds to accept
+a ready chunk, the gateway terminates the stream, cancels the upstream call and
+releases capacity. Each delivery resets the deadline. Waiting for the provider
+does not start this timer. The upstream request timeout still applies.
+
+Set `max_concurrent_per_subscription` below the provider limit to reserve room
+for other subscriptions. It defaults to 0 (unlimited). The gateway checks the
+validated tenant and subscription together before taking a provider slot.
+Local validation bypass uses one shared identity. The counter
+`stoa_llm_concurrency_rejections_total` reports the provider type and reason
+(`provider` or `subscription`) only.
 
 ### Decision journal
 

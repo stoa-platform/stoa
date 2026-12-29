@@ -172,13 +172,9 @@ printf '{"secret":"%s"}\n' "$client_secret" | docker compose exec -T keycloak /o
 
 contract='{"name":"ping-api","version":"1.0.0","tenant_id":"quickstart","status":"published","classification":"H","inboundAuth":"jwt","endpoints":[{"path":"/ping","methods":["GET"],"backend_url":"http://backend:80"}]}'
 
-declare_code="$(
-  curl -sS --max-time 20 -o /tmp/stoa-quickstart-contract.json -w '%{http_code}' \
-    -X POST "$GATEWAY_URL/admin/contracts" \
-    -H "authorization: Bearer $admin_token" \
-    -H 'content-type: application/json' \
-    -d "$contract"
-)"
+# shellcheck source=scripts/lib/contract-precondition.sh
+source "${SCRIPT_DIR}/../scripts/lib/contract-precondition.sh"
+declare_code="$(post_fixture_contract "$GATEWAY_URL" quickstart:ping-api "$admin_token" "$contract" /tmp/stoa-quickstart-contract.json)"
 echo "POST /admin/contracts $declare_code"
 if [[ "$declare_code" != "201" && "$declare_code" != "200" ]]; then
   cat /tmp/stoa-quickstart-contract.json >&2

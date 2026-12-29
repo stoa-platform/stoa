@@ -317,19 +317,37 @@ Without those inputs the gateway deliberately remains unready and denies calls.
 
 ### OAuth subscription snapshots
 
-This stage downloads and restores subscriptions. Authorization still uses the existing validator.
+When enabled, JWT subscription checks use only the last valid snapshot. Missing or stale
+snapshots return 503. Missing, revoked or expired grants return 403. Changes made during
+an outage become visible on the next successful pull. API key validation is unchanged.
 
 | Variable | Default | When enabled |
 | --- | --- | --- |
 | `STOA_SUBSCRIPTION_SNAPSHOT_ENABLED` | false | Requires a control plane URL and API key, incompatible with standalone |
 | `STOA_SUBSCRIPTION_SNAPSHOT_GATEWAY_ID` | unset | Stable, non-nil gateway UUID |
-| `STOA_SUBSCRIPTION_SNAPSHOT_INTERVAL_SECS` | 30 | Positive and strictly below grace |
+| `STOA_SUBSCRIPTION_SNAPSHOT_INTERVAL_SECS` | 5 | Positive and strictly below grace |
 | `STOA_SUBSCRIPTION_SNAPSHOT_GRACE_SECS` | 900 | 1–86400 seconds from production |
 | `STOA_SUBSCRIPTION_SNAPSHOT_PATH` | unset | Dedicated absolute path without `..`, separate from contract state |
 
+Use HTTPS for `STOA_CONTROL_PLANE_URL` to protect the gateway key and subscription
+data in transit. With snapshots enabled, URLs containing a username or password
+prevent startup. HTTP remains supported for cluster deployments. The gateway warns
+at startup for HTTP destinations outside localhost and loopback addresses.
+
+Only gateways listening to Kafka lifecycle events refresh immediately on revocation
+or suspension. A failed event refresh retries after one second. Without an announcement,
+allow up to one period plus download time (normally under ten seconds at the five-second
+default). A slow or unreachable control plane can extend access until the current
+snapshot's grace expires. At expiry the gateway denies access with 503.
+
 Use a private writable directory and a file owned by the gateway (0600).
 On Kubernetes persistent volumes with `fsGroup`, set `fsGroupChangePolicy: OnRootMismatch`
-to prevent permission changes on restart. After restoring the control plane database,
+to prevent permission changes on restart.
+
+Watch `stoa_subscription_snapshot_sync_failures_total` and
+`stoa_subscription_snapshot_age_seconds`. A repeated or older generation counts as
+a failure and cannot renew grace. Check the logs for a generation warning and
+`stoa_subscription_snapshot_generation` on all gateways. After restoring the control plane database,
 advance `subscription_snapshot_generation_seq` beyond every generation already published.
 A failed save increments the sync failure counter. Memory keeps the new generation,
 but a restart can only recover the last saved copy within its original grace period.

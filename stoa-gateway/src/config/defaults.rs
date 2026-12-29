@@ -133,7 +133,7 @@ pub(super) fn default_otel_sample_rate() -> f64 {
 }
 
 pub(super) fn default_subscription_snapshot_interval_secs() -> u64 {
-    30
+    5
 }
 
 pub(super) fn default_subscription_snapshot_grace_secs() -> u64 {

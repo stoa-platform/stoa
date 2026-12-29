@@ -23,6 +23,7 @@ use super::Config;
 
 pub(crate) struct SnapshotSettings<'a> {
     pub url: &'a str,
+    pub remote_http: bool,
     pub key: reqwest::header::HeaderValue,
     pub gateway: uuid::Uuid,
     pub path: std::path::PathBuf,
@@ -43,16 +44,23 @@ impl Config {
         }
         let url = self
             .normalized_control_plane_url()
-            .filter(|u| {
-                !self.standalone
-                    && url::Url::parse(u).is_ok_and(|v| {
-                        matches!(v.scheme(), "http" | "https")
-                            && v.has_host()
-                            && v.query().is_none()
-                            && v.fragment().is_none()
-                    })
-            })
+            .filter(|_| !self.standalone)
             .ok_or("requires a control plane URL")?;
+        let parsed = url::Url::parse(url).map_err(|_| "invalid control plane URL")?;
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err("control plane URL must not contain credentials");
+        }
+        if !matches!(parsed.scheme(), "http" | "https")
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err("invalid control plane URL");
+        }
+        let local = match parsed.host().ok_or("requires a control plane host")? {
+            url::Host::Domain(name) => matches!(name, "localhost" | "localhost."),
+            url::Host::Ipv4(ip) => ip.is_loopback(),
+            url::Host::Ipv6(ip) => std::net::IpAddr::V6(ip).to_canonical().is_loopback(),
+        };
         let key = self
             .control_plane_api_key
             .as_deref()
@@ -87,6 +95,7 @@ impl Config {
             .ok_or("interval must be positive and shorter than grace")?;
         Ok(Some(SnapshotSettings {
             url,
+            remote_http: parsed.scheme() == "http" && !local,
             key,
             gateway,
             path: path.clone(),
@@ -376,7 +385,7 @@ impl Config {
         info!(
             port = config.port,
             host = %config.host,
-            control_plane = config.normalized_control_plane_url().unwrap_or("not set"),
+            control_plane_configured = config.normalized_control_plane_url().is_some(),
             "Configuration loaded"
         );
 

@@ -336,4 +336,4 @@ fn sha256_hex(value: &Value) -> String {
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;

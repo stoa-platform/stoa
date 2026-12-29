@@ -32,7 +32,7 @@ expression: "Config::default()"
   "contract_state_path": null,
   "subscription_snapshot_enabled": false,
   "subscription_snapshot_gateway_id": null,
-  "subscription_snapshot_interval_secs": 30,
+  "subscription_snapshot_interval_secs": 5,
   "subscription_snapshot_grace_secs": 900,
   "subscription_snapshot_path": null,
   "control_plane_api_key": null,

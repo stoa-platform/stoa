@@ -167,7 +167,9 @@ carries it. Send it back to avoid overwriting a change you have not seen.
 
 On `POST`, the conditions apply to the contract in the body. When one does not
 hold, the gateway answers `412 Precondition Failed` and changes nothing. Read the
-contract again before retrying. A write without these headers is unconditional.
+contract again before retrying. By default, replacing or deleting a served contract
+without `If-Match` is refused with `428 Precondition Required`: see
+[Contract write preconditions](#contract-write-preconditions).
 
 A tag is valid for one gateway process. Another replica or a restarted gateway
 refuses it, so send the read and the write to the same replica.

@@ -389,6 +389,7 @@ impl Default for Config {
             gateway_external_url: default_gateway_external_url(),
             control_plane_url: None,
             standalone: false,
+            contract_require_precondition: true,
             contract_state_path: None,
             subscription_snapshot_enabled: false,
             subscription_snapshot_gateway_id: None,

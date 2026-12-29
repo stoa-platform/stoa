@@ -167,7 +167,9 @@ carries it. Send it back to avoid overwriting a change you have not seen.
 
 On `POST`, the conditions apply to the contract in the body. When one does not
 hold, the gateway answers `412 Precondition Failed` and changes nothing. Read the
-contract again before retrying. A write without these headers is unconditional.
+contract again before retrying. By default, replacing or deleting a served contract
+without `If-Match` is refused with `428 Precondition Required`: see
+[Contract write preconditions](#contract-write-preconditions).
 
 A tag is valid for one gateway process. Another replica or a restarted gateway
 refuses it, so send the read and the write to the same replica.
@@ -370,3 +372,14 @@ a failure and cannot renew grace. Check the logs for a generation warning and
 advance `subscription_snapshot_generation_seq` beyond every generation already published.
 A failed save increments the sync failure counter. Memory keeps the new generation,
 but a restart can only recover the last saved copy within its original grace period.
+
+### Contract write preconditions
+
+`STOA_CONTRACT_REQUIRE_PRECONDITION` defaults to true. To replace or delete a
+served contract, read its ETag and send it in `If-Match`. Without `If-Match`,
+the gateway returns 428 even with a different tag in `If-None-Match`.
+The create-only condition `If-None-Match: *` still returns 412 if the contract
+is served. Creation remains allowed. Use `If-None-Match: *` for creation or to
+target an unserved quarantined entry. Setting the flag to false temporarily
+accepts unconditional writes, which can overwrite concurrent changes. Explicit
+conditions still apply and can return 412.

@@ -29,6 +29,7 @@ expression: "Config::default()"
   "gateway_external_url": "http://localhost:8080",
   "control_plane_url": null,
   "standalone": false,
+  "contract_require_precondition": true,
   "contract_state_path": null,
   "subscription_snapshot_enabled": false,
   "subscription_snapshot_gateway_id": null,

@@ -178,6 +178,9 @@ pub struct Config {
     #[serde(default)]
     pub standalone: bool,
 
+    #[serde(default = "default_true")]
+    pub contract_require_precondition: bool,
+
     /// Optional contract snapshot path. Env: STOA_CONTRACT_STATE_PATH.
     #[serde(default)]
     pub contract_state_path: Option<PathBuf>,
@@ -1254,6 +1257,10 @@ impl fmt::Debug for Config {
             .field("gateway_external_url", &self.gateway_external_url)
             .field("control_plane_url", &self.control_plane_url)
             .field("standalone", &self.standalone)
+            .field(
+                "contract_require_precondition",
+                &self.contract_require_precondition,
+            )
             .field("contract_state_path", &self.contract_state_path)
             .field(
                 "subscription_snapshot_enabled",

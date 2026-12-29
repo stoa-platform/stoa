@@ -189,6 +189,16 @@ pub struct Config {
     pub contract_state_path: Option<PathBuf>,
 
     #[serde(default)]
+    pub subscription_snapshot_enabled: bool,
+    #[serde(default)]
+    pub subscription_snapshot_gateway_id: Option<String>,
+    #[serde(default = "default_subscription_snapshot_interval_secs")]
+    pub subscription_snapshot_interval_secs: u64,
+    #[serde(default = "default_subscription_snapshot_grace_secs")]
+    pub subscription_snapshot_grace_secs: u64,
+    #[serde(default)]
+    pub subscription_snapshot_path: Option<PathBuf>,
+    #[serde(default)]
     pub control_plane_api_key: Option<String>,
 
     /// Append-only MCP decision journal directory (STOA_DECISIONS_DIR).
@@ -1244,6 +1254,26 @@ impl fmt::Debug for Config {
             .field("max_inflight_per_api", &self.max_inflight_per_api)
             .field("max_inflight_per_consumer", &self.max_inflight_per_consumer)
             .field("contract_state_path", &self.contract_state_path)
+            .field(
+                "subscription_snapshot_enabled",
+                &self.subscription_snapshot_enabled,
+            )
+            .field(
+                "subscription_snapshot_gateway_id",
+                &self.subscription_snapshot_gateway_id,
+            )
+            .field(
+                "subscription_snapshot_interval_secs",
+                &self.subscription_snapshot_interval_secs,
+            )
+            .field(
+                "subscription_snapshot_grace_secs",
+                &self.subscription_snapshot_grace_secs,
+            )
+            .field(
+                "subscription_snapshot_path",
+                &self.subscription_snapshot_path,
+            )
             .field("control_plane_api_key", &r(&self.control_plane_api_key))
             .field("audit_spool_dir", &self.audit_spool_dir)
             .field(

@@ -247,6 +247,25 @@ mount the corresponding gateway trust file, and configure startup policy tenants
 The signing endpoint and an initial signed policy must be available to the gateway.
 Without those inputs the gateway deliberately remains unready and denies calls.
 
+### OAuth subscription snapshots
+
+This stage downloads and restores subscriptions. Authorization still uses the existing validator.
+
+| Variable | Default | When enabled |
+| --- | --- | --- |
+| `STOA_SUBSCRIPTION_SNAPSHOT_ENABLED` | false | Requires a control plane URL and API key, incompatible with standalone |
+| `STOA_SUBSCRIPTION_SNAPSHOT_GATEWAY_ID` | unset | Stable, non-nil gateway UUID |
+| `STOA_SUBSCRIPTION_SNAPSHOT_INTERVAL_SECS` | 30 | Positive and strictly below grace |
+| `STOA_SUBSCRIPTION_SNAPSHOT_GRACE_SECS` | 900 | 1–86400 seconds from production |
+| `STOA_SUBSCRIPTION_SNAPSHOT_PATH` | unset | Dedicated absolute path without `..`, separate from contract state |
+
+Use a private writable directory and a file owned by the gateway (0600).
+On Kubernetes persistent volumes with `fsGroup`, set `fsGroupChangePolicy: OnRootMismatch`
+to prevent permission changes on restart. After restoring the control plane database,
+advance `subscription_snapshot_generation_seq` beyond every generation already published.
+A failed save increments the sync failure counter. Memory keeps the new generation,
+but a restart can only recover the last saved copy within its original grace period.
+
 ### Published REST concurrency
 
 Set `STOA_MAX_INFLIGHT_PER_API` and `STOA_MAX_INFLIGHT_PER_CONSUMER` independently.

@@ -115,6 +115,7 @@ struct Grant {
 }
 
 struct State {
+    generated_at: DateTime<Utc>,
     generation: NonZeroU64,
     grace_ends: Deadline,
     /// Tenant, then API, then OAuth2 client.
@@ -146,6 +147,19 @@ impl SubscriptionSnapshotRegistry {
     pub fn with_file(mut self, path: PathBuf) -> Self {
         self.path = Some(path);
         self
+    }
+
+    pub(crate) fn observation(&self) -> (u64, i64) {
+        self.state.load().as_ref().map_or((0, -1), |s| {
+            (
+                s.generation.get(),
+                (Utc::now() - s.generated_at).num_seconds().max(0),
+            )
+        })
+    }
+
+    pub fn gateway_id(&self) -> Uuid {
+        self.gateway_id
     }
 
     /// Load the saved snapshot, with its original age. `false` means that there is none.
@@ -225,6 +239,7 @@ impl SubscriptionSnapshotRegistry {
             return Err(SnapshotError::Expired);
         }
         let mut state = State {
+            generated_at: snapshot.generated_at,
             generation: snapshot.generation,
             grace_ends,
             grants: HashMap::new(),
@@ -321,4 +336,4 @@ fn sha256_hex(value: &Value) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

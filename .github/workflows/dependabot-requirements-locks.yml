@@ -105,7 +105,11 @@ jobs:
                   "branchName": os.environ["HEAD_REF"],
               },
               "expectedHeadOid": head,
-              "message": {"headline": "chore(deps): regenerate requirements locks"},
+              "message": {
+                  "headline": "chore(deps): regenerate requirements locks",
+                  "body": "Signed-off-by: stoa-requirements-locks[bot] "
+                          "<358722762+stoa-requirements-locks[bot]@users.noreply.github.com>",
+              },
               "fileChanges": {"additions": additions},
           }}
           with open(out, "w", encoding="utf-8") as fh:

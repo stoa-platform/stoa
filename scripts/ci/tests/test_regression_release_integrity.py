@@ -1,10 +1,17 @@
 """Signed release tags and SBOMs, exercised on real Git objects and workflow steps."""
 
 import hashlib
+import io
 import json
 import os
 import re
+import shutil
+import signal
 import subprocess
+import sys
+import tarfile
+import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -16,18 +23,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS = ROOT / ".github/workflows"
 TAG = "portal-v1.2.3"
-# Stands in for gitsign: produces a CMS-shaped block and checks the identity it is given.
-GITSIGN = """#!/usr/bin/env bash
-if [ "$1" = verify-tag ]; then
-  [ "$3" = "https://github.com/stoa-platform/stoa/.github/workflows/$EXPECTED_WORKFLOW@refs/heads/main" ] &&
-    [ "$5" = "https://token.actions.githubusercontent.com" ]
-  exit
-fi
-[ "$GITSIGN_TOKEN_PROVIDER" = github-actions ] || exit 1
-cat > /dev/null
-echo "[GNUPG:] SIG_CREATED " >&2
-printf '%s\\n' '-----BEGIN SIGNED MESSAGE-----' ZmFrZQ== '-----END SIGNED MESSAGE-----'
-"""
+NAME, EMAIL = "Release Signer", "1234+release-signer[bot]@users.noreply.github.com"
+KEY_SETTINGS = ("RELEASE_SIGNING_KEY", "RELEASE_SIGNING_KEY_TYPE", "RELEASE_TAGGER_NAME", "RELEASE_TAGGER_EMAIL")
 
 # Stands in for the GitHub CLI: serves one release from files and never overwrites an asset.
 GH = """#!/usr/bin/env bash
@@ -35,15 +32,26 @@ set -euo pipefail
 assets="$GH_STATE/assets"
 case "$1 $2" in
   "api --paginate") jq -r "$5" "$GH_STATE/releases.json" ;;
+  "api repos/stoa-platform/stoa/git/tags/"*)
+    jq -n --arg sha "${2##*/}" --argjson verified "${GH_VERIFIED:-true}" \
+      '{sha: $sha, verification: {verified: $verified, reason: "unknown_key"}}' ;;
   "release view") ls "$assets" | jq -R . | jq -s '{assets: map({name: .})}' | jq -r "$7" ;;
   "release download") cp "$assets/$5" "$7/" ;;
   "release upload") [ $# = 4 ] && [ ! -e "$assets/$(basename "$4")" ] && cp "$4" "$assets/" ;;
+  "release create") [ "$6" = --verify-tag ] && cp "$4" "$5" "$assets/" ;;
   *) echo "unexpected gh $*" >&2; exit 1 ;;
 esac
 """
 IMAGE = "ghcr.io/stoa-platform/stoa-gateway@sha256:" + "a" * 64
+# Serves the metadata from a file, so that a test can publish an archive with other contents.
 HELM = f"""#!/usr/bin/env bash
-[ "$1" = template ] && [ -f "$3" ] && echo 'image: "{IMAGE}"'
+case "$1" in
+  lint) ;;
+  package) mkdir -p "$4" && cp "$GH_STATE/packaged.tgz" "$4/stoa-platform-0.1.0.tgz" ;;
+  show) [ "$2" = chart ] && [ -f "$3" ] && cat "$GH_STATE/metadata.yaml" ;;
+  template) [ -f "$3" ] && echo 'image: "{IMAGE}"' ;;
+  *) exit 1 ;;
+esac
 """
 
 
@@ -51,20 +59,55 @@ def git(*args, **kwargs):
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True, **kwargs).stdout.strip()
 
 
+def metadata(name="stoa-platform", version="0.1.0", app_version="2.0.0"):
+    """Shaped like the output of helm show chart: sorted keys, and other names in nested lists."""
+    return (f"apiVersion: v2\nappVersion: {app_version}\ndependencies:\n- name: other\n  version: 9.9.9\n"
+            f"maintainers:\n- email: a@example.com\n  name: Someone\nname: {name}\nversion: {version}\n\n")
+
+
+@pytest.fixture(scope="session")
+def keys():
+    """Real throwaway keys, created in a short path because GPG sockets limit its length."""
+    root = Path(tempfile.mkdtemp(prefix="keys-", dir="/tmp"))
+    result = {"root": root}
+
+    def gpg(home, *args, **kwargs):
+        return subprocess.run(["gpg", "--homedir", str(root / home), "--batch", "--pinentry-mode", "loopback", *args],
+                              check=True, capture_output=True, text=True, **kwargs).stdout
+
+    try:
+        for name, passphrase in (("ssh", ""), ("other-ssh", ""), ("protected-ssh", "secret")):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", passphrase, "-C", "", "-f", str(root / name)],
+                           check=True)
+            result[name] = (root / name).read_text()
+        for name, passphrase in (("gpg", ""), ("other-gpg", ""), ("protected-gpg", "secret")):
+            (root / name).mkdir(0o700)
+            secret = ["--passphrase", passphrase]
+            gpg(name, *secret, "--quick-generate-key", f"{NAME} <{EMAIL}>", "ed25519", "sign", "never")
+            result[name] = gpg(name, *secret, "--armor", "--export-secret-keys")
+        result["public-gpg"] = gpg("gpg", "--armor", "--export")
+        result["public-ssh"] = (root / "ssh.pub").read_text()
+        result["two-gpg"] = result["gpg"] + result["other-gpg"]
+        yield result
+    finally:
+        for name in ("gpg", "other-gpg", "protected-gpg"):
+            subprocess.run(["gpgconf", "--homedir", str(root / name), "--kill", "all"], check=False)
+        shutil.rmtree(root, ignore_errors=True)
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
-    for key in [k for k in os.environ if k.startswith("GIT_")]:
+    for key in [k for k in os.environ if k.startswith(("GIT_", "GNUPG", "SSH_", *KEY_SETTINGS))]:
         monkeypatch.delenv(key)
     tools, work = tmp_path / "bin", tmp_path / "work"
     tools.mkdir()
-    (tools / "gitsign").write_text(GITSIGN)
-    (tools / "gitsign").chmod(0o755)
+    install(tools / "gh", GH)
+    runner = tempfile.mkdtemp(prefix="run-", dir="/tmp")
+    monkeypatch.setenv("RUNNER_TEMP", runner)
+    monkeypatch.setenv("GH_STATE", str(tmp_path))
     monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
-    monkeypatch.setenv("EXPECTED_WORKFLOW", "release-please.yml")
-    monkeypatch.setenv("GITSIGN_TOKEN_PROVIDER", "")
-    monkeypatch.setattr(release_tag.time, "sleep", lambda _: None)
     git("init", "-q", "--bare", str(tmp_path / "origin.git"))
     git("init", "-q", "-b", "main", str(work))
     monkeypatch.chdir(work)
@@ -73,7 +116,31 @@ def repo(tmp_path, monkeypatch):
     git("remote", "add", "origin", str(tmp_path / "origin.git"))
     git("commit", "-q", "--allow-empty", "-m", "one")
     git("push", "-q", "origin", "main")
-    return git("rev-parse", "HEAD")
+    yield git("rev-parse", "HEAD")
+    shutil.rmtree(runner, ignore_errors=True)
+
+
+def install(path, script):
+    path.write_text(script)
+    path.chmod(0o755)
+
+
+def settings(keys, kind="ssh", **changes):
+    return {**dict(zip(KEY_SETTINGS, (keys[kind], kind, NAME, EMAIL), strict=True)), **changes}
+
+
+def sign(tag, revision, values, workflow="release-please.yml", ref="refs/heads/main"):
+    os.environ.update(values, GITHUB_WORKFLOW_REF=f"stoa-platform/stoa/.github/workflows/{workflow}@{ref}")
+    try:
+        release_tag.sign(tag, revision)
+    finally:
+        for name in (*KEY_SETTINGS, "GITHUB_WORKFLOW_REF"):
+            os.environ.pop(name, None)
+
+
+def assert_nothing_pushed():
+    assert git("ls-remote", "--tags", "origin") == ""
+    assert os.listdir(os.environ["RUNNER_TEMP"]) == []
 
 
 def push_raw_tag(revision, signature, name=TAG, ref=TAG):
@@ -83,33 +150,146 @@ def push_raw_tag(revision, signature, name=TAG, ref=TAG):
     return sha
 
 
-def test_regression_automated_tag_is_annotated_signed_and_verified(repo):
-    release_tag.sign(TAG, repo)
+@pytest.mark.parametrize("kind", ["ssh", "gpg"])
+def test_regression_automated_tag_is_signed_by_the_configured_key_and_tagger(repo, keys, monkeypatch, kind):
+    for name in ("NAME", "EMAIL", "DATE"):
+        monkeypatch.setenv("GIT_COMMITTER_" + name, "1 +0000" if name == "DATE" else "other@example.com")
+    config = Path(".git/config").read_bytes()
+    sign(TAG, repo, settings(keys, kind))
     assert git("ls-remote", "origin", f"refs/tags/{TAG}^{{}}").split()[0] == repo
-    assert git("cat-file", "-t", f"refs/tags/{TAG}") == "tag"
     git("tag", "-d", TAG)
+    release_tag.verify(TAG, repo)
+    assert re.search(rf"^tagger {re.escape(f'{NAME} <{EMAIL}>')} \d{{10}} ", git("cat-file", "tag", TAG), re.M)
+    # Check with the public key only, independently of the code under test.
+    if kind == "ssh":
+        allowed = Path(os.environ["RUNNER_TEMP"], "allowed")
+        allowed.write_text(f"{EMAIL} {keys['public-ssh']}")
+        git("-c", f"gpg.ssh.allowedSignersFile={allowed}", "verify-tag", TAG)
+        allowed.unlink()
+    else:
+        git("verify-tag", TAG, env={**os.environ, "GNUPGHOME": str(keys["root"] / "gpg")})
+    assert Path(".git/config").read_bytes() == config
+    assert os.listdir(os.environ["RUNNER_TEMP"]) == []
+
+
+@pytest.mark.parametrize("kind", ["ssh", "gpg"])
+def test_regression_signing_key_is_private_and_not_inherited(repo, keys, monkeypatch, tmp_path, kind):
+    install(Path(".git/hooks/pre-push"), f"#!/bin/sh\nenv > '{tmp_path}/push'\n")
+    run, seen = subprocess.run, []
+
+    def record(command, **kwargs):
+        env = kwargs.get("env") or dict(os.environ)
+        assert not {"RELEASE_SIGNING_KEY"} & env.keys()
+        assert not any(line in text for line in keys[kind].split("\n")[1:-2] if line
+                       for text in (*command, *env.values()))
+        if "-s" in command:
+            home = Path(env["HOME"])
+            assert "GH_TOKEN" not in env and home.stat().st_mode & 0o777 == 0o700
+            if kind == "ssh":
+                assert (home / "key").stat().st_mode & 0o777 == 0o600
+        seen.append(command)
+        return run(command, **kwargs)
+
+    monkeypatch.setenv("GH_TOKEN", "token")
+    monkeypatch.setattr(release_tag.subprocess, "run", record)
+    sign(TAG, repo, settings(keys, kind))
+    assert "GH_TOKEN=token" in (tmp_path / "push").read_text()
+    assert "RELEASE_SIGNING_KEY=" not in (tmp_path / "push").read_text()
+    assert [c for c in seen if c[0] == "gpgconf"] == ([("gpgconf", "--kill", "all")] if kind == "gpg" else [])
+
+
+@pytest.mark.parametrize("kind", ["ssh", "gpg"])
+def test_regression_signature_by_another_key_is_not_pushed(repo, keys, tmp_path, kind):
+    other = keys["root"] / f"other-{kind}"
+    if kind == "ssh":
+        real = shutil.which("ssh-keygen")
+        install(tmp_path / "bin/ssh-keygen", f"""#!/usr/bin/env bash
+[ "$1 $2" = "-Y sign" ] && exec {real} -Y sign -n git -f {other} "${{@: -1}}"
+exec {real} "$@"
+""")
+    else:
+        real = shutil.which("gpg")
+        install(tmp_path / "bin/gpg", f"""#!/usr/bin/env bash
+[[ " $* " == *" -bsau "* ]] && GNUPGHOME={other} exec {real} --batch --status-fd=2 -bsa
+exec {real} "$@"
+""")
+    with pytest.raises(SystemExit, match="cannot be verified. The tag was not pushed"):
+        sign(TAG, repo, settings(keys, kind))
+    assert_nothing_pushed()
+
+
+@pytest.mark.parametrize("setting", KEY_SETTINGS)
+@pytest.mark.parametrize("value", ["", " \n"])
+def test_regression_missing_signing_setting_is_named(repo, keys, setting, value):
+    with pytest.raises(SystemExit, match=f"{setting} is not set in the release-signing environment"):
+        sign(TAG, repo, settings(keys, **{setting: value}))
+    assert_nothing_pushed()
+
+
+@pytest.mark.parametrize("setting, value", [
+    ("RELEASE_SIGNING_KEY_TYPE", "x509"), ("RELEASE_SIGNING_KEY_TYPE", "SSH"),
+    ("RELEASE_TAGGER_NAME", "A <b@example.com>"), ("RELEASE_TAGGER_NAME", "A\ntagger B"),
+    ("RELEASE_TAGGER_NAME", "Ends with a comma,"), ("RELEASE_TAGGER_EMAIL", "nobody"),
+    ("RELEASE_TAGGER_EMAIL", "a@example.com\n"), ("RELEASE_TAGGER_EMAIL", "*@example.com"),
+    ("RELEASE_TAGGER_EMAIL", "a@example.com,b@example.com"),
+])
+def test_regression_invalid_signing_setting_is_named(repo, keys, setting, value):
+    with pytest.raises(SystemExit, match=setting):
+        sign(TAG, repo, settings(keys, **{setting: value}))
+    assert_nothing_pushed()
+
+
+@pytest.mark.parametrize("kind, key", [
+    ("ssh", "gpg"), ("gpg", "ssh"), ("ssh", "protected-ssh"), ("gpg", "protected-gpg"),
+    ("ssh", "public-ssh"), ("gpg", "public-gpg"), ("gpg", "two-gpg"),
+])
+def test_regression_unusable_signing_key_fails_without_an_unsigned_tag(repo, keys, capfd, kind, key):
+    with pytest.raises(SystemExit, match="RELEASE_SIGNING_KEY"):
+        sign(TAG, repo, settings(keys, kind, RELEASE_SIGNING_KEY=keys[key]))
+    assert_nothing_pushed()
+    assert git("tag") == ""
+    output = "".join(capfd.readouterr())
+    assert not any(line in output for line in keys[key].splitlines() if len(line) > 20)
+
+
+@pytest.mark.parametrize("change", [str.strip, lambda key: key.replace("\n", "\r\n")])
+def test_regression_signing_key_survives_secret_formatting(repo, keys, change):
+    sign(TAG, repo, settings(keys, RELEASE_SIGNING_KEY=change(keys["ssh"])))
     release_tag.verify(TAG, repo)
 
 
-def test_regression_unverifiable_signature_is_not_pushed(repo, monkeypatch):
-    monkeypatch.setenv("EXPECTED_WORKFLOW", "other.yml")
-    with pytest.raises(SystemExit, match="not pushed"):
-        release_tag.sign(TAG, repo)
-    assert git("ls-remote", "--tags", "origin") == ""
+def test_regression_cancelled_signing_removes_the_key(repo, keys, tmp_path):
+    real = shutil.which("ssh-keygen")
+    install(tmp_path / "bin/ssh-keygen", f"""#!/usr/bin/env bash
+[ "$1 $2" = "-Y sign" ] && touch '{tmp_path}/signing' && exec sleep 5
+exec {real} "$@"
+""")
+    env = {**os.environ, **settings(keys),
+           "GITHUB_WORKFLOW_REF": "stoa-platform/stoa/.github/workflows/release-please.yml@refs/heads/main"}
+    process = subprocess.Popen([sys.executable, "-B", str(ROOT / "scripts/ci/release_tag.py"), "sign", TAG, repo], env=env)
+    deadline = time.monotonic() + 20
+    while not (tmp_path / "signing").exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert list(Path(os.environ["RUNNER_TEMP"]).glob("sign-*/key"))
+    process.send_signal(signal.SIGTERM)
+    assert process.wait(20) != 0
+    assert_nothing_pushed()
 
 
-def test_regression_unsigned_tags_are_rejected(repo):
+def test_regression_unsigned_and_keyless_tags_are_rejected(repo):
     git("push", "-q", "origin", f"{repo}:refs/tags/{TAG}")
     with pytest.raises(SystemExit, match="lightweight"):
         release_tag.verify(TAG, repo)
-    push_raw_tag(repo, "", "stoa-go-v1.2.3", "stoa-go-v1.2.3")
-    with pytest.raises(SystemExit, match="annotated but not signed"):
-        release_tag.verify("stoa-go-v1.2.3", repo)
+    keyless = "-----BEGIN SIGNED MESSAGE-----\nZmFrZQ==\n-----END SIGNED MESSAGE-----\n"
+    for tag, signature in (("stoa-go-v1.2.3", ""), ("stoa-go-v1.2.4", keyless), ("helm-v1.2.3", keyless)):
+        push_raw_tag(repo, signature, tag, tag)
+        with pytest.raises(SystemExit, match="not signed with a GPG or SSH key"):
+            release_tag.verify(tag, repo)
 
 
 @pytest.mark.parametrize("case", ["name", "revision"])
 def test_regression_signed_tag_must_name_itself_and_the_release_commit(repo, case):
-    block = "-----BEGIN SIGNED MESSAGE-----\nZmFrZQ==\n-----END SIGNED MESSAGE-----\n"
+    block = "-----BEGIN SSH SIGNATURE-----\nZmFrZQ==\n-----END SSH SIGNATURE-----\n"
     push_raw_tag(repo, block, name="portal-v1.2.2" if case == "name" else TAG)
     with pytest.raises(SystemExit, match="does not name itself"):
         release_tag.verify(TAG, "b" * 40 if case == "revision" else repo)
@@ -118,7 +298,7 @@ def test_regression_signed_tag_must_name_itself_and_the_release_commit(repo, cas
 @pytest.mark.parametrize("kind", ["PGP", "SSH"])
 @pytest.mark.parametrize("verified", [True, False])
 @pytest.mark.parametrize("tag", [TAG, "v2.3.0"])
-def test_regression_maintainer_signature_must_be_verified_by_github(repo, monkeypatch, kind, verified, tag):
+def test_regression_signature_must_be_verified_by_github(repo, monkeypatch, kind, verified, tag):
     sha = push_raw_tag(repo, f"-----BEGIN {kind} SIGNATURE-----\nZmFrZQ==\n-----END {kind} SIGNATURE-----\n", tag, tag)
 
     def github(cmd):
@@ -133,19 +313,22 @@ def test_regression_maintainer_signature_must_be_verified_by_github(repo, monkey
             release_tag.verify(tag, repo)
 
 
-def test_regression_workflows_only_sign_their_own_tags(repo):
+def test_regression_workflows_only_sign_their_own_tags_from_main(repo, keys):
     assert release_tag.workflow_for("helm-v0.1.0") == "helm-release.yml"
     assert release_tag.workflow_for("stoa-gateway-v0.9.72") == "release-please.yml"
     with pytest.raises(SystemExit, match="Unsupported"):
         release_tag.workflow_for("demo")
+    values = settings(keys)
     with pytest.raises(SystemExit, match="by a maintainer"):
-        release_tag.sign("v2.3.0", repo)
-    push_raw_tag(repo, "-----BEGIN SIGNED MESSAGE-----\nZmFrZQ==\n-----END SIGNED MESSAGE-----\n", "v2.3.0", "v2.3.0")
-    with pytest.raises(SystemExit, match="by a maintainer"):
-        release_tag.verify("v2.3.0", repo)
+        sign("v2.3.0", repo, values)
+    with pytest.raises(SystemExit, match="only be signed by helm-release.yml on main"):
+        sign("helm-v0.1.0", repo, values)
+    with pytest.raises(SystemExit, match="only be signed by release-please.yml on main"):
+        sign(TAG, repo, values, ref="refs/heads/other")
+    assert_nothing_pushed()
 
 
-def run_steps(name, outputs, stop=None):
+def run_steps(name, outputs, stop=None, values=None):
     """Run the shell steps of a release workflow like the runner does, up to the one containing stop."""
     log = ""
     for step in yaml.safe_load((WORKFLOWS / name).read_text())["jobs"]["release"]["steps"]:
@@ -153,17 +336,19 @@ def run_steps(name, outputs, stop=None):
         if stop and stop in run:
             break
         condition = re.fullmatch(r"steps\.check_release\.outputs\.exists == '(\w+)'", step.get("if", ""))
-        if not run or "install-gitsign.sh" in run or condition and condition[1] != outputs["check_release"]["exists"]:
+        if not run or condition and condition[1] != outputs["check_release"]["exists"]:
             continue
 
         def render(text):
             text = text.replace("${{ github.token }}", "token")
+            # A missing secret or variable is an empty string, as on the runner.
+            text = re.sub(r"\$\{\{ (?:secrets|vars)\.(\w+) \}\}", lambda m: (values or {}).get(m[1], ""), text)
             return re.sub(r"\$\{\{ steps\.(\w+)\.outputs\.(\w+) \}\}", lambda m: outputs[m[1]][m[2]], text)
 
         output = Path(os.environ["GITHUB_OUTPUT"])
         output.write_text("")
         env = {**os.environ, **{k: render(v) for k, v in step.get("env", {}).items()}}
-        result = subprocess.run(["bash", "-e", "-c", render(run)], env=env, capture_output=True, text=True)
+        result = subprocess.run(["bash", "-e", "-c", run.replace("/tmp/helm-release", os.environ["RUNNER_TEMP"] + "/chart")], env=env, capture_output=True, text=True)
         log += result.stdout + result.stderr
         if result.returncode:
             return result.returncode, log
@@ -222,21 +407,21 @@ def test_regression_release_workflows_never_interpolate_expressions_in_shell():
 
 
 @pytest.fixture
-def chart_release(repo, tmp_path, monkeypatch):
+def chart_release(repo, keys, tmp_path, monkeypatch):
     """A published chart release whose signed tag is older than the commit that triggers the workflow."""
-    monkeypatch.setenv("EXPECTED_WORKFLOW", "helm-release.yml")
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
     monkeypatch.setenv("GITHUB_REPOSITORY", "stoa-platform/stoa")
-    monkeypatch.setenv("GH_STATE", str(tmp_path))
-    for name, script in (("gh", GH), ("helm", HELM)):
-        (tmp_path / "bin" / name).write_text(script)
-        (tmp_path / "bin" / name).chmod(0o755)
+    install(tmp_path / "bin/helm", HELM)
+    (tmp_path / "metadata.yaml").write_text(metadata())
     write_chart()
     Path("scripts").symlink_to(ROOT / "scripts")
     git("add", "charts")
     git("commit", "-q", "-m", "chart")
-    release_tag.sign("helm-v0.1.0", git("rev-parse", "HEAD"))
-    git("commit", "-q", "--allow-empty", "-m", "later")
+    sign("helm-v0.1.0", git("rev-parse", "HEAD"), settings(keys), "helm-release.yml")
+    # A later appVersion without a version bump must not be compared with the published archive.
+    write_chart(app_version='"2.1.0"')
+    git("add", "charts")
+    git("commit", "-q", "-m", "later")
     git("push", "-q", "origin", "main")
     monkeypatch.setenv("GITHUB_SHA", git("rev-parse", "HEAD"))
     assets = tmp_path / "assets"
@@ -274,9 +459,9 @@ def test_regression_existing_chart_release_receives_a_missing_sbom(chart_release
 @pytest.mark.parametrize("case, message", [
     ("draft", "draft"), ("duplicate", "draft"), ("no archive", "archive"), ("other archive", "does not match"),
     ("other images", "does not match"), ("unsigned", "lightweight"), ("no tag", "helm-v0.1.0"),
-    ("off main", "not on main"), ("other version", "does not contain chart version"),
+    ("off main", "not on main"), ("other version", "does not contain chart version"), ("unverified", "unknown_key"),
 ])
-def test_regression_inconsistent_chart_release_fails_without_changes(chart_release, tmp_path, case, message):
+def test_regression_inconsistent_chart_release_fails_without_changes(chart_release, keys, tmp_path, monkeypatch, case, message):
     tag, sbom = "helm-v0.1.0", chart_release / "helm-v0.1.0.spdx.json"
     release = {"tag_name": tag, "draft": case == "draft"}
     if case in ("draft", "duplicate"):
@@ -287,19 +472,114 @@ def test_regression_inconsistent_chart_release_fails_without_changes(chart_relea
         (chart_release / "stoa-platform-0.1.0.tgz").write_bytes(b"replaced")
     elif case == "other images":
         sbom.write_text(sbom.read_text().replace("a" * 64, "b" * 64))
+    elif case == "unverified":
+        monkeypatch.setenv("GH_VERIFIED", "false")
     else:
         git("push", "-q", "origin", f":refs/tags/{tag}")
         git("tag", "-d", tag)
         if case == "unsigned":
             git("push", "-q", "origin", f"HEAD~1:refs/tags/{tag}")
         elif case == "off main":
-            release_tag.sign(tag, git("commit-tree", "HEAD^{tree}", "-m", "never merged"))
+            sign(tag, git("commit-tree", "HEAD^{tree}", "-m", "never merged"), settings(keys), "helm-release.yml")
         elif case == "other version":
-            release_tag.sign(tag, git("rev-list", "--max-parents=0", "HEAD"))
+            sign(tag, git("rev-list", "--max-parents=0", "HEAD"), settings(keys), "helm-release.yml")
     before = published(chart_release)
     code, log = run_steps("helm-release.yml", {})
     assert code != 0 and message in log, log
     assert published(chart_release) == before
+
+
+@pytest.mark.parametrize("sbom", ["attached", "missing"])
+@pytest.mark.parametrize("change", [{"name": "other"}, {"version": "0.0.9"}, {"app_version": "2.1.0"}])
+def test_regression_published_chart_archive_must_contain_the_tagged_metadata(chart_release, tmp_path, sbom, change):
+    if sbom == "missing":
+        (chart_release / "helm-v0.1.0.spdx.json").unlink()
+    (tmp_path / "metadata.yaml").write_text(metadata(**change))
+    before = published(chart_release)
+    code, log = run_steps("helm-release.yml", {})
+    assert code != 0 and "Chart archive has" in log, log
+    assert published(chart_release) == before
+
+
+@pytest.fixture
+def new_chart(chart_release, tmp_path):
+    """The first run for a chart version: neither the tag nor the release exists."""
+    for name in published(chart_release):
+        (chart_release / name).unlink()
+    (tmp_path / "releases.json").write_text("[]")
+    git("push", "-q", "origin", ":refs/tags/helm-v0.1.0")
+    git("tag", "-d", "helm-v0.1.0")
+    (tmp_path / "metadata.yaml").write_text(metadata(app_version="2.1.0"))
+    with tarfile.open(tmp_path / "packaged.tgz", "w:gz") as archive:
+        for name in ("LICENSE", "NOTICE"):
+            Path(name).write_text(name)
+            member = tarfile.TarInfo("stoa-platform/" + name)
+            member.size = len(name)
+            archive.addfile(member, io.BytesIO(name.encode()))
+    return chart_release
+
+
+def run_helm_release(monkeypatch, values):
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", "stoa-platform/stoa/.github/workflows/helm-release.yml@refs/heads/main")
+    return run_steps("helm-release.yml", {}, values=values)
+
+
+@pytest.mark.parametrize("kind", ["ssh", "gpg"])
+def test_regression_new_chart_release_is_signed_and_published_with_its_sbom(new_chart, keys, monkeypatch, kind):
+    code, log = run_helm_release(monkeypatch, settings(keys, kind))
+    assert code == 0, log
+    assert "signed tag pushed" in log and "signed tag verified" in log
+    assert set(published(new_chart)) == {"stoa-platform-0.1.0.tgz", "helm-v0.1.0.spdx.json"}
+
+
+@pytest.mark.parametrize("case, message", [
+    ("no key", "RELEASE_SIGNING_KEY is not set"), ("no settings", "is not set in the release-signing environment"),
+    ("name", "Chart archive has name"), ("version", "Chart archive has version"),
+    ("app_version", "Chart archive has appVersion"),
+])
+def test_regression_new_chart_release_fails_without_a_tag(new_chart, keys, tmp_path, monkeypatch, case, message):
+    values = {"no key": settings(keys, RELEASE_SIGNING_KEY=""), "no settings": {}}.get(case, settings(keys))
+    if not case.startswith("no "):
+        (tmp_path / "metadata.yaml").write_text(metadata(**{"app_version": "2.1.0", case: "9.9.9"}))
+    code, log = run_helm_release(monkeypatch, values)
+    assert code != 0 and message in log, log
+    assert git("ls-remote", "--tags", "origin") == ""
+    assert published(new_chart) == {}
+
+
+def test_regression_chart_metadata_reads_only_unindented_quoted_or_plain_keys():
+    for quote in ("", '"', "'"):
+        shown = metadata(version=f"{quote}0.1.0{quote}", app_version=f"{quote}2.0.0{quote}")
+        release_sbom.check_chart_metadata(shown, "0.1.0", "2.0.0")
+    for invalid in ("", "maintainers:\n- name: stoa-platform\n  version: 0.1.0\n  appVersion: 2.0.0\n",
+                    metadata() + "version: 0.1.0\n", metadata(version="\"0.1.0'"), metadata(app_version="")):
+        with pytest.raises(SystemExit, match="::error::Chart archive"):
+            release_sbom.check_chart_metadata(invalid, "0.1.0", "2.0.0")
+
+
+def test_regression_signing_key_reaches_only_the_signing_steps():
+    signing = {}
+    for path in WORKFLOWS.glob("*.yml"):
+        text = path.read_text()
+        assert "gitsign" not in text
+        if not re.search("release-signing|RELEASE_SIGNING_KEY|RELEASE_TAGGER", text):
+            continue
+        workflow = yaml.safe_load(text)
+        assert "RELEASE_" not in json.dumps(workflow.get("env", {}))
+        for name, job in workflow["jobs"].items():
+            steps = [s for s in job.get("steps", []) if "RELEASE_SIGNING_KEY" in json.dumps(s)]
+            if not steps and "environment" not in job:
+                continue
+            assert len(steps) == 1 and "release_tag.py" in steps[0]["run"]
+            assert job["environment"] == "release-signing"
+            assert "github.ref == 'refs/heads/main'" in job["if"] and "||" not in job["if"]
+            assert "RELEASE_SIGNING_KEY" not in json.dumps({k: v for k, v in job.items() if k != "steps"})
+            assert "id-token" not in job["permissions"]
+            assert {k: v for k, v in steps[0]["env"].items() if k in KEY_SETTINGS} == {
+                k: "${{ " + ("secrets." if k == "RELEASE_SIGNING_KEY" else "vars.") + k + " }}" for k in KEY_SETTINGS}
+            signing[path.name] = name
+    # release.yml runs on a tag, so it can only verify.
+    assert signing == {"release-please.yml": "release-please", "helm-release.yml": "release"}
 
 
 def test_regression_platform_release_checks_the_tag_and_sbom_first():
@@ -316,8 +596,10 @@ def test_regression_platform_release_checks_the_tag_and_sbom_first():
 
 def test_regression_helm_release_signs_the_tag_and_attaches_the_sbom():
     steps = yaml.safe_load((WORKFLOWS / "helm-release.yml").read_text())["jobs"]["release"]["steps"]
-    publish = next(s["run"] for s in steps if "gh release create" in s.get("run", ""))
-    assert publish.index("release_tag.py sign") < publish.index("release_tag.py verify") < publish.index("gh release create")
+    runs = [s.get("run", "") for s in steps]
+    publish = next(run for run in runs if "gh release create" in run)
+    assert "release_tag.py sign" in runs[runs.index(publish) - 1]
+    assert publish.index("release_tag.py verify") < publish.index("gh release create")
     assert '"/tmp/helm-release/$TAG.spdx.json" --verify-tag' in publish
     assert "git tag" not in publish
 
@@ -333,6 +615,63 @@ def test_regression_chart_sbom_binds_the_archive_and_pinned_images():
     for invalid in ("", unpinned):
         with pytest.raises(SystemExit):
             release_sbom.chart_sbom(b"chart", "1.0.0", invalid)
+
+
+def chart_document():
+    manifests = f"image: {IMAGE}\nimage: curlimages/curl:8.7.1@sha256:{'b' * 64}\n"
+    document = release_sbom.chart_sbom(b"chart", "1.0.0", manifests)
+    document["creationInfo"]["created"] = "2026-01-02T03:04:05Z"
+    return document, lambda raw: release_sbom.verify_chart_sbom(raw, b"chart", "1.0.0", manifests)
+
+
+def test_regression_chart_sbom_may_only_differ_by_its_date():
+    document, check = chart_document()
+    check(json.dumps(document).encode())
+    check(json.dumps(document, indent=4, sort_keys=True).encode())
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: d["packages"][1]["checksums"][0].update(algorithm="SHA3-256"),
+    lambda d: d.update(relationships=d["relationships"][:1]),
+    lambda d: d["packages"][1]["externalRefs"][0].update(referenceLocator="pkg:oci/other@sha256%3A" + "a" * 64),
+    lambda d: d.update(comment="extra"),
+    lambda d: d["packages"][0].update(comment="extra"),
+    lambda d: d["packages"][0].update(filesAnalyzed=0),
+    lambda d: d["creationInfo"].update(creators=["Tool: other"]),
+    lambda d: d["packages"].pop(),
+])
+def test_regression_chart_sbom_rejects_any_other_difference(change):
+    document, check = chart_document()
+    change(document)
+    with pytest.raises(SystemExit, match="::error::Chart SBOM does not match"):
+        check(json.dumps(document).encode())
+
+
+@pytest.mark.parametrize("created", [None, "", 5, "yesterday", "2026-13-01T00:00:00Z", "2026-1-2T3:4:5Z",
+                                     "2026-01-02T03:04:05Z\n"])
+def test_regression_chart_sbom_requires_a_valid_creation_date(created):
+    document, check = chart_document()
+    if created is None:
+        del document["creationInfo"]["created"]
+    else:
+        document["creationInfo"]["created"] = created
+    with pytest.raises(SystemExit, match="::error::Chart SBOM"):
+        check(json.dumps(document).encode())
+
+
+@pytest.mark.parametrize("raw", [b"", b"{", b"[]", b"null", b"{}", b"\xff\xfe\xfa", b'{"creationInfo": 1}',
+                                 pytest.param(b"[" * 100000, id="deeply-nested")])
+def test_regression_malformed_chart_sbom_fails_cleanly(raw):
+    with pytest.raises(SystemExit, match="::error::Chart SBOM"):
+        chart_document()[1](raw)
+
+
+def test_regression_chart_sbom_rejects_duplicate_keys():
+    document, check = chart_document()
+    raw = json.dumps(document)
+    for key in ('"spdxVersion": ', '"algorithm": '):
+        with pytest.raises(SystemExit, match="::error::Chart SBOM contains a duplicate key"):
+            check(raw.replace(key, key + '"other", ' + key, 1).encode())
 
 
 @pytest.mark.parametrize("change", [{"packages": []}, {"spdxVersion": "other"}, {"relationships": []}])

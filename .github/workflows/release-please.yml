@@ -534,7 +534,8 @@ jobs:
   release-please:
     name: create-releases
     needs: release-gate
-    if: needs.release-gate.result == 'success'
+    if: needs.release-gate.result == 'success' && github.ref == 'refs/heads/main'
+    environment: release-signing  # key and tagger of the signed tags
     # Serialize the final pending-set check and creation across revisions.
     # If a newer queued job displaces maintenance or creation, rerun the original
     # merge run. After partial creation retry failed jobs only to reuse the proof.
@@ -544,7 +545,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: read
-      id-token: write  # keyless signature of the release tags
     runs-on: ubuntu-latest
     env:
       META: ${{ needs.release-gate.outputs.authorized }}
@@ -589,8 +589,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PENDING: ${{ steps.resolve.outputs.tags }}
         run: *verify
-      - name: Install gitsign
-        run: ./scripts/ci/install-gitsign.sh
       - *require_token
       # The manifest action scans all pending PRs on main, including later,
       # unqualified merges. Create only the exact refs and drafts authorized above.
@@ -601,9 +599,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           PLAN: ${{ steps.preflight.outputs.plan }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_SIGNING_KEY_TYPE: ${{ vars.RELEASE_SIGNING_KEY_TYPE }}
+          RELEASE_TAGGER_NAME: ${{ vars.RELEASE_TAGGER_NAME }}
+          RELEASE_TAGGER_EMAIL: ${{ vars.RELEASE_TAGGER_EMAIL }}
         run: |
           import json, os, re, subprocess, sys
           from pathlib import Path
+
+          # Only the signing process receives the key, not the GitHub CLI.
+          signing = {"RELEASE_SIGNING_KEY": os.environ.pop("RELEASE_SIGNING_KEY", "")}
 
           def create(path, **payload):
               endpoint = "repos/" + os.environ["GITHUB_REPOSITORY"] + path
@@ -623,8 +628,9 @@ jobs:
                   raise SystemExit(f"Missing release notes for {tag}")
               # The refs API only creates lightweight tags. Sign the missing tag, or
               # accept one already pushed by a maintainer if its signature is valid.
-              subprocess.run([sys.executable, "-B", "scripts/ci/release_tag.py",
-                              "verify" if item["tag_exists"] else "sign", tag, revision], check=True)
+              action = "verify" if item["tag_exists"] else "sign"
+              subprocess.run([sys.executable, "-B", "scripts/ci/release_tag.py", action, tag, revision],
+                             check=True, env={**os.environ, **(signing if action == "sign" else {})})
               draft = create("/releases", tag_name=tag, target_commitish=revision, draft=True,
                              name=tag, body=notes.strip())
               if (draft["draft"] is not True or draft["tag_name"] != tag or draft["target_commitish"] != revision

@@ -2,6 +2,9 @@
 """Validate and name the SPDX SBOMs attached to GitHub releases.
 
 release_sbom.py check FILE NAME VERSION   validate a Syft source SBOM
+release_sbom.py metadata VERSION APP_VERSION
+                                          check the output of `helm show chart`,
+                                          read on stdin
 release_sbom.py chart ARCHIVE VERSION     describe a Helm chart archive; reads
                                           the rendered manifests on stdin
 release_sbom.py verify-chart FILE ARCHIVE VERSION
@@ -18,6 +21,7 @@ from pathlib import Path
 
 IMAGE = re.compile(r"^\s*(?:-\s+)?image:\s*[\"']?([^\s\"']+)[\"']?\s*$", re.M)
 PINNED = re.compile(r"([a-z0-9][a-z0-9./_-]*)(?::[\w.-]+)?@sha256:([0-9a-f]{64})", re.ASCII)
+DATE = "%Y-%m-%dT%H:%M:%SZ"
 UNKNOWN = dict.fromkeys(("downloadLocation", "copyrightText", "licenseConcluded", "licenseDeclared"), "NOASSERTION")
 
 
@@ -92,27 +96,52 @@ def chart_sbom(archive, version, manifests):
         "spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT",
         "name": f"stoa-platform-{version}",
         "documentNamespace": f"https://github.com/stoa-platform/stoa/spdx/helm-v{version}/{digest}",
-        "creationInfo": {"created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "creationInfo": {"created": datetime.now(timezone.utc).strftime(DATE),
                          "creators": ["Tool: STOA chart publisher"]},
         "packages": packages, "relationships": relationships,
     }
 
 
-def verify_chart_sbom(raw, archive, version, manifests):
-    """Check that a chart SBOM describes this archive and exactly the images it deploys."""
-    def content(document):
-        document, root = described(document, "Chart SBOM")
-        return root["SPDXID"], sorted((p["SPDXID"], p["name"], p["versionInfo"], p["checksums"][0]["checksumValue"])
-                                      for p in document["packages"])
+def check_chart_metadata(shown, version, app_version):
+    """Check the metadata inside a chart archive, because its file name proves nothing."""
+    for key, expected in (("name", "stoa-platform"), ("version", version), ("appVersion", app_version)):
+        # Dependencies and maintainers also have names. Only unindented keys describe the chart.
+        values = re.findall(rf"^{key}:[ \t]*(.*?)[ \t]*$", shown, re.M)
+        require(len(values) == 1, f"Chart archive metadata must contain {key} exactly once")
+        value = re.sub(r"""^(["'])(.*)\1$""", r"\2", values[0])
+        require(value == expected, f"Chart archive has {key} {value!r} instead of {expected!r}")
 
+
+def comparable(raw):
+    """Return the canonical text of a chart SBOM without its creation date, which must be valid."""
+    def unique(pairs):
+        require(len(dict(pairs)) == len(pairs), "Chart SBOM contains a duplicate key")
+        return dict(pairs)
+
+    try:
+        document = json.loads(raw, object_pairs_hook=unique)
+        created = document["creationInfo"].pop("created")
+        # The round trip rejects forms that strptime tolerates, such as missing zeros.
+        valid = datetime.strptime(created, DATE).strftime(DATE) == created
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+        raise SystemExit("::error::Chart SBOM is not valid JSON with a creation date") from error
+    require(valid, "Chart SBOM has an invalid creation date")
+    # Text keeps apart values that Python considers equal, such as 0, 0.0 and false.
+    return json.dumps(document, sort_keys=True)
+
+
+def verify_chart_sbom(raw, archive, version, manifests):
+    """Check that a chart SBOM is the one generated for this archive, except for its creation date."""
     expected = json.dumps(chart_sbom(archive, version, manifests))
-    require(content(raw) == content(expected), f"Chart SBOM does not match the published archive of {version}")
+    require(comparable(raw) == comparable(expected), f"Chart SBOM does not match the published archive of {version}")
     print(f"Chart SBOM verified for {version}")
 
 
 def main(args):
     if len(args) == 4 and args[0] == "check":
         source_sbom(Path(args[1]).read_bytes(), args[2], args[3])
+    elif len(args) == 3 and args[0] == "metadata":
+        check_chart_metadata(sys.stdin.read(), args[1], args[2])
     elif len(args) == 3 and args[0] == "chart":
         print(json.dumps(chart_sbom(Path(args[1]).read_bytes(), args[2], sys.stdin.read()), indent=2))
     elif len(args) == 4 and args[0] == "verify-chart":

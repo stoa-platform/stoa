@@ -15,11 +15,12 @@ permissions:
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: release-signing  # key and tagger of the signed tag
     permissions:
       contents: write  # tag, GitHub release and assets
-      id-token: write  # keyless signature of the tag
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -97,15 +98,14 @@ jobs:
         if: steps.check_release.outputs.exists == 'false'
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
         run: |
           set -euo pipefail
           archive="/tmp/helm-release/stoa-platform-$VERSION.tgz"
+          helm show chart "$archive" | python3 -B scripts/ci/release_sbom.py metadata "$VERSION" "$APP_VERSION"
           helm template stoa-platform "$archive" \
             | python3 -B scripts/ci/release_sbom.py chart "$archive" "$VERSION" \
             > "/tmp/helm-release/helm-v$VERSION.spdx.json"
-
-      - name: Install gitsign
-        run: ./scripts/ci/install-gitsign.sh
 
       # Chart.yaml can change without a version bump, so the tag may point to an older commit.
       # Nothing published is replaced: only a missing SBOM is added.
@@ -123,7 +123,10 @@ jobs:
             echo "::error::$TAG points to $revision, which is not on main"
             exit 1
           fi
-          tagged=$(git show "$revision:charts/stoa-platform/Chart.yaml" | sed -nE 's/^version:[[:space:]]+"?([^"]*)"?$/\1/p') || true
+          chart=$(git show "$revision:charts/stoa-platform/Chart.yaml") || true
+          tagged=$(sed -nE 's/^version:[[:space:]]+"?([^"]*)"?$/\1/p' <<< "$chart")
+          # appVersion can change later without a version bump, so read it from the tagged commit.
+          app_version=$(sed -nE 's/^appVersion:[[:space:]]+"?([^"]*)"?$/\1/p' <<< "$chart")
           if [ "$tagged" != "$VERSION" ]; then
             echo "::error::$TAG points to $revision, which does not contain chart version $VERSION"
             exit 1
@@ -140,6 +143,7 @@ jobs:
           fi
           dir=$(mktemp -d)
           gh release download "$TAG" --pattern "$archive" --dir "$dir"
+          helm show chart "$dir/$archive" | python3 -B scripts/ci/release_sbom.py metadata "$VERSION" "$app_version"
           helm template stoa-platform "$dir/$archive" > "$dir/manifests.yaml"
           if grep -qxF -- "$sbom" <<< "$assets"; then
             gh release download "$TAG" --pattern "$sbom" --dir "$dir"
@@ -150,7 +154,24 @@ jobs:
             echo "Added the missing SBOM to $TAG"
           fi
 
-      - name: Create tag and release
+      # Never move an existing tag. The next step accepts it only if it is signed at this commit.
+      - name: Sign the missing tag
+        if: steps.check_release.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_SIGNING_KEY_TYPE: ${{ vars.RELEASE_SIGNING_KEY_TYPE }}
+          RELEASE_TAGGER_NAME: ${{ vars.RELEASE_TAGGER_NAME }}
+          RELEASE_TAGGER_EMAIL: ${{ vars.RELEASE_TAGGER_EMAIL }}
+        run: |
+          set -euo pipefail
+          remote=$(env -u RELEASE_SIGNING_KEY git ls-remote --tags origin "refs/tags/$TAG")
+          if [ -z "$remote" ]; then
+            python3 -B scripts/ci/release_tag.py sign "$TAG" "$GITHUB_SHA"
+          fi
+
+      - name: Create the release
         if: steps.check_release.outputs.exists == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -159,12 +180,6 @@ jobs:
           APP_VERSION: ${{ steps.version.outputs.app_version }}
         run: |
           TARBALL=$(ls /tmp/helm-release/stoa-platform-*.tgz)
-
-          # Never move an existing tag. Accept it only if it is signed at this commit.
-          remote=$(git ls-remote --tags origin "refs/tags/$TAG")
-          if [ -z "$remote" ]; then
-            python3 -B scripts/ci/release_tag.py sign "$TAG" "$GITHUB_SHA"
-          fi
           python3 -B scripts/ci/release_tag.py verify "$TAG" "$GITHUB_SHA"
 
           gh release create "$TAG" "$TARBALL" "/tmp/helm-release/$TAG.spdx.json" --verify-tag \

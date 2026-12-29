@@ -60,7 +60,7 @@ def test_regression_release_candidate_gate_requires_real_replay():
         )
     creator = JOBS["release-please"]
     assert creator["needs"] == "release-gate"
-    assert creator["if"] == "needs.release-gate.result == 'success'"
+    assert creator["if"] == "needs.release-gate.result == 'success' && github.ref == 'refs/heads/main'"
     assert creator["env"]["META"] == "${{ needs.release-gate.outputs.authorized }}"
     assert gate["outputs"]["authorized"] == "${{ steps.gate.outputs.authorized }}"
     assert step("release-please", "release")["if"] == "steps.preflight.outputs.create == 'true'"
@@ -117,7 +117,11 @@ def test_ac1_maintenance_and_creation_are_separate():
     }
     steps = JOBS["release-please"]["steps"]
     release = step("release-please", "release")
-    assert release["env"] == {"GH_TOKEN": token, "PLAN": "${{ steps.preflight.outputs.plan }}"}
+    assert release["env"] == {
+        "GH_TOKEN": token, "PLAN": "${{ steps.preflight.outputs.plan }}",
+        "RELEASE_SIGNING_KEY": "${{ secrets.RELEASE_SIGNING_KEY }}",
+        **{k: "${{ vars." + k + " }}" for k in ("RELEASE_SIGNING_KEY_TYPE", "RELEASE_TAGGER_NAME", "RELEASE_TAGGER_EMAIL")},
+    }
     for name, i in [(maintenance, index), ("release-please", steps.index(release))]:
         check = JOBS[name]["steps"][i - 1]
         assert check["env"] == {"RELEASE_PLEASE_TOKEN": token}
@@ -647,15 +651,19 @@ def test_regression_cab_3022_create_only_qualified_missing_drafts(case):
 
     def api(cmd, input, **kwargs):
         assert cmd[:2] == ["gh", "api"] and cmd[3:] == ["--method", "POST", "--input", "-"]
+        assert "RELEASE_SIGNING_KEY" not in os.environ
         calls.append((cmd[2], json.loads(input)))
         return json.dumps({"id": 11, "draft": True, "tag_name": tag, "target_commitish": R})
 
     changelog = f"# Changelog\n\n## [{VERSION}](compare)\n\nNew notes\n\n## [1.2.2](old)\nOld notes"
     with patch("subprocess.check_output", api), patch.object(Path, "read_text", return_value=changelog), \
             patch("subprocess.run") as run:
-        outputs = execute("release-please", "release", PLAN=preflight["plan"])
+        outputs = execute("release-please", "release", PLAN=preflight["plan"], RELEASE_SIGNING_KEY="key")
     action = "verify" if case == "lightweight" else "sign"
-    run.assert_called_once_with([sys.executable, "-B", "scripts/ci/release_tag.py", action, tag, R], check=True)
+    env = run.call_args.kwargs["env"]
+    run.assert_called_once_with([sys.executable, "-B", "scripts/ci/release_tag.py", action, tag, R], check=True, env=env)
+    # Only the signing process receives the key.
+    assert env.get("RELEASE_SIGNING_KEY") == ("key" if action == "sign" else None)
     assert len(calls) == 1
     assert calls[0] == ("repos/example/repo/releases", {
         "tag_name": tag, "target_commitish": R, "draft": True, "name": tag, "body": "New notes",
@@ -695,7 +703,7 @@ def test_regression_every_release_tag_signature_is_verified_before_evidence():
     assert "if" not in signatures
     assert signatures["env"]["TAGS"] == "${{ needs.release-gate.outputs.tags }}"
     assert JOBS["release-gate"]["outputs"]["tags"] == "${{ needs.resolve-candidate.outputs.tags }}"
-    assert JOBS["release-please"]["permissions"]["id-token"] == "write"
+    assert "id-token" not in JOBS["release-please"]["permissions"]
     assert "/git/refs" not in (WORKFLOWS / "release-please.yml").read_text()
     for tags, expected in ((json.dumps([TAG, "portal-v1.2.3"]), 0), ("[]", 1), ("", 1)):
         mock = 'python3() { [[ "$2 $3" == "scripts/ci/release_tag.py verify" && "$5" == "$GITHUB_SHA" ]]; echo "$4"; }\n'
@@ -731,7 +739,7 @@ def test_replay_creates_and_verifies_both_drafts_at_the_tested_sha():
         drafts.append(payload["tag_name"])
         return json.dumps(dict(payload, id=tags[payload["tag_name"]]))
 
-    def sign(cmd, check):
+    def sign(cmd, check, env):
         assert check and cmd[2:4] == ["scripts/ci/release_tag.py", "sign"] and cmd[5] == R
         refs.append("refs/tags/" + cmd[4])
 

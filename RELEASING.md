@@ -62,29 +62,79 @@ requests are never released individually.
 Every release tag must be annotated and signed. The workflows check this before
 they create a release and never move an existing tag.
 
-| Tag | Signed by | Verified with |
-|-----|-----------|---------------|
-| `vX.Y.Z` | A maintainer, with `git tag -s` | GitHub signature verification |
-| `<component>-vX.Y.Z` | `release-please.yml`, keyless | gitsign |
-| `helm-vX.Y.Z` | `helm-release.yml`, keyless | gitsign |
+| Tag | Signed by |
+|-----|-----------|
+| `vX.Y.Z` | A maintainer, with `git tag -s` |
+| `<component>-vX.Y.Z` | `release-please.yml`, with the release signing key |
+| `helm-vX.Y.Z` | `helm-release.yml`, with the release signing key |
 
-Keyless signatures use [gitsign](https://github.com/sigstore/gitsign) with the
-GitHub OIDC identity of the workflow, the same trust model as the image
-signatures. They prove which workflow signed the tag, not that a person approved
-it. GitHub does not trust the Sigstore root for Git objects and shows these tags
-as **Unverified**. Verify them with gitsign:
+Signatures use a GPG or SSH key registered on a GitHub account, and the
+workflows require GitHub to report them as **Verified**. Keyless (X.509)
+signatures are not accepted. A signature by the release signing key proves that
+a release workflow on `main` signed the tag, not that a person approved it.
+
+Check a published tag with GitHub:
 
 ```bash
-git fetch origin tag stoa-gateway-vX.Y.Z
-gitsign verify-tag \
-  --certificate-identity="https://github.com/stoa-platform/stoa/.github/workflows/release-please.yml@refs/heads/main" \
-  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
-  stoa-gateway-vX.Y.Z
+tag=stoa-gateway-vX.Y.Z
+sha=$(gh api "repos/stoa-platform/stoa/git/ref/tags/$tag" --jq .object.sha)
+gh api "repos/stoa-platform/stoa/git/tags/$sha" --jq '.tagger, .verification.verified'
 ```
 
-A maintainer can sign a component tag instead, for example if Sigstore is
-unavailable. Push it on the merge commit of the release pull request before the
-`create-releases` job runs, or after that job failed without creating the tag:
+### Release signing key
+
+The signing jobs read the key from the `release-signing` environment. Until a
+maintainer has completed this setup, the first component or chart release fails
+without creating a tag. There is no fallback to an unsigned tag.
+
+Create the environment **before** merging a workflow that references it. GitHub
+creates a missing environment on first use, without any protection.
+
+1. Choose the GitHub account that signs. Its name appears on every release tag.
+2. Create a dedicated key without a passphrase, on a trusted machine. Never
+   reuse a personal key. Ed25519 SSH is recommended:
+
+   ```bash
+   ssh-keygen -t ed25519 -N "" -C "stoa release signing" -f release-signing
+   ```
+
+3. Add `release-signing.pub` to that account, under **Settings > SSH and GPG
+   keys**, with the key type **Signing Key**. Do not add it as an authentication
+   key. For a GPG key, add the public key there. Its user ID must contain the
+   tagger email.
+4. Create the `release-signing` environment under **Settings > Environments**.
+   Set **Deployment branches and tags** to **Selected branches and tags**, with
+   the single branch rule `main` and no tag rule.
+5. Add these values to that environment, not to the repository:
+
+   | Name | Kind | Value |
+   |------|------|-------|
+   | `RELEASE_SIGNING_KEY` | Secret | Private key: OpenSSH or PEM for SSH, ASCII-armored for GPG |
+   | `RELEASE_SIGNING_KEY_TYPE` | Variable | `ssh` or `gpg` |
+   | `RELEASE_TAGGER_NAME` | Variable | Name shown on the tags |
+   | `RELEASE_TAGGER_EMAIL` | Variable | Verified email of the account. Its `noreply` address is recommended |
+
+6. Delete the local copy of the private key.
+
+Required reviewers on the environment are optional. They pause every component
+release and every change to the chart's `Chart.yaml` until someone approves.
+
+A workflow verifies its signature locally before it pushes the tag, but only
+GitHub can tell whether the key and email belong to the account. If GitHub
+rejects the new tag, correct the account or its keys and rerun the failed jobs.
+If the tag has the wrong tagger or key, or GitHub still rejects it, a maintainer
+must delete it before the rerun, because workflows never replace a tag.
+
+To rotate the key, add the new public key to the account and replace the secret.
+Keep the old public key on the account so that existing tags stay verified. If
+the old key leaked, delete it from the account and review the tags it signed.
+
+### Signing a component tag by hand
+
+A maintainer can sign a component tag instead, for example if the release
+signing key is unavailable. Push it on the merge commit of the release pull
+request before the `create-releases` job runs, or after that job failed without
+creating the tag:
 
 ```bash
 git tag -s stoa-gateway-vX.Y.Z -m "stoa-gateway-vX.Y.Z" <merge-commit>
@@ -109,7 +159,8 @@ Each release produces:
 |----------|----------|
 | Docker images | `ghcr.io/stoa-platform/*:vX.Y.Z` |
 | SBOM | Attached to the GitHub Release and to Docker images (SPDX) |
-| Signatures | Cosign keyless (GitHub OIDC) |
+| Image signatures | Cosign keyless (GitHub OIDC) |
+| Tag signatures | GPG or SSH, verified by GitHub |
 
 SBOM files attached to the GitHub Release:
 

@@ -103,9 +103,7 @@ class SqlAlchemyApiLifecycleRepository:
         )
         result = await self.session.execute(stmt)
         gateway = result.scalar_one_or_none()
-        if not gateway:
-            return None
-        if gateway.tenant_id not in (None, tenant_id):
+        if not gateway or not GatewayOverviewService.visible_to_tenant(gateway, tenant_id):
             return None
         return _gateway_target_from_model(gateway)
 

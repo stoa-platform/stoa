@@ -644,26 +644,33 @@ class ApiLifecycleService:
                 target_gateway_instance_id=target_gateway.id,
             )
             raise ApiLifecycleNotFoundError(f"No source GatewayDeployment found for gateway '{source_gateway.name}'")
-        if _wire_value(source_deployment.sync_status) != DeploymentSyncStatus.SYNCED.value:
+        source_status = _wire_value(source_deployment.sync_status)
+        sync_failure = None
+        if source_status != DeploymentSyncStatus.SYNCED.value:
+            sync_failure = (
+                "source_deployment_not_synced",
+                f"Source deployment '{source_deployment.id}' is '{source_status}', not 'synced'",
+            )
+        elif source_deployment.synced_generation != source_deployment.desired_generation:
+            sync_failure = (
+                "source_deployment_stale",
+                "Source deployment generation does not match the desired generation",
+            )
+        if sync_failure:
+            code, message = sync_failure
             await self._audit_promotion_failure(
                 api,
                 actor,
                 source_environment=source_environment,
                 target_environment=target_environment,
-                code="source_deployment_not_synced",
-                message=(
-                    f"Source deployment '{source_deployment.id}' is "
-                    f"'{_wire_value(source_deployment.sync_status)}', not 'synced'"
-                ),
+                code=code,
+                message=message,
                 status_code=409,
                 source_gateway_instance_id=source_gateway.id,
                 target_gateway_instance_id=target_gateway.id,
                 source_deployment_id=source_deployment.id,
             )
-            raise ApiLifecycleTransitionError(
-                f"Source deployment '{source_deployment.id}' is "
-                f"'{_wire_value(source_deployment.sync_status)}', not 'synced'"
-            )
+            raise ApiLifecycleTransitionError(message)
 
         source_publication = _portal_publication_record(api, source_environment, source_gateway.id)
         if (

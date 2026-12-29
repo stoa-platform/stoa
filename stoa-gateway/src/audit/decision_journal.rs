@@ -3,10 +3,12 @@
 
 //! Append-only MCP admission records, independent of audit delivery and acknowledgements.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -197,9 +199,41 @@ pub(crate) fn args_sha256(mut args: serde_json::Value) -> io::Result<String> {
     Ok(hex)
 }
 
+/// Callers choose this text. Keep what fits on one short line of a record.
+pub(crate) fn bounded(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(255).collect()
+}
+
+/// Records written per minute and per key for requests refused before the tool pipeline.
+pub(crate) const REFUSALS_PER_MINUTE: u32 = 60;
+
+/// Such refusals cost the caller nothing, while each record is flushed to disk under
+/// the lock shared with admitted calls. The budget bounds disk use and that contention.
+#[derive(Default)]
+struct RefusalBudget {
+    started: Option<Instant>,
+    used: HashMap<String, u32>,
+}
+
+impl RefusalBudget {
+    fn admit(&mut self, key: &str, now: Instant) -> bool {
+        if self
+            .started
+            .is_none_or(|started| now.duration_since(started) >= Duration::from_secs(60))
+        {
+            self.started = Some(now);
+            self.used.clear();
+        }
+        let used = self.used.entry(key.to_owned()).or_default();
+        *used = used.saturating_add(1);
+        *used <= REFUSALS_PER_MINUTE
+    }
+}
+
 pub(crate) struct DecisionJournal {
     dir: PathBuf,
     signer: Option<DecisionSigner>,
+    refusals: Mutex<RefusalBudget>,
     active: Mutex<Option<(PathBuf, u64)>>,
 }
 
@@ -223,8 +257,14 @@ impl DecisionJournal {
         Ok(Some(Arc::new(Self {
             dir: dir.clone(),
             signer,
+            refusals: Mutex::default(),
             active: Mutex::default(),
         })))
+    }
+
+    /// Whether a refusal charged to `key` may still be written this minute.
+    pub(crate) fn admit_refusal(&self, key: &str) -> bool {
+        self.refusals.lock().admit(key, Instant::now())
     }
 
     pub(crate) async fn append(self: &Arc<Self>, record: DecisionRecord) -> io::Result<()> {
@@ -320,6 +360,26 @@ mod tests {
             args_sha256: args_sha256(json!({"n": 1})).unwrap(),
             policy_version: Some(3),
         }
+    }
+
+    #[test]
+    fn regression_refusal_records_are_bounded_per_key_and_minute() {
+        let mut budget = RefusalBudget::default();
+        let start = Instant::now();
+        for _ in 0..REFUSALS_PER_MINUTE {
+            assert!(budget.admit("anonymous", start));
+        }
+        assert!(!budget.admit("anonymous", start));
+        assert!(budget.admit("user", start), "one key cannot starve another");
+        let next_window = start + Duration::from_secs(60);
+        assert!(budget.admit("anonymous", next_window));
+        assert_eq!(budget.used.len(), 1, "idle keys do not accumulate");
+        assert_eq!(
+            bounded(&format!("a\n\u{0}{}", "é".repeat(400)))
+                .chars()
+                .count(),
+            255
+        );
     }
 
     #[tokio::test]

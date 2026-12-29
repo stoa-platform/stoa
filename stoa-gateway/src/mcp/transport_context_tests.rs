@@ -5006,3 +5006,340 @@ async fn source_rights_reaches_rego_before_mcp_execution() {
         assert_eq!(response.status(), status);
     }
 }
+
+fn rpc_call(name: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": {"name": name, "arguments": {"note": "private-example"}}})
+}
+
+/// POST with the `Accept` header of an MCP client; keeps status, headers and JSON body.
+async fn post_raw(
+    fixture: &Fixture,
+    uri: &str,
+    token: Option<&str>,
+    body: &Value,
+) -> (u16, axum::http::HeaderMap, Value) {
+    let mut request = Request::post(uri)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream");
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let response = crate::build_router(fixture.state.clone())
+        .oneshot(request.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let (parts, body) = response.into_parts();
+    let bytes = to_bytes(body, 1_048_576).await.unwrap();
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (parts.status.as_u16(), parts.headers, body)
+}
+
+fn number(headers: &axum::http::HeaderMap, name: &str) -> i64 {
+    headers[name].to_str().unwrap().parse().unwrap()
+}
+
+/// The WebSocket transport dispatches every message through this function.
+async fn ws_message(fixture: &Fixture, token: &str, message: Value) -> Value {
+    let mut headers = axum::http::HeaderMap::new();
+    let bearer = format!("Bearer {token}").parse().unwrap();
+    headers.insert("authorization", bearer);
+    let params = crate::mcp::sse::SseQueryParams { session_id: None };
+    let request = serde_json::from_value(message).unwrap();
+    let reply =
+        crate::mcp::sse::process_single_request(&fixture.state, &headers, &params, request).await;
+    serde_json::to_value(reply).unwrap()
+}
+
+#[tokio::test]
+async fn regression_tenant_rate_limit_on_jsonrpc_post_is_an_http_refusal() {
+    let fixture = Fixture::new(|c| c.rate_limit_default = Some(1)).await;
+    let token = fixture.token(json!({}));
+    let call = rpc_call("echo_tool");
+    let rest = json!({"name": "echo_tool"});
+    let (status, headers, _) = post_raw(&fixture, "/mcp", Some(&token), &call).await;
+    assert_eq!(status, 200);
+    assert!(!headers.contains_key("retry-after"));
+
+    for (uri, request) in [
+        ("/mcp", &call),
+        ("/mcp/sse", &call),
+        ("/mcp/tools/call", &rest),
+    ] {
+        let (status, headers, body) = post_raw(&fixture, uri, Some(&token), request).await;
+        assert_eq!(status, 429, "{uri}");
+        assert_eq!(headers["content-type"], "application/json", "{uri}");
+        assert!((1..=60).contains(&number(&headers, "retry-after")), "{uri}");
+        assert_eq!(number(&headers, "x-ratelimit-limit"), 1);
+        assert_eq!(number(&headers, "x-ratelimit-remaining"), 0);
+        assert!(number(&headers, "x-ratelimit-reset") > 0);
+        if uri != "/mcp/tools/call" {
+            let error = &body["error"];
+            assert_eq!((&body["id"], &error["code"]), (&json!(7), &json!(-32029)));
+            assert_eq!(error["data"]["httpStatus"], 429);
+            assert_eq!(
+                error["data"]["retry_after_secs"],
+                number(&headers, "retry-after")
+            );
+        }
+    }
+
+    // A batch keeps the results of its other entries, so it stays HTTP 200.
+    let batch = json!([{"jsonrpc": "2.0", "id": 1, "method": "ping"}, call]);
+    let (status, headers, body) = post_raw(&fixture, "/mcp", Some(&token), &batch).await;
+    assert_eq!(status, 200);
+    assert!(!headers.contains_key("retry-after"));
+    assert!(body[0]["result"].is_object());
+    let message = ws_message(&fixture, &token, call).await;
+    for reply in [&body[1], &message] {
+        assert_eq!(reply["error"]["code"], -32029);
+        assert!(reply["error"]["data"]["retry_after_secs"].is_u64());
+    }
+
+    // A zero limit has no window to wait for, but still tells clients to back off.
+    // The user quota, still available here, must not relabel the tenant refusal.
+    let closed = Fixture::new(|c| {
+        c.rate_limit_default = Some(0);
+        c.quota_enforcement_enabled = true;
+    })
+    .await;
+    let token = closed.token(json!({}));
+    for (uri, body) in [("/mcp", rpc_call("echo_tool")), ("/mcp/tools/call", rest)] {
+        let (status, headers, _) = post_raw(&closed, uri, Some(&token), &body).await;
+        assert_eq!(
+            (status, number(&headers, "retry-after")),
+            (429, 60),
+            "{uri}"
+        );
+        assert_eq!(number(&headers, "x-ratelimit-limit"), 0, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn regression_consumer_quota_covers_jsonrpc_tool_calls_once() {
+    let quota = |daily, per_minute| {
+        move |c: &mut Config| {
+            c.quota_enforcement_enabled = true;
+            c.quota_default_daily_limit = daily;
+            c.quota_default_rate_per_minute = per_minute;
+        }
+    };
+    let fixture = Fixture::new(quota(5, 0)).await;
+    let token = fixture.token(json!({}));
+    let used = || {
+        let stats = fixture.state.quota_manager.get_stats("test-user");
+        stats.map_or(0, |stats| stats.daily_count)
+    };
+    for method in ["initialize", "ping", "tools/list", "resources/list"] {
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": method});
+        let (status, _, _) = post_raw(&fixture, "/mcp", Some(&token), &request).await;
+        assert_eq!((status, used()), (200, 0), "{method} is free");
+    }
+    let call = rpc_call("echo_tool");
+    let rest = json!({"name": "echo_tool"});
+    assert_eq!(post_raw(&fixture, "/mcp", Some(&token), &call).await.0, 200);
+    assert_eq!(used(), 1, "one call, one charge");
+    let (status, _, _) = post_raw(&fixture, "/mcp/tools/call", Some(&token), &rest).await;
+    assert_eq!((status, used()), (200, 2), "both routes share one counter");
+    assert!(ws_message(&fixture, &token, call.clone()).await["result"].is_object());
+    assert_eq!(used(), 3);
+
+    let batch = Value::Array(vec![call.clone(); 6]);
+    let (status, _, body) = post_raw(&fixture, "/mcp", Some(&token), &batch).await;
+    let replies = body.as_array().unwrap();
+    let passed = replies.iter().filter(|r| r["result"].is_object()).count();
+    let refused = replies.iter().filter(|r| r["error"]["code"] == -32029);
+    assert_eq!((status, passed, refused.count()), (200, 2, 4));
+
+    for (uri, request) in [("/mcp", &call), ("/mcp/tools/call", &rest)] {
+        let (status, headers, body) = post_raw(&fixture, uri, Some(&token), request).await;
+        assert_eq!(status, 429, "{uri}");
+        assert!(number(&headers, "retry-after") > 0);
+        let refusal = body.pointer("/error/data/result").unwrap_or(&body);
+        assert_eq!(refusal["error"], "quota_exceeded", "{uri}");
+    }
+    let message = ws_message(&fixture, &token, call.clone()).await;
+    assert_eq!(message["error"]["code"], -32029);
+    assert_eq!(used(), 5, "refused calls are not charged");
+    let other = fixture.token(json!({"sub": "other-user"}));
+    assert_eq!(post_raw(&fixture, "/mcp", Some(&other), &call).await.0, 200);
+
+    let fixture = Fixture::new(quota(0, 1)).await;
+    let token = fixture.token(json!({}));
+    for expected in [200, 429] {
+        let (status, headers, _) = post_raw(&fixture, "/mcp", Some(&token), &call).await;
+        assert_eq!(status, expected);
+        if status == 429 {
+            assert_eq!(number(&headers, "retry-after"), 60);
+            assert_eq!(number(&headers, "x-ratelimit-limit"), 1);
+            assert_eq!(number(&headers, "x-ratelimit-remaining"), 0);
+        }
+    }
+}
+
+fn journal_records(dir: &std::path::Path) -> Vec<Value> {
+    let Ok(segments) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let lines = segments.map(|s| std::fs::read_to_string(s.unwrap().path()).unwrap());
+    let lines: String = lines.collect();
+    let parse = |line| serde_json::from_str(line).unwrap();
+    lines.lines().map(parse).collect()
+}
+
+/// Exactly one new record, identified by the response header.
+fn new_record(dir: &std::path::Path, seen: &mut usize, headers: &axum::http::HeaderMap) -> Value {
+    let records = journal_records(dir);
+    *seen += 1;
+    assert_eq!(records.len(), *seen, "one decision per request");
+    let id = headers["x-stoa-decision-id"].to_str().unwrap();
+    let mut matching = records.into_iter().filter(|r| r["decision_id"] == id);
+    matching.next().expect("record of this response")
+}
+
+#[tokio::test]
+async fn regression_refused_authentication_is_journaled_without_claimed_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("decisions");
+    let fixture = Fixture::new(|c| c.decisions_dir = Some(journal.clone())).await;
+    let expired = fixture.token(json!({"exp": chrono::Utc::now().timestamp() - 120}));
+    let no_tenant = fixture.token(json!({"tenant_id": null, "tenant": null}));
+    let federated = fixture.token(json!({"sub_account_id": "sub", "master_account_id": "main"}));
+    let bound = fixture.token(json!({"cnf": {"x5t#S256": "thumbprint"}}));
+    let long_name = format!("bad\u{0}\n{}", "x".repeat(400));
+    let rest = |name: &str| json!({"name": name, "arguments": {"note": "private-example"}});
+    let v1 = json!({"tool": "echo_tool", "arguments": {"note": "private-example"}});
+    let (rpc, tool) = (rpc_call("echo_tool"), "echo_tool");
+    let (call, invoke) = ("/mcp/tools/call", "/mcp/v1/tools/invoke");
+    let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
+    let bounded = format!("bad{}", "x".repeat(252));
+    // Refused credentials, with the status and reason they get on every route.
+    let none = (None, 401, "authentication_required");
+    let old = (Some(&expired), 401, "invalid_token");
+    let unbound = (Some(&bound), 401, "invalid_token");
+    let tenantless = (Some(&no_tenant), 403, "tenant_required");
+    let sub_account = (Some(&federated), 403, "tenant_validation_failed");
+    let cases = [
+        ("/mcp", none, rpc.clone(), tool),
+        ("/mcp", old, rpc.clone(), tool),
+        ("/mcp", tenantless, rpc.clone(), tool),
+        ("/mcp", unbound, rpc.clone(), tool),
+        ("/mcp", none, json!([initialize, rpc]), tool),
+        ("/mcp", none, json!([rpc, rpc]), ""),
+        ("/mcp", none, initialize.clone(), ""),
+        ("/mcp", none, rpc_call(&long_name), &bounded),
+        (call, none, rest(tool), tool),
+        (call, old, rest(tool), tool),
+        (call, tenantless, rest(tool), tool),
+        (call, sub_account, rest(tool), tool),
+        (call, unbound, rest(tool), ""),
+        (call, none, rest(&long_name), &bounded),
+        (call, none, json!("not a call"), ""),
+        (invoke, none, v1, tool),
+    ];
+    let mut seen = 0;
+    for (uri, (token, status, reason), body, tool) in cases {
+        let token = token.map(String::as_str);
+        let (code, headers, _) = post_raw(&fixture, uri, token, &body).await;
+        assert_eq!(code, status, "{uri} {reason}");
+        let record = new_record(&journal, &mut seen, &headers);
+        assert_eq!(record["outcome"], "deny");
+        assert_eq!(record["reason"], reason, "{uri}");
+        assert_eq!(record["tool"], tool, "{uri} {reason}");
+        for identity in ["tenant_id", "user", "client"] {
+            assert_eq!(record[identity], "", "{uri} {reason}");
+        }
+        let text = record.to_string();
+        assert!(!text.contains("private-example") && !text.contains("eyJ"));
+    }
+    // Other REST routes are not tool calls.
+    let (status, headers, _) = post_raw(&fixture, "/mcp/tools/list", None, &json!({})).await;
+    assert_eq!(status, 401);
+    assert!(!headers.contains_key("x-stoa-decision-id"));
+    assert_eq!(journal_records(&journal).len(), seen);
+}
+
+#[tokio::test]
+async fn regression_consumer_quota_refusals_are_journaled_with_verified_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("decisions");
+    let fixture = Fixture::new(|c| {
+        c.decisions_dir = Some(journal.clone());
+        c.quota_enforcement_enabled = true;
+        c.quota_default_daily_limit = 1;
+        c.quota_default_rate_per_minute = 0;
+    })
+    .await;
+    let token = fixture.token(json!({}));
+    let rest = json!({"name": "echo_tool", "arguments": {"note": "private-example"}});
+    let v1 = json!({"tool": "echo_tool", "arguments": {"note": "private-example"}});
+    let mut seen = 0;
+    let mut args = None;
+    for (uri, body, status) in [
+        ("/mcp", rpc_call("echo_tool"), 200),
+        ("/mcp", rpc_call("echo_tool"), 429),
+        ("/mcp/tools/call", rest, 429),
+        ("/mcp/v1/tools/invoke", v1, 429),
+    ] {
+        let (code, headers, body) = post_raw(&fixture, uri, Some(&token), &body).await;
+        assert_eq!(code, status, "{uri}");
+        let record = new_record(&journal, &mut seen, &headers);
+        assert_eq!(record["tenant_id"], "tenant-a");
+        assert_eq!(record["user"], "test-user");
+        assert_eq!(record["client"], "test-client");
+        assert_eq!(record["tool"], "echo_tool");
+        let hash = args.get_or_insert(record["args_sha256"].clone());
+        assert_eq!(
+            &record["args_sha256"], hash,
+            "{uri} hashes like the pipeline"
+        );
+        if status == 429 {
+            assert_eq!(record["outcome"], "deny");
+            assert_eq!(record["reason"], "quota_daily_exceeded");
+            if uri == "/mcp" {
+                assert_eq!(body["error"]["data"]["decision_id"], record["decision_id"]);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn regression_refusal_records_never_block_callers() {
+    use crate::audit::decision_journal::REFUSALS_PER_MINUTE;
+
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("decisions");
+    let fixture = Fixture::new(|c| c.decisions_dir = Some(journal.clone())).await;
+    let writer = fixture.state.decision_journal.clone().unwrap();
+    for _ in 0..REFUSALS_PER_MINUTE {
+        assert!(writer.admit_refusal("anonymous tool call"));
+    }
+    let call = rpc_call("echo_tool");
+    for (uri, body) in [
+        ("/mcp", call.clone()),
+        ("/mcp/tools/call", json!({"name": "echo_tool"})),
+    ] {
+        let (status, headers, _) = post_raw(&fixture, uri, None, &body).await;
+        assert_eq!(status, 401);
+        assert!(headers.contains_key("www-authenticate"));
+        assert!(!headers.contains_key("x-stoa-decision-id"));
+    }
+    assert!(journal_records(&journal).is_empty());
+    let mut seen = 0;
+    let token = fixture.token(json!({}));
+    let (status, headers, _) = post_raw(&fixture, "/mcp", Some(&token), &call).await;
+    assert_eq!(status, 200, "admitted calls do not depend on the budget");
+    assert_eq!(
+        new_record(&journal, &mut seen, &headers)["outcome"],
+        "allow"
+    );
+
+    // An unwritable journal still stops admitted calls, but does not hide the challenge.
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let fixture = Fixture::new(|c| c.decisions_dir = Some(file.path().into())).await;
+    let (status, headers, _) = post_raw(&fixture, "/mcp", None, &call).await;
+    assert_eq!(status, 401);
+    assert!(headers.contains_key("www-authenticate"));
+    let token = fixture.token(json!({}));
+    assert_eq!(post_raw(&fixture, "/mcp", Some(&token), &call).await.0, 503);
+}

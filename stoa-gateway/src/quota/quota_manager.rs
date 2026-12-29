@@ -137,6 +137,16 @@ impl QuotaManager {
     /// Does NOT increment the counter — call `record_request` after the
     /// request succeeds to avoid counting failed requests.
     pub fn check_quota(&self, consumer_id: &str) -> Result<(), QuotaError> {
+        self.admit(consumer_id, 0)
+    }
+
+    /// Check the quota and count the request under one lock, so that concurrent
+    /// requests and the entries of one batch cannot all pass the same check.
+    pub fn check_and_record(&self, consumer_id: &str) -> Result<(), QuotaError> {
+        self.admit(consumer_id, 1)
+    }
+
+    fn admit(&self, consumer_id: &str, requests: u64) -> Result<(), QuotaError> {
         let quotas = self.plan_quotas.read();
         let default_quota = PlanQuota {
             daily_request_limit: self.config.default_daily_limit,
@@ -171,6 +181,8 @@ impl QuotaManager {
             });
         }
 
+        state.daily_count += requests;
+        state.monthly_count += requests;
         Ok(())
     }
 

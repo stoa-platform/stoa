@@ -201,6 +201,61 @@ window. Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and
 Restarting restores contracts and caps and starts fresh counters. Each replica
 counts requests independently.
 
+### Rate limits and quotas on MCP tool calls
+
+Two independent limits apply to tool calls:
+
+| Limit | Settings | Counted per |
+| --- | --- | --- |
+| Tenant rate limit | `STOA_RATE_LIMIT_DEFAULT`, `STOA_RATE_LIMIT_WINDOW_SECONDS` | Tenant, or federated sub-account |
+| User quota | `STOA_QUOTA_*`, off unless `STOA_QUOTA_ENFORCEMENT_ENABLED=true` | JWT `sub` |
+
+The user quota has one set of counters for every transport. On the MCP REST routes
+each request counts. On `POST /mcp`, `POST /mcp/sse` and `/mcp/ws` only `tools/call`
+counts: the gateway answers the handshake, notifications and catalogue methods itself,
+and MCP clients send them on their own. Each `tools/call` entry of a batch counts.
+
+A refused call gets HTTP `429` with `Retry-After` in seconds. The tenant rate limit and
+the per-minute user quota also set `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
+`X-RateLimit-Reset`. On `POST /mcp` and `POST /mcp/sse` the body is the JSON-RPC error
+`-32029`, always as `application/json`. Token and department budgets use the same status
+and code, without `Retry-After`. A batch stays HTTP `200` and a WebSocket has no status:
+read `error.code` and `error.data.retry_after_secs` of each response.
+
+### Decision journal
+
+`STOA_DECISIONS_DIR` enables an append-only JSON Lines journal with one record per
+decided tool call. The `x-stoa-decision-id` response header names the record.
+
+Requests refused before the tool pipeline are recorded too, as `"outcome": "deny"`:
+
+| `reason` | Refusal |
+| --- | --- |
+| `authentication_required`, `invalid_token`, `subject_required`, `authentication_unavailable` | 401 |
+| `tenant_required`, `tenant_validation_failed` | 403 |
+| `quota_rate_exceeded`, `quota_daily_exceeded`, `quota_monthly_exceeded` | 429, user quota |
+
+- Authentication refusals leave `tenant_id`, `user` and `client` empty. The gateway never
+  copies claims from a token it refused. Quota refusals carry the verified identity.
+- `tool` is what the caller asked for, without control characters and cut to 255
+  characters. It is empty when unknown: another method, a batch with several calls, an
+  unreadable or large REST body, or a REST call refused for its DPoP or mTLS binding.
+  Arguments appear only as a hash.
+- A batch refused during authentication gets one record.
+- `POST /mcp` and `POST /mcp/sse` record authentication refusals for every method. REST
+  records them for `/mcp/tools/call` and `/mcp/v1/tools/invoke`. Refused WebSocket
+  connections are not recorded.
+
+Anyone can trigger an authentication refusal, and each record is flushed to disk. The
+gateway therefore writes at most 60 of these records per minute for unauthenticated tool
+calls, 60 for other unauthenticated requests, and 60 per user for quota refusals. A
+record is smaller than 2 KiB, so unauthenticated callers can add at most about 350 MB per
+day and per replica. Beyond the budget, or if the write fails, the caller still gets the
+original 401, 403 or 429, without a decision ID, and
+`stoa_decision_journal_skipped_total{reason="budget"|"write_failed"}` increases. Calls
+that reach the tool pipeline do not use this budget and still fail with `503` when their
+decision cannot be written.
+
 ## Dependencies
 
 - **Depends on**: control-plane-api (config/tool sync), Keycloak (JWT verification)

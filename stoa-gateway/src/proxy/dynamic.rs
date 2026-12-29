@@ -31,6 +31,8 @@ use crate::routes::ApiRoute;
 use crate::state::AppState;
 
 use super::observe_only_guardrails;
+mod bulkhead;
+pub(crate) use bulkhead::Bulkhead;
 
 /// Circuit of a single-backend route. The route id may embed the tenant, so the exported
 /// label is derived from it instead of being the id itself.
@@ -382,7 +384,32 @@ pub async fn dynamic_proxy(State(state): State<AppState>, mut request: Request<B
     } else {
         None
     };
+    let permit = if published_rest {
+        match state.bulkhead.enter(&state.config, &route, &request) {
+            Ok(permit) => permit,
+            Err(scope) => {
+                crate::metrics::BULKHEAD_REJECTIONS
+                    .with_label_values(&[scope])
+                    .inc();
+                record_proxy_status(429);
+                if let Some(key) = subscribed {
+                    key.audit(&route.id, StatusCode::TOO_MANY_REQUESTS);
+                }
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(axum::http::header::RETRY_AFTER, "1")],
+                    "Concurrency limit reached",
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        None
+    };
     let mut response = proxy_route(state, request, route.clone(), path, method).await;
+    if let Some(permit) = permit {
+        response = response.map(|body| permit.track(body));
+    }
     if let Some((manager, id)) = usage {
         manager.record_request(&id);
     }
@@ -1520,6 +1547,7 @@ fn hex_encode_into(bytes: &[u8], buf: &mut String) {
 
 #[cfg(test)]
 mod tests {
+    mod bulkhead;
     use axum::http::{Method, StatusCode};
 
     use super::*;

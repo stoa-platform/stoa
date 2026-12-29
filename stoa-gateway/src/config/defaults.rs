@@ -416,6 +416,8 @@ impl Default for Config {
             github_gitops_repo: None,
             github_webhook_secret: None,
             git_provider: default_git_provider(),
+            max_inflight_per_api: 0,
+            max_inflight_per_consumer: 0,
             rate_limit_default: Some(1000),
             rate_limit_window_seconds: Some(60),
             mcp_session_ttl_minutes: default_session_ttl(),

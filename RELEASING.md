@@ -46,9 +46,10 @@ requests are never released individually.
    ```
 
 3. The `v*` tag triggers the Release workflow. It stops before creating the
-   GitHub Release if the tag is lightweight, unsigned or not verified by
-   GitHub, then creates the release with its SBOM. The tag also triggers the Docker publish workflow, which builds, signs and pushes
-   the images for every service.
+   GitHub Release if the tagged commit is not on `main`, or if the tag is
+   lightweight, unsigned or not verified by GitHub, then creates the release
+   with its SBOM. The tag also triggers the Docker publish workflow, which
+   builds, signs and pushes the images for every service.
 4. Replace the generated release notes with the new CHANGELOG section, copied
    verbatim into a file:
 

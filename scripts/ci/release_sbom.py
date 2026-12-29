@@ -4,6 +4,9 @@
 release_sbom.py check FILE NAME VERSION   validate a Syft source SBOM
 release_sbom.py chart ARCHIVE VERSION     describe a Helm chart archive; reads
                                           the rendered manifests on stdin
+release_sbom.py verify-chart FILE ARCHIVE VERSION
+                                          check a published chart SBOM against
+                                          the published archive and manifests
 """
 
 import hashlib
@@ -95,11 +98,25 @@ def chart_sbom(archive, version, manifests):
     }
 
 
+def verify_chart_sbom(raw, archive, version, manifests):
+    """Check that a chart SBOM describes this archive and exactly the images it deploys."""
+    def content(document):
+        document, root = described(document, "Chart SBOM")
+        return root["SPDXID"], sorted((p["SPDXID"], p["name"], p["versionInfo"], p["checksums"][0]["checksumValue"])
+                                      for p in document["packages"])
+
+    expected = json.dumps(chart_sbom(archive, version, manifests))
+    require(content(raw) == content(expected), f"Chart SBOM does not match the published archive of {version}")
+    print(f"Chart SBOM verified for {version}")
+
+
 def main(args):
     if len(args) == 4 and args[0] == "check":
         source_sbom(Path(args[1]).read_bytes(), args[2], args[3])
     elif len(args) == 3 and args[0] == "chart":
         print(json.dumps(chart_sbom(Path(args[1]).read_bytes(), args[2], sys.stdin.read()), indent=2))
+    elif len(args) == 4 and args[0] == "verify-chart":
+        verify_chart_sbom(Path(args[1]).read_bytes(), Path(args[2]).read_bytes(), args[3], sys.stdin.read())
     else:
         raise SystemExit(__doc__)
 

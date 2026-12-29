@@ -3,10 +3,12 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
 import pytest
+import release_app_version
 import release_sbom
 import release_tag
 import yaml
@@ -25,6 +27,23 @@ fi
 cat > /dev/null
 echo "[GNUPG:] SIG_CREATED " >&2
 printf '%s\\n' '-----BEGIN SIGNED MESSAGE-----' ZmFrZQ== '-----END SIGNED MESSAGE-----'
+"""
+
+# Stands in for the GitHub CLI: serves one release from files and never overwrites an asset.
+GH = """#!/usr/bin/env bash
+set -euo pipefail
+assets="$GH_STATE/assets"
+case "$1 $2" in
+  "api --paginate") jq -r "$5" "$GH_STATE/releases.json" ;;
+  "release view") ls "$assets" | jq -R . | jq -s '{assets: map({name: .})}' | jq -r "$7" ;;
+  "release download") cp "$assets/$5" "$7/" ;;
+  "release upload") [ $# = 4 ] && [ ! -e "$assets/$(basename "$4")" ] && cp "$4" "$assets/" ;;
+  *) echo "unexpected gh $*" >&2; exit 1 ;;
+esac
+"""
+IMAGE = "ghcr.io/stoa-platform/stoa-gateway@sha256:" + "a" * 64
+HELM = f"""#!/usr/bin/env bash
+[ "$1" = template ] && [ -f "$3" ] && echo 'image: "{IMAGE}"'
 """
 
 
@@ -124,6 +143,163 @@ def test_regression_workflows_only_sign_their_own_tags(repo):
     push_raw_tag(repo, "-----BEGIN SIGNED MESSAGE-----\nZmFrZQ==\n-----END SIGNED MESSAGE-----\n", "v2.3.0", "v2.3.0")
     with pytest.raises(SystemExit, match="by a maintainer"):
         release_tag.verify("v2.3.0", repo)
+
+
+def run_steps(name, outputs, stop=None):
+    """Run the shell steps of a release workflow like the runner does, up to the one containing stop."""
+    log = ""
+    for step in yaml.safe_load((WORKFLOWS / name).read_text())["jobs"]["release"]["steps"]:
+        run = step.get("run", "")
+        if stop and stop in run:
+            break
+        condition = re.fullmatch(r"steps\.check_release\.outputs\.exists == '(\w+)'", step.get("if", ""))
+        if not run or "install-gitsign.sh" in run or condition and condition[1] != outputs["check_release"]["exists"]:
+            continue
+
+        def render(text):
+            text = text.replace("${{ github.token }}", "token")
+            return re.sub(r"\$\{\{ steps\.(\w+)\.outputs\.(\w+) \}\}", lambda m: outputs[m[1]][m[2]], text)
+
+        output = Path(os.environ["GITHUB_OUTPUT"])
+        output.write_text("")
+        env = {**os.environ, **{k: render(v) for k, v in step.get("env", {}).items()}}
+        result = subprocess.run(["bash", "-e", "-c", render(run)], env=env, capture_output=True, text=True)
+        log += result.stdout + result.stderr
+        if result.returncode:
+            return result.returncode, log
+        if "id" in step:
+            outputs[step["id"]] = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    return 0, log
+
+
+def write_chart(version="0.1.0", app_version='"2.0.0"'):
+    chart = Path("charts/stoa-platform/Chart.yaml")
+    chart.parent.mkdir(parents=True, exist_ok=True)
+    chart.write_text(f"apiVersion: v2\nname: stoa-platform\nversion: {version}\nappVersion: {app_version}\n")
+
+
+@pytest.mark.parametrize("on_main", [True, False])
+def test_regression_platform_release_requires_a_commit_on_main(repo, tmp_path, monkeypatch, on_main):
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    monkeypatch.setenv("GITHUB_REF_NAME", "v2.3.0")
+    if not on_main:
+        git("checkout", "-q", "--detach")
+        git("commit", "-q", "--allow-empty", "-m", "never merged")
+    # Stops before the first repository script: nothing from the tagged commit may run earlier.
+    code, log = run_steps("release.yml", {}, stop="scripts/")
+    assert (code == 0) is on_main, log
+    assert on_main or "not on main" in log
+
+
+@pytest.mark.parametrize("version", ["0.1.0", "2.0.0", "1.2.3-rc.1", "1.2.3+build.5"])
+def test_regression_chart_versions_accept_semver(repo, tmp_path, monkeypatch, version):
+    assert release_app_version._SEMVER.fullmatch(version)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    outputs = {}
+    write_chart(version, f'"{version}"')
+    code, log = run_steps("helm-release.yml", outputs, stop="gh api")
+    assert code == 0, log
+    assert outputs["version"] == {"version": version, "app_version": version, "tag": f"helm-v{version}"}
+
+
+@pytest.mark.parametrize("field", ["version", "app_version"])
+@pytest.mark.parametrize("value", [
+    "$(touch${IFS}injected)", "`id`", "2.0.0;id", '"2.0.0 $(id)"', "2.0", "v2.0.0", "01.0.0", "",
+    "2.0.0\nversion: 9.9.9\nappVersion: 9.9.9",
+])
+def test_regression_chart_versions_reject_anything_else(repo, tmp_path, monkeypatch, field, value):
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    write_chart(**{field: value})
+    code, log = run_steps("helm-release.yml", {}, stop="gh api")
+    assert code != 0 and "semantic version" in log
+    assert (tmp_path / "output").read_text() == ""
+
+
+def test_regression_release_workflows_never_interpolate_expressions_in_shell():
+    for name in ("release.yml", "helm-release.yml"):
+        steps = yaml.safe_load((WORKFLOWS / name).read_text())["jobs"]["release"]["steps"]
+        assert not [s["name"] for s in steps if "${{" in s.get("run", "")]
+
+
+@pytest.fixture
+def chart_release(repo, tmp_path, monkeypatch):
+    """A published chart release whose signed tag is older than the commit that triggers the workflow."""
+    monkeypatch.setenv("EXPECTED_WORKFLOW", "helm-release.yml")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "stoa-platform/stoa")
+    monkeypatch.setenv("GH_STATE", str(tmp_path))
+    for name, script in (("gh", GH), ("helm", HELM)):
+        (tmp_path / "bin" / name).write_text(script)
+        (tmp_path / "bin" / name).chmod(0o755)
+    write_chart()
+    Path("scripts").symlink_to(ROOT / "scripts")
+    git("add", "charts")
+    git("commit", "-q", "-m", "chart")
+    release_tag.sign("helm-v0.1.0", git("rev-parse", "HEAD"))
+    git("commit", "-q", "--allow-empty", "-m", "later")
+    git("push", "-q", "origin", "main")
+    monkeypatch.setenv("GITHUB_SHA", git("rev-parse", "HEAD"))
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "stoa-platform-0.1.0.tgz").write_bytes(b"published chart")
+    document = release_sbom.chart_sbom(b"published chart", "0.1.0", f"image: {IMAGE}\n")
+    (assets / "helm-v0.1.0.spdx.json").write_text(json.dumps(document))
+    (tmp_path / "releases.json").write_text(json.dumps([{"tag_name": "helm-v0.1.0", "draft": False}]))
+    return assets
+
+
+def published(assets):
+    return {p.name: p.read_bytes() for p in assets.iterdir()}
+
+
+def test_regression_existing_chart_release_is_verified_and_left_unchanged(chart_release):
+    before = published(chart_release)
+    code, log = run_steps("helm-release.yml", {})
+    assert code == 0, log
+    assert "signed tag verified" in log and "SBOM verified" in log
+    assert published(chart_release) == before
+
+
+def test_regression_existing_chart_release_receives_a_missing_sbom(chart_release):
+    (chart_release / "helm-v0.1.0.spdx.json").unlink()
+    archive = published(chart_release)
+    code, log = run_steps("helm-release.yml", {})
+    assert code == 0, log
+    after = published(chart_release)
+    raw = after.pop("helm-v0.1.0.spdx.json")
+    assert after == archive
+    release_sbom.verify_chart_sbom(raw, b"published chart", "0.1.0", f"image: {IMAGE}\n")
+
+
+@pytest.mark.parametrize("case, message", [
+    ("draft", "draft"), ("duplicate", "draft"), ("no archive", "archive"), ("other archive", "does not match"),
+    ("other images", "does not match"), ("unsigned", "lightweight"), ("no tag", "helm-v0.1.0"),
+    ("off main", "not on main"), ("other version", "does not contain chart version"),
+])
+def test_regression_inconsistent_chart_release_fails_without_changes(chart_release, tmp_path, case, message):
+    tag, sbom = "helm-v0.1.0", chart_release / "helm-v0.1.0.spdx.json"
+    release = {"tag_name": tag, "draft": case == "draft"}
+    if case in ("draft", "duplicate"):
+        (tmp_path / "releases.json").write_text(json.dumps([release, {**release, "draft": True}][:1 + (case != "draft")]))
+    elif case == "no archive":
+        (chart_release / "stoa-platform-0.1.0.tgz").unlink()
+    elif case == "other archive":
+        (chart_release / "stoa-platform-0.1.0.tgz").write_bytes(b"replaced")
+    elif case == "other images":
+        sbom.write_text(sbom.read_text().replace("a" * 64, "b" * 64))
+    else:
+        git("push", "-q", "origin", f":refs/tags/{tag}")
+        git("tag", "-d", tag)
+        if case == "unsigned":
+            git("push", "-q", "origin", f"HEAD~1:refs/tags/{tag}")
+        elif case == "off main":
+            release_tag.sign(tag, git("commit-tree", "HEAD^{tree}", "-m", "never merged"))
+        elif case == "other version":
+            release_tag.sign(tag, git("rev-list", "--max-parents=0", "HEAD"))
+    before = published(chart_release)
+    code, log = run_steps("helm-release.yml", {})
+    assert code != 0 and message in log, log
+    assert published(chart_release) == before
 
 
 def test_regression_platform_release_checks_the_tag_and_sbom_first():

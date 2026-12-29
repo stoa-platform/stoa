@@ -23,6 +23,17 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Runs before any script of the tagged commit. The workflow file itself still comes from
+      # that commit, so only a tag ruleset can stop a tag that carries a modified workflow.
+      - name: Require a commit on main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::$GITHUB_REF_NAME points to a commit that is not on main"
+            exit 1
+          fi
+
       - name: Require a signed tag
         env:
           GH_TOKEN: ${{ github.token }}

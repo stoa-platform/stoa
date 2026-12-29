@@ -27,9 +27,10 @@ def job(name):
 
 
 class WorkflowTests(unittest.TestCase):
-    def test_regression_scripts_come_from_the_commit_that_defines_the_workflow(self):
+    def test_regression_self_tests_come_from_the_commit_that_defines_the_workflow(self):
         # With the pull request head checked out, a branch older than a script
-        # ran a workflow that calls it, and failed on the missing file.
+        # ran a workflow that calls it, and failed on the missing file. The trusted
+        # checkers also come from the first parent of this commit.
         checkout = job("verify-signatures").split("uses: actions/checkout@")[1].split("- name:")[0]
         self.assertNotIn("ref:", checkout)
         self.assertIn("fetch-depth: 0", checkout)

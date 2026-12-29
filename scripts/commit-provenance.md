@@ -107,3 +107,8 @@ trailer on each commit that is not a merge. It checks no other trailer:
 ```bash
 git rev-list origin/main..HEAD | python3 scripts/check_commit_trailers.py --signoff-commits
 ```
+
+On a pull request, the check runs the script from the base branch, so a change
+to the script applies to the pull requests that come after it. A merge commit
+is skipped even if it contains changes that are in neither parent: those changes
+are not covered by any sign-off, and a reviewer has to look for them.

@@ -5,7 +5,7 @@
 // Upstream MCP client for federation (Phase 7)
 
 use async_trait::async_trait;
-use reqwest::Client;
+use reqwest::{Client, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -17,6 +17,9 @@ use crate::mcp::tools::{
     ToolResult, ToolSchema,
 };
 use crate::uac::Action;
+
+/// Upper bound on one event stream, equal to the tool response limit of `POST /mcp`.
+const MAX_EVENT_STREAM_BYTES: usize = 16 * 1024 * 1024;
 
 /// Configuration for upstream MCP client
 #[derive(Debug, Clone)]
@@ -213,7 +216,8 @@ impl UpstreamMcpClient {
         let mut req = self
             .client
             .post(&url)
-            .header("Content-Type", "application/json");
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream");
 
         if let Some(token) = &self.config.auth_token {
             req = req.header("Authorization", format!("Bearer {}", token));
@@ -229,10 +233,102 @@ impl UpstreamMcpClient {
             return Err(UpstreamError::HttpError(response.status().as_u16()));
         }
 
+        if is_event_stream(&response) {
+            return read_event_stream(response, &request["id"]).await;
+        }
+
         response
             .json()
             .await
             .map_err(|e| UpstreamError::ParseError(e.without_url().to_string()))
+    }
+}
+
+fn is_event_stream(response: &Response) -> bool {
+    response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/event-stream"))
+}
+
+/// Read events until the response to request `id` arrives. The client timeout covers
+/// the whole stream, and returning drops the connection without waiting for its end.
+async fn read_event_stream(mut response: Response, id: &Value) -> Result<Value, UpstreamError> {
+    let mut parser = SseParser::default();
+    let mut received = 0;
+    loop {
+        let chunk = response
+            .chunk()
+            .await
+            .map_err(|e| UpstreamError::ConnectionFailed(e.without_url().to_string()))?;
+        // A blank line completes an event that the server left unterminated.
+        let bytes = chunk.as_deref().unwrap_or(b"\n\n");
+        received += bytes.len();
+        if received > MAX_EVENT_STREAM_BYTES {
+            return Err(UpstreamError::ParseError("Event stream too large".into()));
+        }
+        for data in parser.push(bytes) {
+            match serde_json::from_slice::<Value>(&data) {
+                Ok(message) if is_response_to(&message, id) => return Ok(message),
+                _ => debug!("Skipping unrelated upstream event"),
+            }
+        }
+        if chunk.is_none() {
+            return Err(UpstreamError::ParseError(
+                "Event stream ended without a response".into(),
+            ));
+        }
+    }
+}
+
+/// A server request can reuse the same id, but it carries a method.
+fn is_response_to(message: &Value, id: &Value) -> bool {
+    message.get("id") == Some(id)
+        && message.get("method").is_none()
+        && (message.get("result").is_some() || message.get("error").is_some())
+}
+
+/// Incremental `text/event-stream` parser. It keeps only the `data` field: JSON-RPC
+/// messages identify themselves, whatever the event name.
+#[derive(Default)]
+struct SseParser {
+    line: Vec<u8>,
+    data: Vec<u8>,
+    after_cr: bool,
+}
+
+impl SseParser {
+    /// Return the data of each event that these bytes complete.
+    fn push(&mut self, bytes: &[u8]) -> Vec<Vec<u8>> {
+        let mut events = Vec::new();
+        for &byte in bytes {
+            let after_cr = std::mem::replace(&mut self.after_cr, byte == b'\r');
+            match byte {
+                b'\n' if after_cr => {} // Second half of a CRLF.
+                b'\n' | b'\r' => events.extend(self.end_line()),
+                _ => self.line.push(byte),
+            }
+        }
+        events
+    }
+
+    fn end_line(&mut self) -> Option<Vec<u8>> {
+        let line = std::mem::take(&mut self.line);
+        if line.is_empty() {
+            return Some(std::mem::take(&mut self.data)).filter(|data| !data.is_empty());
+        }
+        let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&line);
+        // Comments start with a colon, so their field name is empty.
+        let mut parts = line.splitn(2, |byte| *byte == b':');
+        if parts.next() == Some(b"data".as_slice()) {
+            let value = parts.next().unwrap_or_default();
+            self.data
+                .extend_from_slice(value.strip_prefix(b" ").unwrap_or(value));
+            self.data.push(b'\n');
+        }
+        None
     }
 }
 
@@ -367,11 +463,30 @@ impl Tool for FederatedTool {
         self.definition.input_schema.clone()
     }
 
+    /// Apply the defaults of the MCP specification: `readOnlyHint` is false and
+    /// `destructiveHint` is true when absent. Only an explicit read-only tool is a read.
+    /// An additive tool (`destructiveHint: false`) still changes data, so it is a write.
     fn required_action(&self) -> Action {
-        match &self.definition.annotations {
-            Some(ann) if ann.destructive_hint == Some(true) => Action::Delete,
-            Some(ann) if ann.read_only_hint == Some(true) => Action::Read,
-            _ => Action::Read, // Safe default
+        let hints = self.definition.annotations.as_ref();
+        let read_only = hints.and_then(|hints| hints.read_only_hint);
+        let destructive = hints.and_then(|hints| hints.destructive_hint);
+        match (read_only, destructive) {
+            // Contradictory hints keep the stricter one.
+            (_, Some(true)) => Action::Delete,
+            (Some(true), _) => Action::Read,
+            (_, Some(false)) => Action::Create,
+            (_, None) => Action::Delete,
+        }
+    }
+
+    /// Publish the hints that the upstream declared, never hints derived from the action.
+    /// `outputSchema` is left out because only the text of a result is relayed.
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: self.name.clone(),
+            output_schema: None,
+            tenant_id: Some(self.tenant_id.clone()),
+            ..self.definition.clone()
         }
     }
 
@@ -388,20 +503,15 @@ impl Tool for FederatedTool {
         // Call upstream MCP server
         match self.upstream.call_tool(&self.upstream_name, args).await {
             Ok(result) => {
-                // Extract content from MCP response
-                if let Some(content) = result.get("content") {
-                    if let Some(arr) = content.as_array() {
-                        if let Some(first) = arr.first() {
-                            if let Some(text) = first.get("text").and_then(|v| v.as_str()) {
-                                return Ok(ToolResult::text(text));
-                            }
-                        }
-                    }
-                }
-                // Fallback: return raw result as JSON
-                Ok(ToolResult::text(
-                    serde_json::to_string_pretty(&result).unwrap_or_default(),
-                ))
+                // Use the first text block, or the raw result as JSON
+                let text = result["content"][0]["text"].as_str().map(str::to_owned);
+                let mut output =
+                    ToolResult::text(text.unwrap_or_else(|| {
+                        serde_json::to_string_pretty(&result).unwrap_or_default()
+                    }));
+                // A tool error is a completed call: callers see it, the circuit does not.
+                output.is_error = (result["isError"] == true).then_some(true);
+                Ok(output)
             }
             Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
         }
@@ -410,9 +520,19 @@ impl Tool for FederatedTool {
 
 #[cfg(test)]
 pub(crate) fn federated(name: &str, url: String) -> FederatedTool {
+    federated_with(name, url, json!({"readOnlyHint": true}))
+}
+
+/// `annotations` are the ones that the upstream declares, null for none.
+#[cfg(test)]
+pub(crate) fn federated_with(name: &str, url: String, annotations: Value) -> FederatedTool {
     let base = UpstreamMcpConfig::default();
     let client = Arc::new(UpstreamMcpClient::new(UpstreamMcpConfig { url, ..base }));
-    let def = parse_tool_definition(&json!({"name":"get","description":"Read"})).unwrap();
+    let mut def = json!({"name": "get", "description": "Test"});
+    if !annotations.is_null() {
+        def["annotations"] = annotations;
+    }
+    let def = parse_tool_definition(&def).unwrap();
     FederatedTool::new(name.into(), def, client, "get".into(), "tenant-a".into())
 }
 
@@ -421,7 +541,6 @@ mod tests {
     use super::*;
     use crate::control_plane::tool_proxy::tests::LogBuffer;
     use crate::mcp::tools::dynamic_tool::tests::ctx_for_tenant;
-    use std::collections::HashMap;
     use wiremock::{matchers::body_partial_json, Mock, MockServer, ResponseTemplate};
 
     const URL_MARKER: &str = "upstream-url-marker";
@@ -631,99 +750,133 @@ mod tests {
     }
 
     #[test]
-    fn test_federated_action_destructive() {
-        let config = UpstreamMcpConfig::default();
-        let client = Arc::new(UpstreamMcpClient::new(config));
-        let def = ToolDefinition {
-            name: "delete_tool".to_string(),
-            description: "Deletes stuff".to_string(),
-            input_schema: ToolSchema {
-                schema_type: "object".to_string(),
-                properties: HashMap::new(),
-                required: vec![],
-            },
-            output_schema: None,
-            annotations: Some(ToolAnnotations {
-                title: None,
-                read_only_hint: Some(false),
-                destructive_hint: Some(true),
-                idempotent_hint: None,
-                open_world_hint: None,
-            }),
-            tenant_id: None,
-        };
-
-        let tool = FederatedTool::new(
-            "test_delete".to_string(),
-            def,
-            client.clone(),
-            "delete_tool".to_string(),
-            "tenant-a".to_string(),
-        );
-
-        assert_eq!(tool.required_action(), Action::Delete);
+    fn regression_upstream_hints_follow_the_specification_defaults() {
+        for (hints, action) in [
+            (Value::Null, Action::Delete),
+            (json!({}), Action::Delete),
+            (json!({"title": "Get"}), Action::Delete),
+            (json!({"readOnlyHint": false}), Action::Delete),
+            (json!({"readOnlyHint": "true"}), Action::Delete),
+            (json!({"destructiveHint": true}), Action::Delete),
+            (
+                json!({"readOnlyHint": true, "destructiveHint": true}),
+                Action::Delete,
+            ),
+            (json!({"destructiveHint": false}), Action::Create),
+            (
+                json!({"readOnlyHint": false, "destructiveHint": false}),
+                Action::Create,
+            ),
+            (json!({"readOnlyHint": true}), Action::Read),
+            (
+                json!({"readOnlyHint": true, "destructiveHint": false}),
+                Action::Read,
+            ),
+        ] {
+            let tool = federated_with("remote", String::new(), hints.clone());
+            assert_eq!(tool.required_action(), action, "{hints}");
+            // The gateway publishes what the upstream declared and adds nothing.
+            let published = json!(tool.definition());
+            let read_only = hints["readOnlyHint"].as_bool();
+            assert_eq!(
+                published["annotations"]["readOnlyHint"].as_bool(),
+                read_only
+            );
+            assert_eq!(published.get("annotations").is_none(), hints.is_null());
+            assert_eq!(published["name"], "remote");
+            assert_eq!(published["tenant_id"], "tenant-a");
+        }
     }
 
-    #[test]
-    fn test_federated_action_read_only() {
-        let config = UpstreamMcpConfig::default();
-        let client = Arc::new(UpstreamMcpClient::new(config));
-        let def = ToolDefinition {
-            name: "read_tool".to_string(),
-            description: "Reads data".to_string(),
-            input_schema: ToolSchema {
-                schema_type: "object".to_string(),
-                properties: HashMap::new(),
-                required: vec![],
-            },
-            output_schema: None,
-            annotations: Some(ToolAnnotations {
-                title: None,
-                read_only_hint: Some(true),
-                destructive_hint: Some(false),
-                idempotent_hint: None,
-                open_world_hint: None,
-            }),
-            tenant_id: None,
+    /// Serve `body(request)` as an event stream that stays open after its last byte.
+    async fn event_server(body: fn(&Value) -> String) -> String {
+        use axum::{body::Body, http::HeaderMap, response::IntoResponse, routing::post, Json};
+        use futures::StreamExt;
+
+        let handler = move |headers: HeaderMap, Json(request): Json<Value>| async move {
+            assert_eq!(headers["accept"], "application/json, text/event-stream");
+            // Small chunks split lines, line endings and characters.
+            let body = body(&request).into_bytes();
+            let chunks: Vec<_> = body.chunks(5).map(<[u8]>::to_vec).collect();
+            let open = futures::stream::pending::<Vec<u8>>();
+            let stream = futures::stream::iter(chunks).chain(open);
+            let body = Body::from_stream(stream.map(Ok::<_, std::convert::Infallible>));
+            ([("content-type", "Text/Event-Stream; charset=utf-8")], body).into_response()
         };
-
-        let tool = FederatedTool::new(
-            "test_read".to_string(),
-            def,
-            client,
-            "read_tool".to_string(),
-            "tenant-a".to_string(),
-        );
-
-        assert_eq!(tool.required_action(), Action::Read);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = axum::Router::new().route("/mcp", post(handler));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{address}/mcp")
     }
 
-    #[test]
-    fn test_federated_action_default() {
-        let config = UpstreamMcpConfig::default();
-        let client = Arc::new(UpstreamMcpClient::new(config));
-        let def = ToolDefinition {
-            name: "unknown_tool".to_string(),
-            description: "No annotations".to_string(),
-            input_schema: ToolSchema {
-                schema_type: "object".to_string(),
-                properties: HashMap::new(),
-                required: vec![],
-            },
-            output_schema: None,
-            annotations: None,
-            tenant_id: None,
-        };
+    fn streaming_client(url: String, timeout: Duration) -> UpstreamMcpClient {
+        UpstreamMcpClient::new(UpstreamMcpConfig {
+            url,
+            transport: TransportType::StreamableHttp,
+            timeout,
+            ..Default::default()
+        })
+    }
 
-        let tool = FederatedTool::new(
-            "test_unknown".to_string(),
-            def,
-            client,
-            "unknown_tool".to_string(),
-            "tenant-a".to_string(),
-        );
+    #[tokio::test]
+    async fn regression_event_streams_answer_every_upstream_request() {
+        let url = event_server(|request| {
+            let id = &request["id"];
+            let result = match request["method"].as_str().unwrap() {
+                "initialize" => r#"{"serverInfo": {"name": "é", "version": "1"}}"#,
+                "tools/list" => r#"{"tools": [{"name": "get"}]}"#,
+                _ => r#"{"content": [{"type": "text", "text": "ok"}]}"#,
+            };
+            [
+                ": keep-alive\r\nretry: 10\r\nid: 0\r\ndata:\r\n\r\n".to_string(),
+                "event: other\rdata: not json\r\r".to_string(),
+                "data: {\"method\": \"notifications/progress\", \"params\": {}}\n\n".to_string(),
+                format!("data: {{\"id\": {id}, \"method\": \"ping\", \"result\": 0}}\n\n"),
+                "data: {\"id\": 99, \"result\": {\"tools\": []}}\n\n".to_string(),
+                format!("event: message\r\ndata: {{\"id\": {id},\r\n: note\r\n"),
+                format!("data:\"result\": {result}}}\r\n\r\n"),
+            ]
+            .concat()
+        })
+        .await;
+        // The stream never closes, so reading to its end would hit this timeout.
+        let mut client = streaming_client(url, Duration::from_secs(20));
+        client.initialize().await.unwrap();
+        assert_eq!(client.server_info.as_ref().unwrap().name, "é");
+        let tools = client.discover_tools().await.unwrap();
+        assert_eq!(tools.len(), 1);
+        let result = client.call_tool("get", json!({})).await.unwrap();
+        assert_eq!(result["content"][0]["text"], "ok");
+    }
 
-        // No annotations → defaults to Read
-        assert_eq!(tool.required_action(), Action::Read);
+    #[tokio::test]
+    async fn regression_event_streams_keep_time_and_size_limits() {
+        let url = event_server(|_| ": waiting\n\n".into()).await;
+        let client = streaming_client(url, Duration::from_millis(200));
+        let silent = client.discover_tools().await.unwrap_err();
+        assert!(matches!(silent, UpstreamError::ConnectionFailed(_)));
+
+        let server = MockServer::start().await;
+        let client = streaming_client(server.uri(), Duration::from_secs(60));
+        for (body, expected) in [
+            (
+                "data: {\"id\": 99, \"result\": {}}\n\n".to_string(),
+                "ended",
+            ),
+            (
+                format!("data: {}", "x".repeat(MAX_EVENT_STREAM_BYTES)),
+                "large",
+            ),
+        ] {
+            server.reset().await;
+            let events = ResponseTemplate::new(200).set_body_raw(body, "text/event-stream");
+            Mock::given(wiremock::matchers::any())
+                .respond_with(events)
+                .mount(&server)
+                .await;
+            let error = client.discover_tools().await.unwrap_err();
+            assert!(matches!(&error, UpstreamError::ParseError(e) if e.contains(expected)));
+        }
     }
 }

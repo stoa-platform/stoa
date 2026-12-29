@@ -16,7 +16,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::instrument::WithSubscriber;
@@ -24,6 +24,7 @@ use tracing::{debug, error, instrument, warn, Instrument};
 
 use crate::auth::sender_constraint::VerifiedSender;
 use crate::auth::strong_auth::{filter_admin_scope, validate_privileged_claims};
+use crate::cache::SemanticCache;
 use crate::config::Config;
 use crate::control_plane::{
     tool_permissions::PermissionState, ToolPermissionService, ToolProxyClient,
@@ -99,7 +100,7 @@ pub(super) struct AuthContext {
 pub(crate) type AuthError = (StatusCode, &'static str);
 
 impl AuthContext {
-    fn tool_context(&self, headers: &HeaderMap, request_id: String) -> ToolContext {
+    pub(super) fn tool_context(&self, headers: &HeaderMap, request_id: String) -> ToolContext {
         ToolContext {
             tenant_id: self.tenant_id.clone(),
             user_id: self.user_id.clone(),
@@ -271,44 +272,31 @@ pub(crate) async fn check_tool_permission_quiet(
     }
 }
 
-/// List the tools that both the signed policy and the tenant allowlist let the tenant
-/// call. An unavailable decision yields an empty catalog.
-pub(super) async fn list_permitted_tools(state: &AppState, tenant_id: &str) -> Vec<ToolDefinition> {
-    let mut tools = list_policy_permitted_tools(state, tenant_id).await;
-    tools.retain(|tool| {
-        state
-            .guardrail_policy_store
-            .is_tool_call_allowed(tenant_id, &tool.name, &tool.name)
-    });
-    tools
+/// List the tools that the caller may call, with the decisions that gate the call.
+/// An unavailable decision yields an empty catalog.
+pub(super) async fn list_permitted_tools(
+    state: &AppState,
+    ctx: &ToolContext,
+) -> Vec<ToolDefinition> {
+    permitted_tools(state, ctx, None).await
 }
 
-/// Filter the tenant catalog using one signed-policy state and the quiet call decision.
-async fn list_policy_permitted_tools(state: &AppState, tenant_id: &str) -> Vec<ToolDefinition> {
-    let Some(permissions) = &state.tool_permissions else {
-        if state.is_standalone_dev() {
-            return state.tool_registry.list(Some(tenant_id));
-        }
-        return Vec::new();
-    };
-    if !state.config.has_mcp_tool_server_ids() {
+/// The same catalog, limited to one exact registered name when `name` is set.
+pub(super) async fn permitted_tools(
+    state: &AppState,
+    ctx: &ToolContext,
+    name: Option<&str>,
+) -> Vec<ToolDefinition> {
+    if state.tool_permissions.is_some() && !state.config.has_mcp_tool_server_ids() {
         return Vec::new();
     }
-    let permission_state = permissions.permission_state_for_decision(tenant_id).await;
-    state
-        .tool_registry
-        .list(Some(tenant_id))
+    // Failures to load a decision stay in the logs of the request.
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    ToolCatalogAuthorization::from_state(state)
+        .list(&state.tool_registry, ctx, name, &dispatch)
+        .await
         .into_iter()
-        .filter(|tool| {
-            state
-                .config
-                .mcp_tool_server_id(&tool.name)
-                .is_some_and(|id| {
-                    permission_state
-                        .deny_reason(id, &tool.name, &tool.name)
-                        .is_none()
-                })
-        })
+        .map(|tool| tool.definition())
         .collect()
 }
 
@@ -334,11 +322,15 @@ pub struct ToolCatalogAuthorization {
     federation_cache: Arc<FederationCache>,
     federation_enabled: bool,
     standalone_dev: bool,
+    source_rights_enabled: bool,
 }
 
 struct CatalogAccess {
     permissions: Option<PermissionState>,
     federation: CatalogFederationAccess,
+    /// The policy can grant a call from evidence sent with its arguments. A listing
+    /// carries neither, so a policy denial is not final and the tool stays visible.
+    policy_needs_call: bool,
 }
 
 enum CatalogFederationAccess {
@@ -368,6 +360,7 @@ impl ToolCatalogAuthorization {
             federation_cache: state.federation_cache.clone(),
             federation_enabled: state.config.federation_enabled,
             standalone_dev: state.is_standalone_dev(),
+            source_rights_enabled: state.source_rights_trust.is_some(),
         }
     }
 
@@ -376,16 +369,41 @@ impl ToolCatalogAuthorization {
         registry: &ToolRegistry,
         ctx: &ToolContext,
     ) -> Vec<Arc<dyn Tool>> {
-        let quiet = tracing::Dispatch::none();
-        let Some(access) = self.load_access(ctx, &quiet).await else {
+        self.list(registry, ctx, None, &tracing::Dispatch::none())
+            .await
+    }
+
+    /// `dispatch` receives the diagnostics of the shared decisions. Per-tool ones stay quiet.
+    async fn list(
+        &self,
+        registry: &ToolRegistry,
+        ctx: &ToolContext,
+        name: Option<&str>,
+        dispatch: &tracing::Dispatch,
+    ) -> Vec<Arc<dyn Tool>> {
+        let Some(access) = self.load_access(ctx, dispatch).await else {
             return Vec::new();
         };
+        // The built-in policy decides from the action and the owner, not from the name.
+        let shared_decisions = self.uac_enforcer.policy_engine().is_builtin();
+        let mut decisions = HashMap::new();
 
-        tracing::dispatcher::with_default(&quiet, || {
+        tracing::dispatcher::with_default(&tracing::Dispatch::none(), || {
             registry
                 .list_tools(Some(&ctx.tenant_id))
                 .into_iter()
-                .filter(|tool| self.is_permitted(&access, ctx, tool.name(), tool.as_ref()))
+                .filter(|tool| name.is_none_or(|name| name == tool.name()))
+                .filter(|tool| self.is_in_scope(&access, ctx, tool.name(), tool.as_ref()))
+                .filter(|tool| {
+                    let key = (
+                        tool.required_action(),
+                        tool.tenant_id().map(str::to_owned),
+                        (!shared_decisions).then(|| tool.name().to_owned()),
+                    );
+                    *decisions
+                        .entry(key)
+                        .or_insert_with(|| self.policy_allows(&access, ctx, tool.as_ref()))
+                })
                 .collect()
         })
     }
@@ -402,7 +420,10 @@ impl ToolCatalogAuthorization {
         tracing::dispatcher::with_default(&quiet, || {
             registry
                 .get_for_tenant(requested, &ctx.tenant_id)
-                .filter(|tool| self.is_permitted(&access, ctx, requested, tool.as_ref()))
+                .filter(|tool| {
+                    self.is_in_scope(&access, ctx, requested, tool.as_ref())
+                        && self.policy_allows(&access, ctx, tool.as_ref())
+                })
         })
     }
 
@@ -446,10 +467,13 @@ impl ToolCatalogAuthorization {
         Some(CatalogAccess {
             permissions,
             federation,
+            policy_needs_call: self.source_rights_enabled
+                && self.uac_enforcer.policy_engine().mentions("source_rights"),
         })
     }
 
-    fn is_permitted(
+    /// Every decision except the policy evaluation, which costs more than the others.
+    fn is_in_scope(
         &self,
         access: &CatalogAccess,
         ctx: &ToolContext,
@@ -471,7 +495,11 @@ impl ToolCatalogAuthorization {
                 canonical,
             )
             && require_admin_action(ctx.admin_authorization, tool.required_action()).is_ok()
-            && check_tool_policy_with(&self.uac_enforcer, tool, ctx, None).is_ok()
+    }
+
+    fn policy_allows(&self, access: &CatalogAccess, ctx: &ToolContext, tool: &dyn Tool) -> bool {
+        check_tool_policy_with(&self.uac_enforcer, tool, ctx, None).is_ok()
+            || access.policy_needs_call
     }
 }
 
@@ -564,7 +592,7 @@ fn verified_tool_auth_context(
     auth_context_from_claims(state, &user.claims, &user.raw_token)
 }
 
-fn auth_context_from_claims(
+pub(super) fn auth_context_from_claims(
     state: &AppState,
     claims: &crate::auth::claims::Claims,
     token: &str,
@@ -733,7 +761,8 @@ pub async fn mcp_rest_tools_list(
         }
     }
 
-    let tools = list_permitted_tools(&state, &auth.tenant_id).await;
+    let ctx = auth.tool_context(&headers, request_id(&headers));
+    let tools = list_permitted_tools(&state, &ctx).await;
     Json(tools).into_response()
 }
 
@@ -831,7 +860,8 @@ pub async fn mcp_tools_list(
         }
     }
 
-    let tools = list_permitted_tools(&state, &auth.tenant_id).await;
+    let ctx = auth.tool_context(&headers, request_id(&headers));
+    let tools = list_permitted_tools(&state, &ctx).await;
 
     Json(ToolsListResponse {
         tools,
@@ -1734,14 +1764,14 @@ async fn mcp_tools_call_inner(
         }
     }
 
-    // Phase 6: Check semantic cache for read-only tools
-    let annotations = tool.definition().annotations;
-    let is_read_only = annotations
-        .as_ref()
-        .and_then(|a| a.read_only_hint)
-        .unwrap_or(false);
+    // Phase 6: Check semantic cache for tools explicitly published as read-only.
+    // The tenant shares this cache, but the `stoa_tools` catalog depends on the caller.
+    let read_only_hint = tool.definition().annotations.and_then(|a| a.read_only_hint);
+    let cacheable = SemanticCache::is_cacheable(read_only_hint)
+        && !required_action.is_write()
+        && tool.name() != "stoa_tools";
 
-    if is_read_only {
+    if cacheable {
         let cache_result = async {
             state
                 .semantic_cache
@@ -1938,8 +1968,8 @@ async fn mcp_tools_call_inner(
                 metrics::record_token_budget_usage(&auth.tenant_id, "output", output_tokens);
             }
 
-            // Phase 6: Cache result for read-only tools
-            if is_read_only {
+            // Phase 6: Cache successful results of cacheable tools
+            if cacheable && result.is_error != Some(true) {
                 if let Some(ToolContent::Text { ref text }) = content.first() {
                     if let Ok(json_val) = serde_json::from_str::<Value>(text) {
                         async {

@@ -112,7 +112,7 @@ impl SemanticCache {
 
     /// Check if a tool is cacheable based on annotations
     ///
-    /// Returns true if read_only_hint is true or not specified for read operations
+    /// Returns true only if read_only_hint is explicitly true
     pub fn is_cacheable(read_only_hint: Option<bool>) -> bool {
         // Default to false (safe default - don't cache unless explicitly allowed)
         read_only_hint.unwrap_or(false)

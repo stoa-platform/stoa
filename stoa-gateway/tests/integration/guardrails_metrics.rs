@@ -9,6 +9,7 @@ use stoa_gateway::config::Config;
 use stoa_gateway::guardrails::PromptGuardAction;
 use stoa_gateway::mcp::tools::{Tool, ToolContext, ToolError, ToolResult, ToolSchema};
 use stoa_gateway::metrics;
+use stoa_gateway::uac::Action;
 
 use crate::common::TestApp;
 
@@ -28,6 +29,9 @@ impl Tool for EchoTool {
             properties: HashMap::new(),
             required: Vec::new(),
         }
+    }
+    fn required_action(&self) -> Action {
+        Action::Read
     }
     async fn execute(&self, args: Value, _ctx: &ToolContext) -> Result<ToolResult, ToolError> {
         Ok(ToolResult::text(args.to_string()))

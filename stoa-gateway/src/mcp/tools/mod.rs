@@ -257,11 +257,9 @@ pub trait Tool: Send + Sync {
         None
     }
 
-    /// Required UAC action to execute this tool
-    /// Override this to specify the action (default: Read)
-    fn required_action(&self) -> Action {
-        Action::Read
-    }
+    /// Required UAC action to execute this tool. There is no default: a tool that
+    /// does not state its action must not pass for a read.
+    fn required_action(&self) -> Action;
 
     /// Owning tenant ID (None = global tool visible to all tenants)
     fn tenant_id(&self) -> Option<&str> {

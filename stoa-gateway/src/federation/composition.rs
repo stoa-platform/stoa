@@ -204,6 +204,8 @@ impl Tool for ComposedTool {
 
             // Execute the step
             match tool.execute(step_args, ctx).await {
+                // Later steps must not run on an error message.
+                Ok(result) if result.is_error == Some(true) => return Ok(result),
                 Ok(result) => {
                     // Parse result content as JSON if possible
                     let result_value = if !result.content.is_empty() {
@@ -376,6 +378,42 @@ mod tests {
         global.execute(json!({}), &ctx).await.unwrap();
         assert_eq!(own.calls.load(Ordering::SeqCst), 1);
         assert_eq!(public.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn regression_composition_stops_on_a_step_error() {
+        use crate::mcp::tools::dynamic_tool::tests::ctx_for_tenant;
+        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let reply = json!({"result": {"isError": true, "content": [{"text": "refused"}]}});
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+            .mount(&server)
+            .await;
+        let failing = crate::federation::upstream::federated("failing", server.uri());
+        let next = Arc::new(CountedStep {
+            name: "next",
+            owner: Some("tenant-a"),
+            action: Action::Read,
+            calls: AtomicUsize::new(0),
+        });
+        let registry = Arc::new(ToolRegistry::new());
+        registry.register(Arc::new(failing));
+        registry.register(next.clone());
+        let steps = ["failing", "next"].map(|name| CompositionStep {
+            tool_name: name.into(),
+            input_mapping: HashMap::new(),
+            description: None,
+        });
+        let schema = next.input_schema();
+        let tool = ComposedTool::new("sequence", "Sequence", schema, steps.into(), registry)
+            .with_tenant("tenant-a");
+        let result = tool.execute(json!({}), &ctx_for_tenant("tenant-a")).await;
+        let result = json!(result.unwrap());
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["content"][0]["text"], "refused");
+        assert_eq!(next.calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]

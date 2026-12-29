@@ -282,6 +282,23 @@ impl PolicyEngine {
         self.config.enabled
     }
 
+    /// Whether the active policy is the built-in one, which never reads the tool name.
+    pub(crate) fn is_builtin(&self) -> bool {
+        self.engine.read().get_policies().is_ok_and(|policies| {
+            // The chart strips the final newline of the same file.
+            matches!(policies.as_slice(), [policy]
+                if policy.get_contents().trim_end() == DEFAULT_POLICY.trim_end())
+        })
+    }
+
+    /// Whether the active policy mentions this input field, even in a comment.
+    pub(crate) fn mentions(&self, field: &str) -> bool {
+        self.engine
+            .read()
+            .get_policies()
+            .is_ok_and(|policies| policies.iter().any(|p| p.get_contents().contains(field)))
+    }
+
     /// Whether the active engine contains a validated policy.
     pub fn is_loaded(&self) -> bool {
         self.engine

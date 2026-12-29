@@ -16,8 +16,8 @@
 
 | Method | Direction | Status | Notes |
 |---|---|---|---|
-| `tools/list` | C→S | ✅ | Pagination cursor supported |
-| `tools/call` | C→S | ✅ | Full UAC + OPA enforcement |
+| `tools/list` | C→S | ✅ | Lists the tools that the caller may call. Pagination cursor supported |
+| `tools/call` | C→S | ✅ | Full UAC + OPA enforcement. See [federated tools](mcp-federation.md) |
 | `notifications/tools/list_changed` | S→C | ❌ | Not pushed when registry refreshes |
 
 ### Resources

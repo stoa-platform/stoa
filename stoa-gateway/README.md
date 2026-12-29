@@ -119,6 +119,10 @@ Tools are denied by default: a tenant can call a tool only when the Control Plan
 returns an explicit allow for it. Without a `private_key_jwt` service identity, the
 gateway cannot read tool permissions and every tool call is denied.
 
+Tools federated from an upstream MCP server need `stoa:write` unless the upstream declares
+`readOnlyHint: true`. See [Federated MCP tools](docs/mcp-federation.md) for the scopes, the
+migration of unannotated tools and the listing rules.
+
 ### Memory backpressure
 
 | Variable | Behavior |

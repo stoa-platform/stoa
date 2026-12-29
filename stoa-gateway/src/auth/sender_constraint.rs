@@ -14,7 +14,7 @@ use axum::{
     http::{Request, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use base64::Engine;
 use serde::Serialize;
@@ -99,6 +99,10 @@ impl SenderConstraintError {
     }
 }
 
+/// Marks these refusals so the outer JWT middleware can record them.
+#[derive(Clone)]
+pub(crate) struct SenderRefused;
+
 impl IntoResponse for SenderConstraintError {
     fn into_response(self) -> Response {
         let status = match self.error.as_str() {
@@ -110,7 +114,7 @@ impl IntoResponse for SenderConstraintError {
             | "SENDER_CONSTRAINT_MTLS_MISSING" => StatusCode::UNAUTHORIZED,
             _ => StatusCode::FORBIDDEN,
         };
-        (status, Json(self)).into_response()
+        (status, Extension(SenderRefused), Json(self)).into_response()
     }
 }
 

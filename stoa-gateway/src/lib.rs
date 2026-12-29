@@ -132,11 +132,25 @@ pub fn build_router(state: AppState) -> Router {
     let mtls_extraction_layer = if mtls_enabled {
         let mtls_config_s1 = state.config.mtls.clone();
         let mtls_stats_s1 = state.mtls_stats.clone();
-        Some(axum::middleware::from_fn(move |request, next| {
-            let config = mtls_config_s1.clone();
-            let stats = mtls_stats_s1.clone();
-            auth::mtls::mtls_extraction_middleware(config, stats, request, next)
-        }))
+        let journal_state = state.clone();
+        Some(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next| {
+                let config = mtls_config_s1.clone();
+                let stats = mtls_stats_s1.clone();
+                let state = journal_state.clone();
+                async move {
+                    let (method, uri) = (request.method().clone(), request.uri().clone());
+                    match auth::mtls::mtls_extraction_middleware(config, stats, request, next).await
+                    {
+                        Ok(response) => response,
+                        Err(error) => {
+                            let response = axum::response::IntoResponse::into_response(error);
+                            mcp::refusals::certificate(&state, &method, uri.path(), response).await
+                        }
+                    }
+                }
+            },
+        ))
     } else {
         None
     };

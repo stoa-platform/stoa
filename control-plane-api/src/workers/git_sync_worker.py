@@ -263,7 +263,9 @@ class GitSyncWorker:
         event_type = event.get("event_type", "")
         tenant_id = event.get("tenant_id", "")
         payload = event.get("payload", {})
-        api_name = payload.get("name", "")
+        # The Git folder is named after the catalog api_id. Created and updated
+        # events send it as "id" and "name", deleted events as "api_id" only.
+        api_name = payload.get("api_id") or payload.get("id") or payload.get("name") or ""
 
         if event_type not in ("api-created", "api-updated", "api-deleted"):
             logger.debug("Ignoring unknown event type: %s", event_type)
@@ -373,8 +375,11 @@ class GitSyncWorker:
         await self._github_service.update_api(tenant_id, api_name, payload)
 
     async def _handle_delete(self, tenant_id: str, api_name: str) -> None:
-        """Handle api-deleted event."""
-        await self._github_service.delete_api(tenant_id, api_name)
+        """Handle api-deleted event. An API that is not in Git has nothing to delete."""
+        try:
+            await self._github_service.delete_api(tenant_id, api_name)
+        except FileNotFoundError:
+            logger.info("Git sync api-deleted: no Git folder for %s/%s", tenant_id, api_name)
 
 
 # Module-level singleton

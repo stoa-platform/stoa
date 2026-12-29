@@ -38,7 +38,7 @@ from .git_executor import (
     GITLAB_SEMAPHORE,
     run_sync,
 )
-from .git_provider import BranchRef, CommitRef, GitProvider, MergeRequestRef, TreeEntry
+from .git_provider import BranchRef, CommitRef, GitProvider, MergeRequestRef, TreeEntry, require_api_name
 
 logger = logging.getLogger(__name__)
 
@@ -469,7 +469,7 @@ settings:
         writes lives in :meth:`write_file`.
         """
         project = self._require_project()
-        api_name = api_data["name"]
+        api_name = require_api_name(api_data["name"])
         api_path = self._get_api_path(tenant_id, api_name)
 
         await self._ensure_tenant_exists(tenant_id)
@@ -683,6 +683,7 @@ settings:
         Uses ``last_commit_id`` for optimistic concurrency (GitLab server
         rejects the save with 400 if another writer moved the pointer).
         """
+        require_api_name(api_name)
         default_branch = settings.git.default_branch
         project = self._require_project()
         path = f"{self._get_api_path(tenant_id, api_name)}/api.yaml"
@@ -711,12 +712,19 @@ settings:
 
     async def delete_api(self, tenant_id: str, api_name: str) -> bool:
         """Delete API from GitLab."""
+        require_api_name(api_name)
         default_branch = settings.git.default_branch
         project = self._require_project()
         api_path = self._get_api_path(tenant_id, api_name)
 
         def _delete() -> None:
-            tree = project.repository_tree(path=api_path, ref=default_branch, recursive=True)
+            try:
+                tree = project.repository_tree(path=api_path, ref=default_branch, recursive=True)
+            except gitlab.exceptions.GitlabGetError as e:
+                # GitLab answers 404 for a missing folder since 17.7, and an empty list before.
+                if e.response_code == 404:
+                    raise FileNotFoundError(f"API '{api_name}' not found for tenant '{tenant_id}'") from e
+                raise
             actions = [
                 {"action": "delete", "file_path": item["path"]}
                 for item in tree
@@ -735,6 +743,8 @@ settings:
             await _gl_run(_delete, "gitlab.delete_api", timeout=BATCH_TIMEOUT_S)
             logger.info("Deleted API %s for tenant %s", api_name, tenant_id)
             return True
+        except FileNotFoundError:
+            raise
         except Exception as e:
             logger.error("Failed to delete API: %s", e)
             raise

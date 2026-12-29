@@ -61,6 +61,18 @@ class MergeRequestRef:
     author: str
 
 
+def require_api_name(api_name: str) -> str:
+    """Return ``api_name`` when it names one folder under ``tenants/<tenant>/apis/``.
+
+    An empty name points at the parent folder, which holds every API of the
+    tenant, and ``..`` or ``/`` lead to other folders. Writes call this before
+    any Git request.
+    """
+    if not api_name.strip() or api_name.startswith(".") or "/" in api_name:
+        raise ValueError(f"API name does not name one folder of the catalog: {api_name!r}")
+    return api_name
+
+
 class GitProvider(ABC):
     """Abstract base class for git provider operations.
 

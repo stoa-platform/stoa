@@ -19,6 +19,15 @@ use prometheus::{
 
 use crate::resilience::CircuitState;
 
+pub(crate) static LLM_CONCURRENCY_REJECTIONS: Lazy<IntCounterVec> = Lazy::new(|| {
+    register_int_counter_vec!(
+        "stoa_llm_concurrency_rejections_total",
+        "LLM requests refused at concurrency limits",
+        &["provider", "reason"]
+    )
+    .unwrap()
+});
+
 pub(crate) struct SnapshotMetrics {
     pub failures: IntCounter,
     pub unavailable: IntCounterVec,

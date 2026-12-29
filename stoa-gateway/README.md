@@ -247,6 +247,33 @@ the per-minute user quota also set `X-RateLimit-Limit`, `X-RateLimit-Remaining` 
 and code, without `Retry-After`. A batch stays HTTP `200` and a WebSocket has no status:
 read `error.code` and `error.data.retry_after_secs` of each response.
 
+### LLM provider concurrency
+
+**Upgrade impact.** With the LLM router enabled, the default `max_concurrent` limit
+of 50 takes effect immediately on upgrade. If a gateway already sends more than
+50 concurrent calls to the same provider, excess calls will receive HTTP 429.
+Set `max_concurrent: 0` for unlimited concurrency or `enabled: false` to disable
+the provider.
+
+Each enabled provider entry has its own limit per gateway process. Subscription
+mappings to the same backend share capacity. Static requests use the first enabled entry of
+the same provider type matching the configured base URL, allowing a trailing
+`/v1` on the provider. Unregistered static endpoints retain their previous behavior.
+
+Saturation returns 429 with `Retry-After: 1` before token reservation and dispatch.
+A buffered response releases the slot after the upstream body is read. An SSE
+response holds it while forwarding. If the HTTP body takes 30 seconds to accept
+a ready chunk, the gateway terminates the stream, cancels the upstream call and
+releases capacity. Each delivery resets the deadline. Waiting for the provider
+does not start this timer. The upstream request timeout still applies.
+
+Set `max_concurrent_per_subscription` below the provider limit to reserve room
+for other subscriptions. It defaults to 0 (unlimited). The gateway checks the
+validated tenant and subscription together before taking a provider slot.
+Local validation bypass uses one shared identity. The counter
+`stoa_llm_concurrency_rejections_total` reports the provider type and reason
+(`provider` or `subscription`) only.
+
 ### Decision journal
 
 `STOA_DECISIONS_DIR` enables an append-only JSON Lines journal with one record per

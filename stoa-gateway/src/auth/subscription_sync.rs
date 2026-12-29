@@ -49,6 +49,7 @@ impl From<reqwest::Error> for SyncError {
 pub struct SubscriptionSync {
     pub(crate) registry: Arc<SubscriptionSnapshotRegistry>,
     pub(crate) metrics: crate::metrics::SnapshotMetrics,
+    refresh: tokio::sync::Notify,
     started: std::sync::Once,
     interval: std::num::NonZeroU64,
     client: reqwest::Client,
@@ -74,6 +75,7 @@ impl SubscriptionSync {
         gateway_key.set_sensitive(true);
         Self {
             interval,
+            refresh: tokio::sync::Notify::new(),
             started: std::sync::Once::new(),
             metrics: Default::default(),
             registry,
@@ -87,7 +89,7 @@ impl SubscriptionSync {
     /// Download one snapshot and apply it.
     pub async fn pull(&self) -> Result<(), SyncError> {
         let result = self.download().await;
-        if !matches!(result, Ok(()) | Err(SyncError::NotNewer)) {
+        if result.is_err() {
             self.metrics.failures.inc();
         }
         result
@@ -119,6 +121,11 @@ impl SubscriptionSync {
         }
     }
 
+    /// One pending permit coalesces announcements, including those during a pull.
+    pub(crate) fn request_refresh(&self) {
+        self.refresh.notify_one();
+    }
+
     pub(crate) fn start(self: &Arc<Self>) {
         self.started.call_once(|| {
             let every = Duration::from_secs(self.interval.get());
@@ -129,10 +136,20 @@ impl SubscriptionSync {
     async fn run(self: Arc<Self>, mut ticks: tokio::time::Interval) {
         // After a slow attempt, wait for a whole period instead of catching up.
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut urgent = false;
         loop {
-            ticks.tick().await;
+            tokio::select! {
+                _ = self.refresh.notified() => urgent = true,
+                _ = ticks.tick() => {},
+                _ = tokio::time::sleep(Duration::from_secs(1)), if urgent => {},
+            }
+            // Only this task pulls. Keep retrying a failed announcement until
+            // any pull succeeds, without moving the periodic deadline.
             match self.pull().await {
-                Ok(()) => tracing::debug!("Subscription snapshot updated"),
+                Ok(()) => {
+                    urgent = false;
+                    tracing::debug!("Subscription snapshot updated");
+                }
                 Err(error) => tracing::warn!(%error, "Subscription snapshot not up to date"),
             }
         }

@@ -73,6 +73,26 @@ impl SnapshotMetrics {
     }
 }
 
+pub(crate) static BULKHEAD_IN_FLIGHT: Lazy<prometheus::IntGauge> = Lazy::new(|| {
+    prometheus::register_int_gauge!(
+        "stoa_bulkhead_in_flight",
+        "Published requests counted only when at least one concurrency limit is enabled. With both limits disabled the gauge stays zero regardless of traffic."
+    )
+    .unwrap()
+});
+pub(crate) static BULKHEAD_REJECTIONS: Lazy<IntCounterVec> = Lazy::new(|| {
+    let counts = register_int_counter_vec!(
+        "stoa_bulkhead_rejections_total",
+        "Published requests refused at concurrency limits",
+        &["scope"]
+    )
+    .unwrap();
+    for scope in ["api", "consumer"] {
+        counts.with_label_values(&[scope]);
+    }
+    counts
+});
+
 // === HTTP Metrics (all requests) ===
 
 /// Counter of all HTTP requests by method, normalized route, and status code.
@@ -217,6 +237,16 @@ pub static AUDIT_GAPS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
         &["reason"]
     )
     .expect("Failed to create stoa_audit_gaps_total metric")
+});
+
+/// Refusals missing from the decision journal, by reason: `budget` | `capacity` | `write_failed`.
+pub static DECISION_JOURNAL_SKIPPED_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    register_int_counter_vec!(
+        "stoa_decision_journal_skipped_total",
+        "Authentication and consumer quota refusals not written to the decision journal",
+        &["reason"]
+    )
+    .expect("Failed to create stoa_decision_journal_skipped_total metric")
 });
 
 // === Session Metrics ===
@@ -1842,6 +1872,8 @@ pub static CONTRACT_QUARANTINE_TOTAL: Lazy<CounterVec> = Lazy::new(|| {
 /// Force-initialize all Lazy metrics so they appear in /metrics output
 /// even before any traffic arrives. Call this once at startup.
 pub fn init_all_metrics() {
+    Lazy::force(&BULKHEAD_IN_FLIGHT);
+    Lazy::force(&BULKHEAD_REJECTIONS);
     // Touch each Lazy static to force registration with the global Prometheus registry
     Lazy::force(&HTTP_REQUESTS_TOTAL);
     Lazy::force(&HTTP_REQUEST_DURATION);
@@ -1853,6 +1885,7 @@ pub fn init_all_metrics() {
     Lazy::force(&AUDIT_SPOOL_DEPTH);
     Lazy::force(&AUDIT_SPOOL_OLDEST_AGE_SECONDS);
     Lazy::force(&AUDIT_GAPS_TOTAL);
+    Lazy::force(&DECISION_JOURNAL_SKIPPED_TOTAL);
     Lazy::force(&MCP_WS_IGNORED_IDENTITY_HEADERS_TOTAL);
     Lazy::force(&MCP_WS_CONNECTIONS_ACTIVE);
     Lazy::force(&WS_PROXY_CONNECTIONS_ACTIVE);

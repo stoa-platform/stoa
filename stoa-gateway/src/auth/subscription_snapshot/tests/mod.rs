@@ -26,16 +26,23 @@ fn at(time: &str) -> DateTime<Utc> {
     format!("2026-12-28T{time}Z").parse().unwrap()
 }
 
-pub(in crate::auth) fn vector() -> Value {
+pub(crate) fn vector() -> Value {
     serde_json::from_str(CANONICAL).unwrap()
 }
 
 /// The body sent by the control plane for these fields.
-pub(in crate::auth) fn sealed(mut value: Value) -> Vec<u8> {
+pub(crate) fn sealed(mut value: Value) -> Vec<u8> {
     value.sort_all_objects();
     let hash = sha256_hex(&value);
     value["sha256"] = hash.into();
     value.to_string().into_bytes()
+}
+
+pub(crate) fn publish(registry: &SubscriptionSnapshotRegistry, value: Value, now: DateTime<Utc>) {
+    assert_eq!(
+        registry.apply_at(&sealed(value), Instant::now(), now),
+        Ok(true)
+    );
 }
 
 fn generation(number: u64, generated_at: &str) -> Value {

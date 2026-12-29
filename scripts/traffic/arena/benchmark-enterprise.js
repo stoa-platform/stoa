@@ -106,10 +106,10 @@ function mcpRequest(method, params, tags) {
 }
 
 // Admin endpoint request helper — uses adminAuthHeaders (ADMIN_TOKEN or ARENA_JWT fallback)
-function adminRequest(path, tags, method, body) {
+function adminRequest(path, tags, method, body, conditions) {
   if (!ADMIN_BASE) return null;
   const url = `${ADMIN_BASE}${path}`;
-  const hdrs = adminAuthHeaders();
+  const hdrs = Object.assign(adminAuthHeaders(), conditions);
   if (method === 'POST') {
     return http.post(url, body ? JSON.stringify(body) : null, {
       headers: hdrs,
@@ -706,25 +706,32 @@ function runUacBinding() {
 
   // Step 2: Create a test contract
   const testContract = {
-    key: 'arena-bench-test-contract',
-    name: 'Arena Benchmark Test',
+    tenant_id: 'arena',
+    name: `bench-test-${__VU}-${__ITER}-${Date.now()}`,
+    status: 'published',
     version: '1.0.0',
     endpoints: [
       {
         path: '/echo/get',
-        method: 'GET',
+        methods: ['GET'],
+        backend_url: 'https://echo.example.test',
         description: 'Echo endpoint for arena benchmark',
       },
     ],
   };
-  const createRes = adminRequest('/admin/contracts', tags, 'POST', testContract);
+  const createRes = adminRequest('/admin/contracts', tags, 'POST', testContract, {
+    'If-None-Match': '*',
+  });
   if (!createRes) return;
   check(createRes, {
-    'uac_binding_create_ok': (r) => r.status >= 200 && r.status < 300,
+    'uac_binding_create_ok': (r) => r.status === 201,
     'uac_binding_create_valid_json': (r) => {
       try { JSON.parse(r.body); return true; } catch (_e) { return false; }
     },
   });
+
+  // Never clean up a contract created by another iteration.
+  if (createRes.status !== 201) return;
 
   // Step 3: Verify tools/list reflects the contract (if MCP available)
   if (MCP_BASE) {
@@ -737,10 +744,13 @@ function runUacBinding() {
   }
 
   // Step 4: Cleanup — delete test contract
-  const deleteRes = adminRequest('/admin/contracts/arena-bench-test-contract', tags, 'DELETE');
+  const key = `${testContract.tenant_id}:${testContract.name}`;
+  const deleteRes = adminRequest(`/admin/contracts/${key}`, tags, 'DELETE', null, {
+    'If-Match': createRes.headers.Etag || '*',
+  });
   if (deleteRes) {
     check(deleteRes, {
-      'uac_binding_cleanup_ok': (r) => r.status >= 200 && r.status < 400,
+      'uac_binding_cleanup_ok': (r) => r.status >= 200 && r.status < 300,
     });
   }
 }

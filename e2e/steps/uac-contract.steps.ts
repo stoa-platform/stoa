@@ -4,6 +4,7 @@
  */
 
 import { createBdd } from 'playwright-bdd';
+import { publishContract } from './contract-preconditions';
 import { test, expect } from '../fixtures/test-base';
 
 const { Given, When, Then } = createBdd(test);
@@ -13,6 +14,7 @@ const ADMIN_TOKEN = process.env.STOA_ADMIN_TOKEN || '';
 
 // Shared state across steps
 let contractName: string;
+let contractEtag: string;
 let contractKey: string; // tenant_id:name — used by GET/DELETE endpoints
 let deployResponse: { status: number; body: Record<string, unknown> };
 
@@ -84,10 +86,8 @@ When(
   'I deploy the contract to the gateway via POST \\/admin\\/contracts',
   async ({ request }) => {
     const spec = buildContractSpec('high-five');
-    const response = await request.post(`${GATEWAY_URL}/admin/contracts`, {
-      headers: adminHeaders(),
-      data: spec,
-    });
+    const response = await publishContract(request, GATEWAY_URL, adminHeaders(), spec);
+    contractEtag = response.headers()['etag'];
     deployResponse = {
       status: response.status(),
       body: (await response.json().catch(() => ({}))) as Record<string, unknown>,
@@ -131,8 +131,9 @@ Then('REST routes are generated for the contract endpoints', async ({ request })
 
 When('I delete the contract via DELETE \\/admin\\/contracts\\/:key', async ({ request }) => {
   // Gateway uses tenant_id:name as the key path parameter
+  expect(contractEtag).toBeTruthy();
   const response = await request.delete(`${GATEWAY_URL}/admin/contracts/${contractKey}`, {
-    headers: adminHeaders(),
+    headers: { ...adminHeaders(), 'If-Match': contractEtag },
   });
   expect([200, 204]).toContain(response.status());
 });

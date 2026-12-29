@@ -73,6 +73,7 @@ async fn regression_cab3221_pull_applies_each_newer_snapshot() {
     assert_eq!(decision(&sync.registry), None);
     // The same number twice means that the control plane went back.
     assert_eq!(sync.pull().await, Err(SyncError::NotNewer));
+    assert_eq!(sync.metrics.failures.get(), 1);
     answer(&server, body(snapshot(2, false))).await;
     assert_eq!(sync.pull().await, Ok(()));
     assert_eq!(decision(&sync.registry), Some(Refusal::NotSubscribed));

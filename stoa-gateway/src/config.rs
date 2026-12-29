@@ -305,6 +305,12 @@ pub struct Config {
     pub git_provider: GitProvider,
 
     // === Rate Limiting ===
+    #[serde(default)]
+    pub max_inflight_per_api: u32,
+
+    #[serde(default)]
+    pub max_inflight_per_consumer: u32,
+
     #[serde(default = "default_rate_limit_default")]
     pub rate_limit_default: Option<usize>,
 
@@ -814,6 +820,9 @@ pub struct Config {
     pub federation_cache_max_entries: u64,
 
     /// Configured upstream MCP servers for federation (CAB-1752)
+    ///
+    /// Not applied: no tool is registered from this list, use `ToolSet` resources.
+    /// `federation_enabled` still requires at least one entry.
     /// Env: STOA_FEDERATION_UPSTREAMS (JSON array)
     #[serde(default)]
     pub federation_upstreams: Vec<FederationUpstreamConfig>,
@@ -1296,6 +1305,8 @@ impl fmt::Debug for Config {
             .field("github_gitops_repo", &self.github_gitops_repo)
             .field("github_webhook_secret", &r(&self.github_webhook_secret))
             .field("git_provider", &self.git_provider)
+            .field("max_inflight_per_api", &self.max_inflight_per_api)
+            .field("max_inflight_per_consumer", &self.max_inflight_per_consumer)
             .field("rate_limit_default", &self.rate_limit_default)
             .field("rate_limit_window_seconds", &self.rate_limit_window_seconds)
             .field("mcp_session_ttl_minutes", &self.mcp_session_ttl_minutes)

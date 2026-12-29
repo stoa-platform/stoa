@@ -257,11 +257,9 @@ pub trait Tool: Send + Sync {
         None
     }
 
-    /// Required UAC action to execute this tool
-    /// Override this to specify the action (default: Read)
-    fn required_action(&self) -> Action {
-        Action::Read
-    }
+    /// Required UAC action to execute this tool. There is no default: a tool that
+    /// does not state its action must not pass for a read.
+    fn required_action(&self) -> Action;
 
     /// Owning tenant ID (None = global tool visible to all tenants)
     fn tenant_id(&self) -> Option<&str> {
@@ -284,6 +282,12 @@ pub trait Tool: Send + Sync {
 
     fn requires_human_approval(&self) -> bool {
         false
+    }
+
+    /// The checks on the caller that `execute` enforces and that need no arguments.
+    /// Catalogs hide a tool that fails them, and the shared result cache is not used.
+    fn check_caller(&self, _ctx: &ToolContext) -> Result<(), ToolError> {
+        Ok(())
     }
 
     async fn execute_with_approval(

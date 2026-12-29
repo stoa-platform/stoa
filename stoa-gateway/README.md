@@ -119,6 +119,10 @@ Tools are denied by default: a tenant can call a tool only when the Control Plan
 returns an explicit allow for it. Without a `private_key_jwt` service identity, the
 gateway cannot read tool permissions and every tool call is denied.
 
+Tools federated from an upstream MCP server need `stoa:write` unless the upstream declares
+`readOnlyHint: true`. See [Federated MCP tools](docs/mcp-federation.md) for the scopes, the
+migration of unannotated tools and the listing rules.
+
 ### Memory backpressure
 
 | Variable | Behavior |
@@ -201,6 +205,89 @@ window. Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and
 Restarting restores contracts and caps and starts fresh counters. Each replica
 counts requests independently.
 
+### Published REST concurrency
+
+Set `STOA_MAX_INFLIGHT_PER_API` and `STOA_MAX_INFLIGHT_PER_CONSUMER` independently.
+Both default to zero (disabled). Each gateway counts admitted requests to `/apis/`
+until the response body ends or is dropped. All endpoints of a contract share the
+same API limit. Other routes use the catalog ID. Both keys are tenant-scoped.
+
+The consumer limit applies within each API. JWT callers share a slot pool by issuer
+and client (subject if no client is present), API keys by subscription. Anonymous
+requests share one pool. Leave headroom between the consumer and API limits for
+other callers. Admission follows authentication and quota checks, so a rejected
+attempt can count toward a rate limit. Excess requests receive 429 and
+`Retry-After: 1` without waiting for a slot.
+
+`stoa_bulkhead_in_flight` counts requests holding a slot only when at least one
+limit is enabled. With both limits disabled, the gauge stays at zero even while
+the gateway serves traffic. `stoa_bulkhead_rejections_total` counts refusals by
+scope (api or consumer).
+
+### Rate limits and quotas on MCP tool calls
+
+Two independent limits apply to tool calls:
+
+| Limit | Settings | Counted per |
+| --- | --- | --- |
+| Tenant rate limit | `STOA_RATE_LIMIT_DEFAULT`, `STOA_RATE_LIMIT_WINDOW_SECONDS` | Tenant, or federated sub-account |
+| User quota | `STOA_QUOTA_*`, off unless `STOA_QUOTA_ENFORCEMENT_ENABLED=true` | JWT `sub` |
+
+The user quota has one set of counters for every transport. On the MCP REST routes
+each request counts. On `POST /mcp`, `POST /mcp/sse` and `/mcp/ws` only `tools/call`
+counts: the gateway answers the handshake, notifications and catalogue methods itself,
+and MCP clients send them on their own. Each `tools/call` entry of a batch counts.
+
+A refused call gets HTTP `429` with `Retry-After` in seconds. The tenant rate limit and
+the per-minute user quota also set `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
+`X-RateLimit-Reset`. On `POST /mcp` and `POST /mcp/sse` the body is the JSON-RPC error
+`-32029`, always as `application/json`. Token and department budgets use the same status
+and code, without `Retry-After`. A batch stays HTTP `200` and a WebSocket has no status:
+read `error.code` and `error.data.retry_after_secs` of each response.
+
+### Decision journal
+
+`STOA_DECISIONS_DIR` enables an append-only JSON Lines journal with one record per
+decided tool call. The `x-stoa-decision-id` response header names the record.
+
+Requests refused before the tool pipeline are recorded too, as `"outcome": "deny"`:
+
+| `reason` | Refusal |
+| --- | --- |
+| `authentication_required`, `invalid_token`, `subject_required`, `authentication_unavailable` | 401 |
+| `tenant_required`, `tenant_validation_failed`, `client_certificate_refused` | 403 |
+| `quota_rate_exceeded`, `quota_daily_exceeded`, `quota_monthly_exceeded` | 429, user quota |
+
+- Authentication refusals leave `tenant_id`, `user` and `client` empty. The gateway never
+  copies claims from a token or a certificate it refused. Quota refusals carry the
+  verified identity, or none when the token holds a delegation the gateway does not accept.
+- `tool` is what the caller asked for, without control characters and cut to 255
+  characters. It is empty when unknown: another method, a batch with several calls, an
+  unreadable or large REST body, a refused client certificate, or a REST call refused for
+  its DPoP or mTLS binding. Arguments appear only as a hash.
+- A batch refused during authentication gets one record.
+- `POST /mcp` and `POST /mcp/sse` record authentication refusals for every method. REST
+  records them for `/mcp/tools/call` and `/mcp/v1/tools/invoke`. Refused WebSocket
+  connections are not recorded, nor are supervision and security profile refusals.
+
+Anyone can trigger an authentication refusal, and each record is flushed to disk. The
+gateway therefore writes at most 60 of these records per minute for unauthenticated tool
+calls, 60 for other unauthenticated requests, and 60 per user for quota refusals.
+
+These records also have a fixed disk cap of 256 MiB per journal directory. They go to
+their own `decisions-refused-*.seg` files, next to the `decisions-*.seg` files of the tool
+pipeline, and the cap counts only them, including those of earlier runs. At the cap the
+gateway stops recording these refusals until you move or delete old
+`decisions-refused-*.seg` files. Size the volume for the pipeline records plus 256 MiB.
+Replicas that share a directory share the cap, and each extra replica can exceed it by
+one 16 MiB segment.
+
+When a record is skipped, the caller still gets the original 401, 403 or 429, without a
+decision ID, and `stoa_decision_journal_skipped_total` increases with `reason` set to
+`budget` (rate), `capacity` (disk cap or full volume) or `write_failed`. Calls that reach
+the tool pipeline use neither limit and still fail with `503` when their decision cannot
+be written.
+
 ## Dependencies
 
 - **Depends on**: control-plane-api (config/tool sync), Keycloak (JWT verification)
@@ -249,19 +336,37 @@ Without those inputs the gateway deliberately remains unready and denies calls.
 
 ### OAuth subscription snapshots
 
-This stage downloads and restores subscriptions. Authorization still uses the existing validator.
+When enabled, JWT subscription checks use only the last valid snapshot. Missing or stale
+snapshots return 503. Missing, revoked or expired grants return 403. Changes made during
+an outage become visible on the next successful pull. API key validation is unchanged.
 
 | Variable | Default | When enabled |
 | --- | --- | --- |
 | `STOA_SUBSCRIPTION_SNAPSHOT_ENABLED` | false | Requires a control plane URL and API key, incompatible with standalone |
 | `STOA_SUBSCRIPTION_SNAPSHOT_GATEWAY_ID` | unset | Stable, non-nil gateway UUID |
-| `STOA_SUBSCRIPTION_SNAPSHOT_INTERVAL_SECS` | 30 | Positive and strictly below grace |
+| `STOA_SUBSCRIPTION_SNAPSHOT_INTERVAL_SECS` | 5 | Positive and strictly below grace |
 | `STOA_SUBSCRIPTION_SNAPSHOT_GRACE_SECS` | 900 | 1–86400 seconds from production |
 | `STOA_SUBSCRIPTION_SNAPSHOT_PATH` | unset | Dedicated absolute path without `..`, separate from contract state |
 
+Use HTTPS for `STOA_CONTROL_PLANE_URL` to protect the gateway key and subscription
+data in transit. With snapshots enabled, URLs containing a username or password
+prevent startup. HTTP remains supported for cluster deployments. The gateway warns
+at startup for HTTP destinations outside localhost and loopback addresses.
+
+Only gateways listening to Kafka lifecycle events refresh immediately on revocation
+or suspension. A failed event refresh retries after one second. Without an announcement,
+allow up to one period plus download time (normally under ten seconds at the five-second
+default). A slow or unreachable control plane can extend access until the current
+snapshot's grace expires. At expiry the gateway denies access with 503.
+
 Use a private writable directory and a file owned by the gateway (0600).
 On Kubernetes persistent volumes with `fsGroup`, set `fsGroupChangePolicy: OnRootMismatch`
-to prevent permission changes on restart. After restoring the control plane database,
+to prevent permission changes on restart.
+
+Watch `stoa_subscription_snapshot_sync_failures_total` and
+`stoa_subscription_snapshot_age_seconds`. A repeated or older generation counts as
+a failure and cannot renew grace. Check the logs for a generation warning and
+`stoa_subscription_snapshot_generation` on all gateways. After restoring the control plane database,
 advance `subscription_snapshot_generation_seq` beyond every generation already published.
 A failed save increments the sync failure counter. Memory keeps the new generation,
 but a restart can only recover the last saved copy within its original grace period.

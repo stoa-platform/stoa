@@ -16,6 +16,7 @@ pub mod lazy_discovery;
 pub mod pending_requests;
 pub mod poc;
 pub mod protocol;
+pub(crate) mod refusals;
 pub mod resources;
 pub mod session;
 pub mod sse;

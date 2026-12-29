@@ -142,6 +142,54 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(result.stdout.count("::error::"), 1)
         self.assertIn(bad[:8], result.stdout)
 
+    def record(self, message):
+        """Store a message as is: `git commit` would clean it up."""
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        result = subprocess.run(
+            ["git", "commit-tree", tree, "-p", "HEAD"], input=message, capture_output=True, check=True
+        )
+        return result.stdout.decode().strip()
+
+    def test_regression_signoff_check_agrees_with_git_on_recorded_messages(self):
+        signoff = SIGNOFF.strip().encode()
+        coauthor = b"fix: a\n\nCo-Authored-By: X"
+        cut = b"# ------------------------ >8 ------------------------"
+        cases = {
+            "plain": (b"fix: a\n\n" + signoff + b"\n", True),
+            "CRLF": (b"fix: a\r\n\r\n" + signoff + b"\r\n", True),
+            "invalid UTF-8 in the body": (b"fix: a\n\nCaf\xe9.\n\n" + signoff + b"\n", True),
+            "sign-off after a short cut line": (b"fix: a\n\nBody.\n# -- >8 --\n\n" + signoff + b"\n", True),
+            "text after a short cut line": (b"fix: a\n\n" + signoff + b"\n# -- >8 --\n\nText.\n", False),
+            "U+2028": (coauthor + "\u2028".encode() + signoff + b"\n", False),
+            "U+2029": (coauthor + "\u2029".encode() + signoff + b"\n", False),
+            "bare CR in a trailer": (coauthor + b"\r" + signoff + b"\n", False),
+            "bare CR in the body": (b"fix: a\n\nBody.\r\r" + signoff + b"\n", False),
+            # Git itself decides what its own cut line hides.
+            "text after the Git cut line": (b"fix: a\n\n" + signoff + b"\n" + cut + b"\n\nText.\n", None),
+            "sign-off after the Git cut line": (b"fix: a\n\nBody.\n" + cut + b"\n\n" + signoff + b"\n", None),
+        }
+        for name, (message, expected) in cases.items():
+            with self.subTest(case=name):
+                sha = self.record(message)
+                trailers = subprocess.check_output(
+                    ["git", "show", "-s", "--format=%(trailers:only,unfold)", sha]
+                )
+                recognized = any(line.startswith(b"Signed-off-by:") for line in trailers.split(b"\n"))
+                if expected is not None:
+                    self.assertEqual(recognized, expected)
+                self.assertEqual(self.signoff([sha]).returncode, 0 if recognized else 1)
+
+    def test_regression_reported_subject_stays_on_one_line(self):
+        # The runner also ends a line on CR, which would start a new command.
+        sha = self.record(b"fix: a\r::warning::injected\n\nBody.\n")
+        result = subprocess.run(
+            [sys.executable, str(TRAILERS), "--signoff-commits"],
+            input=sha.encode(), capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn(b"\r", result.stdout)
+        self.assertIn(b"trailer: fix: a ::warning::injected\n", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

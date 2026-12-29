@@ -28,9 +28,8 @@ concurrency:
 
 jobs:
   maintain-release-pr:
-    if: >-
-      github.event_name != 'workflow_dispatch' || inputs.replay_pending != true ||
-      github.ref == 'refs/heads/main'
+    # This job and the next hold write tokens: a manual run may target any branch.
+    if: github.ref == 'refs/heads/main'
     # Coalesce overlapping release-PR maintenance runs without cancelling
     # downstream candidate/release publication jobs (which run under the
     # per-SHA workflow group and release-creation-${{ github.ref }}).
@@ -65,6 +64,7 @@ jobs:
   # pull request checks run. No other job needs this one.
   sign-release-commits:
     needs: maintain-release-pr
+    if: github.ref == 'refs/heads/main'
     concurrency:
       group: sign-release-commits-${{ github.ref }}
       cancel-in-progress: false
@@ -76,6 +76,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Sign the commits of open release pull requests
         env:

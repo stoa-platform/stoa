@@ -147,3 +147,12 @@ def test_workflow_signs_after_release_please_with_separate_tokens():
     assert "sign-release-commits" not in json.dumps(
         [other.get("needs") for other in FLOW["jobs"].values()]
     )
+
+
+def test_regression_release_token_jobs_run_only_from_main():
+    # A manual run on another branch would hand that branch's script both tokens.
+    for name in ("maintain-release-pr", "sign-release-commits"):
+        assert FLOW["jobs"][name]["if"] == "github.ref == 'refs/heads/main'"
+    checkout = FLOW["jobs"]["sign-release-commits"]["steps"][0]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"] == {"ref": "${{ github.sha }}", "persist-credentials": False}

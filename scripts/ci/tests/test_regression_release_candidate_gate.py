@@ -91,9 +91,7 @@ def test_ac1_maintenance_and_creation_are_separate():
     assert FLOW["concurrency"]["cancel-in-progress"] is False
     assert FLOW["concurrency"]["group"].startswith("release-")
     assert JOBS["resolve-candidate"]["needs"] == "maintain-release-pr"
-    assert JOBS["maintain-release-pr"]["if"] == (
-        "github.event_name != 'workflow_dispatch' || inputs.replay_pending != true || github.ref == 'refs/heads/main'"
-    )
+    assert JOBS["maintain-release-pr"]["if"] == "github.ref == 'refs/heads/main'"
     assert JOBS["resolve-candidate"]["if"] == (
         "github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && "
         "inputs.replay_pending == true && github.ref == 'refs/heads/main')"

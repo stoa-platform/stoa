@@ -16,7 +16,9 @@ use axum::{
 use futures::StreamExt as _;
 use reqwest::Client;
 use serde::Deserialize;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::Semaphore;
 use tracing::{debug, error, info, warn};
 
 use crate::llm::{CostCalculator, LlmProvider, TokenUsage};
@@ -178,15 +180,18 @@ pub async fn llm_proxy_handler(State(state): State<AppState>, request: Request<B
 
     // Step 3: Resolve upstream — subscription-aware Azure routing or static fallback (CAB-1615)
     let resolved = resolve_upstream(&state, api_format, &subscription_id, &request_path);
-    let (upstream_url, upstream_headers_preset, resolved_provider) = match resolved {
+    let (upstream_url, upstream_headers_preset, resolved_provider, slots) = match resolved {
         UpstreamResolution::Azure {
             url,
             headers,
             provider,
-        } => (url, Some(headers), provider),
-        UpstreamResolution::Static { url, provider } => {
-            (url, None::<Vec<(String, String)>>, provider)
-        }
+            slots,
+        } => (url, Some(headers), provider, Some(slots)),
+        UpstreamResolution::Static {
+            url,
+            provider,
+            slots,
+        } => (url, None::<Vec<(String, String)>>, provider, slots),
         UpstreamResolution::Error(msg) => {
             return (StatusCode::SERVICE_UNAVAILABLE, msg).into_response();
         }
@@ -283,6 +288,23 @@ pub async fn llm_proxy_handler(State(state): State<AppState>, request: Request<B
         }
     }
 
+    // Reject before reserving tokens or dispatching. Only configured providers have a cap.
+    let permit = match slots.map(|s| s.try_acquire_owned()).transpose() {
+        Ok(permit) => permit.map(Arc::new),
+        Err(_) => {
+            let body = serde_json::json!({"error": {
+                "type": "rate_limit_error",
+                "message": "Provider concurrency limit reached"
+            }});
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, "1")],
+                Json(body),
+            )
+                .into_response();
+        }
+    };
+
     let count_only = request_path == "/v1/messages/count_tokens";
     let reservation = if let Some(tracker) = &state.token_budget {
         let bytes = body_bytes.len() as u64;
@@ -370,7 +392,11 @@ pub async fn llm_proxy_handler(State(state): State<AppState>, request: Request<B
         let metering_path = request_path;
         let budget_enabled = reservation.is_some();
 
+        // The channel may be full when the caller leaves or buffered after upstream EOF.
+        // Keep the slot until neither side is using the stream.
+        let upstream_permit = permit.clone();
         let forwarding = tokio::spawn(async move {
+            let _slot = upstream_permit;
             let mut stream = byte_stream;
             let mut collected = Vec::new();
             let mut completed = false;
@@ -403,7 +429,13 @@ pub async fn llm_proxy_handler(State(state): State<AppState>, request: Request<B
         });
 
         // Convert mpsc receiver to a Stream for axum
-        let body_stream = tokio_stream::wrappers::ReceiverStream::new(rx);
+        let body_stream = futures::stream::unfold((rx, permit), |(mut rx, mut slot)| async move {
+            let item = rx.recv().await?;
+            if item.is_err() {
+                slot.take();
+            }
+            Some((item, (rx, slot)))
+        });
 
         let body = Body::from_stream(body_stream);
         let mut response = Response::new(body);
@@ -556,9 +588,14 @@ enum UpstreamResolution {
         url: String,
         headers: Vec<(String, String)>,
         provider: LlmProvider,
+        slots: Arc<Semaphore>,
     },
     /// Static routing: base_url + request_path, API key resolved separately.
-    Static { url: String, provider: LlmProvider },
+    Static {
+        url: String,
+        provider: LlmProvider,
+        slots: Option<Arc<Semaphore>>,
+    },
     /// Configuration error — return to caller as SERVICE_UNAVAILABLE.
     Error(String),
 }
@@ -613,6 +650,12 @@ fn resolve_upstream(
             let mapping = &state.config.llm_router.subscription_mapping;
             if !mapping.is_empty() {
                 if let Some(provider) = router.select_for_subscription(subscription_id, mapping) {
+                    let Some(slots) = router
+                        .registry()
+                        .capacity_for(|p| p.backend_id == provider.backend_id)
+                    else {
+                        return UpstreamResolution::Error("LLM backend unavailable".into());
+                    };
                     // Azure OpenAI provider — use transform_request for URL + headers
                     if provider.provider == crate::llm::LlmProvider::AzureOpenAi {
                         match crate::llm::transform_request(provider) {
@@ -627,6 +670,7 @@ fn resolve_upstream(
                                     url: azure_req.url,
                                     headers: azure_req.headers,
                                     provider: provider.provider,
+                                    slots,
                                 };
                             }
                             Err(e) => {
@@ -651,6 +695,7 @@ fn resolve_upstream(
                     return UpstreamResolution::Static {
                         url,
                         provider: provider.provider,
+                        slots: Some(slots),
                     };
                 }
                 // Subscription not in mapping — fall through to static routing
@@ -684,7 +729,22 @@ fn resolve_upstream(
     };
 
     let url = format!("{}{}", base_url.trim_end_matches('/'), request_path);
-    UpstreamResolution::Static { url, provider }
+    // Static fallbacks must not bypass a limit on the same configured endpoint.
+    // Keep unrelated static targets outside the registry.
+    let slots = state.llm_router.as_ref().and_then(|router| {
+        let registry = router.registry();
+        let base = base_url.trim_end_matches('/');
+        registry.capacity_for(|p| {
+            let endpoint = p.base_url.trim_end_matches('/');
+            p.provider == provider
+                && (endpoint == base || endpoint.strip_suffix("/v1") == Some(base))
+        })
+    });
+    UpstreamResolution::Static {
+        url,
+        provider,
+        slots,
+    }
 }
 
 /// Extract API key from request headers (x-api-key or Authorization: Bearer).
@@ -982,6 +1042,7 @@ async fn record_usage_to_cp(params: &MeteringParams<'_>) {
 
 #[cfg(test)]
 mod tests {
+    mod concurrency;
     use super::*;
     use crate::auth::api_key::ApiKeyValidator;
     use crate::guardrails::BudgetStatus;

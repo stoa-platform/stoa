@@ -246,3 +246,15 @@ Before rollout, provision the Control Plane signing key and key identifier,
 mount the corresponding gateway trust file, and configure startup policy tenants.
 The signing endpoint and an initial signed policy must be available to the gateway.
 Without those inputs the gateway deliberately remains unready and denies calls.
+
+### LLM provider concurrency
+
+With the LLM router enabled, each enabled provider entry has its own local
+`max_concurrent` limit (default 50, zero admits no requests). Subscription mappings
+to the same backend share capacity. Static requests use the first enabled entry of
+the same provider type matching the configured base URL, allowing a trailing
+`/v1` on the provider. Unregistered static endpoints retain their previous behavior.
+
+Saturation returns 429 with `Retry-After: 1` before token reservation and dispatch.
+A buffered response releases the slot after the upstream body is read. An SSE
+response holds it through forwarding and delivery, including buffered events.

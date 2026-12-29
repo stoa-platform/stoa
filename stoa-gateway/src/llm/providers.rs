@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Arc;
+use tokio::sync::Semaphore;
 
 /// Supported LLM provider types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -140,20 +141,39 @@ fn default_priority() -> u32 {
 #[derive(Debug, Clone)]
 pub struct ProviderRegistry {
     providers: Vec<ProviderConfig>,
+    slots: Vec<Arc<Semaphore>>,
 }
 
 impl ProviderRegistry {
     /// Create a registry from a list of provider configs. Disabled providers are filtered out.
     pub fn new(configs: Vec<ProviderConfig>) -> Self {
         let providers: Vec<ProviderConfig> = configs.into_iter().filter(|c| c.enabled).collect();
-        Self { providers }
+        let slots = providers
+            .iter()
+            .map(|p| {
+                Arc::new(Semaphore::new(
+                    (p.max_concurrent as usize).min(Semaphore::MAX_PERMITS),
+                ))
+            })
+            .collect();
+        Self { providers, slots }
     }
 
     /// Create an empty registry (no providers configured).
     pub fn empty() -> Self {
-        Self {
-            providers: Vec::new(),
-        }
+        Self::new(Vec::new())
+    }
+
+    /// Keep a distinct pool for each enabled entry, even for the same provider type.
+    pub(crate) fn capacity_for(
+        &self,
+        matches: impl Fn(&ProviderConfig) -> bool,
+    ) -> Option<Arc<Semaphore>> {
+        self.providers
+            .iter()
+            .zip(&self.slots)
+            .find(|(p, _)| matches(p))
+            .map(|(_, slots)| slots.clone())
     }
 
     /// Get a provider config by type. Returns the first matching enabled provider.

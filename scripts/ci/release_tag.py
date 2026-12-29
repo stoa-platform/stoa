@@ -101,28 +101,29 @@ def signer(key, kind, name, email):
                "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email}
 
         def run(*command, **kwargs):
-            return subprocess.run(command, env=env, stdout=subprocess.PIPE, **kwargs)
+            # GPG can echo a malformed key in its errors, escaped, so GitHub would not mask it.
+            return subprocess.run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **kwargs)
 
         unusable = f"RELEASE_SIGNING_KEY is not a usable {kind} private key without a passphrase"
         try:
             if kind == "ssh":
                 path, signers = Path(home, "key"), Path(home, "allowed_signers")
                 path.touch(0o600)
-                path.write_text(key)
+                path.write_bytes(os.fsencode(key))
                 # The empty passphrase makes an encrypted key fail instead of prompting.
                 public = run("ssh-keygen", "-y", "-P", "", "-f", str(path), stdin=subprocess.DEVNULL)
                 if public.returncode:
                     fail(unusable)
-                public_key = " ".join(public.stdout.decode().split()[:2])
+                public_key = " ".join(public.stdout.decode(errors="replace").split()[:2])
                 Path(home, "key.pub").write_text(public_key + "\n")
                 signers.write_text(f'{email} namespaces="git" {public_key}\n')
                 options = ["gpg.format=ssh", "gpg.ssh.program=ssh-keygen", f"user.signingKey={path}",
                            f"gpg.ssh.allowedSignersFile={signers}"]
             else:
                 Path(home, "gpg.conf").write_text("batch\nno-tty\npinentry-mode error\n")
-                imported = run("gpg", "--quiet", "--import", input=key.encode())
-                listed = run("gpg", "--with-colons", "--list-secret-keys").stdout.decode().splitlines()
-                records = [line.split(":") for line in listed]
+                imported = run("gpg", "--quiet", "--import", input=os.fsencode(key))
+                listed = run("gpg", "--with-colons", "--list-secret-keys").stdout.decode(errors="replace")
+                records = [line.split(":") for line in listed.splitlines()]
                 primary = [i for i, record in enumerate(records) if record[0] == "sec"]
                 if imported.returncode or len(primary) != 1:
                     fail(unusable)

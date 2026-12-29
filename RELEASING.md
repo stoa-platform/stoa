@@ -70,8 +70,9 @@ they create a release and never move an existing tag.
 
 Signatures use a GPG or SSH key registered on a GitHub account, and the
 workflows require GitHub to report them as **Verified**. Keyless (X.509)
-signatures are not accepted. A signature by the release signing key proves that
-a release workflow on `main` signed the tag, not that a person approved it.
+signatures are not accepted. A signature by the release signing key proves only
+that this key was used. It does not prove which workflow or branch signed the
+tag, or that a person approved the release.
 
 Check a published tag with GitHub:
 

@@ -252,6 +252,42 @@ def test_regression_unusable_signing_key_fails_without_an_unsigned_tag(repo, key
     assert not any(line in output for line in keys[key].splitlines() if len(line) > 20)
 
 
+def malform(key, case):
+    """Damage a key like a bad copy and paste would. The body starts after the armor header and its blank line."""
+    begin, *body, end = key.strip().split("\n")
+    body = [line for line in body if line]
+    if case == "corrupted":
+        body[0] = body[0][::-1]
+    elif case == "not UTF-8":
+        body[0] += "\udcff"
+    elif case == "one line":
+        return "\t".join([begin, *body, end])
+    return "\n".join([begin, ("\t" if case == "tabs" else "\n").join(body), end, ""])
+
+
+@pytest.mark.parametrize("kind, case", [
+    ("gpg", "no blank line"), ("gpg", "tabs"), ("gpg", "not UTF-8"),
+    ("ssh", "corrupted"), ("ssh", "one line"), ("ssh", "not UTF-8"),
+])
+def test_regression_malformed_signing_key_never_reaches_the_logs(repo, keys, kind, case):
+    env = {**os.environ, **settings(keys, kind, RELEASE_SIGNING_KEY=malform(keys[kind], case)),
+           "GITHUB_WORKFLOW_REF": "stoa-platform/stoa/.github/workflows/release-please.yml@refs/heads/main"}
+    # The pipes also receive what the tools started by the script write to inherited descriptors.
+    result = subprocess.run([sys.executable, "-B", str(ROOT / "scripts/ci/release_tag.py"), "sign", TAG, repo],
+                            env=env, capture_output=True)
+    output = (result.stdout + result.stderr).decode(errors="replace")
+    body = [line for line in keys[kind].splitlines() if line and not line.startswith("-----")]
+    fragments = {line[i:i + 8] for line in body for i in range(max(1, len(line) - 7))}
+    fragments |= {fragment[::-1] for fragment in fragments}
+    leaked = sum(fragment in output for fragment in fragments)
+    assert leaked == 0, f"{leaked} of {len(fragments)} key fragments are in the output"
+    # Nothing else is shown: neither tool output nor a traceback.
+    assert output == f"::error::RELEASE_SIGNING_KEY is not a usable {kind} private key without a passphrase\n"
+    assert result.returncode == 1
+    assert_nothing_pushed()
+    assert git("tag") == ""
+
+
 @pytest.mark.parametrize("change", [str.strip, lambda key: key.replace("\n", "\r\n")])
 def test_regression_signing_key_survives_secret_formatting(repo, keys, change):
     sign(TAG, repo, settings(keys, RELEASE_SIGNING_KEY=change(keys["ssh"])))

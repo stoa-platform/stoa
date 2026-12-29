@@ -19,6 +19,60 @@ use prometheus::{
 
 use crate::resilience::CircuitState;
 
+pub(crate) struct SnapshotMetrics {
+    pub failures: IntCounter,
+    pub unavailable: IntCounterVec,
+}
+
+impl Default for SnapshotMetrics {
+    fn default() -> Self {
+        let unavailable = IntCounterVec::new(
+            Opts::new(
+                "stoa_subscription_snapshot_unavailable_total",
+                "Subscription decisions refused with HTTP 503",
+            ),
+            &["reason"],
+        )
+        .unwrap();
+        for reason in ["missing", "expired"] {
+            unavailable.with_label_values(&[reason]);
+        }
+        Self {
+            failures: IntCounter::new(
+                "stoa_subscription_snapshot_sync_failures_total",
+                "Failed subscription downloads, checks or saves",
+            )
+            .unwrap(),
+            unavailable,
+        }
+    }
+}
+
+impl SnapshotMetrics {
+    // Scrape-local gauges keep concurrent scrapes from mixing two generations.
+    pub fn collect(&self, (generation, age): (u64, i64)) -> Vec<MetricFamily> {
+        let mut families = self.failures.collect();
+        families.extend(self.unavailable.collect());
+        for (name, help, value) in [
+            (
+                "stoa_subscription_snapshot_generation",
+                "Published generation or zero",
+                generation as f64,
+            ),
+            (
+                "stoa_subscription_snapshot_age_seconds",
+                "Age since production or -1 without snapshot",
+                age as f64,
+            ),
+        ] {
+            let gauge = Gauge::new(name, help).unwrap();
+            gauge.set(value);
+            families.extend(gauge.collect());
+        }
+        families
+    }
+}
+
 // === HTTP Metrics (all requests) ===
 
 /// Counter of all HTTP requests by method, normalized route, and status code.
@@ -163,6 +217,16 @@ pub static AUDIT_GAPS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
         &["reason"]
     )
     .expect("Failed to create stoa_audit_gaps_total metric")
+});
+
+/// Refusals missing from the decision journal, by reason: `budget` | `capacity` | `write_failed`.
+pub static DECISION_JOURNAL_SKIPPED_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    register_int_counter_vec!(
+        "stoa_decision_journal_skipped_total",
+        "Authentication and consumer quota refusals not written to the decision journal",
+        &["reason"]
+    )
+    .expect("Failed to create stoa_decision_journal_skipped_total metric")
 });
 
 // === Session Metrics ===
@@ -1799,6 +1863,7 @@ pub fn init_all_metrics() {
     Lazy::force(&AUDIT_SPOOL_DEPTH);
     Lazy::force(&AUDIT_SPOOL_OLDEST_AGE_SECONDS);
     Lazy::force(&AUDIT_GAPS_TOTAL);
+    Lazy::force(&DECISION_JOURNAL_SKIPPED_TOTAL);
     Lazy::force(&MCP_WS_IGNORED_IDENTITY_HEADERS_TOTAL);
     Lazy::force(&MCP_WS_CONNECTIONS_ACTIVE);
     Lazy::force(&WS_PROXY_CONNECTIONS_ACTIVE);

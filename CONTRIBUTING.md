@@ -397,7 +397,7 @@ This adds a `Signed-off-by: Your Name <email>` line to your commit. See [CLA.md]
 
 #### The DCO check and merge commits
 
-No pull request check verifies the `Signed-off-by:` trailer today. A `DCO Check` GitHub Actions workflow enforced it from January to March 2026. It was removed on 2026-03-05 (#1467). The required `Verify Signed Commits` check verifies commit signatures (GPG or SSH) only. Sign-off remains mandatory and maintainers verify it during review.
+The required `Verify Signed Commits` check covers both the signature (GPG or SSH, verified by GitHub) and the `Signed-off-by: Name <email>` trailer of every commit in your pull request. It fails if either is missing, on the pull request and again in the merge queue. Merge commits need a verified signature but no sign-off. Bots follow the same rules: their commits are signed by GitHub and carry their own sign-off.
 
 We merge pull requests into `main` with a merge commit. Your original commits and their `Signed-off-by:` trailers remain unchanged in the project history.
 

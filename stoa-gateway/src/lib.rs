@@ -132,11 +132,25 @@ pub fn build_router(state: AppState) -> Router {
     let mtls_extraction_layer = if mtls_enabled {
         let mtls_config_s1 = state.config.mtls.clone();
         let mtls_stats_s1 = state.mtls_stats.clone();
-        Some(axum::middleware::from_fn(move |request, next| {
-            let config = mtls_config_s1.clone();
-            let stats = mtls_stats_s1.clone();
-            auth::mtls::mtls_extraction_middleware(config, stats, request, next)
-        }))
+        let journal_state = state.clone();
+        Some(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next| {
+                let config = mtls_config_s1.clone();
+                let stats = mtls_stats_s1.clone();
+                let state = journal_state.clone();
+                async move {
+                    let (method, uri) = (request.method().clone(), request.uri().clone());
+                    match auth::mtls::mtls_extraction_middleware(config, stats, request, next).await
+                    {
+                        Ok(response) => response,
+                        Err(error) => {
+                            let response = axum::response::IntoResponse::into_response(error);
+                            mcp::refusals::certificate(&state, &method, uri.path(), response).await
+                        }
+                    }
+                }
+            },
+        ))
     } else {
         None
     };
@@ -1168,6 +1182,9 @@ async fn prometheus_metrics(axum::extract::State(state): axum::extract::State<Ap
     state.circuit_breakers.sync_all();
     let encoder = prometheus::TextEncoder::new();
     let mut metric_families = prometheus::gather();
+    if let Some(sync) = &state.subscription_sync {
+        metric_families.extend(sync.metrics.collect(sync.registry.observation()));
+    }
     // Export independently of the optional policy families, including in standalone mode.
     let configured = IntGauge::new(
         "stoa_tool_permission_service_configured",

@@ -16,28 +16,51 @@ async fn regression_cab3313_unconditional_replacement_and_delete_are_inert() {
     assert_eq!(status, StatusCode::CREATED);
     let saved = std::fs::read(&path).unwrap();
     let before = state.contract_registry.get(KEY).unwrap();
-    for (req, body) in [(post, Some(contract_version("2.0.0"))), (delete, None)] {
-        assert_eq!(
-            send(&app, req, body, None).await,
-            (StatusCode::PRECONDITION_REQUIRED, None)
-        );
-        assert_eq!(
-            state.contract_registry.get(KEY).unwrap().version,
-            before.version
-        );
-        assert_eq!(send(&app, ("GET", KEY), None, None).await.1, tag);
-        assert_eq!(state.route_registry.count(), 1);
-        assert_eq!(state.tool_registry.count(), 1);
-        assert_eq!(std::fs::read(&path).unwrap(), saved);
+    for (condition, expected) in [
+        (None, StatusCode::PRECONDITION_REQUIRED),
+        (
+            Some(("if-none-match", "\"different\"")),
+            StatusCode::PRECONDITION_REQUIRED,
+        ),
+        (
+            Some(("if-none-match", tag.as_deref().unwrap())),
+            StatusCode::PRECONDITION_REQUIRED,
+        ),
+        (
+            Some(("if-none-match", "*")),
+            StatusCode::PRECONDITION_FAILED,
+        ),
+    ] {
+        for (req, body) in [(post, Some(contract_version("2.0.0"))), (delete, None)] {
+            assert_eq!(
+                send(&app, req, body, condition).await,
+                (expected, None),
+                "{req:?} {condition:?}"
+            );
+            assert_eq!(
+                state.contract_registry.get(KEY).unwrap().version,
+                before.version
+            );
+            assert_eq!(send(&app, ("GET", KEY), None, None).await.1, tag);
+            assert_eq!(state.route_registry.count(), 1);
+            assert_eq!(state.tool_registry.count(), 1);
+            assert_eq!(std::fs::read(&path).unwrap(), saved);
+        }
     }
-    let condition = Some(("if-none-match", "\"different\""));
+    let condition = Some(("if-match", tag.as_deref().unwrap()));
+    let (status, next) = send(&app, post, Some(contract_version("2.0.0")), condition).await;
+    assert_eq!(status, 200);
     assert_eq!(
-        send(&app, post, Some(contract_version("2.0.0")), condition)
-            .await
-            .0,
+        send(
+            &app,
+            delete,
+            None,
+            Some(("if-match", next.as_deref().unwrap()))
+        )
+        .await
+        .0,
         200
     );
-    assert_eq!(send(&app, delete, None, condition).await.0, 200);
 }
 #[tokio::test]
 async fn regression_cab3313_quarantine_requires_a_condition() {
@@ -90,6 +113,18 @@ async fn regression_cab3313_transition_retains_explicit_conditions() {
             .await
             .0,
         200
+    );
+    let condition = Some(("if-none-match", "\"different\""));
+    assert_eq!(
+        send(&app, post, Some(sample_contract_json()), condition)
+            .await
+            .0,
+        200
+    );
+    assert_eq!(send(&app, ("DELETE", KEY), None, condition).await.0, 200);
+    assert_eq!(
+        send(&app, post, Some(sample_contract_json()), None).await.0,
+        201
     );
     assert_eq!(send(&app, ("DELETE", KEY), None, None).await.0, 200);
 }

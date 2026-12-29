@@ -318,7 +318,11 @@ async fn regression_stale_contract_writes_are_refused_without_side_effects() {
     ] {
         let body = (request == post).then(|| contract_version("2.0.0"));
         let refused = send(&app, request, body, Some(condition)).await;
-        let expected = (StatusCode::PRECONDITION_FAILED, None);
+        let expected = if condition == ("if-none-match", weak.as_str()) {
+            (StatusCode::PRECONDITION_REQUIRED, None)
+        } else {
+            (StatusCode::PRECONDITION_FAILED, None)
+        };
         assert_eq!(refused, expected, "{request:?} {condition:?}");
         let served = state.contract_registry.get(KEY).unwrap();
         assert_eq!(served.version, "1.0.0");

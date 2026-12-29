@@ -268,8 +268,11 @@ but a restart can only recover the last saved copy within its original grace per
 
 ### Contract write preconditions
 
-`STOA_CONTRACT_REQUIRE_PRECONDITION` defaults to true. A replacement or deletion without
-`If-Match` or `If-None-Match` returns 428. Read the current ETag and send it with
-`If-Match`. Use `If-None-Match: *` for creation or to target an unserved quarantined
-entry. Setting the flag to false temporarily accepts unconditional writes, which can
-overwrite concurrent changes. Explicit conditions still apply and can return 412.
+`STOA_CONTRACT_REQUIRE_PRECONDITION` defaults to true. To replace or delete a
+served contract, read its ETag and send it in `If-Match`. Without `If-Match`,
+the gateway returns 428 even with a different tag in `If-None-Match`.
+The create-only condition `If-None-Match: *` still returns 412 if the contract
+is served. Creation remains allowed. Use `If-None-Match: *` for creation or to
+target an unserved quarantined entry. Setting the flag to false temporarily
+accepts unconditional writes, which can overwrite concurrent changes. Explicit
+conditions still apply and can return 412.

@@ -107,9 +107,26 @@ fn refuse_stale_write(
     current: Option<&str>,
     required: bool,
 ) -> Option<Response> {
-    if required && !headers.contains_key(IF_MATCH) && !headers.contains_key(IF_NONE_MATCH) {
-        let body = serde_json::json!({"status":"error","message":"Supply If-Match or If-None-Match before replacing or deleting a contract"});
-        return Some((StatusCode::PRECONDITION_REQUIRED, Json(body)).into_response());
+    if required && !headers.contains_key(IF_MATCH) {
+        // On a served contract only the create-only wildcard keeps its 412.
+        // Quarantined entries have no ETag and still accept If-None-Match.
+        let missing = if current.is_some() {
+            !headers
+                .get_all(IF_NONE_MATCH)
+                .iter()
+                .any(|v| v.as_bytes().trim_ascii() == b"*")
+        } else {
+            !headers.contains_key(IF_NONE_MATCH)
+        };
+        if missing {
+            let message = if current.is_some() {
+                "Supply If-Match before replacing or deleting a served contract"
+            } else {
+                "Supply If-Match or If-None-Match before changing a quarantined contract"
+            };
+            let body = serde_json::json!({"status":"error","message":message});
+            return Some((StatusCode::PRECONDITION_REQUIRED, Json(body)).into_response());
+        }
     }
     let changed = headers.contains_key(IF_MATCH) && !lists_etag(headers, IF_MATCH, current);
     if !changed && !lists_etag(headers, IF_NONE_MATCH, current) {

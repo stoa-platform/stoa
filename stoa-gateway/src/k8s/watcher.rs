@@ -19,7 +19,10 @@ use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
 use tracing::{debug, error, info, warn};
 
-use super::crds::{GuardrailPolicy, Skill, Tool, ToolAnnotationsCrd, ToolSet, ToolSetSpec};
+use super::crds::{
+    GuardrailPolicy, Skill, Tool, ToolAnnotationsCrd, ToolSet, ToolSetSpec, UpstreamAuth,
+    UpstreamConfig,
+};
 use crate::events::notifications::format_tools_list_changed;
 use crate::federation::upstream::{
     TransportType, UpstreamError, UpstreamMcpClient, UpstreamMcpConfig,
@@ -61,15 +64,35 @@ const MAX_TOOLSET_ATTEMPTS: usize = 16;
 /// Longest one attempt may hold its slot, whatever the timeout of the ToolSet is.
 const TOOLSET_ATTEMPT_LIMIT: Duration = Duration::from_secs(120);
 
-/// Why an attempt to sync a ToolSet failed.
+/// Why an attempt to sync a ToolSet failed. Kept while waiting to retry, so texts
+/// are shortened with `brief`.
 #[derive(Debug, thiserror::Error)]
 enum ToolSetError {
     #[error("auth secret unavailable: {0}")]
     Secret(String),
     #[error("attempt took more than {} seconds", TOOLSET_ATTEMPT_LIMIT.as_secs())]
     TimedOut,
-    #[error(transparent)]
-    Upstream(#[from] UpstreamError),
+    #[error("HTTP error: {0}")]
+    Http(u16),
+    #[error("{0}")]
+    Upstream(String),
+}
+
+impl From<UpstreamError> for ToolSetError {
+    fn from(error: UpstreamError) -> Self {
+        match error {
+            UpstreamError::HttpError(status) => Self::Http(status),
+            error => Self::Upstream(brief(&error.to_string())),
+        }
+    }
+}
+
+/// Characters kept from an error text, which may quote a whole upstream answer.
+const MAX_ERROR_CHARS: usize = 256;
+
+/// Copy of the start of `text`; the copy does not keep the original allocation.
+fn brief(text: &str) -> String {
+    text.chars().take(MAX_ERROR_CHARS).collect()
 }
 
 /// Backoff between attempts to reach a ToolSet upstream: 1 s doubling to 60 s,
@@ -87,7 +110,7 @@ fn toolset_retry() -> RetryConfig {
 /// 401 can be cured by the referenced Secret, which every attempt reads again;
 /// proxies answer 403 or 404 while the upstream is being deployed.
 fn is_retryable(error: &ToolSetError, has_auth: bool) -> bool {
-    let ToolSetError::Upstream(UpstreamError::HttpError(status)) = error else {
+    let ToolSetError::Http(status) = error else {
         return true;
     };
     match status {
@@ -104,6 +127,44 @@ fn check_upstream_url(url: &str) -> Result<(), String> {
         "http" | "https" => Ok(()),
         _ => Err("scheme must be http or https".into()),
     }
+}
+
+/// Name and key of the Secret holding the credential.
+fn secret_ref(auth: &UpstreamAuth) -> (&str, &str) {
+    let key = auth.secret_key.as_deref().unwrap_or("token");
+    (&auth.secret_ref, key)
+}
+
+/// Whether a Secret with this name and key can exist: Kubernetes only accepts a DNS
+/// subdomain as name, and letters, digits, `-`, `_` and `.` in keys.
+fn check_secret_ref(name: &str, key: &str) -> Result<(), String> {
+    let alphanumeric = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let valid_label = |label: &str| {
+        let bytes = label.as_bytes();
+        bytes.first().is_some_and(|c| alphanumeric(*c))
+            && bytes.last().is_some_and(|c| alphanumeric(*c))
+            && bytes.iter().all(|c| alphanumeric(*c) || *c == b'-')
+    };
+    if name.len() > 253 || !name.split('.').all(valid_label) {
+        return Err("auth.secretRef is not a valid Secret name".into());
+    }
+    let valid_key_char = |c: u8| c.is_ascii_alphanumeric() || b"-_.".contains(&c);
+    if key.is_empty() || !key.bytes().all(valid_key_char) {
+        return Err("auth.secretKey is not a valid Secret key".into());
+    }
+    Ok(())
+}
+
+/// Find the mistakes that only a ToolSet update can fix.
+fn check_upstream(upstream: &UpstreamConfig) -> Result<(), String> {
+    check_upstream_url(&upstream.url)?;
+    if upstream.timeout_seconds == Some(0) {
+        return Err("timeoutSeconds must be at least 1".into());
+    }
+    upstream.auth.as_ref().map_or(Ok(()), |auth| {
+        let (name, key) = secret_ref(auth);
+        check_secret_ref(name, key)
+    })
 }
 
 /// None when the object has no usable namespace.
@@ -513,12 +574,12 @@ impl CrdWatcher {
     /// Connect to the upstream, retrying transient failures, then register its tools.
     async fn sync_toolset(self, key: ToolSetKey, revision: u64, spec: ToolSetSpec) {
         let (namespace, name) = &key;
-        if let Err(reason) = check_upstream_url(&spec.upstream.url) {
+        if let Err(reason) = check_upstream(&spec.upstream) {
             error!(
                 toolset = %name,
                 tenant = %namespace,
                 %reason,
-                "Invalid ToolSet upstream URL; not retried until the ToolSet is updated"
+                "Invalid ToolSet upstream; not retried until the ToolSet is updated"
             );
             return;
         }
@@ -555,9 +616,9 @@ impl CrdWatcher {
             // accepts anonymous requests may answer them with another tool list.
             let auth_token = match &spec.upstream.auth {
                 Some(auth) => {
-                    let key = auth.secret_key.as_deref().unwrap_or("token");
-                    let token = self.read_secret(namespace, &auth.secret_ref, key).await;
-                    Some(token.map_err(ToolSetError::Secret)?)
+                    let (name, key) = secret_ref(auth);
+                    let token = self.read_secret(namespace, name, key).await;
+                    Some(token.map_err(|error| ToolSetError::Secret(brief(&error)))?)
                 }
                 None => None,
             };
@@ -1287,6 +1348,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_invalid_toolset_settings_are_not_retried() {
+        let watcher = retrying_watcher();
+        let server = flaky_upstream(503, 0).await;
+        let mut crd = toolset(&server.uri(), "ext_");
+        for (name, key) in [
+            ("", "token"),
+            ("Upstream", "token"),
+            ("upstream token", "token"),
+            ("tokens/upstream", "token"),
+            ("upstream..token", "token"),
+            ("upstream-token", ""),
+        ] {
+            let mut auth = auth(name);
+            auth.secret_key = Some(key.into());
+            crd.spec.upstream.auth = Some(auth);
+            watcher.handle_toolset_apply(&crd);
+            finished(&toolset_task(&watcher)).await;
+        }
+        crd.spec.upstream.auth = None;
+        crd.spec.upstream.timeout_seconds = Some(0);
+        watcher.handle_toolset_apply(&crd);
+        finished(&toolset_task(&watcher)).await;
+        assert_eq!(requests(&server).await, 0);
+        assert_eq!(check_secret_ref("upstream-token.v1", "API_key.txt"), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn regression_toolset_errors_kept_between_attempts_are_bounded() {
+        use serde_json::json;
+        use wiremock::{matchers::body_partial_json, Mock, MockServer, ResponseTemplate};
+
+        let text = "é".repeat(100_000);
+        let refused = json!({"error": {"code": -32000, "message": text}});
+        let forbidden = json!({
+            "kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure",
+            "message": text, "reason": "Forbidden", "code": 403
+        });
+        let watcher = watcher_with(move |_| {
+            let body = forbidden.to_string().into_bytes().into();
+            let response = axum::http::Response::builder().status(403).body(body);
+            std::future::ready(Ok(response.unwrap()))
+        });
+        let answer = |rpc: &str, body: &serde_json::Value| {
+            Mock::given(body_partial_json(json!({ "method": rpc })))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        };
+        let initialize = MockServer::start().await;
+        answer("initialize", &refused).mount(&initialize).await;
+        let list = MockServer::start().await;
+        answer("initialize", &json!({"result": {}}))
+            .mount(&list)
+            .await;
+        answer("tools/list", &refused).mount(&list).await;
+
+        let mut secret = toolset(&initialize.uri(), "ext_");
+        secret.spec.upstream.auth = Some(auth("upstream-token"));
+        for (crd, start) in [
+            (toolset(&initialize.uri(), "ext_"), "Initialize failed"),
+            (toolset(&list.uri(), "ext_"), "tools/list failed"),
+            (secret, "Failed to get secret"),
+        ] {
+            let result = watcher.discover_upstream("tenant-b", &crd.spec).await;
+            let Err(ToolSetError::Upstream(kept) | ToolSetError::Secret(kept)) = result else {
+                panic!("{start}: expected an error with a text");
+            };
+            assert!(kept.starts_with(start), "{kept}");
+            assert_eq!(kept.chars().count(), MAX_ERROR_CHARS);
+            // The original allocation is not kept either.
+            assert!(kept.capacity() <= MAX_ERROR_CHARS * 8);
+        }
+    }
+
+    #[tokio::test]
     async fn regression_toolset_never_connects_without_its_configured_secret() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1425,7 +1559,7 @@ mod tests {
         assert_eq!(paths.lock().len(), MAX_TOOLSET_ATTEMPTS + 1);
     }
 
-    fn auth(secret: &str) -> super::super::crds::UpstreamAuth {
+    fn auth(secret: &str) -> UpstreamAuth {
         let auth = serde_json::json!({"type": "bearer", "secretRef": secret});
         serde_json::from_value(auth).unwrap()
     }

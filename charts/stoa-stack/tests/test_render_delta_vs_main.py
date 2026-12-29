@@ -29,6 +29,13 @@ Expected delta, and nothing else:
 - ``stoa-stack`` does not exist on main. Its default render equals
   ``-f values.yaml``, and the shared environment label is ``dev``.
 
+Delta checked in the rendered text and removed before hashing, so the digests do
+not include it:
+
+- ``stoa-platform`` + ``values-dev.yaml``, ``values-staging.yaml`` and
+  ``values-prod.yaml``: the ``stoa-gateway-crd-watcher`` ClusterRole lets the gateway
+  list and watch ``guardrailpolicies``. The default values do not render this role.
+
 Run: python3 -B -m unittest discover -s charts/stoa-stack/tests -p test_render_delta_vs_main.py -v
 """
 
@@ -77,6 +84,23 @@ SCENARIOS = (
     ("stoa-observability--values-dev", "stoa-observability", "values-dev.yaml", None),
     ("stoa-observability--values-prod", "stoa-observability", "values-prod.yaml", None),
 )
+
+# Rule added to the stoa-gateway-crd-watcher ClusterRole, and the scenarios that render it.
+GUARDRAIL_POLICY_RULE = """\
+  # The watcher only lists and watches; policies are read in every tenant namespace.
+  - apiGroups:
+      - gostoa.dev
+    resources:
+      - guardrailpolicies
+    verbs:
+      - list
+      - watch
+"""
+GUARDRAIL_POLICY_SCENARIOS = {
+    "stoa-platform--values-dev",
+    "stoa-platform--values-staging",
+    "stoa-platform--values-prod",
+}
 
 
 def helm(*arguments):
@@ -128,6 +152,12 @@ class CombinedRenderDeltaTest(unittest.TestCase):
                     # Main keeps the chart default "dev" on this ServiceMonitor.
                     # Staging and prod overlays now follow global.environment.
                     comparable = CONTROL_PLANE_ENVIRONMENT.sub(r"\1dev", rendered, count=1)
+                self.assertEqual(
+                    comparable.count(GUARDRAIL_POLICY_RULE),
+                    int(scenario in GUARDRAIL_POLICY_SCENARIOS),
+                    f"{scenario}: unexpected number of guardrailpolicies rules",
+                )
+                comparable = comparable.replace(GUARDRAIL_POLICY_RULE, "")
                 self.assertEqual(
                     digest(comparable),
                     EXPECTED_SHA256[scenario],

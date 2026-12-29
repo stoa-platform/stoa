@@ -140,8 +140,9 @@ its own `prefix`.
 Secret.** `upstream.auth.secretRef` names a Secret in the namespace of the
 `ToolSet`, with the credential under the key `token`. While the gateway cannot
 read it, it does not connect to the upstream: it logs a warning, registers no tool
-and tries again. This chart does not grant access to Secrets, so allow each one in
-the tenant namespace:
+and tries again. If `secretRef` is empty or not a valid Secret name, it logs an error
+and does not try again until the `ToolSet` is updated. This chart does not grant
+access to Secrets, so allow each one in the tenant namespace:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1

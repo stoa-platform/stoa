@@ -1075,7 +1075,7 @@ mod tests {
 
         config.federation_enabled = true;
         config.federation_upstreams = serde_json::from_value(serde_json::json!([{
-            "url": "https://user:url-marker@upstream.test/mcp", "auth_token": "token-marker"
+            "url": "https://user:url-marker@upstream.test/mcp", "auth_token": "REPLACE_ME"
         }]))
         .unwrap();
         config.validate().expect("existing deployments still start");
@@ -1084,7 +1084,9 @@ mod tests {
         for expected in ["WARN", "not applied", "ToolSet", "upstream_count=1"] {
             assert!(logs.contains(expected), "missing {expected}: {logs}");
         }
-        assert!(!logs.contains("marker") && !logs.contains("upstream.test"));
+        for hidden in ["url-marker", "REPLACE_ME", "upstream.test"] {
+            assert!(!logs.contains(hidden), "unexpected {hidden}: {logs}");
+        }
     }
 
     #[test]

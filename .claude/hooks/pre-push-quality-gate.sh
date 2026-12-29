@@ -25,10 +25,8 @@ if [[ "$COMMAND" =~ ^[[:space:]]*DISABLE_COUNCIL_GATE=1[[:space:]]+ ]]; then
   COMMAND=${COMMAND#*DISABLE_COUNCIL_GATE=1}
 fi
 
-# Only trigger on git push commands (not force push — that's already blocked)
-if ! echo "$COMMAND" | grep -qE '^\s*git\s+push\b'; then
-  exit 0
-fi
+# Cheap filter for most commands; pre_push_target.py decides if this really is a push.
+[[ "$COMMAND" == *git*push* || "$COMMAND" == *push*git* ]] || exit 0
 
 # Skip if env flag set (for re-push after fix)
 if echo "$COMMAND" | grep -q "SKIP_QUALITY_GATE"; then
@@ -41,7 +39,13 @@ INSTANCE_COUNT=$(pgrep -fc "claude" 2>/dev/null || echo 0)
 [ "$INSTANCE_COUNT" -gt "$MAX_INSTANCES" ] && exit 0
 
 # --- Detect changed components vs main ---
-REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
+# $PWD can be the main checkout while the session works in a linked worktree: do not use it.
+SESSION_DIR=$(echo "$INPUT" | jq -r '.cwd // empty')
+if ! REPO_ROOT=$(python3 -I -B "$(dirname "$0")/pre_push_target.py" "$SESSION_DIR" <<< "$COMMAND"); then
+  echo "🚫 Push BLOCKED — run it alone, from the checkout to push:" >&2
+  echo "  git -C /absolute/path/to/checkout push -u origin HEAD" >&2
+  exit 2
+fi
 [ -z "$REPO_ROOT" ] && exit 0
 cd "$REPO_ROOT"
 

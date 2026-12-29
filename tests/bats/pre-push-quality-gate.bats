@@ -8,7 +8,7 @@ setup() {
   export COUNCIL_MIN_DIFF_LINES=1
   export PATH="$PWD/bin:$PATH"
   mkdir bin scripts
-  git init -q
+  git init -q -b topic
   git config user.name Tester
   git config user.email tester
   git config commit.gpgsign false
@@ -31,7 +31,7 @@ REVIEW
 
 push_gate() {
   bash "$hook" >stdout 2>stderr <<INPUT
-{"tool_name":"Bash","tool_input":{"command":"${1:-}git push -u origin topic"}}
+{"tool_name":"Bash","cwd":"$PWD","tool_input":{"command":"${1:-}git push -u origin topic"}}
 INPUT
 }
 

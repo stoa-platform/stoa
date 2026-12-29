@@ -20,6 +20,8 @@ The pre-push hook (`pre-push-quality-gate.sh`) runs **automatically on `git push
 | E2E | axe-core (10 Console pages) | ~10s |
 | Docs-only | skip | 0s |
 
+The hook checks the checkout that the command pushes (`cd`, `git -C`, linked worktrees). It blocks when it cannot tell which commit is sent, for example `git commit ... && git push`: run the push alone, as `git -C /absolute/path push -u origin HEAD`.
+
 Kill switch: `DISABLE_PRE_PUSH_GATE=1`. Emergency bypass: `SKIP_QUALITY_GATE=1` in push command.
 
 ## Full Deployment Lifecycle (Gate 2 — CI)

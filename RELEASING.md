@@ -45,8 +45,9 @@ requests are never released individually.
    git push origin vX.Y.0
    ```
 
-3. The `v*` tag triggers the Release workflow, which creates the GitHub
-   Release, and the Docker publish workflow, which builds, signs and pushes
+3. The `v*` tag triggers the Release workflow. It stops before creating the
+   GitHub Release if the tag is lightweight, unsigned or not verified by
+   GitHub, then creates the release with its SBOM. The tag also triggers the Docker publish workflow, which builds, signs and pushes
    the images for every service.
 4. Replace the generated release notes with the new CHANGELOG section, copied
    verbatim into a file:
@@ -54,6 +55,45 @@ requests are never released individually.
    ```bash
    gh release edit vX.Y.0 --notes-file release-notes.md
    ```
+
+### Signed tags
+
+Every release tag must be annotated and signed. The workflows check this before
+they create a release and never move an existing tag.
+
+| Tag | Signed by | Verified with |
+|-----|-----------|---------------|
+| `vX.Y.Z` | A maintainer, with `git tag -s` | GitHub signature verification |
+| `<component>-vX.Y.Z` | `release-please.yml`, keyless | gitsign |
+| `helm-vX.Y.Z` | `helm-release.yml`, keyless | gitsign |
+
+Keyless signatures use [gitsign](https://github.com/sigstore/gitsign) with the
+GitHub OIDC identity of the workflow, the same trust model as the image
+signatures. They prove which workflow signed the tag, not that a person approved
+it. GitHub does not trust the Sigstore root for Git objects and shows these tags
+as **Unverified**. Verify them with gitsign:
+
+```bash
+git fetch origin tag stoa-gateway-vX.Y.Z
+gitsign verify-tag \
+  --certificate-identity="https://github.com/stoa-platform/stoa/.github/workflows/release-please.yml@refs/heads/main" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  stoa-gateway-vX.Y.Z
+```
+
+A maintainer can sign a component tag instead, for example if Sigstore is
+unavailable. Push it on the merge commit of the release pull request before the
+`create-releases` job runs, or after that job failed without creating the tag:
+
+```bash
+git tag -s stoa-gateway-vX.Y.Z -m "stoa-gateway-vX.Y.Z" <merge-commit>
+git push origin stoa-gateway-vX.Y.Z
+gh run rerun <release-please-run-id> --failed
+```
+
+The workflow accepts that tag only if GitHub verifies its signature. Component
+tags created before this check was introduced can be lightweight. They are left
+unchanged.
 
 ### Out-of-band patch
 
@@ -67,8 +107,21 @@ Each release produces:
 | Artifact | Location |
 |----------|----------|
 | Docker images | `ghcr.io/stoa-platform/*:vX.Y.Z` |
-| SBOM | Attached to Docker images (SPDX) |
+| SBOM | Attached to the GitHub Release and to Docker images (SPDX) |
 | Signatures | Cosign keyless (GitHub OIDC) |
+
+SBOM files attached to the GitHub Release:
+
+| File | Releases | Content |
+|------|----------|---------|
+| `<tag>.source.spdx.json` | Components and `v*` | Dependencies locked in the sources, including development dependencies |
+| `<tag>.image-amd64.spdx.json`, `<tag>.image-arm64.spdx.json` | Components with an image | Packages found in each platform image |
+| `<tag>.image-index.spdx.json` | Components with an image | Links the platform SBOMs to the published image index |
+| `<tag>.spdx.json` | `helm-v*` | Chart archive and the images it deploys with default values |
+
+Component SBOMs are attached while the release is still a draft. A missing or
+invalid SBOM fails the release workflow, so publish a draft only after its
+Release Please run has succeeded.
 
 ## Verifying Releases
 
@@ -101,6 +154,7 @@ cosign verify-attestation \
 
 - [ ] All tests passing on `main`
 - [ ] `Unreleased` moved to the new version section in CHANGELOG.md, `version.txt` updated
+- [ ] Release tag signed, SBOM attached to the GitHub Release
 - [ ] Documentation updated
 - [ ] Breaking changes documented
 - [ ] Migration guide (if needed)

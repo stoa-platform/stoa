@@ -1,6 +1,6 @@
 # Helm Chart Release — creates GitHub Release when Chart.yaml version changes
 # Triggers on push to main with changes in charts/ directory.
-# Creates a git tag helm-vX.Y.Z and attaches the helm package tarball.
+# Creates a signed git tag helm-vX.Y.Z and attaches the helm package tarball and its SBOM.
 
 name: Helm Chart Release
 
@@ -11,12 +11,15 @@ on:
       - "charts/stoa-platform/Chart.yaml"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write  # tag, GitHub release and assets
+      id-token: write  # keyless signature of the tag
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -32,30 +35,36 @@ jobs:
           echo "tag=helm-v${VERSION}" >> "$GITHUB_OUTPUT"
           echo "Chart version: $VERSION, App version: $APP_VERSION"
 
-      - name: Check if tag exists
-        id: check_tag
+      - name: Check if the release exists
+        id: check_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          TAG="${{ steps.version.outputs.tag }}"
-          if git tag -l "$TAG" | grep -q "$TAG"; then
+          set -euo pipefail
+          # Look at the release, not only the tag: a run that failed after pushing
+          # the tag must be able to finish on retry.
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -qxF -- "$TAG" <<< "$tags"; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "Tag $TAG already exists, skipping release"
+            echo "Release $TAG already exists, skipping"
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "Tag $TAG does not exist, will create release"
+            echo "Release $TAG does not exist, will create it"
           fi
 
       - name: Install Helm
-        if: steps.check_tag.outputs.exists == 'false'
+        if: steps.check_release.outputs.exists == 'false'
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.14.0
 
       - name: Lint chart
-        if: steps.check_tag.outputs.exists == 'false'
+        if: steps.check_release.outputs.exists == 'false'
         run: helm lint charts/stoa-platform
 
       - name: Package chart
-        if: steps.check_tag.outputs.exists == 'false'
+        if: steps.check_release.outputs.exists == 'false'
         run: |
           python3 -B scripts/ci/release_legal.py --dest charts/stoa-platform
           helm package charts/stoa-platform --destination /tmp/helm-release/
@@ -65,8 +74,23 @@ jobs:
           echo "Package contents:"
           ls -la /tmp/helm-release/
 
+      - name: Generate the chart SBOM
+        if: steps.check_release.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          archive="/tmp/helm-release/stoa-platform-$VERSION.tgz"
+          helm template stoa-platform "$archive" \
+            | python3 -B scripts/ci/release_sbom.py chart "$archive" "$VERSION" \
+            > "/tmp/helm-release/helm-v$VERSION.spdx.json"
+
+      - name: Install gitsign
+        if: steps.check_release.outputs.exists == 'false'
+        run: ./scripts/ci/install-gitsign.sh
+
       - name: Create tag and release
-        if: steps.check_tag.outputs.exists == 'false'
+        if: steps.check_release.outputs.exists == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -75,10 +99,14 @@ jobs:
           APP_VERSION="${{ steps.version.outputs.app_version }}"
           TARBALL=$(ls /tmp/helm-release/stoa-platform-*.tgz)
 
-          git tag "$TAG"
-          git push origin "$TAG"
+          # Never move an existing tag. Accept it only if it is signed at this commit.
+          remote=$(git ls-remote --tags origin "refs/tags/$TAG")
+          if [ -z "$remote" ]; then
+            python3 -B scripts/ci/release_tag.py sign "$TAG" "$GITHUB_SHA"
+          fi
+          python3 -B scripts/ci/release_tag.py verify "$TAG" "$GITHUB_SHA"
 
-          gh release create "$TAG" "$TARBALL" \
+          gh release create "$TAG" "$TARBALL" "/tmp/helm-release/$TAG.spdx.json" --verify-tag \
             --title "Helm Chart $VERSION" \
             --notes "## stoa-platform Helm Chart v${VERSION}
 

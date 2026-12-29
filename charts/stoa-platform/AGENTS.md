@@ -58,8 +58,8 @@ helm upgrade --install stoa-platform ./charts/stoa-platform -n stoa-system --cre
 ## Release Workflow
 - **Workflow**: [Helm release](../../.github/workflows/helm-release.yml)
 - **Trigger**: Push to main changing `charts/stoa-platform/Chart.yaml`
-- **Creates**: Git tag `helm-vX.Y.Z` + GitHub Release with packaged `.tgz`
-- **Idempotent**: Skips if tag already exists
+- **Creates**: Signed Git tag `helm-vX.Y.Z` + GitHub Release with packaged `.tgz` and its SPDX SBOM
+- **Idempotent**: Skips if the release already exists
 
 ## Dependencies
 - **Depends on**: Container images (control-plane-api and stoa-gateway)

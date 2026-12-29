@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Validate and name the SPDX SBOMs attached to GitHub releases.
+
+release_sbom.py check FILE NAME VERSION   validate a Syft source SBOM
+release_sbom.py chart ARCHIVE VERSION     describe a Helm chart archive; reads
+                                          the rendered manifests on stdin
+"""
+
+import hashlib
+import json
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+IMAGE = re.compile(r"^\s*(?:-\s+)?image:\s*[\"']?([^\s\"']+)[\"']?\s*$", re.M)
+PINNED = re.compile(r"([a-z0-9][a-z0-9./_-]*)(?::[\w.-]+)?@sha256:([0-9a-f]{64})", re.ASCII)
+UNKNOWN = dict.fromkeys(("downloadLocation", "copyrightText", "licenseConcluded", "licenseDeclared"), "NOASSERTION")
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(f"::error::{message}")
+
+
+def described(raw, label):
+    """Return the document and the packages it describes."""
+    document = json.loads(raw)
+    require(str(document.get("spdxVersion", "")).startswith("SPDX-2."), f"{label} is not an SPDX document")
+    roots = {r["relatedSpdxElement"] for r in document["relationships"]
+             if r["spdxElementId"] == "SPDXRef-DOCUMENT" and r["relationshipType"] == "DESCRIBES"}
+    packages = [p for p in document["packages"] if p["SPDXID"] in roots]
+    require(len(packages) == 1, f"{label} does not describe exactly one object")
+    return document, packages[0]
+
+
+def source_sbom(raw, name, version):
+    """Check a Syft scan of the released sources, including its locked dependencies."""
+    document, root = described(raw, f"Source SBOM of {name}")
+    require((root["name"], root.get("versionInfo")) == (name, version), f"Source SBOM does not describe {name} {version}")
+    require(len(document["packages"]) > 1, f"Source SBOM of {name} lists no dependency")
+    return raw
+
+
+def image_sboms(archive, proof, name):
+    """Read the SBOMs that were attested with the published image, bound by digest."""
+    result = {}
+    digests = {**proof["children"], "index": proof["ref"].split("@")[1]}
+    for kind, digest in digests.items():
+        member = f"evidence/{kind}.spdx.json"
+        require(archive.namelist().count(member) == 1, f"Missing {kind} image SBOM for {name}")
+        raw = archive.read(member)
+        document, root = described(raw, f"{kind} image SBOM of {name}")
+        checksums = [c["checksumValue"] for c in root.get("checksums", []) if c["algorithm"] == "SHA256"]
+        require(checksums == [digest.removeprefix("sha256:")], f"{kind} image SBOM of {name} describes another image")
+        result[f"image-{kind}"] = raw
+    linked = {r["externalDocumentId"]: r["checksum"]["checksumValue"] for r in document["externalDocumentRefs"]}
+    require(linked == {f"DocumentRef-{arch}": hashlib.sha256(result[f"image-{arch}"]).hexdigest()
+                       for arch in proof["children"]}, f"Index SBOM of {name} does not match its platform SBOMs")
+    return result
+
+
+def chart_sbom(archive, version, manifests):
+    """Describe the chart archive and the images it deploys with default values."""
+    digest = hashlib.sha256(archive).hexdigest()
+    images = sorted(set(IMAGE.findall(manifests)))
+    require(images, "The chart renders no image")
+    packages = [{"SPDXID": "SPDXRef-Chart", "name": "stoa-platform", "versionInfo": version, "filesAnalyzed": False,
+                 "checksums": [{"algorithm": "SHA256", "checksumValue": digest}], **UNKNOWN,
+                 "licenseDeclared": "Apache-2.0"}]
+    relationships = [{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES",
+                      "relatedSpdxElement": "SPDXRef-Chart"}]
+    for number, image in enumerate(images, 1):
+        match = PINNED.fullmatch(image)
+        require(match, f"Image {image} is not pinned by digest")
+        repository, sha = match.groups()
+        packages.append({
+            "SPDXID": f"SPDXRef-Image-{number}", "name": repository, "versionInfo": f"sha256:{sha}",
+            "filesAnalyzed": False, "primaryPackagePurpose": "CONTAINER", **UNKNOWN,
+            "checksums": [{"algorithm": "SHA256", "checksumValue": sha}],
+            "externalRefs": [{
+                "referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl",
+                "referenceLocator": f"pkg:oci/{repository.split('/')[-1]}@sha256%3A{sha}?repository_url={repository}",
+            }],
+        })
+        relationships.append({"spdxElementId": "SPDXRef-Chart", "relationshipType": "DEPENDS_ON",
+                              "relatedSpdxElement": f"SPDXRef-Image-{number}"})
+    return {
+        "spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT",
+        "name": f"stoa-platform-{version}",
+        "documentNamespace": f"https://github.com/stoa-platform/stoa/spdx/helm-v{version}/{digest}",
+        "creationInfo": {"created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                         "creators": ["Tool: STOA chart publisher"]},
+        "packages": packages, "relationships": relationships,
+    }
+
+
+def main(args):
+    if len(args) == 4 and args[0] == "check":
+        source_sbom(Path(args[1]).read_bytes(), args[2], args[3])
+    elif len(args) == 3 and args[0] == "chart":
+        print(json.dumps(chart_sbom(Path(args[1]).read_bytes(), args[2], sys.stdin.read()), indent=2))
+    else:
+        raise SystemExit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

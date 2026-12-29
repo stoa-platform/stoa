@@ -44,6 +44,15 @@ pub(super) fn is_reserved_tool_name(name: &str) -> bool {
     name.starts_with("stoa_") || matches!(name, "kafka_publish" | "kafka_subscribe")
 }
 
+/// Names fixed in the gateway source, unlike the other names under the reserved prefix.
+pub(super) fn is_builtin_tool_name(name: &str) -> bool {
+    has_native_implementation(name)
+        || matches!(
+            name,
+            "stoa_create_api" | "kafka_publish" | "kafka_subscribe"
+        )
+}
+
 /// Convert a remote tool definition into a ProxyTool and register it.
 /// Returns whether the definition was accepted.
 fn register_remote_tool(

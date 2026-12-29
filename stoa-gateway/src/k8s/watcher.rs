@@ -893,10 +893,9 @@ mod tests {
         watcher.handle_tool_apply(&crd).await;
         crd.spec.description = "Updated".into();
         watcher.handle_tool_apply(&crd).await;
-        assert_eq!(
-            registry.get("tenant-b_orders").unwrap().description(),
-            "Updated"
-        );
+        let tool = registry.get("tenant-b_orders").unwrap();
+        assert_eq!(tool.description(), "Updated");
+        assert_eq!(tool.circuit_breaker_upstream(), "orders");
         watcher.handle_tool_delete(&crd);
         watcher.handle_tool_delete(&crd);
         assert_eq!(registry.count(), 2);
@@ -937,10 +936,9 @@ mod tests {
         assert!(events.is_empty());
         crd.spec.tools.clear();
         watcher.handle_toolset_apply(&crd).await;
-        assert_eq!(
-            registry.get("ext_tenant-b_own").unwrap().tenant_id(),
-            Some("tenant-b")
-        );
+        let tool = registry.get("ext_tenant-b_own").unwrap();
+        assert_eq!(tool.tenant_id(), Some("tenant-b"));
+        assert_eq!(tool.circuit_breaker_upstream(), "own");
         assert_eq!(events.len(), 1);
         watcher.handle_toolset_delete(&crd);
         watcher.handle_toolset_delete(&crd);

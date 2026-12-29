@@ -15,6 +15,7 @@ use kube::{
     Client,
 };
 use parking_lot::Mutex;
+use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
 use tracing::{debug, error, info, warn};
 
@@ -45,8 +46,6 @@ struct ToolSetSync {
     /// Only the sync started for this revision may register tools.
     revision: u64,
     task: AbortHandle,
-    /// Tools this object currently has in the registry.
-    registered: Vec<String>,
 }
 
 /// Holding the lock makes "still current?" and the registry change one step.
@@ -54,6 +53,23 @@ struct ToolSetSync {
 struct ToolSetSyncs {
     last_revision: u64,
     by_key: HashMap<ToolSetKey, ToolSetSync>,
+}
+
+/// ToolSet connection attempts running at the same time; the others wait their turn.
+const MAX_TOOLSET_ATTEMPTS: usize = 16;
+
+/// Longest one attempt may hold its slot, whatever the timeout of the ToolSet is.
+const TOOLSET_ATTEMPT_LIMIT: Duration = Duration::from_secs(120);
+
+/// Why an attempt to sync a ToolSet failed.
+#[derive(Debug, thiserror::Error)]
+enum ToolSetError {
+    #[error("auth secret unavailable: {0}")]
+    Secret(String),
+    #[error("attempt took more than {} seconds", TOOLSET_ATTEMPT_LIMIT.as_secs())]
+    TimedOut,
+    #[error(transparent)]
+    Upstream(#[from] UpstreamError),
 }
 
 /// Backoff between attempts to reach a ToolSet upstream: 1 s doubling to 60 s,
@@ -70,12 +86,14 @@ fn toolset_retry() -> RetryConfig {
 /// Whether the same request may succeed later without a ToolSet update.
 /// 401 can be cured by the referenced Secret, which every attempt reads again;
 /// proxies answer 403 or 404 while the upstream is being deployed.
-fn is_retryable(error: &UpstreamError, has_auth: bool) -> bool {
-    match error {
-        UpstreamError::HttpError(401) => has_auth,
-        UpstreamError::HttpError(403 | 404 | 408 | 421 | 425 | 429) => true,
-        UpstreamError::HttpError(status) => !(400..500).contains(status),
-        _ => true,
+fn is_retryable(error: &ToolSetError, has_auth: bool) -> bool {
+    let ToolSetError::Upstream(UpstreamError::HttpError(status)) = error else {
+        return true;
+    };
+    match status {
+        401 => has_auth,
+        403 | 404 | 408 | 421 | 425 | 429 => true,
+        status => !(400..500).contains(status),
     }
 }
 
@@ -107,6 +125,7 @@ pub struct CrdWatcher {
     credential_store: Option<Arc<CredentialStore>>,
     toolset_retry: RetryConfig,
     toolset_syncs: Arc<Mutex<ToolSetSyncs>>,
+    toolset_slots: Arc<Semaphore>,
 }
 
 impl CrdWatcher {
@@ -127,6 +146,7 @@ impl CrdWatcher {
             credential_store: None,
             toolset_retry: toolset_retry(),
             toolset_syncs: Arc::default(),
+            toolset_slots: Arc::new(Semaphore::new(MAX_TOOLSET_ATTEMPTS)),
         }
     }
 
@@ -241,7 +261,7 @@ impl CrdWatcher {
                     self.handle_toolset_apply(&toolset);
                 }
                 Ok(Event::InitDone) => {
-                    self.remove_unlisted_toolsets(&listed);
+                    self.cancel_unlisted_toolsets(&listed);
                     info!("ToolSet watcher initial sync complete");
                 }
                 Err(e) => {
@@ -483,22 +503,11 @@ impl CrdWatcher {
             .clone()
             .sync_toolset(key.clone(), revision, toolset.spec.clone());
         let task = tokio::spawn(sync).abort_handle();
-        // Tools of the previous revision keep serving until this one succeeds.
-        let registered = match syncs.by_key.remove(&key) {
-            Some(previous) => {
-                previous.task.abort();
-                previous.registered
-            }
-            None => Vec::new(),
-        };
-        syncs.by_key.insert(
-            key,
-            ToolSetSync {
-                revision,
-                task,
-                registered,
-            },
-        );
+        // Tools registered by the previous revision keep serving meanwhile.
+        let previous = syncs.by_key.insert(key, ToolSetSync { revision, task });
+        if let Some(previous) = previous {
+            previous.task.abort();
+        }
     }
 
     /// Connect to the upstream, retrying transient failures, then register its tools.
@@ -535,65 +544,62 @@ impl CrdWatcher {
     }
 
     /// One attempt: read the token, connect to the upstream MCP server, list its tools.
+    /// Attempts share a fixed number of slots, which are free while waiting to retry.
     async fn discover_upstream(
         &self,
         namespace: &str,
         spec: &ToolSetSpec,
-    ) -> Result<(UpstreamMcpClient, Vec<ToolDefinition>), UpstreamError> {
-        // Read auth token from K8s Secret if configured
-        let auth_token = if let Some(auth) = &spec.upstream.auth {
-            let secret_key = auth.secret_key.as_deref().unwrap_or("token");
-            match self
-                .read_secret(namespace, &auth.secret_ref, secret_key)
-                .await
-            {
-                Ok(token) => Some(token),
-                Err(e) => {
-                    warn!(
-                        secret = %auth.secret_ref,
-                        key = %secret_key,
-                        error = %e,
-                        "Failed to read auth secret"
-                    );
-                    None
+    ) -> Result<(UpstreamMcpClient, Vec<ToolDefinition>), ToolSetError> {
+        let attempt = async {
+            // Never connect without the configured credential: an upstream that also
+            // accepts anonymous requests may answer them with another tool list.
+            let auth_token = match &spec.upstream.auth {
+                Some(auth) => {
+                    let key = auth.secret_key.as_deref().unwrap_or("token");
+                    let token = self.read_secret(namespace, &auth.secret_ref, key).await;
+                    Some(token.map_err(ToolSetError::Secret)?)
                 }
-            }
-        } else {
-            None
-        };
+                None => None,
+            };
 
-        let mut client = UpstreamMcpClient::new(UpstreamMcpConfig {
-            url: spec.upstream.url.clone(),
-            transport: TransportType::from_str(&spec.upstream.transport),
-            auth_token,
-            timeout: Duration::from_secs(spec.upstream.timeout_seconds.unwrap_or(30) as u64),
-        });
-        client.initialize().await?;
-        let tools = client.discover_tools().await?;
-        Ok((client, tools))
+            let mut client = UpstreamMcpClient::new(UpstreamMcpConfig {
+                url: spec.upstream.url.clone(),
+                transport: TransportType::from_str(&spec.upstream.transport),
+                auth_token,
+                timeout: Duration::from_secs(spec.upstream.timeout_seconds.unwrap_or(30) as u64),
+            });
+            client.initialize().await?;
+            let tools = client.discover_tools().await?;
+            Ok((client, tools))
+        };
+        let _slot = self
+            .toolset_slots
+            .acquire()
+            .await
+            .expect("the semaphore is never closed");
+        tokio::time::timeout(TOOLSET_ATTEMPT_LIMIT, attempt)
+            .await
+            .map_err(|_| ToolSetError::TimedOut)?
     }
 
-    /// Replace the tools of a ToolSet, unless it was updated or deleted since `revision`.
+    /// Register the tools of a ToolSet, unless it was updated or deleted since `revision`.
     fn register_toolset(
         &self,
-        (namespace, name): &ToolSetKey,
+        key: &ToolSetKey,
         revision: u64,
         spec: &ToolSetSpec,
         upstream: Arc<UpstreamMcpClient>,
         tools: &[ToolDefinition],
     ) {
+        let (namespace, name) = key;
         let prefix = spec.prefix.as_deref().unwrap_or("");
         let filter = &spec.tools;
-        let mut syncs = self.toolset_syncs.lock();
-        let Some(sync) = syncs
-            .by_key
-            .get_mut(&(namespace.clone(), name.clone()))
-            .filter(|sync| sync.revision == revision)
-        else {
+        let syncs = self.toolset_syncs.lock();
+        if syncs.by_key.get(key).map(|sync| sync.revision) != Some(revision) {
             debug!(toolset = %name, tenant = %namespace, "Discarding superseded ToolSet sync");
             return;
-        };
-        let mut registered = Vec::new();
+        }
+        let mut registered = 0;
 
         for tool_def in tools {
             // Apply tool filter (empty = all tools)
@@ -617,35 +623,22 @@ impl CrdWatcher {
                 .tool_registry
                 .register_owned(Arc::new(federated), namespace)
             {
-                Ok(()) => registered.push(federated_name),
+                Ok(()) => registered += 1,
                 Err(error) => {
                     warn!(tool = %federated_name, %error, "Rejected ToolSet registration")
                 }
             }
         }
-
-        let mut removed = 0;
-        for tool_name in &sync.registered {
-            if !registered.contains(tool_name)
-                && self.tool_registry.unregister_owned(tool_name, namespace)
-            {
-                removed += 1;
-            }
-        }
+        drop(syncs);
 
         info!(
             toolset = %name,
             tenant = %namespace,
-            registered = registered.len(),
-            removed,
+            registered,
             total_discovered = tools.len(),
             "ToolSet tools registered from upstream"
         );
-
-        let changed = removed > 0 || !registered.is_empty();
-        sync.registered = registered;
-        drop(syncs);
-        if changed {
+        if registered > 0 {
             self.notify_toolset_change(namespace, name);
         }
     }
@@ -682,7 +675,8 @@ impl CrdWatcher {
 
         let bytes = data
             .get(key)
-            .ok_or_else(|| format!("Secret {}/{} has no key '{}'", namespace, name, key))?;
+            .filter(|bytes| !bytes.0.is_empty())
+            .ok_or_else(|| format!("Secret {}/{} has no '{}' value", namespace, name, key))?;
 
         String::from_utf8(bytes.0.clone()).map_err(|e| {
             format!(
@@ -692,37 +686,37 @@ impl CrdWatcher {
         })
     }
 
-    /// Handle ToolSet CRD delete
+    /// Stop the sync of the ToolSets that a completed list no longer contains
+    fn cancel_unlisted_toolsets(&self, listed: &HashSet<ToolSetKey>) {
+        self.toolset_syncs.lock().by_key.retain(|key, sync| {
+            let keep = listed.contains(key);
+            if !keep {
+                sync.task.abort();
+            }
+            keep
+        });
+    }
+
+    /// Handle ToolSet CRD delete — stop its sync, unregister all tools with matching prefix
     fn handle_toolset_delete(&self, toolset: &ToolSet) {
-        match toolset_key(toolset) {
-            Some(key) => self.remove_toolset(&key),
-            None => warn!("Ignoring tenant-scoped CRD without namespace"),
-        }
-    }
-
-    /// Remove the ToolSets that a completed list no longer contains
-    fn remove_unlisted_toolsets(&self, listed: &HashSet<ToolSetKey>) {
-        let known: Vec<_> = self.toolset_syncs.lock().by_key.keys().cloned().collect();
-        for key in known.iter().filter(|key| !listed.contains(key)) {
-            self.remove_toolset(key);
-        }
-    }
-
-    /// Stop the sync of a ToolSet and unregister the tools it registered
-    fn remove_toolset(&self, key: &ToolSetKey) {
-        let (namespace, name) = key;
-        let mut syncs = self.toolset_syncs.lock();
-        let Some(sync) = syncs.by_key.remove(key) else {
-            debug!(toolset = %name, tenant = %namespace, "ToolSet was not registered");
+        let Some(key) = toolset_key(toolset) else {
+            warn!("Ignoring tenant-scoped CRD without namespace");
             return;
         };
-        sync.task.abort();
-        let removed = sync
-            .registered
+        let (namespace, name) = &key;
+        if let Some(sync) = self.toolset_syncs.lock().by_key.remove(&key) {
+            sync.task.abort();
+        }
+
+        // Unregister tools that match the prefix+namespace pattern
+        let prefix = toolset.spec.prefix.as_deref().unwrap_or("");
+        let tool_prefix = format!("{}{}_", prefix, namespace);
+        let names = self.tool_registry.names();
+        let removed = names
             .iter()
+            .filter(|tool| tool.starts_with(&tool_prefix))
             .filter(|tool| self.tool_registry.unregister_owned(tool, namespace))
             .count();
-        drop(syncs);
 
         info!(
             toolset = %name,
@@ -960,11 +954,21 @@ mod tests {
         assert_eq!(requests.load(Ordering::SeqCst), 0);
     }
 
+    type KubeResponse = std::io::Result<axum::http::Response<kube::client::Body>>;
+
     fn tool_watcher() -> CrdWatcher {
-        let service = tower::service_fn(|_: axum::http::Request<kube::client::Body>| {
-            std::future::ready(Err::<axum::http::Response<kube::client::Body>, _>(
-                std::io::Error::other("unexpected Kubernetes request"),
-            ))
+        watcher_with(|_| {
+            std::future::ready(Err(std::io::Error::other("unexpected Kubernetes request")))
+        })
+    }
+
+    /// Watcher whose Kubernetes API is `answer`, which receives the request path.
+    fn watcher_with<F>(answer: impl Fn(String) -> F + Send + 'static) -> CrdWatcher
+    where
+        F: std::future::Future<Output = KubeResponse> + Send + 'static,
+    {
+        let service = tower::service_fn(move |request: axum::http::Request<kube::client::Body>| {
+            answer(request.uri().path().to_string())
         });
         CrdWatcher::new(
             Client::new(service, "unused"),
@@ -1108,7 +1112,10 @@ mod tests {
 
     /// Watcher whose ToolSet retries wait one millisecond.
     fn retrying_watcher() -> CrdWatcher {
-        let mut watcher = tool_watcher();
+        retrying(tool_watcher())
+    }
+
+    fn retrying(mut watcher: CrdWatcher) -> CrdWatcher {
         watcher.toolset_retry.initial_delay = Duration::from_millis(1);
         watcher.toolset_retry.max_delay = Duration::from_millis(1);
         watcher
@@ -1227,11 +1234,12 @@ mod tests {
         finish(1);
         assert_eq!(registry.names(), ["new_tenant-b_own"]);
 
-        // Tools of the last working revision stay until the new one succeeds.
-        watcher.handle_toolset_apply(&pending);
+        // Registered tools keep serving while a new revision is pending.
+        let unreachable = toolset(&absent.uri(), "new_");
+        watcher.handle_toolset_apply(&unreachable);
         let deleted = toolset_task(&watcher);
         assert_eq!(registry.names(), ["new_tenant-b_own"]);
-        watcher.handle_toolset_delete(&pending);
+        watcher.handle_toolset_delete(&unreachable);
         finished(&deleted).await;
         finish(3);
         assert_eq!(registry.count(), 0);
@@ -1271,11 +1279,155 @@ mod tests {
             (405, true, false),
             (502, false, true),
         ] {
-            let error = UpstreamError::HttpError(status);
+            let error = UpstreamError::HttpError(status).into();
             assert_eq!(is_retryable(&error, has_auth), expected, "{status}");
         }
-        let absent = UpstreamError::ConnectionFailed("refused".into());
+        let absent = UpstreamError::ConnectionFailed("refused".into()).into();
         assert!(is_retryable(&absent, false));
+    }
+
+    #[tokio::test]
+    async fn regression_toolset_never_connects_without_its_configured_secret() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Reading is refused, then the token is missing, then empty, then usable.
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = reads.clone();
+        let watcher = retrying(watcher_with(move |_| {
+            let (status, body) = match counter.fetch_add(1, Ordering::SeqCst) {
+                0 => (
+                    403,
+                    serde_json::json!({
+                        "kind": "Status", "apiVersion": "v1", "metadata": {},
+                        "status": "Failure", "reason": "Forbidden", "code": 403
+                    }),
+                ),
+                1 => (200, serde_json::json!({"metadata": {}})),
+                2 => (200, serde_json::json!({"data": {"token": ""}})),
+                _ => (200, serde_json::json!({"data": {"token": "Zml4dHVyZQ=="}})),
+            };
+            let response = axum::http::Response::builder()
+                .status(status)
+                .body(body.to_string().into_bytes().into())
+                .unwrap();
+            std::future::ready(Ok(response))
+        }));
+        // This upstream would also answer anonymous requests.
+        let server = flaky_upstream(503, 0).await;
+        let mut crd = toolset(&server.uri(), "ext_");
+        crd.spec.upstream.auth = Some(auth("upstream-token"));
+        watcher.handle_toolset_apply(&crd);
+        finished(&toolset_task(&watcher)).await;
+
+        assert_eq!(watcher.tool_registry.names(), ["ext_tenant-b_own"]);
+        assert_eq!(reads.load(Ordering::SeqCst), 4);
+        let received = server.received_requests().await.unwrap();
+        assert_eq!(received.len(), 2);
+        for request in received {
+            assert_eq!(request.headers["authorization"], "Bearer fixture");
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_toolset_update_never_removes_working_tools() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        let watcher = retrying_watcher();
+        let ready = flaky_upstream(503, 0).await;
+        let mut first = toolset(&ready.uri(), "ext_");
+        watcher.handle_toolset_apply(&first);
+        finished(&toolset_task(&watcher)).await;
+
+        // Another ToolSet then registers the same tool name.
+        let mut second = first.clone();
+        second.metadata.name = Some("other".into());
+        let own = || watcher.tool_registry.get("ext_tenant-b_own").unwrap();
+        let replaced = own();
+        watcher.handle_toolset_apply(&second);
+        wait_until(|| !Arc::ptr_eq(&replaced, &own())).await;
+        let current = own();
+
+        // Neither a narrower filter nor an answer without a tool list removes it.
+        first.spec.tools = vec!["unknown".into()];
+        watcher.handle_toolset_apply(&first);
+        finished(&toolset_task(&watcher)).await;
+        assert!(Arc::ptr_eq(&current, &own()));
+
+        let malformed = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": {}})),
+            )
+            .mount(&malformed)
+            .await;
+        watcher.handle_toolset_apply(&toolset(&malformed.uri(), "ext_"));
+        finished(&toolset_task(&watcher)).await;
+        assert!(Arc::ptr_eq(&current, &own()));
+    }
+
+    #[tokio::test]
+    async fn regression_toolset_connection_attempts_are_bounded() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Upstream that holds every request until the gate opens.
+        let running = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(Semaphore::new(0));
+        let state = (running.clone(), peak.clone(), gate.clone());
+        let handler = move || {
+            let (running, peak, gate) = state.clone();
+            async move {
+                peak.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                let _open = gate.acquire().await.unwrap();
+                running.fetch_sub(1, Ordering::SeqCst);
+                let tool = serde_json::json!({"name": "own", "description": "Own"});
+                axum::Json(serde_json::json!({"result": {"tools": [tool]}}))
+            }
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let app = axum::Router::new().route("/", axum::routing::post(handler));
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let watcher = retrying_watcher();
+        let total = MAX_TOOLSET_ATTEMPTS * 2 + 1;
+        for index in 0..total {
+            let mut crd = toolset(&url, &format!("ext{index}_"));
+            crd.metadata.name = Some(format!("remote-{index}"));
+            watcher.handle_toolset_apply(&crd);
+        }
+        wait_until(|| running.load(Ordering::SeqCst) >= MAX_TOOLSET_ATTEMPTS).await;
+        // Leave extra attempts time to show up.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        gate.add_permits(1);
+        wait_until(|| watcher.tool_registry.count() == total).await;
+        assert_eq!(peak.load(Ordering::SeqCst), MAX_TOOLSET_ATTEMPTS);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn regression_hanging_toolset_attempts_release_their_slot() {
+        // No network I/O here, so the paused clock advances by itself.
+        let paths = Arc::new(Mutex::new(HashSet::new()));
+        let seen = paths.clone();
+        let watcher = retrying(watcher_with(move |path| {
+            seen.lock().insert(path);
+            std::future::pending::<KubeResponse>()
+        }));
+        for index in 0..=MAX_TOOLSET_ATTEMPTS {
+            let mut crd = toolset("http://upstream.test", "ext_");
+            crd.metadata.name = Some(format!("remote-{index}"));
+            crd.spec.upstream.auth = Some(auth(&format!("token-{index}")));
+            watcher.handle_toolset_apply(&crd);
+        }
+        tokio::time::sleep(TOOLSET_ATTEMPT_LIMIT / 2).await;
+        assert_eq!(paths.lock().len(), MAX_TOOLSET_ATTEMPTS);
+        tokio::time::sleep(TOOLSET_ATTEMPT_LIMIT).await;
+        assert_eq!(paths.lock().len(), MAX_TOOLSET_ATTEMPTS + 1);
+    }
+
+    fn auth(secret: &str) -> super::super::crds::UpstreamAuth {
+        let auth = serde_json::json!({"type": "bearer", "secretRef": secret});
+        serde_json::from_value(auth).unwrap()
     }
 
     #[tokio::test]

@@ -243,10 +243,10 @@ Two independent limits apply to tool calls:
 | User quota | `STOA_QUOTA_*`, off unless `STOA_QUOTA_ENFORCEMENT_ENABLED=true` | JWT `sub` |
 
 The user quota has one set of counters for every transport. On the MCP REST routes
-each request counts, including `tools/list`, `resources/list` and `resources/read`.
-Sub-accounts of the same user share this quota and retain their own tool allowlists.
-On `POST /mcp`, `POST /mcp/sse` and `/mcp/ws` only `tools/call`
-counts: the gateway answers the handshake, notifications and catalogue methods itself,
+each authenticated request counts, listings such as `GET /mcp/v1/tools` and
+`POST /mcp/tools/list` included. Sub-accounts whose tokens carry the same `sub` share this
+quota and keep their own tool allowlists. On `POST /mcp`, `POST /mcp/sse` and `/mcp/ws`
+only `tools/call` counts: the gateway answers the handshake, notifications and catalogue methods itself,
 and MCP clients send them on their own. Each `tools/call` entry of a batch counts.
 
 A refused call gets HTTP `429` with `Retry-After` in seconds. The tenant rate limit and

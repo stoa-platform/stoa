@@ -172,7 +172,7 @@ func TestDeleteContract(t *testing.T) {
 	defer server.Close()
 
 	c := NewWithConfig(server.URL, "test-tenant", "test-token")
-	err := c.DeleteContract("ct1")
+	_, err := c.DeleteContract("ct1")
 	if err != nil {
 		t.Fatalf("DeleteContract() error = %v", err)
 	}

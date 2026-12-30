@@ -80,6 +80,7 @@ changes are covered by the version sections below and by the per-component
 - Server-sent event listeners are closed when streams end (#2881).
 - Helm-created realms declare a single-valued `tenant_id` attribute with the same token mapper as the Console and Portal clients (#2997).
 - The GatewayInstance custom resource definition schema can be applied again (#2811).
+- `stoactl delete contract` warns when a STOA gateway still serves a contract with the same tenant and name, or could not be checked. Nothing is deleted on the gateways. An API that does not give this information shows no warning.
 - Install guides match what the Helm chart actually ships (#2981).
 - npm package manifests declare the Apache-2.0 license (#2889).
 

@@ -2179,7 +2179,7 @@ mod tests {
         /// Two published APIs called with a consumer key: the spec of `listed` declares
         /// only `GET /get`, `unlisted` has no spec and keeps serving any path.
         #[tokio::test]
-        async fn regression_published_api_serves_declared_paths_and_refuses_others() {
+        async fn regression_cab3317_published_api_serves_declared_paths_and_refuses_others() {
             use serde_json::json;
             use tower::ServiceExt;
             use wiremock::matchers::{any, body_json};

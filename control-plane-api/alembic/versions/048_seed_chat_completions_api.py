@@ -4,17 +4,17 @@ Inserts:
 - 1 api_catalog entry for "IA — Chat Completions (GPT-4o)" (portal_published=True)
 - 2 plans: alpha-exploration (1000 tok/min), beta-production (5000 tok/min)
 
-Set STOA_DB_SEED_PROFILE to 'none' (case-insensitive) to skip this seed.
+Set STOA_DB_SEED_PROFILE to 'full' (case-insensitive) to insert sample data.
 
 Revision ID: 048_seed_chat_completions
 Revises: 047_contract_deprecation
 Create Date: 2026-03-01
 """
 
-import os
-
 import sqlalchemy as sa
 from alembic import op
+
+from src.db.migration_seed import sample_data_enabled
 
 revision = "048_seed_chat_completions"
 down_revision = "047_contract_deprecation"
@@ -32,7 +32,7 @@ API_NAME = "IA \u2014 Chat Completions (GPT-4o)"
 
 
 def upgrade() -> None:
-    if os.getenv("STOA_DB_SEED_PROFILE", "full").lower() == "none":
+    if not sample_data_enabled():
         return
 
     conn = op.get_bind()

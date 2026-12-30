@@ -108,7 +108,14 @@ All settings via `STOA_*` env vars or `config.yaml`. See `.env.example` for the 
 Key variables:
 - `STOA_KEYCLOAK_URL` / `STOA_KEYCLOAK_REALM` — Authentication
 - `STOA_CONTROL_PLANE_URL` — Control Plane API for tool sync
-- `STOA_SUBSCRIPTION_CACHE_TTL_SECS` — Longest delay before a revoked or suspended subscription or consumer key is refused (default 10, from 5 to 300). Past it, calls are refused while the control plane is unreachable. With `STOA_KAFKA_ENABLED=true` and the `kafka` feature, a revocation or suspension announced by the control plane applies at once
+- `STOA_SUBSCRIPTION_CACHE_TTL_SECS` — Maximum age of a successful API key check
+  (default 5 seconds, range 5–300). The same limit applies to OAuth2 subscription
+  checks when snapshots are disabled. The clock starts when the lookup begins.
+  With the `kafka` feature and `STOA_KAFKA_ENABLED=true`, revocation and suspension
+  events invalidate cached decisions immediately.
+  After expiry, the next request waits for a new check and fails closed if the
+  control plane is unavailable. The 5-second HTTP timeout is separate, so the
+  default cache lifetime plus a timed-out check can reach 10 seconds.
 - `STOA_GATEWAY_MODE` — Deployment mode (edge-mcp, sidecar, proxy, shadow)
 - `STOA_MCP_AUDIENCE` — Audience required on MCP tokens. No default; the gateway refuses to start in `prod` without it
 - `STOA_MCP_ANONYMOUS_HANDSHAKE` — Answer `initialize` and `ping` without a token (default `false`: they return 401 like every MCP method)

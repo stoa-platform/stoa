@@ -25,7 +25,7 @@ from src.services.catalog_api_definition import (
 )
 from src.services.catalog_deployment_reconciler import CatalogDeploymentReconciler
 from src.services.git_provider import GitProvider
-from src.services.mcp_sync_service import synced_documentation_url
+from src.services.mcp_sync_service import ServerNameTakenError, check_server_owner, synced_documentation_url
 from src.tenant_id import is_valid_new_tenant_id
 
 logger = logging.getLogger(__name__)
@@ -540,14 +540,18 @@ class CatalogSyncService:
                 failed += 1
                 continue
 
-            seen_servers.add(server_name)
-
             try:
                 await self._upsert_mcp_server(tenant_id, server_data, commit_sha)
                 synced += 1
+            except ServerNameTakenError as e:
+                logger.warning(f"Skipped MCP server {tenant_id}/{server_name}: {e}")
+                failed += 1
+                continue  # Not seen: the record is not about this declaration.
             except Exception as e:
                 logger.warning(f"Failed to upsert MCP server {tenant_id}/{server_name}: {e}")
                 failed += 1
+
+            seen_servers.add(server_name)
 
         return synced, failed
 
@@ -559,6 +563,7 @@ class CatalogSyncService:
     ) -> None:
         """Upsert a single MCP server into the mcp_servers table."""
         server_name = server_data["name"]
+        owner = None if tenant_id == "_platform" else tenant_id
         now = datetime.now(UTC)
 
         # Map category string to enum
@@ -575,12 +580,12 @@ class CatalogSyncService:
         existing = result.scalar_one_or_none()
 
         if existing:
+            check_server_owner(existing, owner)
             # Update existing server
             existing.display_name = server_data.get("display_name", server_name)
             existing.description = server_data.get("description", "")
             existing.icon = server_data.get("icon", "")
             existing.category = category
-            existing.tenant_id = tenant_id if tenant_id != "_platform" else None
             existing.visibility = server_data.get("visibility", {"public": True})
             existing.requires_approval = server_data.get("requires_approval", False)
             existing.auto_approve_roles = server_data.get("auto_approve_roles", [])
@@ -608,7 +613,7 @@ class CatalogSyncService:
                 description=server_data.get("description", ""),
                 icon=server_data.get("icon", ""),
                 category=category,
-                tenant_id=tenant_id if tenant_id != "_platform" else None,
+                tenant_id=owner,
                 visibility=server_data.get("visibility", {"public": True}),
                 requires_approval=server_data.get("requires_approval", False),
                 auto_approve_roles=server_data.get("auto_approve_roles", []),
@@ -639,6 +644,7 @@ class CatalogSyncService:
         existing_tools = result.scalars().all()
         for tool in existing_tools:
             await self.db.delete(tool)
+        await self.db.flush()  # Free the names first: inserts are otherwise sent before deletes.
 
         # Insert tools from Git
         now = datetime.now(UTC)

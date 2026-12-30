@@ -985,6 +985,7 @@ class TestUpsertMcpServer:
 
         existing = MagicMock()
         existing.id = uuid.uuid4()
+        existing.tenant_id = "acme"
         db.execute.return_value = _exec_returning(scalar=existing)
 
         server_data = {

@@ -38,6 +38,16 @@ def synced_documentation_url(server_name: str, server_data: dict) -> str | None:
     return url
 
 
+class ServerNameTakenError(ValueError):
+    """The name belongs to another owner. Server names are unique across the platform."""
+
+
+def check_server_owner(server: MCPServer, owner: str | None) -> None:
+    """Never hand an existing server over: its tools and subscriptions belong to its owner."""
+    if server.tenant_id != owner:
+        raise ServerNameTakenError(f"MCP server name {server.name} is already in use")
+
+
 @dataclass
 class SyncResult:
     """Result of a sync operation."""
@@ -86,6 +96,7 @@ class MCPSyncService:
             The synced MCPServer instance, or None if failed
         """
         logger.info(f"Syncing MCP server {server_name} for tenant {tenant_id}")
+        owner = None if tenant_id == "_platform" else tenant_id
 
         try:
             # 1. Get server data from GitLab
@@ -99,6 +110,8 @@ class MCPSyncService:
                 select(MCPServer).where(MCPServer.name == server_name).options(selectinload(MCPServer.tools))
             )
             existing_server = result.scalar_one_or_none()
+            if existing_server:
+                check_server_owner(existing_server, owner)
 
             # 3. Map category string to enum
             category_map = {
@@ -122,7 +135,6 @@ class MCPSyncService:
                 existing_server.description = server_data.get("description", "")
                 existing_server.icon = server_data.get("icon")
                 existing_server.category = category
-                existing_server.tenant_id = tenant_id if tenant_id != "_platform" else None
                 existing_server.visibility = server_data.get("visibility", {"public": True})
                 existing_server.requires_approval = server_data.get("requires_approval", False)
                 existing_server.auto_approve_roles = server_data.get("auto_approve_roles", [])
@@ -147,7 +159,7 @@ class MCPSyncService:
                     description=server_data.get("description", ""),
                     icon=server_data.get("icon"),
                     category=category,
-                    tenant_id=tenant_id if tenant_id != "_platform" else None,
+                    tenant_id=owner,
                     visibility=server_data.get("visibility", {"public": True}),
                     requires_approval=server_data.get("requires_approval", False),
                     auto_approve_roles=server_data.get("auto_approve_roles", []),
@@ -175,9 +187,11 @@ class MCPSyncService:
             logger.error(f"Failed to sync MCP server {server_name}: {e}")
             await self.db.rollback()
 
-            # Update sync status to error if server exists
+            # Update sync status to error if server exists, for its own owner only
             try:
-                result = await self.db.execute(select(MCPServer).where(MCPServer.name == server_name))
+                result = await self.db.execute(
+                    select(MCPServer).where(MCPServer.name == server_name, MCPServer.tenant_id == owner)
+                )
                 existing = result.scalar_one_or_none()
                 if existing:
                     existing.sync_status = MCPServerSyncStatus.ERROR

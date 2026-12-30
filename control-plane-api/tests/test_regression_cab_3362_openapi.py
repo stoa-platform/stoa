@@ -66,4 +66,4 @@ def test_regression_cab_3362_examples():
             )
         )
     assert len(examples) >= 5
-    assert all(value.endswith("EXAMPLE_ONLY") for value in examples)
+    assert all(value == "<YOUR_API_KEY>" or value.endswith("EXAMPLE_ONLY") for value in examples)

@@ -40,7 +40,6 @@ operation-4xx-response GET /v1/portal/api-universes
 operation-4xx-response GET /v1/portal/mcp-categories
 operation-4xx-response GET /v1/search/search/tools/facets
 operation-4xx-response GET /v1/service-accounts
-operation-4xx-response GET /v1/snapshots/filters
 operation-4xx-response GET /v1/system/info
 operation-4xx-response GET /v1/tenants
 operation-4xx-response GET /v1/usage/me
@@ -70,10 +69,6 @@ security-defined GET /v1/internal/gateways/tools
 security-defined GET /v1/internal/gateways/tools/generated
 security-defined GET /v1/internal/gateways/{gateway_id}/config
 security-defined GET /v1/internal/gateways/{gateway_id}/events
-security-defined GET /v1/search/search/analytics
-security-defined GET /v1/search/search/tools
-security-defined GET /v1/search/search/tools/facets
-security-defined GET /v1/search/search/tools/suggest
 security-defined GET /v1/self-service/tenants/{tenant_id}/status # public: Applicants poll provisioning before receiving credentials.
 security-defined GET /v1/system/info # public: Clients discover platform features before authentication.
 security-defined GET /webhooks/gitlab/health # public: Webhook delivery monitoring uses an unauthenticated health probe.

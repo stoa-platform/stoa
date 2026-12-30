@@ -33396,6 +33396,8 @@ export interface operations {
                 source?: string | null;
                 /** @description Filter: resolution status */
                 resolution_status?: components["schemas"]["ResolutionStatus"] | null;
+                /** @description Tenant to read, for platform administrators. Unattributed snapshots by default. */
+                tenant_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -33425,7 +33427,10 @@ export interface operations {
     };
     get_available_filters: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Tenant to read, for platform administrators. Unattributed snapshots by default. */
+                tenant_id?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -33441,6 +33446,15 @@ export interface operations {
                     "application/json": components["schemas"]["SnapshotFiltersResponse"];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     get_snapshot_stats: {
@@ -33450,6 +33464,8 @@ export interface operations {
                 start_date?: string | null;
                 /** @description End date for stats */
                 end_date?: string | null;
+                /** @description Tenant to read, for platform administrators. Unattributed snapshots by default. */
+                tenant_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -33486,6 +33502,8 @@ export interface operations {
                 start_date?: string | null;
                 /** @description End date for stats */
                 end_date?: string | null;
+                /** @description Tenant to read, for platform administrators. Unattributed snapshots by default. */
+                tenant_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -33517,7 +33535,10 @@ export interface operations {
     };
     get_snapshot: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Tenant to read, for platform administrators. Unattributed snapshots by default. */
+                tenant_id?: string | null;
+            };
             header?: never;
             path: {
                 snapshot_id: string;
@@ -33548,7 +33569,10 @@ export interface operations {
     };
     delete_snapshot: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Tenant to read, for platform administrators. Unattributed snapshots by default. */
+                tenant_id?: string | null;
+            };
             header?: never;
             path: {
                 snapshot_id: string;
@@ -33577,7 +33601,10 @@ export interface operations {
     };
     update_snapshot_resolution: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Tenant to read, for platform administrators. Unattributed snapshots by default. */
+                tenant_id?: string | null;
+            };
             header?: never;
             path: {
                 snapshot_id: string;
@@ -33612,7 +33639,10 @@ export interface operations {
     };
     generate_replay: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Tenant to read, for platform administrators. Unattributed snapshots by default. */
+                tenant_id?: string | null;
+            };
             header?: never;
             path: {
                 snapshot_id: string;
@@ -33629,6 +33659,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ReplayResponse"];
                 };
+            };
+            /** @description The snapshot was recorded without its contents */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

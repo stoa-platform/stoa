@@ -804,37 +804,6 @@ class TestErrorSnapshotMiddlewareDetermineTrigger:
         assert self.middleware._determine_trigger(200, 100) == SnapshotTrigger.MANUAL
 
 
-class TestErrorSnapshotMiddlewareExtractTenantId:
-    """Tests for ErrorSnapshotMiddleware._extract_tenant_id."""
-
-    def setup_method(self):
-        svc = make_service_mock()
-        self.middleware = ErrorSnapshotMiddleware(app=MagicMock(), service=svc)
-
-    def test_extracts_from_x_tenant_id_header(self):
-        scope = make_scope(headers=[(b"x-tenant-id", b"tenant-acme")])
-        assert self.middleware._extract_tenant_id(scope) == "tenant-acme"
-
-    def test_falls_back_to_scope_state_user(self):
-        user = MagicMock()
-        user.tenant_id = "tenant-from-jwt"
-        scope = make_scope(state={"user": user})
-        assert self.middleware._extract_tenant_id(scope) == "tenant-from-jwt"
-
-    def test_falls_back_to_unknown(self):
-        scope = make_scope()
-        assert self.middleware._extract_tenant_id(scope) == "unknown"
-
-    def test_header_takes_priority_over_state(self):
-        user = MagicMock()
-        user.tenant_id = "jwt-tenant"
-        scope = make_scope(
-            headers=[(b"x-tenant-id", b"header-tenant")],
-            state={"user": user},
-        )
-        assert self.middleware._extract_tenant_id(scope) == "header-tenant"
-
-
 class TestErrorSnapshotMiddlewareExtractTraceId:
     """Tests for ErrorSnapshotMiddleware._extract_trace_id."""
 
@@ -883,7 +852,8 @@ class TestErrorSnapshotMiddlewareSafeCapture:
     async def test_calls_capture_error(self):
         scope = make_scope(
             path="/api/test",
-            headers=[(b"x-tenant-id", b"acme"), (b"x-trace-id", b"t-123")],
+            headers=[(b"x-trace-id", b"t-123")],
+            state={"user": {"tenant_id": "acme"}},
         )
         await self.middleware._safe_capture(
             scope=scope,

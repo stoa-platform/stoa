@@ -14,10 +14,22 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from ...tenant_id import UNATTRIBUTED_TENANT_ID
 from .models import SnapshotTrigger
 from .service import SnapshotService
 
 logger = logging.getLogger(__name__)
+
+
+def _authenticated_tenant(scope: Scope) -> str:
+    """Return the tenant that authentication stored for this request.
+
+    A snapshot holds request and response bodies, so a client header must not
+    choose its owner. Without a verified tenant, no tenant owns the snapshot.
+    """
+    user = scope.get("state", {}).get("user")
+    tenant_id = user.get("tenant_id") if isinstance(user, dict) else None
+    return tenant_id or UNATTRIBUTED_TENANT_ID
 
 
 class ErrorSnapshotMiddleware:
@@ -28,7 +40,7 @@ class ErrorSnapshotMiddleware:
     - Non-blocking async capture via background tasks
     - Path exclusion for health checks, metrics, etc.
     - Failure-tolerant (never crashes the main app)
-    - Extracts tenant_id from JWT or headers
+    - Files each snapshot under the authenticated tenant
     """
 
     def __init__(self, app: ASGIApp, service: SnapshotService):
@@ -162,29 +174,6 @@ class ErrorSnapshotMiddleware:
             return SnapshotTrigger.ERROR_4XX
         return SnapshotTrigger.MANUAL
 
-    def _extract_tenant_id(self, scope: Scope) -> str:
-        """Extract tenant_id from request scope.
-
-        Checks (in order):
-        1. X-Tenant-ID header
-        2. JWT claims (if available in scope state)
-        3. Default to "unknown"
-        """
-        headers = dict(scope.get("headers", []))
-
-        # Check X-Tenant-ID header
-        tenant_header = headers.get(b"x-tenant-id")
-        if tenant_header:
-            return tenant_header.decode("utf-8")
-
-        # Check scope state for user info (set by auth middleware)
-        state = scope.get("state", {})
-        user = state.get("user")
-        if user and hasattr(user, "tenant_id"):
-            return user.tenant_id
-
-        return "unknown"
-
     def _extract_trace_id(self, scope: Scope) -> str | None:
         """Extract trace ID from request headers."""
         headers = dict(scope.get("headers", []))
@@ -219,7 +208,6 @@ class ErrorSnapshotMiddleware:
             # Build a minimal Request object for the service
             request = Request(scope)
 
-            tenant_id = self._extract_tenant_id(scope)
             trace_id = self._extract_trace_id(scope)
             trigger = self._determine_trigger(response_status, duration_ms)
 
@@ -230,7 +218,7 @@ class ErrorSnapshotMiddleware:
                 request_body=request_body,
                 response_body=response_body,
                 duration_ms=duration_ms,
-                tenant_id=tenant_id,
+                tenant_id=_authenticated_tenant(scope),
                 trigger=trigger,
                 trace_id=trace_id,
             )
@@ -348,10 +336,6 @@ class SimpleErrorSnapshotMiddleware(BaseHTTPMiddleware):
         duration_ms: int,
     ) -> None:
         try:
-            tenant_id = request.headers.get("x-tenant-id", "unknown")
-            if hasattr(request.state, "user") and request.state.user:
-                tenant_id = getattr(request.state.user, "tenant_id", tenant_id)
-
             trace_id = (
                 request.headers.get("x-trace-id")
                 or request.headers.get("x-request-id")
@@ -366,7 +350,7 @@ class SimpleErrorSnapshotMiddleware(BaseHTTPMiddleware):
                 request_body=request_body,
                 response_body=response_body,
                 duration_ms=duration_ms,
-                tenant_id=tenant_id,
+                tenant_id=_authenticated_tenant(request.scope),
                 trigger=trigger,
                 trace_id=trace_id,
             )

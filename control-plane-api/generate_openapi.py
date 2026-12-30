@@ -17,6 +17,7 @@ if __name__ == "__main__":
     output = parser.parse_args().output.resolve()
     os.environ.clear()
     os.environ.update(
+        VERSION="2.0.0",  # Public contract version, independent of package releases.
         CHAT_ENABLED="true",
         DOCS_SEARCH_ENABLED="true",
         STOA_ENABLE_KAFKA_CONSUMERS="false",

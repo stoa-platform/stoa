@@ -36,6 +36,7 @@ READS = [
     ("DELETE", SNAPSHOT),
     ("POST", f"{SNAPSHOT}/replay"),
 ]
+CANARY = "Canary-7"
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 PRIVATE = KEY.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
 PUBLIC = (
@@ -202,7 +203,7 @@ async def test_regression_snapshot_of_a_rejected_token_has_no_owner(client, stor
 
 
 async def test_regression_snapshot_never_keeps_a_secret(client, storage):
-    secret = "Canary-7"
+    secret = CANARY
     names = ["X-Operator-Key", "X-Gateway-Key", "X-Gitlab-Token", "X-Hub-Signature-256", "X-STOA-API-KEY"]
     body = {
         "name": "billing",
@@ -222,17 +223,21 @@ async def test_regression_snapshot_never_keeps_a_secret(client, storage):
 
 @pytest.mark.parametrize(
     "text",
-    ["grant_type=password&client_secret=Canary-7", 'broken {"api_key": "Canary-7"', "refresh_token=Canary-7"],
+    [
+        f"grant_type=x&client_secret={CANARY}",
+        "broken " + json.dumps({"api_key": CANARY})[:-1],
+        f"refresh_token={CANARY}",
+    ],
 )
 def test_regression_snapshot_masks_raw_text(text):
-    assert "Canary-7" not in json.dumps(PIIMasker().mask_body(text)[0])
+    assert CANARY not in json.dumps(PIIMasker().mask_body(text)[0])
 
 
 def test_regression_snapshot_masks_what_is_too_deep():
-    body: dict = {"password": "Canary-7"}
+    body: dict = {"password": CANARY}
     for _ in range(25):
         body = {"level": body}
-    assert "Canary-7" not in json.dumps(PIIMasker().mask_body(body)[0])
+    assert CANARY not in json.dumps(PIIMasker().mask_body(body)[0])
 
 
 def test_regression_snapshot_keeps_useful_fields():

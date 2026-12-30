@@ -70,9 +70,8 @@ class TestPIIMasker:
         masked, masked_keys = masker.mask_body(body)
 
         assert masked["user"]["name"] == "john"
-        assert masked["user"]["credentials"]["password"] == "[REDACTED]"
-        assert masked["user"]["credentials"]["api_key"] == "[REDACTED]"
-        assert len(masked_keys) == 2
+        assert masked["user"]["credentials"] == "[REDACTED]"
+        assert masked_keys == ["body.user.credentials"]
 
     def test_mask_token_fields(self):
         """Token-related fields should be masked."""
@@ -196,12 +195,11 @@ class TestPIIMasker:
 
         # Custom header masked
         assert masked_h["X-Custom-Secret"] == "***"
-        # Default header NOT masked (only custom config)
-        assert masked_h["Authorization"] == "Bearer token"
+        # A custom config adds names. It never uncovers a secret.
+        assert masked_h["Authorization"] == "***"
         # Custom field masked
         assert masked_b["my_secret_field"] == "***"
-        # Default field NOT masked
-        assert masked_b["password"] == "pass"
+        assert masked_b["password"] == "***"
 
     def test_deep_nesting_protection(self):
         """Deep nesting should be handled without stack overflow."""
@@ -272,6 +270,6 @@ class TestMaskRequestFunction:
         masked_h, masked_b, _, _ = mask_request(headers, body, config=config)
 
         assert masked_h["X-Custom"] == "HIDDEN"
-        assert masked_h["Authorization"] == "token"  # Not in custom config
+        assert masked_h["Authorization"] == "HIDDEN"  # Always secret, whatever the config
         assert masked_b["custom_field"] == "HIDDEN"
-        assert masked_b["password"] == "pass"  # Not in custom config
+        assert masked_b["password"] == "HIDDEN"

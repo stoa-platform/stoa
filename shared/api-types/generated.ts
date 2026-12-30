@@ -3932,10 +3932,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get single log entry by request ID
-         * @description Look up a request in the logs visible to the caller.
-         */
+        /** Get single log entry by request ID */
         get: operations["get_log_by_request_id"];
         put?: never;
         post?: never;
@@ -5231,10 +5228,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * List all roles with metadata and permissions
-         * @description Return role metadata and permissions, including inherited permissions for aliases.
-         */
+        /** List all roles with metadata and permissions */
         get: operations["list_roles"];
         put?: never;
         post?: never;
@@ -12849,7 +12843,7 @@ export interface components {
          *       "api_id": "weather-api-v1",
          *       "auth_type": "api_key",
          *       "consumer_id": "550e8400-e29b-41d4-a716-446655440000",
-         *       "credential_value": "sk-live-abc123...",
+         *       "credential_value": "credential_EXAMPLE_ONLY",
          *       "description": "ACME Corp production API key",
          *       "header_name": "X-API-Key"
          *     }
@@ -22412,7 +22406,7 @@ export interface components {
          * @example {
          *       "audience": "stoa-api",
          *       "scope": "openid profile",
-         *       "subject_token": "eyJhbGciOiJSUzI1NiIs..."
+         *       "subject_token": "token_EXAMPLE_ONLY"
          *     }
          */
         TokenExchangeRequest: {
@@ -32695,13 +32689,6 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["RolesResponse"];
                 };
-            };
-            /** @description Missing or invalid bearer token */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
         };
     };

@@ -36,8 +36,6 @@ class RolesResponse(BaseModel):
     "/roles",
     response_model=RolesResponse,
     summary="List all roles with metadata and permissions",
-    description="Return role metadata and permissions, including inherited permissions for aliases.",
-    responses={401: {"description": "Missing or invalid bearer token"}},
 )
 async def list_roles(
     _user: User = Depends(get_current_user),

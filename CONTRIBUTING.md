@@ -145,7 +145,7 @@ Comment on the issue with a short outline of your approach before you write a la
 ## AI Usage Policy
 
 AI-assisted contributions are welcome when AI involvement is transparent and a
-human verifies the final change.
+named person stays accountable for the change.
 
 Contributors may use AI tools to explore ideas, explain code, draft code or
 documentation, propose tests, and assist with debugging and review. The same
@@ -154,15 +154,43 @@ contribution standards apply regardless of the tool used.
 - **You remain responsible.** Understand every submitted change and verify its
   correctness, security, licensing, and suitability for the project. AI output
   is a draft, not evidence that a change is correct.
-- **Human verification is required before merge.** A human must inspect the final
-  diff, check generated claims and references, and run or review the relevant
-  tests and checks. Automated reviews and passing CI do not replace this review.
+- **Every change is reviewed before merge.** A maintainer reads the final diff,
+  except for the routine changes described in
+  [Review Before Merge](#review-before-merge).
 - **Keep prompts free of secrets and private data.** Never send credentials,
   tokens, private keys, personal data, customer data, or confidential source code
   or documents to an AI tool, including through attachments or automatic context
   collection. Use public material or sanitized, synthetic examples instead.
 - **Make AI involvement explicit.** Follow the commit trailer convention below
   for AI-produced content and completed human verification.
+
+### Review Before Merge
+
+**A maintainer reads the final diff**, checks generated claims and references,
+and runs or reviews the relevant tests when a pull request:
+
+- comes from anyone other than a maintainer or a maintainer's AI agent;
+- breaks or changes a public API, contract, CRD, command or configuration default;
+- changes authentication, authorization, cryptography or what a tenant can access;
+- contains a database migration, adds a dependency, or removes a feature or data;
+- changes CI, release, deployment or infrastructure;
+- changes this policy, the governance, a license, an ADR, the roadmap, or a
+  security or compliance statement.
+
+When in doubt, a maintainer reads it.
+
+**Any other change** prepared by a maintainer's AI agents may merge without a
+human reading the diff. All of the following must hold for the exact commit that
+enters the merge queue:
+
+- every required check passes;
+- a security review reports no unresolved finding that blocks the change;
+- two AI code reviews, made with tools from different vendors and other than the
+  tool that wrote the code, both approve it;
+- the pull request states that no human read the diff, and names the reviewers.
+
+The maintainer who delegated the merge is accountable for it, as for any other
+merge. AI reviews can miss defects: please report one like any other bug.
 
 ### AI and Human Verification Trailers
 
@@ -187,10 +215,10 @@ in between, so that `git interpret-trailers` sees both.
 - Add `Human-Verified-By` only after the named human has actually verified the
   final change. Replace `<name>` with that person's name, with their agreement.
   An AI agent must never claim to be the human verifier or invent an attestation.
-- If human review is pending, omit `Human-Verified-By` and state that review is
-  pending in the pull request. Record the completed verification with this
-  trailer in the final merge commit message before merge, without rewriting
-  earlier commits. Preserve applicable AI trailers in merge commit messages.
+- If no human has read the final diff, omit `Human-Verified-By` and say in the
+  pull request whether that review is pending or not required. The merge queue
+  writes the merge commit message, so record a completed verification in the pull
+  request description, without rewriting earlier commits.
 - These trailers complement the required DCO `Signed-off-by` trailer and commit
   signature; they do not replace either or establish human review by themselves.
 

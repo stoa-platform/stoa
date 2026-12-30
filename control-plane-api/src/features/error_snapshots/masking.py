@@ -23,7 +23,7 @@ _DESCRIPTIVE_WORDS = frozenset(
 )
 _WORD_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[^A-Za-z0-9]+")
 MAX_MASKED_PATHS = 200
-_COUNTER = re.compile(r"(?:^|_)(?:total|per)_")
+_COUNTER = re.compile(r"^total_\w*s$|(?:^|_)cost_per_")
 _NUMBER = re.compile(r"-?\d{1,15}(?:\.\d{1,15})?(?:[eE]-?\d{1,2})?")
 _FORM = re.compile(r"[^\s=&]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*")
 # Names in other raw text: a multipart part, or JSON that does not parse.

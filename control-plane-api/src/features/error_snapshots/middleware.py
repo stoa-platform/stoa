@@ -34,13 +34,18 @@ def _authenticated_tenant(scope: Scope) -> str:
     return user.get("tenant_id") or UNATTRIBUTED_TENANT_ID
 
 
-def _keeps_contents(path: str, status: int) -> bool:
-    """Tell whether a snapshot may hold the request and response bodies.
+def _recordable(
+    request: Request, status: int, headers: dict[str, str], sent: bytes, received: bytes
+) -> tuple[Request, dict[str, str], bytes, bytes]:
+    """Return what a snapshot may hold: request, response headers, request and response bodies.
 
     A slow success explains nothing with its contents, and may return more than the
-    tenant's administrators can see. A conversation belongs to its author alone.
+    tenant's administrators can see. A conversation belongs to its author alone. Both
+    keep the method, path, status and duration only.
     """
-    return status >= 400 and "/chat/" not in path
+    if status >= 400 and "/chat/" not in request.url.path:
+        return request, headers, sent, received
+    return Request({**request.scope, "headers": [], "query_string": b"", "client": None}), {}, b"", b""
 
 
 class ErrorSnapshotMiddleware:
@@ -90,15 +95,17 @@ class ErrorSnapshotMiddleware:
 
         # Track response
         response_status = 200
+        response_started = False
         response_headers: dict[str, str] = {}
         response_body_chunks: list[bytes] = []
         start_time = time.perf_counter()
 
         async def send_wrapper(message: Message) -> None:
-            nonlocal response_status, response_headers
+            nonlocal response_status, response_headers, response_started
 
             if message["type"] == "http.response.start":
                 response_status = message["status"]
+                response_started = True
                 # Parse headers from list of tuples
                 headers = message.get("headers", [])
                 response_headers = {
@@ -124,7 +131,8 @@ class ErrorSnapshotMiddleware:
                 request_body=b"".join(request_body_chunks),
                 response_status=500,
                 response_headers={},
-                response_body=str(e).encode("utf-8"),
+                # A background task failed after a success: its text is for the logs alone.
+                response_body=b"" if response_started and response_status < 400 else str(e).encode("utf-8"),
                 duration_ms=duration_ms,
             )
             raise
@@ -217,9 +225,9 @@ class ErrorSnapshotMiddleware:
         """
         try:
             # Build a minimal Request object for the service
-            request = Request(scope)
-            if not _keeps_contents(request.url.path, response_status):
-                request_body = response_body = b""
+            request, response_headers, request_body, response_body = _recordable(
+                Request(scope), response_status, response_headers, request_body, response_body
+            )
 
             trace_id = self._extract_trace_id(scope)
             trigger = self._determine_trigger(response_status, duration_ms)
@@ -349,11 +357,12 @@ class SimpleErrorSnapshotMiddleware(BaseHTTPMiddleware):
         duration_ms: int,
     ) -> None:
         try:
-            if not _keeps_contents(request.url.path, response_status):
-                request_body = response_body = b""
             trace_id = (
                 request.headers.get("x-trace-id")
                 or request.headers.get("x-request-id")
+            )
+            request, response_headers, request_body, response_body = _recordable(
+                request, response_status, response_headers, request_body, response_body
             )
 
             trigger = self._determine_trigger(response_status, duration_ms)

@@ -13,7 +13,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from httpx import ASGITransport, AsyncClient
 
 from src.auth import dependencies
@@ -97,6 +97,14 @@ async def client(request, monkeypatch, storage) -> AsyncIterator[AsyncClient]:
         raise HTTPException(status_code=503, detail=f"unavailable for {user.username}")
 
     app.add_api_route("/v1/tenants/acme/chat/conversations", unavailable, methods=["POST"])
+
+    @app.post("/sync")
+    async def sync(tasks: BackgroundTasks, user: User = Depends(get_current_user)):
+        def fail():
+            raise RuntimeError(f"private detail {CANARY}")
+
+        tasks.add_task(fail)
+        return {"status": "started"}
 
     @app.get("/slow")
     async def slow(user: User = Depends(get_current_user)):
@@ -296,13 +304,28 @@ async def test_regression_snapshot_leaves_out_private_contents(client, storage, 
     """A tenant administrator must not read a colleague's conversation or a platform answer."""
     note = "between us"
     answer = await client.request(
-        "GET" if path == "/slow" else "POST", path, headers=_headers(tenant_id="acme"), json={"content": note}
+        "GET" if path == "/slow" else "POST",
+        path,
+        headers={**_headers(tenant_id="acme"), "Referer": note, "User-Agent": note, "X-Forwarded-For": "192.0.2.7"},
+        params={"q": note},
+        json={"content": note},
     )
     assert answer.status_code == (200 if path == "/slow" else 503)
     snapshot = await _saved(storage)
     assert (snapshot.request.body, snapshot.response.body) == (None, None)
     assert (snapshot.request.path, snapshot.response.status) == (path, answer.status_code)
+    assert (snapshot.request.headers, snapshot.request.query_params, snapshot.response.headers) == ({}, {}, {})
+    assert (snapshot.request.client_ip, snapshot.request.user_agent) == (None, None)
     assert note not in snapshot.model_dump_json()
+
+
+async def test_regression_snapshot_of_a_failed_background_task_hides_its_text(client, storage):
+    """The caller got a success. What failed next is not theirs to read."""
+    answer = await client.post("/sync", headers=_headers(tenant_id="acme"))
+    assert answer.status_code == 200
+    await asyncio.sleep(0.05)
+    for call in storage.save.await_args_list:
+        assert "private detail" not in call.args[0].model_dump_json()
 
 
 async def test_regression_snapshot_never_keeps_a_new_key(client, storage):

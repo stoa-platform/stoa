@@ -137,8 +137,9 @@ above marks footers as optional.
 - **AI-generated content.** Add `AI-Generated-By: <tool>` for each AI tool that
   produced code, tests, documentation, or other content you submit. Replace
   `<tool>` with the tool's name and repeat the trailer for each additional tool.
-- **Review pending.** Omit `Human-Verified-By` and state in the pull request that
-  human review is pending.
+- **No human review.** Omit `Human-Verified-By` and state in the pull request
+  whether human review is pending or, for a maintainer's agents only, delegated: see
+  [Review Before Merge](../CONTRIBUTING.md#review-before-merge).
 - **Verification completed.** Add `Human-Verified-By: <name>` only with the
   verifier's agreement and only after they have inspected the final diff,
   checked generated claims and references, and run or reviewed the relevant
@@ -146,8 +147,8 @@ above marks footers as optional.
   person did this work or agreed to be named. An AI agent must never name
   itself as the human verifier or invent an attestation.
 
-Before merging, record completed human verification in the final merge commit
-message. Preserve all applicable provenance trailers when squashing. This
+When the verification comes after the last commit, record it in a pull request
+comment that names the commit: the merge queue writes the merge commit message. This
 convention applies to contributions from 2026-11-05 onward. Do not rewrite
 history, add trailers to older commits, or infer their provenance.
 
@@ -160,7 +161,7 @@ Replace the placeholders before use. Use the DCO signer's name for
 `<contributor-name>` and keep the angle brackets around their email address.
 Use the verifier's name for `<verifier-name>` only after verification and consent.
 
-#### Human review pending
+#### No human review
 
 ```text
 docs: clarify AI provenance in contribution guidelines

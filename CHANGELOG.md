@@ -18,6 +18,8 @@ changes are covered by the version sections below and by the per-component
 
 - The Keycloak pages follow the STOA brand: its logo, its emerald and violet colours, and a light and a dark mode that follow the browser. This covers every login page, such as password reset, one-time codes, registration, errors and profile updates, and the account console.
 - Rework the README first screen: the existing logo, a one-line pitch aligned with the repository description (access control, credential brokering, audit logging), and plainer wording. The local starting point remains the local demo runbook.
+- Publish when a maintainer can delegate a merge to AI agents, and what a
+  maintainer always reads: see `CONTRIBUTING.md`, Review Before Merge.
 - Add a short "Your first contribution" path to `CONTRIBUTING.md`, a first-response target to `SUPPORT.md`, and replace expired or wrong Discord invite links with `discord.gostoa.dev`.
 - Clarify the public README with the API and agent gateway positioning, a focused access-control quickstart, deployment limits, and current CAB/Labs links.
 - The control plane reads the keys accepted in `X-Operator-Key` from the new `OPERATOR_API_KEYS` variable, separate from `GATEWAY_API_KEYS`. Set it before upgrading if you run the STOA operator or the gateway telemetry probe, and give them one of these keys.

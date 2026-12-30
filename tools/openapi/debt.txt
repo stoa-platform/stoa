@@ -1,0 +1,95 @@
+operation-4xx-response DELETE /v1/admin/catalog/cache
+operation-4xx-response GET /
+operation-4xx-response GET /health/live
+operation-4xx-response GET /health/ready
+operation-4xx-response GET /health/startup
+operation-4xx-response GET /health/workers
+operation-4xx-response GET /v1/admin/argocd/status
+operation-4xx-response GET /v1/admin/catalog/stats
+operation-4xx-response GET /v1/admin/catalog/sync/status
+operation-4xx-response GET /v1/admin/deployments/catalog-entries
+operation-4xx-response GET /v1/admin/deployments/status
+operation-4xx-response GET /v1/admin/gateways/guardrails/config
+operation-4xx-response GET /v1/admin/gateways/health-summary
+operation-4xx-response GET /v1/admin/gateways/metrics/operations
+operation-4xx-response GET /v1/admin/gateways/modes/stats
+operation-4xx-response GET /v1/admin/governance/drift
+operation-4xx-response GET /v1/admin/governance/matrix
+operation-4xx-response GET /v1/admin/onboarding/funnel
+operation-4xx-response GET /v1/admin/pii/config
+operation-4xx-response GET /v1/audit/global/summary
+operation-4xx-response GET /v1/business/metrics
+operation-4xx-response GET /v1/certificates/health
+operation-4xx-response GET /v1/dashboard/stats
+operation-4xx-response GET /v1/environments
+operation-4xx-response GET /v1/environments/public
+operation-4xx-response GET /v1/gateway/health
+operation-4xx-response GET /v1/gateway/scopes
+operation-4xx-response GET /v1/mcp/gitops/git/health
+operation-4xx-response GET /v1/mcp/gitops/git/servers
+operation-4xx-response GET /v1/mcp/gitops/status
+operation-4xx-response GET /v1/mcp/policies/rules
+operation-4xx-response GET /v1/me
+operation-4xx-response GET /v1/me/onboarding
+operation-4xx-response GET /v1/operations/metrics
+operation-4xx-response GET /v1/platform/components
+operation-4xx-response GET /v1/platform/status
+operation-4xx-response GET /v1/portal/api-categories
+operation-4xx-response GET /v1/portal/api-tags
+operation-4xx-response GET /v1/portal/api-universes
+operation-4xx-response GET /v1/portal/mcp-categories
+operation-4xx-response GET /v1/search/search/tools/facets
+operation-4xx-response GET /v1/service-accounts
+operation-4xx-response GET /v1/snapshots/filters
+operation-4xx-response GET /v1/system/info
+operation-4xx-response GET /v1/tenants
+operation-4xx-response GET /v1/usage/me
+operation-4xx-response GET /v1/usage/me/executions/taxonomy
+operation-4xx-response GET /v1/usage/me/subscriptions
+operation-4xx-response GET /webhooks/gitlab/health
+operation-4xx-response POST /v1/admin/catalog/sync
+operation-4xx-response POST /v1/docs/admin/reindex
+operation-4xx-response POST /v1/mcp/gitops/sync
+operation-4xx-response POST /v1/me/onboarding/complete
+operation-4xx-response POST /v1/me/tenant
+security-defined GET / # public
+security-defined GET /health/live # public
+security-defined GET /health/ready # public
+security-defined GET /health/startup # public
+security-defined GET /health/workers # public
+security-defined GET /internal/telemetry/status
+security-defined GET /v1/certificates/health # public
+security-defined GET /v1/docs/search # public
+security-defined GET /v1/environments/public # public
+security-defined GET /v1/internal/budgets/{department_id}/check
+security-defined GET /v1/internal/catalog/apis
+security-defined GET /v1/internal/catalog/apis/expanded
+security-defined GET /v1/internal/external-mcp-servers
+security-defined GET /v1/internal/gateways/routes
+security-defined GET /v1/internal/gateways/tools
+security-defined GET /v1/internal/gateways/tools/generated
+security-defined GET /v1/internal/gateways/{gateway_id}/config
+security-defined GET /v1/internal/gateways/{gateway_id}/events
+security-defined GET /v1/search/search/analytics
+security-defined GET /v1/search/search/tools
+security-defined GET /v1/search/search/tools/facets
+security-defined GET /v1/search/search/tools/suggest
+security-defined GET /v1/self-service/tenants/{tenant_id}/status # public
+security-defined GET /v1/system/info
+security-defined GET /webhooks/gitlab/health # public
+security-defined POST /internal/telemetry/ingest
+security-defined POST /v1/access-requests # public
+security-defined POST /v1/admin/mcp-connectors/callback
+security-defined POST /v1/internal/gateways/cleanup
+security-defined POST /v1/internal/gateways/register
+security-defined POST /v1/internal/gateways/{gateway_id}/discovery
+security-defined POST /v1/internal/gateways/{gateway_id}/heartbeat
+security-defined POST /v1/internal/gateways/{gateway_id}/route-sync-ack
+security-defined POST /v1/internal/gateways/{gateway_id}/sync-ack
+security-defined POST /v1/self-service/tenants # public
+security-defined POST /v1/subscriptions/validate-key
+security-defined POST /v1/subscriptions/validate-subscription
+security-defined POST /v1/traces/ingest
+security-defined POST /v1/usage/record
+security-defined POST /webhooks/github
+security-defined POST /webhooks/gitlab

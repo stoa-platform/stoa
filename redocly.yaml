@@ -1,0 +1,13 @@
+extends: []
+telemetry: off
+rules:
+  no-unresolved-refs: error
+  operation-description: error
+  operation-4xx-response: error
+  security-defined: error
+  operation-operationId: error
+  operation-operationId-unique: error
+  rule/operation-name:
+    subject: {type: Operation, property: operationId}
+    assertions: {pattern: '/^[a-z][a-z0-9_]*$/'}
+    severity: error

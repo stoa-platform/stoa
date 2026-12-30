@@ -33647,6 +33647,7 @@
   "paths": {
     "/": {
       "get": {
+        "description": "Return the service name, running version and documentation URL.",
         "operationId": "root",
         "responses": {
           "200": {
@@ -43919,6 +43920,7 @@
     },
     "/v1/internal/external-mcp-servers": {
       "get": {
+        "description": "List external MCP servers for a gateway authenticated with X-Gateway-Key.",
         "operationId": "list_servers_for_gateway",
         "parameters": [
           {
@@ -44873,6 +44875,7 @@
     },
     "/v1/logs/calls/{request_id}": {
       "get": {
+        "description": "Look up a request in the logs visible to the caller.",
         "operationId": "get_log_by_request_id",
         "parameters": [
           {
@@ -48533,6 +48536,7 @@
     },
     "/v1/roles": {
       "get": {
+        "description": "Return role metadata and permissions, including inherited permissions for aliases.",
         "operationId": "list_roles",
         "responses": {
           "200": {
@@ -48544,6 +48548,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing or invalid bearer token"
           }
         },
         "security": [
@@ -54371,6 +54378,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/audit": {
       "get": {
+        "description": "Filter and paginate the tenant's chat audit events.",
         "operationId": "list_chat_audit",
         "parameters": [
           {
@@ -54493,6 +54501,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/conversations": {
       "delete": {
+        "description": "Remove all tenant conversations and return the number deleted.",
         "operationId": "delete_tenant_conversations",
         "parameters": [
           {
@@ -54540,6 +54549,7 @@
         ]
       },
       "get": {
+        "description": "Return a page of conversations for the authenticated user.",
         "operationId": "list_conversations",
         "parameters": [
           {
@@ -54626,6 +54636,7 @@
         ]
       },
       "post": {
+        "description": "Start a conversation for the authenticated user in this tenant.",
         "operationId": "create_conversation",
         "parameters": [
           {
@@ -54683,6 +54694,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/conversations/purge": {
       "delete": {
+        "description": "Delete archived conversations beyond the retention period and return the count.",
         "operationId": "purge_conversations",
         "parameters": [
           {
@@ -54744,6 +54756,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/conversations/{conversation_id}": {
       "delete": {
+        "description": "Remove the selected conversation from the user's history.",
         "operationId": "delete_conversation",
         "parameters": [
           {
@@ -54792,6 +54805,7 @@
         ]
       },
       "get": {
+        "description": "Return a conversation and its message history.",
         "operationId": "get_conversation",
         "parameters": [
           {
@@ -54847,6 +54861,7 @@
         ]
       },
       "patch": {
+        "description": "Change the title of an existing conversation.",
         "operationId": "update_conversation",
         "parameters": [
           {
@@ -54914,6 +54929,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/conversations/{conversation_id}/archive": {
       "patch": {
+        "description": "Set or clear the archive flag on the selected conversation.",
         "operationId": "archive_conversation",
         "parameters": [
           {
@@ -54981,6 +54997,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/conversations/{conversation_id}/messages": {
       "post": {
+        "description": "Append a message and receive the reply as a stream of server-sent events.",
         "operationId": "send_message",
         "parameters": [
           {
@@ -55046,6 +55063,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/provider-key": {
       "put": {
+        "description": "Store the provider credential for the tenant without returning its value.",
         "operationId": "set_provider_key",
         "parameters": [
           {
@@ -55096,6 +55114,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/settings": {
       "get": {
+        "description": "Read the effective chat configuration for this tenant.",
         "operationId": "get_chat_settings",
         "parameters": [
           {
@@ -55141,6 +55160,7 @@
         ]
       },
       "put": {
+        "description": "Save the supplied chat configuration for this tenant.",
         "operationId": "update_chat_settings",
         "parameters": [
           {
@@ -55198,6 +55218,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/usage": {
       "get": {
+        "description": "Return token consumption for the authenticated user in this tenant.",
         "operationId": "chat_get_usage",
         "parameters": [
           {
@@ -55245,6 +55266,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/usage/budget": {
       "get": {
+        "description": "Check the authenticated user's token consumption against the configured budget.",
         "operationId": "get_budget_status",
         "parameters": [
           {
@@ -55292,6 +55314,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/usage/metering": {
       "get": {
+        "description": "Aggregate token usage over the requested period, optionally by source.",
         "operationId": "get_usage_stats",
         "parameters": [
           {
@@ -55369,6 +55392,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/usage/models": {
       "get": {
+        "description": "Return conversation counts by model and the total for this tenant.",
         "operationId": "get_model_distribution",
         "parameters": [
           {
@@ -55416,6 +55440,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/usage/tenant": {
       "get": {
+        "description": "Return token consumption aggregated across users in this tenant.",
         "operationId": "chat_get_tenant_usage",
         "parameters": [
           {

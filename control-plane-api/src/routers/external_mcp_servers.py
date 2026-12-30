@@ -621,7 +621,7 @@ async def list_servers_for_gateway(
     db: AsyncSession = Depends(get_db),
     x_gateway_key: str = Header(..., alias="X-Gateway-Key"),
 ):
-    # Service-to-service authentication via X-Gateway-Key
+    """List external MCP servers for a gateway authenticated with X-Gateway-Key."""
     valid_keys = settings.gateway_api_keys_list
     if not valid_keys:
         raise HTTPException(status_code=503, detail="Internal API not configured")

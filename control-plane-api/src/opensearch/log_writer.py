@@ -14,6 +14,7 @@ See CAB-1682 for architectural context.
 import asyncio
 import contextlib
 import logging
+import re
 import time
 from datetime import UTC, datetime
 
@@ -52,6 +53,12 @@ FLUSH_INTERVAL = 5.0  # seconds
 MAX_FAILURES = 5
 RECOVERY_TIMEOUT = 30.0  # seconds
 BACKPRESSURE_LIMIT = 10_000
+
+
+def _index_part(value: object, max_length: int, fallback: str) -> str:
+    """Return ``value`` when it can be part of an index name, else ``fallback``."""
+    usable = isinstance(value, str) and len(value) <= max_length and re.fullmatch(r"[a-z0-9._-]+", value)
+    return str(value) if usable else fallback
 
 
 class LogWriter:
@@ -198,8 +205,8 @@ class LogWriter:
         lines = []
         for entry in entries:
             ts = entry.get("timestamp", datetime.now(UTC).isoformat())
-            gateway_type = entry.get("gateway_type", "unknown")
-            tenant_id = entry.get("tenant_id", "platform")
+            gateway_type = _index_part(entry.get("gateway_type"), 64, "unknown")
+            tenant_id = _index_part(entry.get("tenant_id"), 128, "platform")
 
             date_str = ts.strftime("%Y.%m.%d") if isinstance(ts, datetime) else ts[:10].replace("-", ".")
 

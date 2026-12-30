@@ -18,6 +18,7 @@ import re
 import time
 from datetime import UTC, datetime
 
+from opensearchpy import NotFoundError, RequestError
 from prometheus_client import Counter, Gauge, Histogram
 
 logger = logging.getLogger("stoa.telemetry.log_writer")
@@ -54,6 +55,10 @@ MAX_FAILURES = 5
 RECOVERY_TIMEOUT = 30.0  # seconds
 BACKPRESSURE_LIMIT = 10_000
 
+# Read rights compare these fields with an exact value. Without a declared type,
+# OpenSearch stores them as text and compares words instead.
+INDEX_FIELDS = {"tenant_id": {"type": "keyword"}, "gateway_type": {"type": "keyword"}}
+
 
 def _index_part(value: object, max_length: int, fallback: str) -> str:
     """Return ``value`` when it can be part of an index name, else ``fallback``."""
@@ -73,6 +78,8 @@ class LogWriter:
         self._circuit_opened_at: float = 0.0
         self._flush_task: asyncio.Task | None = None
         self._running = False
+        self._indexes: dict[str, bool] = {}
+        self._indexes_day = ""
 
     def set_client(self, client) -> None:
         self._client = client
@@ -151,15 +158,17 @@ class LogWriter:
         start = time.perf_counter()
 
         try:
-            body = self._build_bulk_body(batch)
-            result = await self._client.bulk(body=body)
+            writable = [entry for entry in batch if await self._index_is_usable(self._index_name(entry))]
+            result = await self._client.bulk(body=self._build_bulk_body(writable)) if writable else {}
 
             duration = time.perf_counter() - start
             TELEMETRY_BULK_WRITE_DURATION.observe(duration)
 
             if result.get("errors"):
                 error_count = sum(1 for item in result.get("items", []) if "error" in item.get("index", {}))
-                logger.warning("Bulk write partial failure: %d/%d errors", error_count, len(batch))
+                logger.warning("Bulk write partial failure: %d/%d errors", error_count, len(writable))
+                TELEMETRY_BULK_WRITES.labels(status="partial_error").inc()
+            elif len(writable) < len(batch):
                 TELEMETRY_BULK_WRITES.labels(status="partial_error").inc()
             else:
                 TELEMETRY_BULK_WRITES.labels(status="success").inc()
@@ -198,20 +207,42 @@ class LogWriter:
                 self._buffer.clear()
                 TELEMETRY_BUFFER_SIZE.set(0)
 
+    async def _index_is_usable(self, name: str) -> bool:
+        """Declare the identifier fields of ``name`` once a day, before any entry is written.
+
+        An index that already holds them with another type gets no entry.
+        """
+        today = datetime.now(UTC).date().isoformat()
+        if self._indexes_day != today:
+            self._indexes, self._indexes_day = {}, today
+        if name not in self._indexes:
+            indices = self._client.indices
+            created = await indices.create(index=name, body={"mappings": {"properties": INDEX_FIELDS}}, ignore=400)
+            usable = bool(created.get("acknowledged"))
+            if not usable:
+                try:
+                    await indices.put_mapping(index=name, body={"properties": INDEX_FIELDS})
+                    usable = True
+                except (NotFoundError, RequestError) as e:
+                    logger.error("Index %s cannot hold exact identifiers, its entries are dropped: %s", name, e)
+            self._indexes[name] = usable
+        return self._indexes[name]
+
     @staticmethod
-    def _build_bulk_body(entries: list[dict]) -> str:
+    def _index_name(entry: dict) -> str:
+        ts = entry.get("timestamp", datetime.now(UTC).isoformat())
+        gateway_type = _index_part(entry.get("gateway_type"), 64, "unknown")
+        tenant_id = _index_part(entry.get("tenant_id"), 128, "platform")
+        date_str = ts.strftime("%Y.%m.%d") if isinstance(ts, datetime) else ts[:10].replace("-", ".")
+        return f"stoa-gw-{gateway_type}-{tenant_id}-{date_str}"
+
+    @classmethod
+    def _build_bulk_body(cls, entries: list[dict]) -> str:
         import json
 
         lines = []
         for entry in entries:
-            ts = entry.get("timestamp", datetime.now(UTC).isoformat())
-            gateway_type = _index_part(entry.get("gateway_type"), 64, "unknown")
-            tenant_id = _index_part(entry.get("tenant_id"), 128, "platform")
-
-            date_str = ts.strftime("%Y.%m.%d") if isinstance(ts, datetime) else ts[:10].replace("-", ".")
-
-            index_name = f"stoa-gw-{gateway_type}-{tenant_id}-{date_str}"
-            lines.append(json.dumps({"index": {"_index": index_name}}))
+            lines.append(json.dumps({"index": {"_index": cls._index_name(entry)}}))
             lines.append(json.dumps(entry))
 
         return "\n".join(lines) + "\n"

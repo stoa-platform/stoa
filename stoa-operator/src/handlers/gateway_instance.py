@@ -2,6 +2,7 @@
 
 import logging
 import time
+from collections.abc import Mapping
 from datetime import UTC, datetime
 
 import httpx
@@ -19,7 +20,7 @@ VERSION = "v1alpha1"
 PLURAL = "gatewayinstances"
 
 
-def _spec_to_registration(spec: dict, name: str) -> dict:
+def _spec_to_registration(spec: Mapping, name: str | None) -> dict:
     """Map CRD spec to CP API gateway registration payload."""
     registration = {
         "name": name,
@@ -36,9 +37,9 @@ def _spec_to_registration(spec: dict, name: str) -> dict:
 
 @kopf.on.create(GROUP, VERSION, PLURAL)
 async def on_gwi_create(
-    spec: dict,
-    name: str,
-    namespace: str,
+    spec: Mapping,
+    name: str | None,
+    namespace: str | None,
     patch: kopf.Patch,
     **_kwargs: object,
 ) -> dict:
@@ -84,20 +85,20 @@ async def on_gwi_create(
 
 @kopf.on.update(GROUP, VERSION, PLURAL)
 async def on_gwi_update(
-    spec: dict,
-    old: dict,
-    new: dict,
-    name: str,
-    namespace: str,
-    status: dict,
+    spec: Mapping,
+    old: Mapping | None,
+    new: Mapping | None,
+    name: str | None,
+    namespace: str | None,
+    status: Mapping,
     diff: object,
     patch: kopf.Patch,
     **_kwargs: object,
 ) -> dict:
     """Update gateway in CP API when spec changes."""
     start = time.monotonic()
-    old_spec = old.get("spec", {})
-    new_spec = new.get("spec", {})
+    old_spec = (old or {}).get("spec", {})
+    new_spec = (new or {}).get("spec", {})
     if old_spec == new_spec:
         logger.debug("GWI update skipped")
         return {"message": "GatewayInstance update skipped"}
@@ -142,10 +143,10 @@ async def on_gwi_update(
 
 @kopf.on.delete(GROUP, VERSION, PLURAL)
 async def on_gwi_delete(
-    spec: dict,
-    name: str,
-    namespace: str,
-    status: dict,
+    spec: Mapping,
+    name: str | None,
+    namespace: str | None,
+    status: Mapping,
     **_kwargs: object,
 ) -> None:
     """Delete gateway from CP API when CRD is deleted."""
@@ -177,10 +178,10 @@ async def on_gwi_delete(
 
 @kopf.on.resume(GROUP, VERSION, PLURAL)
 async def on_gwi_resume(
-    spec: dict,
-    status: dict,
-    name: str,
-    namespace: str,
+    spec: Mapping,
+    status: Mapping,
+    name: str | None,
+    namespace: str | None,
     patch: kopf.Patch,
     **_kwargs: object,
 ) -> None:
@@ -238,10 +239,10 @@ async def on_gwi_resume(
 
 @kopf.on.timer(GROUP, VERSION, PLURAL, interval=settings.RECONCILE_INTERVAL_SECONDS)
 async def on_gwi_timer(
-    spec: dict,
-    status: dict,
-    name: str,
-    namespace: str,
+    spec: Mapping,
+    status: Mapping,
+    name: str | None,
+    namespace: str | None,
     patch: kopf.Patch,
     **_kwargs: object,
 ) -> None:

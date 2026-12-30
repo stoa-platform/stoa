@@ -2,7 +2,7 @@
 
 import logging
 import time
-from typing import Any
+from typing import Any, cast
 from urllib.parse import quote
 
 import httpx
@@ -84,19 +84,19 @@ class ControlPlaneClient:
     async def register_gateway(self, data: dict[str, Any]) -> dict[str, Any]:
         resp = await self._request("POST", "/v1/admin/gateways", json=data)
         resp.raise_for_status()
-        return resp.json()
+        return cast(dict[str, Any], resp.json())
 
     async def get_gateway(self, gateway_id: str) -> dict[str, Any]:
         resp = await self._request("GET", f"/v1/admin/gateways/{gateway_id}", endpoint=_GATEWAY)
         resp.raise_for_status()
-        return resp.json()
+        return cast(dict[str, Any], resp.json())
 
     async def update_gateway(self, gateway_id: str, data: dict[str, Any]) -> dict[str, Any]:
         resp = await self._request(
             "PUT", f"/v1/admin/gateways/{gateway_id}", endpoint=_GATEWAY, json=data
         )
         resp.raise_for_status()
-        return resp.json()
+        return cast(dict[str, Any], resp.json())
 
     async def delete_gateway(self, gateway_id: str) -> None:
         resp = await self._request("DELETE", f"/v1/admin/gateways/{gateway_id}", endpoint=_GATEWAY)
@@ -134,7 +134,7 @@ class ControlPlaneClient:
             "POST", f"/v1/admin/gateways/{gateway_id}/health", endpoint=_GATEWAY_HEALTH
         )
         resp.raise_for_status()
-        return resp.json()
+        return cast(dict[str, Any], resp.json())
 
     async def get_gateway_by_name(self, name: str) -> dict[str, Any] | None:
         """Find a gateway by name (client-side filter)."""
@@ -155,14 +155,14 @@ class ControlPlaneClient:
             json={"api_catalog_id": api_catalog_id, "gateway_instance_ids": gateway_instance_ids},
         )
         resp.raise_for_status()
-        return resp.json()
+        return cast(list[dict[str, Any]], resp.json())
 
     async def get_deployment(self, deployment_id: str) -> dict[str, Any]:
         resp = await self._request(
             "GET", f"/v1/admin/deployments/{deployment_id}", endpoint=_DEPLOYMENT
         )
         resp.raise_for_status()
-        return resp.json()
+        return cast(dict[str, Any], resp.json())
 
     async def delete_deployment(self, deployment_id: str) -> None:
         resp = await self._request(
@@ -178,13 +178,13 @@ class ControlPlaneClient:
             "POST", f"/v1/admin/deployments/{deployment_id}/sync", endpoint=_DEPLOYMENT_SYNC
         )
         resp.raise_for_status()
-        return resp.json()
+        return cast(dict[str, Any], resp.json())
 
     async def get_catalog_entries(self) -> list[dict[str, Any]]:
         """List the deployable APIs. The answer stops at CATALOG_ENTRIES_LIMIT entries."""
         resp = await self._request("GET", "/v1/admin/deployments/catalog-entries")
         resp.raise_for_status()
-        return resp.json()
+        return cast(list[dict[str, Any]], resp.json())
 
     async def list_catalog_apis(self, tenant_id: str | None = None) -> list[dict[str, Any]]:
         """List every API of the catalog. ``id`` is unique in a tenant, not in the catalog."""
@@ -200,7 +200,7 @@ class ControlPlaneClient:
             endpoint=_API_LIFECYCLE,
         )
         resp.raise_for_status()
-        return resp.json()
+        return cast(dict[str, Any], resp.json())
 
 
 cp_client = ControlPlaneClient(

@@ -48,9 +48,11 @@ _changes = asyncio.Lock()
 
 
 @kopf.index(GROUP, VERSION, PLURAL)
-async def gwb_deployments(uid: str, status: dict, meta: dict, **_kwargs: object) -> None:
+async def gwb_deployments(
+    uid: str | None, status: Mapping, meta: Mapping, **_kwargs: object
+) -> None:
     """Learn all the deployments in use, which kopf does before the first handler."""
-    if meta.get("deletionTimestamp"):
+    if uid is None or meta.get("deletionTimestamp"):
         return
     namespace, name = meta["namespace"], meta["name"]
     _status_urls[uid] = f"/apis/{GROUP}/{VERSION}/namespaces/{namespace}/{PLURAL}/{name}/status"
@@ -69,7 +71,7 @@ def _stored_deployments(status: Mapping) -> set[str]:
 async def _persist(uid: str, field: str, ids: list[str]) -> None:
     """Wait for Kubernetes before issuing DELETE. Kopf applies patch.status only on return."""
     transfer = field == "heldDeployments"
-    fields = {"actualState": {field: ids}} if transfer else {field: ids}
+    fields: dict[str, object] = {"actualState": {field: ids}} if transfer else {field: ids}
     try:
         # Use kopf's authenticated client and guard against name reuse with the immutable UID.
         result = await api.patch(
@@ -126,7 +128,7 @@ async def _resolve_catalog_id(api_ref: dict, tenant_id: str | None) -> str:
         )
 
     entries = await cp_client.get_catalog_entries()
-    found = {e["id"] for e in entries if e.get("api_name") == name and matches(e)}
+    found: set[str] = {e["id"] for e in entries if e.get("api_name") == name and matches(e)}
 
     # The catalog holds one entry at most for a tenant, a name and a version.
     unique = found and tenant_id and version
@@ -173,7 +175,7 @@ async def _find_deployment(deployment_id: str) -> dict:
 async def _deployed_tenant(deployment_id: str) -> str:
     """Tenant of the API of a deployment. It is not guessed when the deployment is gone."""
     deployment = await _find_deployment(deployment_id)
-    tenant_id = (deployment.get("desired_state") or {}).get("tenant_id")
+    tenant_id: str | None = (deployment.get("desired_state") or {}).get("tenant_id")
     if not tenant_id:
         raise kopf.PermanentError(f"Tenant of the deployment unknown: set the label {TENANT_LABEL}")
     return tenant_id
@@ -201,7 +203,7 @@ async def _find_removal(uid: str, catalog_id: str, gateway_id: str, api_ref: dic
 
 
 async def _deploy(
-    spec: dict, labels: Mapping[str, str] | None, uid: str, old_id: str, retry: bool = False
+    spec: Mapping, labels: Mapping[str, str] | None, uid: str, old_id: str, retry: bool = False
 ) -> str:
     """Deploy the API of a binding on its gateway and return the deployment id.
 
@@ -225,7 +227,7 @@ async def _deploy(
 
 
 async def _redeploy(
-    spec: dict,
+    spec: Mapping,
     labels: Mapping[str, str] | None,
     uid: str,
     old_id: str,
@@ -362,7 +364,7 @@ def _report(exc: Exception, uid: str, patch: kopf.Patch) -> None:
     patch.status["syncError"] = str(exc)
 
 
-def _target(body: dict) -> tuple:
+def _target(body: Mapping) -> tuple:
     """What a deployment depends on in a binding."""
     spec = body.get("spec") or {}
     labels = (body.get("metadata") or {}).get("labels") or {}
@@ -371,16 +373,17 @@ def _target(body: dict) -> tuple:
 
 @kopf.on.create(GROUP, VERSION, PLURAL)
 async def on_gwb_create(
-    spec: dict,
-    name: str,
-    namespace: str,
+    spec: Mapping,
+    name: str | None,
+    namespace: str | None,
     patch: kopf.Patch,
-    status: dict | None = None,
+    status: Mapping | None = None,
     labels: Mapping[str, str] | None = None,
-    uid: str = "",
+    uid: str | None = "",
     **_kwargs: object,
 ) -> dict:
     """Create deployment in CP API when a GatewayBinding is created."""
+    assert uid is not None
     start = time.monotonic()
     logger.info("GWB create started")
 
@@ -420,21 +423,23 @@ async def on_gwb_create(
 
 @kopf.on.update(GROUP, VERSION, PLURAL)
 async def on_gwb_update(
-    spec: dict,
-    old: dict,
-    new: dict,
-    name: str,
-    namespace: str,
-    status: dict,
+    spec: Mapping,
+    old: Mapping | None,
+    new: Mapping | None,
+    name: str | None,
+    namespace: str | None,
+    status: Mapping,
     diff: object,
     patch: kopf.Patch,
     labels: Mapping[str, str] | None = None,
-    uid: str = "",
+    uid: str | None = "",
     **_kwargs: object,
 ) -> dict:
     """Move the deployment when a reference changes, and force its sync."""
+    assert uid is not None
     start = time.monotonic()
     deployment_id = status.get("gatewayResourceId", "")
+    old, new = old or {}, new or {}
     new_target = _target(old) != _target(new)
     moved = new_target or _unsettled(uid, deployment_id)
     if old.get("spec", {}) == new.get("spec", {}) and not moved:
@@ -491,14 +496,15 @@ async def on_gwb_update(
 
 @kopf.on.delete(GROUP, VERSION, PLURAL)
 async def on_gwb_delete(
-    spec: dict,
-    name: str,
-    namespace: str,
-    status: dict,
-    uid: str = "",
+    spec: Mapping,
+    name: str | None,
+    namespace: str | None,
+    status: Mapping,
+    uid: str | None = "",
     **_kwargs: object,
 ) -> None:
     """Delete deployment from CP API when CRD is deleted."""
+    assert uid is not None
     start = time.monotonic()
     stored = _stored_deployments(status)
     logger.info("GWB delete started")
@@ -534,16 +540,17 @@ async def on_gwb_delete(
 
 @kopf.on.resume(GROUP, VERSION, PLURAL)
 async def on_gwb_resume(
-    spec: dict,
-    status: dict,
-    name: str,
-    namespace: str,
+    spec: Mapping,
+    status: Mapping,
+    name: str | None,
+    namespace: str | None,
     patch: kopf.Patch,
     labels: Mapping[str, str] | None = None,
-    uid: str = "",
+    uid: str | None = "",
     **_kwargs: object,
 ) -> None:
     """Reconcile existing GatewayBindings on operator startup."""
+    assert uid is not None
     start = time.monotonic()
     deployment_id = status.get("gatewayResourceId", "")
     sync_status = status.get("syncStatus", "unknown")
@@ -592,16 +599,17 @@ async def on_gwb_resume(
 
 @kopf.on.timer(GROUP, VERSION, PLURAL, interval=settings.RECONCILE_INTERVAL_SECONDS)
 async def on_gwb_timer(
-    spec: dict,
-    status: dict,
-    name: str,
-    namespace: str,
+    spec: Mapping,
+    status: Mapping,
+    name: str | None,
+    namespace: str | None,
     patch: kopf.Patch,
     labels: Mapping[str, str] | None = None,
-    uid: str = "",
+    uid: str | None = "",
     **_kwargs: object,
 ) -> None:
     """Periodic sync check and auto-remediation for GatewayBinding resources."""
+    assert uid is not None
     start = time.monotonic()
     deployment_id = status.get("gatewayResourceId", "")
     unsettled = _unsettled(uid, deployment_id)

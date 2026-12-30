@@ -57,3 +57,17 @@ def test_regression_portal_plans_contract(snapshot_path: str) -> None:
     for name in ("PortalPlanListResponse", "PortalPlanResponse"):
         assert schemas[name] == live["components"]["schemas"][name]
         assert {"auto_approve_roles", "created_by", "pricing_metadata"}.isdisjoint(schemas[name]["properties"])
+
+
+def test_regression_cab_3362_docs_download(tmp_path):
+    import subprocess
+    import sys
+
+    generated = tmp_path / "download.json"
+    subprocess.run(  # noqa: S603 - fixed local Python command
+        [sys.executable, "-I", "generate_openapi.py", "--download-only", str(generated)],
+        cwd=ROOT / "control-plane-api",
+        check=True,
+    )
+    assert generated.read_bytes() == (ROOT / "apis/control-plane-api/openapi.json").read_bytes()
+    assert all("/internal/" not in path for path in json.loads(generated.read_bytes())["paths"])

@@ -121,3 +121,10 @@ def test_regression_cab_3362_download_validation(tmp_path, lines, message):
     else:
         assert run.returncode == 0
         assert "/x" in json.loads(download.read_bytes())["paths"]
+
+
+def test_regression_cab_3362_download_credentials():
+    spec = json.loads((ROOT / "apis/control-plane-api/openapi.json").read_bytes())
+    schemas = spec["components"]["schemas"]
+    assert schemas["ServiceAccountCreated"]["example"]["client_secret"] == "<YOUR_CLIENT_SECRET>"
+    assert schemas["KeyRotationResponse"]["example"]["new_api_key"] == "<YOUR_API_KEY>"

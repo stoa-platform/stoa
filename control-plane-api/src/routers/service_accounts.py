@@ -66,7 +66,7 @@ class ServiceAccountCreated(BaseModel):
             "example": {
                 "id": "abc123",
                 "client_id": "sa-acme-john-claude-desktop",
-                "client_secret": "very-secret-value",
+                "client_secret": "<YOUR_CLIENT_SECRET>",
                 "name": "claude-desktop",
                 "message": "Service account created. Save the client_secret - it won't be shown again!"
             }

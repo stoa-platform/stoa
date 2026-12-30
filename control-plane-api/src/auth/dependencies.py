@@ -18,7 +18,7 @@ import jwt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt.exceptions import PyJWTError
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from ..config import settings
 from ..logging_config import bind_request_context, get_logger
@@ -94,6 +94,7 @@ def _demo_bypass_user(request: Request) -> User:
         "email": user.email,
         "name": user.username,
         "tenant_id": user.tenant_id,
+        "roles": user.roles,
     }
     logger.warning(
         "Demo/dev auth bypass accepted",
@@ -162,6 +163,7 @@ async def get_current_user(
             "email": "",
             "name": "stoa-operator",
             "tenant_id": None,
+            "roles": ["cpi-admin"],
             # CAB-2079 P3-03: let the audit trail tell operators apart by key
             # fingerprint (the raw key is never stored).
             "type": "operator",
@@ -339,6 +341,24 @@ async def get_current_user(
                     iss=payload.get("iss"),
                 )
 
+        if not user_id:
+            logger.error(
+                "JWT token missing user ID - no 'sub', email, or preferred_username",
+                payload_keys=list(payload.keys()),
+                typ=payload.get("typ"),
+                azp=payload.get("azp"),
+            )
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid token: missing user ID",
+            )
+
+        # Nothing may see an identity that the API then refuses.
+        try:
+            user = User(id=user_id, email=email, username=username, roles=roles, tenant_id=tenant_id)
+        except ValidationError:
+            raise TokenValidationError("malformed_user_claims") from None
+
         # Log authentication result
         logger.info(
             "User authenticated",
@@ -358,27 +378,10 @@ async def get_current_user(
             "email": email,
             "name": username,
             "tenant_id": tenant_id,
+            "roles": roles,
         }
 
-        if not user_id:
-            logger.error(
-                "JWT token missing user ID - no 'sub', email, or preferred_username",
-                payload_keys=list(payload.keys()),
-                typ=payload.get("typ"),
-                azp=payload.get("azp"),
-            )
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid token: missing user ID",
-            )
-
-        return User(
-            id=user_id,
-            email=email,
-            username=username,
-            roles=roles,
-            tenant_id=tenant_id,
-        )
+        return user
 
     except PyJWTError as e:
         logger.error(

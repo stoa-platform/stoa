@@ -147,6 +147,24 @@
               "title": "Path Contains"
             },
             "description": "Filter: path contains string"
+          },
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+              "title": "Tenant Id"
+            },
+            "description": "Tenant to read, for platform administrators. Unattributed snapshots by default."
           }
         ],
         "responses": {
@@ -195,6 +213,24 @@
               "type": "string",
               "title": "Snapshot Id"
             }
+          },
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+              "title": "Tenant Id"
+            },
+            "description": "Tenant to read, for platform administrators. Unattributed snapshots by default."
           }
         ],
         "responses": {
@@ -241,6 +277,24 @@
               "type": "string",
               "title": "Snapshot Id"
             }
+          },
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+              "title": "Tenant Id"
+            },
+            "description": "Tenant to read, for platform administrators. Unattributed snapshots by default."
           }
         ],
         "responses": {
@@ -282,6 +336,24 @@
               "type": "string",
               "title": "Snapshot Id"
             }
+          },
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+              "title": "Tenant Id"
+            },
+            "description": "Tenant to read, for platform administrators. Unattributed snapshots by default."
           }
         ],
         "responses": {
@@ -294,6 +366,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The snapshot was recorded without its contents"
           },
           "422": {
             "description": "Validation Error",
@@ -359,6 +434,24 @@
               "title": "End Date"
             },
             "description": "End date for stats"
+          },
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+              "title": "Tenant Id"
+            },
+            "description": "Tenant to read, for platform administrators. Unattributed snapshots by default."
           }
         ],
         "responses": {
@@ -4940,7 +5033,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/v1/search/search/tools/suggest": {
@@ -5001,7 +5099,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/v1/search/search/tools/facets": {
@@ -5024,7 +5127,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/v1/search/search/analytics": {
@@ -5069,7 +5177,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/v1/usage/me": {

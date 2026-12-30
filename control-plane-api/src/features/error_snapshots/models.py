@@ -104,6 +104,10 @@ def _generate_snapshot_id() -> str:
     return f"SNP-{ts}-{suffix}"
 
 
+# Listed among the masked fields of a snapshot recorded without headers, query and bodies.
+WITHHELD_CONTENTS = "request.contents"
+
+
 class ErrorSnapshot(BaseModel):
     """Complete error snapshot for time-travel debugging.
 

@@ -318,8 +318,9 @@ def test_regression_snapshot_masks_raw_text(text):
     ("form", "kept"),
     [
         (f"tag=a&tag=b&signing_key={CANARY}&page=2", "tag=a&tag=b&signing_key=[REDACTED]&page=2"),
-        (f"page=2&credentials%5Bpassword%5D={CANARY}", "page=2&credentials[password]=[REDACTED]"),
+        (f"page=2&credentials%5Bpassword%5D={CANARY}", "page=2&credentials%5Bpassword%5D=[REDACTED]"),
         ("tag=a&tag=b&page=2&note=caf%C3%A9", "tag=a&tag=b&page=2&note=caf%C3%A9"),
+        ("label=caf%E9&otp=1", "label=caf%E9&otp=[REDACTED]"),
         ("memo=4111111111111111%5Fref&page=2", "[REDACTED]"),
         ("mail=jane%40example.com&page=2", "mail=[REDACTED]&page=2"),
         (f"next=https%3A%2F%2Fa.example%2Fcb%3Faccess_token%3D{CANARY}&page=2", "next=[REDACTED]&page=2"),
@@ -344,11 +345,11 @@ def test_regression_snapshot_keeps_counters_in_forms():
     assert PIIMasker().mask_body("signing_key=1234")[0] == "signing_key=[REDACTED]"
 
 
-def test_regression_snapshot_reads_raw_text_in_linear_time():
-    from src.features.error_snapshots.masking import _RAW_NAME
-
+@pytest.mark.parametrize("text", ["a." * 50_000, "x=" * 20 + "a." * 50_000, "a" * 100_000])
+def test_regression_snapshot_masks_large_text_quickly(text):
+    """Masking runs on the event loop. A quadratic search would take minutes here."""
     start = time.perf_counter()
-    _RAW_NAME.findall("a." * 50_000)  # A quadratic search would take minutes.
+    PIIMasker().mask_body(text)
     assert time.perf_counter() - start < 10
 
 
@@ -409,6 +410,7 @@ def test_regression_snapshot_masks_numbers_but_not_counters():
         "user_tokens_today": 3,
         "tokens_delta": -1,
         "cost_per_input_token": 0.5,
+        "total_secrets": 4,
         "has_credentials": True,
         "status": 503,
     }

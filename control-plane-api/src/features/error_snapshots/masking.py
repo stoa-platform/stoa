@@ -7,7 +7,7 @@ Tracks masked fields for audit purposes.
 import copy
 import re
 from typing import Any
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import unquote_plus
 
 from pydantic import BaseModel, Field
 
@@ -23,6 +23,7 @@ _DESCRIPTIVE_WORDS = frozenset(
 )
 _WORD_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[^A-Za-z0-9]+")
 MAX_MASKED_PATHS = 200
+_COUNTER = re.compile(r"(?:^|_)(?:total|per)_")
 _NUMBER = re.compile(r"-?\d{1,15}(?:\.\d{1,9})?")
 _FORM = re.compile(r"[^\s=&]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*")
 # Names in other raw text: a multipart part, or JSON that does not parse.
@@ -93,7 +94,7 @@ class MaskingConfig(BaseModel):
     patterns: list[str] = Field(
         default=[
             # Email addresses
-            r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b",
+            r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]++@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b",
             # Credit card numbers (with or without spaces/dashes)
             r"\b\d{4}[- ]?\d{4}[- ]?\d{4}[- ]?\d{4}\b",
             # SSN (US format)
@@ -144,19 +145,28 @@ class PIIMasker:
             return False
         # user_tokens_today and cost_per_token count, client_secret does not. Forms and URLs carry text.
         if isinstance(value, int | float) or (isinstance(value, str) and _NUMBER.fullmatch(value)):
-            return "_per_" not in key.lower() and any(word not in ("tokens", "keys") for word in words)
+            return not _COUNTER.search(key.lower()) and any(word not in ("tokens", "keys") for word in words)
         return bool(words)
 
-    def _mask_form(self, body: str, path: str, depth: int) -> tuple[str, list[str]]:
-        """Mask the values of a form in place: order, repeats and format are kept for a replay."""
+    def _names_a_secret(self, text: str) -> bool:
+        return any(self.is_secret_name(quoted or bare) for quoted, bare in _RAW_NAME.findall(text))
+
+    def _mask_form(self, body: str, path: str) -> tuple[str, list[str]]:
+        """Mask the values of a form in place: a replay needs the other fields untouched."""
         masked_paths: dict[str, None] = {}
-        pairs = []
-        for name, value in parse_qsl(body, keep_blank_values=True):
-            if self._is_secret_field(name, value) or self.mask_body(value, name, depth + 1)[1]:
+        fields = []
+        for field in body.split("&"):
+            raw_name, _, raw_value = field.partition("=")
+            name, value = unquote_plus(raw_name), unquote_plus(raw_value)
+            if (
+                self._is_secret_field(name, value)
+                or any(pattern.search(value) for pattern in self._compiled_patterns)
+                or self._names_a_secret(value)
+            ):
                 masked_paths[f"body.{path}.{name}" if path else f"body.{name}"] = None
-                value = self.config.redacted_value
-            pairs.append((name, value))
-        return (urlencode(pairs, safe="[]"), list(masked_paths)) if masked_paths else (body, [])
+                field = f"{raw_name}={self.config.redacted_value}"
+            fields.append(field)
+        return "&".join(fields), list(masked_paths)
 
     def mask_headers(
         self, headers: dict[str, str]
@@ -241,8 +251,8 @@ class PIIMasker:
             if any(pattern.search(body) for pattern in self._compiled_patterns):
                 return self.config.redacted_value, [f"body.{path}"] if path else []
             if _FORM.fullmatch(body):
-                return self._mask_form(body, path, depth)
-            if any(self.is_secret_name(quoted or bare) for quoted, bare in _RAW_NAME.findall(body)):
+                return self._mask_form(body, path)
+            if self._names_a_secret(body):
                 return self.config.redacted_value, [f"body.{path}" if path else "body"]
             return body, []
 
@@ -314,7 +324,7 @@ class PIIMasker:
         all_masked.extend(param_paths)
 
         # The list serves the audit. A crafted body must not make it larger than the snapshot.
-        all_masked = [path[:MAX_MASKED_PATHS] for path in dict.fromkeys(all_masked)][:MAX_MASKED_PATHS]
+        all_masked = list(dict.fromkeys(path[:MAX_MASKED_PATHS] for path in all_masked))[:MAX_MASKED_PATHS]
         return masked_headers, masked_body, masked_params, all_masked
 
 

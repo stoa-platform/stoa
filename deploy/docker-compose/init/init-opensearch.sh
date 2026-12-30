@@ -154,8 +154,8 @@ curl ${CURL_OPTS} -X PUT "${OS_HOST}/_index_template/stoa-logs" \
 #     Read rights compare tenant_id with an exact value. Without this template,
 #     OpenSearch stores it as text and compares words instead. The call can be
 #     repeated safely, so a failure is a real one and stops the script.
-#     Longer values stay in the entry but cannot be searched: OpenSearch would
-#     otherwise refuse the entry. An index created earlier keeps its types:
+#     Values that are too long or out of range stay in the entry but cannot be
+#     searched: OpenSearch would otherwise refuse the entry. An index created earlier keeps its types:
 #     reindex or delete it before giving tenants read rights.
 # ---------------------------------------------------------------------------
 log "Creating index template: stoa-gw"
@@ -176,8 +176,8 @@ curl ${CURL_OPTS} -S -X PUT "${OS_HOST}/_index_template/stoa-gw" \
         "tenant_id":    { "type": "keyword", "ignore_above": 1024 },
         "method":       { "type": "keyword", "ignore_above": 1024 },
         "path":         { "type": "keyword", "ignore_above": 1024 },
-        "status":       { "type": "integer" },
-        "latency_ms":   { "type": "float" },
+        "status":       { "type": "long", "ignore_malformed": true },
+        "latency_ms":   { "type": "float", "ignore_malformed": true },
         "request_id":   { "type": "keyword", "ignore_above": 1024 },
         "trace_id":     { "type": "keyword", "ignore_above": 1024 },
         "user_agent":   { "type": "text" },

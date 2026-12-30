@@ -7,8 +7,10 @@ import pytest
 from src.models.gateway_instance import GatewayType
 from src.opensearch.log_writer import LogWriter
 from src.services.telemetry_collector import TelemetryCollector
+from src.tenant_id import is_valid_tenant_id
 
-HOSTILE = ["", "acme,other", "*", "../x", "a b", "acme\n", 'acme"', "acme:1", "a" * 129, None, False, {"id": "acme"}]
+HOSTILE = ["", "acme,other", "*", "../x", "a b", "acme\n", 'acme"', "acme:1", "a" * 129, None]
+NOT_NAMES = [False, True, 1.5, float("nan"), {"id": "acme"}, ["acme"]]
 
 
 def _write(**entry) -> tuple[str, dict]:
@@ -23,11 +25,20 @@ def test_regression_cab3324_unusable_tenant_goes_to_the_platform_index(tenant_id
     index, document = _write(gateway_type="kong", tenant_id=tenant_id)
     assert index == "stoa-gw-kong-platform-2026.12.30"
     # Every tenant may read "platform" entries, so an unknown owner stays unknown.
-    # One value of another type would set the field type of the shared index.
-    assert document["tenant_id"] == (tenant_id if tenant_id is None else str(tenant_id))
+    assert document["tenant_id"] == tenant_id
 
 
-@pytest.mark.parametrize("gateway_type", [*HOSTILE, "Kong", "a" * 65])
+@pytest.mark.parametrize("tenant_id", NOT_NAMES)
+def test_regression_cab3324_a_value_that_is_not_a_name_belongs_to_no_tenant(tenant_id) -> None:
+    index, document = _write(gateway_type="kong", tenant_id=tenant_id)
+    assert index == "stoa-gw-kong-__unattributed__-2026.12.30"
+    # Its text form, such as "False", can be the name of a real tenant.
+    assert isinstance(document["tenant_id"], str)
+    assert not is_valid_tenant_id(document["tenant_id"])
+    assert document["tenant_id"] != "platform"
+
+
+@pytest.mark.parametrize("gateway_type", [*HOSTILE, *NOT_NAMES[:2], *NOT_NAMES[4:], "Kong", "a" * 65])
 def test_regression_cab3324_unusable_gateway_type_is_unknown(gateway_type) -> None:
     index, document = _write(gateway_type=gateway_type, tenant_id="acme")
     assert index == "stoa-gw-unknown-acme-2026.12.30"

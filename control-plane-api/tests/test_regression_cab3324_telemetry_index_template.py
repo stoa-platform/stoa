@@ -2,6 +2,7 @@
 
 import json
 import re
+import shlex
 import subprocess
 from fnmatch import fnmatch
 from pathlib import Path
@@ -50,9 +51,16 @@ def test_regression_cab3324_a_very_long_value_does_not_refuse_the_entry() -> Non
     assert all(MAX_TENANT_ID_LENGTH <= limit <= 32766 // 4 for limit in limits)
 
 
+def test_regression_cab3324_an_out_of_range_number_does_not_refuse_the_entry() -> None:
+    fields = _template()["template"]["mappings"]["properties"]
+    # The API accepts any integer as a status and any number as a latency.
+    assert fields["status"] == {"type": "long", "ignore_malformed": True}
+    assert fields["latency_ms"] == {"type": "float", "ignore_malformed": True}
+
+
 def test_regression_cab3324_installation_stops_without_the_template(tmp_path) -> None:
-    calls = tmp_path / "calls"
-    curl = f'#!/bin/sh\necho "$*" | head -1 >> {calls}\ncase "$*" in -sf*_index_template/stoa-gw*) exit 22;; esac\n'
+    calls = tmp_path / "calls made"
+    curl = f'#!/bin/sh\necho "$*" | head -1 >> {shlex.quote(str(calls))}\ncase "$*" in -sf*_index_template/stoa-gw*) exit 22;; esac\n'
     for name, body in {"curl": curl, "sleep": "#!/bin/sh\n"}.items():
         (tmp_path / name).write_text(body)
         (tmp_path / name).chmod(0o755)

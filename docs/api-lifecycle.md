@@ -357,8 +357,14 @@ that depends on it, lifecycle-managed or not. In one transaction, it:
 If one of these steps fails, nothing changes. After the commit, the control plane
 sends the same notifications as when a subscription is revoked, and removes the
 gateway applications. The STOA gateway stops serving the API at its next poll of
-the route table. The webMethods agent learns about a removal only over SSE: in
-`legacy` deploy mode it keeps the route.
+the route table. Kong and Envoy agents reconcile removal requests when polling.
+
+Deletion returns HTTP 409 and rolls back if any gateway lacks a supported
+removal path. This includes webMethods agents in `legacy`, `dual` and
+`sse_only` mode. The agent does not process removal requests over SSE.
+Direct push deployments require a gateway resource ID and an enabled sync
+engine. Verify route removal on the affected gateway before retiring its
+deployment and retrying deletion.
 
 ## Legacy Deployment Hardening
 

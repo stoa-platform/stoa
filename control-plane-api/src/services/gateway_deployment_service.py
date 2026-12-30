@@ -34,6 +34,10 @@ LIFECYCLE_DEPLOYMENT_ENDPOINT = "POST /v1/tenants/{tenant_id}/apis/{api_id}/life
 API_DELETION_ENDPOINT = "DELETE /v1/tenants/{tenant_id}/apis/{api_id}"
 
 
+class RemovalUnavailable(ValueError):
+    """The control plane cannot safely request removal of a route or application."""
+
+
 class EnvoyPrefixConflict(ValueError):
     """Another tenant owns an overlapping route on this gateway."""
 
@@ -373,11 +377,30 @@ class GatewayDeploymentService:
         deployments = await self.deploy_repo.list_by_api(api_catalog_id)
         # Always lock the gateways in the same order.
         deployments.sort(key=lambda deployment: str(deployment.gateway_instance_id))
-        return [
-            deployment
-            for deployment in deployments
-            if deployment.sync_status != DeploymentSyncStatus.DELETING and await self._remove(deployment)
-        ]
+        removed = []
+        for deployment in deployments:
+            gateway = await self.gw_repo.get_by_id(deployment.gateway_instance_id)
+            if not gateway:
+                raise RemovalUnavailable("Cannot confirm route removal for a missing gateway.")
+            target = gateway_target(gateway)
+            agent = is_agent_managed(
+                gateway.source, wire_value(gateway.gateway_type), gateway.deployment_mode, gateway.topology
+            )
+            # Connect only reconciles removal tombstones for Kong and Envoy.
+            # In particular its webMethods adapter ignores undeploy even over SSE.
+            if target != "envoy" and not _is_agent_managed_kong(gateway):
+                native = target == "stoa" and not agent
+                push = (
+                    not agent
+                    and target == wire_value(gateway.gateway_type)
+                    and settings.is_sync_engine_enabled
+                    and bool(deployment.gateway_resource_id)
+                )
+                if not native and not push:
+                    raise RemovalUnavailable("No supported route removal path for this gateway. Verify removal first.")
+            if deployment.sync_status != DeploymentSyncStatus.DELETING and await self._remove(deployment):
+                removed.append(deployment)
+        return removed
 
     async def request_sync(self, deployments: list[GatewayDeployment], tenant_id: str) -> None:
         """Ask the sync engine to handle committed deployments now."""
@@ -411,7 +434,9 @@ class GatewayDeploymentService:
         deployment.desired_generation = (deployment.desired_generation or 0) + 1
         await self.deploy_repo.update(deployment)
         if settings.is_sse_enabled:
-            await self._emit_sse_events([deployment], (deployment.desired_state or {}).get("tenant_id", ""))
+            # Fail the transaction if enqueueing fails. The session publishes
+            # only after the outer commit and discards the queue on rollback.
+            self.queue_sse_event(self.db, deployment, (deployment.desired_state or {}).get("tenant_id", ""))
         return True
 
     async def force_sync(self, deployment_id: UUID) -> GatewayDeployment:

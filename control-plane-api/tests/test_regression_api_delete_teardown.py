@@ -500,3 +500,67 @@ async def test_regression_sync_finishing_after_delete(
         db.expire_all()
         assert removed == ["late-route", "late-route"]
         assert await db.get(GatewayDeployment, row_id) is None
+
+
+@pytest.mark.parametrize("failure", ["commit", "queue"])
+async def test_regression_rollback_discards_removal_events(
+    db: AsyncSession, kafka: Kafka, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    monkeypatch.setattr(settings, "DEPLOY_MODE", "dual")
+    await _lifecycle_api(db)
+    events = event_bus.subscribe(event_types=["undeploy"])
+    service = gateway_deployment_service.GatewayDeploymentService
+    queue = service.queue_sse_event
+    pending = []
+
+    def enqueue(session: AsyncSession, deployment: GatewayDeployment, tenant: str) -> None:
+        pending.append(deployment.id)
+        if failure == "queue" and len(pending) == 2:
+            raise RuntimeError("queue unavailable")
+        queue(session, deployment, tenant)
+
+    monkeypatch.setattr(service, "queue_sse_event", staticmethod(enqueue))
+    commit = db.commit
+
+    async def fail_commit() -> None:
+        raise RuntimeError("commit failed")
+
+    if failure == "commit":
+        monkeypatch.setattr(db, "commit", fail_commit)
+    try:
+        assert (await _delete(db)).status_code == 500
+        assert len(pending) == 2
+        await commit()  # A later transaction must not publish the discarded events.
+        assert events.queue.empty()
+        assert await _served(db) == ["/apis/orders", "/apis/orders"]
+    finally:
+        event_bus.unsubscribe(events)
+
+
+@pytest.mark.parametrize("mode", ["legacy", "dual", "sse_only"])
+async def test_regression_unsupported_agent_removal_refuses_delete(
+    db: AsyncSession, kafka: Kafka, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    monkeypatch.setattr(settings, "DEPLOY_MODE", mode)
+    api = await _lifecycle_api(db)
+    row, _ = await _deployments(db)
+    gateway = await db.get(GatewayInstance, row.gateway_instance_id)
+    gateway.gateway_type = GatewayType.STOA
+    gateway.target_gateway_type = "webmethods"
+    gateway.deployment_mode = "connect"
+    subscription = _subscription()
+    db.add(subscription)
+    await db.commit()
+    events = event_bus.subscribe(event_types=["undeploy"])
+    try:
+        response = await _delete(db)
+        assert response.status_code == 409
+        assert "removal" in response.json()["detail"]
+        await db.refresh(api)
+        await db.refresh(subscription)
+        assert api.deleted_at is None
+        assert subscription.status == SubscriptionStatus.ACTIVE
+        assert await _served(db) == ["/apis/orders", "/apis/orders"]
+        assert events.queue.empty()
+    finally:
+        event_bus.unsubscribe(events)

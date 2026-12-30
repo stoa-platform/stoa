@@ -29,6 +29,7 @@ from ..services import api_deletion_service, git_service
 from ..services.api_lifecycle.portal_tags import find_legacy_portal_publication_tags
 from ..services.api_runtime_summary import load_api_runtime_deployment_summaries
 from ..services.catalog_git_client.github_contents import GitHubContentsCatalogClient
+from ..services.gateway_deployment_service import RemovalUnavailable
 from ..services.gitops_writer import (
     ApiCreatePayload,
     GitOpsConflictError,
@@ -830,6 +831,9 @@ async def delete_api(
 
         return {"message": "API deleted", "id": api_id}
 
+    except RemovalUnavailable as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except HTTPException:
         raise
     except Exception as e:

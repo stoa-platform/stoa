@@ -2,7 +2,7 @@
 //!
 //! An announcement makes the gateway ask the control plane again at once. When
 //! none arrives (no `kafka` feature, broker down), the validators still ask
-//! again after `subscription_cache_ttl_secs`.
+//! again after the cache TTL or on the next scheduled snapshot pull.
 
 use crate::state::AppState;
 use rdkafka::consumer::{Consumer, StreamConsumer};
@@ -55,7 +55,7 @@ pub fn start_revocation_consumer(state: &AppState) {
     let consumer = match consumer {
         Ok(consumer) => consumer,
         Err(error) => {
-            tracing::error!(%error, "Revocation consumer not started; the cache TTL applies");
+            tracing::error!(%error, "Revocation consumer not started; scheduled refresh or cache TTL applies");
             return;
         }
     };
@@ -71,7 +71,7 @@ pub fn start_revocation_consumer(state: &AppState) {
                         keys.on_revocation(&tenant);
                         tracing::info!(
                             tenant_id = %tenant,
-                            "Subscription revocation or suspension applied"
+                            "Subscription revocation or suspension received"
                         );
                     }
                 }
@@ -130,7 +130,9 @@ mod tests {
     /// Whether the gateway accepts an OAuth client and a consumer key.
     async fn accepted(gateway: &AppState) -> [bool; 2] {
         let (oauth, key) = tokio::join!(
-            gateway.subscription_validator.validate("caller", "orders"),
+            gateway
+                .subscription_validator
+                .validate("demo", "caller", "orders"),
             gateway.api_key_validator.validate("consumer")
         );
         [oauth.is_ok(), key.is_ok()]
@@ -142,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn regression_masked_revocation_still_names_its_tenant() {
+    fn regression_cab3316_masked_revocation_still_names_its_tenant() {
         for event in [REVOKED, &suspended()] {
             assert_eq!(revoked_tenant(event.as_bytes()).as_deref(), Some("demo"));
         }
@@ -154,7 +156,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn regression_announced_revocation_applies_before_the_cache_ttl() {
+    async fn regression_cab3316_announced_revocation_applies_before_the_cache_ttl() {
         let control_plane = control_plane(4, 0).await;
         let gateway = gateway(&control_plane, "");
         // (announced tenant, still accepted, control plane requests so far)
@@ -176,7 +178,7 @@ mod tests {
     /// The control plane may read a subscription just before its revocation and
     /// answer just after the announcement.
     #[tokio::test]
-    async fn regression_calls_after_a_revocation_ignore_earlier_lookups() {
+    async fn regression_cab3316_calls_after_a_revocation_ignore_earlier_lookups() {
         let control_plane = control_plane(2, 300).await;
         let gateway = gateway(&control_plane, "");
         let announced = async {
@@ -220,12 +222,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn regression_every_gateway_applies_an_announced_revocation() {
+    async fn regression_cab3316_every_gateway_applies_an_announced_revocation() {
         assert_every_gateway_applies(REVOKED).await;
     }
 
     #[tokio::test]
-    async fn regression_announced_suspension_applies_before_the_cache_ttl() {
+    async fn regression_cab3316_announced_suspension_applies_before_the_cache_ttl() {
         assert_every_gateway_applies(&suspended()).await;
     }
 }

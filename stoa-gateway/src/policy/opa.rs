@@ -66,6 +66,9 @@ pub struct PolicyInput {
     /// Set only by the gateway after inspecting the signed request header.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub(crate) source_rights: Option<super::source_rights::SourceRightsContext>,
+    /// True only when the gateway filters a tool listing, absent for a call.
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) listing: bool,
 }
 
 impl PolicyInput {
@@ -89,6 +92,7 @@ impl PolicyInput {
             scopes,
             roles,
             source_rights: None,
+            listing: false,
         }
     }
 }
@@ -329,6 +333,7 @@ mod tests {
             scopes: scopes.iter().map(|s| s.to_string()).collect(),
             roles: roles.iter().map(|s| s.to_string()).collect(),
             source_rights: None,
+            listing: false,
         }
     }
 

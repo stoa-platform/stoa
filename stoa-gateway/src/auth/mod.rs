@@ -22,5 +22,7 @@ pub mod rbac;
 pub mod sender_constraint;
 pub mod strong_auth;
 pub mod subscription;
+pub mod subscription_snapshot;
+pub mod subscription_sync;
 pub mod tenant;
 mod validation_cache;

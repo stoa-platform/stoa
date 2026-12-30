@@ -5,6 +5,7 @@
   "include-component-in-tag": true,
   "include-v-in-tag": true,
   "separate-pull-requests": true,
+  "signoff": "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>",
   "pull-request-overflow-handler": "GITHUB_API",
   "draft": true,
   "force-tag-creation": true,

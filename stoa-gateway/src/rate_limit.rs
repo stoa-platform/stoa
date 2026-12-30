@@ -54,9 +54,10 @@ impl TenantBucket {
         limit.saturating_sub(self.timestamps.len())
     }
 
-    /// Get reset time (oldest timestamp + window)
+    /// Get reset time (oldest timestamp + window). A zero limit records no
+    /// timestamp, so its refusals point one full window ahead.
     fn reset_at(&self, window: Duration) -> Option<DateTime<Utc>> {
-        self.timestamps.first().map(|ts| *ts + window)
+        Some(self.timestamps.first().copied().unwrap_or_else(Utc::now) + window)
     }
 }
 
@@ -176,7 +177,7 @@ pub struct RateLimitResult {
 }
 
 impl RateLimitResult {
-    /// Generate X-RateLimit-* headers
+    /// Generate X-RateLimit-* headers, plus Retry-After when the request is refused
     pub fn headers(&self) -> Vec<(&'static str, String)> {
         let mut headers = vec![
             ("X-RateLimit-Limit", self.limit.to_string()),
@@ -185,6 +186,10 @@ impl RateLimitResult {
 
         if let Some(reset) = self.reset_at {
             headers.push(("X-RateLimit-Reset", reset.timestamp().to_string()));
+            if !self.allowed {
+                let wait = (reset - Utc::now()).num_milliseconds().max(1) as u64;
+                headers.push(("Retry-After", wait.div_ceil(1000).to_string()));
+            }
         }
 
         headers

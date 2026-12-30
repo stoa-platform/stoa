@@ -47,6 +47,26 @@ class GatewayPolicyTests(unittest.TestCase):
                     "The rendered policy is not the gateway policy",
                 )
 
+    def test_regression_gateway_can_read_guardrail_policies(self):
+        crd = yaml.safe_load((CHART / "crds/guardrailpolicies.gostoa.dev.yaml").read_text(encoding="utf-8"))
+        group, plural = crd["spec"]["group"], crd["spec"]["names"]["plural"]
+        for values in sorted(CHART.glob("values*.yaml")):
+            with self.subTest(values=values.name):
+                enabled = yaml.safe_load(values.read_text(encoding="utf-8"))["stoaGateway"]["k8s"]["enabled"]
+                objects = render(values)
+                role = objects.get(("ClusterRole", "stoa-gateway-crd-watcher"))
+                self.assertEqual(role is not None, enabled)
+                if not enabled:
+                    continue
+                granted = [r["verbs"] for r in role["rules"]
+                           if group in r["apiGroups"] and plural in r["resources"]]
+                self.assertEqual(granted, [["list", "watch"]])
+                # The watcher reads all namespaces, so the binding must be cluster-wide.
+                binding = objects["ClusterRoleBinding", "stoa-gateway-crd-watcher"]
+                self.assertEqual(binding["roleRef"]["name"], role["metadata"]["name"])
+                pod = objects["Deployment", "stoa-gateway"]["spec"]["template"]["spec"]
+                self.assertEqual([s["name"] for s in binding["subjects"]], [pod["serviceAccountName"]])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -48,69 +48,130 @@ jobs:
   # 1. Verify Signed Commits (GitHub verification, CAB-2689)
   # ==========================================================================
   # Policy: every commit is checked against GitHub's own verification
-  # (commits API), not against the author name. Unverified automation commits
-  # (GitHub Bot accounts, [bot] names, service accounts) fail the job whatever
-  # their author date; unverified human commits warn, or fail when the
-  # repository variable SIGNED_COMMITS_MODE is set to "enforce". Author-date
-  # grandfathering (forgeable) is off for pull_request and merge_group ranges,
-  # whose commits are new by definition, and only enabled on push (CAB-2695).
-  # Rules live in .github/scripts/check-signed-commits.py.
+  # (commits API), not against the author name. Any unverified commit fails the
+  # job. The repository variable SIGNED_COMMITS_MODE set to "warn" turns this
+  # into a warning for human commits, never for automation. On push only, human
+  # commits that Git shows as part of the history before the policy started are
+  # accepted. Rules live in .github/scripts/check-signed-commits.py.
+  # The same job checks the DCO sign-off of the commits a pull request brings,
+  # because this check is already required by the branch protection.
+  #
+  # The checkers that decide come from the base branch, never from the pull
+  # request, which could replace them. No code of the pull request runs before
+  # the decision: the self-tests, which are such code, come last.
   verify-signatures:
     name: Verify Signed Commits
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
+      # No ref: HEAD must be the merge commit of the pull request. Its first
+      # parent is the base branch, and the self-tests match this workflow file.
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      - name: Self-test signed-commits checker
-        run: python3 .github/scripts/check-signed-commits.py --self-test
+      # pull_request: first parent of the merge commit. The base SHA of the event
+      #   can be older than the base branch, so older than a fix to the checkers.
+      # merge_group: main. The base SHA of the event can be the group of another
+      #   queued pull request, which is not merged yet.
+      # push: the pushed commit. It is already on the branch, and its checkers
+      #   were reviewed in the pull request that brought them.
+      # The files are written outside the checkout, from Git objects, so nothing
+      # in the working tree (symlink, .gitattributes) can alter them.
+      - name: Extract trusted checkers
+        id: trusted
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          case "$EVENT_NAME" in
+            pull_request)
+              read -r base head extra <<< "$(git show -s --format=%P HEAD)"
+              if [ -z "$head" ] || [ -n "$extra" ] || [ "$head" != "$PR_HEAD_SHA" ]; then
+                echo "::error::HEAD is not the merge commit of this pull request"
+                exit 1
+              fi
+              ;;
+            merge_group) base=refs/remotes/origin/main ;;
+            push) base=HEAD ;;
+            *) echo "::error::Unsupported event"; exit 1 ;;
+          esac
+          revision="$(git rev-parse --verify "$base^{commit}")"
+          dir="$(mktemp -d "$RUNNER_TEMP/trusted-checkers.XXXXXX")"
+          git cat-file blob "$revision:.github/scripts/check-signed-commits.py" \
+            > "$dir/check-signed-commits.py"
+          git cat-file blob "$revision:scripts/check_commit_trailers.py" \
+            > "$dir/check_commit_trailers.py"
+          echo "Checkers from $revision"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
+      # Both decisions run in the trusted directory, with GIT_DIR as the only
+      # link to the checkout: Git history is read, files of the working tree are
+      # not. `python3 -I` ignores PYTHON* variables and the user site directory,
+      # and does not import from the current directory.
       - name: Verify commit signatures
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GIT_DIR: ${{ github.workspace }}/.git
           GITHUB_TOKEN: ${{ github.token }}
-          SIGNED_COMMITS_MODE: ${{ vars.SIGNED_COMMITS_MODE || 'warn' }}
+          SIGNED_COMMITS_MODE: ${{ vars.SIGNED_COMMITS_MODE || 'enforce' }}
+          TRUSTED_DIR: ${{ steps.trusted.outputs.dir }}
         run: |
-          set -u
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            BASE_SHA="${{ github.event.pull_request.base.sha }}"
-            HEAD_SHA="${{ github.event.pull_request.head.sha }}"
-            if git cat-file -e "$BASE_SHA" 2>/dev/null && git cat-file -e "$HEAD_SHA" 2>/dev/null; then
-              mapfile -t COMMITS < <(git log --format='%H' "${BASE_SHA}..${HEAD_SHA}")
-            else
-              echo "::warning::Could not resolve PR commit range, falling back to last 10 commits"
-              mapfile -t COMMITS < <(git log --format='%H' -10)
-            fi
-          else
-            mapfile -t COMMITS < <(git log --format='%H' -10)
-          fi
-
-          if [ "${#COMMITS[@]}" -eq 0 ]; then
-            {
-              echo "## Commit Signature Verification"
-              echo ""
-              echo "_No commits in range._"
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
+          set -euo pipefail
+          cd "${TRUSTED_DIR:?}"
           # Fail-closed: grandfathering is opt-in and only for push events.
           GRANDFATHER_ARGS=()
           if [ "$EVENT_NAME" = "push" ]; then
             GRANDFATHER_ARGS=(--allow-grandfather)
           fi
 
-          python3 .github/scripts/check-signed-commits.py \
+          python3 -I check-signed-commits.py \
             --summary-file "$GITHUB_STEP_SUMMARY" \
             "${GRANDFATHER_ARGS[@]}" \
-            "${COMMITS[@]}"
+            --event "$EVENT_NAME"
+
+      # Runs even if the signature step failed, so one run reports both.
+      # Not on push: those commits already passed on their pull request.
+      - name: Verify DCO sign-off
+        if: ${{ !cancelled() && steps.trusted.outcome == 'success' && github.event_name != 'push' }}
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GIT_DIR: ${{ github.workspace }}/.git
+          TRUSTED_DIR: ${{ steps.trusted.outputs.dir }}
+        run: |
+          set -euo pipefail
+          cd "${TRUSTED_DIR:?}"
+          # Transition: a base older than the DCO check has neither option. It
+          # enforces no DCO, so there is nothing to run. The checkers of the pull
+          # request are not a substitute. One option alone is not that state: the
+          # commands below then fail.
+          signed_help="$(python3 -I check-signed-commits.py --help)"
+          trailers_help="$(python3 -I check_commit_trailers.py --help)"
+          if [[ "$signed_help" != *--list-commits* && "$trailers_help" != *--signoff-commits* ]]; then
+            echo "::notice::DCO sign-off not checked: the base branch has no DCO check yet"
+            exit 0
+          fi
+
+          commits="$(python3 -I check-signed-commits.py --event "$EVENT_NAME" --list-commits)"
+          python3 -I check_commit_trailers.py --signoff-commits <<< "$commits"
+
+      # Code of the pull request: keep it after the decisions. It runs even if
+      # they failed, and its own failure fails the job.
+      - name: Self-test signed-commits and sign-off checkers
+        if: ${{ !cancelled() }}
+        run: |
+          python3 .github/scripts/check-signed-commits.py --self-test
+          python3 .github/scripts/tests/test_signed_commits.py
+          python3 .github/scripts/tests/test_regression_commit_provenance.py
+          python3 .github/scripts/tests/test_regression_trusted_checkers.py
+          python3 scripts/tests/test_check_commit_trailers.py
 
   # ==========================================================================
   # 2. License Compliance — offline after checkout

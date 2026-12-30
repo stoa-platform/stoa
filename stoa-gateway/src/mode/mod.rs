@@ -43,6 +43,7 @@ pub mod sidecar;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 use thiserror::Error;
 
 /// Gateway deployment modes (ADR-024)
@@ -238,8 +239,11 @@ pub enum DecisionFormat {
     KongPlugin,
 }
 
+/// Default time allowed to open a backend connection in proxy mode.
+const DEFAULT_PROXY_CONNECT_TIMEOUT_SECS: u64 = 5;
+
 /// Proxy mode configuration
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ProxySettings {
     /// Enable request body transformation
     pub transform_request: bool,
@@ -255,6 +259,22 @@ pub struct ProxySettings {
 
     /// Backend connection pool size
     pub connection_pool_size: usize,
+
+    /// Time allowed to open a backend connection, TLS handshake included
+    pub connect_timeout: Duration,
+}
+
+impl Default for ProxySettings {
+    fn default() -> Self {
+        Self {
+            transform_request: false,
+            transform_response: false,
+            inject_headers: false,
+            websocket_passthrough: false,
+            connection_pool_size: 0,
+            connect_timeout: Duration::from_secs(DEFAULT_PROXY_CONNECT_TIMEOUT_SECS),
+        }
+    }
 }
 
 /// Shadow mode configuration
@@ -407,6 +427,13 @@ impl ProxySettings {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(100),
+            connect_timeout: Duration::from_secs(
+                std::env::var("STOA_PROXY_CONNECT_TIMEOUT_SECS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .filter(|secs| *secs > 0)
+                    .unwrap_or(DEFAULT_PROXY_CONNECT_TIMEOUT_SECS),
+            ),
         }
     }
 }

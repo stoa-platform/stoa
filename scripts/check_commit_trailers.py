@@ -7,6 +7,11 @@ Checks that provenance and sign-off trailers (`AI-Generated-By`, `Signed-off-by`
 `Human-Verified-By`) appear only inside the final contiguous trailer block, that
 every `AI-Generated-By` and `Signed-off-by` line is recognized by Git, and that
 `Human-Verified-By` does not contradict pending verification wording in the body.
+
+With `--signoff-commits`, only checks the DCO: each commit listed on stdin needs a
+`Signed-off-by: Name <email>` trailer. Merge commits are skipped, on the number of
+parents recorded by Git and not on their message: GitHub and the merge queue create
+them without a sign-off, and the commits they bring in are checked one by one.
 """
 
 from __future__ import annotations
@@ -39,6 +44,8 @@ _GENERIC_TRAILER_RE = re.compile(r"^([A-Za-z0-9-]+)[ \t]*:(.*)$")
 _CONTINUATION_RE = re.compile(r"^[ \t]+\S")
 _SCISSORS_RE = re.compile(r"^# -+ >8 -+[ \t]*$")
 _GIT_COMMENT_RE = re.compile(r"^#(?:[ \t]|$)")
+_COMMIT_SHA_RE = re.compile(r"[0-9a-f]{40}")
+_SIGNOFF_VALUE_RE = re.compile(r"[^<>]*[^<>\s][^<>]* <[^<>\s@]+@[^<>\s@]+>")
 _PENDING_VERIFICATION_RE = re.compile(
     r"\b(?:human\s+verification\s+pending|review\s+pending)\b",
     re.IGNORECASE,
@@ -86,27 +93,35 @@ def _normalize_value(value: str) -> str:
     return " ".join(value.split())
 
 
-def parse_trailers(message: str) -> list[tuple[str, str]]:
-    """Parse the final trailer block using `git interpret-trailers --parse`."""
-    cleaned = _strip_scissors(message)
+def _git_trailers(message: str) -> list[tuple[str, str]]:
+    """Return the trailers Git recognizes in exactly this message.
+
+    Git ends a line on LF only. Exchange bytes with it and split on LF: text mode
+    turns a bare CR into LF, and `splitlines()` also splits on U+2028 and others.
+    """
     result = subprocess.run(
         ["git", "interpret-trailers", "--parse", "--no-divider"],
-        input=cleaned,
-        text=True,
+        input=message.encode("utf-8", "surrogateescape"),
         capture_output=True,
         check=False,
     )
     if result.returncode != 0:
-        stderr = result.stderr.strip() or f"exit status {result.returncode}"
+        stderr = result.stderr.decode("utf-8", "replace").strip()
+        stderr = stderr or f"exit status {result.returncode}"
         raise RuntimeError(f"git interpret-trailers --parse failed: {stderr}")
 
     trailers: list[tuple[str, str]] = []
-    for raw_line in result.stdout.splitlines():
+    for raw_line in result.stdout.decode("utf-8", "surrogateescape").split("\n"):
         if ":" not in raw_line:
             continue
         key, value = raw_line.split(":", 1)
         trailers.append((key.strip(), value.strip()))
     return trailers
+
+
+def parse_trailers(message: str) -> list[tuple[str, str]]:
+    """Parse the final trailer block of a message file, as left by the commit editor."""
+    return _git_trailers(_strip_scissors(message))
 
 
 def _find_final_trailer_block(lines: Sequence[str]) -> tuple[int, int] | None:
@@ -248,6 +263,45 @@ def validate_file(path: Path) -> ValidationResult:
     return validate_message(content)
 
 
+def has_signoff(message: str) -> bool:
+    """Tell whether Git recognizes a `Signed-off-by: Name <email>` trailer.
+
+    The message is a recorded one: no editor cleanup (scissors, newlines) applies.
+    """
+    return any(
+        key.lower() == "signed-off-by" and _SIGNOFF_VALUE_RE.fullmatch(value)
+        for key, value in _git_trailers(message)
+    )
+
+
+def check_signoffs(commits: Sequence[str]) -> int:
+    """Require a DCO sign-off on every commit that is not a merge."""
+    missing = merges = 0
+    for sha in commits:
+        if not _COMMIT_SHA_RE.fullmatch(sha):
+            raise RuntimeError(f"invalid commit SHA: {sha!r}")
+        raw = subprocess.run(
+            ["git", "show", "-s", "--format=%P%n%s%n%B", sha],
+            capture_output=True,
+            check=False,
+        )
+        if raw.returncode != 0:
+            stderr = raw.stderr.decode("utf-8", "replace").strip()
+            raise RuntimeError(f"cannot read commit {sha}: {stderr}")
+        parents, subject, message = raw.stdout.split(b"\n", 2)
+        if len(parents.split()) > 1:
+            merges += 1
+        elif not has_signoff(message.decode("utf-8", "surrogateescape")):
+            missing += 1
+            # A workflow command is one line, and the runner also ends lines on CR.
+            title = _normalize_value(subject.decode("utf-8", "replace"))
+            print(f"::error::Commit {sha[:8]} has no Signed-off-by trailer: {title}")
+    print(f"DCO: {len(commits)} commit(s), {merges} merge(s) skipped, {missing} without sign-off")
+    if missing:
+        print("Fix with: git rebase --signoff origin/main (see CONTRIBUTING.md)")
+    return 1 if missing else 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
@@ -261,6 +315,11 @@ def _build_parser() -> argparse.ArgumentParser:
         default="-",
         help="Path to the commit or squash message file, or '-' to read from stdin (default).",
     )
+    parser.add_argument(
+        "--signoff-commits",
+        action="store_true",
+        help="Read commit SHAs from stdin and only require a DCO sign-off on each of them.",
+    )
     return parser
 
 
@@ -268,7 +327,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
+    if args.signoff_commits and args.path != "-":
+        parser.error("--signoff-commits reads the commits from stdin")
+
     try:
+        if args.signoff_commits:
+            return check_signoffs(sys.stdin.read().split())
         if args.path == "-":
             result = validate_message(sys.stdin.read())
         else:

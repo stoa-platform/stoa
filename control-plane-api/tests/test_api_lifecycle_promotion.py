@@ -472,14 +472,15 @@ async def test_missing_source_deployment_is_refused() -> None:
 
 
 @pytest.mark.asyncio
-async def test_unsynced_source_deployment_is_refused() -> None:
-    service, _, _, _ = _service(api=_api(), gateways=[_gateway(), _gateway(environment="staging")])
+async def test_regression_cab3319_explicit_unsynced_source_deployment_is_refused() -> None:
+    source = _gateway()
+    service, _, _, _ = _service(api=_api(), gateways=[source, _gateway(environment="staging")])
     await service.deploy_to_environment(
         DeployApiCommand(tenant_id="acme", api_id="payments-api", environment="dev"), _actor()
     )
 
     with pytest.raises(ApiLifecycleTransitionError, match="not 'synced'"):
-        await service.promote_to_environment(_promote_command(), _actor())
+        await service.promote_to_environment(_promote_command(source_gateway_instance_id=source.id), _actor())
 
 
 @pytest.mark.asyncio

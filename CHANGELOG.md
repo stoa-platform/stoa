@@ -43,6 +43,10 @@ changes are covered by the version sections below and by the per-component
 
 ### Fixed
 - The control plane API keeps answering other requests while Vault does not answer. Each call to Vault used to block the whole process until its timeout, 3 seconds by default, and calls for several gateways added up.
+- The gateway keeps trying to reach the upstream MCP server of a `ToolSet`, with a delay growing from 1 to 60 seconds. An upstream that was down when the gateway started used to leave the `ToolSet` without tools until it was edited. Up to 16 `ToolSet` resources connect at the same time, so a slow upstream no longer holds up all the others.
+- The gateway no longer connects to the upstream of a `ToolSet` without the credential configured in `upstream.auth`. It used to connect anonymously when it could not read the Secret; it now registers no tool and tries again. Before upgrading, allow the gateway to `get` each referenced Secret, which the chart does not do: see [ToolSet credentials](charts/stoa-platform/README.md#toolset-credentials).
+- The gateway warns at startup that `STOA_FEDERATION_UPSTREAMS` is not applied, and `GET /admin/federation/upstreams` returns `"applied": false`. No tool was ever registered from this setting: use `ToolSet` resources.
+- The `stoa-platform` chart ships the `GuardrailPolicy` CRD and lets the gateway read these policies. Helm does not add CRDs on upgrade: apply `charts/stoa-platform/crds/guardrailpolicies.gostoa.dev.yaml` first.
 - The Keycloak account console uses the STOA theme. Keycloak used to ignore it and show its default theme, because the theme extended `keycloak.v2`, which Keycloak 26 does not include.
 - The Keycloak pages no longer request fonts from Google.
 - "Try another way" and the registration of security keys work on the STOA login pages.

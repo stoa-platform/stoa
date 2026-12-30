@@ -28,10 +28,19 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 )
 @pytest.mark.parametrize(
     ("profile", "seed_expected"),
-    [(None, True), ("none", False), ("NONE", False), ("full", True), ("custom", True), ("", True)],
-    ids=["unset", "none", "uppercase-none", "full", "custom", "empty"],
+    [
+        (None, False),
+        ("none", False),
+        ("NONE", False),
+        ("full", True),
+        ("FuLl", True),
+        ("custom", False),
+        ("", False),
+        (" full ", False),
+    ],
+    ids=["unset", "none", "uppercase-none", "full", "mixed-case", "custom", "empty", "padded"],
 )
-def test_regression_alembic_seed_profile(
+def test_regression_cab3319_only_full_inserts_examples(
     monkeypatch: pytest.MonkeyPatch, migration_name: str, table: str, profile: str | None, seed_expected: bool
 ) -> None:
     monkeypatch.delenv("STOA_DB_SEED_PROFILE", raising=False)
@@ -50,19 +59,29 @@ def test_regression_alembic_seed_profile(
     migration.upgrade()
 
     statements = [str(call.args[0]).lstrip().lower() for call in connection.execute.call_args_list]
+    assert not any(statement.startswith(("delete", "truncate")) for statement in statements)
     inserted = [statement for statement in statements if statement.startswith("insert")]
     assert any(statement.startswith(f"insert into {table}") for statement in inserted) is seed_expected
-    assert bool(inserted) is seed_expected
+    expected = {"048": 3, "057": 5}.get(migration_name[:3], 6)
+    assert len(inserted) == (expected if seed_expected else 0)
+    if migration_name.startswith("079"):
+        updates = [s for s in statements if s.startswith("update gateway_instances")]
+        assert len(updates) == len(migration.URL_UPDATES) > 0
 
 
 SEEDED_TABLES = ("api_catalog", "gateway_instances", "plans", "gateway_deployments", "api_gateway_assignments")
 
 
-def _alembic_upgrade(url: str, profile: str, revision: str = "head", command: str = "upgrade") -> None:
+def _alembic_upgrade(url: str, profile: str | None, revision: str = "head", command: str = "upgrade") -> None:
+    env = os.environ | {"DATABASE_URL": url}
+    if profile is None:
+        env.pop("STOA_DB_SEED_PROFILE", None)
+    else:
+        env["STOA_DB_SEED_PROFILE"] = profile
     subprocess.run(  # noqa: S603 - Fixed command.
         [sys.executable, "-m", "alembic", command, revision],
         cwd=Path(__file__).resolve().parents[1],
-        env=os.environ | {"DATABASE_URL": url, "STOA_DB_SEED_PROFILE": profile},
+        env=env,
         check=True,
         capture_output=True,
     )
@@ -92,14 +111,14 @@ async def _count_rows(connection: AsyncConnection) -> dict[str, int]:
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("profile", ["none", "full"])
-async def test_regression_seed_profile_on_an_empty_database(empty_database: str, profile: str) -> None:
+@pytest.mark.parametrize("profile", [None, "none", "full"])
+async def test_regression_cab3319_seed_profile_on_an_empty_database(empty_database: str, profile: str | None) -> None:
     _alembic_upgrade(empty_database, profile)
     engine = create_async_engine(empty_database)
     async with engine.connect() as connection:
         rows = await _count_rows(connection)
     await engine.dispose()
-    if profile == "none":
+    if profile != "full":
         assert rows == dict.fromkeys(SEEDED_TABLES, 0)
     else:
         assert rows["api_catalog"] == 13
@@ -107,9 +126,10 @@ async def test_regression_seed_profile_on_an_empty_database(empty_database: str,
 
 
 @pytest.mark.integration
-async def test_regression_none_profile_keeps_existing_rows(empty_database: str) -> None:
+@pytest.mark.parametrize("profile", [None, "none"])
+async def test_regression_cab3319_keeps_existing_rows(empty_database: str, profile: str | None) -> None:
     """An existing database keeps its own API and gateway, and still gets the URL corrections."""
-    _alembic_upgrade(empty_database, "none", "073_chat_source")
+    _alembic_upgrade(empty_database, profile, "073_chat_source")
     engine = create_async_engine(empty_database)
     async with engine.begin() as connection:
         await connection.execute(
@@ -124,7 +144,7 @@ async def test_regression_none_profile_keeps_existing_rows(empty_database: str) 
                 "VALUES (gen_random_uuid(), 'kong-vps', 'Kong', 'kong', 'production', 'http://198.51.100.10:8001')"
             )
         )
-    _alembic_upgrade(empty_database, "none")
+    _alembic_upgrade(empty_database, profile)
     async with engine.connect() as connection:
         rows = await _count_rows(connection)
         assert (rows["api_catalog"], rows["gateway_instances"]) == (1, 1)
@@ -181,3 +201,28 @@ async def test_regression_079_downgrade_keeps_the_gateways_in_use(empty_database
     async with engine.connect() as connection:
         assert await connection.scalar(text("SELECT count(*) FROM gateway_instances")) == 7
     await engine.dispose()
+
+
+@pytest.mark.integration
+async def test_regression_cab3319_removing_profile_keeps_previously_seeded_rows(empty_database: str) -> None:
+    engine = create_async_engine(empty_database)
+
+    async def contents() -> dict[str, list[str]]:
+        async with engine.connect() as conn:
+            snapshot = {}
+            for table in ("api_catalog", "gateway_instances", "plans"):
+                query = text(f"SELECT to_jsonb(t)::text FROM {table} t ORDER BY id")  # noqa: S608 - Fixed tables.
+                snapshot[table] = list(await conn.scalars(query))
+            return snapshot
+
+    try:
+        _alembic_upgrade(empty_database, "full", "113_tool_permission_allowed")
+        before = await contents()
+        assert len(before["api_catalog"]) == 13
+        assert len(before["gateway_instances"]) == 11
+        _alembic_upgrade(empty_database, None)
+        assert await contents() == before
+        _alembic_upgrade(empty_database, None, "113_tool_permission_allowed", command="downgrade")
+        assert await contents() == before
+    finally:
+        await engine.dispose()

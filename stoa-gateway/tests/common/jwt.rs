@@ -220,10 +220,11 @@ pub fn config(server: &MockServer) -> Config {
 
 #[allow(dead_code)]
 pub fn mtls_token() -> String {
-    sign_with_cnf(
+    sign_scoped(
         test_key(),
         4_102_444_800,
         Some(json!({"x5t#S256": URL_SAFE_NO_PAD.encode([0x11; 32])})),
+        "openid proxy:read stoa:read",
     )
 }
 

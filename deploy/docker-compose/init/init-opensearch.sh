@@ -150,6 +150,42 @@ curl ${CURL_OPTS} -X PUT "${OS_HOST}/_index_template/stoa-logs" \
 }' || log "Index template may already exist (OK)"
 
 # ---------------------------------------------------------------------------
+# 5b. Create index template: stoa-gw (gateway telemetry)
+#     Read rights compare tenant_id with an exact value. Without this template,
+#     OpenSearch stores it as text and compares words instead. The call can be
+#     repeated safely, so a failure is a real one and stops the script.
+# ---------------------------------------------------------------------------
+log "Creating index template: stoa-gw"
+curl ${CURL_OPTS} -X PUT "${OS_HOST}/_index_template/stoa-gw" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "index_patterns": ["stoa-gw-*"],
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0
+    },
+    "mappings": {
+      "properties": {
+        "timestamp":    { "type": "date" },
+        "gateway_type": { "type": "keyword" },
+        "gateway_id":   { "type": "keyword" },
+        "tenant_id":    { "type": "keyword" },
+        "method":       { "type": "keyword" },
+        "path":         { "type": "keyword", "ignore_above": 1024 },
+        "status":       { "type": "integer" },
+        "latency_ms":   { "type": "float" },
+        "request_id":   { "type": "keyword" },
+        "trace_id":     { "type": "keyword" },
+        "user_agent":   { "type": "text" },
+        "source_ip":    { "type": "keyword" }
+      }
+    }
+  },
+  "priority": 100
+}'
+
+# ---------------------------------------------------------------------------
 # 6. Create per-tenant indices with write aliases
 #    Phase 3: renamed from tenant-alpha/beta to match Keycloak tenants
 # ---------------------------------------------------------------------------

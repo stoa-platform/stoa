@@ -36,22 +36,21 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.11.18'
-      # The rules that decide come from the merge base with main, never from the pull
-      # request, which could relax them. A new file has no base version yet.
+      # First of all, before any code of the pull request. The rules that decide come
+      # from main, or the pull request could relax them. A new file is not there yet.
       - name: Lint OpenAPI
         env:
           GIT_DIR: ${{ github.workspace }}/.git
         run: |
-          base=$(git merge-base origin/main HEAD)
           rules=$(mktemp -d)
           mkdir -p "$rules/tools/openapi"
           for file in redocly.yaml tools/openapi/{lint.py,breaking.py,install-oasdiff.sh,package.json,package-lock.json}; do
-            found=$(git ls-tree "$base" "$file")
-            git cat-file blob "$([ -z "$found" ] && echo HEAD || echo "$base"):$file" > "$rules/$file"
+            found=$(git ls-tree origin/main "$file")
+            git cat-file blob "$([ -z "$found" ] && echo HEAD || echo origin/main):$file" > "$rules/$file"
           done
           echo "OPENAPI_RULES=$rules" >> "$GITHUB_ENV"
           npm ci --prefix "$rules/tools/openapi" --ignore-scripts --no-audit --no-fund
-          cd "$rules" && python3 tools/openapi/lint.py HEAD
+          cd "$rules" && python3 -I tools/openapi/lint.py HEAD
       - name: Check breaking changes
         env:
           GIT_DIR: ${{ github.workspace }}/.git

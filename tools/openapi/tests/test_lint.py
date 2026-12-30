@@ -30,7 +30,7 @@ class Pull:
         npm.write_text(f'#!/bin/sh\nln -s "{ROOT}/tools/openapi/node_modules" "$3/node_modules"\n')
         npm.chmod(0o755)
         self.variables.touch()
-        self.env = {**os.environ, "GIT_DIR": f"{self.repo}/.git", "GITHUB_ENV": str(self.variables)}
+        self.env = {**os.environ, "GIT_DIR": f"{self.repo}/.git", "GITHUB_ENV": str(self.variables), "TMPDIR": tmp}
         self.env["PATH"] = f"{tmp}:{self.env['PATH']}"
         self.git("init", "-q")
         self.git("config", "core.hooksPath", os.devnull)
@@ -210,6 +210,39 @@ class Lint(unittest.TestCase):
             git.assert_called_with("merge-base", "origin/main", "HEAD")
         with patch.object(lint, "git", side_effect=["old", "head"]), self.assertRaises(ValueError):
             lint.base_for("old")
+
+    def test_regression_cab_3362_nothing_runs_first(self):
+        """Code of the pull request could redirect the next steps through GITHUB_ENV."""
+        workflow = (ROOT / ".github/workflows/api-contract-check.yml").read_text(encoding="utf-8")
+        self.assertIn("- name: Lint OpenAPI\n", workflow.split("run: |")[0])
+
+    def test_regression_cab_3362_path_reference(self):
+        spec = json.loads(SPEC.read_bytes())
+        spec["components"]["pathItems"] = {"x": {"get": {"security": []}}}
+        spec["paths"]["/v1/x"] = {"$ref": "#/components/pathItems/x"}
+        with self.assertRaisesRegex(ValueError, "/v1/x"):
+            findings(spec)
+
+    def test_regression_cab_3362_protected_stays_protected(self):
+        """A reason cannot open an operation that main protects. A new public one stays possible."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pull = Pull(tmp)
+            contract, debt = pull.repo / lint.SPEC, pull.repo / lint.DEBT
+            before, spec = debt.read_text(), json.loads(contract.read_bytes())
+            role = spec["paths"]["/v1/roles"]["get"]
+            spec["paths"]["/v1/new"] = {"get": role | {"operationId": "new", "security": []}}
+            contract.write_text(json.dumps(spec))
+            debt.write_text(before + "security-defined GET /v1/new # public: login page\n")
+            pull.commit()
+            self.assertIn("Lint passed", pull.step("Lint OpenAPI").stdout)
+            role["security"] = []
+            contract.write_text(json.dumps(spec))
+            debt.write_text(debt.read_text() + "security-defined GET /v1/roles # public: easier\n")
+            pull.commit()
+            answer = pull.step("Lint OpenAPI").stderr
+            self.assertIn("Protected in main", answer)
+            self.assertIn("GET /v1/roles", answer)
+            self.assertNotIn("/v1/new", answer)
 
     def test_regression_cab_3362_trusted_rules(self):
         """A pull request cannot relax the rules that judge it."""

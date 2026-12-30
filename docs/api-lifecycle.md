@@ -354,6 +354,14 @@ that depends on it, lifecycle-managed or not. In one transaction, it:
 - revokes the `pending`, `active` and `suspended` subscriptions, with the reason
   `API deleted`.
 
+Creation, approval and reactivation lock the same catalog row as deletion.
+A writer that finds a deleted API cannot grant access. Provisioning stores
+the gateway UUID with each application ID. If an existing application has no
+verified gateway binding, deletion returns HTTP 409. For applications created
+before migration `115_subscription_gateway`, verify the original gateway and
+record its UUID in `subscriptions.provisioned_gateway_id` before retrying.
+The current primary gateway may have changed.
+
 If one of these steps fails, nothing changes. After the commit, the control plane
 sends the same notifications as when a subscription is revoked, and removes the
 gateway applications. The STOA gateway stops serving the API at its next poll of

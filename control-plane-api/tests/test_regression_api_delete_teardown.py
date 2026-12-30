@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+import respx
 from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -279,33 +280,76 @@ async def test_regression_deleting_an_api_ends_its_subscriptions(db: AsyncSessio
 
 
 async def test_regression_applications_are_removed_although_the_route_is_gone(
-    db: AsyncSession, kafka: Kafka, monkeypatch: pytest.MonkeyPatch
+    db: AsyncSession, kafka: Kafka, monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter
 ) -> None:
-    """The adapter is found through the synced deployment, which the deletion takes away."""
-    removed: list[str] = []
-
-    class Adapter:
-        async def delete_policy(self, policy_id: str, auth_token: str | None = None) -> AdapterResult:
-            return AdapterResult(success=True, resource_id=policy_id)
-
-        async def deprovision_application(self, app_id: str, auth_token: str | None = None) -> AdapterResult:
-            removed.append(app_id)
-            return AdapterResult(success=True, resource_id=app_id)
-
-    async def create(*_args: object, **_kwargs: object) -> Adapter:
-        return Adapter()
-
-    monkeypatch.setattr("src.services.credential_resolver.create_adapter_with_credentials", create)
+    """The real adapters must remove each app on its original host after a primary change."""
     monkeypatch.setattr(provisioning_service, "RETRY_DELAYS", [0, 0, 0])
     await _lifecycle_api(db)
-    subscription = _subscription(gateway_app_id="app-1", provisioning_status=ProvisioningStatus.READY.value)
-    db.add(subscription)
-    await db.commit()
+    rows = await _deployments(db)
+    subscriptions = []
+    removals = []
+    for row in rows:
+        for target in rows:
+            target.sync_status = DeploymentSyncStatus.SYNCED if target == row else DeploymentSyncStatus.PENDING
+        gateway = await db.get(GatewayInstance, row.gateway_instance_id)
+        gateway.source = "manual"
+        gateway.gateway_type = GatewayType.WEBMETHODS
+        gateway.base_url = f"https://{gateway.name}.test"
+        gateway.auth_config = {"type": "basic"}
+        row.gateway_resource_id = "orders"
+        sub = _subscription(application_name=f"app-{gateway.name}")
+        subscriptions.append(sub)
+        db.add(sub)
+        await db.commit()
 
+        base = f"{gateway.base_url}/rest/apigateway"
+        respx_mock.get(f"{base}/applications").respond(200, json={"applications": []})
+        respx_mock.post(f"{base}/applications").respond(201, json={"id": sub.application_name})
+        respx_mock.put(f"{base}/applications/{sub.application_name}/apis").respond(204)
+        respx_mock.delete(f"{base}/policyActions/quota-{sub.id}").respond(204)
+        removals.append(respx_mock.delete(f"{base}/applications/{sub.application_name}").respond(204))
+        await provisioning_service.provision_on_approval(db, sub, None, "test")
+        await db.refresh(sub)
+        assert (sub.provisioned_gateway_id, sub.gateway_app_id) == (gateway.id, sub.application_name)
     assert (await _delete(db)).status_code == 200
+    assert [route.call_count for route in removals] == [1, 1]
+    for sub in subscriptions:
+        await db.refresh(sub)
+        assert sub.provisioning_status == ProvisioningStatus.DEPROVISIONED
 
-    await db.refresh(subscription)
-    assert (removed, subscription.provisioning_status) == (["app-1"], ProvisioningStatus.DEPROVISIONED)
+
+@pytest.mark.parametrize("binding", ["missing", "foreign"])
+async def test_regression_unverified_application_gateway_refuses_delete(
+    db: AsyncSession, kafka: Kafka, binding: str
+) -> None:
+    api = await _lifecycle_api(db)
+    sub = _subscription(gateway_app_id="old-app")
+    if binding == "foreign":
+        row, _ = await _deployments(db)
+        gateway = await db.get(GatewayInstance, row.gateway_instance_id)
+        gateway.tenant_id = "other"
+        sub.provisioned_gateway_id = gateway.id
+    db.add(sub)
+    await db.commit()
+    assert (await _delete(db)).status_code == 409
+    await db.refresh(api)
+    await db.refresh(sub)
+    assert api.deleted_at is None
+    assert sub.status == SubscriptionStatus.ACTIVE
+
+
+async def test_regression_late_provisioning_cannot_restore_revoked_access(db: AsyncSession, kafka: Kafka) -> None:
+    await _lifecycle_api(db)
+    sub = _subscription()
+    db.add(sub)
+    await db.commit()
+    sub_id = sub.id
+    assert (await _delete(db)).status_code == 200
+    sub = await db.get(Subscription, sub_id)
+    await provisioning_service.provision_on_approval(db, sub, None, "late")
+    await db.refresh(sub)
+    assert sub.status == SubscriptionStatus.REVOKED
+    assert sub.provisioning_status == ProvisioningStatus.NONE
 
 
 async def test_regression_a_failed_teardown_deletes_nothing(

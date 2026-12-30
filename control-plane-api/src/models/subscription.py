@@ -6,6 +6,7 @@ from datetime import datetime
 
 from sqlalchemy import Column, DateTime, Enum as SQLEnum, Index, Integer, String, Text
 from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import Mapped, mapped_column
 
 from src.database import Base
 
@@ -107,6 +108,7 @@ class Subscription(Base):
         String(32), nullable=False, default=ProvisioningStatus.NONE.value, server_default="none"
     )
     gateway_app_id = Column(String(255), nullable=True)  # webMethods application ID
+    provisioned_gateway_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     provisioning_error = Column(Text, nullable=True)  # Last error message
     provisioned_at = Column(DateTime, nullable=True)  # When route was created
 

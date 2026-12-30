@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,7 +13,7 @@ from src.models.subscription import Subscription, SubscriptionStatus
 from src.repositories.subscription import SubscriptionRepository
 from src.services.credential_resolver import CredentialResolutionError
 from src.services.gateway_deployment_service import GatewayDeploymentService, RemovalUnavailable
-from src.services.provisioning_service import _resolve_adapter, deprovision_on_revocation
+from src.services.provisioning_service import _resolve_adapter, deprovision_on_revocation, uses_demo_route
 from src.services.webhook_service import emit_subscription_revoked, notify_subscription_revoked
 
 logger = logging.getLogger(__name__)
@@ -37,7 +37,20 @@ async def delete_api(db: AsyncSession, api: APICatalog, *, actor_id: str, auth_t
     # Portal subscriptions store the catalog api_id. Others may hold the catalog UUID.
     revoked = await subscriptions.list_open_for_api(api.tenant_id, [api.api_id, str(api.id)])
     provisioned = [subscription for subscription in revoked if subscription.gateway_app_id]
-    adapter = await _find_adapter(db, api) if provisioned else None
+    adapters: dict[UUID, GatewayAdapterInterface] = {}
+    for subscription in provisioned:
+        if uses_demo_route(subscription):
+            continue  # Shared catalog route, not a private gateway application.
+        gateway_id = subscription.provisioned_gateway_id
+        if gateway_id in adapters:
+            continue
+        try:
+            adapter = await _resolve_adapter(db, subscription)
+        except CredentialResolutionError:
+            adapter = None
+        if gateway_id is None or adapter is None:
+            raise RemovalUnavailable("Cannot verify the provisioning gateway for application removal.")
+        adapters[gateway_id] = adapter
 
     api.deleted_at = datetime.now(UTC)
     for subscription in revoked:
@@ -56,27 +69,23 @@ async def delete_api(db: AsyncSession, api: APICatalog, *, actor_id: str, auth_t
         except Exception as e:
             logger.warning("Failed to emit subscription.revoked webhook: %s", type(e).__name__)
     if provisioned:
-        task = asyncio.create_task(_deprovision(db, provisioned, auth_token, adapter))
+        task = asyncio.create_task(_deprovision(db, provisioned, auth_token, adapters))
         _background.add(task)
         task.add_done_callback(_background.discard)
     return len(revoked)
 
 
-async def _find_adapter(db: AsyncSession, api: APICatalog) -> GatewayAdapterInterface | None:
-    """Find the gateway of the applications while the API still has a synced deployment."""
-    try:
-        return await _resolve_adapter(db, api.api_id, api.tenant_id)
-    except CredentialResolutionError:
-        # The deprovisioning reports it on each subscription.
-        return None
-
-
 async def _deprovision(
-    db: AsyncSession, subscriptions: list[Subscription], auth_token: str | None, adapter: GatewayAdapterInterface | None
+    db: AsyncSession,
+    subscriptions: list[Subscription],
+    auth_token: str | None,
+    adapters: dict[UUID, GatewayAdapterInterface],
 ) -> None:
     """Remove the applications one by one: a popular API must not flood its gateway."""
     for subscription in subscriptions:
         try:
+            gateway_id = subscription.provisioned_gateway_id
+            adapter = adapters[gateway_id] if gateway_id else None
             await deprovision_on_revocation(db, subscription, auth_token, str(uuid4()), adapter)
         except Exception as e:
             logger.error("Deprovisioning of subscription %s failed: %s", subscription.id, type(e).__name__)

@@ -7,8 +7,6 @@ import tempfile
 from functools import cache
 from pathlib import Path
 
-from src.config import Settings
-
 SNAPSHOT_PATH = Path(__file__).parent.parent / "openapi-snapshot.json"
 
 REQUIRED_PATHS = [
@@ -286,9 +284,9 @@ class TestOpenAPIContract:
             assert matching, f"Required path prefix '{path}' not found in OpenAPI schema"
 
     def test_openapi_schema_version(self):
-        """The offline contract uses the default application version."""
+        """The public version is independent of package releases."""
         live = self._get_live_schema()
-        assert live["info"]["version"] == Settings.model_fields["VERSION"].get_default(call_default_factory=True)
+        assert live["info"]["version"] == "2.0.0"
 
     def test_openapi_schema_has_core_schemas(self):
         """Core response schemas must exist (CAB-1671: expanded list)."""

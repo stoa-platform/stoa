@@ -12,6 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = "control-plane-api/openapi-snapshot.json"
 DEBT = "tools/openapi/debt.txt"
+HELP = "See docs/openapi-checks.md"
+METHODS = set("get put post delete options head patch trace".split())
 
 
 def local_only(obj):
@@ -21,53 +23,139 @@ def local_only(obj):
     return obj
 
 
-def findings(spec):
-    for path, methods in spec.get("paths", {}).items():
-        for method, op in methods.items():
-            if "security" in op and (not op["security"] or {} in op["security"]):
-                raise ValueError(f"Explicit anonymous access: {method} {path}")
-    data = json.dumps(spec)
-    json.loads(data, object_hook=local_only)
-    with tempfile.TemporaryDirectory() as cwd:
-        source = Path(cwd) / "contract.json"
-        source.write_text(data)
-        env = dict(PATH=os.environ["PATH"], HOME=cwd, REDOCLY_TELEMETRY="off",
-                   REDOCLY_SUPPRESS_UPDATE_NOTICE="true", REDOCLY_SUPPRESS_NOTIFICATIONS="true")
-        run = subprocess.run(
-            [ROOT / "tools/openapi/node_modules/.bin/redocly", "lint", source,
-             "--config", ROOT / "redocly.yaml", "--lint-config", "error",
-             "--format", "json", "--max-problems", "10000"],
-            env=env, cwd=cwd, capture_output=True,
-        )
-        result = json.loads(run.stdout or sys.exit(run.stderr.decode()))
-    problems = result["problems"]
-    if (run.returncode != int(bool(problems)) or result["totals"]["errors"] != len(problems)
-            or result["totals"]["ignored"]):
-        raise SystemExit("Incomplete Redocly results")
+def security_errors(spec):
     errors = set()
-    for problem in problems:
-        _, section, path, method, *_ = problem["location"][0]["pointer"].split("/")
-        if section != "paths":
-            raise SystemExit(problem["message"])
-        path = path.replace("~1", "/").replace("~0", "~")
-        errors.add(f"{problem['ruleId']} {method.upper()} {path}")
+    schemes = spec.get("components", {}).get("securitySchemes", {})
+
+    def requirements(obj, label, default):
+        if obj.get("security") == {}:
+            obj["security"] = [{}]
+        values = obj.get("security", default)
+        if not isinstance(values, list) or not all(isinstance(v, dict) for v in values):
+            raise ValueError(f"Invalid security at {label}")
+        for value in values:
+            for name in value.keys() - schemes.keys():
+                errors.add(f"Unknown security scheme {name} at {label}")
+        return values
+
+    root = requirements(spec, "root", [])
+    count = 0
+    for section in ("paths", "webhooks"):
+        for path, methods in spec.get(section, {}).items():
+            for method in METHODS.intersection(methods):
+                label = f"{method.upper()} {path if section == 'paths' else 'webhooks/' + path}"
+                values = requirements(methods[method], label, root)
+                if not values or {} in values:
+                    errors.add(f"security-defined {label}")
+                count += section == "paths"
+    if not count:
+        raise ValueError("Expected at least one HTTP operation in paths")
     return errors
 
 
-def validate(actual, allowed, previous):
-    if actual != allowed or allowed - previous:
-        raise SystemExit(f"New: {sorted(actual - allowed | (allowed - previous))}\nStale: {sorted(allowed - actual)}")
-    print(f"Lint passed with {len(actual)} tracked findings")
+def diagnostic(problem):
+    rule = problem["ruleId"]
+    location = (problem.get("location") or [{}])[0]
+    pointer = location.get("pointer") or "#"
+    parts = pointer.split("/")
+    if len(parts) >= 4 and parts[1] in ("paths", "webhooks") and parts[3] in METHODS:
+        path = parts[2].replace("~1", "/").replace("~0", "~")
+        if parts[1] == "webhooks":
+            path = "webhooks/" + path
+        if rule in {"operation-description", "operation-4xx-response", "security-defined", "rule/operation-name"}:
+            return f"{rule} {parts[3].upper()} {path}"
+    return f"{rule} {pointer} {problem['message']}"
+
+
+def findings(spec):
+    spec = json.loads(json.dumps(spec), object_hook=local_only)
+    errors = security_errors(spec)
+    with tempfile.TemporaryDirectory() as cwd:
+        source = Path(cwd) / "contract.json"
+        source.write_text(json.dumps(spec), encoding="utf-8")
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": cwd,
+            "REDOCLY_TELEMETRY": "off",
+            "REDOCLY_SUPPRESS_UPDATE_NOTICE": "true",
+            "REDOCLY_SUPPRESS_NOTIFICATIONS": "true",
+        }
+        run = subprocess.run(
+            [
+                ROOT / "tools/openapi/node_modules/.bin/redocly",
+                "lint",
+                source,
+                "--config",
+                ROOT / "redocly.yaml",
+                "--lint-config",
+                "error",
+                "--format",
+                "json",
+                "--max-problems",
+                "10000",
+            ],
+            env=env,
+            cwd=cwd,
+            capture_output=True,
+            encoding="utf-8",
+        )
+        if not run.stdout:
+            raise ValueError(run.stderr)
+        result = json.loads(run.stdout)
+    problems = result["problems"]
+    if (
+        run.returncode != int(bool(problems))
+        or result["totals"]["errors"] != len(problems)
+        or result["totals"]["ignored"]
+    ):
+        raise ValueError("Incomplete Redocly results")
+    return errors | {diagnostic(problem) for problem in problems}
 
 
 def entries(text):
-    return {line.split(" #")[0] for line in text.splitlines()}
+    result = {}
+    for line in text.splitlines():
+        key, marker, reason = line.partition(" # public:")
+        if key in result or (marker and not reason.strip()):
+            raise SystemExit(f"Duplicate entry or empty public reason: {line}\n{HELP}")
+        result[key] = reason.strip()
+    return result
+
+
+def validate(actual, allowed, previous):
+    reasons = allowed if isinstance(allowed, dict) else {}
+    public = {key for key, reason in reasons.items() if key.startswith("security-defined ") and reason}
+    required = {key for key, reason in previous.items() if reason} if isinstance(previous, dict) else set()
+    rejected = (set(allowed) - set(previous) | required.intersection(allowed)) - public
+    rejected.update(key for key, reason in reasons.items() if reason and key not in public)
+    groups = [
+        ("New findings — fix the operation or justify public access", actual - set(allowed)),
+        ("Rejected additions — remove them or give a public security reason", rejected),
+        ("Stale entries — delete these lines from debt.txt", set(allowed) - actual),
+    ]
+    messages = [f"{title}:\n" + "\n".join(sorted(items)) for title, items in groups if items]
+    if messages:
+        raise SystemExit("\n".join([*messages, HELP]))
+    print(f"Lint passed with {len(actual)} tracked findings")
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], encoding="utf-8")
+
+
+def base_for(head):
+    if git("rev-parse", "--verify", "--end-of-options", head + "^{commit}") != git("rev-parse", "HEAD"):
+        raise ValueError("Revision must match the checked-out HEAD")
+    return git("merge-base", "origin/main", "HEAD").strip()
 
 
 if __name__ == "__main__":
-    base = subprocess.check_output(["git", "merge-base", "origin/main", sys.argv[1]], text=True).strip()
-    if subprocess.check_output(["git", "ls-tree", base, "--", DEBT]):
-        previous = entries(subprocess.check_output(["git", "show", f"{base}:{DEBT}"], text=True))
-    else:
-        previous = findings(json.loads(subprocess.check_output(["git", "show", f"{base}:{SPEC}"])))
-    validate(findings(json.loads(Path(SPEC).read_bytes())), entries(Path(DEBT).read_text()), previous)
+    try:
+        base = base_for(sys.argv[1])
+        if git("ls-tree", base, "--", DEBT):
+            previous = entries(git("show", f"{base}:{DEBT}"))
+        else:
+            previous = findings(json.loads(git("show", f"{base}:{SPEC}")))
+        validate(findings(json.loads(git("show", f"HEAD:{SPEC}"))), entries(git("show", f"HEAD:{DEBT}")), previous)
+    except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"{exc}\n{HELP}")

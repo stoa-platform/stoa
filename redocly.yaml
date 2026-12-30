@@ -1,6 +1,7 @@
 extends: []
 telemetry: off
 rules:
+  struct: error
   no-unresolved-refs: error
   operation-description: error
   operation-4xx-response: error

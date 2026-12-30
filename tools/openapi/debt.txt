@@ -52,15 +52,15 @@ operation-4xx-response POST /v1/docs/admin/reindex
 operation-4xx-response POST /v1/mcp/gitops/sync
 operation-4xx-response POST /v1/me/onboarding/complete
 operation-4xx-response POST /v1/me/tenant
-security-defined GET / # public
-security-defined GET /health/live # public
-security-defined GET /health/ready # public
-security-defined GET /health/startup # public
-security-defined GET /health/workers # public
+security-defined GET / # public: Service discovery before sign-in.
+security-defined GET /health/live # public: Liveness probes cannot obtain user credentials.
+security-defined GET /health/ready # public: Readiness probes run before traffic is admitted.
+security-defined GET /health/startup # public: Startup probes run before authentication is available.
+security-defined GET /health/workers # public: Worker health is monitored independently of user sessions.
 security-defined GET /internal/telemetry/status
-security-defined GET /v1/certificates/health # public
-security-defined GET /v1/docs/search # public
-security-defined GET /v1/environments/public # public
+security-defined GET /v1/certificates/health # public: Certificate service health checks run without user sessions.
+security-defined GET /v1/docs/search # public: Documentation searches are available to visitors before sign-in.
+security-defined GET /v1/environments/public # public: The sign-in screen needs the public list of environments.
 security-defined GET /v1/internal/budgets/{department_id}/check
 security-defined GET /v1/internal/catalog/apis
 security-defined GET /v1/internal/catalog/apis/expanded
@@ -74,11 +74,11 @@ security-defined GET /v1/search/search/analytics
 security-defined GET /v1/search/search/tools
 security-defined GET /v1/search/search/tools/facets
 security-defined GET /v1/search/search/tools/suggest
-security-defined GET /v1/self-service/tenants/{tenant_id}/status # public
-security-defined GET /v1/system/info
-security-defined GET /webhooks/gitlab/health # public
+security-defined GET /v1/self-service/tenants/{tenant_id}/status # public: Applicants poll provisioning before receiving credentials.
+security-defined GET /v1/system/info # public: Clients discover platform features before authentication.
+security-defined GET /webhooks/gitlab/health # public: Webhook delivery monitoring uses an unauthenticated health probe.
 security-defined POST /internal/telemetry/ingest
-security-defined POST /v1/access-requests # public
+security-defined POST /v1/access-requests # public: New applicants do not yet have an account.
 security-defined POST /v1/admin/mcp-connectors/callback
 security-defined POST /v1/internal/gateways/cleanup
 security-defined POST /v1/internal/gateways/register
@@ -86,7 +86,7 @@ security-defined POST /v1/internal/gateways/{gateway_id}/discovery
 security-defined POST /v1/internal/gateways/{gateway_id}/heartbeat
 security-defined POST /v1/internal/gateways/{gateway_id}/route-sync-ack
 security-defined POST /v1/internal/gateways/{gateway_id}/sync-ack
-security-defined POST /v1/self-service/tenants # public
+security-defined POST /v1/self-service/tenants # public: Tenant registration precedes account provisioning.
 security-defined POST /v1/subscriptions/validate-key
 security-defined POST /v1/subscriptions/validate-subscription
 security-defined POST /v1/traces/ingest

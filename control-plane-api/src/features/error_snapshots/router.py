@@ -67,13 +67,12 @@ async def get_readable_tenant(
     Unattributed snapshots can hold any tenant's data: administrators only.
     """
     if "cpi-admin" in user.roles:
-        # The audit trail uses the caller's tenant, but this work is done for the platform.
-        request.state.user = {**getattr(request.state, "user", {}), "tenant_id": None}
-        if tenant_id in (None, UNATTRIBUTED_TENANT_ID):
-            return UNATTRIBUTED_TENANT_ID
-        if not is_valid_tenant_id(tenant_id):
+        tenant_id = tenant_id or UNATTRIBUTED_TENANT_ID
+        if tenant_id != UNATTRIBUTED_TENANT_ID and not is_valid_tenant_id(tenant_id):
             error = {"type": "value_error", "loc": ("query", "tenant_id"), "msg": "Invalid tenant"}
             raise RequestValidationError([error])
+        # The audit trail uses the caller's tenant, but this work is done for the platform.
+        request.state.user = {**(getattr(request.state, "user", None) or {}), "tenant_id": None}
         return tenant_id
     if not user.tenant_id or tenant_id not in (None, user.tenant_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tenant context required")

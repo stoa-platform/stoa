@@ -22,6 +22,7 @@ _DESCRIPTIVE_WORDS = frozenset(
     ["algorithm", "at", "count", "endpoint", "id", "length", "name", "prefix", "ref", "size", "type", "uri", "url"]
 )
 _WORD_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[^A-Za-z0-9]+")
+_INTEGER = re.compile(r"-?\d{1,9}")
 _FORM = re.compile(r"[^\s=&]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*")
 # Names in other raw text: a multipart part, or JSON that does not parse.
 _RAW_NAME = re.compile(r"""name\s*=\s*["']([^"']+)["']|(?<![\w.\[\]-])([\w.\[\]-]++)(?:=|["']\s*:)""")
@@ -144,12 +145,13 @@ class PIIMasker:
             return "_per_" not in key.lower() and any(not word.endswith("s") for word in words)
         return bool(words)
 
-    def _mask_form(self, body: str, path: str) -> tuple[str, list[str]]:
+    def _mask_form(self, body: str, path: str, depth: int) -> tuple[str, list[str]]:
         """Mask the values of a form in place: order, repeats and format are kept for a replay."""
         masked_paths = []
         pairs = []
         for name, value in parse_qsl(body, keep_blank_values=True):
-            if self.is_secret_name(name) or self.mask_body(value, name)[1]:
+            typed = int(value) if _INTEGER.fullmatch(value) else value
+            if self._is_secret_field(name, typed) or self.mask_body(value, name, depth + 1)[1]:
                 masked_paths.append(f"body.{path}.{name}" if path else f"body.{name}")
                 value = self.config.redacted_value
             pairs.append((name, value))
@@ -238,7 +240,7 @@ class PIIMasker:
             if any(pattern.search(body) for pattern in self._compiled_patterns):
                 return self.config.redacted_value, [f"body.{path}"] if path else []
             if _FORM.fullmatch(body):
-                return self._mask_form(body, path)
+                return self._mask_form(body, path, depth)
             if any(self.is_secret_name(quoted or bare) for quoted, bare in _RAW_NAME.findall(body)):
                 return self.config.redacted_value, [f"body.{path}" if path else "body"]
             return body, []

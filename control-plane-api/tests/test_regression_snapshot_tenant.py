@@ -19,7 +19,7 @@ from httpx import ASGITransport, AsyncClient
 from src.auth import dependencies
 from src.auth.dependencies import User, get_current_user
 from src.features.error_snapshots.config import SnapshotSettings
-from src.features.error_snapshots.masking import _RAW_NAME, PIIMasker
+from src.features.error_snapshots.masking import PIIMasker
 from src.features.error_snapshots.middleware import ErrorSnapshotMiddleware, SimpleErrorSnapshotMiddleware
 from src.features.error_snapshots.models import ErrorSnapshot, RequestSnapshot, ResponseSnapshot, SnapshotTrigger
 from src.features.error_snapshots.router import get_snapshot_service, router
@@ -252,6 +252,7 @@ async def test_regression_snapshot_of_a_plain_response(client, storage, method, 
 async def test_regression_snapshot_of_a_rejected_token_has_no_owner(client, storage, claims, reason):
     answer = await client.get("/broken", headers=_headers(tenant_id="acme", **claims))
     assert (answer.status_code, answer.json()["detail"]) == (401, f"Invalid token: {reason}")
+    assert client.seen == [{}]
     assert (await _saved(storage)).tenant_id == UNATTRIBUTED_TENANT_ID
 
 
@@ -325,7 +326,21 @@ def test_regression_snapshot_masks_forms_in_place(form, kept):
     assert PIIMasker().mask_body(form)[0] == kept
 
 
+@pytest.mark.parametrize("text", ["a=" * 1000 + "x", "a=" + "a%3D" * 1000 + "x", "a=" * 1000 + f"password={CANARY}"])
+def test_regression_snapshot_masks_nested_forms_without_recursing_forever(text):
+    """An error here would lose the whole snapshot."""
+    assert CANARY not in json.dumps(PIIMasker().mask_body({"steps": [{"error": text}]})[0])
+
+
+def test_regression_snapshot_keeps_counters_in_forms():
+    form = "total_tokens=12&tokens_delta=-1&page=2"
+    assert PIIMasker().mask_body(form) == (form, [])
+    assert PIIMasker().mask_body("signing_key=1234")[0] == "signing_key=[REDACTED]"
+
+
 def test_regression_snapshot_reads_raw_text_in_linear_time():
+    from src.features.error_snapshots.masking import _RAW_NAME
+
     start = time.perf_counter()
     _RAW_NAME.findall("a." * 50_000)  # A quadratic search would take minutes.
     assert time.perf_counter() - start < 10

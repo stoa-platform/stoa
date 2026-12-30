@@ -10,6 +10,7 @@ import pytest
 
 from src.opensearch.log_writer import LogWriter
 from src.services.telemetry_collector import TelemetryCollector
+from src.tenant_id import MAX_TENANT_ID_LENGTH
 
 SCRIPT = Path(__file__).parents[2] / "deploy/docker-compose/init/init-opensearch.sh"
 
@@ -40,13 +41,18 @@ def test_regression_cab3324_identifiers_are_compared_exactly() -> None:
         "gateway_type": "keyword",
         "gateway_id": "keyword",
     }
-    # Values above this limit are stored but not indexed: a tenant would lose its own entries.
-    assert "ignore_above" not in fields["tenant_id"]
+
+
+def test_regression_cab3324_a_very_long_value_does_not_refuse_the_entry() -> None:
+    fields = _template()["template"]["mappings"]["properties"]
+    limits = [field["ignore_above"] for field in fields.values() if field["type"] == "keyword"]
+    # OpenSearch refuses an entry with a term over 32766 bytes, and a character takes up to 4 bytes.
+    assert all(MAX_TENANT_ID_LENGTH <= limit <= 32766 // 4 for limit in limits)
 
 
 def test_regression_cab3324_installation_stops_without_the_template(tmp_path) -> None:
     calls = tmp_path / "calls"
-    curl = f'#!/bin/sh\necho "$*" | head -1 >> {calls}\ncase "$*" in *_index_template/stoa-gw*) exit 22;; esac\n'
+    curl = f'#!/bin/sh\necho "$*" | head -1 >> {calls}\ncase "$*" in -sf*_index_template/stoa-gw*) exit 22;; esac\n'
     for name, body in {"curl": curl, "sleep": "#!/bin/sh\n"}.items():
         (tmp_path / name).write_text(body)
         (tmp_path / name).chmod(0o755)

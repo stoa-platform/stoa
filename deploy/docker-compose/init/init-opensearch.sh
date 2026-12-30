@@ -154,9 +154,12 @@ curl ${CURL_OPTS} -X PUT "${OS_HOST}/_index_template/stoa-logs" \
 #     Read rights compare tenant_id with an exact value. Without this template,
 #     OpenSearch stores it as text and compares words instead. The call can be
 #     repeated safely, so a failure is a real one and stops the script.
+#     Longer values stay in the entry but cannot be searched: OpenSearch would
+#     otherwise refuse the entry. An index created earlier keeps its types:
+#     reindex or delete it before giving tenants read rights.
 # ---------------------------------------------------------------------------
 log "Creating index template: stoa-gw"
-curl ${CURL_OPTS} -X PUT "${OS_HOST}/_index_template/stoa-gw" \
+curl ${CURL_OPTS} -S -X PUT "${OS_HOST}/_index_template/stoa-gw" \
   -H "Content-Type: application/json" \
   -d '{
   "index_patterns": ["stoa-gw-*"],
@@ -168,17 +171,17 @@ curl ${CURL_OPTS} -X PUT "${OS_HOST}/_index_template/stoa-gw" \
     "mappings": {
       "properties": {
         "timestamp":    { "type": "date" },
-        "gateway_type": { "type": "keyword" },
-        "gateway_id":   { "type": "keyword" },
-        "tenant_id":    { "type": "keyword" },
-        "method":       { "type": "keyword" },
+        "gateway_type": { "type": "keyword", "ignore_above": 1024 },
+        "gateway_id":   { "type": "keyword", "ignore_above": 1024 },
+        "tenant_id":    { "type": "keyword", "ignore_above": 1024 },
+        "method":       { "type": "keyword", "ignore_above": 1024 },
         "path":         { "type": "keyword", "ignore_above": 1024 },
         "status":       { "type": "integer" },
         "latency_ms":   { "type": "float" },
-        "request_id":   { "type": "keyword" },
-        "trace_id":     { "type": "keyword" },
+        "request_id":   { "type": "keyword", "ignore_above": 1024 },
+        "trace_id":     { "type": "keyword", "ignore_above": 1024 },
         "user_agent":   { "type": "text" },
-        "source_ip":    { "type": "keyword" }
+        "source_ip":    { "type": "keyword", "ignore_above": 1024 }
       }
     }
   },

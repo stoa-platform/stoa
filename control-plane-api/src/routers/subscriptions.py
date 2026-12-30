@@ -21,7 +21,7 @@ from ..models.subscription import ProvisioningStatus, Subscription, Subscription
 from ..repositories.catalog import CatalogRepository
 from ..repositories.plan import PlanRepository
 from ..repositories.portal_application import PortalApplicationRepository
-from ..repositories.subscription import SubscriptionRepository
+from ..repositories.subscription import SubscriptionConflict, SubscriptionRepository
 from ..schemas.subscription import (
     BulkActionFailure,
     BulkActionResult,
@@ -252,6 +252,8 @@ async def create_subscription(
         except Exception as e:
             logger.warning(f"Failed to emit subscription.created webhook: {type(e).__name__}")
 
+    except SubscriptionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as e:
         logger.error(f"Failed to create subscription: {type(e).__name__}")
         raise HTTPException(status_code=500, detail="Failed to create subscription")
@@ -812,16 +814,13 @@ async def approve_subscription(
             status_code=400, detail=f"Cannot approve subscription in {subscription.status.value} status"
         )
 
-    # Set expiration if provided
+    try:
+        subscription = await repo.update_status(subscription, SubscriptionStatus.ACTIVE, actor_id=user.id)
+    except SubscriptionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if request.expires_at:
         await repo.set_expiration(subscription, request.expires_at)
-
-    # Approve
-    subscription = await repo.update_status(
-        subscription,
-        SubscriptionStatus.ACTIVE,
-        actor_id=user.id,
-    )
+    await db.commit()
 
     logger.info("Subscription %s approved by %s", subscription_id, user.id)
 
@@ -962,12 +961,12 @@ async def reactivate_subscription(
         )
 
     status_reason = await _status_reason_from_request(raw_request, "Reactivated by admin")
-    subscription = await repo.update_status(
-        subscription,
-        SubscriptionStatus.ACTIVE,
-        reason=status_reason,
-        actor_id=user.id,
-    )
+    try:
+        subscription = await repo.update_status(
+            subscription, SubscriptionStatus.ACTIVE, reason=status_reason, actor_id=user.id
+        )
+    except SubscriptionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     logger.info("Subscription %s reactivated", subscription_id)
 
@@ -1068,6 +1067,7 @@ async def bulk_subscription_action(
                     SubscriptionStatus.ACTIVE,
                     actor_id=user.id,
                 )
+                await db.commit()
                 try:
                     await emit_subscription_approved(db, subscription)
                 except Exception as e:

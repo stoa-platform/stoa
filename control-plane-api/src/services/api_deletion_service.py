@@ -12,7 +12,7 @@ from src.models.catalog import APICatalog
 from src.models.subscription import Subscription, SubscriptionStatus
 from src.repositories.subscription import SubscriptionRepository
 from src.services.credential_resolver import CredentialResolutionError
-from src.services.gateway_deployment_service import GatewayDeploymentService
+from src.services.gateway_deployment_service import GatewayDeploymentService, RemovalUnavailable
 from src.services.provisioning_service import _resolve_adapter, deprovision_on_revocation
 from src.services.webhook_service import emit_subscription_revoked, notify_subscription_revoked
 
@@ -28,6 +28,10 @@ async def delete_api(db: AsyncSession, api: APICatalog, *, actor_id: str, auth_t
 
     Commits, then tells the gateways and the subscribers. Return the number of revoked subscriptions.
     """
+    # All subscription writers take the catalog lock before subscription locks.
+    await db.refresh(api, with_for_update=True)
+    if api.deleted_at is not None:
+        raise RemovalUnavailable("API has already been deleted")
     deployments = GatewayDeploymentService(db)
     subscriptions = SubscriptionRepository(db)
     # Portal subscriptions store the catalog api_id. Others may hold the catalog UUID.

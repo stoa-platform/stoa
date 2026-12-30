@@ -28,6 +28,7 @@ from src.models.gateway_instance import GatewayInstance, GatewayInstanceStatus, 
 from src.models.promotion import Promotion
 from src.models.subscription import ProvisioningStatus, Subscription, SubscriptionStatus
 from src.models.webhook import TenantWebhook, WebhookDelivery
+from src.repositories.subscription import SubscriptionRepository
 from src.routers import apis, gateway_deployments
 from src.routers.api_lifecycle import _build_service
 from src.routers.gateway_internal import (
@@ -564,3 +565,43 @@ async def test_regression_unsupported_agent_removal_refuses_delete(
         assert events.queue.empty()
     finally:
         event_bus.unsubscribe(events)
+
+
+@pytest.mark.parametrize("by_uuid", [False, True])
+async def test_regression_deleted_api_rejects_creation_and_stale_approval(
+    db: AsyncSession, kafka: Kafka, by_uuid: bool
+) -> None:
+    api = await _lifecycle_api(db)
+    reference = str(api.id) if by_uuid else api.api_id
+    pending = _subscription(SubscriptionStatus.PENDING, api_id=reference)
+    db.add(pending)
+    await db.commit()
+    async with AsyncSession(db.bind, expire_on_commit=False) as other:
+        stale = await other.get(Subscription, pending.id)
+        assert stale.status == SubscriptionStatus.PENDING
+        assert (await _delete(db)).status_code == 200
+        repo = SubscriptionRepository(other)
+        with pytest.raises(ValueError, match="API has been deleted"):
+            await repo.update_status(stale, SubscriptionStatus.ACTIVE)
+        with pytest.raises(ValueError, match="API has been deleted"):
+            await repo.create(_subscription(api_id=reference))
+        await other.commit()
+    await db.refresh(pending)
+    assert pending.status == SubscriptionStatus.REVOKED
+
+
+@pytest.mark.parametrize("db", [pytest.param("postgresql", marks=pytest.mark.integration)], indirect=True)
+async def test_regression_delete_waits_for_subscription_writer(db: AsyncSession, kafka: Kafka) -> None:
+    api = await _lifecycle_api(db)
+    async with AsyncSession(db.bind, expire_on_commit=False) as writer:
+        sub = await SubscriptionRepository(writer).create(_subscription(api_id=str(api.id)))
+        deletion = asyncio.create_task(_delete(db))
+        try:
+            done, _ = await asyncio.wait([deletion], timeout=0.25)
+            assert not done
+        finally:
+            await writer.commit()
+            response = await asyncio.wait_for(deletion, timeout=5)
+        assert response.status_code == 200
+        await writer.refresh(sub)
+        assert sub.status == SubscriptionStatus.REVOKED

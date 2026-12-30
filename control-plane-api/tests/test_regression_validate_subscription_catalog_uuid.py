@@ -119,6 +119,59 @@ async def test_regression_validate_subscription_refuses_foreign_row_holding_the_
     assert (await gateway.validate(route_id)).status_code == 404
 
 
+@pytest.mark.parametrize("deleted", [False, True])
+async def test_regression_validate_subscription_rejects_shared_id(gateway: Gateway, deleted: bool) -> None:
+    shared_id = await gateway.publish(deleted=deleted)
+    other_route = await gateway.publish(slug=shared_id)
+    await gateway.subscribe(api_id=shared_id)
+
+    # The stored value could refer to either API, even after a soft delete.
+    assert (await gateway.validate(shared_id)).status_code == 404
+    assert (await gateway.validate(other_route)).status_code == 404
+
+
+async def test_regression_validate_subscription_rejects_ambiguous_route_even_for_unique_slug(gateway: Gateway) -> None:
+    shared_id = await gateway.publish()
+    await gateway.publish(slug=shared_id)
+    await gateway.subscribe(api_id=SLUG)
+
+    assert (await gateway.validate(shared_id)).status_code == 404
+
+
+async def test_regression_validate_subscription_checks_the_original_uuid_spelling(gateway: Gateway) -> None:
+    route_id = await gateway.publish()
+    slug = route_id.replace("-", "")
+    other_route = await gateway.publish(slug=slug)
+    await gateway.subscribe(api_id=route_id)
+    await gateway.subscribe(api_id=slug)
+
+    assert (await gateway.validate(slug)).status_code == 404
+    assert (await gateway.validate(other_route)).status_code == 404
+
+
+async def test_regression_validate_subscription_keeps_unique_uuid_when_slug_is_ambiguous(gateway: Gateway) -> None:
+    shared_id = await gateway.publish()
+    other_route = await gateway.publish(slug=shared_id)
+    subscription_id = await gateway.subscribe(api_id=other_route, expires_at=NOW + timedelta(days=1))
+    await gateway.subscribe(api_id=shared_id)
+
+    response = await gateway.validate(other_route)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["subscription_id"] == subscription_id
+
+
+async def test_regression_validate_subscription_ignores_slug_collision_in_another_tenant(gateway: Gateway) -> None:
+    route_id = await gateway.publish()
+    await gateway.publish("other", slug=route_id)
+    subscription_id = await gateway.subscribe(api_id=route_id)
+
+    response = await gateway.validate(route_id)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["subscription_id"] == subscription_id
+
+
 @pytest.mark.parametrize("stored_as_uuid", [False, True])
 async def test_regression_validate_subscription_ignores_deleted_entry(gateway: Gateway, stored_as_uuid: bool) -> None:
     deleted_route = await gateway.publish(deleted=True)

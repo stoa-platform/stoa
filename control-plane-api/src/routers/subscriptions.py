@@ -1272,7 +1272,7 @@ async def validate_subscription_oauth(
         # Routes registered by application provisioning are keyed by the subscription api_id.
         subscription = await repo.get_by_oauth_client_and_api(body.oauth_client_id, body.api_id)
     elif entry.deleted_at is None:
-        subscription = await repo.get_by_oauth_client_and_catalog_entry(body.oauth_client_id, entry)
+        subscription = await repo.get_by_oauth_client_and_catalog_entry(body.oauth_client_id, entry, body.api_id)
 
     if not subscription:
         raise HTTPException(status_code=404, detail="No active subscription found for this client and API")

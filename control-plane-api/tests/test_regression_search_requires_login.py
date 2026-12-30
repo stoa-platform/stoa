@@ -4,7 +4,7 @@
 
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -63,7 +63,9 @@ def test_regression_search_refuses_anonymous_callers(backend, route):
 
 @pytest.mark.parametrize("route", ROUTES)
 def test_regression_search_refuses_an_invalid_token(backend, route):
-    answer = _get(_client(backend), route, headers={"Authorization": "Bearer not-a-token"})
+    with patch("src.auth.dependencies.get_keycloak_public_key", AsyncMock(return_value="unused")) as key:
+        answer = _get(_client(backend), route, headers={"Authorization": "Bearer not-a-token"})
+    key.assert_awaited_once()
     assert answer.status_code == 401
     backend.assert_not_called()
 

@@ -149,42 +149,6 @@
             "description": "Filter: path contains string"
           },
           {
-            "name": "source",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Filter: gateway source",
-              "title": "Source"
-            },
-            "description": "Filter: gateway source"
-          },
-          {
-            "name": "resolution_status",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/ResolutionStatus"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Filter: resolution status",
-              "title": "Resolution Status"
-            },
-            "description": "Filter: resolution status"
-          },
-          {
             "name": "tenant_id",
             "in": "query",
             "required": false,

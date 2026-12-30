@@ -10,16 +10,25 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-_SECRET_WORDS = r"(?:password|passwd|passphrase|secrets?|credentials?|token|api_?key|private_?key|cookie|authorization)"
-# Names such as bearer_token, new_api_key, clientSecret or credential_value. Counters
-# (total_tokens) and metadata (token_url, api_key_prefix) stay readable.
-_SECRET_FIELD = re.compile(rf"(?:^|_){_SECRET_WORDS}(?:_value)?$")
-# Every key header the API accepts, whatever its prefix: X-Operator-Key, X-Hub-Signature-256.
-_SECRET_HEADER = re.compile(rf"(?:^|_)(?:{_SECRET_WORDS}|key|signature)(?:_\d+)?$")
+# A name is secret when one of its words ends like this: clientSecret, X-Operator-Key,
+# storage_secret_key, apikey, X-Hub-Signature-256. A list of exact names always misses one.
+_SECRET_ENDINGS = (
+    *("authorization", "cookie", "credential", "credentials", "key", "keys", "passphrase", "passwd"),
+    *("password", "passwords", "secret", "secrets", "signature", "token", "tokens"),
+)
+# Unless its last word only describes the secret: token_url, api_key_prefix, credential_ref.
+_DESCRIPTIVE_WORDS = frozenset(["at", "count", "endpoint", "id", "name", "prefix", "ref", "type", "uri", "url"])
+_WORD_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[^A-Za-z0-9]+")
+# Names in raw text: a form, a multipart part, or JSON that does not parse.
+_RAW_NAME = re.compile(r"""name="([^"]+)"|(?<![\w.\[\]-])([\w.\[\]-]++)(?:=|["']\s*:)""")
 
 
-def _snake_case(name: str) -> str:
-    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).replace("-", "_").lower()
+def names_a_secret(name: str) -> bool:
+    """Tell whether a field, parameter or header name designates a secret value."""
+    words = [word.lower() for word in _WORD_BOUNDARY.split(name) if word]
+    if not words or words[-1] in _DESCRIPTIVE_WORDS:
+        return False
+    return words[-2:] == ["header", "value"] or any(word.endswith(_SECRET_ENDINGS) for word in words)
 
 
 class MaskingConfig(BaseModel):
@@ -85,8 +94,6 @@ class MaskingConfig(BaseModel):
             r"\bAKIA[0-9A-Z]{16}\b",
             # Generic API keys (long alphanumeric strings)
             r"\b[a-zA-Z0-9]{32,}\b",
-            # Raw text that still names a secret: a form, or JSON that does not parse
-            rf"(?:\b|_){_SECRET_WORDS}(?:_value)?(?:=[^&\s]|[\"']\s*:)",
         ]
     )
 
@@ -119,8 +126,11 @@ class PIIMasker:
     def _is_secret_field(self, key: str, value: Any) -> bool:
         if key.lower() in self._body_paths_lower:
             return True
-        # A flag or a counter (has_credentials, total_secrets) reveals nothing.
-        return not isinstance(value, bool | int | float | None) and bool(_SECRET_FIELD.search(_snake_case(key)))
+        if value is None or isinstance(value, bool):  # has_credentials
+            return False
+        if isinstance(value, int | float) and key.lower().endswith("s"):  # total_tokens
+            return False
+        return names_a_secret(key)
 
     def mask_headers(
         self, headers: dict[str, str]
@@ -137,7 +147,7 @@ class PIIMasker:
         masked_keys = []
 
         for key, value in headers.items():
-            if key.lower() in self._headers_lower or _SECRET_HEADER.search(_snake_case(key)):
+            if key.lower() in self._headers_lower or names_a_secret(key):
                 masked[key] = self.config.redacted_value
                 masked_keys.append(f"headers.{key}")
             else:
@@ -169,11 +179,14 @@ class PIIMasker:
 
         if isinstance(body, dict):
             masked = {}
+            # {"name": "client_secret", "value": "..."} describes a secret in two fields.
+            label = body.get("name") or body.get("key")
+            labelled = isinstance(label, str) and names_a_secret(label)
             for key, value in body.items():
                 current_path = f"{path}.{key}" if path else key
 
                 # Check if key matches sensitive paths
-                if self._is_secret_field(key, value):
+                if self._is_secret_field(key, value) or (labelled and key == "value"):
                     masked[key] = self.config.redacted_value
                     full_path = f"body.{current_path}" if path else f"body.{key}"
                     masked_paths.append(full_path)
@@ -199,6 +212,8 @@ class PIIMasker:
 
         elif isinstance(body, str):
             # Check regex patterns for sensitive values
+            if any(names_a_secret(quoted or bare) for quoted, bare in _RAW_NAME.findall(body)):
+                return self.config.redacted_value, [f"body.{path}" if path else "body"]
             masked_value = body
             for pattern in self._compiled_patterns:
                 if pattern.search(masked_value):

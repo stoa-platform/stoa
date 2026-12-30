@@ -16,6 +16,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from ...auth.dependencies import User, get_current_user
+from ...auth.rbac import require_role
 from ...tenant_id import UNATTRIBUTED_TENANT_ID, is_valid_tenant_id
 from .models import (
     ErrorSnapshot,
@@ -72,6 +73,17 @@ async def get_readable_tenant(
     if not user.tenant_id or tenant_id not in (None, user.tenant_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tenant context required")
     return user.tenant_id
+
+
+async def get_administered_tenant(
+    tenant_id: str = Depends(get_readable_tenant),
+    _: User = Depends(require_role(["cpi-admin", "tenant-admin"])),
+) -> str:
+    """Return the tenant for a caller who may open, change, delete or replay a snapshot.
+
+    Masking cannot recognise every secret, so full contents are for administrators.
+    """
+    return tenant_id
 
 
 # ── Fixed-path routes (MUST come before /{snapshot_id}) ──────────────
@@ -192,7 +204,7 @@ async def get_available_filters(
 @router.get("/{snapshot_id}", response_model=ErrorSnapshot)
 async def get_snapshot(
     snapshot_id: str,
-    tenant_id: str = Depends(get_readable_tenant),
+    tenant_id: str = Depends(get_administered_tenant),
     service: SnapshotService | None = Depends(get_snapshot_service),
 ) -> ErrorSnapshot:
     """Get detailed error snapshot by ID."""
@@ -212,7 +224,7 @@ async def get_snapshot(
 async def update_snapshot_resolution(
     snapshot_id: str,
     body: ResolutionUpdate,
-    tenant_id: str = Depends(get_readable_tenant),
+    tenant_id: str = Depends(get_administered_tenant),
     service: SnapshotService | None = Depends(get_snapshot_service),
 ) -> ErrorSnapshot:
     """Update the resolution status of an error snapshot."""
@@ -237,7 +249,7 @@ async def update_snapshot_resolution(
 @router.delete("/{snapshot_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_snapshot(
     snapshot_id: str,
-    tenant_id: str = Depends(get_readable_tenant),
+    tenant_id: str = Depends(get_administered_tenant),
     service: SnapshotService | None = Depends(get_snapshot_service),
 ) -> None:
     """Delete an error snapshot."""
@@ -255,7 +267,7 @@ async def delete_snapshot(
 @router.post("/{snapshot_id}/replay", response_model=ReplayResponse)
 async def generate_replay(
     snapshot_id: str,
-    tenant_id: str = Depends(get_readable_tenant),
+    tenant_id: str = Depends(get_administered_tenant),
     service: SnapshotService | None = Depends(get_snapshot_service),
 ) -> ReplayResponse:
     """Generate cURL command to replay the captured request."""

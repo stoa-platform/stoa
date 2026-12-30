@@ -4,6 +4,7 @@
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
@@ -18,7 +19,7 @@ from httpx import ASGITransport, AsyncClient
 from src.auth import dependencies
 from src.auth.dependencies import User, get_current_user
 from src.features.error_snapshots.config import SnapshotSettings
-from src.features.error_snapshots.masking import PIIMasker
+from src.features.error_snapshots.masking import PIIMasker, names_a_secret
 from src.features.error_snapshots.middleware import ErrorSnapshotMiddleware, SimpleErrorSnapshotMiddleware
 from src.features.error_snapshots.router import get_snapshot_service, router
 from src.features.error_snapshots.service import SnapshotService
@@ -97,7 +98,7 @@ async def client(request, monkeypatch, storage) -> AsyncIterator[AsyncClient]:
     @app.get("/slow")
     async def slow(user: User = Depends(get_current_user)):
         await asyncio.sleep(0.25)
-        return {"private": "result"}
+        return {"id": "k1", "key": CANARY, "key_prefix": "stoa_"}
 
     @app.get("/anonymous")
     async def anonymous():
@@ -141,11 +142,19 @@ def _tenants_read(storage: MagicMock) -> set[str]:
 
 
 @pytest.mark.parametrize(("method", "path"), READS)
-async def test_regression_snapshot_reader_stays_in_their_tenant(client, storage, method, path):
+@pytest.mark.parametrize("role", ["viewer", "devops", "tenant-admin"])
+async def test_regression_snapshot_reader_stays_in_their_tenant(client, storage, method, path, role):
+    """Everyone sees the list. Full contents, changes and replays are for administrators."""
     body = {"resolution_status": "resolved"} if method == "PATCH" else None
-    answer = await client.request(method, path, headers=_headers(tenant_id="acme"), json=body)
-    assert answer.status_code in (200, 404)
-    assert _tenants_read(storage) == {"acme"}
+    answer = await client.request(
+        method, path, headers={**_headers(role, tenant_id="acme"), "X-Tenant-ID": "other"}, json=body
+    )
+    if SNAPSHOT in path and role != "tenant-admin":
+        assert answer.status_code == 403
+        assert _tenants_read(storage) == set()
+    else:
+        assert answer.status_code in (200, 404)
+        assert _tenants_read(storage) == {"acme"}
 
 
 @pytest.mark.parametrize(("method", "path"), READS)
@@ -195,10 +204,16 @@ async def test_regression_snapshot_of_a_plain_response(client, storage, method, 
     assert (await _saved(storage)).tenant_id == owner
 
 
-async def test_regression_snapshot_of_a_rejected_token_has_no_owner(client, storage):
-    headers = _headers(tenant_id="acme", sub=None, email=None, preferred_username=None)
-    answer = await client.get("/broken", headers=headers)
-    assert (answer.status_code, answer.json()["detail"]) == (401, "Invalid token: missing user ID")
+@pytest.mark.parametrize(
+    ("claims", "reason"),
+    [
+        ({"sub": None, "email": None, "preferred_username": None}, "missing user ID"),
+        ({"email": ["not", "text"]}, "malformed_user_claims"),
+    ],
+)
+async def test_regression_snapshot_of_a_rejected_token_has_no_owner(client, storage, claims, reason):
+    answer = await client.get("/broken", headers=_headers(tenant_id="acme", **claims))
+    assert (answer.status_code, answer.json()["detail"]) == (401, f"Invalid token: {reason}")
     assert (await _saved(storage)).tenant_id == UNATTRIBUTED_TENANT_ID
 
 
@@ -208,7 +223,16 @@ async def test_regression_snapshot_never_keeps_a_secret(client, storage):
     body = {
         "name": "billing",
         "credentials": {"scheme": secret},
-        "auth": {"bearer_token": secret, "clientSecret": secret, "credential_value": secret, "new_api_key": secret},
+        "auth_config": {"header_name": "X-Backend", "header_value": secret},
+        "settings": [{"name": "client_secret", "value": secret}, {"name": "region", "value": "eu"}],
+        "auth": {
+            "bearer_token": secret,
+            "storage_secret_key": secret,
+            "tokens": [secret],
+            "clientSecret": secret,
+            "credential_value": secret,
+            "new_api_key": secret,
+        },
     }
     params = {"access_token": secret, "api-key": secret, "page": "2"}
     headers = {**_headers(tenant_id="acme"), **dict.fromkeys(names[1:], secret)}
@@ -221,16 +245,32 @@ async def test_regression_snapshot_never_keeps_a_secret(client, storage):
     assert secret not in masked.values()
 
 
+async def test_regression_snapshot_never_keeps_a_new_key(client, storage):
+    """A slow but successful creation returns the key it has just made."""
+    assert (await client.get("/slow", headers=_headers(tenant_id="acme"))).json()["key"] == CANARY
+    snapshot = await _saved(storage)
+    assert CANARY not in snapshot.model_dump_json()
+    assert snapshot.response.body["key_prefix"] == "stoa_"
+
+
 @pytest.mark.parametrize(
     "text",
     [
         f"grant_type=x&client_secret={CANARY}",
+        f"clientSecret={CANARY}",
+        f'--b\r\nContent-Disposition: form-data; name="access_key"\r\n\r\n{CANARY}\r\n--b--',
         "broken " + json.dumps({"api_key": CANARY})[:-1],
         f"refresh_token={CANARY}",
     ],
 )
 def test_regression_snapshot_masks_raw_text(text):
     assert CANARY not in json.dumps(PIIMasker().mask_body(text)[0])
+
+
+def test_regression_snapshot_masks_raw_text_in_linear_time():
+    start = time.perf_counter()
+    PIIMasker().mask_body("a." * 5000)
+    assert time.perf_counter() - start < 0.5
 
 
 def test_regression_snapshot_masks_what_is_too_deep():
@@ -240,13 +280,31 @@ def test_regression_snapshot_masks_what_is_too_deep():
     assert CANARY not in json.dumps(PIIMasker().mask_body(body)[0])
 
 
+@pytest.mark.parametrize(
+    ("name", "secret"),
+    [
+        *((n, True) for n in ("key", "secret_key", "accessKey", "apikey", "APIToken", "X-STOAKey", "api_key_hash")),
+        *((n, True) for n in ("X-Token-Value", "X-Auth-Token-V2", "X-Hub-Signature-256", "Set-Cookie", "header_value")),
+        *((n, False) for n in ("token_url", "tokenType", "api_key_prefix", "credential_ref", "secret_name", "key_id")),
+        *((n, False) for n in ("status", "detail", "author", "X-Request-Id", "Content-Type", "tenant_id", "")),
+    ],
+)
+def test_regression_snapshot_recognises_secret_names(name, secret):
+    assert names_a_secret(name) is secret
+
+
+def test_regression_snapshot_masks_numbers_but_not_counters():
+    counters = {"total_tokens": 12, "has_credentials": True, "status": 503}
+    masked, paths = PIIMasker().mask_body({"signing_key": 7, **counters})
+    assert masked == {"signing_key": "[REDACTED]", **counters}
+    assert paths == ["body.signing_key"]
+
+
 def test_regression_snapshot_keeps_useful_fields():
     body = {
         "detail": "Invalid token: missing user ID",
-        "total_tokens": 12,
-        "has_credentials": True,
-        "token_url": "https://idp.example.com/token",
-        "api_key_prefix": "stoa_sk_",
+        "token_url": "https://idp.example.com/oauth",
+        "settings": [{"name": "region", "value": "eu"}],
         "status": "failed",
     }
     assert PIIMasker().mask_body(body) == (body, [])

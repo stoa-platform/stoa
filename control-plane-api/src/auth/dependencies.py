@@ -18,7 +18,7 @@ import jwt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt.exceptions import PyJWTError
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from ..config import settings
 from ..logging_config import bind_request_context, get_logger
@@ -351,6 +351,12 @@ async def get_current_user(
                 detail="Invalid token: missing user ID",
             )
 
+        # Nothing may see an identity that the API then refuses.
+        try:
+            user = User(id=user_id, email=email, username=username, roles=roles, tenant_id=tenant_id)
+        except ValidationError:
+            raise TokenValidationError("malformed_user_claims") from None
+
         # Log authentication result
         logger.info(
             "User authenticated",
@@ -373,13 +379,7 @@ async def get_current_user(
             "roles": roles,
         }
 
-        return User(
-            id=user_id,
-            email=email,
-            username=username,
-            roles=roles,
-            tenant_id=tenant_id,
-        )
+        return user
 
     except PyJWTError as e:
         logger.error(

@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
 import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -11,6 +16,45 @@ from tools.openapi.lint import findings, validate
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = ROOT / "control-plane-api/openapi-snapshot.json"
+
+
+class Pull:
+    """A small repository whose main holds the current rules, to run real workflow steps on a change."""
+
+    def __init__(self, tmp):
+        self.repo, self.variables = Path(tmp, "repo"), Path(tmp, "variables")
+        tools = [path.relative_to(ROOT) for path in (ROOT / "tools/openapi").iterdir() if path.is_file()]
+        for name in ("redocly.yaml", lint.SPEC, ".github/workflows/api-contract-check.yml", *tools):
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / name, self.repo / name)
+        npm = Path(tmp, "npm")
+        npm.write_text(f'#!/bin/sh\nln -s "{ROOT}/tools/openapi/node_modules" "$3/node_modules"\n')
+        npm.chmod(0o755)
+        self.variables.touch()
+        self.env = {**os.environ, "GIT_DIR": f"{self.repo}/.git", "GITHUB_ENV": str(self.variables)}
+        self.env["PATH"] = f"{tmp}:{self.env['PATH']}"
+        self.git("init", "-q")
+        self.git("config", "core.hooksPath", os.devnull)
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def git(self, *args):
+        subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True, capture_output=True)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "x", "--no-gpg-sign")
+
+    def step(self, name):
+        workflow = (ROOT / ".github/workflows/api-contract-check.yml").read_text(encoding="utf-8")
+        body = workflow.split(f"- name: {name}\n")[1].split("\n      - ")[0].split("\n\n")[0]
+        script = textwrap.dedent(body.split("run: |\n")[1])
+        env = (
+            self.env
+            | {"BASE_SHA": "origin/main", "HEAD_SHA": "HEAD"}
+            | dict(line.split("=", 1) for line in self.variables.read_text().splitlines())
+        )
+        return subprocess.run(["bash", "-e", "-c", script], cwd=self.repo, env=env, capture_output=True, text=True)
 
 
 class Lint(unittest.TestCase):
@@ -118,10 +162,6 @@ class Lint(unittest.TestCase):
             self.assertIn(label, str(exc.exception))
 
     def test_regression_cab_3362_cli_help(self):
-        import subprocess
-        import sys
-        import tempfile
-
         with tempfile.TemporaryDirectory() as cwd:
             for script in ("lint", "breaking"):
                 result = subprocess.run(
@@ -138,8 +178,9 @@ class Lint(unittest.TestCase):
     def test_regression_cab_3362_debt(self):
         actual = findings(json.loads(SPEC.read_bytes()))
         debt = lint.entries((ROOT / lint.DEBT).read_text(encoding="utf-8"))
-        self.assertEqual(actual, set(debt))
-        validate(actual, debt, debt)
+        # A relaxed rule leaves stale lines until the next pull request.
+        self.assertFalse(actual - set(debt))
+        validate(set(debt), debt, debt)
         with self.assertRaisesRegex(SystemExit, "Stale entries"):
             validate(set(), debt, debt)
         validate(set(), {}, debt)
@@ -188,6 +229,20 @@ class Lint(unittest.TestCase):
             git.assert_called_with("merge-base", "origin/main", "HEAD")
         with patch.object(lint, "git", side_effect=["old", "head"]), self.assertRaises(ValueError):
             lint.base_for("old")
+
+    def test_regression_cab_3362_trusted_rules(self):
+        """A pull request cannot relax the rules that judge it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pull = Pull(tmp)
+            self.assertIn("Lint passed", pull.step("Lint OpenAPI").stdout)
+            debt, rules = pull.repo / lint.DEBT, pull.repo / "redocly.yaml"
+            debt.write_text("\n".join(line for line in debt.read_text().splitlines() if "4xx" not in line))
+            rules.write_text(rules.read_text().replace("operation-4xx-response: error", ""))
+            pull.commit()
+            self.assertIn("New findings", pull.step("Lint OpenAPI").stderr)
+            (pull.repo / "tools/openapi/lint.py").write_text("print('Lint passed')")
+            pull.commit()
+            self.assertIn("New findings", pull.step("Lint OpenAPI").stderr)
 
     def test_regression_cab_3362_lint_timeout(self):
         with patch.object(lint.subprocess, "run") as run:

@@ -810,9 +810,15 @@ def _assert_contract_revisions(workflow):
         assert checkout["with"]["ref"] == CONTRACT_ENV["HEAD_SHA"]
         assert checkout["with"]["persist-credentials"] is False
     check = _contract_step(jobs["check-drift"], "governance")
-    assert check["env"] == CONTRACT_ENV
-    assert 'python3 tools/openapi/lint.py "$HEAD_SHA"' in check["run"].splitlines()
-    assert 'python3 -m tools.openapi.breaking "$HEAD_SHA"' in check["run"].splitlines()
+    checkout = {"GIT_DIR": "${{ github.workspace }}/.git"}
+    assert check["env"] == CONTRACT_ENV | checkout
+    # Both decisions run in the directory filled from the merge base.
+    assert check["run"].splitlines()[-1] == 'cd "$rules" && python3 tools/openapi/lint.py "$HEAD_SHA"'
+    breaking = _contract_step(jobs["check-drift"], "breaking")
+    assert breaking["env"] == {"HEAD_SHA": CONTRACT_ENV["HEAD_SHA"]} | checkout
+    run = breaking["run"].splitlines()
+    assert run[0] == 'cd "${OPENAPI_RULES:?}"'
+    assert run[-1] == 'PATH="$PWD:$PATH" python3 -m tools.openapi.breaking "$HEAD_SHA"'
     assert not any("env" in s for s in jobs["snapshot"]["steps"])
 
 

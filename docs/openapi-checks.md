@@ -29,6 +29,10 @@ python -m unittest discover -s tools/openapi/tests
 git diff --exit-code HEAD -- control-plane-api/openapi-snapshot.json apis/control-plane-api/openapi.json shared/api-types/generated.ts
 ```
 
+CI judges a pull request with the rules of its merge base, never with its own.
+To relax a rule, change `redocly.yaml` or a script alone, then remove the stale
+debt in a second pull request. To tighten one, fix the operations first.
+
 ## Lint
 
 Fix new findings in the route or schema. Delete resolved lines from

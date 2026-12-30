@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 import copy
 import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from tools.openapi.breaking import compare, enforce
 from tools.openapi.lint import SPEC, findings
+from tools.openapi.tests.test_lint import Pull
 
 
 def mutations(spec):
@@ -36,6 +38,24 @@ def mutations(spec):
 
 
 class Breaking(unittest.TestCase):
+    def test_regression_cab_3362_trusted_breaking(self):
+        """A pull request cannot replace the script that finds its breaking changes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pull = Pull(tmp)
+            tools, contract = pull.repo / "tools/openapi", pull.repo / SPEC
+            (tools / "install-oasdiff.sh").write_text("exit 0")  # Already on PATH, no download here.
+            pull.commit()
+            pull.git("update-ref", "refs/remotes/origin/main", "HEAD")
+            spec = json.loads(contract.read_bytes())
+            spec["paths"].pop("/v1/roles")
+            contract.write_text(json.dumps(spec))
+            (tools / "breaking.py").write_text("print('Matched 0 intentional changes')")
+            pull.commit()
+            self.assertIn("Lint passed", pull.step("Lint OpenAPI").stdout)
+            answer = pull.step("Check breaking changes")
+            self.assertNotEqual(answer.returncode, 0)
+            self.assertIn("Unreviewed: api-path-removed", answer.stdout)
+
     def test_regression_cab_3362_changes(self):
         old = json.loads(Path(SPEC).read_bytes())
         baseline = findings(old)

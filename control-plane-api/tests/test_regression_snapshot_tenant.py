@@ -96,7 +96,8 @@ async def client(request, monkeypatch, storage) -> AsyncIterator[AsyncClient]:
         await request.body()
         raise HTTPException(status_code=503, detail=f"unavailable for {user.username}")
 
-    app.add_api_route("/v1/tenants/acme/chat/conversations", unavailable, methods=["POST"])
+    for path in ("/v1/tenants/acme/chat", "/v1/tenants/acme/chat/conversations"):
+        app.add_api_route(path, unavailable, methods=["POST"])
 
     @app.post("/sync")
     async def sync(tasks: BackgroundTasks, user: User = Depends(get_current_user)):
@@ -128,6 +129,7 @@ async def client(request, monkeypatch, storage) -> AsyncIterator[AsyncClient]:
     transport = ASGITransport(app=app, raise_app_exceptions=False)
     async with AsyncClient(transport=transport, base_url="http://test") as http:
         http.seen = seen
+        http.variant = request.param
         yield http
 
 
@@ -299,14 +301,17 @@ async def test_regression_snapshot_never_keeps_a_secret(client, storage):
     assert secret not in masked.values()
 
 
-@pytest.mark.parametrize("path", ["/v1/tenants/acme/chat/conversations", "/slow"])
+@pytest.mark.parametrize("path", ["/v1/tenants/acme/chat/conversations", "/v1/tenants/acme/chat", "/slow"])
 async def test_regression_snapshot_leaves_out_private_contents(client, storage, path):
     """A tenant administrator must not read a colleague's conversation or a platform answer."""
     note = "between us"
     answer = await client.request(
         "GET" if path == "/slow" else "POST",
         path,
-        headers={**_headers(tenant_id="acme"), "Referer": note, "User-Agent": note, "X-Forwarded-For": "192.0.2.7"},
+        headers={
+            **_headers(tenant_id="acme"),
+            **dict.fromkeys(("Referer", "User-Agent", "X-Forwarded-For", "X-Trace-Id", "X-Request-Id"), note),
+        },
         params={"q": note},
         json={"content": note},
     )
@@ -315,17 +320,22 @@ async def test_regression_snapshot_leaves_out_private_contents(client, storage, 
     assert (snapshot.request.body, snapshot.response.body) == (None, None)
     assert (snapshot.request.path, snapshot.response.status) == (path, answer.status_code)
     assert (snapshot.request.headers, snapshot.request.query_params, snapshot.response.headers) == ({}, {}, {})
-    assert (snapshot.request.client_ip, snapshot.request.user_agent) == (None, None)
+    assert (snapshot.request.client_ip, snapshot.request.user_agent, snapshot.trace_id) == (None, None, None)
     assert note not in snapshot.model_dump_json()
 
 
 async def test_regression_snapshot_of_a_failed_background_task_hides_its_text(client, storage):
-    """The caller got a success. What failed next is not theirs to read."""
-    answer = await client.post("/sync", headers=_headers(tenant_id="acme"))
+    """The caller got a success. What failed next is not theirs to read, nor is the request an error."""
+    answer = await client.post("/sync", headers=_headers(tenant_id="acme"), json={"content": "between us"})
     assert answer.status_code == 200
-    await asyncio.sleep(0.05)
-    for call in storage.save.await_args_list:
-        assert "private detail" not in call.args[0].model_dump_json()
+    if client.variant is SimpleErrorSnapshotMiddleware:
+        await asyncio.sleep(0.1)
+        storage.save.assert_not_called()  # This variant only sees the response.
+        return
+    snapshot = await _saved(storage)
+    assert snapshot.response.status == 200
+    assert (snapshot.request.body, snapshot.response.body, snapshot.request.headers) == (None, None, {})
+    assert "private detail" not in snapshot.model_dump_json()
 
 
 async def test_regression_snapshot_never_keeps_a_new_key(client, storage):
@@ -346,6 +356,7 @@ async def test_regression_snapshot_never_keeps_a_new_key(client, storage):
         f"--b\r\nContent-Disposition: form-data; name = 'access_key'\r\n\r\n{CANARY}\r\n--b--",
         f'--b\r\nContent-Disposition: form-data; name="access_key"\r\n\r\n{CANARY}\r\n--b--',
         "broken " + json.dumps({"api_key": CANARY})[:-1],
+        json.dumps(json.dumps({"api_key": CANARY})),
         f"refresh_token={CANARY}",
     ],
 )
@@ -381,7 +392,7 @@ def test_regression_snapshot_keeps_counters_in_forms():
     assert PIIMasker().mask_body(form) == (form, [])
     assert PIIMasker().mask_query_params({"total_tokens": "12"}) == ({"total_tokens": "12"}, [])
     assert PIIMasker().mask_query_params({"signing_key": "12"})[0] == {"signing_key": "[REDACTED]"}
-    assert PIIMasker().mask_body({"cost_per_input_token": "1e-6"})[1] == []
+    assert PIIMasker().mask_body({"cost_per_input_token": "1e-6", "cost_per_output_token": "1e+2"})[1] == []
 
 
 def test_regression_snapshot_masks_a_secret_inside_a_parameter():

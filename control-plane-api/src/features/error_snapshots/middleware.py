@@ -6,6 +6,7 @@ Designed to be non-blocking and failure-tolerant.
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Callable
 
@@ -34,6 +35,9 @@ def _authenticated_tenant(scope: Scope) -> str:
     return user.get("tenant_id") or UNATTRIBUTED_TENANT_ID
 
 
+_CONVERSATION = re.compile(r"/chat(?:/|$)")
+
+
 def _recordable(
     request: Request, status: int, headers: dict[str, str], sent: bytes, received: bytes
 ) -> tuple[Request, dict[str, str], bytes, bytes]:
@@ -41,9 +45,9 @@ def _recordable(
 
     A slow success explains nothing with its contents, and may return more than the
     tenant's administrators can see. A conversation belongs to its author alone. Both
-    keep the method, path, status and duration only.
+    keep the method, path, status and duration only, not even the caller's trace ID.
     """
-    if status >= 400 and "/chat/" not in request.url.path:
+    if status >= 400 and not _CONVERSATION.search(request.url.path):
         return request, headers, sent, received
     return Request({**request.scope, "headers": [], "query_string": b"", "client": None}), {}, b"", b""
 
@@ -129,10 +133,10 @@ class ErrorSnapshotMiddleware:
             await self._safe_capture(
                 scope=scope,
                 request_body=b"".join(request_body_chunks),
-                response_status=500,
+                # A background task may fail after a success: the caller did get that success.
+                response_status=response_status if response_started else 500,
                 response_headers={},
-                # A background task failed after a success: its text is for the logs alone.
-                response_body=b"" if response_started and response_status < 400 else str(e).encode("utf-8"),
+                response_body=str(e).encode("utf-8"),
                 duration_ms=duration_ms,
             )
             raise
@@ -229,7 +233,7 @@ class ErrorSnapshotMiddleware:
                 Request(scope), response_status, response_headers, request_body, response_body
             )
 
-            trace_id = self._extract_trace_id(scope)
+            trace_id = self._extract_trace_id(request.scope)
             trigger = self._determine_trigger(response_status, duration_ms)
 
             await self.service.capture_error(
@@ -357,12 +361,12 @@ class SimpleErrorSnapshotMiddleware(BaseHTTPMiddleware):
         duration_ms: int,
     ) -> None:
         try:
+            request, response_headers, request_body, response_body = _recordable(
+                request, response_status, response_headers, request_body, response_body
+            )
             trace_id = (
                 request.headers.get("x-trace-id")
                 or request.headers.get("x-request-id")
-            )
-            request, response_headers, request_body, response_body = _recordable(
-                request, response_status, response_headers, request_body, response_body
             )
 
             trigger = self._determine_trigger(response_status, duration_ms)

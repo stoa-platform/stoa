@@ -13,7 +13,7 @@ import logging
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 
 from ...auth.dependencies import User, get_current_user
@@ -55,6 +55,7 @@ def get_snapshot_service() -> SnapshotService | None:
 
 
 async def get_readable_tenant(
+    request: Request,
     tenant_id: Annotated[
         str | None,
         Query(description="Tenant to read, for platform administrators. Unattributed snapshots by default."),
@@ -66,6 +67,8 @@ async def get_readable_tenant(
     Unattributed snapshots can hold any tenant's data: administrators only.
     """
     if "cpi-admin" in user.roles:
+        # The audit trail uses the caller's tenant, but this work is done for the platform.
+        request.state.user = {**getattr(request.state, "user", {}), "tenant_id": None}
         if tenant_id in (None, UNATTRIBUTED_TENANT_ID):
             return UNATTRIBUTED_TENANT_ID
         if not is_valid_tenant_id(tenant_id):

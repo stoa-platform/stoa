@@ -106,8 +106,18 @@ async def client(request, monkeypatch, storage) -> AsyncIterator[AsyncClient]:
         raise RuntimeError("private detail")
 
     app.add_middleware(request.param, service=service)
+    seen: list[dict] = []
+
+    @app.middleware("http")
+    async def audit(request: Request, call_next):
+        """Read the identity after the call, as the audit middleware does."""
+        response = await call_next(request)
+        seen.append(getattr(request.state, "user", {}))
+        return response
+
     transport = ASGITransport(app=app, raise_app_exceptions=False)
     async with AsyncClient(transport=transport, base_url="http://test") as http:
+        http.seen = seen
         yield http
 
 
@@ -197,8 +207,11 @@ async def test_regression_snapshot_only_platform_admins_choose_a_tenant(
     assert _tenants_read(storage) == ({read} if read else set())
 
 
-@pytest.mark.parametrize(("role", "asked"), [("tenant-admin", None), ("cpi-admin", "acme")])
-async def test_regression_snapshot_changes_keep_their_owner(client, storage, role, asked):
+@pytest.mark.parametrize(
+    ("role", "own", "asked", "audited"), [("tenant-admin", "acme", None, "acme"), ("cpi-admin", "beta", "acme", None)]
+)
+async def test_regression_snapshot_changes_keep_their_owner(client, storage, role, own, asked, audited):
+    """The snapshot stays with its tenant, and the audit trail does not blame the administrator's."""
     kept = ErrorSnapshot(
         tenant_id="acme",
         trigger=SnapshotTrigger.ERROR_5XX,
@@ -207,13 +220,15 @@ async def test_regression_snapshot_changes_keep_their_owner(client, storage, rol
     )
     storage.get.return_value = kept
     storage.delete.return_value = True
-    call = {"headers": _headers(role, tenant_id="acme"), "params": {"tenant_id": asked} if asked else None}
+    call = {"headers": _headers(role, tenant_id=own), "params": {"tenant_id": asked} if asked else None}
     answer = await client.patch(SNAPSHOT, json={"resolution_status": "resolved"}, **call)
     assert answer.status_code == 200
     saved = storage.save.await_args.args[0]
     assert (saved.tenant_id, saved.resolution_status.value) == ("acme", "resolved")
     assert "/orders" in (await client.post(f"{SNAPSHOT}/replay", **call)).text
     assert (await client.delete(SNAPSHOT, **call)).status_code == 204
+    assert {user["tenant_id"] for user in client.seen} == {audited}
+    assert {user["sub"] for user in client.seen} == {"u1"}
     assert _tenants_read(storage) == {"acme"}
 
 
@@ -247,7 +262,7 @@ async def test_regression_snapshot_never_keeps_a_secret(client, storage):
         "name": "billing",
         "credentials": {"scheme": secret},
         "auth_config": {"header_name": "X-Backend", "header_value": secret},
-        "settings": [{"name": "prod", "key": "client_secret", "value": secret}, {"field": "otp", "value": secret}],
+        "settings": [{"name": "prod", "key": "client_secret", "value": secret}, {"Label": "otp", "Value": secret}],
         "auth": {
             "bearer_token": secret,
             "storage_secret_key": secret,
@@ -302,6 +317,7 @@ def test_regression_snapshot_masks_raw_text(text):
         ("tag=a&tag=b&page=2&note=caf%C3%A9", "tag=a&tag=b&page=2&note=caf%C3%A9"),
         ("memo=4111111111111111%5Fref&page=2", "[REDACTED]"),
         ("mail=jane%40example.com&page=2", "mail=[REDACTED]&page=2"),
+        (f"next=https%3A%2F%2Fa.example%2Fcb%3Faccess_token%3D{CANARY}&page=2", "next=[REDACTED]&page=2"),
     ],
 )
 def test_regression_snapshot_masks_forms_in_place(form, kept):
@@ -351,7 +367,14 @@ def test_regression_snapshot_recognises_secret_names(name, secret):
 
 
 def test_regression_snapshot_masks_numbers_but_not_counters():
-    counters = {"total_tokens": 12, "user_tokens_today": 3, "tokens_delta": -1, "has_credentials": True, "status": 503}
+    counters = {
+        "total_tokens": 12,
+        "user_tokens_today": 3,
+        "tokens_delta": -1,
+        "cost_per_input_token": 0.5,
+        "has_credentials": True,
+        "status": 503,
+    }
     masked, paths = PIIMasker().mask_body({"signing_key": 7, **counters})
     assert masked == {"signing_key": "[REDACTED]", **counters}
     assert paths == ["body.signing_key"]

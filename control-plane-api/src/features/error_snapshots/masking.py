@@ -31,7 +31,7 @@ def _secret_words(name: str) -> list[str]:
     """Return the words of a field, parameter or header name that designate a secret."""
     words = [word.lower().rstrip("0123456789") for word in _WORD_BOUNDARY.split(name)]
     words = [word for word in words if word]
-    if not words or words[-1] in _DESCRIPTIVE_WORDS or "idempotency" in words:
+    if not words or words[-1] in _DESCRIPTIVE_WORDS or words[-2:] == ["idempotency", "key"]:
         return []
     if words[-2:] == ["header", "value"]:
         return words[-1:]
@@ -140,8 +140,8 @@ class PIIMasker:
         words = _secret_words(key)
         if value is None or isinstance(value, bool):  # has_credentials
             return False
-        if isinstance(value, int | float):  # user_tokens_today counts, client_secret does not
-            return any(not word.endswith("s") for word in words)
+        if isinstance(value, int | float):  # user_tokens_today and cost_per_token count, client_secret does not
+            return "_per_" not in key.lower() and any(not word.endswith("s") for word in words)
         return bool(words)
 
     def _mask_form(self, body: str, path: str) -> tuple[str, list[str]]:
@@ -149,7 +149,7 @@ class PIIMasker:
         masked_paths = []
         pairs = []
         for name, value in parse_qsl(body, keep_blank_values=True):
-            if self.is_secret_name(name) or any(pattern.search(value) for pattern in self._compiled_patterns):
+            if self.is_secret_name(name) or self.mask_body(value, name)[1]:
                 masked_paths.append(f"body.{path}.{name}" if path else f"body.{name}")
                 value = self.config.redacted_value
             pairs.append((name, value))
@@ -203,13 +203,13 @@ class PIIMasker:
         if isinstance(body, dict):
             masked = {}
             # {"name": "client_secret", "value": "..."} describes a secret in two fields.
-            labels = [body.get(field) for field in ("name", "key", "field", "label")]
+            labels = [value for key, value in body.items() if key.lower() in ("name", "key", "field", "label")]
             labelled = any(isinstance(label, str) and self.is_secret_name(label) for label in labels)
             for key, value in body.items():
                 current_path = f"{path}.{key}" if path else key
 
                 # Check if key matches sensitive paths
-                if self._is_secret_field(key, value) or (labelled and key == "value"):
+                if self._is_secret_field(key, value) or (labelled and key.lower() == "value"):
                     masked[key] = self.config.redacted_value
                     full_path = f"body.{current_path}" if path else f"body.{key}"
                     masked_paths.append(full_path)

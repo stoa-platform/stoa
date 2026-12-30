@@ -115,8 +115,8 @@ pub async fn admin_auth(
 }
 
 /// Per-peer rate limit for the admin API, applied **before** `admin_auth`
-/// (GW-1 P1-3-lite). Keyed by `admin:<peer_ip>` in the shared
-/// `state.rate_limiter` so admin buckets stay separate from tenant ones.
+/// (GW-1 P1-3-lite). Keyed by peer address in the shared `state.rate_limiter`,
+/// whose typed keys keep admin buckets separate from tenant ones.
 ///
 /// Without this gate, the bearer-token compare (even in constant time)
 /// can be probed as fast as the network allows — the compare cost is
@@ -138,8 +138,7 @@ pub async fn admin_rate_limit(
         .map(|ci| ci.0.ip());
 
     if let Some(ip) = peer_ip {
-        let key = format!("admin:{}", ip);
-        let result = state.rate_limiter.check(&key);
+        let result = state.rate_limiter.check_admin_peer(ip);
         if !result.allowed {
             warn!(peer = %ip, "Admin API request rate-limited");
             let mut response = (

@@ -6,6 +6,7 @@
 use chrono::{DateTime, Duration, Utc};
 use parking_lot::RwLock;
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::Arc;
 use tokio::time::{interval, Duration as TokioDuration};
 use tracing::{debug, info};
@@ -61,9 +62,18 @@ impl TenantBucket {
     }
 }
 
+/// Owner of a bucket. A typed key keeps the three kinds of caller apart:
+/// tenant IDs may contain `:`, so joined strings could name the same bucket.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum BucketKey {
+    Tenant(String),
+    SubAccount { tenant: String, account: String },
+    AdminPeer(IpAddr),
+}
+
 /// Rate limiter with per-tenant sliding window
 pub struct RateLimiter {
-    buckets: Arc<RwLock<HashMap<String, TenantBucket>>>,
+    buckets: Arc<RwLock<HashMap<BucketKey, TenantBucket>>>,
     default_limit: usize,
     window: Duration,
     /// How long before a bucket is considered stale
@@ -82,34 +92,29 @@ impl RateLimiter {
 
     /// Check if request is allowed for a federated sub-account.
     ///
-    /// Uses a composite key `{tenant_id}:{sub_account_id}` so that each
-    /// sub-account has its own isolated rate-limit bucket, independent
-    /// from the parent tenant bucket (CAB-1371).
+    /// Each sub-account has its own rate-limit bucket, independent from the
+    /// parent tenant bucket (CAB-1371).
     pub fn check_sub_account(&self, tenant_id: &str, sub_account_id: &str) -> RateLimitResult {
-        let key = format!("{}:{}", tenant_id, sub_account_id);
-        let mut buckets = self.buckets.write();
-
-        let bucket = buckets.entry(key).or_insert_with(TenantBucket::new);
-
-        let allowed = bucket.check_and_record(self.default_limit, self.window);
-        let remaining = bucket.remaining(self.default_limit);
-        let reset_at = bucket.reset_at(self.window);
-
-        RateLimitResult {
-            allowed,
-            limit: self.default_limit,
-            remaining,
-            reset_at,
-        }
+        self.check_key(BucketKey::SubAccount {
+            tenant: tenant_id.to_string(),
+            account: sub_account_id.to_string(),
+        })
     }
 
     /// Check if request is allowed for tenant
     pub fn check(&self, tenant_id: &str) -> RateLimitResult {
+        self.check_key(BucketKey::Tenant(tenant_id.to_string()))
+    }
+
+    /// Check if an admin API request is allowed for this peer address
+    pub fn check_admin_peer(&self, peer: IpAddr) -> RateLimitResult {
+        self.check_key(BucketKey::AdminPeer(peer))
+    }
+
+    fn check_key(&self, key: BucketKey) -> RateLimitResult {
         let mut buckets = self.buckets.write();
 
-        let bucket = buckets
-            .entry(tenant_id.to_string())
-            .or_insert_with(TenantBucket::new);
+        let bucket = buckets.entry(key).or_insert_with(TenantBucket::new);
 
         let allowed = bucket.check_and_record(self.default_limit, self.window);
         let remaining = bucket.remaining(self.default_limit);
@@ -129,10 +134,10 @@ impl RateLimiter {
         let mut buckets = self.buckets.write();
 
         let before_count = buckets.len();
-        buckets.retain(|tenant_id, bucket| {
+        buckets.retain(|key, bucket| {
             let keep = bucket.last_activity > cutoff;
             if !keep {
-                debug!(tenant_id = %tenant_id, "Removing stale rate limit bucket");
+                debug!(?key, "Removing stale rate limit bucket");
             }
             keep
         });
@@ -291,6 +296,25 @@ mod tests {
         let result = limiter.check_sub_account("tenant-1", "sub-b");
         assert!(result.allowed);
         assert_eq!(result.remaining, 4);
+    }
+
+    /// Tenant IDs may contain `:`. Each kind of caller keeps its own counter
+    /// even when the joined names would read the same.
+    #[test]
+    fn regression_rate_limit_keys_never_collide() {
+        let limiter = RateLimiter::new(&test_config());
+        let ip = IpAddr::from([127, 0, 0, 1]);
+        for _ in 0..6 {
+            limiter.check("acme:sub-a");
+            limiter.check("admin:127.0.0.1");
+            limiter.check_sub_account("acme:eu", "sub-a");
+        }
+        assert!(!limiter.check("acme:sub-a").allowed);
+
+        assert!(limiter.check_sub_account("acme", "sub-a").allowed);
+        assert!(limiter.check_sub_account("acme", "eu:sub-a").allowed);
+        assert!(limiter.check_admin_peer(ip).allowed);
+        assert_eq!(limiter.bucket_count(), 6);
     }
 
     #[test]

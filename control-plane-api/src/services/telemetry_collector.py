@@ -66,11 +66,13 @@ class TelemetryCollector:
         elif not isinstance(ts, datetime):
             ts = now
 
+        tenant_id = entry.get("tenant_id", "platform")
+
         return {
             "timestamp": ts.isoformat(),
-            "gateway_type": entry.get("gateway_type", "unknown"),
+            "gateway_type": str(entry.get("gateway_type") or "unknown"),
             "gateway_id": entry.get("gateway_id"),
-            "tenant_id": entry.get("tenant_id", "platform"),
+            "tenant_id": None if tenant_id is None else str(tenant_id),
             "method": entry.get("method", "UNKNOWN"),
             "path": entry.get("path", "/"),
             "status": int(entry.get("status", 0)),

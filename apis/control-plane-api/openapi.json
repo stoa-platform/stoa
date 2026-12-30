@@ -367,6 +367,9 @@
               }
             }
           },
+          "409": {
+            "description": "The snapshot was recorded without its contents"
+          },
           "422": {
             "description": "Validation Error",
             "content": {

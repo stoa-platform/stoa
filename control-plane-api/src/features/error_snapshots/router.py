@@ -20,6 +20,7 @@ from ...auth.dependencies import User, get_current_user
 from ...auth.rbac import require_role
 from ...tenant_id import UNATTRIBUTED_TENANT_ID, is_valid_tenant_id
 from .models import (
+    WITHHELD_CONTENTS,
     ErrorSnapshot,
     ReplayResponse,
     ResolutionStatus,
@@ -272,7 +273,11 @@ async def delete_snapshot(
         )
 
 
-@router.post("/{snapshot_id}/replay", response_model=ReplayResponse)
+@router.post(
+    "/{snapshot_id}/replay",
+    response_model=ReplayResponse,
+    responses={409: {"description": "The snapshot was recorded without its contents"}},
+)
 async def generate_replay(
     snapshot_id: str,
     tenant_id: str = Depends(get_administered_tenant),
@@ -289,8 +294,8 @@ async def generate_replay(
             detail=f"Snapshot {snapshot_id} not found",
         )
 
-    # Every real request has a Host header. Without its query and body, a replay is another request.
-    if not snapshot.request.headers:
+    # Without its query and body, a replay is another request: a purge could delete more.
+    if WITHHELD_CONTENTS in snapshot.masked_fields:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This snapshot was recorded without its contents and cannot be replayed",

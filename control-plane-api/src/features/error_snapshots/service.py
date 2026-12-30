@@ -16,6 +16,7 @@ from ...tenant_id import UNATTRIBUTED_TENANT_ID
 from .config import SnapshotSettings
 from .masking import PIIMasker
 from .models import (
+    WITHHELD_CONTENTS,
     BackendState,
     EnvironmentInfo,
     ErrorSnapshot,
@@ -62,6 +63,7 @@ class SnapshotService:
         routing: RoutingInfo | None = None,
         policies: list[PolicyResult] | None = None,
         backend_state: BackendState | None = None,
+        withheld: bool = False,
     ) -> ErrorSnapshot:
         """Capture and store an error snapshot.
 
@@ -78,6 +80,7 @@ class SnapshotService:
             routing: Optional routing info
             policies: Optional list of applied policies
             backend_state: Optional backend health state
+            withheld: Whether the caller left the contents out, on purpose
 
         Returns:
             Created ErrorSnapshot
@@ -103,6 +106,8 @@ class SnapshotService:
             self.masker.mask_snapshot_data(response_headers, parsed_resp_body)
         )
         masked_fields.extend(resp_masked)
+        if withheld:
+            masked_fields.append(WITHHELD_CONTENTS)
 
         # Build request snapshot
         request_snapshot = RequestSnapshot(

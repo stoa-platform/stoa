@@ -35,21 +35,22 @@ def _authenticated_tenant(scope: Scope) -> str:
     return user.get("tenant_id") or UNATTRIBUTED_TENANT_ID
 
 
-_CONVERSATION = re.compile(r"^/v1/tenants/[^/]+/chat(?:/|$)", re.IGNORECASE)
+# Also behind a path prefix, but not for a tenant that is named chat.
+_CONVERSATION = re.compile(r"/tenants/[^/]+/chat(?:/|$)", re.IGNORECASE)
 
 
 def _recordable(
     request: Request, status: int, headers: dict[str, str], sent: bytes, received: bytes
-) -> tuple[Request, dict[str, str], bytes, bytes]:
-    """Return what a snapshot may hold: request, response headers, request and response bodies.
+) -> tuple[bool, Request, dict[str, str], bytes, bytes]:
+    """Return whether contents are withheld, then the request, response headers and both bodies to record.
 
     A slow success explains nothing with its contents, and may return more than the
     tenant's administrators can see. A conversation belongs to its author alone. Both
     keep the method, path, status and duration only, not even the caller's trace ID.
     """
-    if status >= 400 and not _CONVERSATION.match(request.url.path):
-        return request, headers, sent, received
-    return Request({**request.scope, "headers": [], "query_string": b"", "client": None}), {}, b"", b""
+    if status >= 400 and not _CONVERSATION.search(request.url.path):
+        return False, request, headers, sent, received
+    return True, Request({**request.scope, "headers": [], "query_string": b"", "client": None}), {}, b"", b""
 
 
 class ErrorSnapshotMiddleware:
@@ -229,7 +230,7 @@ class ErrorSnapshotMiddleware:
         """
         try:
             # Build a minimal Request object for the service
-            request, response_headers, request_body, response_body = _recordable(
+            withheld, request, response_headers, request_body, response_body = _recordable(
                 Request(scope), response_status, response_headers, request_body, response_body
             )
 
@@ -246,6 +247,7 @@ class ErrorSnapshotMiddleware:
                 tenant_id=_authenticated_tenant(scope),
                 trigger=trigger,
                 trace_id=trace_id,
+                withheld=withheld,
             )
 
         except Exception as e:
@@ -361,7 +363,7 @@ class SimpleErrorSnapshotMiddleware(BaseHTTPMiddleware):
         duration_ms: int,
     ) -> None:
         try:
-            request, response_headers, request_body, response_body = _recordable(
+            withheld, request, response_headers, request_body, response_body = _recordable(
                 request, response_status, response_headers, request_body, response_body
             )
             trace_id = (
@@ -381,6 +383,7 @@ class SimpleErrorSnapshotMiddleware(BaseHTTPMiddleware):
                 tenant_id=_authenticated_tenant(request.scope),
                 trigger=trigger,
                 trace_id=trace_id,
+                withheld=withheld,
             )
         except Exception as e:
             logger.warning(

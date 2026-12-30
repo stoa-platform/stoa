@@ -97,7 +97,12 @@ async def client(request, monkeypatch, storage) -> AsyncIterator[AsyncClient]:
         await request.body()
         raise HTTPException(status_code=503, detail=f"unavailable for {user.username}")
 
-    for path in ("/v1/tenants/acme/chat", "/v1/tenants/acme/chat/conversations", "/v1/tenants/chat/apis"):
+    for path in (
+        "/v1/tenants/acme/chat",
+        "/v1/tenants/acme/chat/conversations",
+        "/api/v1/tenants/acme/chat/conversations",
+        "/v1/tenants/chat/apis",
+    ):
         app.add_api_route(path, unavailable, methods=["POST"])
 
     @app.post("/sync")
@@ -236,7 +241,7 @@ async def test_regression_snapshot_changes_keep_their_owner(client, storage, rol
     kept = ErrorSnapshot(
         tenant_id=owner,
         trigger=SnapshotTrigger.ERROR_5XX,
-        request=RequestSnapshot(method="POST", path="/orders", headers={"host": "test"}),
+        request=RequestSnapshot(method="POST", path="/orders"),
         response=ResponseSnapshot(status=503, duration_ms=5),
     )
     storage.get.return_value = kept
@@ -262,6 +267,18 @@ async def test_regression_snapshot_without_contents_cannot_be_replayed(client, s
     answer = await client.post(f"{SNAPSHOT}/replay", **call)
     assert answer.status_code == 409
     assert "curl" not in answer.text
+
+
+async def test_regression_snapshot_from_the_gateway_without_headers_can_be_replayed(client, storage):
+    storage.get.return_value = ErrorSnapshot(
+        tenant_id="acme",
+        trigger=SnapshotTrigger.ERROR_5XX,
+        request=RequestSnapshot(method="GET", path="/orders", query_params={"page": "2"}),
+        response=ResponseSnapshot(status=503, duration_ms=5),
+    )
+    answer = await client.post(f"{SNAPSHOT}/replay", headers=_headers("tenant-admin", tenant_id="acme"))
+    assert answer.status_code == 200
+    assert "page=2" in answer.json()["curl_command"]
 
 
 @pytest.mark.parametrize(("method", "path"), [("POST", "/unavailable"), ("GET", "/slow")])
@@ -316,7 +333,15 @@ async def test_regression_snapshot_never_keeps_a_secret(client, storage):
     assert secret not in masked.values()
 
 
-@pytest.mark.parametrize("path", ["/v1/tenants/acme/chat/conversations", "/v1/tenants/acme/chat", "/slow"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/tenants/acme/chat/conversations",
+        "/api/v1/tenants/acme/chat/conversations",
+        "/v1/tenants/acme/chat",
+        "/slow",
+    ],
+)
 async def test_regression_snapshot_leaves_out_private_contents(client, storage, path):
     """A tenant administrator must not read a colleague's conversation or a platform answer."""
     note = "between us"

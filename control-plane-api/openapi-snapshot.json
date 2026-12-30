@@ -50051,6 +50051,9 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "The snapshot was recorded without its contents"
+          },
           "422": {
             "content": {
               "application/json": {

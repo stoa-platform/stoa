@@ -95,3 +95,21 @@ class Lint(unittest.TestCase):
             validate({"a"}, {"b"}, set())
         for label in ("New findings", "Rejected additions", "Stale entries", "docs/openapi-checks.md"):
             self.assertIn(label, str(exc.exception))
+
+    def test_regression_cab_3362_cli_help(self):
+        import subprocess
+        import sys
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as cwd:
+            for script in ("lint", "breaking"):
+                result = subprocess.run(
+                    [sys.executable, "-m", f"tools.openapi.{script}"],
+                    cwd=cwd,
+                    env={"PYTHONPATH": str(ROOT)},
+                    capture_output=True,
+                    encoding="utf-8",
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("docs/openapi-checks.md", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)

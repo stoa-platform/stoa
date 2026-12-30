@@ -151,7 +151,7 @@ def base_for(head):
 
 if __name__ == "__main__":
     try:
-        base = base_for(sys.argv[1])
+        base = base_for(sys.argv[1] if len(sys.argv) > 1 else "HEAD")
         if git("ls-tree", base, "--", DEBT):
             previous = entries(git("show", f"{base}:{DEBT}"))
         else:

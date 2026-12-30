@@ -71,3 +71,13 @@ def test_regression_cab_3362_docs_download(tmp_path):
     )
     assert generated.read_bytes() == (ROOT / "apis/control-plane-api/openapi.json").read_bytes()
     assert all("/internal/" not in path for path in json.loads(generated.read_bytes())["paths"])
+
+
+def test_regression_cab_3362_docs_scope():
+    spec = json.loads((ROOT / "apis/control-plane-api/openapi.json").read_text(encoding="utf-8"))
+    used = {tag for item in spec["paths"].values() for op in item.values() for tag in op.get("tags", [])}
+    declared = {tag["name"] for tag in spec["tags"]}
+    assert declared <= used
+    assert not any("internal" in tag.lower() for tag in declared | used)
+    assert not any("internal" in path.lower().split("/") for path in spec["paths"])
+    assert "post" in spec["paths"]["/v1/subscriptions/validate-key"]

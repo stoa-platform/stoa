@@ -18,7 +18,7 @@ DOWNLOAD = ROOT.parent / "apis/control-plane-api/openapi.json"
 def download(contract: dict, output: Path) -> None:
     """Keep the historical docs URL limited to its surviving operations and reachable schemas."""
     paths = {}
-    for line in (ROOT / "docs-operations.txt").read_text().splitlines():
+    for line in (ROOT / "docs-operations.txt").read_text(encoding="utf-8").splitlines():
         path, *methods = line.split()
         paths[path] = {method: contract["paths"][path][method] for method in methods}
 
@@ -39,7 +39,9 @@ def download(contract: dict, output: Path) -> None:
 
     visit(paths)
     components = {**contract["components"], "schemas": schemas}
-    spec = {**contract, "paths": paths, "components": components}
+    used = {tag for item in paths.values() for op in item.values() for tag in op.get("tags", [])}
+    tags = [tag for tag in contract.get("tags", []) if tag["name"] in used]
+    spec = {**contract, "paths": paths, "components": components, "tags": tags}
     output.write_text(json.dumps(spec, indent=2, sort_keys=True), encoding="utf-8")
 
 

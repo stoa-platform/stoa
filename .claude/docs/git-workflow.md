@@ -22,7 +22,7 @@ When the user validates a plan ("Go") or asks to implement a feature/fix, Claude
 - Push branch to origin
 - Create PR via `gh pr create`
 - Wait for CI green via `gh pr checks --watch`
-- Merge via `gh pr merge --squash --delete-branch --match-head-commit <APPROVED_SHA>`, only when [Review Before Merge](../../CONTRIBUTING.md#review-before-merge) allows it
+- Merge via `gh pr merge <number> --squash --delete-branch --match-head-commit <APPROVED_SHA>`, only when [Review Before Merge](../../CONTRIBUTING.md#review-before-merge) allows it
 - Verify post-merge CI/CD
 
 **NEVER ask**: "Should I create a branch?", "Should I commit?", "Should I push?", "Should I create a PR?"
@@ -40,7 +40,7 @@ See `workflow-essentials.md` for the full 12-type decision matrix. Claude defaul
 branch → code → commit → push → PR → CI green → Review Before Merge → merge → verify → cleanup
 ```
 Claude handles everything end-to-end once every condition of Review Before Merge holds.
-Use `/fast` + `/effort low` for Ship tasks (docs, config, style, deps) — same model, faster output, lower cost.
+Use `/fast` + `/effort low` for Ship tasks (docs, style) — same model, faster output, lower cost.
 
 ### Show mode (async review)
 ```
@@ -164,7 +164,8 @@ After successful merge:
 - If strict branch protection blocks merge:
   ```bash
   gh api repos/stoa-platform/stoa/pulls/<number>/update-branch -X PUT -f update_method=merge
-  # The update is a new commit: wait for the checks and get the reviews again.
+  gh pr checks <number> --watch
+  # The update is a new commit: get the reviews again before merging.
   gh pr merge <number> --squash --delete-branch --match-head-commit <NEW_APPROVED_SHA>
   ```
 

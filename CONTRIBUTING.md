@@ -178,7 +178,8 @@ these:
 - an addition to an existing feature that keeps its contracts and defaults;
 - a refactoring that does not change behavior;
 - new tests, without weakening existing ones;
-- a factual, wording or formatting correction in the documentation.
+- a factual, wording or formatting correction in the documentation, except in the
+  policy, governance, license, security, ADR and roadmap texts.
 
 A maintainer still reads the diff, whatever the size of the change, when it:
 
@@ -186,29 +187,33 @@ A maintainer still reads the diff, whatever the size of the change, when it:
 - changes authentication, authorization, cryptography, or what a tenant can access;
 - contains a database migration, changes a dependency, or removes a feature or data;
 - changes CI, release, deployment or infrastructure;
-- changes a policy, the governance, a license, an ADR, the roadmap, or a security
-  or compliance statement;
+- touches a policy, governance, license, security, ADR or roadmap text, even for
+  its wording, or makes a security or compliance statement;
 - changes more than 300 lines outside tests, or fits none of the cases above.
 
-A delegated merge requires all of the following, for the exact head commit of the
-pull request. A new commit, including an update from `main`, voids the reviews.
+Before a delegated merge enters the merge queue, all of the following hold for the
+exact head commit of the pull request. A new commit, including an update from
+`main`, voids the reviews.
 
-1. Every required check passes on the pull request and in the merge queue, and
-   the tests of each changed component ran in CI. For a bug fix, the regression
-   test was seen to fail without the fix. AI reviewers read the tests but do not
-   run them.
+1. Every required check passes, and the tests of each changed component ran in CI.
+   AI reviewers read the tests but do not run them.
 2. One security review and at least two code reviews approve the commit. None of
    them comes from the vendor of a tool that wrote part of the change, and the code
    reviews come from different vendors.
 3. No reviewer considers that a maintainer should read the change. The agent that
    coordinates the work cannot overrule a reviewer, or a check of the changed
-   files against the list above.
+   files against the two lists above.
 4. No finding on confidentiality, tenant isolation, integrity, data loss or
    availability is left open, even one rated low. A new commit does not close a
-   finding: a reviewer confirms that it is resolved.
-5. A comment on the pull request records the commit, the maintainer who delegates,
-   every tool that wrote part of the change, the reviewers and their conclusions,
-   and that no human read the final diff.
+   finding: the reviewer who raised it confirms that it is resolved.
+5. A pull request comment records the commit, the maintainer who delegates, every
+   tool that wrote part of the change, the reviewers and their conclusions, and
+   that no human read the final diff. For a bug fix, it also names the regression
+   test and shows it failing without the fix and passing with it. The comment is
+   not edited afterwards.
+
+The merge queue then tests the change together with the current `main`, and only
+merges it if the required checks pass again.
 
 The maintainer who delegates stays accountable for the merge. Different vendors
 do not make AI reviews independent, and they can miss the same defect. After a

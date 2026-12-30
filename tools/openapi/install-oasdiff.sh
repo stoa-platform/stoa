@@ -7,6 +7,7 @@ case "$(uname -s)-$(uname -m)" in
   *) exit 2 ;;
 esac
 cd "$1"
+trap 'rm -f oasdiff.tgz' EXIT
 curl -fsSL --retry 3 "https://github.com/oasdiff/oasdiff/releases/download/v1.45.0/oasdiff_1.45.0_${target}.tar.gz" -o oasdiff.tgz
 echo "$hash  oasdiff.tgz" | shasum -a 256 -c -
 tar -xzf oasdiff.tgz oasdiff

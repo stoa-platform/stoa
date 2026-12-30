@@ -1,35 +1,55 @@
 # Control plane OpenAPI checks
 
-Use Python 3.11 with the API dependencies, Node 22.13+ and a checkout with current
-`origin/main`. Run from the repository root on macOS or Linux x86-64.
+Use Python 3.11 with the API dependencies, Node 22.24.0 and macOS or Linux x86-64.
+From the repository root, regenerate before committing an API change.
+
+```sh
+(cd control-plane-api && python -I generate_openapi.py)
+npm ci --prefix shared --ignore-scripts --no-audit
+(cd shared && npm run generate:api-types)
+```
+
+The public version stays at 2.0.0 across package releases. Generation includes
+chat and docs search. The download linked from both guides contains only the
+operations in `control-plane-api/docs-operations.txt`, their referenced models
+and matching tags. Review scope changes. Never edit generated files by hand.
+
+After committing the changes, run the checks on the checked-out commit.
+Uncommitted edits to the contract and lists do not count.
 
 ```sh
 git fetch origin main
-(cd control-plane-api && python -I generate_openapi.py)
-npm ci --prefix shared --ignore-scripts
-(cd shared && npm run generate:api-types)
-npm ci --prefix tools/openapi --ignore-scripts
+npm ci --prefix tools/openapi --ignore-scripts --no-audit
 bin=$(mktemp -d)
 bash tools/openapi/install-oasdiff.sh "$bin"
 export PATH="$bin:$PATH"
 python tools/openapi/lint.py HEAD
 python -m tools.openapi.breaking HEAD
 python -m unittest discover -s tools/openapi/tests
-git diff --exit-code -- control-plane-api/openapi-snapshot.json apis/control-plane-api/openapi.json shared/api-types/generated.ts
+git diff --exit-code HEAD -- control-plane-api/openapi-snapshot.json apis/control-plane-api/openapi.json shared/api-types/generated.ts
 ```
 
-The snapshot includes chat and docs search. The download linked from the English
-and French docs keeps the surviving historical operations in
-`control-plane-api/docs-operations.txt` and their reachable models. Review changes
-to that scope separately. Never edit either generated document by hand.
+## Lint
 
-Fix new lint errors at the route. Delete resolved lines from `tools/openapi/debt.txt`.
-Each public endpoint is recorded individually. A missing security declaration
-on an internal endpoint does not imply anonymous access.
+Fix new findings in the route or schema. Delete resolved lines from
+`tools/openapi/debt.txt`. Only a deliberately public operation can add a line.
+Document its reason individually, including for anonymous security alternatives.
 
-Breaking checks compare the working snapshot with the merge base of HEAD and
-`origin/main`. For an intentional change, copy the full key following
-`Unreviewed: ` into `tools/openapi/breaking.txt`, append ` | ` and a migration
-reason, and request API and security review of the diff. Each key must match
-exactly once. Remove stale entries when the baseline advances. Labels, environment
-variables and PR descriptions cannot grant exceptions.
+```text
+security-defined GET /v1/example # public: Users need this form before signing in.
+```
+
+For webhook `event` use `POST webhooks/event`. Missing declarations on legacy
+internal operations do not imply public access. Keep the 4xx and description
+rules even for public endpoints.
+
+## Intentional breaking changes
+
+Both scripts use the merge base of HEAD and origin/main. Stacked branches and
+merge groups include all changes since that point. For each intended break,
+copy the complete key after `Unreviewed: ` into `tools/openapi/breaking.txt`,
+append ` | ` and a migration reason, commit and request API and security review.
+Remove stale additions. The file is a history. Leave already merged lines alone
+during a migration. Editing a reason or deleting history cannot approve a break.
+For a repeated break append another line with a new reason. Do cleanup separately.
+Labels, environment variables and PR text grant no exceptions.

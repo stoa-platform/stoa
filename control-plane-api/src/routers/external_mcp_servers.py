@@ -627,12 +627,6 @@ async def list_servers_for_gateway(
         raise HTTPException(status_code=503, detail="Internal API not configured")
     if not gateway_key_is_valid(x_gateway_key, valid_keys):
         raise HTTPException(status_code=401, detail="Invalid gateway key")
-    """
-    List all enabled external MCP servers with credentials for MCP Gateway.
-
-    This is an internal endpoint called by MCP Gateway.
-    Returns servers with decrypted credentials.
-    """
     repo = ExternalMCPServerRepository(db)
     servers = await repo.list_enabled_with_tools()
 

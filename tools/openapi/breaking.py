@@ -7,20 +7,26 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
-from tools.openapi.lint import SPEC, local_only
+from tools.openapi.lint import HELP, SPEC, base_for, git, local_only
+
+LOG = "tools/openapi/breaking.txt"
 
 
 def compare(old, new):
+    binary = shutil.which("oasdiff")
+    if not binary:
+        raise SystemExit(f"oasdiff not found on PATH. {HELP}")
     with tempfile.TemporaryDirectory() as cwd:
         for name, spec in (("base.json", old), ("head.json", new)):
             data = json.dumps(spec)
             json.loads(data, object_hook=local_only)
-            (Path(cwd) / name).write_text(data)
+            (Path(cwd) / name).write_text(data, encoding="utf-8")
         raw = subprocess.check_output(
             [
-                shutil.which("oasdiff"),
+                binary,
                 "breaking",
                 "base.json",
                 "head.json",
@@ -46,28 +52,39 @@ def compare(old, new):
     return changes
 
 
-def enforce(changes, log):
+def enforce(changes, log, history=""):
+    old = set(history.splitlines())
+    current = log.splitlines()
+    if len(set(current)) != len(current):
+        raise SystemExit(f"Duplicate exception. Give each recurrence a new reason. {HELP}")
+    # Rewording an old reason is housekeeping. A repeat needs an additional line.
+    removed = Counter(line.rpartition(" | ")[0] for line in old.difference(current))
     reviewed = set()
-    for line in log.splitlines():
+    for line in set(current) - old:
         key, _, reason = line.rpartition(" | ")
         if not reason.strip() or not key or key in reviewed:
-            raise SystemExit(f"Duplicate or incomplete exception: {line}")
+            raise SystemExit(f"Duplicate or incomplete exception: {line}\n{HELP}")
+        if removed[key]:
+            removed[key] -= 1
+            continue
         reviewed.add(key)
+    if reviewed and len(current) - len(old) < len(reviewed):
+        raise SystemExit(f"Append approvals separately from history cleanup. {HELP}")
     if changes != reviewed:
         for item in sorted(changes - reviewed):
             print("Unreviewed:", item)
         for item in sorted(reviewed - changes):
             print("Stale:", item)
-        raise SystemExit(1)
+        raise SystemExit(HELP)
     print(f"Matched {len(changes)} intentional changes")
 
 
 if __name__ == "__main__":
-    base = subprocess.check_output(
-        ["git", "merge-base", "origin/main", sys.argv[1]], text=True
-    ).strip()
-    old = json.loads(subprocess.check_output(["git", "show", f"{base}:{SPEC}"]))
-    enforce(
-        compare(old, json.loads(Path(SPEC).read_bytes())),
-        Path("tools/openapi/breaking.txt").read_text(),
-    )
+    try:
+        base = base_for(sys.argv[1] if len(sys.argv) > 1 else "HEAD")
+        history = git("show", f"{base}:{LOG}") if git("ls-tree", base, "--", LOG) else ""
+        old = json.loads(git("show", f"{base}:{SPEC}"))
+        new = json.loads(git("show", f"HEAD:{SPEC}"))
+        enforce(compare(old, new), git("show", f"HEAD:{LOG}"), history)
+    except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"{exc}\n{HELP}")

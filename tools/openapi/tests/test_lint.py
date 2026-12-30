@@ -3,7 +3,9 @@
 import json
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from tools.openapi import lint
 from tools.openapi.lint import findings, validate
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -31,9 +33,65 @@ class Lint(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "local"):
             findings({"$ref": "https://example.invalid/contract"})
 
-    def test_regression_cab_3362_explicit_anonymous(self):
-        for security in ([], [{}], [{"HTTPBearer": []}, {}]):
+    def test_regression_cab_3362_public(self):
+        key = "security-defined GET /v1/roles"
+        for security in ([], {}, [{}], [{"HTTPBearer": []}, {}]):
             spec = json.loads(SPEC.read_bytes())
             spec["paths"]["/v1/roles"]["get"]["security"] = security
-            with self.assertRaisesRegex(ValueError, "anonymous"):
+            errors = findings(spec)
+            self.assertIn(key, errors)
+        declared = lint.entries(key + " # public: login page")
+        validate({key}, declared, set())
+        with self.assertRaises(SystemExit):
+            validate({key}, lint.entries(key), declared)
+        with self.assertRaises(SystemExit):
+            validate(
+                {"operation-description GET /x"}, lint.entries("operation-description GET /x # public: no"), set()
+            )
+        for line in (key, key + " # public:   ", "operation-description GET /v1/roles # public: no"):
+            with self.assertRaises(SystemExit):
+                validate({key}, lint.entries(line), set())
+
+    def test_regression_cab_3362_root_webhooks(self):
+        for security in ([], [{}], {}):
+            spec = json.loads(SPEC.read_bytes())
+            spec["security"] = security
+            op = spec["paths"]["/v1/roles"]["get"]
+            del op["security"]
+            spec["paths"]["/v1/roles"].update(description="security", parameters=[])
+            spec["webhooks"] = {"event": {"post": dict(op, operationId="event", security=[])}}
+            issues = findings(spec)
+            self.assertIn("security-defined GET /v1/roles", issues)
+            self.assertIn("security-defined POST webhooks/event", issues)
+        spec["security"] = [{"Unknown": []}]
+        self.assertTrue(any("Unknown" in e for e in findings(spec)))
+
+    def test_regression_cab_3362_structure(self):
+        spec = json.loads(SPEC.read_bytes())
+        spec["paths"]["/v1/roles"]["get"]["badField"] = 1
+        self.assertTrue(any(e.startswith("struct ") for e in findings(spec)))
+        for paths in ({}, {"/x": {"description": "no methods"}}):
+            spec["paths"] = paths
+            with self.assertRaisesRegex(ValueError, "operation"):
                 findings(spec)
+
+    def test_regression_cab_3362_pointers(self):
+        spec = json.loads(SPEC.read_bytes())
+        op = spec["paths"]["/v1/roles"]["get"]
+        for code in ("418", "419"):
+            op["responses"][code] = {"$ref": "#/components/responses/missing" + code}
+        errors = [e for e in findings(spec) if e.startswith("no-unresolved-refs")]
+        self.assertEqual(len(errors), 2)
+        for location in ([], [{}], [{"pointer": "#/info"}]):
+            problem = {"location": location, "ruleId": "struct", "message": "bad document"}
+            result = {"problems": [problem], "totals": {"errors": 1, "ignored": 0}}
+            with patch.object(lint.subprocess, "run") as run:
+                run.return_value.returncode = 1
+                run.return_value.stdout = json.dumps(result)
+                self.assertIn("bad document", str(findings(spec)))
+
+    def test_regression_cab_3362_messages(self):
+        with self.assertRaises(SystemExit) as exc:
+            validate({"a"}, {"b"}, set())
+        for label in ("New findings", "Rejected additions", "Stale entries", "docs/openapi-checks.md"):
+            self.assertIn(label, str(exc.exception))

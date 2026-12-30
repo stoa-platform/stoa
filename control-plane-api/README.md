@@ -20,8 +20,8 @@ FastAPI backend powering the STOA Console and Portal. Handles tenant management,
 ```bash
 pip install -r requirements.txt
 cp .env.example .env              # Edit DATABASE_URL, KEYCLOAK_URL
-cd alembic && alembic upgrade head # Run migrations
-cd .. && uvicorn src.main:app --reload --port 8000
+alembic upgrade head              # Run migrations without sample data
+uvicorn src.main:app --reload --port 8000
 ```
 
 API docs at `http://localhost:8000/docs`.
@@ -58,13 +58,27 @@ All settings are environment variables. See `.env.example` for the full list wit
 
 Key variables for local dev:
 - `DATABASE_URL` — PostgreSQL connection string
+- `STOA_DB_SEED_PROFILE` — Alembic sample data. Only `full` (case-insensitive) enables it. Unset, empty, `none` and unrecognized values skip the samples.
 - `KEYCLOAK_URL` / `KEYCLOAK_REALM` — Authentication server
 - `KEYCLOAK_CLIENT_ID` / `KEYCLOAK_CLIENT_SECRET` — OIDC credentials
 
 ## Database Migrations
 
+Run Alembic from `control-plane-api/`, beside `alembic.ini`. New databases start
+without sample APIs, plans or gateways. For a new development database with
+examples, run `STOA_DB_SEED_PROFILE=full alembic upgrade head` **instead of**
+the first upgrade above. Pass it to the migration process itself. Setting it
+only in the API's `.env` file or after the seed revisions have run has no effect.
+
+The demo Compose overlay already requests `full`. With the base Compose file,
+run `docker compose run --rm -e STOA_DB_SEED_PROFILE=full db-migrate` from
+`deploy/docker-compose/` before the first startup if you need the examples.
+The separate `SEED_PROFILE` used by `make seed-dev` controls the developer seeder.
+Changing the Alembic setting neither replays migrations nor removes existing data.
+
+Run these commands to create and apply a new revision.
+
 ```bash
-cd alembic/
 alembic revision --autogenerate -m "description"
 alembic upgrade head
 ```

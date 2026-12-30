@@ -9,7 +9,7 @@
 
 ## 1. Overview
 
-The realdata-traffic test suite validates two Alembic seed migrations that populate the `demo` tenant's API catalog with realistic data for the Call Flow Dashboard and gateway traffic simulation.
+With `STOA_DB_SEED_PROFILE=full`, the two Alembic migrations covered by the realdata-traffic tests populate the `demo` tenant's API catalog with realistic data for the Call Flow Dashboard and gateway traffic simulation.
 
 | Migration | File | APIs | Purpose |
 |-----------|------|------|---------|
@@ -99,7 +99,7 @@ tests/test_seed_traffic_seeder_apis.py ...............  [15/15]
 25 passed in 2.1s
 ```
 
-Both migrations are structurally valid. The demo tenant catalog is correctly configured.
+The unit tests verify both migration definitions. Check the live catalog separately.
 
 ### Common failure patterns
 
@@ -229,7 +229,7 @@ The following monitors cover the MCP and portal endpoints that the realdata APIs
 | **Check interval** | 120 s |
 | **Timeout** | 10 s |
 | **Tags** | `api`, `catalog`, `realdata` |
-| **Notes** | Returns 12 seeded demo APIs when migrations 074+075 applied |
+| **Notes** | Expect 12 sample APIs for tenant `demo` when migrations 074 and 075 ran with `STOA_DB_SEED_PROFILE=full` |
 | **Alert threshold** | 2 consecutive failures |
 
 ### Portal API Discovery
@@ -331,14 +331,19 @@ After a test failure is fixed:
 cd control-plane-api
 pytest tests/test_seed_realdata_apis.py tests/test_seed_traffic_seeder_apis.py -v
 
-# Confirm migrations apply cleanly in a dev DB
-alembic upgrade 074_seed_realdata_apis
-alembic upgrade 075_seed_traffic_seeder_apis
-
-# Confirm internal catalog returns 12 APIs (requires running stack)
-curl -s https://api.gostoa.dev/v1/internal/catalog/apis | jq '.total'
-# Expected: 12
+# On a fresh development database only, opt in before applying seed revisions
+STOA_DB_SEED_PROFILE=full alembic upgrade head
 ```
+
+Count only the 12 sample APIs belonging to tenant `demo`. Without an explicit
+`full`, a new database skips the samples. Changing the profile later does not
+replay revisions 074 and 075. The demo Compose overlay already sets it.
+
+Before running `scripts/traffic/realistic-seeder.py` directly, check that the
+gateway serves the routes in `scripts/traffic/scenarios.py`. The Compose traffic
+entrypoint (`scripts/traffic/docker-entrypoint.sh`) and
+`scripts/traffic/bootstrap-routes.sh` register routes on the gateway independently
+of the API catalog.
 
 ---
 

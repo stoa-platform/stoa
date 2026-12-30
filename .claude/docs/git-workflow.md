@@ -33,7 +33,7 @@ When the user validates a plan ("Go") or asks to implement a feature/fix, Claude
 
 > **[Review Before Merge](../../CONTRIBUTING.md#review-before-merge) takes precedence over this page.** Ship and Show describe how an agent works. They never authorize a merge on green CI alone, whatever the change type.
 
-See `workflow-essentials.md` for the full 12-type decision matrix. Claude defaults to **Ask** when in doubt. User can override: "make this an Ask PR" or "just ship it".
+See `workflow-essentials.md` for the full decision matrix. Claude defaults to **Ask** when in doubt. User can always say "make this an Ask PR". "Just ship it" does not lift the conditions above.
 
 ### Ship mode (delegated merge)
 ```

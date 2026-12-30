@@ -185,15 +185,20 @@ A maintainer still reads the diff, whatever the size of the change, when it:
 
 - breaks or changes a public API, contract, CRD, command or configuration default;
 - changes authentication, authorization, cryptography, or what a tenant can access;
+- changes another security control, such as secret or personal data redaction, audit
+  integrity, rate limits, input validation or outbound request filtering;
+- fixes a vulnerability: follow [Vulnerability Handling](docs/security/vulnerability-handling.md);
+- changes the rules, permissions or hooks that AI agents work under;
 - contains a database migration, changes a dependency, or removes a feature or data;
 - changes CI, release, deployment or infrastructure;
 - touches a policy, governance, license, security, ADR or roadmap text, even for
   its wording, or makes a security or compliance statement;
 - changes more than 300 lines outside tests, or fits none of the cases above.
 
-Before a delegated merge enters the merge queue, all of the following hold for the
-exact head commit of the pull request. A new commit, including an update from
-`main`, voids the reviews.
+A delegated merge requires all of the following, for the exact head commit of the
+pull request, from the entry into the merge queue until the merge. A new commit,
+including an update from `main`, voids the reviews. If a condition stops holding,
+the pull request leaves the queue.
 
 1. Every required check passes, and the tests of each changed component ran in CI.
    AI reviewers read the tests but do not run them.
@@ -212,8 +217,8 @@ exact head commit of the pull request. A new commit, including an update from
    test and shows it failing without the fix and passing with it. The comment is
    not edited afterwards.
 
-The merge queue then tests the change together with the current `main`, and only
-merges it if the required checks pass again.
+The merge queue also tests the change together with the current `main`, and merges
+it only if the required checks pass there too.
 
 The maintainer who delegates stays accountable for the merge. Different vendors
 do not make AI reviews independent, and they can miss the same defect. After a

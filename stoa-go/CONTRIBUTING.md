@@ -138,7 +138,7 @@ above marks footers as optional.
   produced code, tests, documentation, or other content you submit. Replace
   `<tool>` with the tool's name and repeat the trailer for each additional tool.
 - **No human review.** Omit `Human-Verified-By` and state in the pull request
-  whether human review is pending or delegated, as defined in
+  whether human review is pending or, for a maintainer's agents only, delegated: see
   [Review Before Merge](../CONTRIBUTING.md#review-before-merge).
 - **Verification completed.** Add `Human-Verified-By: <name>` only with the
   verifier's agreement and only after they have inspected the final diff,

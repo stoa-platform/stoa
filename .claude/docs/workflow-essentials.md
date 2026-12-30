@@ -14,8 +14,9 @@ description: Core behavioral rules — Ship/Show/Ask, DoD, State Machine, Operat
 
 | Change Type | Mode | Examples |
 |-------------|------|---------|
-| `.claude/` config, rules, prompts | **Ship** | AI Factory rules, agent configs |
-| `memory.md`, `plan.md`, docs (`.md`) | **Ship** | State files, runbooks, README |
+| `.claude/` config, rules, prompts, hooks | **Ask** | AI Factory rules, agent configs |
+| `memory.md`, `plan.md`, factual or wording fixes in docs | **Ship** | State files, runbooks |
+| Policy, governance, license, security, ADR, roadmap texts | **Ask** | `CONTRIBUTING.md`, `SECURITY.md`, ADRs |
 | Dependency changes | **Ask** | Dependabot PRs, lockfile updates |
 | Test additions (no code changes) | **Show** | New unit tests, coverage improvement |
 | Refactoring (no behavior change) | **Show** | Extract function, rename, reorganize |

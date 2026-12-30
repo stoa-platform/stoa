@@ -8546,7 +8546,7 @@
       "url": "https://www.apache.org/licenses/LICENSE-2.0"
     },
     "title": "STOA Control-Plane API",
-    "version": "1.27.1"
+    "version": "2.0.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -17573,20 +17573,12 @@
       "name": "Service Accounts"
     },
     {
-      "description": "Universal API Contracts with multi-protocol bindings (UAC)",
-      "name": "Contracts"
-    },
-    {
       "description": "Browse and discover MCP servers",
       "name": "MCP Servers"
     },
     {
       "description": "Subscribe to MCP servers and manage API keys",
       "name": "MCP Subscriptions"
-    },
-    {
-      "description": "API key validation for MCP Gateway (internal)",
-      "name": "MCP Validation"
     },
     {
       "description": "Admin approval workflow for MCP subscriptions",
@@ -17611,46 +17603,6 @@
     {
       "description": "Platform status and GitOps observability (CAB-654)",
       "name": "Platform"
-    },
-    {
-      "description": "Gateway instance management (multi-gateway orchestration)",
-      "name": "Gateways"
-    },
-    {
-      "description": "API deployment to gateways (sync engine)",
-      "name": "Gateway Deployments"
-    },
-    {
-      "description": "Gateway-agnostic policy management",
-      "name": "Gateway Policies"
-    },
-    {
-      "description": "Multi-gateway health and sync metrics",
-      "name": "Gateway Observability"
-    },
-    {
-      "description": "Internal gateway auto-registration (ADR-028)",
-      "name": "Gateway Internal"
-    },
-    {
-      "description": "Consumer onboarding and lifecycle management (CAB-1121)",
-      "name": "Consumers"
-    },
-    {
-      "description": "Subscription plan management with quotas (CAB-1121)",
-      "name": "Plans"
-    },
-    {
-      "description": "Quota enforcement and usage monitoring (CAB-1121 Phase 4)",
-      "name": "Quotas"
-    },
-    {
-      "description": "Gateway discovery for UAC-generated MCP tools (CAB-605)",
-      "name": "MCP Discovery"
-    },
-    {
-      "description": "Source-of-truth classification, drift detection, reconciliation (CAB-1324)",
-      "name": "Data Governance"
     }
   ]
 }

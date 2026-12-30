@@ -233,7 +233,9 @@ class Lint(unittest.TestCase):
     def test_regression_cab_3362_nothing_runs_first(self):
         """Code of the pull request could redirect the next steps through GITHUB_ENV."""
         workflow = (ROOT / ".github/workflows/api-contract-check.yml").read_text(encoding="utf-8")
-        self.assertIn("- name: Lint OpenAPI\n", workflow.split("run: |")[0])
+        before = workflow.split("- name: Lint OpenAPI\n")[0]
+        for own_code in ("run:", "uses: ./"):
+            self.assertNotIn(own_code, before)
 
     def test_regression_cab_3362_path_reference(self):
         spec = json.loads(SPEC.read_bytes())
@@ -262,6 +264,15 @@ class Lint(unittest.TestCase):
             self.assertIn("Protected in main", answer)
             self.assertIn("GET /v1/roles", answer)
             self.assertNotIn("/v1/new", answer)
+
+    def test_regression_cab_3362_protected_webhook(self):
+        spec = {"paths": {"/a": {"get": {"security": [{"S": []}]}}}, "components": {"securitySchemes": {"S": {}}}}
+        spec["webhooks"] = {"event": {"post": {"security": [{"S": []}]}}, "open": {"post": {"security": []}}}
+        declared = lint.entries(
+            "security-defined POST webhooks/event # public: x\nsecurity-defined POST webhooks/open # public: x\n"
+            "security-defined POST webhooks/new # public: x\nsecurity-defined GET /a"
+        )
+        self.assertEqual(lint.opened(declared, spec), {"security-defined POST webhooks/event"})
 
     def test_regression_cab_3362_trusted_rules(self):
         """A pull request cannot relax the rules that judge it."""

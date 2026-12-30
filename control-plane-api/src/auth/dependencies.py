@@ -94,6 +94,7 @@ def _demo_bypass_user(request: Request) -> User:
         "email": user.email,
         "name": user.username,
         "tenant_id": user.tenant_id,
+        "roles": user.roles,
     }
     logger.warning(
         "Demo/dev auth bypass accepted",
@@ -162,6 +163,7 @@ async def get_current_user(
             "email": "",
             "name": "stoa-operator",
             "tenant_id": None,
+            "roles": ["cpi-admin"],
             # CAB-2079 P3-03: let the audit trail tell operators apart by key
             # fingerprint (the raw key is never stored).
             "type": "operator",

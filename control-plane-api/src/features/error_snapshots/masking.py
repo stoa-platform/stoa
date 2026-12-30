@@ -7,7 +7,7 @@ Tracks masked fields for audit purposes.
 import copy
 import re
 from typing import Any
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlencode
 
 from pydantic import BaseModel, Field
 
@@ -31,7 +31,7 @@ def _secret_words(name: str) -> list[str]:
     """Return the words of a field, parameter or header name that designate a secret."""
     words = [word.lower().rstrip("0123456789") for word in _WORD_BOUNDARY.split(name)]
     words = [word for word in words if word]
-    if not words or words[-1] in _DESCRIPTIVE_WORDS:
+    if not words or words[-1] in _DESCRIPTIVE_WORDS or "idempotency" in words:
         return []
     if words[-2:] == ["header", "value"]:
         return words[-1:]
@@ -53,6 +53,7 @@ class MaskingConfig(BaseModel):
             "proxy-authorization",
             "x-amz-security-token",
             "x-forwarded-authorization",
+            "dpop",
         ]
     )
 
@@ -143,6 +144,17 @@ class PIIMasker:
             return any(not word.endswith("s") for word in words)
         return bool(words)
 
+    def _mask_form(self, body: str, path: str) -> tuple[str, list[str]]:
+        """Mask the values of a form in place: order, repeats and format are kept for a replay."""
+        masked_paths = []
+        pairs = []
+        for name, value in parse_qsl(body, keep_blank_values=True):
+            if self.is_secret_name(name) or any(pattern.search(value) for pattern in self._compiled_patterns):
+                masked_paths.append(f"body.{path}.{name}" if path else f"body.{name}")
+                value = self.config.redacted_value
+            pairs.append((name, value))
+        return (urlencode(pairs, safe="[]"), masked_paths) if masked_paths else (body, [])
+
     def mask_headers(
         self, headers: dict[str, str]
     ) -> tuple[dict[str, str], list[str]]:
@@ -223,22 +235,13 @@ class PIIMasker:
 
         elif isinstance(body, str):
             # Check regex patterns for sensitive values
-            form = dict(parse_qsl(body, keep_blank_values=True)) if not path and _FORM.fullmatch(body) else {}
-            # A bare token such as "c2VjcmV0...=" also looks like a form: never keep it as a name.
-            if form and not any(pattern.search(name) for pattern in self._compiled_patterns for name in form):
-                fields, names = self.mask_query_params(form)
-                return fields, [name.replace("query.", "body.", 1) for name in names]
+            if any(pattern.search(body) for pattern in self._compiled_patterns):
+                return self.config.redacted_value, [f"body.{path}"] if path else []
+            if _FORM.fullmatch(body):
+                return self._mask_form(body, path)
             if any(self.is_secret_name(quoted or bare) for quoted, bare in _RAW_NAME.findall(body)):
                 return self.config.redacted_value, [f"body.{path}" if path else "body"]
-            masked_value = body
-            for pattern in self._compiled_patterns:
-                if pattern.search(masked_value):
-                    masked_value = self.config.redacted_value
-                    if path:
-                        masked_paths.append(f"body.{path}")
-                    break
-
-            return masked_value, masked_paths
+            return body, []
 
         else:
             # Numbers, bools, etc. - return as-is

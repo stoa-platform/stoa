@@ -294,15 +294,19 @@ def test_regression_snapshot_masks_raw_text(text):
     assert CANARY not in json.dumps(PIIMasker().mask_body(text)[0])
 
 
-def test_regression_snapshot_masks_forms_field_by_field():
-    masked, paths = PIIMasker().mask_body(f"grant_type=x&signing_key={CANARY}&page=2")
-    assert masked == {"grant_type": "x", "signing_key": "[REDACTED]", "page": "2"}
-    assert paths == ["body.signing_key"]
-
-
-def test_regression_snapshot_does_not_keep_a_bare_token_as_a_field_name():
-    token = "Canary" * 7 + "="
-    assert PIIMasker().mask_body(token) == ("[REDACTED]", [])
+@pytest.mark.parametrize(
+    ("form", "kept"),
+    [
+        (f"tag=a&tag=b&signing_key={CANARY}&page=2", "tag=a&tag=b&signing_key=[REDACTED]&page=2"),
+        (f"page=2&credentials%5Bpassword%5D={CANARY}", "page=2&credentials[password]=[REDACTED]"),
+        ("tag=a&tag=b&page=2&note=caf%C3%A9", "tag=a&tag=b&page=2&note=caf%C3%A9"),
+        ("memo=4111111111111111%5Fref&page=2", "[REDACTED]"),
+        ("mail=jane%40example.com&page=2", "mail=[REDACTED]&page=2"),
+    ],
+)
+def test_regression_snapshot_masks_forms_in_place(form, kept):
+    """A replay needs the same fields, in the same order and format."""
+    assert PIIMasker().mask_body(form)[0] == kept
 
 
 def test_regression_snapshot_reads_raw_text_in_linear_time():
@@ -328,7 +332,16 @@ def test_regression_snapshot_masks_what_is_too_deep():
         *((n, True) for n in ("X-Token-Value", "X-Auth-Token-V2", "X-Hub-Signature-256", "Set-Cookie", "header_value")),
         *(
             (n, False)
-            for n in ("token_url", "tokenType", "api_key_prefix", "credential_ref", "secret_name", "key_id", "key_size")
+            for n in (
+                "token_url",
+                "tokenType",
+                "api_key_prefix",
+                "credential_ref",
+                "secret_name",
+                "key_id",
+                "key_size",
+                "Idempotency-Key",
+            )
         ),
         *((n, False) for n in ("status", "detail", "author", "X-Request-Id", "Content-Type", "tenant_id", "")),
     ],

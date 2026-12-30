@@ -9,7 +9,13 @@ from src.handlers import gateway_binding
 
 @pytest.fixture(autouse=True)
 def restarted_operator():
-    """Each test starts with an operator that has not seen a binding yet."""
+    restart()
+    return restart
+
+
+def restart():
+    """Discard operator state without changing the control plane or Kubernetes."""
+    gateway_binding._status_urls.clear()
     gateway_binding._held.clear()
     gateway_binding._leaving.clear()
     gateway_binding._routes.clear()

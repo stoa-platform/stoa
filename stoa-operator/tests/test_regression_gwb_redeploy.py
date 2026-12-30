@@ -4,9 +4,11 @@
 """A binding that points at another API or gateway moves its deployment."""
 
 import asyncio
+from copy import deepcopy
 
 import kopf
 import pytest
+from kopf._cogs.clients import api
 from src.cp_client import ControlPlaneClient
 from src.handlers import gateway_binding
 
@@ -14,6 +16,30 @@ from tests.fake_control_plane import BASE_URL, FakeControlPlane
 
 V1_ON_ONE = "tenant-a.payments-1.0.0@id-one"
 START = {"api": ("Payments", "1.0.0"), "gateway": "one", "tenant": "tenant-a"}
+
+
+statuses = {}
+
+
+@pytest.fixture(autouse=True)
+def kubernetes(monkeypatch):
+    """Apply immediate status patches separately from kopf's end-of-handler patch."""
+    statuses.clear()
+
+    async def patch(url, *, payload, headers, **kwargs):
+        uid = payload["metadata"]["uid"]
+        base = "/apis/gostoa.dev/v1alpha1/namespaces/stoa-system/gatewaybindings"
+        assert url == f"{base}/{uid}/status"
+        assert headers["Content-Type"] == "application/merge-patch+json"
+        stored = statuses[uid]
+        for key, value in payload["status"].items():
+            if key == "actualState":
+                stored.setdefault(key, {}).update(value)
+            else:
+                stored[key] = value
+        return {"metadata": {"uid": uid}, "status": deepcopy(stored)}
+
+    monkeypatch.setattr(api, "patch", patch)
 
 
 @pytest.fixture
@@ -47,25 +73,30 @@ def body(api, gateway, tenant, **spec):
     }
 
 
-async def call(action, binding, status, uid="b1", old=None):
+async def call(action, binding, status, uid="b1", old=None, *, lose_patch=False):
     """Fill the index, run a handler and store its status, also after an error, like kopf."""
     patch = kopf.Patch()
-    await gateway_binding.gwb_deployments(uid=uid, status=status, meta=binding["metadata"])
+    statuses[uid] = status
+    meta = {**binding["metadata"], "name": uid, "namespace": "stoa-system"}
+    if action == "delete":
+        meta["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+    await gateway_binding.gwb_deployments(uid=uid, status=status, meta=meta)
     try:
         await getattr(gateway_binding, f"on_gwb_{action}")(
             spec=binding["spec"],
             old=old,
             new=binding,
             labels=binding["metadata"]["labels"],
-            name="binding",
+            name=uid,
             namespace="stoa-system",
             uid=uid,
-            status=dict(status),
+            status=deepcopy(status),
             diff=None,
             patch=patch,
         )
     finally:
-        status.update(patch.status)
+        if not lose_patch:
+            status.update(patch.status)
 
 
 async def update(old, new, status, uid="b1"):
@@ -356,7 +387,10 @@ async def test_regression_retry_deploys_an_entry_that_changed(control_plane, api
 
 
 @pytest.mark.parametrize("failure", ["DELETE", "/sync"])
-async def test_regression_move_tried_again_does_not_cancel_a_removal(control_plane, failure):
+@pytest.mark.parametrize("restart", [False, True])
+async def test_regression_move_tried_again_does_not_cancel_a_removal(
+    control_plane, failure, restarted_operator, restart
+):
     """An administrator removes the new deployment before kopf runs the failed update again."""
     control_plane.slow_gateway = True
     status, on_two = {}, "tenant-a.payments-1.0.0@id-two"
@@ -366,7 +400,11 @@ async def test_regression_move_tried_again_does_not_cancel_a_removal(control_pla
     with pytest.raises(kopf.TemporaryError):
         await update(old, new, status)
     control_plane.deployments[on_two]["sync_status"] = "deleting"
-    await update(old, new, status)
+    if restart:
+        restarted_operator()
+        await call("resume", new, status)
+    else:
+        await update(old, new, status)
     assert {one["sync_status"] for one in control_plane.deployments.values()} == {"deleting"}
     assert (status["gatewayResourceId"], status["syncStatus"]) == (on_two, "deleting")
     control_plane.drop_deleted()
@@ -528,3 +566,77 @@ async def test_regression_missing_deployment_does_not_open_the_other_tenants(con
     await call("timer", new, status)  # does not raise
     assert control_plane.deployments == {}
     assert status["syncStatus"] == "error"
+
+
+@pytest.mark.parametrize("action", ["resume", "timer", "delete"])
+async def test_regression_abandon_move_after_restart(control_plane, restarted_operator, action):
+    first, second = body(**START), body(**{**START, "gateway": "two"})
+    status = {}
+    await call("create", first, status)
+    control_plane.failures = ["DELETE"]
+    with pytest.raises(kopf.TemporaryError):
+        # Simulate a crash before kopf writes even the error status.
+        await call("update", second, status, old=first, lose_patch=True)
+    assert len(control_plane.served) == 2
+
+    restarted_operator()
+    await call(action, first, status)
+    expected = {} if action == "delete" else {"tenant-a.payments@id-one": V1_ON_ONE}
+    assert control_plane.served == expected
+    assert set(control_plane.deployments) == set(expected.values())
+    if action != "delete":
+        assert not status.get("actualState", {}).get("heldDeployments")
+
+
+@pytest.mark.parametrize("action", ["delete", "move"])
+async def test_regression_restart_before_shared_route_timer(
+    control_plane, restarted_operator, action
+):
+    control_plane.slow_gateway = True
+    old, active = body(**START), body(**V2)
+    first, second, third = {}, {}, {}
+    await call("create", old, first, "b1")
+    await call("create", active, second, "b2")
+    await call("create", active, third, "b3")
+    if action == "delete":
+        await call("delete", old, first, "b1")
+    else:
+        await update(old, body(**{**START, "gateway": "two"}), first)
+    restarted_operator()
+    control_plane.drop_deleted()
+    assert "tenant-a.payments@id-one" not in control_plane.served
+    for uid, status in (("b2", second), ("b3", third)):
+        assert status["leavingDeployments"] == [V1_ON_ONE]
+        await call("resume", active, status, uid)
+        await call("timer", active, status, uid)
+        assert status["leavingDeployments"] == []
+    assert control_plane.served["tenant-a.payments@id-one"] == V2_ON_ONE
+    assert control_plane.calls.count(f"POST /v1/admin/deployments/{V2_ON_ONE}/sync") == 2
+
+
+@pytest.mark.parametrize("peer", [False, True])
+async def test_regression_no_release_without_durable_status(control_plane, monkeypatch, peer):
+    first, second = {}, {}
+    old, new = body(**START), body(**V2)
+    await call("create", old, first)
+    if peer:
+        await call("create", new, second, "b2")
+
+    async def pruned(*, payload, **kwargs):
+        # A successful PATCH alone is insufficient if the CRD discards the field.
+        return {"metadata": payload["metadata"], "status": {}}
+
+    with monkeypatch.context() as context:
+        context.setattr(api, "patch", pruned)
+        with pytest.raises(kopf.TemporaryError, match="not retained"):
+            if peer:
+                await call("delete", old, first)
+            else:
+                await update(old, new, first)
+    assert not any(request.startswith("DELETE") for request in control_plane.calls)
+    if peer:
+        await call("delete", old, first)
+        assert second["leavingDeployments"] == [V1_ON_ONE]
+    else:
+        await update(old, new, first)
+    assert set(control_plane.deployments) == {V2_ON_ONE}

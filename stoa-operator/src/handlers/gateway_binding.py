@@ -6,8 +6,10 @@ import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
 
+import aiohttp
 import httpx
 import kopf
+from kopf._cogs.clients import api, errors
 
 from src.config import settings
 from src.cp_client import CATALOG_ENTRIES_LIMIT, cp_client
@@ -28,6 +30,8 @@ PLURAL = "gatewaybindings"
 TENANT_LABEL = "gostoa.dev/tenant"
 DEPLOYABLE_STATUSES = ("ready", "published", "active")
 
+# Status endpoints of indexed bindings, including peers that share a gateway route.
+_status_urls: dict[str, str] = {}
 # Deployments in use, by uid of the binding. The API keeps one per API and gateway,
 # so bindings can share one, and a binding holds two until its move ends.
 _held: dict[str, set[str]] = {}
@@ -46,10 +50,49 @@ _changes = asyncio.Lock()
 @kopf.index(GROUP, VERSION, PLURAL)
 async def gwb_deployments(uid: str, status: dict, meta: dict, **_kwargs: object) -> None:
     """Learn all the deployments in use, which kopf does before the first handler."""
-    deployment_id = status.get("gatewayResourceId")
-    if deployment_id and not meta.get("deletionTimestamp"):
-        _held.setdefault(uid, {deployment_id})
+    if meta.get("deletionTimestamp"):
+        return
+    namespace, name = meta["namespace"], meta["name"]
+    _status_urls[uid] = f"/apis/{GROUP}/{VERSION}/namespaces/{namespace}/{PLURAL}/{name}/status"
+    if held := _stored_deployments(status):
+        _held.setdefault(uid, held)
         _leaving.setdefault(uid, set(status.get("leavingDeployments") or ()))
+
+
+def _stored_deployments(status: Mapping) -> set[str]:
+    held = set((status.get("actualState") or {}).get("heldDeployments") or ())
+    if current := status.get("gatewayResourceId"):
+        held.add(current)
+    return held
+
+
+async def _persist(uid: str, field: str, ids: list[str]) -> None:
+    """Wait for Kubernetes before issuing DELETE. Kopf applies patch.status only on return."""
+    transfer = field == "heldDeployments"
+    fields = {"actualState": {field: ids}} if transfer else {field: ids}
+    try:
+        # Use kopf's authenticated client and guard against name reuse with the immutable UID.
+        result = await api.patch(
+            url=_status_urls[uid],
+            headers={"Content-Type": "application/merge-patch+json"},
+            payload={"metadata": {"uid": uid}, "status": fields},
+            settings=kopf.OperatorSettings(),
+            logger=logger,
+        )
+    except (errors.APIError, aiohttp.ClientError, TimeoutError):
+        raise kopf.TemporaryError("Could not save GatewayBinding status", delay=30) from None
+    stored = result.get("status", {})
+    if transfer:
+        stored = stored.get("actualState") or {}
+    if result["metadata"]["uid"] != uid or stored.get(field) != ids:
+        raise kopf.TemporaryError("GatewayBinding status was not retained", delay=30)
+
+
+async def _set_leaving(uid: str, pending: set[str]) -> None:
+    """Serialize writes with _changes so a deferred timer patch cannot erase a peer's work."""
+    if pending != _leaving.get(uid, set()):
+        await _persist(uid, "leavingDeployments", sorted(pending))
+        _leaving[uid] = pending
 
 
 async def _resolve_gateway(gw_name: str) -> dict:
@@ -182,7 +225,12 @@ async def _deploy(
 
 
 async def _redeploy(
-    spec: dict, labels: Mapping[str, str] | None, uid: str, old_id: str, retry: bool = False
+    spec: dict,
+    labels: Mapping[str, str] | None,
+    uid: str,
+    old_id: str,
+    patch: kopf.Patch,
+    retry: bool = False,
 ) -> str:
     """Move a binding to the deployment of its references and return the deployment id.
 
@@ -199,8 +247,17 @@ async def _redeploy(
         if not new_id:
             raise kopf.TemporaryError("Deployment not created", delay=30)
         held.add(new_id)
+        transferring = len(held) > 1
+        if transferring:
+            # Also leave a fallback for kopf if the immediate write fails.
+            ids = sorted(held)
+            patch.status["actualState"] = {"heldDeployments": ids}
+            await _persist(uid, "heldDeployments", ids)
         await _wait_for_removals(uid, new_id)
         await _release(uid, keep=new_id)
+        if transferring:
+            # Clear the checkpoint in the same patch that commits gatewayResourceId.
+            patch.status["actualState"] = {"heldDeployments": []}
     _refused.discard(uid)
     return new_id
 
@@ -233,10 +290,10 @@ async def _sharing_route(uid: str, deployment_id: str) -> list[str]:
 async def _wait_for_removals(uid: str, new_id: str) -> None:
     """Make a binding wait for the versions of its API that its gateway still removes."""
     _removed.pop(new_id, None)  # deployed again
+    pending = _leaving.get(uid, set()) - {new_id}
     if _removed and (route := await _route(new_id)):
-        _leaving.setdefault(uid, set()).update(
-            removed for removed, taken in _removed.items() if taken == route
-        )
+        pending.update(removed for removed, taken in _removed.items() if taken == route)
+    await _set_leaving(uid, pending)
 
 
 async def _release(uid: str, keep: str = "") -> None:
@@ -245,17 +302,15 @@ async def _release(uid: str, keep: str = "") -> None:
     The removal can take the route of another version with it, so all the bindings that
     share this route send their deployment again.
     """
-    _leaving.get(uid, set()).discard(keep)
     for deployment_id in _held[uid] - {keep}:
         others = (held for other, held in _held.items() if other != uid)
         if not any(deployment_id in held for held in others):
             sharing = await _sharing_route(uid, deployment_id)
-            try:
-                await cp_client.delete_deployment(deployment_id)
-            finally:  # the removal can have started without an answer
-                _leaving.setdefault(uid, set()).add(deployment_id)
             for other in sharing:
-                _leaving.setdefault(other, set()).add(deployment_id)
+                await _set_leaving(other, _leaving.get(other, set()) | {deployment_id})
+            if keep:  # the removal can start without an answer
+                await _set_leaving(uid, _leaving.get(uid, set()) | {deployment_id})
+            await cp_client.delete_deployment(deployment_id)
             if route := _routes.pop(deployment_id, None):
                 _removed[deployment_id] = route
         _held[uid].discard(deployment_id)
@@ -270,6 +325,11 @@ async def _finish_move(uid: str, deployment_id: str, forced: bool = False) -> st
 
     A deployment that somebody removes is not sent, unless ``forced`` by another change.
     """
+    async with _changes:
+        return await _sync_after_removals(uid, deployment_id, forced)
+
+
+async def _sync_after_removals(uid: str, deployment_id: str, forced: bool) -> str:
     leaving = set(_leaving.get(uid, ()))
     target = await _route(deployment_id) if leaving else None
     for previous in sorted(leaving):
@@ -282,18 +342,11 @@ async def _finish_move(uid: str, deployment_id: str, forced: bool = False) -> st
     if not forced and (await _find_deployment(deployment_id)).get("sync_status") == "deleting":
         return "deleting"
     await cp_client.force_sync_deployment(deployment_id)
-    _leaving.setdefault(uid, set()).difference_update(leaving)
+    await _set_leaving(uid, set())
     for previous in leaving:
         if not target or _removed.get(previous) == target:
             _removed.pop(previous, None)
     return "synced"
-
-
-def _record_leaving(uid: str, status: Mapping, patch: kopf.Patch) -> None:
-    """Keep the unfinished move in the status, for an operator that restarts."""
-    leaving = sorted(_leaving.get(uid, ()))
-    if leaving != (status.get("leavingDeployments") or []):
-        patch.status["leavingDeployments"] = leaving
 
 
 def _unsettled(uid: str, deployment_id: str) -> bool:
@@ -333,7 +386,7 @@ async def on_gwb_create(
 
     try:
         await cp_client.connect()
-        patch.status["gatewayResourceId"] = await _redeploy(spec, labels, uid, "")
+        patch.status["gatewayResourceId"] = await _redeploy(spec, labels, uid, "", patch)
         patch.status["syncStatus"] = "synced"
         patch.status["syncAttempts"] = 1
         patch.status["lastSyncAttempt"] = datetime.now(UTC).isoformat()
@@ -362,7 +415,6 @@ async def on_gwb_create(
         record_reconciliation("gwb", "create", "error", time.monotonic() - start)
         raise kopf.TemporaryError(msg, delay=60) from None
     finally:
-        _record_leaving(uid, status or {}, patch)
         await cp_client.close()
 
 
@@ -398,7 +450,7 @@ async def on_gwb_update(
     try:
         await cp_client.connect()
         if moved:
-            new_id = await _redeploy(spec, labels, uid, deployment_id, retry=not new_target)
+            new_id = await _redeploy(spec, labels, uid, deployment_id, patch, retry=not new_target)
             if not deployment_id:
                 RESOURCES_MANAGED.labels(kind="gwb").inc()
             deployment_id = new_id
@@ -434,7 +486,6 @@ async def on_gwb_update(
         record_reconciliation("gwb", "update", "error", time.monotonic() - start)
         raise kopf.TemporaryError(msg, delay=60) from None
     finally:
-        _record_leaving(uid, status, patch)
         await cp_client.close()
 
 
@@ -449,21 +500,22 @@ async def on_gwb_delete(
 ) -> None:
     """Delete deployment from CP API when CRD is deleted."""
     start = time.monotonic()
-    deployment_id = status.get("gatewayResourceId", "")
+    stored = _stored_deployments(status)
     logger.info("GWB delete started")
 
     _refused.discard(uid)
-    if not deployment_id and not _held.get(uid):
+    if not stored and not _held.get(uid):
+        _status_urls.pop(uid, None)
         logger.info("GWB delete skipped")
         return
 
     try:
         await cp_client.connect()
         async with _changes:
-            if deployment_id:
-                _held.setdefault(uid, set()).add(deployment_id)
+            _held.setdefault(uid, set()).update(stored)
             await _release(uid)
             del _held[uid]
+            _status_urls.pop(uid, None)
             _leaving.pop(uid, None)
         logger.info("GWB delete succeeded")
         RESOURCES_MANAGED.labels(kind="gwb").dec()
@@ -500,7 +552,7 @@ async def on_gwb_resume(
     try:
         await cp_client.connect()
 
-        if deployment_id and sync_status != "error":
+        if deployment_id and sync_status != "error" and not _unsettled(uid, deployment_id):
             # Verify deployment still exists
             dep = await _find_deployment(deployment_id)
             if dep:
@@ -508,12 +560,12 @@ async def on_gwb_resume(
             else:
                 logger.warning("GWB resume status=404")
                 _held.get(uid, set()).discard(deployment_id)
-                new_id = await _redeploy(spec, labels, uid, "", retry=True)
+                new_id = await _redeploy(spec, labels, uid, "", patch, retry=True)
                 patch.status["gatewayResourceId"] = new_id
                 patch.status["syncStatus"] = await _finish_move(uid, new_id)
         else:
             # No deployment yet, or not the one that the binding asks for
-            new_id = await _redeploy(spec, labels, uid, deployment_id, retry=True)
+            new_id = await _redeploy(spec, labels, uid, deployment_id, patch, retry=True)
             patch.status["gatewayResourceId"] = new_id
             patch.status["syncStatus"] = await _finish_move(uid, new_id)
 
@@ -535,7 +587,6 @@ async def on_gwb_resume(
         patch.status["syncError"] = msg
         record_reconciliation("gwb", "resume", "error", time.monotonic() - start)
     finally:
-        _record_leaving(uid, status, patch)
         await cp_client.close()
 
 
@@ -563,7 +614,7 @@ async def on_gwb_timer(
     try:
         await cp_client.connect()
         if unsettled:
-            new_id = await _redeploy(spec, labels, uid, deployment_id, retry=True)
+            new_id = await _redeploy(spec, labels, uid, deployment_id, patch, retry=True)
             if not deployment_id:
                 RESOURCES_MANAGED.labels(kind="gwb").inc()
             patch.status["gatewayResourceId"] = deployment_id = new_id
@@ -612,5 +663,4 @@ async def on_gwb_timer(
         patch.status["syncError"] = msg
         record_reconciliation("gwb", "timer", "error", time.monotonic() - start)
     finally:
-        _record_leaving(uid, status, patch)
         await cp_client.close()

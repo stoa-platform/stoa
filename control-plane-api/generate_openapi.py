@@ -19,7 +19,25 @@ def download(contract: dict, output: Path) -> None:
     """Keep the historical docs URL limited to its surviving operations and reachable schemas."""
     paths = {}
     for line in (ROOT / "docs-operations.txt").read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
         path, *methods = line.split()
+        if path in paths:
+            sys.exit(f"docs-operations.txt: duplicate path {path}")
+        if not methods:
+            sys.exit(f"docs-operations.txt: missing method for {path}")
+        for method in methods:
+            if method not in contract["paths"].get(path, {}) or method not in {
+                "get",
+                "put",
+                "post",
+                "delete",
+                "options",
+                "head",
+                "patch",
+                "trace",
+            }:
+                sys.exit(f"docs-operations.txt: unknown operation {method.upper()} {path}")
         paths[path] = {method: contract["paths"][path][method] for method in methods}
 
     schemas = {}
@@ -47,8 +65,9 @@ def download(contract: dict, output: Path) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, help="Export only the canonical contract to a temporary file")
-    parser.add_argument("--download-only", type=Path, help="Build the docs download from the committed snapshot")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--output", type=Path, help="Export only the canonical contract to a temporary file")
+    mode.add_argument("--download-only", type=Path, help="Build the docs download from the committed snapshot")
     args = parser.parse_args()
     if args.download_only:
         download(json.loads(SNAPSHOT.read_bytes()), args.download_only)
@@ -68,6 +87,7 @@ if __name__ == "__main__":
         sys.path.insert(0, str(ROOT))
         from src.main import app
 
-        output.write_text(json.dumps(app.openapi(), indent=2, sort_keys=True), encoding="utf-8")
+        contract = app.openapi()
     if not args.output:
-        download(json.loads(SNAPSHOT.read_bytes()), DOWNLOAD)
+        download(contract, DOWNLOAD)
+    output.write_text(json.dumps(contract, indent=2, sort_keys=True), encoding="utf-8")

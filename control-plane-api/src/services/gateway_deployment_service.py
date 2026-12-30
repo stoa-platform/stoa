@@ -266,9 +266,7 @@ class GatewayDeploymentService:
         """
         # Keep the catalog live until the inline push and deployment write commit.
         result = await self.db.execute(
-            select(APICatalog)
-            .where(APICatalog.id == api_catalog_id, APICatalog.deleted_at.is_(None))
-            .with_for_update()
+            select(APICatalog).where(APICatalog.id == api_catalog_id, APICatalog.deleted_at.is_(None)).with_for_update()
         )
         api_catalog = result.scalar_one_or_none()
         if not api_catalog:

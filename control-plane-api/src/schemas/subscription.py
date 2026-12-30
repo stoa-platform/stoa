@@ -191,7 +191,7 @@ class APIKeyResponse(BaseModel):
         json_schema_extra={
             "example": {
                 "subscription_id": "550e8400-e29b-41d4-a716-446655440000",
-                "api_key": "stoa_sk_EXAMPLE_ONLY",
+                "api_key": "<YOUR_API_KEY>",
                 "api_key_prefix": "stoa_sk_",
                 "expires_at": "2025-12-31T23:59:59Z",
             }
@@ -279,7 +279,7 @@ class KeyRotationResponse(BaseModel):
         json_schema_extra={
             "example": {
                 "subscription_id": "550e8400-e29b-41d4-a716-446655440000",
-                "new_api_key": "stoa_sk_EXAMPLE_ONLY",
+                "new_api_key": "<YOUR_API_KEY>",
                 "new_api_key_prefix": "stoa_sk_",
                 "old_key_expires_at": "2026-01-10T16:00:00Z",
                 "grace_period_hours": 24,

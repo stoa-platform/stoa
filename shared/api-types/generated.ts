@@ -16978,7 +16978,7 @@ export interface components {
          * @description Schema for key rotation response
          * @example {
          *       "grace_period_hours": 24,
-         *       "new_api_key": "stoa_sk_EXAMPLE_ONLY",
+         *       "new_api_key": "<YOUR_API_KEY>",
          *       "new_api_key_prefix": "stoa_sk_",
          *       "old_key_expires_at": "2026-01-10T16:00:00Z",
          *       "rotation_count": 1,
@@ -20904,7 +20904,7 @@ export interface components {
          * SubAccountCreatedResponse
          * @description Schema returned once at creation — includes the plaintext API key.
          * @example {
-         *       "api_key": "stoa_fed_EXAMPLE_ONLY",
+         *       "api_key": "<YOUR_API_KEY>",
          *       "api_key_prefix": "stoa_fed_",
          *       "id": "550e8400-e29b-41d4-a716-446655440000",
          *       "name": "agent-alpha"

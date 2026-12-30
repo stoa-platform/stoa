@@ -22,7 +22,7 @@ When the user validates a plan ("Go") or asks to implement a feature/fix, Claude
 - Push branch to origin
 - Create PR via `gh pr create`
 - Wait for CI green via `gh pr checks --watch`
-- Merge via `gh pr merge --squash --delete-branch`
+- Merge via `gh pr merge --squash --delete-branch --match-head-commit <APPROVED_SHA>`, only when [Review Before Merge](../../CONTRIBUTING.md#review-before-merge) allows it
 - Verify post-merge CI/CD
 
 **NEVER ask**: "Should I create a branch?", "Should I commit?", "Should I push?", "Should I create a PR?"
@@ -33,20 +33,20 @@ When the user validates a plan ("Go") or asks to implement a feature/fix, Claude
 
 > **[Review Before Merge](../../CONTRIBUTING.md#review-before-merge) takes precedence over this page.** Ship and Show describe how an agent works. They never authorize a merge on green CI alone, whatever the change type.
 
-See `workflow-essentials.md` for the full 12-type decision matrix. Claude defaults to **Ship** unless the change matches **Ask** criteria. User can override: "make this an Ask PR" or "just ship it".
+See `workflow-essentials.md` for the full 12-type decision matrix. Claude defaults to **Ask** when in doubt. User can override: "make this an Ask PR" or "just ship it".
 
-### Ship mode (autonomous)
+### Ship mode (delegated merge)
 ```
-branch → code → commit → push → PR → CI green → merge → verify → cleanup
+branch → code → commit → push → PR → CI green → Review Before Merge → merge → verify → cleanup
 ```
-No human intervention. Claude handles everything end-to-end.
+Claude handles everything end-to-end once every condition of Review Before Merge holds.
 Use `/fast` + `/effort low` for Ship tasks (docs, config, style, deps) — same model, faster output, lower cost.
 
 ### Show mode (async review)
 ```
-branch → code → commit → push → PR → CI green → merge → notify user → cleanup
+branch → code → commit → push → PR → CI green → Review Before Merge → merge → notify user → cleanup
 ```
-Merged immediately. User reviews async. If issues found, fix in follow-up PR.
+Same conditions as Ship, and the user is told after the merge. If issues found, fix in follow-up PR.
 
 ### Ask mode (blocking review)
 ```

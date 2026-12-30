@@ -194,20 +194,21 @@ A delegated merge requires all of the following, for the exact head commit of th
 pull request. A new commit, including an update from `main`, voids the reviews.
 
 1. Every required check passes on the pull request and in the merge queue, and
-   the tests of each changed component ran in CI. AI reviewers read the tests but
-   do not run them.
+   the tests of each changed component ran in CI. For a bug fix, the regression
+   test was seen to fail without the fix. AI reviewers read the tests but do not
+   run them.
 2. One security review and at least two code reviews approve the commit. None of
-   them uses the tool that wrote the code, and the code reviews come from
-   different vendors.
+   them comes from the vendor of a tool that wrote part of the change, and the code
+   reviews come from different vendors.
 3. No reviewer considers that a maintainer should read the change. The agent that
    coordinates the work cannot overrule a reviewer, or a check of the changed
    files against the list above.
 4. No finding on confidentiality, tenant isolation, integrity, data loss or
-   availability is left open, even one rated low. Only a new commit or the
-   reviewer who raised a finding can close it.
+   availability is left open, even one rated low. A new commit does not close a
+   finding: a reviewer confirms that it is resolved.
 5. A comment on the pull request records the commit, the maintainer who delegates,
-   the tool that wrote the code, the reviewers and their conclusions, and that no
-   human read the final diff.
+   every tool that wrote part of the change, the reviewers and their conclusions,
+   and that no human read the final diff.
 
 The maintainer who delegates stays accountable for the merge. Different vendors
 do not make AI reviews independent, and they can miss the same defect. After a
@@ -241,8 +242,8 @@ in between, so that `git interpret-trailers` sees both.
 - If no human has read the final diff, omit `Human-Verified-By` and say in the
   pull request whether that review is pending or delegated. When a human verifies
   the change after its last commit, record it in a pull request comment that names
-  the commit: the merge queue writes the merge commit message. Do not rewrite
-  earlier commits.
+  the commit: the merge queue writes the merge commit message. Keep the
+  `AI-Generated-By` trailers of the commits, and do not rewrite earlier commits.
 - These trailers complement the required DCO `Signed-off-by` trailer and commit
   signature; they do not replace either or establish human review by themselves.
 

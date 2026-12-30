@@ -10,8 +10,9 @@
 # Human-Verified-By: <name>
 #
 # Repeat AI-Generated-By for each tool that produced submitted content.
-# If no human has read the final diff, omit Human-Verified-By and say so in the PR.
-# A verification made after the last commit goes in a pull request comment.
+# If no human has read the final diff, omit Human-Verified-By and say in the PR
+# whether that review is pending or delegated. A verification made after the last
+# commit goes in a pull request comment that names the commit.
 # Preserve applicable AI trailers when squashing; do not rewrite old history.
 # See CONTRIBUTING.md for the 2026-11-05 traceability start marker and policy.
 # Use git commit -S -s to sign the commit and add DCO Signed-off-by.

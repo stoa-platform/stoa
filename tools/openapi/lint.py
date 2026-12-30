@@ -73,13 +73,13 @@ def findings(spec):
     with tempfile.TemporaryDirectory() as cwd:
         source = Path(cwd) / "contract.json"
         source.write_text(json.dumps(spec), encoding="utf-8")
-        env = dict(
-            PATH=os.environ["PATH"],
-            HOME=cwd,
-            REDOCLY_TELEMETRY="off",
-            REDOCLY_SUPPRESS_UPDATE_NOTICE="true",
-            REDOCLY_SUPPRESS_NOTIFICATIONS="true",
-        )
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": cwd,
+            "REDOCLY_TELEMETRY": "off",
+            "REDOCLY_SUPPRESS_UPDATE_NOTICE": "true",
+            "REDOCLY_SUPPRESS_NOTIFICATIONS": "true",
+        }
         run = subprocess.run(
             [
                 ROOT / "tools/openapi/node_modules/.bin/redocly",

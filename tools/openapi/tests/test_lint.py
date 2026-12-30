@@ -2,11 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from tools.openapi import lint
-from pathlib import Path
-
 from tools.openapi.lint import findings, validate
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -84,8 +83,8 @@ class Lint(unittest.TestCase):
         errors = [e for e in findings(spec) if e.startswith("no-unresolved-refs")]
         self.assertEqual(len(errors), 2)
         for location in ([], [{}], [{"pointer": "#/info"}]):
-            problem = dict(location=location, ruleId="struct", message="bad document")
-            result = dict(problems=[problem], totals=dict(errors=1, ignored=0))
+            problem = {"location": location, "ruleId": "struct", "message": "bad document"}
+            result = {"problems": [problem], "totals": {"errors": 1, "ignored": 0}}
             with patch.object(lint.subprocess, "run") as run:
                 run.return_value.returncode = 1
                 run.return_value.stdout = json.dumps(result)

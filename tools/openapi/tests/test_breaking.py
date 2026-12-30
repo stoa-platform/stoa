@@ -88,3 +88,37 @@ class Breaking(unittest.TestCase):
         enforce({"change"}, "change | The old endpoint is retired.")
         with self.assertRaises(SystemExit):
             enforce(set(), "change | obsolete")
+
+    def test_regression_cab_3362_webhook_id(self):
+        old = json.loads(Path(SPEC).read_bytes())
+        old["webhooks"] = {"event": {"post": {"operationId": "before", "responses": {"200": {"description": "OK"}}}}}
+        new = copy.deepcopy(old)
+        new["webhooks"]["event"]["post"]["operationId"] = "after"
+        self.assertIn("operation-id POST webhooks/event before -> after", compare(old, new))
+
+    def test_regression_cab_3362_single_line(self):
+        change = {"id": "test", "text": "first\nsecond\r\nthird", "fingerprint": "123"}
+        with patch("subprocess.check_output", return_value=json.dumps([change])) as command:
+            self.assertEqual(compare({"paths": {}}, {"paths": {}}), {"test - - 123 first second third"})
+            self.assertGreater(command.call_args.kwargs["timeout"], 0)
+
+    def test_regression_cab_3362_installer(self):
+        import os
+        import subprocess
+        import tempfile
+
+        command = ["bash", "tools/openapi/install-oasdiff.sh"]
+        with tempfile.TemporaryDirectory() as tmp:
+            uname = Path(tmp) / "uname"
+            uname.write_text("#!/bin/sh\necho Unsupported\n", encoding="utf-8")
+            uname.chmod(0o700)
+            for args, message in (([], "Usage:"), ([tmp], "Unsupported platform")):
+                with self.subTest(message=message):
+                    result = subprocess.run(
+                        command + args,
+                        env={"PATH": tmp + os.pathsep + os.environ["PATH"]},
+                        capture_output=True,
+                        encoding="utf-8",
+                    )
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(message, result.stderr)

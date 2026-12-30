@@ -34,6 +34,15 @@ def _authenticated_tenant(scope: Scope) -> str:
     return user.get("tenant_id") or UNATTRIBUTED_TENANT_ID
 
 
+def _keeps_contents(path: str, status: int) -> bool:
+    """Tell whether a snapshot may hold the request and response bodies.
+
+    A slow success explains nothing with its contents, and may return more than the
+    tenant's administrators can see. A conversation belongs to its author alone.
+    """
+    return status >= 400 and "/chat/" not in path
+
+
 class ErrorSnapshotMiddleware:
     """ASGI middleware for automatic error snapshot capture.
 
@@ -209,6 +218,8 @@ class ErrorSnapshotMiddleware:
         try:
             # Build a minimal Request object for the service
             request = Request(scope)
+            if not _keeps_contents(request.url.path, response_status):
+                request_body = response_body = b""
 
             trace_id = self._extract_trace_id(scope)
             trigger = self._determine_trigger(response_status, duration_ms)
@@ -338,6 +349,8 @@ class SimpleErrorSnapshotMiddleware(BaseHTTPMiddleware):
         duration_ms: int,
     ) -> None:
         try:
+            if not _keeps_contents(request.url.path, response_status):
+                request_body = response_body = b""
             trace_id = (
                 request.headers.get("x-trace-id")
                 or request.headers.get("x-request-id")

@@ -96,6 +96,8 @@ async def client(request, monkeypatch, storage) -> AsyncIterator[AsyncClient]:
         await request.body()
         raise HTTPException(status_code=503, detail=f"unavailable for {user.username}")
 
+    app.add_api_route("/v1/tenants/acme/chat/conversations", unavailable, methods=["POST"])
+
     @app.get("/slow")
     async def slow(user: User = Depends(get_current_user)):
         await asyncio.sleep(0.25)
@@ -184,6 +186,7 @@ async def test_regression_snapshot_refuses_a_reader_without_tenant(client, stora
         ("cpi-admin", "acme", None, 0, UNATTRIBUTED_TENANT_ID),
         ("cpi-admin", None, "beta", 0, "beta"),
         ("cpi-admin", None, "../beta", 422, None),
+        ("cpi-admin", None, "", 422, None),
         ("tenant-admin", "acme", "acme", 0, "acme"),
         ("tenant-admin", "acme", "beta", 403, None),
         ("tenant-admin", "acme", UNATTRIBUTED_TENANT_ID, 403, None),
@@ -198,7 +201,7 @@ async def test_regression_snapshot_only_platform_admins_choose_a_tenant(
         method,
         path,
         headers=headers,
-        params={"tenant_id": asked} if asked else None,
+        params=None if asked is None else {"tenant_id": asked},
         json={"resolution_status": "resolved"} if method == "PATCH" else None,
     )
     if role == "cpi-admin" and read == "beta" and method in ("PATCH", "DELETE"):
@@ -288,12 +291,25 @@ async def test_regression_snapshot_never_keeps_a_secret(client, storage):
     assert secret not in masked.values()
 
 
+@pytest.mark.parametrize("path", ["/v1/tenants/acme/chat/conversations", "/slow"])
+async def test_regression_snapshot_leaves_out_private_contents(client, storage, path):
+    """A tenant administrator must not read a colleague's conversation or a platform answer."""
+    note = "between us"
+    answer = await client.request(
+        "GET" if path == "/slow" else "POST", path, headers=_headers(tenant_id="acme"), json={"content": note}
+    )
+    assert answer.status_code == (200 if path == "/slow" else 503)
+    snapshot = await _saved(storage)
+    assert (snapshot.request.body, snapshot.response.body) == (None, None)
+    assert (snapshot.request.path, snapshot.response.status) == (path, answer.status_code)
+    assert note not in snapshot.model_dump_json()
+
+
 async def test_regression_snapshot_never_keeps_a_new_key(client, storage):
     """A slow but successful creation returns the key it has just made."""
     assert (await client.get("/slow", headers=_headers(tenant_id="acme"))).json()["key"] == CANARY
     snapshot = await _saved(storage)
     assert CANARY not in snapshot.model_dump_json()
-    assert snapshot.response.body["key_prefix"] == "stoa_"
 
 
 @pytest.mark.parametrize(
@@ -342,6 +358,12 @@ def test_regression_snapshot_keeps_counters_in_forms():
     assert PIIMasker().mask_body(form) == (form, [])
     assert PIIMasker().mask_query_params({"total_tokens": "12"}) == ({"total_tokens": "12"}, [])
     assert PIIMasker().mask_query_params({"signing_key": "12"})[0] == {"signing_key": "[REDACTED]"}
+    assert PIIMasker().mask_body({"cost_per_input_token": "1e-6"})[1] == []
+
+
+def test_regression_snapshot_masks_a_secret_inside_a_parameter():
+    params = {"next": f"https://a.example/cb?access_token={CANARY}", "page": "2"}
+    assert PIIMasker().mask_query_params(params)[0] == {"next": "[REDACTED]", "page": "2"}
     assert PIIMasker().mask_body("signing_key=1234")[0] == "signing_key=[REDACTED]"
 
 

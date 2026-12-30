@@ -24,7 +24,7 @@ _DESCRIPTIVE_WORDS = frozenset(
 _WORD_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[^A-Za-z0-9]+")
 MAX_MASKED_PATHS = 200
 _COUNTER = re.compile(r"(?:^|_)(?:total|per)_")
-_NUMBER = re.compile(r"-?\d{1,15}(?:\.\d{1,9})?")
+_NUMBER = re.compile(r"-?\d{1,15}(?:\.\d{1,15})?(?:[eE]-?\d{1,2})?")
 _FORM = re.compile(r"[^\s=&]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*")
 # Names in other raw text: a multipart part, or JSON that does not parse.
 _RAW_NAME = re.compile(r"""name\s*=\s*["']([^"']+)["']|(?<![\w.\[\]-])([\w.\[\]-]++)(?:=|["']\s*:)""")
@@ -284,11 +284,9 @@ class PIIMasker:
             else:
                 # Also check value against patterns
                 masked_value = value
-                for pattern in self._compiled_patterns:
-                    if pattern.search(str(value)):
-                        masked_value = self.config.redacted_value
-                        masked_paths.append(f"query.{key}")
-                        break
+                if any(p.search(str(value)) for p in self._compiled_patterns) or self._names_a_secret(str(value)):
+                    masked_value = self.config.redacted_value
+                    masked_paths.append(f"query.{key}")
                 masked[key] = masked_value
 
         return masked, masked_paths

@@ -69,7 +69,7 @@ async def get_readable_tenant(
     if "cpi-admin" in user.roles:
         # The audit trail uses the caller's tenant, but this work is done for the platform.
         request.state.user = {**(getattr(request.state, "user", None) or {}), "tenant_id": None}
-        tenant_id = tenant_id or UNATTRIBUTED_TENANT_ID
+        tenant_id = UNATTRIBUTED_TENANT_ID if tenant_id is None else tenant_id
         if tenant_id != UNATTRIBUTED_TENANT_ID and not is_valid_tenant_id(tenant_id):
             error = {"type": "value_error", "loc": ("query", "tenant_id"), "msg": "Invalid tenant"}
             raise RequestValidationError([error])

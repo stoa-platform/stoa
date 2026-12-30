@@ -23,13 +23,17 @@ from ..services.telemetry_collector import telemetry_collector
 logger = logging.getLogger("stoa.telemetry.router")
 
 
+# These values become part of an OpenSearch index name.
+IndexPart = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$")]
+
+
 class TelemetryEntry(BaseModel):
     """A single gateway telemetry log entry."""
 
     timestamp: str | None = None
-    gateway_type: str
+    gateway_type: IndexPart
     gateway_id: str | None = None
-    tenant_id: str | None = "platform"
+    tenant_id: IndexPart | None = "platform"
     method: str = "UNKNOWN"
     path: str = "/"
     status: int = 0

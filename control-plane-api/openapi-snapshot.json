@@ -27896,6 +27896,7 @@
             "title": "Gateway Id"
           },
           "gateway_type": {
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
             "title": "Gateway Type",
             "type": "string"
           },
@@ -27944,6 +27945,7 @@
           "tenant_id": {
             "anyOf": [
               {
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
                 "type": "string"
               },
               {

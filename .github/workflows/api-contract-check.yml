@@ -16,7 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - id: checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           fetch-depth: 0
@@ -34,12 +35,13 @@ jobs:
           npm ci --prefix shared --ignore-scripts --no-audit --no-fund
           bash tools/openapi/install-oasdiff.sh "$RUNNER_TEMP"
       - name: Check governance and breaking changes
+        id: governance
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
           export PATH="$RUNNER_TEMP:$PATH"
-          # Verify event history, then check the full group since origin/main, including earlier PRs.
+          # Require a common ancestor. A PR can be behind its base. Both scripts compare against origin/main via merge-base.
           git merge-base "$BASE_SHA" "$HEAD_SHA" >/dev/null
           python3 tools/openapi/lint.py "$HEAD_SHA"
           python3 -m tools.openapi.breaking "$HEAD_SHA"
@@ -53,7 +55,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - id: checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           persist-credentials: false

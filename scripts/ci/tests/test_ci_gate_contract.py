@@ -780,7 +780,7 @@ def test_regression_cab_3362_contract_wiring():
     assert callee["permissions"] == jobs["api-contract"]["permissions"] == {"contents": "read"}
     assert callee["jobs"]["check-drift"]["name"] == "API Type Drift"
     _assert_contract_revisions(callee)
-    assert jobs["changes"]["steps"][1]["env"] == CONTRACT_ENV
+    assert _contract_step(jobs["changes"], "diff")["env"] == CONTRACT_ENV
     assert "pull_request_target" not in text and "secrets." not in text
     for job in callee["jobs"].values():
         assert "continue-on-error" not in job
@@ -796,14 +796,20 @@ CONTRACT_ENV = {
 }
 
 
+def _contract_step(job, step_id):
+    step, = [s for s in job["steps"] if s.get("id") == step_id]
+    return step
+
+
 def _assert_contract_revisions(workflow):
     jobs = workflow["jobs"]
     assert set(jobs) == {"check-drift", "snapshot"}
     for job in jobs.values():
-        checkout, = [s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@")]
+        checkout = _contract_step(job, "checkout")
+        assert checkout["uses"].startswith("actions/checkout@")
         assert checkout["with"]["ref"] == CONTRACT_ENV["HEAD_SHA"]
         assert checkout["with"]["persist-credentials"] is False
-    check, = [s for s in jobs["check-drift"]["steps"] if "tools.openapi.breaking" in s.get("run", "")]
+    check = _contract_step(jobs["check-drift"], "governance")
     assert check["env"] == CONTRACT_ENV
     assert 'python3 tools/openapi/lint.py "$HEAD_SHA"' in check["run"].splitlines()
     assert 'python3 -m tools.openapi.breaking "$HEAD_SHA"' in check["run"].splitlines()
@@ -817,9 +823,26 @@ def test_regression_cab_3362_wrong_revision(target):
     _assert_contract_revisions(workflow)
     jobs = workflow["jobs"]
     if target in jobs:
-        jobs[target]["steps"][0]["with"]["ref"] = CONTRACT_ENV["BASE_SHA"]
+        _contract_step(jobs[target], "checkout")["with"]["ref"] = CONTRACT_ENV["BASE_SHA"]
     else:
-        step = next(s for s in jobs["check-drift"]["steps"] if "env" in s)
+        step = _contract_step(jobs["check-drift"], "governance")
         step["env"][target] = "${{ github.sha }}"
     with pytest.raises(AssertionError):
         _assert_contract_revisions(workflow)
+
+
+def test_regression_cab_3362_behind_main(tmp_path):
+    repo, common = _repo(tmp_path)
+    (repo / "README.md").write_text("new main", encoding="utf-8")
+    main = _commit(repo, "main moves")
+    _git(repo, "switch", "-c", "pr", common)
+    (repo / "control-plane-api/src/app.py").write_text("edit", encoding="utf-8")
+    head = _commit(repo, "API change")
+    assert _git(repo, "merge-base", main, head) == common
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        _git(repo, "merge-base", "--is-ancestor", main, head)
+    assert error.value.returncode == 1
+    text = (ROOT / ".github/workflows/api-contract-check.yml").read_text(encoding="utf-8")
+    job = _load_workflow(text)["jobs"]["check-drift"]
+    check = _contract_step(job, "governance")
+    assert 'git merge-base "$BASE_SHA" "$HEAD_SHA" >/dev/null' in check["run"].splitlines()

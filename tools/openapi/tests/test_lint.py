@@ -1,6 +1,7 @@
 # Copyright 2026 STOA Platform Authors
 # SPDX-License-Identifier: Apache-2.0
 import json
+import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -126,7 +127,7 @@ class Lint(unittest.TestCase):
                 result = subprocess.run(
                     [sys.executable, "-m", f"tools.openapi.{script}"],
                     cwd=cwd,
-                    env={"PYTHONPATH": str(ROOT)},
+                    env={"PATH": os.environ["PATH"], "PYTHONPATH": str(ROOT)},
                     capture_output=True,
                     encoding="utf-8",
                 )

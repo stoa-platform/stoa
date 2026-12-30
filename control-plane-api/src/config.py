@@ -603,6 +603,9 @@ class Settings(BaseSettings):
     # Gateway Auto-Registration (ADR-028)
     # Comma-separated list of valid API keys for gateway self-registration
     GATEWAY_API_KEYS: str = ""
+    # Comma-separated "<SHA-256 of a gateway key, in hex>:<gateway UUID>" pairs. Each pair lets that key
+    # read the subscription snapshot of that gateway (CAB-3221). Empty: no key may read any snapshot.
+    GATEWAY_SUBSCRIPTION_SNAPSHOT_SCOPES: str = ""
     # Comma-separated keys accepted in X-Operator-Key (ADR-042), which grants cpi-admin.
     # Empty disables the header. A key also listed in GATEWAY_API_KEYS is ignored here.
     OPERATOR_API_KEYS: SecretStr = Field(default=SecretStr(""), exclude=True)

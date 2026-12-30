@@ -1,7 +1,7 @@
 # STOA Platform — Code Owners
 # https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
 
-# Default — all changes require maintainer review
+# Default owners. Who reads a change before merge: CONTRIBUTING.md, Review Before Merge
 * @stoa-platform/maintainers
 
 # Security-critical paths

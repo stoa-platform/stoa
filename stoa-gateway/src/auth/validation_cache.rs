@@ -18,6 +18,30 @@ fn timestamp(value: &Value) -> Result<Option<DateTime<Utc>>, &'static str> {
         .map_err(|_| "invalid_expiry")
 }
 
+/// A limit checked on both clocks. UTC catches a forward correction or a suspended
+/// machine, and monotonic time stops a backward correction from extending access.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Deadline {
+    utc: DateTime<Utc>,
+    // `None` when the date is too far away for the monotonic clock.
+    instant: Option<Instant>,
+}
+
+impl Deadline {
+    /// `start` and `now` are the same moment on each clock.
+    pub fn new(utc: DateTime<Utc>, start: Instant, now: DateTime<Utc>) -> Self {
+        let left = (utc - now).to_std().unwrap_or_default();
+        Self {
+            utc,
+            instant: start.checked_add(left),
+        }
+    }
+
+    pub fn reached(&self, instant: Instant, now: DateTime<Utc>) -> bool {
+        now >= self.utc || self.instant.is_some_and(|end| instant >= end)
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Cached<T> {
     pub value: T,
@@ -163,6 +187,23 @@ mod tests {
             assert!(!entry.live_at(start, now + limit));
             assert!(!entry.live_at(start + limit, now - limit));
         }
+    }
+
+    #[test]
+    fn regression_cab3316_default_grant_expires_five_seconds_after_lookup_started() {
+        let start = Instant::now();
+        let now = Utc::now();
+        let ttl = Duration::from_secs(crate::config::Config::default().subscription_cache_ttl_secs);
+        let entry = Cached::at((), &json!({"expires_at": null}), start, now, ttl).unwrap();
+        let delay = Duration::from_millis(250);
+        let limit = Duration::from_secs(5);
+        assert_eq!(
+            ValidationExpiry.expire_after_create(&(), &entry, start + delay),
+            Some(limit - delay)
+        );
+        let before = limit - Duration::from_millis(1);
+        assert!(entry.live_at(start + before, now + before));
+        assert!(!entry.live_at(start + limit, now + limit));
     }
 
     #[test]

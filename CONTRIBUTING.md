@@ -145,7 +145,7 @@ Comment on the issue with a short outline of your approach before you write a la
 ## AI Usage Policy
 
 AI-assisted contributions are welcome when AI involvement is transparent and a
-human verifies the final change.
+named person stays accountable for the change.
 
 Contributors may use AI tools to explore ideas, explain code, draft code or
 documentation, propose tests, and assist with debugging and review. The same
@@ -154,15 +154,77 @@ contribution standards apply regardless of the tool used.
 - **You remain responsible.** Understand every submitted change and verify its
   correctness, security, licensing, and suitability for the project. AI output
   is a draft, not evidence that a change is correct.
-- **Human verification is required before merge.** A human must inspect the final
-  diff, check generated claims and references, and run or review the relevant
-  tests and checks. Automated reviews and passing CI do not replace this review.
+- **Every change is reviewed before merge.** A maintainer reads the final diff,
+  except for the limited delegated merges described in
+  [Review Before Merge](#review-before-merge).
 - **Keep prompts free of secrets and private data.** Never send credentials,
   tokens, private keys, personal data, customer data, or confidential source code
   or documents to an AI tool, including through attachments or automatic context
   collection. Use public material or sanitized, synthetic examples instead.
 - **Make AI involvement explicit.** Follow the commit trailer convention below
   for AI-produced content and completed human verification.
+
+### Review Before Merge
+
+**By default, a maintainer reads the final diff** before merge, checks generated
+claims and references, and runs or reviews the relevant tests. This always
+applies to contributions from outside the maintainer team.
+
+**Delegated merges.** A maintainer can let AI agents merge a change that those
+agents prepared, without a human reading the diff, only when the change is one of
+these:
+
+- a bug fix, with a regression test that fails without it;
+- an addition to an existing feature that keeps its contracts and defaults;
+- a refactoring that does not change behavior;
+- new tests, without weakening existing ones;
+- a factual, wording or formatting correction in the documentation, except in the
+  policy, governance, license, security, ADR and roadmap texts.
+
+A maintainer still reads the diff, whatever the size of the change, when it:
+
+- breaks or changes a public API, contract, CRD, command or configuration default;
+- changes authentication, authorization, cryptography, or what a tenant can access;
+- changes another security control, such as secret or personal data redaction, audit
+  integrity, rate limits, input validation or outbound request filtering;
+- fixes a vulnerability: follow [Vulnerability Handling](docs/security/vulnerability-handling.md);
+- changes the rules, permissions or hooks that AI agents work under;
+- contains a database migration, changes a dependency, or removes a feature or data;
+- changes CI, release, deployment or infrastructure;
+- touches a policy, governance, license, security, ADR or roadmap text, even for
+  its wording, or makes a security or compliance statement;
+- changes more than 300 lines outside tests, or fits none of the cases above.
+
+A delegated merge requires all of the following, for the exact head commit of the
+pull request, from the entry into the merge queue until the merge. A new commit,
+including an update from `main`, voids the reviews. If a condition stops holding,
+the pull request leaves the queue.
+
+1. Every required check passes, and the tests of each changed component ran in CI.
+   AI reviewers read the tests but do not run them.
+2. One security review and at least two code reviews approve the commit. None of
+   them comes from the vendor of a tool that wrote part of the change, and the code
+   reviews come from different vendors.
+3. No reviewer considers that a maintainer should read the change. The agent that
+   coordinates the work cannot overrule a reviewer, or a check of the changed
+   files against the two lists above.
+4. No finding on confidentiality, tenant isolation, integrity, data loss or
+   availability is left open, even one rated low. A new commit does not close a
+   finding: the reviewer who raised it confirms that it is resolved.
+5. A pull request comment records the commit, the maintainer who delegates, every
+   tool that wrote part of the change, the reviewers and their conclusions, and
+   that no human read the final diff. For a bug fix, it also names the regression
+   test and shows it failing without the fix and passing with it. The comment is
+   not edited afterwards.
+
+The merge queue also tests the change together with the current `main`, and merges
+it only if the required checks pass there too.
+
+The maintainer who delegates stays accountable for the merge. Different vendors
+do not make AI reviews independent, and they can miss the same defect. After a
+serious defect merged this way, delegated merges stop until a maintainer has
+reviewed the cause. Report a security defect as described in
+[SECURITY.md](SECURITY.md).
 
 ### AI and Human Verification Trailers
 
@@ -187,10 +249,11 @@ in between, so that `git interpret-trailers` sees both.
 - Add `Human-Verified-By` only after the named human has actually verified the
   final change. Replace `<name>` with that person's name, with their agreement.
   An AI agent must never claim to be the human verifier or invent an attestation.
-- If human review is pending, omit `Human-Verified-By` and state that review is
-  pending in the pull request. Record the completed verification with this
-  trailer in the final merge commit message before merge, without rewriting
-  earlier commits. Preserve applicable AI trailers in merge commit messages.
+- If no human has read the final diff, omit `Human-Verified-By` and say in the
+  pull request whether that review is pending or delegated. When a human verifies
+  the change after its last commit, record it in a pull request comment that names
+  the commit: the merge queue writes the merge commit message. Keep the
+  `AI-Generated-By` trailers of the commits, and do not rewrite earlier commits.
 - These trailers complement the required DCO `Signed-off-by` trailer and commit
   signature; they do not replace either or establish human review by themselves.
 
@@ -397,7 +460,7 @@ This adds a `Signed-off-by: Your Name <email>` line to your commit. See [CLA.md]
 
 #### The DCO check and merge commits
 
-No pull request check verifies the `Signed-off-by:` trailer today. A `DCO Check` GitHub Actions workflow enforced it from January to March 2026. It was removed on 2026-03-05 (#1467). The required `Verify Signed Commits` check verifies commit signatures (GPG or SSH) only. Sign-off remains mandatory and maintainers verify it during review.
+The required `Verify Signed Commits` check covers both the signature (GPG or SSH, verified by GitHub) and the `Signed-off-by: Name <email>` trailer of every commit in your pull request. It fails if either is missing, on the pull request and again in the merge queue. Merge commits need a verified signature but no sign-off. Bots follow the same rules: their commits are signed by GitHub and carry their own sign-off.
 
 We merge pull requests into `main` with a merge commit. Your original commits and their `Signed-off-by:` trailers remain unchanged in the project history.
 

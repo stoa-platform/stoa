@@ -123,7 +123,7 @@ pub fn check_federation_claims(state: &AppState, claims: &Claims) -> Result<(), 
 pub const LOCAL_DEV_SUBJECT: &str = "local-dev";
 pub const LOCAL_DEV_TENANT: &str = "local";
 
-fn local_dev_claims() -> Claims {
+pub(crate) fn local_dev_claims() -> Claims {
     let now = chrono::Utc::now().timestamp();
     Claims {
         acr: None,

@@ -109,7 +109,9 @@ impl TestApp {
             &jwt_header,
             &serde_json::json!({
                 "sub": "contract-user", "iss": issuer, "aud": "control-plane-api",
-                "exp": now + 300, "iat": now, "tenant_id": "contract-tenant", "scope": "stoa:read"
+                "exp": now + 300, "iat": now, "tenant_id": "contract-tenant",
+                // Most catalog fixtures are POST tools, listed only for a writer.
+                "scope": "stoa:read stoa:write"
             }),
             &jsonwebtoken::EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap(),
         )

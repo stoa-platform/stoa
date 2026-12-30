@@ -8179,6 +8179,40 @@
         "title": "DelegationTokenResponse",
         "type": "object"
       },
+      "DeleteContractResponse": {
+        "description": "Response after deleting a contract from the control plane.",
+        "properties": {
+          "gateways": {
+            "additionalProperties": {
+              "enum": [
+                "served",
+                "not_found",
+                "not_checked"
+              ],
+              "type": "string"
+            },
+            "description": "State of the contract on each STOA gateway that the caller can see. `not_found` is the answer of one replica: others may serve the contract. `not_checked` means that the gateway could not be read.",
+            "title": "Gateways",
+            "type": "object"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "gateways"
+        ],
+        "title": "DeleteContractResponse",
+        "type": "object"
+      },
       "DepartmentBudgetCreate": {
         "description": "Schema for creating a department budget.",
         "example": {
@@ -55212,7 +55246,7 @@
     },
     "/v1/tenants/{tenant_id}/contracts/{contract_id}": {
       "delete": {
-        "description": "Delete a contract and all its bindings.",
+        "description": "Delete a contract and all its bindings, and tell in `gateways` where it is still served.\n\nNothing is deleted on the gateways: the control plane cannot prove that it published what they serve.",
         "operationId": "delete_contract",
         "parameters": [
           {
@@ -55236,7 +55270,14 @@
           }
         ],
         "responses": {
-          "204": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteContractResponse"
+                }
+              }
+            },
             "description": "Successful Response"
           },
           "422": {

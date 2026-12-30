@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from src.models.catalog import APICatalog
@@ -19,7 +19,7 @@ from src.models.gateway_instance import GatewayInstance, GatewayType
 from src.models.plan import Plan
 from src.models.portal_application import PortalApplication, PortalAppStatus, SecurityProfile
 from src.models.subscription import Subscription, SubscriptionStatus
-from src.services.subscription_snapshot import SubscriptionSnapshotService
+from src.services.subscription_snapshot import SnapshotUnavailable, SubscriptionSnapshotService
 
 pytestmark = pytest.mark.integration
 PAST = datetime.fromisoformat("2026-01-01")
@@ -116,6 +116,33 @@ async def test_regression_cab3221_duplicate_client_never_blocks_other_tenants(in
     snapshot = await SubscriptionSnapshotService(integration_db).export(s.gateway.id)
     assert [entry.subscription_id for entry in snapshot.subscriptions] == [other.sub.id]
     assert str(s.sub.id) in caplog.text and str(duplicate.id) in caplog.text
+
+
+async def test_regression_cab3221_export_covers_one_live_gateway(integration_db) -> None:
+    first, second = await _seed(integration_db), await _seed(integration_db)
+    service = SubscriptionSnapshotService(integration_db)
+    for s in (first, second):
+        assert [e.subscription_id for e in (await service.export(s.gateway.id)).subscriptions] == [s.sub.id]
+    first.gateway.deleted_at = datetime.now(UTC)
+    await integration_db.flush()
+    assert await service.export(first.gateway.id) is None
+    assert await service.export(uuid.uuid4()) is None
+
+
+async def test_regression_cab3221_database_error_produces_no_snapshot(integration_db) -> None:
+    s = await _seed(integration_db)
+    await integration_db.execute(text("DROP SEQUENCE subscription_snapshot_generation_seq"))
+    with pytest.raises(SnapshotUnavailable):
+        await SubscriptionSnapshotService(integration_db).export(s.gateway.id)
+
+
+async def test_regression_cab3221_missing_plan_is_reported(integration_db, caplog) -> None:
+    s = await _seed(integration_db)
+    s.sub.plan_id = str(uuid.UUID(int=1))
+    await integration_db.flush()
+    entry = (await SubscriptionSnapshotService(integration_db).export(s.gateway.id)).subscriptions[0]
+    assert entry.rate_limit is None
+    assert f"{s.sub.id} has no rate limit" in caplog.text
 
 
 async def test_regression_cab3221_waiting_export_sees_the_latest_revocation(integration_db) -> None:

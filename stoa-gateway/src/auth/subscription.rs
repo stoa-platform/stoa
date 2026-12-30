@@ -3,18 +3,19 @@
 //! Validates that a JWT bearer (identified by `azp` claim) has an active subscription
 //! for the target API. Uses moka cache to avoid per-request Control Plane API calls.
 //!
-//! Flow: JWT validated → extract `azp` → check subscription cache → call CP API if miss.
+//! With snapshots enabled the local registry is authoritative, even on a miss.
 
 use super::validation_cache::{Cached, Revocations, ValidationExpiry};
+use super::{subscription_snapshot::Refusal, subscription_sync::SubscriptionSync};
 use moka::{future::Cache as AsyncCache, sync::Cache};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::debug;
 
-/// Default maximum revocation delay for JWT and API key subscription checks.
-/// Revocations are only announced with Kafka, so accepted entries expire fast.
-pub const DEFAULT_SUBSCRIPTION_CACHE_TTL: Duration = Duration::from_secs(10);
+/// Maximum reuse of a positive API key or non-snapshot OAuth2 check by default.
+/// The next control-plane lookup has a separate timeout.
+pub const DEFAULT_SUBSCRIPTION_CACHE_TTL: Duration = Duration::from_secs(5);
 
 /// Cached subscription info returned by the Control Plane API.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,6 +36,7 @@ pub struct SubscriptionInfo {
 ///
 /// Reuses the shared `reqwest::Client` from AppState (Council adjustment #6).
 pub struct SubscriptionValidator {
+    snapshots: Option<Arc<SubscriptionSync>>,
     cache: Cache<String, Cached<SubscriptionInfo>>,
     in_flight: AsyncCache<(u64, String), Cached<SubscriptionInfo>>,
     cache_ttl: Duration,
@@ -53,6 +55,7 @@ impl SubscriptionValidator {
             .build();
 
         Self {
+            snapshots: None,
             cache,
             // Share concurrent lookups without retaining completed ones.
             in_flight: AsyncCache::new(0),
@@ -76,14 +79,39 @@ impl SubscriptionValidator {
         self
     }
 
+    pub(crate) fn uses_snapshots(&self) -> bool {
+        self.snapshots.is_some()
+    }
+
+    pub(crate) fn with_snapshots(mut self, sync: Option<Arc<SubscriptionSync>>) -> Self {
+        self.snapshots = sync;
+        self
+    }
+
     /// Validate that `oauth_client_id` has an active subscription for `api_id`.
     ///
-    /// Returns cached result if available, otherwise calls the Control Plane API.
+    /// Only the legacy mode may reuse cache entries or contact the control plane.
     pub async fn validate(
         &self,
+        tenant: &str,
         oauth_client_id: &str,
         api_id: &str,
     ) -> Result<SubscriptionInfo, SubscriptionError> {
+        if let Some(sync) = &self.snapshots {
+            return sync
+                .registry
+                .decide(tenant, api_id, oauth_client_id)
+                .map(|info| (*info).clone())
+                .map_err(|refusal| {
+                    let reason = match refusal {
+                        Refusal::NotSubscribed => return SubscriptionError::NoActiveSubscription,
+                        Refusal::Missing => "missing",
+                        Refusal::Expired => "expired",
+                    };
+                    sync.metrics.unavailable.with_label_values(&[reason]).inc();
+                    SubscriptionError::Unavailable(refusal)
+                });
+        }
         let cache_key = format!("{}:{}", oauth_client_id, api_id);
 
         if let Some(entry) = self.cache.get(&cache_key) {
@@ -125,9 +153,17 @@ impl SubscriptionValidator {
         self.revocations.allow(&entry.value.tenant_id, entry)
     }
 
-    /// Ask the control plane again for every subscription of this tenant.
+    #[cfg(all(test, feature = "kafka"))]
+    pub(crate) fn announcements(&self) -> u64 {
+        self.revocations.count()
+    }
+
+    /// Refresh the full snapshot or invalidate cached grants for the tenant.
     pub fn on_revocation(&self, tenant_id: &str) {
         self.revocations.announce(tenant_id);
+        if let Some(sync) = &self.snapshots {
+            sync.request_refresh();
+        }
     }
 
     async fn validate_with_control_plane(
@@ -228,6 +264,9 @@ impl SubscriptionValidator {
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum SubscriptionError {
+    #[error("Subscription service unavailable")]
+    Unavailable(Refusal),
+
     #[error("No active subscription")]
     NoActiveSubscription,
 
@@ -258,6 +297,15 @@ impl SubscriptionError {
 mod tests {
     use super::*;
 
+    impl SubscriptionValidator {
+        pub(crate) fn seed_positive(&self, info: SubscriptionInfo) {
+            self.cache.insert(
+                format!("{}:{}", info.oauth_client_id, info.api_id),
+                cached(info),
+            );
+        }
+    }
+
     fn cached(info: SubscriptionInfo) -> Cached<SubscriptionInfo> {
         let body = serde_json::json!({"expires_at": null});
         let ttl = DEFAULT_SUBSCRIPTION_CACHE_TTL;
@@ -269,7 +317,7 @@ mod tests {
         use serde_json::json;
         use wiremock::{matchers::path_regex, Mock, MockServer, ResponseTemplate};
 
-        assert!(DEFAULT_SUBSCRIPTION_CACHE_TTL <= Duration::from_secs(10));
+        assert_eq!(DEFAULT_SUBSCRIPTION_CACHE_TTL, Duration::from_secs(5));
         let server = MockServer::start().await;
         let accepted = json!({"valid": true, "tenant_id": "demo", "api_id": "orders",
             "oauth_client_id": "caller", "security_profile": "oauth2_public", "subscription_id": "sub", "expires_at": null});
@@ -294,16 +342,17 @@ mod tests {
         });
 
         // Concurrent and repeated calls share one lookup per validator.
-        let burst = futures::future::join_all((0..20).map(|_| oauth.validate("caller", "orders")));
+        let burst =
+            futures::future::join_all((0..20).map(|_| oauth.validate("demo", "caller", "orders")));
         assert!(burst.await.iter().all(Result::is_ok));
         assert!(keys.validate("consumer").await.is_ok());
-        assert!(oauth.validate("caller", "orders").await.is_ok());
+        assert!(oauth.validate("demo", "caller", "orders").await.is_ok());
         assert!(keys.validate("consumer").await.is_ok());
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
 
         // The control plane now refuses both; accepted entries must not outlive the TTL.
         tokio::time::sleep(ttl).await;
-        assert!(oauth.validate("caller", "orders").await.is_err());
+        assert!(oauth.validate("demo", "caller", "orders").await.is_err());
         assert!(keys.validate("consumer").await.is_err());
         assert_eq!(server.received_requests().await.unwrap().len(), 4);
     }
@@ -329,7 +378,10 @@ mod tests {
                 .mount(&server)
                 .await;
             let validator = SubscriptionValidator::new(server.uri(), reqwest::Client::new());
-            assert!(validator.validate("caller", "orders").await.is_err());
+            assert!(validator
+                .validate("demo", "caller", "orders")
+                .await
+                .is_err());
             validator.cache.run_pending_tasks();
             assert_eq!(validator.cache_size(), 0);
         }
@@ -408,7 +460,9 @@ mod tests {
     #[tokio::test]
     async fn test_validate_empty_cp_url() {
         let validator = SubscriptionValidator::new(String::new(), reqwest::Client::new());
-        let result = validator.validate("kc-client-123", "api-weather").await;
+        let result = validator
+            .validate("demo", "kc-client-123", "api-weather")
+            .await;
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(
@@ -427,7 +481,9 @@ mod tests {
                 .build()
                 .unwrap_or_default(),
         );
-        let result = validator.validate("kc-client-123", "api-weather").await;
+        let result = validator
+            .validate("demo", "kc-client-123", "api-weather")
+            .await;
         assert!(result.is_err());
     }
 
@@ -451,7 +507,9 @@ mod tests {
             .insert("kc-client-123:api-weather".into(), cached(info));
 
         // Should return from cache without hitting CP API
-        let result = validator.validate("kc-client-123", "api-weather").await;
+        let result = validator
+            .validate("demo", "kc-client-123", "api-weather")
+            .await;
         assert!(result.is_ok());
         let info = result.expect("should be valid");
         assert_eq!(info.subscription_id, "sub-1");
@@ -478,7 +536,9 @@ mod tests {
             .insert("unknown-client:api-weather".into(), cached(info));
 
         // Should return NoActiveSubscription from cache
-        let result = validator.validate("unknown-client", "api-weather").await;
+        let result = validator
+            .validate("demo", "unknown-client", "api-weather")
+            .await;
         assert!(result.is_err());
         assert!(matches!(
             result.unwrap_err(),
@@ -504,7 +564,9 @@ mod tests {
             .cache
             .insert("kc-fapi-client:api-banking".into(), cached(info));
 
-        let result = validator.validate("kc-fapi-client", "api-banking").await;
+        let result = validator
+            .validate("demo", "kc-fapi-client", "api-banking")
+            .await;
         assert!(result.is_ok());
         let info = result.expect("should be valid");
         assert_eq!(info.security_profile, "fapi_advanced");

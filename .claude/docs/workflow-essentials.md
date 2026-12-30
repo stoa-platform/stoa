@@ -10,11 +10,14 @@ description: Core behavioral rules — Ship/Show/Ask, DoD, State Machine, Operat
 
 ## Ship/Show/Ask Decision Matrix
 
+> **[Review Before Merge](../../CONTRIBUTING.md#review-before-merge) takes precedence over this page.** Ship and Show describe how an agent works. They never authorize a merge on green CI alone, whatever the change type.
+
 | Change Type | Mode | Examples |
 |-------------|------|---------|
-| `.claude/` config, rules, prompts | **Ship** | AI Factory rules, agent configs |
-| `memory.md`, `plan.md`, docs (`.md`) | **Ship** | State files, runbooks, README |
-| Dependency bumps (minor/patch) | **Ship** | Dependabot PRs, lockfile updates |
+| `.claude/` config, rules, prompts, hooks | **Ask** | AI Factory rules, agent configs |
+| `memory.md`, `plan.md`, factual or wording fixes in docs | **Ship** | State files, runbooks |
+| Policy, governance, license, security, ADR, roadmap texts | **Ask** | `CONTRIBUTING.md`, `SECURITY.md`, ADRs |
+| Dependency changes | **Ask** | Dependabot PRs, lockfile updates |
 | Test additions (no code changes) | **Show** | New unit tests, coverage improvement |
 | Refactoring (no behavior change) | **Show** | Extract function, rename, reorganize |
 | Style/format fixes | **Show** | Prettier, ESLint autofix, ruff format |
@@ -30,7 +33,7 @@ description: Core behavioral rules — Ship/Show/Ask, DoD, State Machine, Operat
 
 | Size | LOC Changed | Action |
 |------|-------------|--------|
-| Ideal | <50 | Auto-merge eligible with tests |
+| Ideal | <50 | Single micro-commit |
 | Good | 50-150 | Single micro-commit |
 | Acceptable | 150-300 | Single PR, multiple commits |
 | Too large | >300 | MUST split into micro-PRs |

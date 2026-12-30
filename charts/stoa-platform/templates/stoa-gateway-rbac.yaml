@@ -29,6 +29,14 @@ rules:
       - get
       - list
       - watch
+  # The watcher only lists and watches; policies are read in every tenant namespace.
+  - apiGroups:
+      - gostoa.dev
+    resources:
+      - guardrailpolicies
+    verbs:
+      - list
+      - watch
   - apiGroups:
       - gostoa.dev
     resources:

@@ -5,6 +5,7 @@
  */
 
 import { createBdd } from 'playwright-bdd';
+import { publishContract } from './contract-preconditions';
 import { test, expect } from '../fixtures/test-base';
 
 const { Given, When, Then } = createBdd(test);
@@ -68,12 +69,9 @@ Given(
   'a UAC contract {string} is deployed for tenant {string}',
   async ({ request }, contractLabel: string, tenantId: string) => {
     const spec = buildContractSpec(contractLabel, tenantId);
-    const response = await request.post(`${GATEWAY_URL}/admin/contracts`, {
-      headers: adminHeaders(),
-      data: spec,
-    });
+    const response = await publishContract(request, GATEWAY_URL, adminHeaders(), spec);
     // 200 = updated, 201 = created — both are success
-    expect([200, 201, 409]).toContain(response.status());
+    expect([200, 201]).toContain(response.status());
     deployedContracts.set(contractLabel, {
       key: `${tenantId}:${contractLabel}`,
       name: contractLabel,
@@ -90,11 +88,8 @@ Given(
     const spec = buildContractSpec(contractLabel, tenantId, '1', {
       rate_limit: { requests_per_minute: parseInt(rateLimit, 10) },
     });
-    const response = await request.post(`${GATEWAY_URL}/admin/contracts`, {
-      headers: adminHeaders(),
-      data: spec,
-    });
-    expect([200, 201, 409]).toContain(response.status());
+    const response = await publishContract(request, GATEWAY_URL, adminHeaders(), spec);
+    expect([200, 201]).toContain(response.status());
     deployedContracts.set(contractLabel, {
       key: `${tenantId}:${contractLabel}`,
       name: contractLabel,
@@ -111,11 +106,8 @@ Given(
     const spec = buildContractSpec(contractLabel, tenantId, '1', {
       cors: { allowed_origins: [allowedOrigin], allowed_methods: ['GET', 'POST'] },
     });
-    const response = await request.post(`${GATEWAY_URL}/admin/contracts`, {
-      headers: adminHeaders(),
-      data: spec,
-    });
-    expect([200, 201, 409]).toContain(response.status());
+    const response = await publishContract(request, GATEWAY_URL, adminHeaders(), spec);
+    expect([200, 201]).toContain(response.status());
     deployedContracts.set(contractLabel, {
       key: `${tenantId}:${contractLabel}`,
       name: contractLabel,
@@ -221,10 +213,7 @@ When(
       throw new Error(`Contract "${contractLabel}" not found in test state`);
     }
     const spec = buildContractSpec(contractLabel, contract.tenantId, version);
-    const response = await request.post(`${GATEWAY_URL}/admin/contracts`, {
-      headers: adminHeaders(),
-      data: spec,
-    });
+    const response = await publishContract(request, GATEWAY_URL, adminHeaders(), spec);
     expect([200, 201]).toContain(response.status());
     deployedContracts.set(contractLabel, { ...contract, version });
   },
@@ -254,17 +243,10 @@ When(
   'I delete the UAC contract {string} from the gateway',
   async ({ request }, contractLabel: string) => {
     const contract = deployedContracts.get(contractLabel);
-    if (!contract) {
-      // Try to delete by label directly as fallback
-      const key = `oasis:${contractLabel}`;
-      await request.delete(`${GATEWAY_URL}/admin/contracts/${encodeURIComponent(key)}`, {
-        headers: adminHeaders(),
-      });
-      return;
-    }
+    const key = contract?.key ?? `oasis:${contractLabel}`;
     const response = await request.delete(
-      `${GATEWAY_URL}/admin/contracts/${encodeURIComponent(contract.key)}`,
-      { headers: adminHeaders() },
+      `${GATEWAY_URL}/admin/contracts/${encodeURIComponent(key)}`,
+      { headers: { ...adminHeaders(), 'If-Match': '*' } },
     );
     expect([200, 204, 404]).toContain(response.status());
     deployedContracts.delete(contractLabel);

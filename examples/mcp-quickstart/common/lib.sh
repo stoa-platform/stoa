@@ -159,16 +159,24 @@ fetch_client_credentials_token() {
 
 admin_header_file() {
   local header_file="$QS_PRIVATE_DIR/admin.header"
-  require_admin_token
+  require_admin_token || return 1
   write_bearer_header "$header_file" "$STOA_ADMIN_API_TOKEN"
   printf '%s' "$header_file"
 }
 
+# shellcheck source=scripts/lib/contract-precondition.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../../../scripts/lib/contract-precondition.sh"
+
 admin_contract_upsert() {
-  local file="$1" code body admin_header
-  admin_header="$(admin_header_file)"
-  body="$(mktemp)"
-  code="$(curl -sS --max-time 20 -o "$body" -w '%{http_code}' -X POST "$GATEWAY_URL/admin/contracts" -H @"$admin_header" -H 'content-type: application/json' --data @"$file")"
+  local file="$1" code body admin_header key condition
+  admin_header="$(admin_header_file)" || return 1
+  key="$(python3 -c 'import json,sys,urllib.parse
+c = json.load(sys.stdin)
+print(urllib.parse.quote(c["tenant_id"] + ":" + c["name"], safe=":"))' <"$file")" || return 1
+  condition="$(contract_precondition "$GATEWAY_URL" "$key" <"$admin_header")" || return 1
+  body="$QS_PRIVATE_DIR/contract-response"
+  code="$(curl -sS --max-time 20 -o "$body" -w '%{http_code}' -X POST "$GATEWAY_URL/admin/contracts" \
+    -H @"$admin_header" -H "$condition" -H 'content-type: application/json' --data @"$file")" || return 1
   if [[ "$code" != "200" && "$code" != "201" ]]; then
     cat "$body" >&2
     rm -f "$body"
@@ -179,9 +187,14 @@ admin_contract_upsert() {
 }
 
 delete_contract() {
-  local key="$1" admin_header
-  admin_header="$(admin_header_file)"
-  curl -sS --max-time 20 -X DELETE "$GATEWAY_URL/admin/contracts/$key" -H @"$admin_header" >/dev/null
+  local key="$1" admin_header code
+  admin_header="$(admin_header_file)" || return 1
+  code="$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -X DELETE \
+    "$GATEWAY_URL/admin/contracts/$key" -H @"$admin_header" -H 'If-Match: *')" || return 1
+  case "$code" in
+    2??|404) return 0 ;;
+    *) echo "DELETE /admin/contracts/$key returned $code" >&2; return 1 ;;
+  esac
 }
 
 # mcp_call HEADER_FILE PAYLOAD: HEADER_FILE comes from fetch_client_credentials_token

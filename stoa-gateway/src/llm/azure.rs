@@ -117,6 +117,7 @@ mod tests {
             api_key_env: Some(api_key_env.to_string()),
             default_model: None,
             max_concurrent: 50,
+            max_concurrent_per_subscription: 0,
             enabled: true,
             cost_per_1m_input: 5.0,
             cost_per_1m_output: 15.0,

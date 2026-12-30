@@ -64,6 +64,7 @@ pub struct AppState {
     pub pending_requests: Arc<PendingRequestTracker>,
     pub rate_limiter: Arc<RateLimiter>,
     pub api_key_validator: Arc<ApiKeyValidator>,
+    pub(crate) subscription_sync: Option<Arc<crate::auth::subscription_sync::SubscriptionSync>>,
     /// OAuth2 subscription validator — validates JWT azp claim against active subscriptions
     pub subscription_validator: Arc<SubscriptionValidator>,
     pub uac_enforcer: Arc<UacEnforcer>,
@@ -89,6 +90,7 @@ pub struct AppState {
     pub fallback_chain: FallbackChain,
     /// mTLS validation stats (CAB-864)
     pub mtls_stats: Arc<MtlsStats>,
+    pub(crate) bulkhead: Arc<crate::proxy::dynamic::Bulkhead>,
     /// Per-consumer rate limiter (CAB-1121 P4)
     pub consumer_rate_limiter: Arc<ConsumerRateLimiter>,
     /// Daily/monthly quota manager (CAB-1121 P4)
@@ -599,11 +601,29 @@ impl AppState {
             .map_err(|e| format!("Failed to build LLM proxy client: {e}"))?;
 
         // OAuth2 subscription validator — reuses shared HTTP client (Council adj #6)
+        let subscription_sync = config.snapshot_settings()?.map(|s| {
+            // Tracing is initialized after Config::validate.
+            if s.remote_http {
+                tracing::warn!("Subscription snapshots use HTTP beyond loopback. Use HTTPS to protect the gateway key and subscription data.");
+            }
+            let registry = crate::auth::subscription_snapshot::SubscriptionSnapshotRegistry::new(
+                s.gateway, s.grace,
+            )
+            .with_file(s.path);
+            Arc::new(crate::auth::subscription_sync::SubscriptionSync::new(
+                Arc::new(registry),
+                http_client.clone(),
+                s.url,
+                s.key,
+                s.interval,
+            ))
+        });
         let mut subscription_validator = SubscriptionValidator::new(
             config.control_plane_url.clone().unwrap_or_default(),
             http_client.clone(),
         )
         .with_cache_ttl(Duration::from_secs(config.subscription_cache_ttl_secs));
+        subscription_validator = subscription_validator.with_snapshots(subscription_sync.clone());
         if let Some(key) = &config.control_plane_api_key {
             subscription_validator = subscription_validator.with_api_key(key.clone());
         }
@@ -826,6 +846,7 @@ impl AppState {
             pending_requests: Arc::new(PendingRequestTracker::new()),
             rate_limiter,
             api_key_validator,
+            subscription_sync,
             subscription_validator: Arc::new(subscription_validator),
             uac_enforcer,
             source_rights_trust,
@@ -840,6 +861,7 @@ impl AppState {
             circuit_breakers,
             fallback_chain,
             mtls_stats,
+            bulkhead: Default::default(),
             consumer_rate_limiter,
             quota_manager,
             credential_store,
@@ -909,8 +931,23 @@ impl AppState {
             && self.config.policy_boot_tenants.is_empty()
     }
 
+    pub fn restore_subscriptions(&self) {
+        if let Some(sync) = &self.subscription_sync {
+            if let Err(error) = sync.registry.restore() {
+                tracing::warn!(%error,"Could not restore subscription snapshot");
+            }
+        }
+    }
+
+    pub(crate) fn start_subscription_sync(&self) {
+        if let Some(sync) = &self.subscription_sync {
+            sync.start();
+        }
+    }
+
     /// Start background tasks
     pub fn start_background_tasks(&self) {
+        self.start_subscription_sync();
         if self.config.allows_explicit_local_dev_access() {
             tracing::warn!(
                 mode = "explicit_local_dev",
@@ -1158,7 +1195,7 @@ impl UacEnforcer {
         tool_name: &str,
         action: Action,
     ) -> Result<(), String> {
-        self.check_with_source_rights(caller, tenant_id, tool_name, action, None)
+        self.check_with_source_rights(caller, tenant_id, tool_name, action, None, false)
     }
 
     pub(crate) fn check_with_source_rights(
@@ -1168,6 +1205,7 @@ impl UacEnforcer {
         tool_name: &str,
         action: Action,
         source_rights: Option<SourceRightsContext>,
+        listing: bool,
     ) -> Result<(), String> {
         let mut input = PolicyInput::new(
             caller.user_id,
@@ -1181,6 +1219,7 @@ impl UacEnforcer {
 
         input.resource_tenant_id = caller.resource_tenant_id;
         input.source_rights = source_rights;
+        input.listing = listing;
 
         match self.policy_engine.evaluate(&input) {
             PolicyDecision::Allow => Ok(()),
@@ -1235,7 +1274,10 @@ mod tests {
         let body = serde_json::json!({"oauth_client_id": "consumer", "api_id": "orders"});
         let state = mock_validation(&server, "validate-subscription", body).await;
         let validator = state.subscription_validator;
-        validator.validate("consumer", "orders").await.unwrap();
+        validator
+            .validate("demo", "consumer", "orders")
+            .await
+            .unwrap();
     }
 
     fn make_disabled_enforcer() -> UacEnforcer {

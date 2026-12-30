@@ -685,6 +685,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_cab3316_expired_key_waits_for_a_slow_refusal() {
+        check_expired_key(false).await;
+    }
+
+    #[tokio::test]
+    async fn regression_cab3316_expired_key_fails_closed_on_timeout() {
+        check_expired_key(true).await;
+    }
+
+    async fn check_expired_key(silent: bool) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let body = json!({"tenant_id":"demo", "valid":true, "expires_at":null});
+        let (server, mut validator) = mock_validator(200, body.clone()).await;
+        let key = uuid::Uuid::new_v4().to_string();
+        let info = validator.validate(&key).await.unwrap();
+        validator.validate(&key).await.unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+
+        // Model the same warm grant at age five seconds without a Kafka announcement.
+        // Moka uses std::time, whereas the HTTP timeout uses Tokio time.
+        let digest = fingerprint(validator.cache_key.as_ref().unwrap(), &key);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        validator.control_plane_url = format!("http://{}", listener.local_addr().unwrap());
+        let start = Instant::now() - Duration::from_secs(5);
+        let grant = Cached::from_response(info, &body, start, validator.cache_ttl).unwrap();
+        validator.cache.insert(digest, grant);
+        let check = validator.validate(&key);
+        tokio::pin!(check);
+        let mut socket = tokio::select! {
+            _ = &mut check => panic!("validation finished before the server received the request"),
+            socket = async {
+                let mut socket = listener.accept().await.unwrap().0;
+                assert!(socket.read(&mut [0; 1024]).await.unwrap() > 0);
+                socket
+            } => socket,
+        };
+
+        // Pause only after the request reaches the local server.
+        tokio::time::pause();
+        if silent {
+            let result = tokio::time::timeout(Duration::from_millis(5100), check).await;
+            assert!(matches!(result, Ok(Err(ApiKeyError::NetworkError(_)))));
+        } else {
+            tokio::select! {
+                _ = &mut check => panic!("validation finished before the server replied"),
+                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+            }
+            tokio::time::resume();
+            socket
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            assert!(matches!(
+                check.await,
+                Err(ApiKeyError::InactiveSubscription)
+            ));
+        }
+        assert!(validator.cached_outcome(&digest).is_none());
+    }
+
+    #[tokio::test]
     async fn regression_positive_cache_hit_and_invalidation() {
         let (server, validator) = mock_validator(
             200,

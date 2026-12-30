@@ -18,6 +18,7 @@ pub mod stoa_tools;
 pub mod validation;
 
 use super::elicitation::HumanApproval;
+use crate::metrics::{exposes_tenant, GENERIC_TOOL_UPSTREAM};
 use crate::resilience::CircuitBreaker;
 use crate::uac::Action;
 
@@ -256,11 +257,9 @@ pub trait Tool: Send + Sync {
         None
     }
 
-    /// Required UAC action to execute this tool
-    /// Override this to specify the action (default: Read)
-    fn required_action(&self) -> Action {
-        Action::Read
-    }
+    /// Required UAC action to execute this tool. There is no default: a tool that
+    /// does not state its action must not pass for a read.
+    fn required_action(&self) -> Action;
 
     /// Owning tenant ID (None = global tool visible to all tenants)
     fn tenant_id(&self) -> Option<&str> {
@@ -275,8 +274,20 @@ pub trait Tool: Send + Sync {
         }
     }
 
+    /// Prometheus `upstream` label of this tool's circuit. It must not identify a tenant.
+    /// Override it when the tool knows more than its public name and visibility.
+    fn circuit_breaker_upstream(&self) -> &str {
+        tenant_free_upstream(self.name(), self.tenant_id())
+    }
+
     fn requires_human_approval(&self) -> bool {
         false
+    }
+
+    /// The checks on the caller that `execute` enforces and that need no arguments.
+    /// Catalogs hide a tool that fails them, and the shared result cache is not used.
+    fn check_caller(&self, _ctx: &ToolContext) -> Result<(), ToolError> {
+        Ok(())
     }
 
     async fn execute_with_approval(
@@ -304,6 +315,31 @@ pub trait Tool: Send + Sync {
             annotations: Some(annotations),
             tenant_id: self.tenant_id().map(|s| s.to_string()),
         }
+    }
+}
+
+/// Reduce a tool name to a label that cannot contain the tenant owning the tool.
+///
+/// `{tenant}:{contract}:{operation}` names keep their operation and `{tenant}_{tool}` names
+/// lose their prefix. The generic label is used when the result still contains the owner,
+/// and when the owner is unknown, since nothing then proves that the name is tenant-free.
+pub(crate) fn tenant_free_upstream<'a>(name: &'a str, owner: Option<&str>) -> &'a str {
+    if stoa_tools::is_builtin_tool_name(name) {
+        return name;
+    }
+    let Some(owner) = owner else {
+        return GENERIC_TOOL_UPSTREAM;
+    };
+    let operation = name.rsplit(':').find(|s| !s.is_empty()).unwrap_or(name);
+    let operation = operation
+        .strip_prefix(owner)
+        .and_then(|rest| rest.strip_prefix('_'))
+        .unwrap_or(operation);
+
+    if exposes_tenant(operation, owner) {
+        GENERIC_TOOL_UPSTREAM
+    } else {
+        operation
     }
 }
 

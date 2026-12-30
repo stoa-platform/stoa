@@ -306,7 +306,7 @@ env:
 
 | Secret | Used By | Purpose |
 |--------|---------|---------|
-| `GATEWAY_API_KEYS` | control-plane-api deploy | Gateway registration auth |
+| `GATEWAY_API_KEYS` | control-plane-api deploy | Gateway registration auth. To rotate a key, also add the SHA-256 of the new one to `GATEWAY_SUBSCRIPTION_SNAPSHOT_SCOPES` before the switch, then remove the old pair |
 | `STOA_CONTROL_PLANE_API_KEY` | stoa-gateway deploy | Gateway → API auth |
 | `SONAR_TOKEN` | Quality gate jobs | SonarCloud analysis |
 | `CODECOV_TOKEN` | Coverage upload | Codecov reporting |

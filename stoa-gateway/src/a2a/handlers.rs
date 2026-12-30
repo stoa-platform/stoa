@@ -261,6 +261,11 @@ async fn handle_tool_bridge(
 
     let response = match tool.execute(invocation.arguments.clone(), &ctx).await {
         Ok(result) => {
+            let state = if result.is_error == Some(true) {
+                TaskState::Failed
+            } else {
+                TaskState::Completed
+            };
             let parts: Vec<Part> = result
                 .content
                 .into_iter()
@@ -285,7 +290,7 @@ async fn handle_tool_bridge(
                 id: task_id.clone(),
                 context_id: params.context_id.clone(),
                 status: TaskStatus {
-                    state: TaskState::Completed,
+                    state,
                     message: Some(response_message.clone()),
                     timestamp: Some(chrono::Utc::now().to_rfc3339()),
                 },

@@ -58,9 +58,13 @@ make run-gateway    # STOA Gateway on :8080
 cd control-plane-api
 cp .env.example .env          # Edit DATABASE_URL, KEYCLOAK_URL
 pip install -r requirements.txt
-(cd alembic && alembic upgrade head)
+alembic upgrade head
 uvicorn src.main:app --reload --port 8000
 ```
+
+For demo examples on a fresh database, replace the upgrade command with
+`STOA_DB_SEED_PROFILE=full alembic upgrade head`. The default skips sample data.
+See [API database migrations](control-plane-api/README.md#database-migrations).
 
 Key env vars: `DATABASE_URL`, `KEYCLOAK_URL`, `KEYCLOAK_REALM`, `KEYCLOAK_CLIENT_ID`, `KEYCLOAK_CLIENT_SECRET`.
 
@@ -151,7 +155,7 @@ make lint-cli                 # go vet in stoa-go
 ## Database Migrations
 
 ```bash
-cd control-plane-api/alembic
+cd control-plane-api
 alembic revision --autogenerate -m "description"
 alembic upgrade head
 ```

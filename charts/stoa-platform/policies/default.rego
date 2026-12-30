@@ -10,6 +10,12 @@
 #   - stoa:deploy   — Deployment operations (promote, manage versions)
 #   - stoa:audit    — Audit operations (view audit log, export metrics)
 #
+# Actions of tools federated from an upstream MCP server come from its hints, with the
+# defaults of the MCP specification:
+#   - readOnlyHint: true      → Read, needs stoa:read
+#   - destructiveHint: false  → Create, an additive write that needs stoa:write
+#   - otherwise (no hints)    → Delete, needs stoa:write
+#
 # Input format:
 # {
 #   "user_id": "user-123",

@@ -24,7 +24,7 @@ from tests.test_api_lifecycle_promotion import (
 )
 
 
-async def test_regression_promotion_uses_the_only_healthy_gateway() -> None:
+async def test_regression_cab3319_promotion_uses_the_only_healthy_gateway() -> None:
     healthy = _gateway(environment="staging", name="staging-b")
     service, repository, _, _ = _service(
         api=_api(),
@@ -38,7 +38,7 @@ async def test_regression_promotion_uses_the_only_healthy_gateway() -> None:
 
 
 @pytest.mark.parametrize("statuses", [("online", "online"), ("offline", "degraded"), ("maintenance",)])
-async def test_regression_promotion_refusal_lists_the_candidate_ids(statuses: tuple[str, ...]) -> None:
+async def test_regression_cab3319_promotion_refusal_lists_the_candidate_ids(statuses: tuple[str, ...]) -> None:
     targets = [
         _gateway(environment="staging", name=f"staging-{index}", status=status) for index, status in enumerate(statuses)
     ]

@@ -13,6 +13,7 @@
 
 - A local checkout of `https://github.com/stoa-platform/stoa`
 - Bash
+- Python 3 (to read the contract key)
 - curl
 - openssl
 - Docker Engine

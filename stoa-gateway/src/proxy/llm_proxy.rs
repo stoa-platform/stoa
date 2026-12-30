@@ -6,6 +6,7 @@
 //! - Streams SSE responses transparently
 //! - Extracts token usage for async metering
 
+use crate::llm::providers::Capacity;
 use axum::{
     body::Body,
     extract::{Request, State},
@@ -13,9 +14,9 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use futures::StreamExt as _;
 use reqwest::Client;
 use serde::Deserialize;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
 
@@ -178,15 +179,18 @@ pub async fn llm_proxy_handler(State(state): State<AppState>, request: Request<B
 
     // Step 3: Resolve upstream — subscription-aware Azure routing or static fallback (CAB-1615)
     let resolved = resolve_upstream(&state, api_format, &subscription_id, &request_path);
-    let (upstream_url, upstream_headers_preset, resolved_provider) = match resolved {
+    let (upstream_url, upstream_headers_preset, resolved_provider, slots) = match resolved {
         UpstreamResolution::Azure {
             url,
             headers,
             provider,
-        } => (url, Some(headers), provider),
-        UpstreamResolution::Static { url, provider } => {
-            (url, None::<Vec<(String, String)>>, provider)
-        }
+            slots,
+        } => (url, Some(headers), provider, slots),
+        UpstreamResolution::Static {
+            url,
+            provider,
+            slots,
+        } => (url, None::<Vec<(String, String)>>, provider, slots),
         UpstreamResolution::Error(msg) => {
             return (StatusCode::SERVICE_UNAVAILABLE, msg).into_response();
         }
@@ -283,6 +287,26 @@ pub async fn llm_proxy_handler(State(state): State<AppState>, request: Request<B
         }
     }
 
+    // Reject before reserving tokens or dispatching. Only configured providers have a cap.
+    let permit = match slots.map(|s| s.acquire(&key)).transpose() {
+        Ok(permit) => permit,
+        Err(reason) => {
+            crate::metrics::LLM_CONCURRENCY_REJECTIONS
+                .with_label_values(&[&resolved_provider.to_string(), reason])
+                .inc();
+            let body = serde_json::json!({"error": {
+                "type": "rate_limit_error",
+                "message": "Provider concurrency limit reached"
+            }});
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, "1")],
+                Json(body),
+            )
+                .into_response();
+        }
+    };
+
     let count_only = request_path == "/v1/messages/count_tokens";
     let reservation = if let Some(tracker) = &state.token_budget {
         let bytes = body_bytes.len() as u64;
@@ -364,46 +388,77 @@ pub async fn llm_proxy_handler(State(state): State<AppState>, request: Request<B
         let byte_stream = upstream_resp.bytes_stream();
 
         // Collect chunks for metering while streaming to client
-        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(64);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         let metering_tenant = tenant_id;
         let metering_sub = subscription_id;
         let metering_path = request_path;
         let budget_enabled = reservation.is_some();
 
+        // Drop the upstream and its slot synchronously on body drop. The worker
+        // can also cancel both on timeout, without waiting for another HTTP poll.
+        let delivery = Arc::new(parking_lot::Mutex::new(Some((
+            Box::pin(byte_stream),
+            permit,
+        ))));
+        let worker = Arc::downgrade(&delivery);
         let forwarding = tokio::spawn(async move {
-            let mut stream = byte_stream;
             let mut collected = Vec::new();
             let mut completed = false;
             loop {
+                let next = futures::future::poll_fn(|cx| {
+                    let Some(active) = worker.upgrade() else {
+                        // The body was dropped. tx.closed() will win the select.
+                        return std::task::Poll::Pending;
+                    };
+                    let mut guard = active.lock();
+                    let (stream, _) = guard.as_mut().expect("active stream");
+                    futures::Stream::poll_next(stream.as_mut(), cx)
+                });
                 let chunk = tokio::select! {
-                    chunk = stream.next() => chunk,
+                    chunk = next => chunk,
                     _ = tx.closed() => break,
                 };
                 let Some(chunk) = chunk else {
                     completed = true;
                     break;
                 };
-                match chunk {
-                    Ok(bytes) => {
-                        collected.extend_from_slice(&bytes);
-                        if tx.send(Ok(bytes.to_vec())).await.is_err() {
-                            break; // Client disconnected
-                        }
-                    }
-                    Err(e) => {
-                        warn!(error = %e, "LLM proxy: stream chunk error");
-                        let _ = tx.send(Err(std::io::Error::other(e.to_string()))).await;
-                        break;
-                    }
+                let item = chunk
+                    .inspect(|bytes| collected.extend_from_slice(bytes))
+                    .inspect_err(|e| warn!(error = %e, "LLM proxy stream chunk error"))
+                    .map_err(std::io::Error::other);
+                let failed = item.is_err();
+                // One outstanding chunk. Start the clock only when data is ready.
+                let (ack, delivered) = tokio::sync::oneshot::channel::<()>();
+                if tx.send((item, ack)).await.is_err()
+                    || !matches!(
+                        tokio::time::timeout(Duration::from_secs(30), delivered).await,
+                        Ok(Ok(()))
+                    )
+                    || failed
+                {
+                    break;
                 }
             }
 
+            if let Some(active) = worker.upgrade() {
+                active.lock().take();
+            }
             // Hold the response open for budget accounting only when the budget is enabled.
             (collected, completed, budget_enabled.then_some(tx))
         });
 
         // Convert mpsc receiver to a Stream for axum
-        let body_stream = tokio_stream::wrappers::ReceiverStream::new(rx);
+        let body_stream = futures::stream::poll_fn(move |cx| {
+            rx.poll_recv(cx).map(|item| {
+                item.map(|(chunk, ack)| {
+                    if chunk.is_err() {
+                        delivery.lock().take();
+                    }
+                    ack.send(()).map_err(|_| std::io::ErrorKind::TimedOut)?;
+                    chunk
+                })
+            })
+        });
 
         let body = Body::from_stream(body_stream);
         let mut response = Response::new(body);
@@ -556,9 +611,14 @@ enum UpstreamResolution {
         url: String,
         headers: Vec<(String, String)>,
         provider: LlmProvider,
+        slots: Option<Arc<Capacity>>,
     },
     /// Static routing: base_url + request_path, API key resolved separately.
-    Static { url: String, provider: LlmProvider },
+    Static {
+        url: String,
+        provider: LlmProvider,
+        slots: Option<Arc<Capacity>>,
+    },
     /// Configuration error — return to caller as SERVICE_UNAVAILABLE.
     Error(String),
 }
@@ -613,6 +673,15 @@ fn resolve_upstream(
             let mapping = &state.config.llm_router.subscription_mapping;
             if !mapping.is_empty() {
                 if let Some(provider) = router.select_for_subscription(subscription_id, mapping) {
+                    let slots = router
+                        .registry()
+                        .capacity_for(|p| p.backend_id == provider.backend_id);
+                    if (provider.max_concurrent != 0
+                        || provider.max_concurrent_per_subscription != 0)
+                        && slots.is_none()
+                    {
+                        return UpstreamResolution::Error("LLM backend unavailable".into());
+                    }
                     // Azure OpenAI provider — use transform_request for URL + headers
                     if provider.provider == crate::llm::LlmProvider::AzureOpenAi {
                         match crate::llm::transform_request(provider) {
@@ -627,6 +696,7 @@ fn resolve_upstream(
                                     url: azure_req.url,
                                     headers: azure_req.headers,
                                     provider: provider.provider,
+                                    slots,
                                 };
                             }
                             Err(e) => {
@@ -651,6 +721,7 @@ fn resolve_upstream(
                     return UpstreamResolution::Static {
                         url,
                         provider: provider.provider,
+                        slots,
                     };
                 }
                 // Subscription not in mapping — fall through to static routing
@@ -684,7 +755,22 @@ fn resolve_upstream(
     };
 
     let url = format!("{}{}", base_url.trim_end_matches('/'), request_path);
-    UpstreamResolution::Static { url, provider }
+    // Static fallbacks must not bypass a limit on the same configured endpoint.
+    // Keep unrelated static targets outside the registry.
+    let slots = state.llm_router.as_ref().and_then(|router| {
+        let registry = router.registry();
+        let base = base_url.trim_end_matches('/');
+        registry.capacity_for(|p| {
+            let endpoint = p.base_url.trim_end_matches('/');
+            p.provider == provider
+                && (endpoint == base || endpoint.strip_suffix("/v1") == Some(base))
+        })
+    });
+    UpstreamResolution::Static {
+        url,
+        provider,
+        slots,
+    }
 }
 
 /// Extract API key from request headers (x-api-key or Authorization: Bearer).
@@ -982,6 +1068,7 @@ async fn record_usage_to_cp(params: &MeteringParams<'_>) {
 
 #[cfg(test)]
 mod tests {
+    mod concurrency;
     use super::*;
     use crate::auth::api_key::ApiKeyValidator;
     use crate::guardrails::BudgetStatus;
@@ -1790,6 +1877,7 @@ data: {"type":"message_stop"}
             api_key_env: Some("TEST_AZURE_KEY".to_string()),
             default_model: None,
             max_concurrent: 50,
+            max_concurrent_per_subscription: 0,
             enabled: true,
             cost_per_1m_input: 5.0,
             cost_per_1m_output: 15.0,
@@ -1809,6 +1897,7 @@ data: {"type":"message_stop"}
             api_key_env: Some("TEST_OPENAI_KEY".to_string()),
             default_model: None,
             max_concurrent: 50,
+            max_concurrent_per_subscription: 0,
             enabled: true,
             cost_per_1m_input: 5.0,
             cost_per_1m_output: 15.0,

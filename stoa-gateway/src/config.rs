@@ -178,10 +178,23 @@ pub struct Config {
     #[serde(default)]
     pub standalone: bool,
 
+    #[serde(default = "default_true")]
+    pub contract_require_precondition: bool,
+
     /// Optional contract snapshot path. Env: STOA_CONTRACT_STATE_PATH.
     #[serde(default)]
     pub contract_state_path: Option<PathBuf>,
 
+    #[serde(default)]
+    pub subscription_snapshot_enabled: bool,
+    #[serde(default)]
+    pub subscription_snapshot_gateway_id: Option<String>,
+    #[serde(default = "default_subscription_snapshot_interval_secs")]
+    pub subscription_snapshot_interval_secs: u64,
+    #[serde(default = "default_subscription_snapshot_grace_secs")]
+    pub subscription_snapshot_grace_secs: u64,
+    #[serde(default)]
+    pub subscription_snapshot_path: Option<PathBuf>,
     #[serde(default)]
     pub control_plane_api_key: Option<String>,
 
@@ -292,6 +305,12 @@ pub struct Config {
     pub git_provider: GitProvider,
 
     // === Rate Limiting ===
+    #[serde(default)]
+    pub max_inflight_per_api: u32,
+
+    #[serde(default)]
+    pub max_inflight_per_consumer: u32,
+
     #[serde(default = "default_rate_limit_default")]
     pub rate_limit_default: Option<usize>,
 
@@ -597,9 +616,8 @@ pub struct Config {
     #[serde(default)]
     pub quota_enforcement_enabled: bool,
 
-    /// Longest time an accepted subscription or consumer key is reused before
-    /// the control plane is asked again, so the longest delay before a
-    /// revocation or suspension applies. From 5 to 300 seconds, default 10.
+    /// Maximum reuse of positive API key and non-snapshot OAuth2 subscription
+    /// checks in seconds (5 to 300, default 5). Revalidation takes extra time.
     /// Env: STOA_SUBSCRIPTION_CACHE_TTL_SECS
     #[serde(default = "default_subscription_cache_ttl_secs")]
     pub subscription_cache_ttl_secs: u64,
@@ -801,6 +819,9 @@ pub struct Config {
     pub federation_cache_max_entries: u64,
 
     /// Configured upstream MCP servers for federation (CAB-1752)
+    ///
+    /// Not applied: no tool is registered from this list, use `ToolSet` resources.
+    /// `federation_enabled` still requires at least one entry.
     /// Env: STOA_FEDERATION_UPSTREAMS (JSON array)
     #[serde(default)]
     pub federation_upstreams: Vec<FederationUpstreamConfig>,
@@ -1235,7 +1256,31 @@ impl fmt::Debug for Config {
             .field("gateway_external_url", &self.gateway_external_url)
             .field("control_plane_url", &self.control_plane_url)
             .field("standalone", &self.standalone)
+            .field(
+                "contract_require_precondition",
+                &self.contract_require_precondition,
+            )
             .field("contract_state_path", &self.contract_state_path)
+            .field(
+                "subscription_snapshot_enabled",
+                &self.subscription_snapshot_enabled,
+            )
+            .field(
+                "subscription_snapshot_gateway_id",
+                &self.subscription_snapshot_gateway_id,
+            )
+            .field(
+                "subscription_snapshot_interval_secs",
+                &self.subscription_snapshot_interval_secs,
+            )
+            .field(
+                "subscription_snapshot_grace_secs",
+                &self.subscription_snapshot_grace_secs,
+            )
+            .field(
+                "subscription_snapshot_path",
+                &self.subscription_snapshot_path,
+            )
             .field("control_plane_api_key", &r(&self.control_plane_api_key))
             .field("audit_spool_dir", &self.audit_spool_dir)
             .field(
@@ -1259,6 +1304,8 @@ impl fmt::Debug for Config {
             .field("github_gitops_repo", &self.github_gitops_repo)
             .field("github_webhook_secret", &r(&self.github_webhook_secret))
             .field("git_provider", &self.git_provider)
+            .field("max_inflight_per_api", &self.max_inflight_per_api)
+            .field("max_inflight_per_consumer", &self.max_inflight_per_consumer)
             .field("rate_limit_default", &self.rate_limit_default)
             .field("rate_limit_window_seconds", &self.rate_limit_window_seconds)
             .field("mcp_session_ttl_minutes", &self.mcp_session_ttl_minutes)

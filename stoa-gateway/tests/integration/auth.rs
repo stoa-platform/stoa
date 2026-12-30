@@ -393,16 +393,16 @@ async fn standalone_flag_restores_contract_and_cap_on_restart_with_fresh_counter
         .await
         .unwrap()
         .error_for_status()
-        .unwrap()
-        .json::<Value>()
-        .await
         .unwrap();
+    let tag = restored.headers()["etag"].clone();
+    let restored = restored.json::<Value>().await.unwrap();
     assert_eq!(restored["policies"], contract["policies"]);
     assert_fresh_contract_window(&client, &base, &reader).await;
     assert_eq!(upstream.received_requests().await.unwrap().len(), 10);
     assert_eq!(
         client
             .delete(format!("{base}{CONTRACT_ADMIN_ROUTE}"))
+            .header("if-match", tag)
             .bearer_auth(&admin)
             .send()
             .await

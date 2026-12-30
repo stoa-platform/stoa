@@ -53,3 +53,8 @@ Remove stale additions. The file is a history. Leave already merged lines alone
 during a migration. Editing a reason or deleting history cannot approve a break.
 For a repeated break append another line with a new reason. Do cleanup separately.
 Labels, environment variables and PR text grant no exceptions.
+
+Only ci-gate calls the contract workflow. Both jobs check out the event head.
+In a merge group G2 built on G1, both comparisons start at the common ancestor
+of G2 and origin/main. A reason added by G1 therefore still covers its break
+in G2 until it reaches main. No standalone PR run is needed.

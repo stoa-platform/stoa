@@ -2,16 +2,6 @@ name: API Contract Check
 
 on:
   workflow_call:
-  # Preserve the standalone API Type Drift check name for existing branch rules.
-  pull_request:
-    paths:
-      - 'control-plane-api/**'
-      - 'apis/control-plane-api/openapi.json'
-      - 'shared/api-types/**'
-      - 'shared/package*.json'
-      - 'redocly.yaml'
-      - 'tools/openapi/**'
-      - '.github/workflows/api-contract-check.yml'
 
 concurrency:
   group: api-contract-${{ github.event.pull_request.number || github.ref }}
@@ -49,10 +39,10 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
           export PATH="$RUNNER_TEMP:$PATH"
-          # The scripts also intersect with origin/main for stacked pull requests.
-          fork=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
-          python3 tools/openapi/lint.py "$fork"
-          python3 -m tools.openapi.breaking "$fork"
+          # Verify event history, then check the full group since origin/main, including earlier PRs.
+          git merge-base "$BASE_SHA" "$HEAD_SHA" >/dev/null
+          python3 tools/openapi/lint.py "$HEAD_SHA"
+          python3 -m tools.openapi.breaking "$HEAD_SHA"
           python3 -m unittest discover -s tools/openapi/tests
       - name: Verify generated types
         working-directory: shared

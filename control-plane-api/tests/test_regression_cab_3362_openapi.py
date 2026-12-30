@@ -28,3 +28,19 @@ def test_regression_cab_3362_drift_diagnostics(change, monkeypatch):
         message = r"Added: .*Renamed.*\n.*Removed: .*TenantResponse"
     with pytest.raises(AssertionError, match=message):
         check()
+
+
+def test_regression_cab_3362_package_release(tmp_path):
+    import shutil
+    import subprocess
+    import sys
+
+    root = contract_tests.SNAPSHOT_PATH.parent
+    shutil.copytree(root / "src", tmp_path / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copyfile(root / "generate_openapi.py", tmp_path / "generate_openapi.py")
+    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "1.28.0"\n', encoding="utf-8")
+    output = tmp_path / "release.json"
+    subprocess.run(  # noqa: S603 - fixed command in a private test directory
+        [sys.executable, "-I", "generate_openapi.py", "--output", str(output)], cwd=tmp_path, check=True
+    )
+    assert output.read_bytes() == contract_tests.SNAPSHOT_PATH.read_bytes()

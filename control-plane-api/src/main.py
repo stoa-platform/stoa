@@ -1021,6 +1021,7 @@ async def health_legacy():
 
 @app.get("/")
 async def root():
+    """Return the service name, running version and documentation URL."""
     return {
         "name": "STOA Control-Plane API",
         "version": settings.VERSION,

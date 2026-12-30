@@ -11,7 +11,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Root */
+        /**
+         * Root
+         * @description Return the service name, running version and documentation URL.
+         */
         get: operations["root"];
         put?: never;
         post?: never;
@@ -3607,7 +3610,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Servers For Gateway */
+        /**
+         * List Servers For Gateway
+         * @description List external MCP servers for a gateway authenticated with X-Gateway-Key.
+         */
         get: operations["list_servers_for_gateway"];
         put?: never;
         post?: never;
@@ -3926,7 +3932,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get single log entry by request ID */
+        /**
+         * Get single log entry by request ID
+         * @description Look up a request in the logs visible to the caller.
+         */
         get: operations["get_log_by_request_id"];
         put?: never;
         post?: never;
@@ -5222,7 +5231,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List all roles with metadata and permissions */
+        /**
+         * List all roles with metadata and permissions
+         * @description Return role metadata and permissions, including inherited permissions for aliases.
+         */
         get: operations["list_roles"];
         put?: never;
         post?: never;
@@ -6939,7 +6951,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Query chat audit events (admin only) */
+        /**
+         * Query chat audit events (admin only)
+         * @description Filter and paginate the tenant's chat audit events.
+         */
         get: operations["list_chat_audit"];
         put?: never;
         post?: never;
@@ -6956,12 +6971,21 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List chat conversations */
+        /**
+         * List chat conversations
+         * @description Return a page of conversations for the authenticated user.
+         */
         get: operations["list_conversations"];
         put?: never;
-        /** Create a chat conversation */
+        /**
+         * Create a chat conversation
+         * @description Start a conversation for the authenticated user in this tenant.
+         */
         post: operations["create_conversation"];
-        /** Delete ALL conversations for a tenant (admin) */
+        /**
+         * Delete ALL conversations for a tenant (admin)
+         * @description Remove all tenant conversations and return the number deleted.
+         */
         delete: operations["delete_tenant_conversations"];
         options?: never;
         head?: never;
@@ -6978,7 +7002,10 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Purge archived conversations older than retention period (GDPR) */
+        /**
+         * Purge archived conversations older than retention period (GDPR)
+         * @description Delete archived conversations beyond the retention period and return the count.
+         */
         delete: operations["purge_conversations"];
         options?: never;
         head?: never;
@@ -6992,15 +7019,24 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get a chat conversation with messages */
+        /**
+         * Get a chat conversation with messages
+         * @description Return a conversation and its message history.
+         */
         get: operations["get_conversation"];
         put?: never;
         post?: never;
-        /** Delete a chat conversation */
+        /**
+         * Delete a chat conversation
+         * @description Remove the selected conversation from the user's history.
+         */
         delete: operations["delete_conversation"];
         options?: never;
         head?: never;
-        /** Rename a chat conversation */
+        /**
+         * Rename a chat conversation
+         * @description Change the title of an existing conversation.
+         */
         patch: operations["update_conversation"];
         trace?: never;
     };
@@ -7017,7 +7053,10 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Archive or restore a chat conversation */
+        /**
+         * Archive or restore a chat conversation
+         * @description Set or clear the archive flag on the selected conversation.
+         */
         patch: operations["archive_conversation"];
         trace?: never;
     };
@@ -7030,7 +7069,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Send a message and stream the assistant reply (SSE) */
+        /**
+         * Send a message and stream the assistant reply (SSE)
+         * @description Append a message and receive the reply as a stream of server-sent events.
+         */
         post: operations["send_message"];
         delete?: never;
         options?: never;
@@ -7046,7 +7088,10 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Set the tenant-level chat provider API key (admin) */
+        /**
+         * Set the tenant-level chat provider API key (admin)
+         * @description Store the provider credential for the tenant without returning its value.
+         */
         put: operations["set_provider_key"];
         post?: never;
         delete?: never;
@@ -7062,9 +7107,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get tenant chat settings */
+        /**
+         * Get tenant chat settings
+         * @description Read the effective chat configuration for this tenant.
+         */
         get: operations["get_chat_settings"];
-        /** Update tenant chat settings */
+        /**
+         * Update tenant chat settings
+         * @description Save the supplied chat configuration for this tenant.
+         */
         put: operations["update_chat_settings"];
         post?: never;
         delete?: never;
@@ -7080,7 +7131,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get token usage for current user */
+        /**
+         * Get token usage for current user
+         * @description Return token consumption for the authenticated user in this tenant.
+         */
         get: operations["chat_get_usage"];
         put?: never;
         post?: never;
@@ -7097,7 +7151,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get token budget status for current user */
+        /**
+         * Get token budget status for current user
+         * @description Check the authenticated user's token consumption against the configured budget.
+         */
         get: operations["get_budget_status"];
         put?: never;
         post?: never;
@@ -7114,7 +7171,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get aggregated token usage statistics (admin) */
+        /**
+         * Get aggregated token usage statistics (admin)
+         * @description Aggregate token usage over the requested period, optionally by source.
+         */
         get: operations["get_usage_stats"];
         put?: never;
         post?: never;
@@ -7131,7 +7191,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get model usage distribution across conversations (admin) */
+        /**
+         * Get model usage distribution across conversations (admin)
+         * @description Return conversation counts by model and the total for this tenant.
+         */
         get: operations["get_model_distribution"];
         put?: never;
         post?: never;
@@ -7148,7 +7211,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get token usage for entire tenant (admin) */
+        /**
+         * Get token usage for entire tenant (admin)
+         * @description Return token consumption aggregated across users in this tenant.
+         */
         get: operations["chat_get_tenant_usage"];
         put?: never;
         post?: never;
@@ -32629,6 +32695,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["RolesResponse"];
                 };
+            };
+            /** @description Missing or invalid bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

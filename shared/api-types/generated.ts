@@ -11196,7 +11196,7 @@ export interface components {
          * @example {
          *       "auth_config": {
          *         "header_name": "X-API-Key",
-         *         "header_value": "secret123"
+         *         "header_value": "EXAMPLE_ONLY"
          *       },
          *       "auth_type": "api_key",
          *       "backend_url": "https://petstore.swagger.io/v2",
@@ -14580,7 +14580,7 @@ export interface components {
          *       "auth_type": "bearer_token",
          *       "base_url": "https://mcp.linear.app/sse",
          *       "credentials": {
-         *         "bearer_token": "lin_api_xxx"
+         *         "bearer_token": "lin_api_EXAMPLE_ONLY"
          *       },
          *       "description": "Linear issue tracking integration",
          *       "display_name": "Linear",
@@ -16978,7 +16978,7 @@ export interface components {
          * @description Schema for key rotation response
          * @example {
          *       "grace_period_hours": 24,
-         *       "new_api_key": "stoa_sk_newkey1234efgh5678ijkl9012mnop3456",
+         *       "new_api_key": "<YOUR_API_KEY>",
          *       "new_api_key_prefix": "stoa_sk_",
          *       "old_key_expires_at": "2026-01-10T16:00:00Z",
          *       "rotation_count": 1,
@@ -20587,7 +20587,7 @@ export interface components {
          * @description Response when creating a service account (includes secret ONCE)
          * @example {
          *       "client_id": "sa-acme-john-claude-desktop",
-         *       "client_secret": "very-secret-value",
+         *       "client_secret": "<YOUR_CLIENT_SECRET>",
          *       "id": "abc123",
          *       "message": "Service account created. Save the client_secret - it won't be shown again!",
          *       "name": "claude-desktop"
@@ -20904,8 +20904,8 @@ export interface components {
          * SubAccountCreatedResponse
          * @description Schema returned once at creation — includes the plaintext API key.
          * @example {
-         *       "api_key": "stoa_fed_a1b2_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-         *       "api_key_prefix": "stoa_fed_a1b2",
+         *       "api_key": "<YOUR_API_KEY>",
+         *       "api_key_prefix": "stoa_fed_",
          *       "id": "550e8400-e29b-41d4-a716-446655440000",
          *       "name": "agent-alpha"
          *     }
@@ -21869,7 +21869,7 @@ export interface components {
          *       "auth_type": "bearer_token",
          *       "base_url": "https://mcp.linear.app/sse",
          *       "credentials": {
-         *         "bearer_token": "lin_api_xxx"
+         *         "bearer_token": "lin_api_EXAMPLE_ONLY"
          *       },
          *       "description": "Team's Linear integration",
          *       "display_name": "My Linear",
@@ -23777,7 +23777,7 @@ export interface components {
          *         "X-Custom-Header": "custom-value"
          *       },
          *       "name": "Slack Notifications",
-         *       "secret": "my-super-secret-key-min16chars",
+         *       "secret": "webhook_EXAMPLE_ONLY",
          *       "url": "https://hooks.slack.com/services/xxx/yyy/zzz"
          *     }
          */

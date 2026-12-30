@@ -18,18 +18,21 @@ METHODS = set("get put post delete options head patch trace".split())
 
 def local_only(obj):
     for key in ("$ref", "$dynamicRef", "$recursiveRef"):
-        if key in obj and not obj[key].startswith("#/"):
+        if key in obj and (not isinstance(obj[key], str) or not obj[key].startswith("#/")):
             raise ValueError("Only local contract references are supported")
     return obj
 
 
 def security_errors(spec):
     errors = set()
-    schemes = spec.get("components", {}).get("securitySchemes", {})
+    components = spec.get("components", {})
+    if not isinstance(components, dict) or not isinstance(components.get("securitySchemes", {}), dict):
+        raise ValueError("Expected objects for components and securitySchemes")
+    schemes = components.get("securitySchemes", {})
 
     def requirements(obj, label, default):
         if obj.get("security") == {}:
-            obj["security"] = [{}]
+            return []  # Leave the invalid object intact for Redocly struct.
         values = obj.get("security", default)
         if not isinstance(values, list) or not all(isinstance(v, dict) for v in values):
             raise ValueError(f"Invalid security at {label}")
@@ -80,24 +83,15 @@ def findings(spec):
             "REDOCLY_SUPPRESS_UPDATE_NOTICE": "true",
             "REDOCLY_SUPPRESS_NOTIFICATIONS": "true",
         }
+        cli = ROOT / "tools/openapi/node_modules/.bin/redocly"
+        flags = "--lint-config error --format json --max-problems 10000".split()
         run = subprocess.run(
-            [
-                ROOT / "tools/openapi/node_modules/.bin/redocly",
-                "lint",
-                source,
-                "--config",
-                ROOT / "redocly.yaml",
-                "--lint-config",
-                "error",
-                "--format",
-                "json",
-                "--max-problems",
-                "10000",
-            ],
+            [cli, "lint", source, "--config", ROOT / "redocly.yaml", *flags],
             env=env,
             cwd=cwd,
             capture_output=True,
             encoding="utf-8",
+            timeout=45,
         )
         if not run.stdout:
             raise ValueError(run.stderr)
@@ -115,9 +109,13 @@ def findings(spec):
 def entries(text):
     result = {}
     for line in text.splitlines():
+        if not line.strip():
+            continue
         key, marker, reason = line.partition(" # public:")
-        if key in result or (marker and not reason.strip()):
-            raise SystemExit(f"Duplicate entry or empty public reason: {line}\n{HELP}")
+        if key in result:
+            raise SystemExit(f"Duplicate entry: {key}\n{HELP}")
+        if marker and (not key.startswith("security-defined ") or not reason.strip()):
+            raise SystemExit(f"Invalid justification for {key}\n{HELP}")
         result[key] = reason.strip()
     return result
 
@@ -129,12 +127,14 @@ def validate(actual, allowed, previous):
     rejected = (set(allowed) - set(previous) | required.intersection(allowed)) - public
     rejected.update(key for key, reason in reasons.items() if reason and key not in public)
     groups = [
-        ("New findings — fix the operation or justify public access", actual - set(allowed)),
-        ("Rejected additions — remove them or give a public security reason", rejected),
+        ("New findings — fix the operation", actual - set(allowed)),
+        ("Rejected additions — remove these lines", rejected),
         ("Stale entries — delete these lines from debt.txt", set(allowed) - actual),
     ]
     messages = [f"{title}:\n" + "\n".join(sorted(items)) for title, items in groups if items]
     if messages:
+        if any(key.startswith("security-defined ") for key in rejected | (actual - set(allowed))):
+            messages.append("For deliberate anonymous access use security-defined METHOD PATH # public: reason")
         raise SystemExit("\n".join([*messages, HELP]))
     print(f"Lint passed with {len(actual)} tracked findings")
 
@@ -156,6 +156,7 @@ if __name__ == "__main__":
             previous = entries(git("show", f"{base}:{DEBT}"))
         else:
             previous = findings(json.loads(git("show", f"{base}:{SPEC}")))
-        validate(findings(json.loads(git("show", f"HEAD:{SPEC}"))), entries(git("show", f"HEAD:{DEBT}")), previous)
-    except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as exc:
+        actual = findings(json.loads(git("show", f"HEAD:{SPEC}")))
+        validate(actual, entries(git("show", f"HEAD:{DEBT}")), previous)
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
         sys.exit(f"{exc}\n{HELP}")

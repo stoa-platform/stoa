@@ -33,6 +33,9 @@ jobs:
         with:
           node-version: '22.24.0'
           package-manager-cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.11.18'
       - name: Install verified tools
         run: |
           npm ci --prefix tools/openapi --ignore-scripts --no-audit --no-fund
@@ -68,4 +71,7 @@ jobs:
           python -m pip install --only-binary=:all: --require-hashes -r requirements-lock.txt
           git ls-files --error-unmatch openapi-snapshot.json ../apis/control-plane-api/openapi.json
           python -I generate_openapi.py
-          git diff --exit-code -- openapi-snapshot.json ../apis/control-plane-api/openapi.json
+          git diff --exit-code -- openapi-snapshot.json ../apis/control-plane-api/openapi.json || {
+            echo "::error::Run cd control-plane-api && python -I generate_openapi.py"
+            exit 1
+          }

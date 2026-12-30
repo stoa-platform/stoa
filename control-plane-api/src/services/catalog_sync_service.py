@@ -57,6 +57,11 @@ def metadata_update_preserving_lifecycle(projected_metadata: dict):
     )
 
 
+def _naive_utc_now() -> datetime:
+    """The MCP tables store UTC without a time zone, and asyncpg refuses any other date there."""
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
 class CatalogSyncService:
     """Service for synchronizing catalog data from GitLab to PostgreSQL"""
 
@@ -564,7 +569,7 @@ class CatalogSyncService:
         """Upsert a single MCP server into the mcp_servers table."""
         server_name = server_data["name"]
         owner = None if tenant_id == "_platform" else tenant_id
-        now = datetime.now(UTC)
+        now = _naive_utc_now()
 
         # Map category string to enum
         category_str = server_data.get("category", "public")
@@ -638,33 +643,33 @@ class CatalogSyncService:
         server_id,
         tools_data: list[dict],
     ) -> None:
-        """Sync tools for a server — replace all tools with Git data."""
-        # Delete existing tools
+        """Sync tools for a server. A tool keeps its ID, which subscriptions refer to."""
         result = await self.db.execute(select(MCPServerTool).where(MCPServerTool.server_id == server_id))
-        existing_tools = result.scalars().all()
-        for tool in existing_tools:
-            await self.db.delete(tool)
-        await self.db.flush()  # Free the names first: inserts are otherwise sent before deletes.
+        known = {tool.name: tool for tool in result.scalars().all()}
+        declared = {name: tool for tool in tools_data if (name := tool.get("name"))}
+        for name, tool in known.items():
+            if name not in declared:
+                await self.db.delete(tool)
 
-        # Insert tools from Git
-        now = datetime.now(UTC)
-        for tool_data in tools_data:
-            tool = MCPServerTool(
-                server_id=server_id,
-                name=tool_data.get("name", ""),
-                display_name=tool_data.get("display_name", tool_data.get("name", "")),
-                description=tool_data.get("description", ""),
-                input_schema=tool_data.get("input_schema"),
-                enabled=tool_data.get("enabled", True),
-                requires_approval=tool_data.get("requires_approval", False),
-                endpoint=tool_data.get("endpoint"),
-                method=tool_data.get("method", "POST"),
-                timeout=tool_data.get("timeout", "30s"),
-                rate_limit=tool_data.get("rate_limit", 60),
-                created_at=now,
-                updated_at=now,
-            )
-            self.db.add(tool)
+        now = _naive_utc_now()
+        for name, tool_data in declared.items():
+            values = {
+                "display_name": tool_data.get("display_name", name),
+                "description": tool_data.get("description", ""),
+                "input_schema": tool_data.get("input_schema"),
+                "enabled": tool_data.get("enabled", True),
+                "requires_approval": tool_data.get("requires_approval", False),
+                "endpoint": tool_data.get("endpoint"),
+                "method": tool_data.get("method", "POST"),
+                "timeout": tool_data.get("timeout", "30s"),
+                "rate_limit": tool_data.get("rate_limit", 60),
+                "updated_at": now,
+            }
+            if name in known:
+                for field, value in values.items():
+                    setattr(known[name], field, value)
+            else:
+                self.db.add(MCPServerTool(server_id=server_id, name=name, created_at=now, **values))
 
     async def _mark_orphan_mcp_servers(self, seen_servers: set[str]) -> int:
         """Mark MCP servers as orphan if they're no longer in Git."""
@@ -681,7 +686,7 @@ class CatalogSyncService:
                     .where(MCPServer.name == server_name)
                     .values(
                         sync_status=MCPServerSyncStatus.ORPHAN,
-                        last_synced_at=datetime.now(UTC),
+                        last_synced_at=_naive_utc_now(),
                     )
                 )
 

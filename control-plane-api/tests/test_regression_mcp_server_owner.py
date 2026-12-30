@@ -2,29 +2,37 @@
 # SPDX-License-Identifier: Apache-2.0
 """A synchronised MCP server keeps its owner, whoever else uses the same name."""
 
+import os
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import selectinload
 
+from src.database import Base
 from src.models.mcp_subscription import MCPServer, MCPServerSyncStatus, MCPServerTool
+from src.routers.mcp_gitops import trigger_server_sync
 from src.services.catalog_sync_service import CatalogSyncService
 from src.services.mcp_sync_service import MCPSyncService
 
 NAME = "billing-tools"
 
 
-@pytest.fixture
-async def db() -> AsyncIterator[AsyncSession]:
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    async with engine.begin() as connection:
-        for model in (MCPServer, MCPServerTool):
-            await connection.run_sync(model.__table__.create)
-    async with async_sessionmaker(engine, expire_on_commit=False)() as session:
-        yield session
+@pytest.fixture(params=["sqlite", pytest.param("postgresql", marks=pytest.mark.integration)])
+async def db(request) -> AsyncIterator[AsyncSession]:
+    """A session whose commits are undone after the test, in memory and on the real database engine."""
+    url = "sqlite+aiosqlite:///:memory:" if request.param == "sqlite" else os.environ["DATABASE_URL"]
+    engine = create_async_engine(url)
+    async with engine.connect() as connection:
+        outer = await connection.begin()
+        await connection.run_sync(Base.metadata.create_all, tables=[MCPServer.__table__, MCPServerTool.__table__])
+        async with AsyncSession(
+            connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
+        ) as session:
+            yield session
+        await outer.rollback()
     await engine.dispose()
 
 
@@ -55,19 +63,20 @@ class Git:
         return list(self.declared.values())
 
 
-async def _sync(service: str, db: AsyncSession, git: Git) -> None:
+async def _sync(service: str, db: AsyncSession, git: Git) -> int:
+    """Run a full synchronisation and return how many declarations it reports as refused."""
     if service == "gitops":
-        await MCPSyncService(git, db).sync_all_servers()
-        return
+        return len((await MCPSyncService(git, db).sync_all_servers()).errors)
     catalog = CatalogSyncService(db, git)
     catalog._get_current_commit_sha = AsyncMock(return_value="abc")
     catalog._list_tenants = AsyncMock(return_value=[t for t in git.declared if t != "_platform"])
-    await catalog.sync_mcp_servers()
+    return (await catalog.sync_mcp_servers())["servers_failed"]
 
 
 async def _record(db: AsyncSession) -> MCPServer:
     db.expire_all()
-    return (await db.execute(select(MCPServer).options(selectinload(MCPServer.tools)))).scalar_one()
+    query = select(MCPServer).where(MCPServer.name == NAME).options(selectinload(MCPServer.tools))
+    return (await db.execute(query)).scalar_one()
 
 
 @pytest.mark.parametrize("service", ["gitops", "catalog"])
@@ -75,12 +84,12 @@ async def _record(db: AsyncSession) -> MCPServer:
 async def test_regression_mcp_server_keeps_its_owner(db, service, owner, other):
     await _sync(service, db, Git(owner))
     before = await _record(db)
-    identity = before.id
+    identity = (before.id, [tool.id for tool in before.tools])
 
     for git in (Git(owner, other), Git(other, owner)):
-        await _sync(service, db, git)
+        assert await _sync(service, db, git) == 1
         after = await _record(db)
-        assert after.id == identity
+        assert (after.id, [tool.id for tool in after.tools]) == identity
         assert after.tenant_id == (None if owner == "_platform" else owner)
         assert (after.display_name, [tool.name for tool in after.tools]) == (f"{owner} billing", [f"{owner}-tool"])
         assert (after.sync_status, after.sync_error) == (MCPServerSyncStatus.SYNCED, None)
@@ -96,8 +105,32 @@ async def test_regression_mcp_server_removed_from_git_is_not_kept_by_a_namesake(
 
 @pytest.mark.parametrize("service", ["gitops", "catalog"])
 async def test_regression_mcp_server_is_still_updated_by_its_owner(db, service):
+    """Subscriptions refer to the ID of a tool: it survives an update."""
     git = Git("acme")
     await _sync(service, db, git)
-    git.declared["acme"]["display_name"] = "New name"
-    await _sync(service, db, git)
-    assert (await _record(db)).display_name == "New name"
+    tool = (await _record(db)).tools[0].id
+    git.declared["acme"] |= {"display_name": "New name"}
+    git.declared["acme"]["tools"][0] |= {"description": "Now documented"}
+    assert await _sync(service, db, git) == 0
+    after = await _record(db)
+    assert after.display_name == "New name"
+    assert [(t.id, t.description) for t in after.tools] == [(tool, "Now documented")]
+
+
+async def test_regression_mcp_server_refusal_is_explained(db):
+    git = Git("acme", "globex")
+    await _sync("gitops", db, Git("acme"))
+    answer = await trigger_server_sync("globex", NAME, user=MagicMock(), db=db, git=git)
+    assert (answer.success, answer.errors) == (False, [f"MCP server name {NAME} is already in use"])
+    assert "acme" not in answer.model_dump_json()
+
+
+async def test_regression_mcp_server_without_a_tenant_is_not_the_platform(db):
+    """A null tenant in a declaration must not reach the records of the platform."""
+    await _sync("gitops", db, Git("_platform"))
+    git = Git("globex")
+    git.declared[None] = git.declared.pop("globex") | {"tenant_id": None}
+    await _sync("gitops", db, git)
+    with pytest.raises(ValueError, match="required"):
+        await MCPSyncService(git, db).sync_server(None, NAME)
+    assert (await _record(db)).display_name == "_platform billing"

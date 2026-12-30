@@ -94,7 +94,12 @@ class MCPSyncService:
 
         Returns:
             The synced MCPServer instance, or None if failed
+
+        Raises:
+            ServerNameTakenError: the name belongs to another owner, whose record is left untouched
         """
+        if not tenant_id:
+            raise ValueError("A tenant ID or _platform is required")
         logger.info(f"Syncing MCP server {server_name} for tenant {tenant_id}")
         owner = None if tenant_id == "_platform" else tenant_id
 
@@ -182,6 +187,10 @@ class MCPSyncService:
             await self.db.refresh(server)
 
             return server
+
+        except ServerNameTakenError:
+            await self.db.rollback()
+            raise
 
         except Exception as e:
             logger.error(f"Failed to sync MCP server {server_name}: {e}")
@@ -327,7 +336,7 @@ class MCPSyncService:
 
             for server_data in all_servers:
                 server_name = server_data.get("name")
-                tenant_id = server_data.get("tenant_id", "_platform")
+                tenant_id = server_data.get("tenant_id") or "_platform"
                 git_path = server_data.get("git_path")
 
                 if not server_name:

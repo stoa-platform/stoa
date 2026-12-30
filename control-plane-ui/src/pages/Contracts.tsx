@@ -22,6 +22,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { isHttpUrl } from '../utils/navigation';
 import { ConfirmDialog } from '@stoa/shared/components/ConfirmDialog';
 import { useToastActions } from '@stoa/shared/components/Toast';
+import type { Schemas } from '@stoa/shared/api-types';
 import type {
   Contract,
   ContractCreate,
@@ -52,6 +53,29 @@ const STATUS_STYLES: Record<ContractStatus, string> = {
 };
 
 type View = 'list' | 'create' | 'detail';
+
+/**
+ * Names the gateways where a deleted contract is, or may be, still served.
+ * `not_found` is the answer of one replica: it proves nothing, so it is not reported.
+ */
+function describeGateways(tenantId: string, result?: Schemas['DeleteContractResponse']) {
+  const states = Object.entries(result?.gateways ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  const served = states.filter(([, state]) => state === 'served');
+  const notChecked = states.filter(([, state]) => state !== 'served' && state !== 'not_found');
+  if (!result || served.length + notChecked.length === 0) return null;
+
+  const contract = `"${tenantId}:${result.name}"`; // The key of a contract on a gateway.
+  const names = (gateways: typeof states) => gateways.map(([name]) => name).join(', ');
+  return [
+    served.length > 0 &&
+      `A contract with the same tenant and name (${contract}) is still served by: ${names(served)}.`,
+    notChecked.length > 0 &&
+      `These gateways could not be checked and may still serve ${contract}: ${names(notChecked)}.`,
+    'Nothing was deleted on the gateways.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
 
 export function Contracts() {
   const { t } = useTranslation();
@@ -103,8 +127,14 @@ export function Contracts() {
   const handleDelete = async () => {
     if (!tenantId || !deleteTarget) return;
     try {
-      await apiService.deleteContract(tenantId, deleteTarget.id);
-      toast.success('Contract deleted');
+      const result = await apiService.deleteContract(tenantId, deleteTarget.id);
+      const gateways = describeGateways(tenantId, result);
+      if (gateways) {
+        // Stays until the user closes it: the contract is gone, so nothing can show this again.
+        toast.warning('Contract deleted, but gateways may still serve it', gateways, 0);
+      } else {
+        toast.success('Contract deleted');
+      }
       setDeleteTarget(null);
       loadContracts();
     } catch {

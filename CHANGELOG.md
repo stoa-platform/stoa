@@ -67,6 +67,7 @@ changes are covered by the version sections below and by the per-component
 - With access logging enabled, the gateway returns `X-Stoa-Request-Id` on `/apis/` requests and records the same ID in the access log.
 - The gateway defaults to `info` logging and honors `STOA_LOG_LEVEL` when `RUST_LOG` does not supply a valid filter (CAB-2917).
 - Give the refresh button on the Console API Deployments dashboard an accessible name (CAB-2866).
+- After a contract is deleted, the Console warns when a STOA gateway still serves a contract with the same tenant and name, or could not be checked. Nothing is deleted on the gateways.
 - Gateways evaluate signed MCP permissions by serving server and exact tool name. A deny on server B no longer blocks the same name on server A when A explicitly allows it. Configure `STOA_MCP_SERVER_ID` or `STOA_MCP_TOOL_SERVER_IDS` before rollout (CAB-2749).
 - Mask backend credentials and sensitive diagnostics in MCP connector administration. To edit a masked URL, enter its full replacement or leave the field blank to keep it (CAB-2395).
 - The gateway can start locally in development without a control plane or identity provider. When `STOA_ENVIRONMENT=dev` is set and no Keycloak or control-plane URL is configured, MCP tool listing is available under a restricted local identity. Staging and production stay fail-closed. `STOA_ENVIRONMENT` accepts only the literals `dev`, `staging`, and `prod`.

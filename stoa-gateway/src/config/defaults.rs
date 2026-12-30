@@ -132,6 +132,14 @@ pub(super) fn default_otel_sample_rate() -> f64 {
     1.0 // Sample all traces by default
 }
 
+pub(super) fn default_subscription_snapshot_interval_secs() -> u64 {
+    5
+}
+
+pub(super) fn default_subscription_snapshot_grace_secs() -> u64 {
+    900
+}
+
 pub(super) fn default_subscription_cache_ttl_secs() -> u64 {
     crate::auth::subscription::DEFAULT_SUBSCRIPTION_CACHE_TTL.as_secs()
 }
@@ -381,7 +389,13 @@ impl Default for Config {
             gateway_external_url: default_gateway_external_url(),
             control_plane_url: None,
             standalone: false,
+            contract_require_precondition: true,
             contract_state_path: None,
+            subscription_snapshot_enabled: false,
+            subscription_snapshot_gateway_id: None,
+            subscription_snapshot_interval_secs: default_subscription_snapshot_interval_secs(),
+            subscription_snapshot_grace_secs: default_subscription_snapshot_grace_secs(),
+            subscription_snapshot_path: None,
             control_plane_api_key: None,
             decisions_dir: None,
             decisions_signing_key_file: None,
@@ -403,6 +417,8 @@ impl Default for Config {
             github_gitops_repo: None,
             github_webhook_secret: None,
             git_provider: default_git_provider(),
+            max_inflight_per_api: 0,
+            max_inflight_per_consumer: 0,
             rate_limit_default: Some(1000),
             rate_limit_window_seconds: Some(60),
             mcp_session_ttl_minutes: default_session_ttl(),

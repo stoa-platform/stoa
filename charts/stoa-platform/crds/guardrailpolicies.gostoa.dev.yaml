@@ -1,0 +1,87 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: guardrailpolicies.gostoa.dev
+  labels:
+    app.kubernetes.io/part-of: stoa-platform
+spec:
+  group: gostoa.dev
+  names:
+    kind: GuardrailPolicy
+    listKind: GuardrailPolicyList
+    plural: guardrailpolicies
+    singular: guardrailpolicy
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - name: PII
+          type: boolean
+          jsonPath: .spec.piiEnabled
+        - name: Injection
+          type: boolean
+          jsonPath: .spec.injectionEnabled
+        - name: TokenLimit
+          type: integer
+          jsonPath: .spec.tokenBudgetLimit
+        - name: Active
+          type: boolean
+          jsonPath: .status.active
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: >-
+            Guardrail overrides of one tenant. The namespace is the tenant; create
+            one policy per namespace, as the last one applied replaces the others.
+          required:
+            - spec
+          properties:
+            spec:
+              type: object
+              properties:
+                piiEnabled:
+                  type: boolean
+                  description: Enable PII scanning (absent = global setting)
+                piiRedact:
+                  type: boolean
+                  description: "true = redact and continue, false = reject the request (absent = global setting)"
+                injectionEnabled:
+                  type: boolean
+                  description: Enable prompt injection scanning (absent = global setting)
+                contentFilterEnabled:
+                  type: boolean
+                  description: Enable content filtering (absent = global setting)
+                tokenBudgetLimit:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  description: "Token budget per window (0 = global default). Stored but not enforced by the gateway yet"
+                extraBlockedPatterns:
+                  type: array
+                  description: Additional blocked regex patterns. Stored but not enforced by the gateway yet
+                  items:
+                    type: string
+                  default: []
+                allowedTools:
+                  type: array
+                  description: "Only these tools may be called (absent = all tools, empty = none)"
+                  items:
+                    type: string
+            status:
+              type: object
+              description: Not written by the gateway
+              properties:
+                active:
+                  type: boolean
+                  description: Whether this policy is active in the gateway
+                  default: false
+                lastApplied:
+                  type: string
+                  description: Timestamp when the policy was last applied
+                error:
+                  type: string
+                  description: Error message if policy application failed
+      subresources:
+        status: {}

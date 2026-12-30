@@ -1,4 +1,7 @@
 //! Configuration for a single upstream MCP server in federation (CAB-1752).
+//!
+//! Accepted, validated and shown by the admin API, but not applied: no tool is
+//! registered from these entries. Declare a `ToolSet` resource instead.
 
 use serde::{Deserialize, Serialize};
 

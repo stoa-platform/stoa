@@ -113,6 +113,7 @@ stoaGateway:
     reloadIntervalSecs: 30
 
   # Upstream definitions, including any auth_token, come from an existing Secret.
+  # The gateway does not register tools from them: declare ToolSet resources instead.
   federation:
     enabled: false
     cacheTtlSecs: 300

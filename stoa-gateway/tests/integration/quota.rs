@@ -162,16 +162,19 @@ async fn assert_published_contract_quota(quota_enforcement_enabled: bool) {
     config.poc_outbound_allowed_origins = vec![upstream.uri()];
     let app = stoa_gateway::build_router(stoa_gateway::state::AppState::new(config));
     let contract = quota_contract(&upstream.uri());
-    let push = || {
+    let push = |condition: &str, tag: &str| {
         app.clone().oneshot(
             Request::post("/admin/contracts")
+                .header(condition, tag)
                 .header("authorization", format!("Bearer {admin}"))
                 .header("content-type", "application/json")
                 .body(Body::from(contract.to_string()))
                 .unwrap(),
         )
     };
-    assert_eq!(push().await.unwrap().status(), StatusCode::CREATED);
+    let created = push("if-none-match", "*").await.unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let tag = created.headers()["etag"].to_str().unwrap();
 
     let reader = jwt::token_with(json!({"azp": "reader"}));
     let renewed_reader = jwt::token_with(json!({"azp": "reader", "sub": "another-user"}));
@@ -208,7 +211,10 @@ async fn assert_published_contract_quota(quota_enforcement_enabled: bool) {
             .unwrap();
         assert_eq!(*reset.get_or_insert(epoch), epoch);
     }
-    assert_eq!(push().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        push("if-match", tag).await.unwrap().status(),
+        StatusCode::OK
+    );
     let response = call_contract(&app, "groups", &renewed_reader).await;
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(response.headers()["x-ratelimit-limit"], "5");

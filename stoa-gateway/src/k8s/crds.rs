@@ -567,6 +567,53 @@ mod tests {
         assert!(spec.extra_blocked_patterns.is_empty());
     }
 
+    /// The chart CRD must accept exactly what the watcher deserializes.
+    #[test]
+    fn regression_chart_guardrail_policy_crd_matches_watched_type() {
+        use kube::CustomResourceExt;
+
+        /// Keep what decides validity: names, types, items and bounds.
+        fn shape(schema: &Value) -> Value {
+            let mut kept = json!({"type": schema["type"], "minimum": schema["minimum"].as_f64()});
+            if schema["items"].is_object() {
+                kept["items"] = shape(&schema["items"]);
+            }
+            for (name, property) in schema["properties"].as_object().into_iter().flatten() {
+                kept["properties"][name] = shape(property);
+            }
+            kept
+        }
+
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../charts/stoa-platform/crds/guardrailpolicies.gostoa.dev.yaml"
+        );
+        let chart: Value = serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let watched = serde_json::to_value(GuardrailPolicy::crd()).unwrap();
+        for field in ["/metadata/name", "/spec/group", "/spec/scope"] {
+            assert_eq!(chart.pointer(field), watched.pointer(field), "{field}");
+        }
+        for field in ["kind", "plural", "singular"] {
+            assert_eq!(
+                chart["spec"]["names"][field],
+                watched["spec"]["names"][field]
+            );
+        }
+        let versions = [&chart, &watched].map(|crd| &crd["spec"]["versions"][0]);
+        for field in [
+            "name",
+            "served",
+            "storage",
+            "subresources",
+            "additionalPrinterColumns",
+        ] {
+            assert_eq!(versions[0][field], versions[1][field], "{field}");
+        }
+        let [chart, watched] = versions.map(|version| &version["schema"]["openAPIV3Schema"]);
+        assert_eq!(shape(chart), shape(watched));
+        assert_eq!(chart["required"], watched["required"]);
+    }
+
     #[test]
     fn test_guardrail_policy_status_default() {
         let status = GuardrailPolicyStatus::default();

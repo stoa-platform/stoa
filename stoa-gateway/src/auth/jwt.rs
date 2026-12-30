@@ -1557,6 +1557,9 @@ pub(crate) mod tests {
         fn tenant_id(&self) -> Option<&str> {
             self.owner
         }
+        fn required_action(&self) -> crate::uac::Action {
+            crate::uac::Action::Read
+        }
         async fn execute(
             &self,
             _args: serde_json::Value,

@@ -279,7 +279,7 @@ impl Tool for NativeTool {
         self.required_action
     }
 
-    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
+    fn check_caller(&self, ctx: &ToolContext) -> Result<(), ToolError> {
         if (self.tool_name.starts_with("stoa_cache_") || self.tool_name == "stoa_platform_health")
             && !ctx.roles.iter().any(|role| role == "cpi-admin")
         {
@@ -287,6 +287,11 @@ impl Tool for NativeTool {
                 "Platform administrator required".to_string(),
             ));
         }
+        Ok(())
+    }
+
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
+        self.check_caller(ctx)?;
         // Route to specific tool handler
         match self.tool_name.as_str() {
             "stoa_platform_health" => self.handle_platform_health().await,

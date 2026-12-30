@@ -112,6 +112,65 @@ to an existing Secret containing the non-empty JSON upstream array consumed by
 `timeout_secs`, and optional `auth_token`. Tokens must only come from that Secret;
 never put token values in Helm values. This chart does not create the Secret.
 
+**The upstream list is not applied.** The gateway validates it and shows it at
+`GET /admin/federation/upstreams` with `"applied": false`, but registers no tool
+from it and logs a warning at startup. It is still mandatory when
+`federation.enabled` is `true`, which controls sub-account tool allowlists. To
+expose the tools of an upstream MCP server, set `stoaGateway.k8s.enabled: true`
+and create a [`ToolSet`](examples/toolset-upstream.yaml) in the tenant namespace.
+
+### ToolSet synchronization
+
+The gateway connects to each `ToolSet` upstream in the background. While the
+upstream is unavailable, it tries again after 1 second, then doubles the delay up
+to 60 seconds, until it succeeds or the `ToolSet` is updated or deleted. Tools
+already registered stay available meanwhile. An invalid URL and HTTP 4xx answers
+are not retried until the `ToolSet` is updated, except 403, 404, 408, 421, 425,
+429, and 401 when `upstream.auth` is set. At most 16 attempts run at the same
+time, each for up to 120 seconds; the others wait their turn.
+
+A `ToolSet` update adds or replaces tools. It does not remove those the new
+version no longer exposes: delete and recreate the `ToolSet` for that. Deleting it
+removes every tool of the namespace that has its prefix, so give each `ToolSet`
+its own `prefix`.
+
+### ToolSet credentials
+
+**A `ToolSet` with `upstream.auth` needs the gateway to be allowed to read its
+Secret.** `upstream.auth.secretRef` names a Secret in the namespace of the
+`ToolSet`, with the credential under the key `token`. While the gateway cannot
+read it, it does not connect to the upstream: it logs a warning, registers no tool
+and tries again. If `secretRef` is empty or not a valid Secret name, it logs an error
+and does not try again until the `ToolSet` is updated. This chart does not grant
+access to Secrets, so allow each one in the tenant namespace:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: stoa-gateway-toolset-secret
+  namespace: tenant-acme
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [openai-api-key]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: stoa-gateway-toolset-secret
+  namespace: tenant-acme
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: stoa-gateway-toolset-secret
+subjects:
+  - kind: ServiceAccount
+    name: stoa-gateway
+    namespace: stoa-system  # namespace of the Helm release
+```
+
 `apiProxy.backends` maps lowercase backend identifiers to gateway snake_case
 fields, rendered as `STOA_API_PROXY__BACKENDS__<NAME>__<FIELD>`:
 
@@ -228,6 +287,7 @@ Custom Resource Definitions in `crds/` (applied separately, not managed by Helm 
 | `toolsets.gostoa.dev` | gostoa.dev/v1alpha1 | Tool groupings |
 | `gatewayinstances.gostoa.dev` | gostoa.dev/v1alpha1 | Gateway instance registration |
 | `skills.gostoa.dev` | gostoa.dev/v1alpha1 | MCP Skill definitions |
+| `guardrailpolicies.gostoa.dev` | gostoa.dev/v1alpha1 | Guardrail overrides of a tenant, one per namespace |
 | `gatewaybindings.gostoa.dev` | gostoa.dev/v1alpha1 | Gateway-to-tool bindings |
 
 ## Architecture

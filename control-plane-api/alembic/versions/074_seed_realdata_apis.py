@@ -12,7 +12,7 @@ APIs:
 - Echo Backend (internal fallback, unlimited)
 
 Idempotent: ON CONFLICT (tenant_id, api_id) DO UPDATE SET.
-Set STOA_DB_SEED_PROFILE to 'none' (case-insensitive) to skip this seed.
+Set STOA_DB_SEED_PROFILE to 'full' (case-insensitive) to insert sample data.
 
 Revision ID: 074_seed_realdata_apis
 Revises: 073_chat_source
@@ -20,10 +20,11 @@ Create Date: 2026-03-16
 """
 
 import json
-import os
 
 import sqlalchemy as sa
 from alembic import op
+
+from src.db.migration_seed import sample_data_enabled
 
 revision = "074_seed_realdata_apis"
 down_revision = "073_chat_source"
@@ -131,7 +132,7 @@ APIS = [
 
 
 def upgrade() -> None:
-    if os.getenv("STOA_DB_SEED_PROFILE", "full").lower() == "none":
+    if not sample_data_enabled():
         return
 
     conn = op.get_bind()

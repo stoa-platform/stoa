@@ -77,7 +77,7 @@ No workflow file is edited in this pull request.
 
 **P1. The check ran this week, but a later failure cannot turn the job red.**
 
-1. `Verify Signed Commits`: `continue-on-error` removed (CAB-2689). Unverified automation commits fail; unverified human commits after the baseline only warn until the repository variable `SIGNED_COMMITS_MODE` is set to `enforce`.
+1. `Verify Signed Commits`: fixed. An unverified commit or a missing DCO sign-off now fails the check. The repository variable `SIGNED_COMMITS_MODE` set to `warn` relaxes the signature rule for human commits only.
 2. License steps, while `LICENSES_MODE` is not `deny` or `enforce`. Latest steps passed.
 3. `weekly-audit.yml`: job `continue-on-error` and `|| true` around pip-audit, npm audit, and cargo audit.
 4. `rust-scheduled-checks.yml`: `continue-on-error` on `cargo audit`.

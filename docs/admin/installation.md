@@ -27,7 +27,7 @@ commands from the repository root.
 | `stoa-gateway` Deployment | Rust gateway pods |
 | `stoa-gateway` Service | ClusterIP, port **80** to container port **8080** |
 | Policy ConfigMap, internal Secret and API configuration ConfigMaps | Supporting configuration; no API workload |
-| Tool, ToolSet, Skill, GatewayInstance and GatewayBinding CRDs | Resource definitions; no tenant or tool instances created |
+| Tool, ToolSet, Skill, GuardrailPolicy, GatewayInstance and GatewayBinding CRDs | Resource definitions; no tenant or tool instances created |
 
 Ingress, ServiceMonitor resources and OpenAPI sync Jobs are disabled by the
 example. HPA/PDB, sidecar and bootstrap resources remain opt-in. They do not

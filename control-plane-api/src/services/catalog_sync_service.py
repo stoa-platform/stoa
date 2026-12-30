@@ -574,7 +574,6 @@ class CatalogSyncService:
         """Upsert a single MCP server into the mcp_servers table."""
         server_name = server_data["name"]
         owner = None if tenant_id == "_platform" else tenant_id
-        tools = list(declared_tools(server_data.get("tools", [])).values())
         now = _naive_utc_now()
 
         # Map category string to enum
@@ -589,9 +588,11 @@ class CatalogSyncService:
         # Check if server exists
         result = await self.db.execute(select(MCPServer).where(MCPServer.name == server_name))
         existing = result.scalar_one_or_none()
-
         if existing:
             check_server_owner(existing, owner)
+        tools = list(declared_tools(server_data.get("tools")).values())
+
+        if existing:
             # Update existing server
             existing.display_name = server_data.get("display_name", server_name)
             existing.description = server_data.get("description", "")
@@ -649,14 +650,14 @@ class CatalogSyncService:
         server_id,
         tools_data: list[dict],
     ) -> None:
-        """Sync tools for a server. A tool keeps its ID, which subscriptions refer to, even once disabled."""
+        """Sync tools for a server. A declared tool keeps its ID, which subscriptions refer to."""
         result = await self.db.execute(select(MCPServerTool).where(MCPServerTool.server_id == server_id))
         known = {tool.name: tool for tool in result.scalars().all()}
         declared = declared_tools(tools_data)
         now = _naive_utc_now()
         for name, tool in known.items():
             if name not in declared:
-                tool.enabled, tool.updated_at = False, now
+                await self.db.delete(tool)
 
         for name, tool_data in declared.items():
             values = {
@@ -680,16 +681,15 @@ class CatalogSyncService:
     async def _mark_orphan_mcp_servers(self, seen_servers: set[str]) -> int:
         """Mark MCP servers as orphan if they're no longer in Git."""
         result = await self.db.execute(
-            select(MCPServer.name).where(MCPServer.sync_status != MCPServerSyncStatus.ORPHAN)
+            select(MCPServer.name, MCPServer.id).where(MCPServer.sync_status != MCPServerSyncStatus.ORPHAN)
         )
-        db_servers = {row[0] for row in result.fetchall()}
-
-        orphans = db_servers - seen_servers
+        # By ID: the name may go to a new record before the update.
+        orphans = [server_id for name, server_id in result.fetchall() if name not in seen_servers]
         if orphans:
-            for server_name in orphans:
+            for server_id in orphans:
                 await self.db.execute(
                     update(MCPServer)
-                    .where(MCPServer.name == server_name)
+                    .where(MCPServer.id == server_id)
                     .values(
                         sync_status=MCPServerSyncStatus.ORPHAN,
                         last_synced_at=_naive_utc_now(),

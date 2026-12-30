@@ -48,15 +48,13 @@ def check_server_owner(server: MCPServer, owner: str | None) -> None:
         raise ServerNameTakenError(f"MCP server name {server.name} is already in use")
 
 
-def declared_tools(tools_data: list[dict]) -> dict[str, dict]:
+def declared_tools(tools_data: list[dict] | None) -> dict[str, dict]:
     """Index tools by name, before anything is written. Refuse an ambiguous or malformed declaration."""
     tools: dict[str, dict] = {}
-    for tool in tools_data:
+    for tool in tools_data or []:
         name = tool.get("name")
-        if not name:
-            continue
-        if not isinstance(name, str) or name in tools:
-            raise ValueError(f"Tool name declared twice or malformed: {name}")
+        if not isinstance(name, str) or not name.strip() or name in tools:
+            raise ValueError(f"Tool name missing, malformed or declared twice: {name}")
         tools[name] = tool
     return tools
 
@@ -111,7 +109,7 @@ class MCPSyncService:
         Raises:
             ServerNameTakenError: the name belongs to another owner, whose record is left untouched
         """
-        if not (tenant_id or "").strip():
+        if not isinstance(tenant_id, str) or not tenant_id or tenant_id != tenant_id.strip():
             raise ValueError("A tenant ID or _platform is required")
         logger.info(f"Syncing MCP server {server_name} for tenant {tenant_id}")
         owner = None if tenant_id == "_platform" else tenant_id
@@ -130,6 +128,7 @@ class MCPSyncService:
             existing_server = result.scalar_one_or_none()
             if existing_server:
                 check_server_owner(existing_server, owner)
+            tools = list(declared_tools(server_data.get("tools")).values())
 
             # 3. Map category string to enum
             category_map = {
@@ -194,7 +193,7 @@ class MCPSyncService:
                 logger.info(f"Created new MCP server {server_name}")
 
             # 5. Sync tools
-            await self._sync_tools(server, server_data.get("tools", []))
+            await self._sync_tools(server, tools)
 
             await self.db.commit()
             await self.db.refresh(server)

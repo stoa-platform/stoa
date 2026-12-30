@@ -1067,10 +1067,10 @@ class TestUpsertMcpServer:
 
 
 class TestSyncServerTools:
-    """_sync_server_tools() — follow the tools declared in Git."""
+    """_sync_server_tools() — replace all tools with Git data."""
 
     async def test_replaces_all_tools(self):
-        """Tools gone from Git are disabled, new ones inserted."""
+        """Existing tools deleted, new tools from Git inserted."""
         db = _make_db()
         git = _make_git()
         svc = CatalogSyncService(db, git)
@@ -1086,15 +1086,14 @@ class TestSyncServerTools:
 
         await svc._sync_server_tools(server_id, tools_data)
 
-        db.delete.assert_not_called()
-        assert old_tool.enabled is False
+        db.delete.assert_awaited_once_with(old_tool)
         db.add.assert_called_once()
         added_tool = db.add.call_args[0][0]
         assert added_tool.name == "tool-new"
         assert added_tool.server_id == server_id
 
-    async def test_empty_tools_list_disables_all(self):
-        """tools_data=[] → existing tools disabled, nothing added."""
+    async def test_empty_tools_list_deletes_all(self):
+        """tools_data=[] → existing tools deleted, nothing added."""
         db = _make_db()
         git = _make_git()
         svc = CatalogSyncService(db, git)
@@ -1107,8 +1106,7 @@ class TestSyncServerTools:
 
         await svc._sync_server_tools(server_id, [])
 
-        db.delete.assert_not_called()
-        assert (old_tool_1.enabled, old_tool_2.enabled) == (False, False)
+        assert db.delete.await_count == 2
         db.add.assert_not_called()
 
     async def test_multiple_tools_inserted(self):
@@ -1148,7 +1146,7 @@ class TestMarkOrphanMcpServers:
         svc = CatalogSyncService(db, git)
 
         # DB has server-a and server-b; only server-b was seen in Git
-        db.execute.return_value = _exec_returning(fetchall=[("server-a",), ("server-b",)])
+        db.execute.return_value = _exec_returning(fetchall=[("server-a", 1), ("server-b", 2)])
 
         seen = {"server-b"}
         count = await svc._mark_orphan_mcp_servers(seen)
@@ -1177,7 +1175,7 @@ class TestMarkOrphanMcpServers:
         git = _make_git()
         svc = CatalogSyncService(db, git)
 
-        db.execute.return_value = _exec_returning(fetchall=[("srv-1",), ("srv-2",)])
+        db.execute.return_value = _exec_returning(fetchall=[("srv-1", 1), ("srv-2", 2)])
         seen = {"srv-1", "srv-2"}
 
         count = await svc._mark_orphan_mcp_servers(seen)

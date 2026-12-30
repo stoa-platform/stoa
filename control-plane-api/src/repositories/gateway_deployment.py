@@ -512,6 +512,7 @@ class GatewayDeploymentRepository:
                 and_(
                     APICatalog.api_id == api_id,
                     APICatalog.tenant_id == tenant_id,
+                    APICatalog.deleted_at.is_(None),
                     GatewayDeployment.sync_status == DeploymentSyncStatus.SYNCED,
                 )
             )

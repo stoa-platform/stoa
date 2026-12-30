@@ -649,3 +649,31 @@ async def test_regression_delete_waits_for_subscription_writer(db: AsyncSession,
         assert response.status_code == 200
         await writer.refresh(sub)
         assert sub.status == SubscriptionStatus.REVOKED
+
+
+async def test_regression_legacy_push_requires_a_running_removal_path(
+    db: AsyncSession, kafka: Kafka, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _lifecycle_api(db)
+    row, _ = await _deployments(db)
+    gateway = await db.get(GatewayInstance, row.gateway_instance_id)
+    gateway.gateway_type = GatewayType.WEBMETHODS
+    gateway.source = "manual"
+    row.gateway_resource_id = "published"
+    await db.commit()
+    monkeypatch.setattr(settings, "SYNC_ENGINE_ENABLED", False)
+    assert (await _delete(db)).status_code == 409
+    assert await _served(db) == ["/apis/orders", "/apis/orders"]
+
+
+async def test_regression_legacy_deploy_cannot_republish_deleted_catalog(db: AsyncSession, kafka: Kafka) -> None:
+    api = await _lifecycle_api(db)
+    api.api_metadata = {}
+    api_id = api.id
+    row, _ = await _deployments(db)
+    gateway_id = row.gateway_instance_id
+    await db.commit()
+    assert (await _delete(db)).status_code == 200
+    with pytest.raises(ValueError, match="catalog entry not found"):
+        await gateway_deployment_service.GatewayDeploymentService(db).deploy_api(api_id, [gateway_id])
+    assert await _served(db) == []

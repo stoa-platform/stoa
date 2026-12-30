@@ -9,7 +9,7 @@ import json
 import logging
 import re
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -264,7 +264,12 @@ class GatewayDeploymentService:
         Raises:
             ValueError: If API catalog entry or gateway not found.
         """
-        result = await self.db.execute(select(APICatalog).where(APICatalog.id == api_catalog_id))
+        # Keep the catalog live until the inline push and deployment write commit.
+        result = await self.db.execute(
+            select(APICatalog)
+            .where(APICatalog.id == api_catalog_id, APICatalog.deleted_at.is_(None))
+            .with_for_update()
+        )
         api_catalog = result.scalar_one_or_none()
         if not api_catalog:
             raise ValueError("API catalog entry not found")
@@ -379,12 +384,12 @@ class GatewayDeploymentService:
         deployments.sort(key=lambda deployment: str(deployment.gateway_instance_id))
         removed = []
         for deployment in deployments:
-            gateway = await self.gw_repo.get_by_id(deployment.gateway_instance_id)
+            gateway = await self.gw_repo.get_by_id(cast(UUID, deployment.gateway_instance_id))
             if not gateway:
                 raise RemovalUnavailable("Cannot confirm route removal for a missing gateway.")
             target = gateway_target(gateway)
             agent = is_agent_managed(
-                gateway.source, wire_value(gateway.gateway_type), gateway.deployment_mode, gateway.topology
+                wire_value(gateway.source), wire_value(gateway.gateway_type), gateway.deployment_mode, gateway.topology
             )
             # Connect only reconciles removal tombstones for Kong and Envoy.
             # In particular its webMethods adapter ignores undeploy even over SSE.
@@ -393,6 +398,7 @@ class GatewayDeploymentService:
                 push = (
                     not agent
                     and target == wire_value(gateway.gateway_type)
+                    and settings.SYNC_ENGINE_ENABLED
                     and settings.is_sync_engine_enabled
                     and bool(deployment.gateway_resource_id)
                 )
@@ -451,6 +457,8 @@ class GatewayDeploymentService:
         envoy = await self._envoy_for_retry(deployment)
         if envoy:
             self._pending_xds(deployment, envoy)
+        else:
+            await self.db.refresh(deployment, with_for_update=True)
         # A retry must not publish again an API that is being removed.
         if deployment.sync_status != DeploymentSyncStatus.DELETING:
             deployment.sync_status = DeploymentSyncStatus.PENDING

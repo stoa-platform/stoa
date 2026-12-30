@@ -46,7 +46,7 @@ class SubscriptionRepository:
 
     async def create(self, subscription: Subscription) -> Subscription:
         """Create a new subscription"""
-        await self.lock_api(subscription.tenant_id, subscription.api_id)
+        await self.lock_api(str(subscription.tenant_id), str(subscription.api_id))
         self.session.add(subscription)
         await self.session.flush()
         await self.session.refresh(subscription)
@@ -292,7 +292,7 @@ class SubscriptionRepository:
     ) -> Subscription:
         """Update subscription status"""
         if new_status == SubscriptionStatus.ACTIVE:
-            await self.lock_api(subscription.tenant_id, subscription.api_id)
+            await self.lock_api(str(subscription.tenant_id), str(subscription.api_id))
             expected = subscription.status
             await self.session.refresh(subscription, with_for_update=True)
             if subscription.status != expected or expected not in (

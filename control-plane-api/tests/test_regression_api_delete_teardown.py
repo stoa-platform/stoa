@@ -402,3 +402,101 @@ async def test_regression_a_failed_removal_is_not_turned_into_a_publication(
     await engine._reconcile_all()
     db.expire_all()
     assert (calls, await _deployments(db)) == (["delete", "delete"], [])
+
+
+async def test_regression_missing_gateway_only_retries_removal(
+    db: AsyncSession, kafka: Kafka, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _lifecycle_api(db)
+    row, _ = await _deployments(db)
+    row.gateway_resource_id = "old-route"
+    gateway = await db.get(GatewayInstance, row.gateway_instance_id)
+    row_id = row.id
+    await db.commit()
+    assert (await _delete(db)).status_code == 200
+    await db.refresh(gateway)
+    gateway.deleted_at = datetime.now(UTC)
+    await db.commit()
+    engine = sync_engine.SyncEngine()
+    engine._semaphore = asyncio.Semaphore(1)
+    await engine._reconcile_one(row_id)
+    await db.refresh(row)
+    assert row.sync_status == DeploymentSyncStatus.DELETING
+    assert row.sync_error == "Gateway instance not found"
+    gateway.deleted_at = None
+    await db.commit()
+    removed = []
+
+    async def remove(resource: str) -> AdapterResult:
+        removed.append(resource)
+        return AdapterResult(success=True)
+
+    async def noop() -> None:
+        pass
+
+    async def create(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(connect=noop, disconnect=noop, delete_api=remove)
+
+    monkeypatch.setattr(sync_engine, "create_adapter_with_credentials", create)
+    await engine._reconcile_one(row_id)
+    assert removed == ["old-route"]
+
+
+@pytest.mark.parametrize("outcome", ["published", "removed", "error", "exception", "newer"])
+async def test_regression_sync_finishing_after_delete(
+    db: AsyncSession, kafka: Kafka, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    await _lifecycle_api(db)
+    row, _ = await _deployments(db)
+    row.sync_status = DeploymentSyncStatus.PENDING
+    row.desired_generation += 1
+    row.gateway_resource_id = None
+    row_id = row.id
+    await db.commit()
+    removed = []
+
+    async def sync(*_args: object) -> AdapterResult:
+        if outcome == "newer":
+            await db.refresh(row)
+            row.desired_generation += 1
+            row.sync_status = DeploymentSyncStatus.PENDING
+            await db.commit()
+        else:
+            assert (await _delete(db)).status_code == 200
+            if outcome == "removed":
+                # A removal ACK may arrive while the adapter is still publishing.
+                await db.delete(await db.get(GatewayDeployment, row_id))
+                await db.commit()
+        if outcome == "exception":
+            raise ConnectionError("lost response")
+        return AdapterResult(success=outcome != "error", resource_id="late-route")
+
+    async def remove(resource: str) -> AdapterResult:
+        removed.append(resource)
+        return AdapterResult(success=len(removed) > 1, error="try again")
+
+    async def noop() -> None:
+        pass
+
+    async def create(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(connect=noop, disconnect=noop, sync_api=sync, delete_api=remove)
+
+    monkeypatch.setattr(sync_engine, "create_adapter_with_credentials", create)
+    engine = sync_engine.SyncEngine()
+    engine._semaphore = asyncio.Semaphore(1)
+    await engine._reconcile_one(row_id)
+    db.expire_all()
+    current = await db.get(GatewayDeployment, row_id)
+    if outcome == "newer":
+        assert (current.sync_status, current.desired_generation, removed) == (DeploymentSyncStatus.PENDING, 3, [])
+        return
+    if outcome == "removed":
+        (current,) = [dep for dep in await _deployments(db) if dep.gateway_resource_id == "late-route"]
+        row_id = current.id
+    assert current.sync_status == DeploymentSyncStatus.DELETING
+    if outcome in ("published", "removed"):
+        assert (current.gateway_resource_id, removed) == ("late-route", ["late-route"])
+        await engine._reconcile_one(row_id)
+        db.expire_all()
+        assert removed == ["late-route", "late-route"]
+        assert await db.get(GatewayDeployment, row_id) is None

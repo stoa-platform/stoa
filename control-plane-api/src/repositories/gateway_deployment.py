@@ -135,9 +135,12 @@ class GatewayDeploymentRepository:
         await self.session.refresh(deployment)
         return deployment
 
-    async def get_by_id(self, deployment_id: UUID) -> GatewayDeployment | None:
+    async def get_by_id(self, deployment_id: UUID, *, for_update: bool = False) -> GatewayDeployment | None:
         """Get deployment by ID."""
-        result = await self.session.execute(select(GatewayDeployment).where(GatewayDeployment.id == deployment_id))
+        query = select(GatewayDeployment).where(GatewayDeployment.id == deployment_id)
+        if for_update:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        result = await self.session.execute(query)
         return result.scalar_one_or_none()
 
     async def get_by_api_and_gateway(self, api_catalog_id: UUID, gateway_instance_id: UUID) -> GatewayDeployment | None:

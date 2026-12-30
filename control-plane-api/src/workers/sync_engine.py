@@ -22,10 +22,11 @@ import yaml
 from kafka import KafkaConsumer
 from kafka.errors import KafkaError
 from prometheus_client import Counter
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..database import _get_session_factory
-from ..models.gateway_deployment import DeploymentSyncStatus, PolicySyncStatus
+from ..models.gateway_deployment import DeploymentSyncStatus, GatewayDeployment, PolicySyncStatus
 from ..models.gateway_instance import GatewayInstanceStatus
 from ..repositories.gateway_deployment import GatewayDeploymentRepository
 from ..repositories.gateway_instance import GatewayInstanceRepository
@@ -55,6 +56,13 @@ DRIFT_REPAIRED_TOTAL = Counter(
 )
 
 CONSUMER_GROUP = "sync-engine"
+
+
+async def _lock_unchanged(session: AsyncSession, deployment: GatewayDeployment) -> bool:
+    """A timeout or drift observation may predate a removal or a newer generation."""
+    expected = deployment.sync_status, deployment.desired_generation
+    await session.refresh(deployment, with_for_update=True)
+    return (deployment.sync_status, deployment.desired_generation) == expected
 
 
 class SyncEngine:
@@ -255,6 +263,8 @@ class SyncEngine:
                     stale_after = timedelta(seconds=timeout_seconds)
                     reference_time = dep.last_sync_attempt or dep.desired_at or dep.created_at
                     if reference_time and now - reference_time > stale_after:
+                        if not await _lock_unchanged(session, dep):
+                            continue
                         dep.sync_status = DeploymentSyncStatus.ERROR
                         dep.sync_error = (
                             f"Gateway did not acknowledge deployment within {timeout_seconds} seconds; "
@@ -294,7 +304,7 @@ class SyncEngine:
             repo = GatewayDeploymentRepository(session)
             gw_repo = GatewayInstanceRepository(session)
 
-            deployment = await repo.get_by_id(deployment_id)
+            deployment = await repo.get_by_id(deployment_id, for_update=True)
             if not deployment:
                 logger.warning("Deployment %s not found, skipping", deployment_id)
                 return
@@ -306,16 +316,17 @@ class SyncEngine:
                     deployment.gateway_instance_id,
                     deployment_id,
                 )
-                deployment.sync_status = DeploymentSyncStatus.ERROR
+                if deployment.sync_status != DeploymentSyncStatus.DELETING:
+                    deployment.sync_status = DeploymentSyncStatus.ERROR
                 deployment.sync_error = "Gateway instance not found"
                 await repo.update(deployment)
                 await session.commit()
                 return
 
             # Generation check (CAB-1950): skip if this generation was already attempted
-            if (
-                deployment.attempted_generation >= deployment.desired_generation
-                and deployment.sync_status != DeploymentSyncStatus.ERROR
+            if deployment.attempted_generation >= deployment.desired_generation and deployment.sync_status not in (
+                DeploymentSyncStatus.ERROR,
+                DeploymentSyncStatus.DELETING,
             ):
                 logger.debug(
                     "Deployment %s: generation %d already attempted (desired=%d), skipping",
@@ -411,7 +422,42 @@ class SyncEngine:
         tenant_id = (deployment.desired_state or {}).get("tenant_id", "")
 
         tracker.start("api_synced")
-        result = await adapter.sync_api(deployment.desired_state, tenant_id)
+        generation = deployment.desired_generation
+        try:
+            result = await adapter.sync_api(deployment.desired_state, tenant_id)
+        except Exception:
+            if await _lock_unchanged(session, deployment):
+                raise
+            return
+
+        # The SYNCING commit released the row. Read through the identity map and
+        # hold the lock until the result (including policy state) is committed.
+        current = await repo.get_by_id(deployment.id, for_update=True)
+        if current is None or current.sync_status == DeploymentSyncStatus.DELETING:
+            if not result.success:
+                return
+            resource_id = result.resource_id or deployment.gateway_resource_id
+            if current is None:
+                # A removal ACK won the race. Give the late route a fresh
+                # tombstone so a failed compensating delete can be retried.
+                current = await repo.create(
+                    GatewayDeployment(
+                        api_catalog_id=deployment.api_catalog_id,
+                        gateway_instance_id=deployment.gateway_instance_id,
+                        desired_state=deployment.desired_state,
+                        desired_at=now,
+                        desired_generation=generation + 1,
+                        sync_status=DeploymentSyncStatus.DELETING,
+                        gateway_resource_id=resource_id,
+                    )
+                )
+            else:
+                current.gateway_resource_id = resource_id
+                await repo.update(current)
+            await self._handle_delete(current, adapter, repo, session)
+            return
+        if current.sync_status != DeploymentSyncStatus.SYNCING or current.desired_generation != generation:
+            return
 
         # Mark this generation as attempted regardless of outcome (CAB-1950)
         deployment.attempted_generation = deployment.desired_generation
@@ -500,7 +546,17 @@ class SyncEngine:
 
     async def _handle_delete(self, deployment, adapter, repo, session) -> None:
         """Handle DELETING deployment — remove API from gateway."""
-        result = await adapter.delete_api(deployment.gateway_resource_id)
+        if not deployment.gateway_resource_id:
+            # A push in flight has yet to supply the ID, or an agent owns removal.
+            return
+        try:
+            result = await adapter.delete_api(deployment.gateway_resource_id)
+        except Exception as exc:
+            deployment.sync_error = str(exc)[:500]
+            deployment.sync_attempts += 1
+            await repo.update(deployment)
+            await session.commit()
+            return
         if result.success:
             await repo.delete(deployment)
             await session.commit()
@@ -577,6 +633,8 @@ class SyncEngine:
                                     (now - dep.last_sync_success).total_seconds(),
                                 )
                                 continue
+                            if not await _lock_unchanged(session, dep):
+                                continue
                             dep.sync_status = DeploymentSyncStatus.DRIFTED
                             dep.sync_error = "API not found on gateway (external deletion)"
                             await repo.update(dep)
@@ -593,6 +651,8 @@ class SyncEngine:
                             desired_hash = (dep.desired_state or {}).get("spec_hash", "")
                             # Detect drift: mismatch OR one side missing hash while the other has it
                             if (gw_hash or desired_hash) and gw_hash != desired_hash:
+                                if not await _lock_unchanged(session, dep):
+                                    continue
                                 dep.sync_status = DeploymentSyncStatus.DRIFTED
                                 dep.sync_error = (
                                     f"Spec hash mismatch: " f"desired={desired_hash[:8]}... actual={gw_hash[:8]}..."

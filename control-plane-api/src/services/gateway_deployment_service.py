@@ -392,8 +392,11 @@ class GatewayDeploymentService:
         only the tombstone tells it to remove the route.
         """
         envoy = await self._envoy_for_retry(deployment)
+        if not envoy:
+            await self.db.refresh(deployment, with_for_update=True)
         if not (
             envoy
+            or deployment.sync_status == DeploymentSyncStatus.SYNCING
             or deployment.gateway_resource_id
             or settings.is_sse_enabled
             or _is_agent_managed_kong(await self.db.get(GatewayInstance, deployment.gateway_instance_id))

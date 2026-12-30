@@ -21,9 +21,12 @@ Endpoints:
 import logging
 from enum import StrEnum
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from opensearchpy import AsyncOpenSearch
 from pydantic import BaseModel, Field
+
+from src.auth.dependencies import User, get_current_user
+from src.auth.rbac import require_role
 
 logger = logging.getLogger("stoa.search")
 
@@ -92,11 +95,11 @@ async def get_opensearch() -> AsyncOpenSearch:
     return await get_opensearch_client()
 
 
-async def get_current_tenant(
-    # In real app, extract from JWT
-) -> str:
-    """Get current tenant ID from request context."""
-    return "default"  # Placeholder
+async def get_current_tenant(user: User = Depends(get_current_user)) -> str:
+    """Return the tenant of the signed-in user, never a shared default."""
+    if not user.tenant_id:
+        raise HTTPException(status_code=403, detail="Tenant context required")
+    return user.tenant_id
 
 
 # =============================================================================
@@ -446,7 +449,7 @@ async def get_tool_facets(
     return await service.get_facets(tenant_id=tenant_id)
 
 
-@router.get("/analytics")
+@router.get("/analytics", dependencies=[Depends(require_role(["cpi-admin", "tenant-admin"]))])
 async def get_search_analytics(
     period: str = Query("7d", description="Time period (1d, 7d, 30d)"),
     client: AsyncOpenSearch = Depends(get_opensearch),

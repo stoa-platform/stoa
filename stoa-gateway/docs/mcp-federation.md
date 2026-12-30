@@ -72,11 +72,15 @@ arguments. This applies to built-in, contract and federated tools. A listing app
   `stoa_cache_*` tools need the `cpi-admin` role. A composed tool needs the checks of all
   its steps to pass.
 
-With quotas enabled, REST `tools/list`, `resources/list` and `resources/read` count toward
-the authenticated user's per-minute, daily and monthly limits. Sub-accounts of the same
-user share those quotas. On `POST /mcp`, only JSON-RPC `tools/call` counts. Its separate
-rate limit applies per federated sub-account. Tool allowlists still apply per sub-account.
-Listing tools writes no call decision record and spends no tool budget.
+Listing tools writes no call decision record and spends no tool budget. With user quotas
+enabled, a listing on the MCP REST routes counts toward the user's quota, like every other
+request on these routes. Sub-accounts of the same user share that quota. On `POST /mcp`,
+`POST /mcp/sse` and `/mcp/ws` only `tools/call` counts, so a listing there is free.
+
+A separate rate limit applies to `tools/call` on every transport, not to listings. It is
+counted per tenant, or per tenant and sub-account for a federated caller. See
+[Rate limits and quotas on MCP tool calls](../README.md#rate-limits-and-quotas-on-mcp-tool-calls).
+
 A listing does not guarantee that a call will succeed:
 
 - Tools that need human approval stay listed.

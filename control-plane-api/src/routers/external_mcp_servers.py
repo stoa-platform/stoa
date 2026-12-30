@@ -621,18 +621,12 @@ async def list_servers_for_gateway(
     db: AsyncSession = Depends(get_db),
     x_gateway_key: str = Header(..., alias="X-Gateway-Key"),
 ):
-    # Service-to-service authentication via X-Gateway-Key
+    """List external MCP servers for a gateway authenticated with X-Gateway-Key."""
     valid_keys = settings.gateway_api_keys_list
     if not valid_keys:
         raise HTTPException(status_code=503, detail="Internal API not configured")
     if not gateway_key_is_valid(x_gateway_key, valid_keys):
         raise HTTPException(status_code=401, detail="Invalid gateway key")
-    """
-    List all enabled external MCP servers with credentials for MCP Gateway.
-
-    This is an internal endpoint called by MCP Gateway.
-    Returns servers with decrypted credentials.
-    """
     repo = ExternalMCPServerRepository(db)
     servers = await repo.list_enabled_with_tools()
 

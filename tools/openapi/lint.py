@@ -143,7 +143,10 @@ def validate(actual, allowed, previous):
 def opened(declared, spec):
     """Return the declared public entries of operations that this earlier contract protects."""
     known = {
-        f"security-defined {m.upper()} {path}" for path, item in spec["paths"].items() for m in METHODS & set(item)
+        f"security-defined {method.upper()} {prefix}{path}"
+        for section, prefix in (("paths", ""), ("webhooks", "webhooks/"))
+        for path, item in spec.get(section, {}).items()
+        for method in METHODS & set(item)
     }
     return {key for key, reason in declared.items() if reason} & known - security_errors(spec)
 

@@ -70,7 +70,7 @@ class TelemetryCollector:
             "timestamp": ts.isoformat(),
             "gateway_type": entry.get("gateway_type", "unknown"),
             "gateway_id": entry.get("gateway_id"),
-            "tenant_id": entry.get("tenant_id") or "platform",
+            "tenant_id": entry.get("tenant_id", "platform"),
             "method": entry.get("method", "UNKNOWN"),
             "path": entry.get("path", "/"),
             "status": int(entry.get("status", 0)),

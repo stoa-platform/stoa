@@ -22,8 +22,8 @@ def _write(**entry) -> tuple[str, dict]:
 def test_regression_cab3324_unusable_tenant_goes_to_the_platform_index(tenant_id) -> None:
     index, document = _write(gateway_type="kong", tenant_id=tenant_id)
     assert index == "stoa-gw-kong-platform-2026.12.30"
-    # Tenants read their own entries by this field, whatever the index.
-    assert document["tenant_id"] == (tenant_id or "platform")
+    # Every tenant may read "platform" entries, so an unknown owner stays unknown.
+    assert document["tenant_id"] == tenant_id
 
 
 @pytest.mark.parametrize("gateway_type", [*HOSTILE, "Kong", "a" * 65])
@@ -33,7 +33,7 @@ def test_regression_cab3324_unusable_gateway_type_is_unknown(gateway_type) -> No
 
 
 @pytest.mark.parametrize("gateway_type", [kind.value for kind in GatewayType])
-@pytest.mark.parametrize("tenant_id", ["acme-2", "acme.eu", "platform", "a" * 128])
+@pytest.mark.parametrize("tenant_id", ["acme-2", "acme.eu", "acme_corp", "platform", "a" * 128])
 def test_regression_cab3324_usable_names_are_kept(gateway_type, tenant_id) -> None:
     index, _ = _write(gateway_type=gateway_type, tenant_id=tenant_id)
     assert index == f"stoa-gw-{gateway_type}-{tenant_id}-2026.12.30"

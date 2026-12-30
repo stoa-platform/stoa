@@ -104,7 +104,7 @@ mod tests {
     async fn control_plane(lookups: u64, delay: u64) -> MockServer {
         let server = MockServer::start().await;
         let accepted = json!({"valid": true, "tenant_id": "demo", "api_id": "orders",
-            "oauth_client_id": "caller", "subscription_id": "sub", "expires_at": null});
+            "oauth_client_id": "caller", "security_profile": "oauth2_public", "subscription_id": "sub", "expires_at": null});
         let accepted = ResponseTemplate::new(200).set_body_json(accepted);
         let validation = || Mock::given(path_regex("validate-(subscription|key)$"));
         validation()

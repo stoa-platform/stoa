@@ -9,8 +9,8 @@
 //! - `api_key`: API key validated upstream (pass-through here)
 //! - `oauth2_public`: JWT only (default, no extra requirements)
 //! - `oauth2_confidential`: JWT only (server-side client, no extra requirements)
-//! - `fapi_baseline`: JWT + DPoP proof header required
-//! - `fapi_advanced`: JWT + DPoP proof header + mTLS client certificate required
+//! - `fapi_baseline`: JWT with verified DPoP binding
+//! - `fapi_advanced`: JWT with verified DPoP and trusted mTLS bindings
 
 use axum::{
     body::Body,
@@ -22,7 +22,7 @@ use axum::{
 use serde::Serialize;
 use tracing::{debug, instrument, warn};
 
-use crate::auth::mtls::ClientCertInfo;
+use crate::auth::sender_constraint::VerifiedBindings;
 use crate::auth::subscription::SubscriptionInfo;
 use crate::metrics;
 
@@ -42,7 +42,7 @@ impl ProfileEnforcementError {
         Self {
             error: "PROFILE_DPOP_REQUIRED".to_string(),
             detail: format!(
-                "Security profile '{}' requires DPoP proof (RFC 9449). Include a DPoP header.",
+                "Security profile '{}' requires a token-bound DPoP proof (RFC 9449).",
                 profile
             ),
             security_profile: profile.to_string(),
@@ -53,7 +53,7 @@ impl ProfileEnforcementError {
         Self {
             error: "PROFILE_MTLS_REQUIRED".to_string(),
             detail: format!(
-                "Security profile '{}' requires mTLS client certificate (RFC 8705).",
+                "Security profile '{}' requires a verified, token-bound mTLS client certificate (RFC 8705).",
                 profile
             ),
             security_profile: profile.to_string(),
@@ -81,42 +81,37 @@ pub async fn profile_enforcement_middleware(
     next: Next,
 ) -> Result<Response, ProfileEnforcementError> {
     if let Some(info) = request.extensions().get::<SubscriptionInfo>() {
-        enforce_profile(&request, info)?;
+        let bindings = request
+            .extensions()
+            .get::<VerifiedBindings>()
+            .copied()
+            .unwrap_or_default();
+        enforce_profile(bindings, info)?;
     }
     Ok(next.run(request).await)
 }
 
-/// Check a request against the security profile of the subscribed application:
-/// - `fapi_baseline`: DPoP header must be present
-/// - `fapi_advanced`: DPoP header + mTLS client certificate must be present
-///
-/// `api_key`, `oauth2_public`, and `oauth2_confidential` have no extra requirements
-/// beyond what the JWT validation already checks.
-///
-/// This only checks presence. `SenderVerifier` verifies the proof and the certificate,
-/// and only when the token is bound to them (`cnf.jkt`, `cnf.x5t#S256`).
+/// Require the bindings actually verified for this request and access token.
 pub(crate) fn enforce_profile(
-    request: &Request<Body>,
+    bindings: VerifiedBindings,
     info: &SubscriptionInfo,
 ) -> Result<(), ProfileEnforcementError> {
     let profile = info.security_profile.as_str();
-
     match profile {
-        "api_key" | "oauth2_public" | "oauth2_confidential" | "" => {}
-        "fapi_baseline" => enforce_dpop(request, profile)?,
+        "api_key" | "oauth2_public" | "oauth2_confidential" => {}
+        "fapi_baseline" => enforce_dpop(bindings, profile)?,
         "fapi_advanced" => {
-            enforce_dpop(request, profile)?;
-            enforce_mtls(request, profile)?;
+            enforce_dpop(bindings, profile)?;
+            enforce_mtls(bindings, profile)?;
         }
-        unknown => {
-            // Unknown profile — log but allow (fail-open for forward compatibility)
-            warn!(
-                security_profile = "unknown",
-                api_id = %info.api_id,
-                "profile_enforcement: unknown security profile, allowing request"
-            );
-            metrics::record_profile_enforcement("unknown_profile", unknown);
-            return Ok(());
+        _ => {
+            warn!(api_id = %info.api_id, "profile_enforcement: invalid security profile");
+            metrics::record_profile_enforcement("unknown_profile", "unknown");
+            return Err(ProfileEnforcementError {
+                error: "PROFILE_INVALID".into(),
+                detail: "Invalid subscription security profile".into(),
+                security_profile: "unknown".into(),
+            });
         }
     }
     debug!(
@@ -128,12 +123,11 @@ pub(crate) fn enforce_profile(
     Ok(())
 }
 
-/// Check that DPoP header is present.
-fn enforce_dpop(request: &Request<Body>, profile: &str) -> Result<(), ProfileEnforcementError> {
-    if request.headers().get("DPoP").is_none() {
+fn enforce_dpop(bindings: VerifiedBindings, profile: &str) -> Result<(), ProfileEnforcementError> {
+    if !bindings.dpop() {
         warn!(
             security_profile = profile,
-            "profile_enforcement: DPoP proof required but missing"
+            "profile_enforcement: verified DPoP binding required"
         );
         metrics::record_profile_enforcement("dpop_missing", profile);
         return Err(ProfileEnforcementError::dpop_required(profile));
@@ -141,12 +135,11 @@ fn enforce_dpop(request: &Request<Body>, profile: &str) -> Result<(), ProfileEnf
     Ok(())
 }
 
-/// Check that mTLS client certificate info is present in extensions.
-fn enforce_mtls(request: &Request<Body>, profile: &str) -> Result<(), ProfileEnforcementError> {
-    if request.extensions().get::<ClientCertInfo>().is_none() {
+fn enforce_mtls(bindings: VerifiedBindings, profile: &str) -> Result<(), ProfileEnforcementError> {
+    if !bindings.trusted_mtls() {
         warn!(
             security_profile = profile,
-            "profile_enforcement: mTLS client certificate required but missing"
+            "profile_enforcement: verified mTLS binding required"
         );
         metrics::record_profile_enforcement("mtls_missing", profile);
         return Err(ProfileEnforcementError::mtls_required(profile));
@@ -256,17 +249,35 @@ mod tests {
         let user = AuthenticatedUser::from_token(validated);
         assert!(!format!("{user:?}").contains("fake-private"));
 
-        for (proof, status, message) in [
+        use crate::auth::local_agent_token::tests::TestDpopKey;
+        use crate::auth::sender_constraint::sender_constraint_middleware;
+        let key = TestDpopKey::generate();
+        for (bound, status, message) in [
             (true, 200, "fapi_baseline requirements met"),
-            (false, 403, "DPoP proof required but missing"),
+            (false, 403, "verified DPoP binding required"),
         ] {
-            let mut req = Request::get("/api/v1/data")
-                .extension(user.clone())
-                .extension(make_sub_info("fapi_baseline"));
-            if proof {
-                req = req.header("DPoP", "fake-private test proof");
+            let mut caller = user.clone();
+            if bound {
+                caller.claims.cnf = Some(crate::auth::claims::CnfClaim {
+                    jkt: Some(key.jkt.clone()),
+                    x5t_s256: None,
+                });
             }
-            let work = build_app().oneshot(req.body(Body::empty()).unwrap());
+            let proof = key.sign_proof(
+                "GET",
+                "https://gw.example/api/v1/data",
+                "id",
+                Some(&caller.raw_token),
+            );
+            let req = Request::get("/api/v1/data")
+                .extension(caller)
+                .extension(make_sub_info("fapi_baseline"))
+                .header("host", "gw.example")
+                .header("DPoP", proof);
+            let app = build_app().layer(axum::middleware::from_fn(|request, next| {
+                sender_constraint_middleware(Default::default(), Default::default(), request, next)
+            }));
+            let work = app.oneshot(req.body(Body::empty()).unwrap());
             let (result, logs) = capture_logs(work).await;
             assert_eq!(result.unwrap().status(), status);
             assert!(logs.contains(message));
@@ -358,7 +369,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_fapi_baseline_passes_with_dpop() {
+    async fn test_fapi_baseline_rejects_with_unverified_dpop() {
         let app = build_app();
         let mut request = Request::builder()
             .uri("/api/v1/data")
@@ -371,7 +382,7 @@ mod tests {
         request.extensions_mut().insert(make_user());
 
         let response = app.oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
     // ─── fapi_advanced: DPoP + mTLS required ─────────────────────────────
@@ -411,7 +422,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_fapi_advanced_passes_with_dpop_and_mtls() {
+    async fn test_fapi_advanced_rejects_with_unverified_dpop_and_mtls() {
         let app = build_app();
         let mut request = Request::builder()
             .uri("/api/v1/data")
@@ -425,13 +436,13 @@ mod tests {
         request.extensions_mut().insert(make_cert_info());
 
         let response = app.oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
-    // ─── Unknown profile → fail-open ─────────────────────────────────────
+    // ─── Unknown profile → deny ─────────────────────────────────────
 
     #[tokio::test]
-    async fn test_unknown_profile_passes() {
+    async fn test_unknown_profile_rejects() {
         let app = build_app();
         let mut request = Request::builder()
             .uri("/api/v1/data")
@@ -443,13 +454,13 @@ mod tests {
         request.extensions_mut().insert(make_user());
 
         let response = app.oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
-    // ─── Empty profile → treated as oauth2_public ────────────────────────
+    // ─── Empty profile → deny ────────────────────────
 
     #[tokio::test]
-    async fn test_empty_profile_passes() {
+    async fn test_empty_profile_rejects() {
         let app = build_app();
         let mut request = Request::builder()
             .uri("/api/v1/data")
@@ -459,7 +470,7 @@ mod tests {
         request.extensions_mut().insert(make_user());
 
         let response = app.oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
     // ─── Error response format ───────────────────────────────────────────

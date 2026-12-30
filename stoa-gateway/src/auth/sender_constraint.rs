@@ -25,7 +25,7 @@ use super::dpop::DpopValidator;
 use super::jwt::ExtractedToken;
 use crate::auth::claims::{Claims, CnfClaim};
 use crate::auth::middleware::AuthenticatedUser;
-use crate::auth::mtls::ClientCertInfo;
+use crate::auth::mtls::{ClientCertInfo, TrustedClientCert};
 use crate::config::SenderConstraintConfig;
 use crate::metrics;
 
@@ -118,6 +118,23 @@ impl IntoResponse for SenderConstraintError {
 // Middleware
 // =============================================================================
 
+/// Evidence from a single sender check. Rechecking DPoP would consume the proof twice.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct VerifiedBindings {
+    dpop: bool,
+    trusted_mtls: bool,
+}
+
+impl VerifiedBindings {
+    pub(crate) fn dpop(self) -> bool {
+        self.dpop
+    }
+
+    pub(crate) fn trusted_mtls(self) -> bool {
+        self.trusted_mtls
+    }
+}
+
 /// Shared by all entry points using the same JWT validator, including Envoy.
 /// Clones retain the same bounded replay table.
 #[derive(Clone)]
@@ -152,7 +169,7 @@ impl SenderVerifier {
         request: &Request<Body>,
         claims: &Claims,
         extracted: ExtractedToken<'_>,
-    ) -> Result<(), SenderConstraintError> {
+    ) -> Result<VerifiedBindings, SenderConstraintError> {
         self.check_scheme(extracted, claims)?;
         self.check(
             request,
@@ -168,7 +185,7 @@ impl SenderVerifier {
         claims: &Claims,
         token: &str,
         policy: &SenderConstraintConfig,
-    ) -> Result<(), SenderConstraintError> {
+    ) -> Result<VerifiedBindings, SenderConstraintError> {
         let cnf = claims.cnf.as_ref();
         let tenant = if policy.enabled {
             super::tenant::require_tenant(claims).map_err(|_| SenderConstraintError {
@@ -180,6 +197,14 @@ impl SenderVerifier {
         };
         if let Some(err) = check_mtls_binding(cnf, policy, request, tenant) {
             return Err(err);
+        }
+        let mut bindings = VerifiedBindings::default();
+        if cnf.is_some_and(|c| c.x5t_s256.is_some()) {
+            bindings.trusted_mtls = request
+                .extensions()
+                .get::<TrustedClientCert>()
+                .zip(request.extensions().get::<ClientCertInfo>())
+                .is_some_and(|(trusted, cert)| trusted.matches(cert));
         }
         if let Some(cnf) = cnf.filter(|c| c.jkt.is_some()) {
             let mut proofs = request.headers().get_all("dpop").iter();
@@ -226,6 +251,7 @@ impl SenderVerifier {
                     Some(cnf),
                 )
                 .map_err(|_| invalid())?;
+            bindings.dpop = true;
             metrics::record_sender_constraint_check("pass", "dpop", tenant);
         } else if policy.dpop_required {
             metrics::record_sender_constraint_check("dpop_required_no_jkt", "dpop", tenant);
@@ -234,7 +260,7 @@ impl SenderVerifier {
         if cnf.is_some() {
             metrics::record_sender_constraint_check("pass", "combined", tenant);
         }
-        Ok(())
+        Ok(bindings)
     }
 }
 
@@ -289,8 +315,9 @@ pub async fn sender_constraint_middleware(
     if let Some(mut guard) = tracker.and_then(|t| t.lock().ok()) {
         guard.end_stage();
     }
-    result?;
+    let bindings = result?;
     let sender = VerifiedSender(user.clone());
+    request.extensions_mut().insert(bindings);
     request.extensions_mut().insert(sender);
     Ok(next.run(request).await)
 }

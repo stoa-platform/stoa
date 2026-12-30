@@ -1360,7 +1360,7 @@ async fn require_published_route_jwt(
         }
     };
 
-    validator
+    let bindings = validator
         .sender
         .verify(request, &claims, extracted)
         .map_err(|err| Box::new(err.into_response()))?;
@@ -1399,7 +1399,7 @@ async fn require_published_route_jwt(
             return Err(denied());
         }
         // The profile middleware runs before this lookup, so it cannot see the profile.
-        crate::auth::profile_enforcement::enforce_profile(request, &info)
+        crate::auth::profile_enforcement::enforce_profile(bindings, &info)
             .map_err(|error| Box::new(error.into_response()))?;
     }
 
@@ -2588,7 +2588,7 @@ mod tests {
                 .and(body_json(body))
                 .respond_with(ResponseTemplate::new(status).set_body_json(json!({
                     "valid": status == 200, "api_id":api, "tenant_id":tenant, "subscription_id":"sub",
-                    "oauth_client_id":"portal", "expires_at":null
+                    "oauth_client_id":"portal", "expires_at":null, "security_profile":"oauth2_public"
                 })))
                 .expect(1)
                 .mount(&cp).await;
@@ -2667,17 +2667,48 @@ mod tests {
             check(true, 403, "", "", StatusCode::FORBIDDEN).await;
         }
 
-        /// Call a published route as a client of an application with `profile`.
-        /// Returns the status, the error code and the number of backend calls.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Proof {
+            Missing,
+            Unbound,
+            Bound,
+            WrongKey,
+            WrongToken,
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Cert {
+            Missing,
+            Unbound,
+            Bound,
+            Mismatch,
+            Expired,
+            NotYetValid,
+            NoTrustedProxy,
+        }
+
+        /// Exercise certificate extraction, sender verification and the published route.
         async fn call_with_profile(
-            profile: &str,
-            proof: bool,
-            cert: bool,
+            profile: impl Into<serde_json::Value>,
+            proof: Proof,
+            cert: Cert,
         ) -> (StatusCode, String, usize) {
             use crate::auth::local_agent_token::tests::TestDpopKey;
+            use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+            use tower::ServiceExt;
             let (validator, issuer, cp) = validator_against_test_key().await;
             let backend = ping_backend().await;
+            // The profile must enforce binding even with optional global policy.
+            let mut mtls = crate::config::MtlsConfig {
+                enabled: true,
+                require_binding: false,
+                ..Default::default()
+            };
+            if cert != Cert::NoTrustedProxy {
+                mtls.trusted_proxies.push("192.0.2.0/24".into());
+            }
             let mut state = AppState::new(crate::config::Config {
+                mtls,
                 control_plane_url: Some(cp.uri()),
                 standalone: false,
                 poc_outbound_allowed_origins: vec![backend.uri()],
@@ -2692,38 +2723,59 @@ mod tests {
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                     "valid": true, "api_id": CATALOG_ID, "tenant_id": "demo",
                     "subscription_id": "sub", "oauth_client_id": "portal",
-                    "expires_at": null, "security_profile": profile
+                    "expires_at": null, "security_profile": profile.into()
                 })))
-                .expect(1)
+                .expect(u64::from(
+                    !matches!(proof, Proof::WrongKey | Proof::WrongToken)
+                        && !matches!(cert, Cert::Mismatch | Cert::Expired),
+                ))
                 .mount(&cp)
                 .await;
 
             let uri = "/apis/demo/live-api/ping";
             let mut claims = json!({"tenant_id":"demo","azp":"portal"});
             let key = TestDpopKey::generate();
-            if proof {
-                claims["cnf"] = json!({"jkt": key.jkt});
+            match proof {
+                Proof::WrongKey => claims["cnf"]["jkt"] = json!(TestDpopKey::generate().jkt),
+                Proof::Bound | Proof::WrongToken => claims["cnf"]["jkt"] = json!(key.jkt),
+                _ => {}
+            }
+            if !matches!(cert, Cert::Missing | Cert::Unbound) {
+                claims["cnf"]["x5t#S256"] = json!(URL_SAFE_NO_PAD.encode([0x11; 32]));
             }
             let token = mint_tenant_payload(&issuer, claims);
             let mut request = Request::builder()
                 .uri(uri)
                 .header("host", "gw.example")
                 .header("authorization", format!("Bearer {token}"));
-            if proof {
+            if proof != Proof::Missing {
                 let htu = format!("https://gw.example{uri}");
-                request = request.header("DPoP", key.sign_proof("GET", &htu, "id", Some(&token)));
+                let access = if proof == Proof::WrongToken {
+                    "different"
+                } else {
+                    &token
+                };
+                request = request.header("DPoP", key.sign_proof("GET", &htu, "id", Some(access)));
             }
-            if cert {
-                request = request.extension(crate::auth::mtls::ClientCertInfo {
-                    fingerprint: "11".repeat(32),
-                    subject_dn: "CN=test".into(),
-                    issuer_dn: "CN=ca".into(),
-                    serial: "01".into(),
-                    not_before: None,
-                    not_after: None,
-                });
+            if cert != Cert::Missing {
+                let byte = if cert == Cert::Mismatch { "22" } else { "11" };
+                request = request
+                    .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                        [192, 0, 2, 1],
+                        443,
+                    ))))
+                    .header("X-SSL-Client-Verify", "SUCCESS")
+                    .header("X-SSL-Client-Fingerprint", byte.repeat(32));
+                if cert == Cert::Expired {
+                    request = request.header("X-SSL-Client-NotAfter", "2020-01-01T00:00:00Z");
+                } else if cert == Cert::NotYetValid {
+                    request = request.header("X-SSL-Client-NotBefore", "2100-01-01T00:00:00Z");
+                }
             }
-            let response = dynamic_proxy(State(state), request.body(Body::empty()).unwrap()).await;
+            let response = crate::build_router(state)
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
             let status = response.status();
             let body = axum::body::to_bytes(response.into_body(), 4096)
                 .await
@@ -2738,26 +2790,74 @@ mod tests {
 
         #[tokio::test]
         async fn regression_fapi_profile_is_enforced_on_published_routes() {
-            for (profile, proof, cert, error) in [
-                ("fapi_baseline", false, false, "PROFILE_DPOP_REQUIRED"),
-                ("fapi_advanced", false, true, "PROFILE_DPOP_REQUIRED"),
-                ("fapi_advanced", true, false, "PROFILE_MTLS_REQUIRED"),
+            for profile in ["fapi_baseline", "fapi_advanced"] {
+                let cert = if profile == "fapi_advanced" {
+                    Cert::Bound
+                } else {
+                    Cert::Missing
+                };
+                for proof in [Proof::Missing, Proof::Unbound] {
+                    assert_eq!(
+                        call_with_profile(profile, proof, cert).await,
+                        (StatusCode::FORBIDDEN, "PROFILE_DPOP_REQUIRED".into(), 0),
+                        "{profile} {proof:?}"
+                    );
+                }
+                for proof in [Proof::WrongKey, Proof::WrongToken] {
+                    assert_eq!(
+                        call_with_profile(profile, proof, cert).await,
+                        (
+                            StatusCode::UNAUTHORIZED,
+                            "SENDER_CONSTRAINT_DPOP_INVALID".into(),
+                            0
+                        ),
+                        "{profile} {proof:?}"
+                    );
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn fapi_advanced_requires_a_trusted_bound_certificate() {
+            for (cert, status, error) in [
+                (Cert::Missing, 403, "PROFILE_MTLS_REQUIRED"),
+                (Cert::Unbound, 403, "PROFILE_MTLS_REQUIRED"),
+                (Cert::NoTrustedProxy, 403, "PROFILE_MTLS_REQUIRED"),
+                (Cert::NotYetValid, 403, "PROFILE_MTLS_REQUIRED"),
+                (Cert::Mismatch, 401, "SENDER_CONSTRAINT_MTLS_MISMATCH"),
+                (Cert::Expired, 403, "MTLS_CERT_EXPIRED"),
             ] {
                 assert_eq!(
-                    call_with_profile(profile, proof, cert).await,
-                    (StatusCode::FORBIDDEN, error.to_string(), 0),
-                    "{profile} proof={proof} cert={cert}"
+                    call_with_profile("fapi_advanced", Proof::Bound, cert).await,
+                    (StatusCode::from_u16(status).unwrap(), error.into(), 0),
+                    "{cert:?}"
                 );
+            }
+        }
+
+        #[tokio::test]
+        async fn invalid_security_profiles_never_reach_the_backend() {
+            for profile in [
+                json!("future_profile"),
+                json!(""),
+                json!(" "),
+                json!("FAPI_BASELINE"),
+                json!(null),
+                json!(42),
+            ] {
+                let (status, _, calls) =
+                    call_with_profile(profile.clone(), Proof::Missing, Cert::Missing).await;
+                assert_eq!((status, calls), (StatusCode::FORBIDDEN, 0), "{profile}");
             }
         }
 
         #[tokio::test]
         async fn security_profile_requirements_met_are_served() {
             for (profile, proof, cert) in [
-                ("oauth2_public", false, false),
-                ("oauth2_confidential", false, false),
-                ("fapi_baseline", true, false),
-                ("fapi_advanced", true, true),
+                ("oauth2_public", Proof::Missing, Cert::Missing),
+                ("oauth2_confidential", Proof::Missing, Cert::Missing),
+                ("fapi_baseline", Proof::Bound, Cert::Missing),
+                ("fapi_advanced", Proof::Bound, Cert::Bound),
             ] {
                 let (status, _, calls) = call_with_profile(profile, proof, cert).await;
                 assert_eq!((status, calls), (StatusCode::OK, 1), "{profile}");

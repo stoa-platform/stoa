@@ -27,7 +27,7 @@ pub struct SubscriptionInfo {
     pub rate_limit: Option<u32>,
     /// Security profile for auth chain selection (CAB-1744).
     /// Values: "api_key", "oauth2_public", "oauth2_confidential",
-    /// "fapi_baseline", "fapi_advanced". Defaults to "oauth2_public".
+    /// "fapi_baseline", "fapi_advanced". Missing or non-string values are invalid.
     pub security_profile: String,
 }
 
@@ -190,11 +190,12 @@ impl SubscriptionValidator {
                     .get("rate_limit")
                     .and_then(|v| v.as_u64())
                     .map(|v| v as u32),
-                security_profile: cp_resp
-                    .get("security_profile")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("oauth2_public")
-                    .to_string(),
+                security_profile: cp_resp["security_profile"]
+                    .as_str()
+                    .ok_or_else(|| {
+                        SubscriptionError::ParseError("invalid security_profile".into())
+                    })?
+                    .to_owned(),
             };
             Cached::from_response(info, &cp_resp, asked_at, self.cache_ttl)
                 .map_err(|reason| SubscriptionError::ParseError(reason.into()))
@@ -271,7 +272,7 @@ mod tests {
         assert!(DEFAULT_SUBSCRIPTION_CACHE_TTL <= Duration::from_secs(10));
         let server = MockServer::start().await;
         let accepted = json!({"valid": true, "tenant_id": "demo", "api_id": "orders",
-            "oauth_client_id": "caller", "subscription_id": "sub", "expires_at": null});
+            "oauth_client_id": "caller", "security_profile": "oauth2_public", "subscription_id": "sub", "expires_at": null});
         for body in [accepted, json!({"valid": false})] {
             Mock::given(path_regex("validate-(subscription|key)$"))
                 .respond_with(
@@ -315,7 +316,8 @@ mod tests {
         for fields in [
             json!({}),
             json!({"oauth_client_id": "different"}),
-            json!({"oauth_client_id": "caller", "expires_at": "2020-01-01T00:00:00Z"}),
+            json!({"oauth_client_id": "caller", "expires_at": "2020-01-01T00:00:00Z", "security_profile": "oauth2_public"}),
+            json!({"oauth_client_id": "caller", "expires_at": null}),
         ] {
             let server = MockServer::start().await;
             let mut body = json!({"valid": true, "tenant_id": "demo", "api_id": "orders"});
@@ -506,21 +508,6 @@ mod tests {
         assert!(result.is_ok());
         let info = result.expect("should be valid");
         assert_eq!(info.security_profile, "fapi_advanced");
-    }
-
-    #[test]
-    fn test_security_profile_default() {
-        // When security_profile is missing from CP API response, it defaults to "oauth2_public"
-        let info = SubscriptionInfo {
-            valid: true,
-            subscription_id: "sub-1".into(),
-            tenant_id: "acme".into(),
-            api_id: "api-1".into(),
-            oauth_client_id: "kc-1".into(),
-            rate_limit: None,
-            security_profile: "oauth2_public".into(),
-        };
-        assert_eq!(info.security_profile, "oauth2_public");
     }
 
     #[test]

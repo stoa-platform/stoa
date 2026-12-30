@@ -30,6 +30,16 @@ use crate::metrics;
 // Client Certificate Info (request extension)
 // =============================================================================
 
+/// Only an explicitly trusted TLS terminator can attest a certificate for FAPI.
+#[derive(Clone)]
+pub(super) struct TrustedClientCert(String);
+
+impl TrustedClientCert {
+    pub(super) fn matches(&self, cert: &ClientCertInfo) -> bool {
+        self.0 == cert.fingerprint
+    }
+}
+
 /// Certificate metadata extracted from X-SSL-* headers.
 ///
 /// Stored in request extensions by Stage 1 (extraction middleware).
@@ -386,7 +396,7 @@ pub async fn mtls_extraction_middleware(
     }
 
     // Only the immediate socket peer can attest to a verified client certificate.
-    if !config.trusted_proxies.is_empty() && verify.is_some() {
+    let trusted_peer = if !config.trusted_proxies.is_empty() && verify.is_some() {
         let trusted = request
             .extensions()
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
@@ -396,7 +406,10 @@ pub async fn mtls_extraction_middleware(
             metrics::record_mtls_validation("denied", "unknown");
             return Err(MtlsError::untrusted_proxy());
         }
-    }
+        true
+    } else {
+        false
+    };
 
     match verify.and_then(|v| v.to_str().ok()) {
         None => {
@@ -513,6 +526,20 @@ pub async fn mtls_extraction_middleware(
         not_before,
         not_after,
     };
+
+    // FAPI requires an explicit trust decision. Reject inconsistent validity
+    // dates if supplied by the terminator, even when it reports SUCCESS.
+    let now = Utc::now();
+    if trusted_peer
+        && (!request.headers().contains_key(&config.header_not_before)
+            || not_before.is_some_and(|start| start <= now))
+        && (!request.headers().contains_key(&config.header_not_after)
+            || not_after.is_some_and(|end| now < end))
+    {
+        request
+            .extensions_mut()
+            .insert(TrustedClientCert(cert_info.fingerprint.clone()));
+    }
 
     // Store in request extensions for Stage 3 and handlers
     request.extensions_mut().insert(cert_info);

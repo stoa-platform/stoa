@@ -154,7 +154,7 @@ class ExternalMCPServerCreate(_ConnectorInput):
                 "base_url": "https://mcp.linear.app/sse",
                 "transport": "sse",
                 "auth_type": "bearer_token",
-                "credentials": {"bearer_token": "lin_api_xxx"},
+                "credentials": {"bearer_token": "lin_api_EXAMPLE_ONLY"},
                 "tool_prefix": "linear",
                 "environment": "dev",
             }
@@ -277,7 +277,7 @@ class TenantMCPServerCreate(_ConnectorInput):
                 "base_url": "https://mcp.linear.app/sse",
                 "transport": "sse",
                 "auth_type": "bearer_token",
-                "credentials": {"bearer_token": "lin_api_xxx"},
+                "credentials": {"bearer_token": "lin_api_EXAMPLE_ONLY"},
                 "tool_prefix": "linear",
                 "environment": "dev",
             }

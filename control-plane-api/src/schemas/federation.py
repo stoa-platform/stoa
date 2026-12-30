@@ -152,8 +152,8 @@ class SubAccountCreatedResponse(BaseModel):
             "example": {
                 "id": "550e8400-e29b-41d4-a716-446655440000",
                 "name": "agent-alpha",
-                "api_key": "stoa_fed_a1b2_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                "api_key_prefix": "stoa_fed_a1b2",
+                "api_key": "stoa_fed_EXAMPLE_ONLY",
+                "api_key_prefix": "stoa_fed_",
             }
         }
     )

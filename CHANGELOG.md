@@ -44,6 +44,7 @@ changes are covered by the version sections below and by the per-component
 - Accessibility improvements across the Console and the Developer Portal, including form labels bound to their controls (#2870, #2895).
 
 ### Fixed
+- The control plane API keeps answering other requests while Vault does not answer. Each call to Vault used to block the whole process until its timeout, 3 seconds by default, and calls for several gateways added up.
 - The gateway keeps trying to reach the upstream MCP server of a `ToolSet`, with a delay growing from 1 to 60 seconds. An upstream that was down when the gateway started used to leave the `ToolSet` without tools until it was edited. Up to 16 `ToolSet` resources connect at the same time, so a slow upstream no longer holds up all the others.
 - The gateway no longer connects to the upstream of a `ToolSet` without the credential configured in `upstream.auth`. It used to connect anonymously when it could not read the Secret; it now registers no tool and tries again. Before upgrading, allow the gateway to `get` each referenced Secret, which the chart does not do: see [ToolSet credentials](charts/stoa-platform/README.md#toolset-credentials).
 - The gateway warns at startup that `STOA_FEDERATION_UPSTREAMS` is not applied, and `GET /admin/federation/upstreams` returns `"applied": false`. No tool was ever registered from this setting: use `ToolSet` resources.

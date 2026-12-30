@@ -1,25 +1,15 @@
-# =============================================================================
-# API Contract Drift Detection
-# =============================================================================
-# Verifies shared/api-types/generated.ts matches control-plane-api/openapi-snapshot.json
-# Fails if types are out of sync (regenerate: cd shared && npm run generate:api-types)
-# =============================================================================
-
 name: API Contract Check
 
 on:
   pull_request:
-    branches:
-      - main
     paths:
-      - 'control-plane-api/openapi-snapshot.json'
+      - 'control-plane-api/**'
+      - 'apis/control-plane-api/openapi.json'
       - 'shared/api-types/**'
-      - 'shared/package.json'
+      - 'shared/package*.json'
+      - 'redocly.yaml'
+      - 'tools/openapi/**'
       - '.github/workflows/api-contract-check.yml'
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -28,28 +18,50 @@ jobs:
   check-drift:
     name: API Type Drift
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: '20'
-      - name: Install shared deps (lockfile-enforced)
-        working-directory: shared
-        run: npm ci
-      - name: Generate types from current spec
-        working-directory: shared
-        run: npx openapi-typescript ../control-plane-api/openapi-snapshot.json -o /tmp/generated-check.ts
-      - name: Check for drift
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install verified tools
         run: |
-          if ! diff -q shared/api-types/generated.ts /tmp/generated-check.ts > /dev/null 2>&1; then
-            echo "::error::API types are out of sync with openapi-snapshot.json"
-            echo ""
-            echo "The generated types in shared/api-types/generated.ts do not match"
-            echo "the current OpenAPI spec in control-plane-api/openapi-snapshot.json."
-            echo ""
-            echo "To fix: cd shared && npm run generate:api-types && git add api-types/"
-            echo ""
-            diff shared/api-types/generated.ts /tmp/generated-check.ts | head -50
-            exit 1
-          fi
-          echo "API types are in sync."
+          npm ci --prefix tools/openapi --ignore-scripts --no-audit --no-fund
+          npm ci --prefix shared --ignore-scripts --no-audit --no-fund
+          bash tools/openapi/install-oasdiff.sh "$RUNNER_TEMP"
+      - name: Check governance and breaking changes
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          export PATH="$RUNNER_TEMP:$PATH"
+          python3 tools/openapi/lint.py "$HEAD_SHA"
+          python3 -m tools.openapi.breaking "$HEAD_SHA"
+          python3 -m unittest discover -s tools/openapi/tests
+      - name: Verify generated types
+        working-directory: shared
+        run: node_modules/.bin/openapi-typescript ../control-plane-api/openapi-snapshot.json -o api-types/generated.ts --check
+
+  snapshot:
+    name: OpenAPI regeneration
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.11'
+      - name: Regenerate both contracts from code
+        working-directory: control-plane-api
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes -r requirements-lock.txt
+          git ls-files --error-unmatch openapi-snapshot.json ../apis/control-plane-api/openapi.json
+          python -I generate_openapi.py
+          git diff --exit-code -- openapi-snapshot.json ../apis/control-plane-api/openapi.json

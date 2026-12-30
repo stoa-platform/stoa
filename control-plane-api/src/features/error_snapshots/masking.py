@@ -7,8 +7,38 @@ Tracks masked fields for audit purposes.
 import copy
 import re
 from typing import Any
+from urllib.parse import unquote_plus
 
 from pydantic import BaseModel, Field
+
+# A name is secret when one of its words ends like this: clientSecret, X-Operator-Key,
+# storage_secret_key, apikey, X-Hub-Signature-256. A list of exact names always misses one.
+_SECRET_ENDINGS = (
+    *("authorization", "cookie", "credential", "credentials", "key", "keys", "passphrase", "passwd"),
+    *("password", "passwords", "secret", "secrets", "signature", "token", "tokens"),
+)
+# Unless its last word only describes the secret: token_url, api_key_prefix, credential_ref.
+_DESCRIPTIVE_WORDS = frozenset(
+    ["algorithm", "at", "count", "endpoint", "id", "length", "name", "prefix", "ref", "size", "type", "uri", "url"]
+)
+_WORD_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[^A-Za-z0-9]+")
+MAX_MASKED_PATHS = 200
+_COUNTER = re.compile(r"^total_\w*s$|(?:^|_)cost_per_")
+_NUMBER = re.compile(r"-?\d{1,15}(?:\.\d{1,15})?(?:[eE][+-]?\d{1,2})?")
+_FORM = re.compile(r"[^\s=&]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*")
+# Names in other raw text: a multipart part, or JSON that does not parse.
+_RAW_NAME = re.compile(r"""name\s*=\s*["']([^"']+)["']|(?<![\w.\[\]-])([\w.\[\]-]++)(?:=|\\?["']\s*:)""")
+
+
+def _secret_words(name: str) -> list[str]:
+    """Return the words of a field, parameter or header name that designate a secret."""
+    words = [word.lower().rstrip("0123456789") for word in _WORD_BOUNDARY.split(name)]
+    words = [word for word in words if word]
+    if not words or words[-1] in _DESCRIPTIVE_WORDS or words[-2:] == ["idempotency", "key"]:
+        return []
+    if words[-2:] == ["header", "value"]:
+        return words[-1:]
+    return [word for word in words if word.endswith(_SECRET_ENDINGS)]
 
 
 class MaskingConfig(BaseModel):
@@ -26,6 +56,7 @@ class MaskingConfig(BaseModel):
             "proxy-authorization",
             "x-amz-security-token",
             "x-forwarded-authorization",
+            "dpop",
         ]
     )
 
@@ -63,7 +94,7 @@ class MaskingConfig(BaseModel):
     patterns: list[str] = Field(
         default=[
             # Email addresses
-            r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b",
+            r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]++@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b",
             # Credit card numbers (with or without spaces/dashes)
             r"\b\d{4}[- ]?\d{4}[- ]?\d{4}[- ]?\d{4}\b",
             # SSN (US format)
@@ -103,6 +134,40 @@ class PIIMasker:
         self._headers_lower = {h.lower() for h in self.config.headers}
         self._body_paths_lower = {p.lower() for p in self.config.body_paths}
 
+    def is_secret_name(self, name: str) -> bool:
+        return name.lower() in self._body_paths_lower or bool(_secret_words(name))
+
+    def _is_secret_field(self, key: str, value: Any) -> bool:
+        if key.lower() in self._body_paths_lower:
+            return True
+        words = _secret_words(key)
+        if value is None or isinstance(value, bool):  # has_credentials
+            return False
+        # user_tokens_today and cost_per_token count, client_secret does not. Forms and URLs carry text.
+        if isinstance(value, int | float) or (isinstance(value, str) and _NUMBER.fullmatch(value)):
+            return not _COUNTER.search(key.lower()) and any(word not in ("tokens", "keys") for word in words)
+        return bool(words)
+
+    def _names_a_secret(self, text: str) -> bool:
+        return any(self.is_secret_name(quoted or bare) for quoted, bare in _RAW_NAME.findall(text))
+
+    def _mask_form(self, body: str, path: str) -> tuple[str, list[str]]:
+        """Mask the values of a form in place: a replay needs the other fields untouched."""
+        masked_paths: dict[str, None] = {}
+        fields = []
+        for field in body.split("&"):
+            raw_name, _, raw_value = field.partition("=")
+            name, value = unquote_plus(raw_name), unquote_plus(raw_value)
+            if (
+                self._is_secret_field(name, value)
+                or any(pattern.search(value) for pattern in self._compiled_patterns)
+                or self._names_a_secret(value)
+            ):
+                masked_paths[f"body.{path}.{name}" if path else f"body.{name}"] = None
+                field = f"{raw_name}={self.config.redacted_value}"
+            fields.append(field)
+        return "&".join(fields), list(masked_paths)
+
     def mask_headers(
         self, headers: dict[str, str]
     ) -> tuple[dict[str, str], list[str]]:
@@ -118,7 +183,7 @@ class PIIMasker:
         masked_keys = []
 
         for key, value in headers.items():
-            if key.lower() in self._headers_lower:
+            if key.lower() in self._headers_lower or self._is_secret_field(key, value):
                 masked[key] = self.config.redacted_value
                 masked_keys.append(f"headers.{key}")
             else:
@@ -143,18 +208,21 @@ class PIIMasker:
             return None, []
 
         # Prevent stack overflow on deeply nested structures
-        if depth > self.config.max_depth:
-            return body, []
+        if depth > self.config.max_depth or (depth == self.config.max_depth and isinstance(body, dict | list)):
+            return self.config.redacted_value, [f"body.{path}"]
 
         masked_paths: list[str] = []
 
         if isinstance(body, dict):
             masked = {}
+            # {"name": "client_secret", "value": "..."} describes a secret in two fields.
+            labels = [value for key, value in body.items() if key.lower() in ("name", "key", "field", "label")]
+            labelled = any(isinstance(label, str) and self.is_secret_name(label) for label in labels)
             for key, value in body.items():
-                current_path = f"{path}.{key}" if path else key
+                current_path = (f"{path}.{key}" if path else key)[:MAX_MASKED_PATHS]
 
                 # Check if key matches sensitive paths
-                if key.lower() in self._body_paths_lower:
+                if self._is_secret_field(key, value) or (labelled and key.lower() == "value"):
                     masked[key] = self.config.redacted_value
                     full_path = f"body.{current_path}" if path else f"body.{key}"
                     masked_paths.append(full_path)
@@ -171,7 +239,7 @@ class PIIMasker:
         elif isinstance(body, list):
             masked_list: list[Any] = []
             for i, item in enumerate(body):
-                current_path = f"{path}[{i}]"
+                current_path = f"{path}[{i}]"[:MAX_MASKED_PATHS]
                 masked_item, nested_paths = self.mask_body(item, current_path, depth + 1)
                 masked_list.append(masked_item)
                 masked_paths.extend(nested_paths)
@@ -180,15 +248,13 @@ class PIIMasker:
 
         elif isinstance(body, str):
             # Check regex patterns for sensitive values
-            masked_value = body
-            for pattern in self._compiled_patterns:
-                if pattern.search(masked_value):
-                    masked_value = self.config.redacted_value
-                    if path:
-                        masked_paths.append(f"body.{path}")
-                    break
-
-            return masked_value, masked_paths
+            if any(pattern.search(body) for pattern in self._compiled_patterns):
+                return self.config.redacted_value, [f"body.{path}"] if path else []
+            if _FORM.fullmatch(body):
+                return self._mask_form(body, path)
+            if self._names_a_secret(body):
+                return self.config.redacted_value, [f"body.{path}" if path else "body"]
+            return body, []
 
         else:
             # Numbers, bools, etc. - return as-is
@@ -212,17 +278,15 @@ class PIIMasker:
         masked_paths = []
 
         for key, value in params.items():
-            if key.lower() in self._body_paths_lower:
+            if self._is_secret_field(key, value):
                 masked[key] = self.config.redacted_value
                 masked_paths.append(f"query.{key}")
             else:
                 # Also check value against patterns
                 masked_value = value
-                for pattern in self._compiled_patterns:
-                    if pattern.search(str(value)):
-                        masked_value = self.config.redacted_value
-                        masked_paths.append(f"query.{key}")
-                        break
+                if any(p.search(str(value)) for p in self._compiled_patterns) or self._names_a_secret(str(value)):
+                    masked_value = self.config.redacted_value
+                    masked_paths.append(f"query.{key}")
                 masked[key] = masked_value
 
         return masked, masked_paths
@@ -257,6 +321,8 @@ class PIIMasker:
         masked_params, param_paths = self.mask_query_params(query_params)
         all_masked.extend(param_paths)
 
+        # The list serves the audit. A crafted body must not make it larger than the snapshot.
+        all_masked = list(dict.fromkeys(path[:MAX_MASKED_PATHS] for path in all_masked))[:MAX_MASKED_PATHS]
         return masked_headers, masked_body, masked_params, all_masked
 
 

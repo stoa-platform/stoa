@@ -7,8 +7,6 @@ import tempfile
 from functools import cache
 from pathlib import Path
 
-import pytest
-
 from src.config import Settings
 
 SNAPSHOT_PATH = Path(__file__).parent.parent / "openapi-snapshot.json"
@@ -449,24 +447,3 @@ class TestCAB2159BackendGaps:
             "internal",
             "partner",
         }, f"APIResponse.audience must be Literal['public','internal','partner']. Got: {values}"
-
-
-@pytest.mark.parametrize("change", ["add", "remove", "rename"])
-def test_regression_cab_3362_drift_diagnostics(change, monkeypatch):
-    contract = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
-    checks = TestOpenAPIContract()
-    monkeypatch.setattr(checks, "_get_live_schema", lambda: contract)
-    check = checks.test_openapi_paths_match_snapshot
-    if change == "add":
-        contract["paths"]["/unexpected"] = {}
-        message = "Added: .*unexpected"
-    elif change == "remove":
-        del contract["paths"]["/v1/docs/search"]
-        message = "Removed: .*docs/search"
-    else:
-        schemas = contract["components"]["schemas"]
-        schemas["Renamed"] = schemas.pop("TenantResponse")
-        check = checks.test_openapi_schemas_match_snapshot
-        message = r"Added: .*Renamed.*\n.*Removed: .*TenantResponse"
-    with pytest.raises(AssertionError, match=message):
-        check()

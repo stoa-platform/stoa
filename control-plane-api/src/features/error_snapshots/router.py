@@ -16,7 +16,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from ...auth.dependencies import User, get_current_user
-from ...tenant_id import UNATTRIBUTED_TENANT_ID
+from ...tenant_id import UNATTRIBUTED_TENANT_ID, is_valid_tenant_id
 from .models import (
     ErrorSnapshot,
     ReplayResponse,
@@ -52,16 +52,26 @@ def get_snapshot_service() -> SnapshotService | None:
     return _snapshot_service
 
 
-async def get_readable_tenant(user: User = Depends(get_current_user)) -> str:
+async def get_readable_tenant(
+    tenant_id: Annotated[
+        str | None,
+        Query(description="Tenant to read, for platform administrators. Unattributed snapshots by default."),
+    ] = None,
+    user: User = Depends(get_current_user),
+) -> str:
     """Return the tenant whose snapshots the caller may use.
 
     Unattributed snapshots can hold any tenant's data: administrators only.
     """
-    if user.tenant_id:
-        return user.tenant_id
     if "cpi-admin" in user.roles:
-        return UNATTRIBUTED_TENANT_ID
-    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tenant context required")
+        if tenant_id in (None, UNATTRIBUTED_TENANT_ID):
+            return UNATTRIBUTED_TENANT_ID
+        if not is_valid_tenant_id(tenant_id):
+            raise HTTPException(status_code=422, detail="Invalid tenant")
+        return tenant_id
+    if not user.tenant_id or tenant_id not in (None, user.tenant_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tenant context required")
+    return user.tenant_id
 
 
 # ── Fixed-path routes (MUST come before /{snapshot_id}) ──────────────

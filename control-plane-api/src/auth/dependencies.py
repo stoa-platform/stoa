@@ -339,6 +339,18 @@ async def get_current_user(
                     iss=payload.get("iss"),
                 )
 
+        if not user_id:
+            logger.error(
+                "JWT token missing user ID - no 'sub', email, or preferred_username",
+                payload_keys=list(payload.keys()),
+                typ=payload.get("typ"),
+                azp=payload.get("azp"),
+            )
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid token: missing user ID",
+            )
+
         # Log authentication result
         logger.info(
             "User authenticated",
@@ -358,19 +370,8 @@ async def get_current_user(
             "email": email,
             "name": username,
             "tenant_id": tenant_id,
+            "roles": roles,
         }
-
-        if not user_id:
-            logger.error(
-                "JWT token missing user ID - no 'sub', email, or preferred_username",
-                payload_keys=list(payload.keys()),
-                typ=payload.get("typ"),
-                azp=payload.get("azp"),
-            )
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid token: missing user ID",
-            )
 
         return User(
             id=user_id,

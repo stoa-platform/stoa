@@ -10,6 +10,17 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+_SECRET_WORDS = r"(?:password|passwd|passphrase|secrets?|credentials?|token|api_?key|private_?key|cookie|authorization)"
+# Names such as bearer_token, new_api_key, clientSecret or credential_value. Counters
+# (total_tokens) and metadata (token_url, api_key_prefix) stay readable.
+_SECRET_FIELD = re.compile(rf"(?:^|_){_SECRET_WORDS}(?:_value)?$")
+# Every key header the API accepts, whatever its prefix: X-Operator-Key, X-Hub-Signature-256.
+_SECRET_HEADER = re.compile(rf"(?:^|_)(?:{_SECRET_WORDS}|key|signature)(?:_\d+)?$")
+
+
+def _snake_case(name: str) -> str:
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).replace("-", "_").lower()
+
 
 class MaskingConfig(BaseModel):
     """Configuration for PII masking."""
@@ -74,6 +85,8 @@ class MaskingConfig(BaseModel):
             r"\bAKIA[0-9A-Z]{16}\b",
             # Generic API keys (long alphanumeric strings)
             r"\b[a-zA-Z0-9]{32,}\b",
+            # Raw text that still names a secret: a form, or JSON that does not parse
+            rf"(?:\b|_){_SECRET_WORDS}(?:_value)?(?:=[^&\s]|[\"']\s*:)",
         ]
     )
 
@@ -103,6 +116,12 @@ class PIIMasker:
         self._headers_lower = {h.lower() for h in self.config.headers}
         self._body_paths_lower = {p.lower() for p in self.config.body_paths}
 
+    def _is_secret_field(self, key: str, value: Any) -> bool:
+        if key.lower() in self._body_paths_lower:
+            return True
+        # A flag or a counter (has_credentials, total_secrets) reveals nothing.
+        return not isinstance(value, bool | int | float | None) and bool(_SECRET_FIELD.search(_snake_case(key)))
+
     def mask_headers(
         self, headers: dict[str, str]
     ) -> tuple[dict[str, str], list[str]]:
@@ -118,7 +137,7 @@ class PIIMasker:
         masked_keys = []
 
         for key, value in headers.items():
-            if key.lower() in self._headers_lower:
+            if key.lower() in self._headers_lower or _SECRET_HEADER.search(_snake_case(key)):
                 masked[key] = self.config.redacted_value
                 masked_keys.append(f"headers.{key}")
             else:
@@ -144,7 +163,7 @@ class PIIMasker:
 
         # Prevent stack overflow on deeply nested structures
         if depth > self.config.max_depth:
-            return body, []
+            return self.config.redacted_value, [f"body.{path}"]
 
         masked_paths: list[str] = []
 
@@ -154,7 +173,7 @@ class PIIMasker:
                 current_path = f"{path}.{key}" if path else key
 
                 # Check if key matches sensitive paths
-                if key.lower() in self._body_paths_lower:
+                if self._is_secret_field(key, value):
                     masked[key] = self.config.redacted_value
                     full_path = f"body.{current_path}" if path else f"body.{key}"
                     masked_paths.append(full_path)
@@ -212,7 +231,7 @@ class PIIMasker:
         masked_paths = []
 
         for key, value in params.items():
-            if key.lower() in self._body_paths_lower:
+            if self._is_secret_field(key, value):
                 masked[key] = self.config.redacted_value
                 masked_paths.append(f"query.{key}")
             else:

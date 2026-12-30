@@ -26,10 +26,12 @@ def _authenticated_tenant(scope: Scope) -> str:
 
     A snapshot holds request and response bodies, so a client header must not
     choose its owner. Without a verified tenant, no tenant owns the snapshot.
+    Nor does the tenant of a platform administrator, who may act on any other.
     """
     user = scope.get("state", {}).get("user")
-    tenant_id = user.get("tenant_id") if isinstance(user, dict) else None
-    return tenant_id or UNATTRIBUTED_TENANT_ID
+    if not isinstance(user, dict) or "cpi-admin" in user.get("roles", []):
+        return UNATTRIBUTED_TENANT_ID
+    return user.get("tenant_id") or UNATTRIBUTED_TENANT_ID
 
 
 class ErrorSnapshotMiddleware:

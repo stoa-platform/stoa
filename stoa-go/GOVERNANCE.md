@@ -35,6 +35,7 @@ As the community grows, governance may evolve toward a foundation model.
 
 ### Code Changes
 - Requires PR review + **1 maintainer approval**
+- A maintainer can delegate limited changes prepared by their AI agents, which then merge without an approval of their own, under the conditions of [Review Before Merge](../CONTRIBUTING.md#review-before-merge)
 - CI must pass (tests, lint, security scan)
 
 ### Architecture Changes

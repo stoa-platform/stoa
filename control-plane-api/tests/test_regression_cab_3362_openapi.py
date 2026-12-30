@@ -44,3 +44,26 @@ def test_regression_cab_3362_package_release(tmp_path):
         [sys.executable, "-I", "generate_openapi.py", "--output", str(output)], cwd=tmp_path, check=True
     )
     assert output.read_bytes() == contract_tests.SNAPSHOT_PATH.read_bytes()
+
+
+def test_regression_cab_3362_drift_help(monkeypatch):
+    checks = contract_tests.TestOpenAPIContract()
+    monkeypatch.setattr(checks, "_get_live_schema", lambda: {})
+    with pytest.raises(AssertionError, match=r"python -I generate_openapi.py.*npm run generate:api-types"):
+        checks.test_regression_cab_3362_public_contract()
+
+
+def test_regression_cab_3362_examples():
+    import re
+
+    schemas = contract_tests.SNAPSHOT_PATH.parent / "src/schemas"
+    examples = []
+    for path in schemas.glob("*.py"):
+        examples.extend(
+            re.findall(
+                r'"(?:(?:new_)?api_key|header_value|secret|bearer_token)": "([^"]+)"',
+                path.read_text(encoding="utf-8"),
+            )
+        )
+    assert len(examples) >= 5
+    assert all(value.endswith("EXAMPLE_ONLY") for value in examples)

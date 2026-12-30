@@ -183,7 +183,7 @@ class PIIMasker:
         masked_keys = []
 
         for key, value in headers.items():
-            if key.lower() in self._headers_lower or _secret_words(key):
+            if key.lower() in self._headers_lower or self._is_secret_field(key, value):
                 masked[key] = self.config.redacted_value
                 masked_keys.append(f"headers.{key}")
             else:

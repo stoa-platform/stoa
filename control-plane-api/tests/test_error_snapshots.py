@@ -39,6 +39,7 @@ from src.features.error_snapshots.models import (
 )
 from src.features.error_snapshots.service import SnapshotService
 from src.features.error_snapshots.storage import SnapshotStorage
+from src.tenant_id import UNATTRIBUTED_TENANT_ID
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -410,7 +411,8 @@ class TestSnapshotServiceCaptureError:
         assert snapshot.request.body is None
         assert snapshot.response.body is None
 
-    async def test_capture_returns_snapshot_with_environment_enriched(self):
+    @pytest.mark.parametrize(("tenant_id", "pod"), [(UNATTRIBUTED_TENANT_ID, "pod-xyz"), ("acme", None)])
+    async def test_capture_shows_the_environment_to_the_platform_only(self, tenant_id, pod):
         req = _make_starlette_request()
         with patch.dict(os.environ, {"HOSTNAME": "pod-xyz"}, clear=False):
             snapshot = await self.service.capture_error(
@@ -420,10 +422,10 @@ class TestSnapshotServiceCaptureError:
                 request_body=None,
                 response_body=None,
                 duration_ms=100,
-                tenant_id="acme",
+                tenant_id=tenant_id,
                 trigger=SnapshotTrigger.ERROR_5XX,
             )
-        assert snapshot.environment.pod == "pod-xyz"
+        assert snapshot.environment.pod == pod
 
 
 class TestSnapshotServiceList:

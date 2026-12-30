@@ -151,6 +151,9 @@ async def _owner(client: AsyncClient, storage: MagicMock, path: str, headers: di
 async def test_regression_snapshot_belongs_to_the_authenticated_tenant(client, storage):
     headers = {**_headers(tenant_id="acme"), "X-Tenant-ID": "other"}
     assert await _owner(client, storage, "/broken", headers) == "acme"
+    snapshot = storage.save.await_args.args[0]
+    assert snapshot.response.body == "RuntimeError", "the API hides the text of a failure, so must the snapshot"
+    assert "private detail" not in snapshot.model_dump_json()
 
 
 @pytest.mark.parametrize("path", ["/broken", "/anonymous"])
@@ -393,6 +396,32 @@ def test_regression_snapshot_keeps_counters_in_forms():
     assert PIIMasker().mask_query_params({"total_tokens": "12"}) == ({"total_tokens": "12"}, [])
     assert PIIMasker().mask_query_params({"signing_key": "12"})[0] == {"signing_key": "[REDACTED]"}
     assert PIIMasker().mask_body({"cost_per_input_token": "1e-6", "cost_per_output_token": "1e+2"})[1] == []
+
+
+def test_regression_snapshot_keeps_counters_in_headers():
+    headers = {"X-RateLimit-Remaining-Tokens": "42", "X-Page": "2"}
+    assert PIIMasker().mask_headers(headers) == (headers, [])
+    assert PIIMasker().mask_headers({"X-Backend-Token": "42"})[0] == {"X-Backend-Token": "[REDACTED]"}
+
+
+@pytest.mark.parametrize(("fails_at", "status"), [("http.response.start", 500), (None, 200)])
+async def test_regression_snapshot_counts_a_response_only_once_sent(storage, fails_at, status):
+    """A header outside UTF-8 is legal, and a response that never left was not a success."""
+
+    async def app(scope, receive, send):
+        scope["state"] = {"user": {"tenant_id": "acme", "roles": []}}
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"x-name", "é".encode("latin-1"))]})
+        raise RuntimeError("late failure")
+
+    async def send(message):
+        if message["type"] == fails_at:
+            raise OSError("connection lost")
+
+    service = SnapshotService(storage=storage, settings=SnapshotSettings())
+    scope = {"type": "http", "method": "GET", "path": "/x", "headers": [], "query_string": b""}
+    with pytest.raises((OSError, RuntimeError)):
+        await ErrorSnapshotMiddleware(app, service)(scope, AsyncMock(), send)
+    assert (await _saved(storage)).response.status == status
 
 
 def test_regression_snapshot_masks_a_secret_inside_a_parameter():

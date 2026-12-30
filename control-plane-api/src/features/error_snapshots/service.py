@@ -12,6 +12,7 @@ from typing import Any
 
 from starlette.requests import Request
 
+from ...tenant_id import UNATTRIBUTED_TENANT_ID
 from .config import SnapshotSettings
 from .masking import PIIMasker
 from .models import (
@@ -135,8 +136,9 @@ class SnapshotService:
             masked_fields=masked_fields,
         )
 
-        # Enrich with environment
-        self._enrich_with_environment(snapshot)
+        # Pod, node and namespace are the platform's business, not a tenant's.
+        if tenant_id == UNATTRIBUTED_TENANT_ID:
+            self._enrich_with_environment(snapshot)
 
         # Store snapshot
         await self.storage.save(snapshot)

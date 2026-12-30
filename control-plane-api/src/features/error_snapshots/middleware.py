@@ -109,12 +109,11 @@ class ErrorSnapshotMiddleware:
 
             if message["type"] == "http.response.start":
                 response_status = message["status"]
-                response_started = True
                 # Parse headers from list of tuples
                 headers = message.get("headers", [])
                 response_headers = {
-                    k.decode("utf-8") if isinstance(k, bytes) else k:
-                    v.decode("utf-8") if isinstance(v, bytes) else v
+                    k.decode("latin-1") if isinstance(k, bytes) else k:
+                    v.decode("latin-1") if isinstance(v, bytes) else v
                     for k, v in headers
                 }
 
@@ -124,6 +123,7 @@ class ErrorSnapshotMiddleware:
                     response_body_chunks.append(body)
 
             await send(message)
+            response_started = True  # Not before: a failed send delivered nothing.
 
         try:
             await self.app(scope, receive_wrapper, send_wrapper)
@@ -136,7 +136,7 @@ class ErrorSnapshotMiddleware:
                 # A background task may fail after a success: the caller did get that success.
                 response_status=response_status if response_started else 500,
                 response_headers={},
-                response_body=str(e).encode("utf-8"),
+                response_body=type(e).__name__.encode(),  # The caller gets a generic answer. So does the tenant.
                 duration_ms=duration_ms,
             )
             raise
@@ -288,7 +288,7 @@ class SimpleErrorSnapshotMiddleware(BaseHTTPMiddleware):
                 request_body=request_body,
                 response_status=500,
                 response_headers={},
-                response_body=str(e).encode(),
+                response_body=type(e).__name__.encode(),
                 duration_ms=duration_ms,
             )
             raise

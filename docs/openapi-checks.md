@@ -29,8 +29,8 @@ python -m unittest discover -s tools/openapi/tests
 git diff --exit-code HEAD -- control-plane-api/openapi-snapshot.json apis/control-plane-api/openapi.json shared/api-types/generated.ts
 ```
 
-CI judges a pull request with the rules of its merge base, never with its own.
-To relax a rule, change `redocly.yaml` or a script alone, then remove the stale
+CI judges a pull request with the rules of main, never with its own. To relax a
+rule, change `redocly.yaml` or a script with its tests, then remove the stale
 debt in a second pull request. To tighten one, fix the operations first.
 
 ## Lint
@@ -38,6 +38,7 @@ debt in a second pull request. To tighten one, fix the operations first.
 Fix new findings in the route or schema. Delete resolved lines from
 `tools/openapi/debt.txt`. Only a deliberately public operation can add a line.
 Document its reason individually, including for anonymous security alternatives.
+A reason cannot open an operation that main protects: publish it under a new path.
 
 ```text
 security-defined GET /v1/example # public: Users need this form before signing in.
@@ -53,6 +54,7 @@ Both scripts use the merge base of HEAD and origin/main. Stacked branches and
 merge groups include all changes since that point. For each intended break,
 copy the complete key after `Unreviewed: ` into `tools/openapi/breaking.txt`,
 append ` | ` and a migration reason, commit and request API and security review.
+Do not write ` | ` inside the reason itself.
 Remove stale additions. The file is a history. Leave already merged lines alone
 during a migration. Editing a reason or deleting history cannot approve a break.
 For a repeated break append another line with a new reason. Do cleanup separately.

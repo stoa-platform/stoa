@@ -812,8 +812,8 @@ def _assert_contract_revisions(workflow):
     check = _contract_step(jobs["check-drift"], "governance")
     checkout = {"GIT_DIR": "${{ github.workspace }}/.git"}
     assert check["env"] == CONTRACT_ENV | checkout
-    # Both decisions run in the directory filled from the merge base.
-    assert check["run"].splitlines()[-1] == 'cd "$rules" && python3 tools/openapi/lint.py "$HEAD_SHA"'
+    # Both decisions run in the directory filled from main.
+    assert check["run"].splitlines()[-1] == 'cd "$rules" && python3 -I tools/openapi/lint.py "$HEAD_SHA"'
     breaking = _contract_step(jobs["check-drift"], "breaking")
     assert breaking["env"] == {"HEAD_SHA": CONTRACT_ENV["HEAD_SHA"]} | checkout
     run = breaking["run"].splitlines()

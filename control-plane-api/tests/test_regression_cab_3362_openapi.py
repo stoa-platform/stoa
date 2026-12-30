@@ -61,9 +61,9 @@ def test_regression_cab_3362_examples():
     for path in schemas.glob("*.py"):
         examples.extend(
             re.findall(
-                r'"(?:(?:new_)?api_key|header_value|secret|bearer_token)": "([^"]+)"',
+                r'"(?:(?:new_)?api_key|header_value|secret|bearer_token|subject_token|credential_value)": "([^"]+)"',
                 path.read_text(encoding="utf-8"),
             )
         )
-    assert len(examples) >= 5
+    assert len(examples) >= 9
     assert all(value == "<YOUR_API_KEY>" or value.endswith("EXAMPLE_ONLY") for value in examples)

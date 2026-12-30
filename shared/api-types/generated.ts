@@ -12849,7 +12849,7 @@ export interface components {
          *       "api_id": "weather-api-v1",
          *       "auth_type": "api_key",
          *       "consumer_id": "550e8400-e29b-41d4-a716-446655440000",
-         *       "credential_value": "sk-live-abc123...",
+         *       "credential_value": "credential_EXAMPLE_ONLY",
          *       "description": "ACME Corp production API key",
          *       "header_name": "X-API-Key"
          *     }
@@ -22412,7 +22412,7 @@ export interface components {
          * @example {
          *       "audience": "stoa-api",
          *       "scope": "openid profile",
-         *       "subject_token": "eyJhbGciOiJSUzI1NiIs..."
+         *       "subject_token": "token_EXAMPLE_ONLY"
          *     }
          */
         TokenExchangeRequest: {

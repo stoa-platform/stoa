@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The tool search belongs to a signed-in user and stays within their tenant."""
 
+import json
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -22,22 +24,31 @@ ANSWER = {
         "total_calls": {"value": 0},
     },
 }
+REPOSITORY = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
 def backend():
+    """An OpenSearch client, handed out by a dependency that records its calls."""
     client = AsyncMock()
     client.search.return_value = ANSWER
-    return client
+    return AsyncMock(return_value=client)
 
 
 def _client(backend, user: User | None = None) -> TestClient:
+    async def open_backend():
+        return await backend()
+
     app = FastAPI()
-    app.include_router(search_router)
-    app.dependency_overrides[get_opensearch] = lambda: backend
+    app.include_router(search_router, prefix="/v1/search")
+    app.dependency_overrides[get_opensearch] = open_backend
     if user:
         app.dependency_overrides[get_current_user] = lambda: user
     return TestClient(app)
+
+
+def _get(client: TestClient, route: str, **kwargs):
+    return client.get(f"/v1/search{route}", **kwargs)
 
 
 def _user(tenant: str | None, role: str) -> User:
@@ -46,28 +57,65 @@ def _user(tenant: str | None, role: str) -> User:
 
 @pytest.mark.parametrize("route", ROUTES)
 def test_regression_search_refuses_anonymous_callers(backend, route):
-    assert _client(backend).get(route).status_code == 401
-    backend.search.assert_not_called()
+    assert _get(_client(backend), route).status_code == 401
+    backend.assert_not_called()
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_regression_search_refuses_an_invalid_token(backend, route):
+    answer = _get(_client(backend), route, headers={"Authorization": "Bearer not-a-token"})
+    assert answer.status_code == 401
+    backend.assert_not_called()
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_regression_search_refusal_does_not_need_the_backend(route):
+    """The API may start without OpenSearch: a refusal must stay a refusal."""
+    broken = AsyncMock(side_effect=RuntimeError("OpenSearch not initialized"))
+    assert _get(_client(broken), route).status_code == 401
+    assert _get(_client(broken, _user(None, "cpi-admin")), route).status_code == 403
+    broken.assert_not_called()
 
 
 @pytest.mark.parametrize("route", ROUTES)
 def test_regression_search_uses_the_tenant_of_the_token(backend, route):
-    assert _client(backend, _user("acme", "tenant-admin")).get(route).status_code == 200
-    body = str(backend.search.call_args.kwargs["body"])
-    assert "acme" in body
-    assert "default" not in body
+    client = _client(backend, _user("acme", "tenant-admin"))
+    separator = "&" if "?" in route else "?"
+    answer = _get(client, f"{route}{separator}tenant_id=other", headers={"X-Tenant-ID": "other"})
+    assert answer.status_code == 200
+    body = backend.return_value.search.call_args.kwargs["body"]
+    own_or_public = {
+        "should": [{"term": {"tenant_id": "acme"}}, {"term": {"visibility": "public"}}],
+        "minimum_should_match": 1,
+    }
+    if "suggest" in route:
+        assert body["suggest"]["tool-suggest"]["completion"]["contexts"] == {"tenant": ["acme", "public"]}
+    elif "facets" in route:
+        assert body["query"]["bool"] == own_or_public
+    elif "analytics" in route:
+        assert body["query"]["bool"]["filter"][0] == {"term": {"tenant_id": "acme"}}
+    else:
+        assert body["query"]["bool"]["filter"] == [{"bool": own_or_public}]
 
 
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("tenant", [None, ""])
-def test_regression_search_refuses_a_token_without_tenant(backend, route, tenant):
-    assert _client(backend, _user(tenant, "cpi-admin")).get(route).status_code == 403
-    backend.search.assert_not_called()
+def test_regression_search_refuses_a_user_without_tenant(backend, route, tenant):
+    assert _get(_client(backend, _user(tenant, "cpi-admin")), route).status_code == 403
+    backend.assert_not_called()
 
 
 @pytest.mark.parametrize(
     ("role", "status"), [("viewer", 403), ("devops", 403), ("tenant-admin", 200), ("cpi-admin", 200)]
 )
 def test_regression_search_analytics_is_for_admins(backend, role, status):
-    assert _client(backend, _user("acme", role)).get("/search/analytics").status_code == status
-    assert backend.search.called is (status == 200)
+    assert _get(_client(backend, _user("acme", role)), "/search/analytics").status_code == status
+    assert backend.called is (status == 200)
+
+
+@pytest.mark.parametrize("copy", ["control-plane-api/openapi-snapshot.json", "apis/control-plane-api/openapi.json"])
+def test_regression_search_contract_declares_the_token(copy):
+    paths = json.loads((REPOSITORY / copy).read_text(encoding="utf-8"))["paths"]
+    for route in ROUTES:
+        operation = paths[f"/v1/search{route.partition('?')[0]}"]["get"]
+        assert operation.get("security") == [{"HTTPBearer": []}], route

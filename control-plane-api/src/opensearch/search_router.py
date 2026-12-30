@@ -96,7 +96,10 @@ async def get_opensearch() -> AsyncOpenSearch:
 
 
 async def get_current_tenant(user: User = Depends(get_current_user)) -> str:
-    """Return the tenant of the signed-in user, never a shared default."""
+    """Return the tenant of the signed-in user, never a shared default.
+
+    Declare it before get_opensearch: a refusal must not depend on the backend.
+    """
     if not user.tenant_id:
         raise HTTPException(status_code=403, detail="Tenant context required")
     return user.tenant_id
@@ -381,8 +384,8 @@ async def search_tools(
     page: int = Query(1, ge=1, description="Page number"),
     page_size: int = Query(20, ge=1, le=100, description="Results per page"),
     facets: bool = Query(True, description="Include facets in response"),
-    client: AsyncOpenSearch = Depends(get_opensearch),
     tenant_id: str = Depends(get_current_tenant),
+    client: AsyncOpenSearch = Depends(get_opensearch),
 ):
     """
     Search tools catalog with full-text search.
@@ -418,8 +421,8 @@ async def search_tools(
 async def suggest_tools(
     q: str = Query(..., min_length=1, description="Query prefix"),
     limit: int = Query(10, ge=1, le=50, description="Max suggestions"),
-    client: AsyncOpenSearch = Depends(get_opensearch),
     tenant_id: str = Depends(get_current_tenant),
+    client: AsyncOpenSearch = Depends(get_opensearch),
 ):
     """
     Get auto-complete suggestions for tool names.
@@ -437,8 +440,8 @@ async def suggest_tools(
 
 @router.get("/tools/facets", response_model=FacetsResponse)
 async def get_tool_facets(
-    client: AsyncOpenSearch = Depends(get_opensearch),
     tenant_id: str = Depends(get_current_tenant),
+    client: AsyncOpenSearch = Depends(get_opensearch),
 ):
     """
     Get all available facets for filtering tools.
@@ -452,8 +455,8 @@ async def get_tool_facets(
 @router.get("/analytics", dependencies=[Depends(require_role(["cpi-admin", "tenant-admin"]))])
 async def get_search_analytics(
     period: str = Query("7d", description="Time period (1d, 7d, 30d)"),
-    client: AsyncOpenSearch = Depends(get_opensearch),
     tenant_id: str = Depends(get_current_tenant),
+    client: AsyncOpenSearch = Depends(get_opensearch),
 ):
     """
     Get search analytics (admin only).

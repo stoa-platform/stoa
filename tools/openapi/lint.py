@@ -45,6 +45,8 @@ def security_errors(spec):
     count = 0
     for section in ("paths", "webhooks"):
         for path, methods in spec.get(section, {}).items():
+            if "$ref" in methods:
+                raise ValueError(f"Declare the operations of {path} in place, not by reference")
             for method in METHODS.intersection(methods):
                 label = f"{method.upper()} {path if section == 'paths' else 'webhooks/' + path}"
                 values = requirements(methods[method], label, root)
@@ -138,6 +140,14 @@ def validate(actual, allowed, previous):
     print(f"Lint passed with {len(actual)} tracked findings")
 
 
+def opened(declared, spec):
+    """Return the declared public entries of operations that this earlier contract protects."""
+    known = {
+        f"security-defined {m.upper()} {path}" for path, item in spec["paths"].items() for m in METHODS & set(item)
+    }
+    return {key for key, reason in declared.items() if reason} & known - security_errors(spec)
+
+
 def git(*args):
     return subprocess.check_output(["git", *args], encoding="utf-8")
 
@@ -156,6 +166,9 @@ if __name__ == "__main__":
         else:
             previous = findings(json.loads(git("show", f"{base}:{SPEC}")))
         actual = findings(json.loads(git("show", f"HEAD:{SPEC}")))
-        validate(actual, entries(git("show", f"HEAD:{DEBT}")), previous)
-    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
+        allowed = entries(git("show", f"HEAD:{DEBT}"))
+        if keys := opened(allowed, json.loads(git("show", f"{base}:{SPEC}"))) & actual:
+            raise ValueError("Protected in main, a reason cannot open them:\n" + "\n".join(sorted(keys)))
+        validate(actual, allowed, previous)
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, subprocess.SubprocessError) as exc:
         sys.exit(f"{exc}\n{HELP}")

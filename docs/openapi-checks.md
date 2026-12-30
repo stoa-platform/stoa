@@ -14,5 +14,7 @@ The lint compares HEAD with its merge base with origin/main. Remove resolved ent
 Fix new findings in the API. Only deliberate public access can add a line, for example
 `security-defined GET /v1/example # public: Users need this form before signing in.`
 
-CI judges a pull request with the rules of its merge base. To relax a rule, change `redocly.yaml` or `lint.py` alone,
+A reason cannot open an operation that main protects: publish it under a new path.
+
+CI judges a pull request with the rules of main. To relax a rule, change `redocly.yaml` or `lint.py` with its tests,
 then remove the stale debt in a second pull request. To tighten one, fix the operations first.

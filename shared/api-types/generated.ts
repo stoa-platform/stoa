@@ -715,7 +715,7 @@ export interface paths {
         };
         /**
          * Get Deployment Status
-         * @description Get sync status summary across all deployments.
+         * @description Get the sync status summary for visible deployments.
          */
         get: operations["get_deployment_status"];
         put?: never;
@@ -1025,8 +1025,7 @@ export interface paths {
          * List Gateways
          * @description List all registered gateway instances.
          *
-         *     Visibility filtering (CAB-1979): tenant-admins only see gateways where
-         *     visibility is null (public) or visibility.tenant_ids contains their tenant.
+         *     Tenant admins see their own and platform gateways subject to visibility restrictions.
          *     cpi-admins see all gateways regardless of visibility.
          */
         get: operations["list_gateways"];
@@ -2356,6 +2355,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/audit/transfers/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify Transfer Audit Chain
+         * @description Verify a hash-chained transfer journal (CAB-3148).
+         *
+         *     Checks the chain with ``verify_transfer_chain`` without storing it. An invalid
+         *     chain is not a request error: the response is 200 with ``valid=false`` and a
+         *     description of the first issue. Requires cpi-admin or tenant-admin.
+         */
+        post: operations["verify_transfer_audit_chain"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/audit/users/{user_id}/pii": {
         parameters: {
             query?: never;
@@ -2370,8 +2393,8 @@ export interface paths {
          * Erase User Pii
          * @description GDPR Article 17 — Right to Erasure (CAB-1794).
          *
-         *     Pseudonymizes PII in PostgreSQL audit records and deletes matching
-         *     documents from OpenSearch for the specified user.
+         *     Records DPO-approved audit pseudonymization metadata without mutating
+         *     PostgreSQL audit rows, and deletes matching documents from OpenSearch.
          *
          *     Requires cpi-admin role. Creates a meta-audit record of the erasure.
          */
@@ -3654,7 +3677,7 @@ export interface paths {
          * @description Return all synced deployment routes in stoa-gateway ApiRoute format.
          *
          *     Used by the gateway route hot-reload loop (CAB-1828) to pull the full
-         *     route table from the control plane. No JWT auth — uses X-Gateway-Key.
+         *     route table from the control plane. No JWT auth — requires X-Gateway-Key.
          */
         get: operations["list_gateway_routes"];
         put?: never;
@@ -3865,7 +3888,7 @@ export interface paths {
         };
         /**
          * Get my API call logs
-         * @description Retrieve your own API call logs. You can only see logs for YOUR authenticated identity. All PII is automatically masked for RGPD compliance. Max time range: 24 hours. Max results per page: 100.
+         * @description Retrieve your own API call logs. You can only see logs for YOUR authenticated identity. All PII is automatically masked for RGPD compliance. Max time range: 24 hours. Max results per page: 100. Offset + limit must not exceed 10000.
          */
         get: operations["get_my_logs"];
         put?: never;
@@ -5763,10 +5786,10 @@ export interface paths {
          * @description Create a new subscription request.
          *
          *     This endpoint is called by the Developer Portal when a user subscribes
-         *     to an API. The subscription starts in PENDING status and must be
-         *     approved by a tenant admin.
+         *     to an API. The default subscription is auto-approved. A tenant plan
+         *     can require admin approval unless a subscriber role is exempt.
          *
-         *     Uses OAuth2 client_credentials flow — no API key is generated.
+         *     Reuses application credentials. No subscription key is generated.
          *     The consumer's Application keycloak_client_id is stored as oauth_client_id.
          */
         post: operations["create_subscription"];
@@ -7567,6 +7590,7 @@ export interface paths {
         put?: never;
         /**
          * Rollback Deployment
+         * @deprecated
          * @description Rollback a deployment to a previous version
          */
         post: operations["rollback_deployment"];
@@ -8947,6 +8971,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/traces/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Traces Csv
+         * @description Download recent traces visible to the caller as CSV.
+         */
+        get: operations["export_traces_csv"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/traces/export/ai-sessions": {
         parameters: {
             query?: never;
@@ -9462,8 +9506,9 @@ export interface components {
              * Status
              * @description success or failed
              * @default success
+             * @enum {string}
              */
-            status: string;
+            status: "success" | "failed";
             /** Steps */
             steps?: components["schemas"]["AISessionStep"][];
             /**
@@ -15335,7 +15380,7 @@ export interface components {
              * Target Gateway Type
              * @description Gateway technology fronted or controlled by STOA
              */
-            target_gateway_type?: ("stoa" | "kong" | "webmethods" | "gravitee" | "agentgateway" | "apigee" | "aws_apigateway" | "azure_apim") | null;
+            target_gateway_type?: ("stoa" | "kong" | "webmethods" | "gravitee" | "agentgateway" | "envoy" | "apigee" | "aws_apigateway" | "azure_apim") | null;
             /**
              * Target Gateway Url
              * @description URL of the third-party gateway managed by Link/Connect
@@ -15597,7 +15642,7 @@ export interface components {
             /** Tags */
             tags?: string[] | null;
             /** Target Gateway Type */
-            target_gateway_type?: ("stoa" | "kong" | "webmethods" | "gravitee" | "agentgateway" | "apigee" | "aws_apigateway" | "azure_apim") | null;
+            target_gateway_type?: ("stoa" | "kong" | "webmethods" | "gravitee" | "agentgateway" | "envoy" | "apigee" | "aws_apigateway" | "azure_apim") | null;
             /** Target Gateway Url */
             target_gateway_url?: string | null;
             /** Topology */
@@ -18208,11 +18253,13 @@ export interface components {
         OAuth2Credentials: {
             /**
              * Client Id
+             * Format: password
              * @description OAuth2 client ID
              */
             client_id: string;
             /**
              * Client Secret
+             * Format: password
              * @description OAuth2 client secret
              */
             client_secret: string;
@@ -18223,6 +18270,7 @@ export interface components {
             scope?: string | null;
             /**
              * Token Url
+             * Format: password
              * @description OAuth2 token endpoint URL
              */
             token_url: string;
@@ -19241,11 +19289,8 @@ export interface components {
              * @description Error events only
              */
             errors?: components["schemas"]["ProspectEventDetail"][];
-            /**
-             * Expires At
-             * Format: date-time
-             */
-            expires_at: string;
+            /** Expires At */
+            expires_at?: string | null;
             /**
              * Id
              * Format: uuid
@@ -20919,7 +20964,7 @@ export interface components {
          *       "api_version": "1.0",
          *       "application_id": "app-123",
          *       "application_name": "My App",
-         *       "plan_id": "basic",
+         *       "plan_id": "50a641cc-a980-40da-a422-f77e8623e22f",
          *       "plan_name": "Basic Plan",
          *       "tenant_id": "acme"
          *     }
@@ -23052,6 +23097,31 @@ export interface components {
             timeout_count: number;
             /** Total Requests */
             total_requests: number;
+        };
+        /**
+         * TransferChainVerifyResponse
+         * @description Verdict of a transfer chain verification.
+         *
+         *     ``transfer_id``, ``head_hash`` and ``clock_sources`` are only filled for a valid
+         *     chain. ``error`` describes the first issue found, followed by the number of
+         *     further issues. ``broken_at_seq`` gives the expected sequence number at the
+         *     first failure, or null when no particular event is implicated.
+         */
+        TransferChainVerifyResponse: {
+            /** Broken At Seq */
+            broken_at_seq?: number | null;
+            /** Clock Sources */
+            clock_sources: string[];
+            /** Error */
+            error: string | null;
+            /** Event Count */
+            event_count: number;
+            /** Head Hash */
+            head_hash: string | null;
+            /** Transfer Id */
+            transfer_id: string | null;
+            /** Valid */
+            valid: boolean;
         };
         /**
          * TransportTypeEnum
@@ -25908,7 +25978,9 @@ export interface operations {
     };
     get_aggregated_metrics: {
         parameters: {
-            query?: never;
+            query?: {
+                range?: "1h" | "6h" | "24h" | "7d";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -25924,13 +25996,23 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     get_guardrails_events: {
         parameters: {
             query?: {
                 limit?: number;
-                time_range_minutes?: number;
+                range?: "1h" | "6h" | "24h" | "7d";
+                time_range_minutes?: number | null;
             };
             header?: never;
             path?: never;
@@ -27958,6 +28040,59 @@ export interface operations {
             };
         };
     };
+    verify_transfer_audit_chain: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Events */
+                    events: {
+                        [key: string]: unknown;
+                    }[];
+                    /**
+                     * Expected Clock Source
+                     * @description Required on every event
+                     */
+                    expected_clock_source?: string | null;
+                    /**
+                     * Expected Head Hash
+                     * @description event_hash of the last event, recorded independently of the journal
+                     */
+                    expected_head_hash?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferChainVerifyResponse"];
+                };
+            };
+            /** @description Request body larger than 1048576 bytes */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Malformed request body or more than the allowed number of events */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     erase_user_pii: {
         parameters: {
             query?: {
@@ -28003,6 +28138,8 @@ export interface operations {
                 action?: string | null;
                 /** @description Filter by status */
                 status?: string | null;
+                /** @description Filter by resource type */
+                resource_type?: string | null;
                 /** @description Start date (ISO 8601) */
                 start_date?: string | null;
                 /** @description End date (ISO 8601) */
@@ -29686,7 +29823,9 @@ export interface operations {
     check_department_budget: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Gateway-Key"?: string | null;
+            };
             path: {
                 department_id: string;
             };
@@ -29720,7 +29859,9 @@ export interface operations {
                 /** @description Filter APIs assigned to this gateway (CAB-1940) */
                 gateway_id?: string | null;
             };
-            header?: never;
+            header?: {
+                "X-Gateway-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -29752,7 +29893,9 @@ export interface operations {
                 /** @description Filter APIs assigned to this gateway (CAB-1940) */
                 gateway_id?: string | null;
             };
-            header?: never;
+            header?: {
+                "X-Gateway-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -29882,7 +30025,7 @@ export interface operations {
                 gateway_name?: string | null;
             };
             header?: {
-                "x-gateway-key"?: string | null;
+                "X-Gateway-Key"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31063,7 +31206,10 @@ export interface operations {
     };
     get_tool_categories: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Filter by tenant */
+                tenant_id?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -31079,11 +31225,23 @@ export interface operations {
                     "application/json": components["schemas"]["ListCategoriesResponse"];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     get_tool_tags: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Filter by tenant */
+                tenant_id?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -31097,6 +31255,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ListTagsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -31389,8 +31556,10 @@ export interface operations {
                 status?: string | null;
                 /** @description Filter by exact HTTP status code (e.g. 401, 404, 500) */
                 status_code?: number | null;
-                /** @description Filter: gateway, link, connect */
+                /** @description Filter: gateway, link, connect, envoy */
                 service_type?: string | null;
+                /** @description Filter by exact OpenSearch trace ID */
+                trace_id?: string | null;
                 time_range?: number;
                 /** @description Pagination cursor from previous response */
                 cursor?: string | null;
@@ -33607,7 +33776,9 @@ export interface operations {
             query?: {
                 api_key?: string | null;
             };
-            header?: never;
+            header?: {
+                "X-Gateway-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -33640,7 +33811,9 @@ export interface operations {
     validate_subscription_oauth: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Gateway-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -40100,6 +40273,8 @@ export interface operations {
                 status?: string | null;
                 /** @description Filter by environment */
                 environment?: string | null;
+                /** @description Filter by trace trigger source */
+                source?: "envoy" | null;
             };
             header?: never;
             path?: never;
@@ -40114,6 +40289,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TraceListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_traces_csv: {
+        parameters: {
+            query?: {
+                /** @description Filter by trace trigger source */
+                source?: "envoy" | null;
+                limit?: number;
+                /** @description Filter by environment */
+                environment?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -40197,7 +40407,10 @@ export interface operations {
     };
     get_live_traces: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Filter by trace trigger source */
+                source?: "envoy" | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -40213,11 +40426,23 @@ export interface operations {
                     "application/json": components["schemas"]["TraceLiveResponse"];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     get_trace_stats: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Filter by trace trigger source */
+                source?: "envoy" | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -40231,6 +40456,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TraceStatsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

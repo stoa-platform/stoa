@@ -934,7 +934,8 @@ app.include_router(telemetry_router)
 # Internal billing API for gateway budget enforcement (CAB-1457)
 app.include_router(billing_internal.router)
 # Internal gateway audit emit API (CAB-2227)
-app.include_router(audit_internal.router)
+# Authenticated audit ingestion is private, including in the generated OpenAPI document.
+app.include_router(audit_internal.router, include_in_schema=False)
 # Billing CRUD API for tenant admins (CAB-1458)
 app.include_router(billing.router)
 

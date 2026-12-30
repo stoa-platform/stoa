@@ -10,7 +10,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-from tools.openapi.lint import HELP, SPEC, base_for, git, local_only
+from tools.openapi.lint import HELP, METHODS, SPEC, base_for, git, local_only
 
 LOG = "tools/openapi/breaking.txt"
 
@@ -35,20 +35,24 @@ def compare(old, new):
                 "json",
             ],
             cwd=cwd,
+            timeout=45,
             env={"HOME": cwd},
         )
-    changes = {
-        f"{item['id']} {item.get('operation', '-')} {item.get('path', '-')} {item['fingerprint']} {item['text']}"
-        for item in json.loads(raw)
-    }
+    changes = set()
+    for item in json.loads(raw):
+        operation, path = item.get("operation", "-"), item.get("path", "-")
+        line = f"{item['id']} {operation} {path} {item['fingerprint']} {item['text']}"
+        changes.add(" ".join(line.splitlines()))
     # Client method names are part of our generated SDK, even when HTTP is unchanged.
-    for path in old["paths"].keys() & new["paths"].keys():
-        before, after = old["paths"][path], new["paths"][path]
-        for method in before.keys() & after.keys():
-            if method in {"get", "put", "post", "delete", "options", "head", "patch", "trace"}:
+    for section in ("paths", "webhooks"):
+        original, revised = old.get(section, {}), new.get(section, {})
+        for path in original.keys() & revised.keys():
+            before, after = original[path], revised[path]
+            for method in METHODS.intersection(before, after):
                 a, b = before[method]["operationId"], after[method]["operationId"]
                 if a != b:
-                    changes.add(f"operation-id {method.upper()} {path} {a} -> {b}")
+                    label = path if section == "paths" else f"webhooks/{path}"
+                    changes.add(f"operation-id {method.upper()} {label} {a} -> {b}")
     return changes
 
 
@@ -86,5 +90,5 @@ if __name__ == "__main__":
         old = json.loads(git("show", f"{base}:{SPEC}"))
         new = json.loads(git("show", f"HEAD:{SPEC}"))
         enforce(compare(old, new), git("show", f"HEAD:{LOG}"), history)
-    except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as exc:
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
         sys.exit(f"{exc}\n{HELP}")

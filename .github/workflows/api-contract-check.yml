@@ -66,4 +66,7 @@ jobs:
           python -m pip install --only-binary=:all: --require-hashes -r requirements-lock.txt
           git ls-files --error-unmatch openapi-snapshot.json ../apis/control-plane-api/openapi.json
           python -I generate_openapi.py
-          git diff --exit-code -- openapi-snapshot.json ../apis/control-plane-api/openapi.json
+          git diff --exit-code -- openapi-snapshot.json ../apis/control-plane-api/openapi.json || {
+            echo "::error::Run cd control-plane-api && python -I generate_openapi.py"
+            exit 1
+          }

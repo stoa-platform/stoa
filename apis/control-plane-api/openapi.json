@@ -2599,7 +2599,7 @@
         "description": "Schema for key rotation response",
         "example": {
           "grace_period_hours": 24,
-          "new_api_key": "stoa_sk_newkey1234efgh5678ijkl9012mnop3456",
+          "new_api_key": "<YOUR_API_KEY>",
           "new_api_key_prefix": "stoa_sk_",
           "old_key_expires_at": "2026-01-10T16:00:00Z",
           "rotation_count": 1,
@@ -5263,7 +5263,7 @@
         "description": "Response when creating a service account (includes secret ONCE)",
         "example": {
           "client_id": "sa-acme-john-claude-desktop",
-          "client_secret": "very-secret-value",
+          "client_secret": "<YOUR_CLIENT_SECRET>",
           "id": "abc123",
           "message": "Service account created. Save the client_secret - it won't be shown again!",
           "name": "claude-desktop"
@@ -7851,7 +7851,7 @@
             "X-Custom-Header": "custom-value"
           },
           "name": "Slack Notifications",
-          "secret": "my-super-secret-key-min16chars",
+          "secret": "webhook_EXAMPLE_ONLY",
           "url": "https://hooks.slack.com/services/xxx/yyy/zzz"
         },
         "properties": {

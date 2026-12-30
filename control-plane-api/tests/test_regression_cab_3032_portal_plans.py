@@ -81,3 +81,50 @@ def test_regression_cab_3362_docs_scope():
     assert not any("internal" in tag.lower() for tag in declared | used)
     assert not any("internal" in path.lower().split("/") for path in spec["paths"])
     assert "post" in spec["paths"]["/v1/subscriptions/validate-key"]
+
+
+@pytest.mark.parametrize(
+    ("lines", "message"),
+    [
+        ("\n/x get\n  ", ""),
+        ("/x get\n/x get", "duplicate path /x"),
+        ("/x", "missing method for /x"),
+        ("/gone get", "unknown operation GET /gone"),
+        ("/x post", "unknown operation POST /x"),
+        ("/x get", "not allowed with argument"),
+    ],
+)
+def test_regression_cab_3362_download_validation(tmp_path, lines, message):
+    import shutil
+    import subprocess
+    import sys
+
+    root = tmp_path / "api"
+    (root / "src").mkdir(parents=True)
+    (tmp_path / "apis/control-plane-api").mkdir(parents=True)
+    shutil.copyfile(ROOT / "control-plane-api/generate_openapi.py", root / "generate_openapi.py")
+    (root / "src/main.py").write_text(
+        "import sys\napp = sys.modules[__name__]\ndef openapi(): return {'paths': {'/x': {'get': {}}}, 'components': {}}",
+        encoding="utf-8",
+    )
+    (root / "docs-operations.txt").write_text(lines, encoding="utf-8")
+    snapshot = root / "openapi-snapshot.json"
+    snapshot.write_bytes(b"{}")
+    download = tmp_path / "apis/control-plane-api/openapi.json"
+    args = ["--output", "x", "--download-only", "y"] if message.startswith("not allowed") else []
+    run = subprocess.run(  # noqa: S603 - fixed generator and test inputs
+        [sys.executable, "-I", "generate_openapi.py", *args], cwd=root, capture_output=True, encoding="utf-8"
+    )
+    if message:
+        assert run.returncode and message in run.stderr and "Traceback" not in run.stderr
+        assert snapshot.read_bytes() == b"{}" and not download.exists()
+    else:
+        assert run.returncode == 0
+        assert "/x" in json.loads(download.read_bytes())["paths"]
+
+
+def test_regression_cab_3362_download_credentials():
+    spec = json.loads((ROOT / "apis/control-plane-api/openapi.json").read_bytes())
+    schemas = spec["components"]["schemas"]
+    assert schemas["ServiceAccountCreated"]["example"]["client_secret"] == "<YOUR_CLIENT_SECRET>"
+    assert schemas["KeyRotationResponse"]["example"]["new_api_key"] == "<YOUR_API_KEY>"

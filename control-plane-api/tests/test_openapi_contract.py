@@ -70,7 +70,9 @@ class TestOpenAPIContract:
 
     def test_regression_cab_3362_public_contract(self):
         """Catch drift inside operations, validation constraints and security too."""
-        assert self._get_live_schema() == json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        assert self._get_live_schema() == json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8")), (
+            "Run python -I generate_openapi.py && cd ../shared && npm run generate:api-types"
+        )
 
     def test_openapi_paths_match_snapshot(self):
         """API paths must match committed snapshot (catches added/removed endpoints)."""

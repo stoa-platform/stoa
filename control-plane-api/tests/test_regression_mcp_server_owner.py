@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import selectinload
@@ -96,12 +97,12 @@ async def test_regression_mcp_server_keeps_its_owner(db, service, owner, other):
 
 
 @pytest.mark.parametrize("service", ["gitops", "catalog"])
-@pytest.mark.parametrize("tools", [[{"name": "tool"}], [{"name": "twice"}, {"name": "twice"}]])
-async def test_regression_mcp_server_removed_from_git_is_not_kept_by_a_namesake(db, service, tools):
+@pytest.mark.parametrize("malformed", [{}, {"tools": [{"name": "twice"}, {"name": "twice"}]}, {"category": []}])
+async def test_regression_mcp_server_removed_from_git_is_not_kept_by_a_namesake(db, service, malformed):
     """Even when the namesake is malformed, its owner is checked first."""
     await _sync(service, db, Git("acme"))
     git = Git("globex")
-    git.declared["globex"]["tools"] = tools
+    git.declared["globex"] |= malformed
     assert await _sync(service, db, git) == 1
     after = await _record(db)
     assert (after.tenant_id, after.sync_status) == ("acme", MCPServerSyncStatus.ORPHAN)
@@ -158,6 +159,7 @@ async def test_regression_mcp_server_error_is_written_for_its_owner_only(db, fai
     [
         *([{"name": name}] for name in (["read"], False, None, "", " ")),
         [{"endpoint": "https://a"}],
+        *(False, 0, "read", {"name": "read"}, ["read"]),
         [{"name": "acme-tool"}, {"name": "acme-tool", "endpoint": "https://b"}],
     ],
 )
@@ -168,7 +170,24 @@ async def test_regression_mcp_server_malformed_tools_change_nothing(db, service,
     git.declared["acme"] |= {"visibility": {"public": False}, "requires_approval": True}
     await _sync(service, db, git)
     git.declared["acme"] |= {"visibility": {"public": True}, "requires_approval": False, "tools": tools}
-    await _sync(service, db, git)
+    assert await _sync(service, db, git) == 1, "the refusal is reported"
     after = await _record(db)
     assert (after.visibility, after.requires_approval) == ({"public": False}, True)
     assert [(tool.name, tool.enabled) for tool in after.tools] == [("acme-tool", True)]
+
+
+async def test_regression_mcp_server_malformed_tools_are_explained(db):
+    git = Git("acme")
+    git.declared["acme"]["tools"] = [{"name": "twice"}, {"name": "twice"}]
+    answer = await trigger_server_sync("acme", NAME, user=MagicMock(), db=db, git=git)
+    assert (answer.success, answer.errors) == (False, ["Tool name missing, malformed or declared twice: 'twice'"])
+
+
+async def test_regression_mcp_server_sync_hides_internal_errors(db):
+    git = Git("acme")
+    git.is_connected = MagicMock(return_value=False)
+    git.connect = AsyncMock(side_effect=ValueError("internal address"))
+    with pytest.raises(HTTPException) as error:
+        await trigger_server_sync("acme", NAME, user=MagicMock(), db=db, git=git)
+    assert error.value.status_code == 500
+    assert "internal address" not in str(error.value.detail)

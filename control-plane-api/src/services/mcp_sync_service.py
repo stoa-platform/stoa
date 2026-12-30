@@ -38,8 +38,19 @@ def synced_documentation_url(server_name: str, server_data: dict) -> str | None:
     return url
 
 
-class ServerNameTakenError(ValueError):
+class DeclarationError(ValueError):
+    """A declaration from Git that cannot be applied. An administrator may read its message."""
+
+
+class ServerNameTakenError(DeclarationError):
     """The name belongs to another owner. Server names are unique across the platform."""
+
+
+def server_owner(tenant_id: str) -> str | None:
+    """Return the tenant that owns the servers declared under this ID, None for the platform."""
+    if not isinstance(tenant_id, str) or not tenant_id or tenant_id != tenant_id.strip():
+        raise DeclarationError("A tenant ID or _platform is required")
+    return None if tenant_id == "_platform" else tenant_id
 
 
 def check_server_owner(server: MCPServer, owner: str | None) -> None:
@@ -50,11 +61,15 @@ def check_server_owner(server: MCPServer, owner: str | None) -> None:
 
 def declared_tools(tools_data: list[dict] | None) -> dict[str, dict]:
     """Index tools by name, before anything is written. Refuse an ambiguous or malformed declaration."""
+    if tools_data is None:
+        return {}
+    if not isinstance(tools_data, list) or not all(isinstance(tool, dict) for tool in tools_data):
+        raise DeclarationError("Tools must be a list of objects")
     tools: dict[str, dict] = {}
-    for tool in tools_data or []:
+    for tool in tools_data:
         name = tool.get("name")
         if not isinstance(name, str) or not name.strip() or name in tools:
-            raise ValueError(f"Tool name missing, malformed or declared twice: {name}")
+            raise DeclarationError(f"Tool name missing, malformed or declared twice: {name!r:.80}")
         tools[name] = tool
     return tools
 
@@ -107,12 +122,11 @@ class MCPSyncService:
             The synced MCPServer instance, or None if failed
 
         Raises:
-            ServerNameTakenError: the name belongs to another owner, whose record is left untouched
+            DeclarationError: the declaration is malformed, or its name belongs to another owner,
+                whose record is then left untouched
         """
-        if not isinstance(tenant_id, str) or not tenant_id or tenant_id != tenant_id.strip():
-            raise ValueError("A tenant ID or _platform is required")
+        owner = server_owner(tenant_id)
         logger.info(f"Syncing MCP server {server_name} for tenant {tenant_id}")
-        owner = None if tenant_id == "_platform" else tenant_id
 
         try:
             # 1. Get server data from GitLab
@@ -221,6 +235,8 @@ class MCPSyncService:
             except Exception:
                 pass
 
+            if isinstance(e, DeclarationError):
+                raise
             return None
 
     async def _sync_tools(self, server: MCPServer, tools_data: list[dict]) -> int:

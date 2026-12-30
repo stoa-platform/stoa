@@ -29,6 +29,7 @@ from src.services.mcp_sync_service import (
     ServerNameTakenError,
     check_server_owner,
     declared_tools,
+    server_owner,
     synced_documentation_url,
 )
 from src.tenant_id import is_valid_new_tenant_id
@@ -573,8 +574,15 @@ class CatalogSyncService:
     ) -> None:
         """Upsert a single MCP server into the mcp_servers table."""
         server_name = server_data["name"]
-        owner = None if tenant_id == "_platform" else tenant_id
+        owner = server_owner(tenant_id)
         now = _naive_utc_now()
+
+        # Check if server exists
+        result = await self.db.execute(select(MCPServer).where(MCPServer.name == server_name))
+        existing = result.scalar_one_or_none()
+        if existing:
+            check_server_owner(existing, owner)
+        tools = list(declared_tools(server_data.get("tools")).values())
 
         # Map category string to enum
         category_str = server_data.get("category", "public")
@@ -584,13 +592,6 @@ class CatalogSyncService:
             "public": MCPServerCategory.PUBLIC,
         }
         category = category_map.get(category_str, MCPServerCategory.PUBLIC)
-
-        # Check if server exists
-        result = await self.db.execute(select(MCPServer).where(MCPServer.name == server_name))
-        existing = result.scalar_one_or_none()
-        if existing:
-            check_server_owner(existing, owner)
-        tools = list(declared_tools(server_data.get("tools")).values())
 
         if existing:
             # Update existing server

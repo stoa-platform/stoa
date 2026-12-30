@@ -1067,10 +1067,10 @@ class TestUpsertMcpServer:
 
 
 class TestSyncServerTools:
-    """_sync_server_tools() — replace all tools with Git data."""
+    """_sync_server_tools() — follow the tools declared in Git."""
 
     async def test_replaces_all_tools(self):
-        """Existing tools deleted, new tools from Git inserted."""
+        """Tools gone from Git are disabled, new ones inserted."""
         db = _make_db()
         git = _make_git()
         svc = CatalogSyncService(db, git)
@@ -1086,14 +1086,15 @@ class TestSyncServerTools:
 
         await svc._sync_server_tools(server_id, tools_data)
 
-        db.delete.assert_awaited_once_with(old_tool)
+        db.delete.assert_not_called()
+        assert old_tool.enabled is False
         db.add.assert_called_once()
         added_tool = db.add.call_args[0][0]
         assert added_tool.name == "tool-new"
         assert added_tool.server_id == server_id
 
-    async def test_empty_tools_list_deletes_all(self):
-        """tools_data=[] → existing tools deleted, nothing added."""
+    async def test_empty_tools_list_disables_all(self):
+        """tools_data=[] → existing tools disabled, nothing added."""
         db = _make_db()
         git = _make_git()
         svc = CatalogSyncService(db, git)
@@ -1106,7 +1107,8 @@ class TestSyncServerTools:
 
         await svc._sync_server_tools(server_id, [])
 
-        assert db.delete.await_count == 2
+        db.delete.assert_not_called()
+        assert (old_tool_1.enabled, old_tool_2.enabled) == (False, False)
         db.add.assert_not_called()
 
     async def test_multiple_tools_inserted(self):

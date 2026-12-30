@@ -130,7 +130,46 @@ async def test_regression_mcp_server_without_a_tenant_is_not_the_platform(db):
     await _sync("gitops", db, Git("_platform"))
     git = Git("globex")
     git.declared[None] = git.declared.pop("globex") | {"tenant_id": None}
-    await _sync("gitops", db, git)
-    with pytest.raises(ValueError, match="required"):
-        await MCPSyncService(git, db).sync_server(None, NAME)
+    git.declared["_platform"] = _server("_platform") | {"display_name": "Read again"}
+    git.list_all_mcp_servers = AsyncMock(return_value=[git.declared[None]])
+    assert await _sync("gitops", db, git) == 1
+    for missing in (None, "", " "):
+        with pytest.raises(ValueError, match="required"):
+            await MCPSyncService(git, db).sync_server(missing, NAME)
     assert (await _record(db)).display_name == "_platform billing"
+
+
+@pytest.mark.parametrize(("failing", "status"), [("globex", "synced"), ("_platform", "synced"), ("acme", "error")])
+async def test_regression_mcp_server_error_is_written_for_its_owner_only(db, failing, status):
+    await _sync("gitops", db, Git("acme"))
+    git = Git("acme")
+    git.get_mcp_server = AsyncMock(side_effect=RuntimeError("Git is down"))
+    assert await MCPSyncService(git, db).sync_server(failing, NAME) is None
+    after = await _record(db)
+    assert (after.sync_status.value, after.sync_error) == (status, "Git is down" if status == "error" else None)
+
+
+@pytest.mark.parametrize("tools", [[{"name": ["read"]}], [{"name": "read"}, {"name": "read", "endpoint": "https://b"}]])
+@pytest.mark.parametrize("service", ["gitops", "catalog"])
+async def test_regression_mcp_server_malformed_tools_change_nothing(db, service, tools):
+    """A private server must not become public with its former tools."""
+    git = Git("acme")
+    git.declared["acme"] |= {"visibility": {"public": False}, "requires_approval": True}
+    await _sync(service, db, git)
+    git.declared["acme"] |= {"visibility": {"public": True}, "requires_approval": False, "tools": tools}
+    await _sync(service, db, git)
+    after = await _record(db)
+    assert (after.visibility, after.requires_approval) == ({"public": False}, True)
+    assert [(tool.name, tool.enabled) for tool in after.tools] == [("acme-tool", True)]
+
+
+@pytest.mark.parametrize("service", ["gitops", "catalog"])
+async def test_regression_mcp_server_tool_comes_back_with_its_id(db, service):
+    git = Git("acme")
+    await _sync(service, db, git)
+    tool = (await _record(db)).tools[0].id
+    declared = git.declared["acme"]["tools"]
+    for tools, enabled in (([], False), (declared, True)):
+        git.declared["acme"]["tools"] = tools
+        await _sync(service, db, git)
+        assert [(t.id, t.enabled) for t in (await _record(db)).tools] == [(tool, enabled)]

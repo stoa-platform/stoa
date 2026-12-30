@@ -25,7 +25,12 @@ from src.services.catalog_api_definition import (
 )
 from src.services.catalog_deployment_reconciler import CatalogDeploymentReconciler
 from src.services.git_provider import GitProvider
-from src.services.mcp_sync_service import ServerNameTakenError, check_server_owner, synced_documentation_url
+from src.services.mcp_sync_service import (
+    ServerNameTakenError,
+    check_server_owner,
+    declared_tools,
+    synced_documentation_url,
+)
 from src.tenant_id import is_valid_new_tenant_id
 
 logger = logging.getLogger(__name__)
@@ -569,6 +574,7 @@ class CatalogSyncService:
         """Upsert a single MCP server into the mcp_servers table."""
         server_name = server_data["name"]
         owner = None if tenant_id == "_platform" else tenant_id
+        tools = list(declared_tools(server_data.get("tools", [])).values())
         now = _naive_utc_now()
 
         # Map category string to enum
@@ -605,7 +611,7 @@ class CatalogSyncService:
             existing.updated_at = now
 
             # Sync tools
-            await self._sync_server_tools(existing.id, server_data.get("tools", []))
+            await self._sync_server_tools(existing.id, tools)
         else:
             # Create new server
             import uuid
@@ -636,22 +642,22 @@ class CatalogSyncService:
             await self.db.flush()
 
             # Sync tools
-            await self._sync_server_tools(server_id, server_data.get("tools", []))
+            await self._sync_server_tools(server_id, tools)
 
     async def _sync_server_tools(
         self,
         server_id,
         tools_data: list[dict],
     ) -> None:
-        """Sync tools for a server. A tool keeps its ID, which subscriptions refer to."""
+        """Sync tools for a server. A tool keeps its ID, which subscriptions refer to, even once disabled."""
         result = await self.db.execute(select(MCPServerTool).where(MCPServerTool.server_id == server_id))
         known = {tool.name: tool for tool in result.scalars().all()}
-        declared = {name: tool for tool in tools_data if (name := tool.get("name"))}
+        declared = declared_tools(tools_data)
+        now = _naive_utc_now()
         for name, tool in known.items():
             if name not in declared:
-                await self.db.delete(tool)
+                tool.enabled, tool.updated_at = False, now
 
-        now = _naive_utc_now()
         for name, tool_data in declared.items():
             values = {
                 "display_name": tool_data.get("display_name", name),

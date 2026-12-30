@@ -48,6 +48,19 @@ def check_server_owner(server: MCPServer, owner: str | None) -> None:
         raise ServerNameTakenError(f"MCP server name {server.name} is already in use")
 
 
+def declared_tools(tools_data: list[dict]) -> dict[str, dict]:
+    """Index tools by name, before anything is written. Refuse an ambiguous or malformed declaration."""
+    tools: dict[str, dict] = {}
+    for tool in tools_data:
+        name = tool.get("name")
+        if not name:
+            continue
+        if not isinstance(name, str) or name in tools:
+            raise ValueError(f"Tool name declared twice or malformed: {name}")
+        tools[name] = tool
+    return tools
+
+
 @dataclass
 class SyncResult:
     """Result of a sync operation."""
@@ -98,7 +111,7 @@ class MCPSyncService:
         Raises:
             ServerNameTakenError: the name belongs to another owner, whose record is left untouched
         """
-        if not tenant_id:
+        if not (tenant_id or "").strip():
             raise ValueError("A tenant ID or _platform is required")
         logger.info(f"Syncing MCP server {server_name} for tenant {tenant_id}")
         owner = None if tenant_id == "_platform" else tenant_id
@@ -336,7 +349,7 @@ class MCPSyncService:
 
             for server_data in all_servers:
                 server_name = server_data.get("name")
-                tenant_id = server_data.get("tenant_id") or "_platform"
+                tenant_id = server_data.get("tenant_id", "_platform")
                 git_path = server_data.get("git_path")
 
                 if not server_name:

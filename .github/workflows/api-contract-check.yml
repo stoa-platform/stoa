@@ -11,6 +11,8 @@ on:
   pull_request:
     paths:
       - 'apis/control-plane-api/openapi.json'
+      - 'redocly.yaml'
+      - 'tools/openapi/**'
       - 'control-plane-api/docs-operations.txt'
       - 'control-plane-api/generate_openapi.py'
       - 'control-plane-api/openapi-snapshot.json'
@@ -32,6 +34,8 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
@@ -46,6 +50,12 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22.24.0'
+          package-manager-cache: false
+      - name: Lint OpenAPI
+        run: |
+          npm ci --prefix tools/openapi --ignore-scripts --no-audit --no-fund
+          python3 tools/openapi/lint.py HEAD
+          python3 -m unittest discover -s tools/openapi/tests
       - name: Install shared deps (lockfile-enforced)
         working-directory: shared
         run: npm ci --ignore-scripts --no-audit

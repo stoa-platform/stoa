@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The tool search belongs to a signed-in user and stays within their tenant."""
 
+import asyncio
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -13,6 +14,7 @@ from fastapi.testclient import TestClient
 from src.auth.dependencies import User, get_current_user
 from src.opensearch import search_router
 from src.opensearch.search_router import get_opensearch
+from tests import test_regression_snapshot_tenant as recorder
 
 ROUTES = ["/search/tools?q=a", "/search/tools/suggest?q=a", "/search/tools/facets", "/search/analytics"]
 ANSWER = {
@@ -25,6 +27,7 @@ ANSWER = {
     },
 }
 REPOSITORY = Path(__file__).resolve().parents[2]
+recorded, storage = recorder.client, recorder.storage
 
 
 @pytest.fixture
@@ -105,6 +108,30 @@ def test_regression_search_uses_the_tenant_of_the_token(backend, route):
 def test_regression_search_refuses_a_user_without_tenant(backend, route, tenant):
     assert _get(_client(backend, _user(tenant, "cpi-admin")), route).status_code == 403
     backend.assert_not_called()
+
+
+async def test_regression_search_results_stay_out_of_snapshots(recorded, storage, backend):
+    """A slow search is recorded for its tenant alone, without the private tools it returned."""
+
+    async def slow_search(**_kwargs):
+        await asyncio.sleep(0.25)
+        source = {"id": "t1", "name": "private-tool", "tenant_id": "acme", "visibility": "private"}
+        return {**ANSWER, "hits": {"hits": [{"_id": "t1", "_score": 1.0, "_source": source}], "total": {"value": 1}}}
+
+    async def open_backend():
+        return await backend()
+
+    backend.return_value.search.side_effect = slow_search
+    app = recorded._transport.app
+    app.include_router(search_router, prefix="/v1/search")
+    app.dependency_overrides[get_opensearch] = open_backend
+    headers = {**recorder._headers(tenant_id="acme"), "X-Tenant-ID": "other"}
+    answer = await recorded.get("/v1/search/search/tools?q=private-tool", headers=headers)
+    assert answer.status_code == 200
+    assert "private-tool" in answer.text
+    snapshot = await recorder._saved(storage)
+    assert (snapshot.tenant_id, snapshot.response.status) == ("acme", 200)
+    assert "private-tool" not in snapshot.model_dump_json()
 
 
 @pytest.mark.parametrize(

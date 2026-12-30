@@ -31,6 +31,8 @@ When the user validates a plan ("Go") or asks to implement a feature/fix, Claude
 
 ## Ship / Show / Ask
 
+> **[Review Before Merge](../../CONTRIBUTING.md#review-before-merge) takes precedence over this page.** Ship and Show describe how an agent works. They never authorize a merge on green CI alone, whatever the change type.
+
 See `workflow-essentials.md` for the full 12-type decision matrix. Claude defaults to **Ship** unless the change matches **Ask** criteria. User can override: "make this an Ask PR" or "just ship it".
 
 ### Ship mode (autonomous)
@@ -143,8 +145,10 @@ If CI fails: fix → commit → push. Same branch, same PR. Never create a new P
 
 Create checkpoint per `crash-recovery.md` schema, then log: `CHECKPOINT | task=<TASK> file=<CHECKPOINT_FILE>`
 
+Merge only the commit that was approved under [Review Before Merge](../../CONTRIBUTING.md#review-before-merge):
+
 ```bash
-gh pr merge <number> --squash --delete-branch
+gh pr merge <number> --squash --delete-branch --match-head-commit <APPROVED_SHA>
 ```
 - Always `--squash` — one clean commit per feature on main (Stripe/GitHub standard)
 - `--delete-branch` — auto-cleanup remote branch
@@ -160,8 +164,8 @@ After successful merge:
 - If strict branch protection blocks merge:
   ```bash
   gh api repos/stoa-platform/stoa/pulls/<number>/update-branch -X PUT -f update_method=merge
-  sleep 120  # wait for checks to re-run
-  gh pr merge <number> --squash --delete-branch
+  # The update is a new commit: wait for the checks and get the reviews again.
+  gh pr merge <number> --squash --delete-branch --match-head-commit <NEW_APPROVED_SHA>
   ```
 
 ### 7. Verify CD (post-merge — MANDATORY for code changes)

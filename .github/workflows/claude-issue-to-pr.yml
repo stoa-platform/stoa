@@ -567,11 +567,7 @@ jobs:
             6. Commit with conventional messages
             7. Create a PR referencing the issue
 
-            Use Ship/Show/Ask classification from the Council comment.
-            If Ship or Show: merge after CI green.
-            If Ask: leave PR open for human review.
-
-            IMPORTANT: Rule changes (.claude/rules/) are ALWAYS Ask mode — never auto-merge.
+            Never merge the PR: leave it open. Merges follow "Review Before Merge" in CONTRIBUTING.md.
 
       - uses: ./.github/actions/detect-partial-pr
         id: detect

@@ -13028,6 +13028,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Search Analytics",
         "tags": [
           "Search",
@@ -13179,6 +13184,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Search Tools",
         "tags": [
           "Search",
@@ -13202,6 +13212,11 @@
             "description": "Successful Response"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Tool Facets",
         "tags": [
           "Search",
@@ -13263,6 +13278,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Suggest Tools",
         "tags": [
           "Search",
@@ -13594,6 +13614,24 @@
               "description": "Filter: resolution status",
               "title": "Resolution Status"
             }
+          },
+          {
+            "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+              "title": "Tenant Id"
+            }
           }
         ],
         "responses": {
@@ -13671,6 +13709,24 @@
               "description": "End date for stats",
               "title": "End Date"
             }
+          },
+          {
+            "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+              "title": "Tenant Id"
+            }
           }
         ],
         "responses": {
@@ -13721,6 +13777,24 @@
               "title": "Snapshot Id",
               "type": "string"
             }
+          },
+          {
+            "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+              "title": "Tenant Id"
+            }
           }
         ],
         "responses": {
@@ -13759,6 +13833,24 @@
             "schema": {
               "title": "Snapshot Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+              "title": "Tenant Id"
             }
           }
         ],
@@ -13808,6 +13900,24 @@
               "title": "Snapshot Id",
               "type": "string"
             }
+          },
+          {
+            "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+              "title": "Tenant Id"
+            }
           }
         ],
         "responses": {
@@ -13820,6 +13930,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "description": "The snapshot was recorded without its contents"
           },
           "422": {
             "content": {

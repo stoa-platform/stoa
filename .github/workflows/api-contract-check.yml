@@ -11,6 +11,10 @@ on:
       - 'tools/openapi/**'
       - '.github/workflows/api-contract-check.yml'
 
+concurrency:
+  group: api-contract-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -27,7 +31,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: '22'
+          node-version: '22.24.0'
           package-manager-cache: false
       - name: Install verified tools
         run: |
@@ -57,7 +61,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
-          python-version: '3.11'
+          python-version: '3.11.18'
       - name: Regenerate both contracts from code
         working-directory: control-plane-api
         run: |

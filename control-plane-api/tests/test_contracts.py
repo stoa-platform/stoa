@@ -364,7 +364,7 @@ class TestContractsRouter:
         mock_binding_result = MagicMock()
         mock_binding_result.scalar_one_or_none.return_value = mock_binding
 
-        mock_gw = MagicMock()
+        mock_gw = MagicMock(tenant_id=mock_contract.tenant_id, visibility=None)
         mock_gw.name = "stoa-k8s"
         mock_gw.gateway_type.value = "stoa"
         mock_gw.base_url = "http://stoa-gateway:8080"
@@ -417,7 +417,7 @@ class TestContractsRouter:
         mock_binding_result = MagicMock()
         mock_binding_result.scalar_one_or_none.return_value = mock_binding
 
-        mock_gw = MagicMock()
+        mock_gw = MagicMock(tenant_id=mock_contract.tenant_id, visibility=None)
         mock_gw.name = "stoa-k8s"
         mock_gw.gateway_type.value = "stoa"
         mock_gw.base_url = "http://stoa-gateway:8080"

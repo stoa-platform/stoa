@@ -18,6 +18,7 @@ from src.adapters.stoa.adapter import StoaGatewayAdapter
 from src.database import Base, get_db
 from src.models.contract import Contract, McpGeneratedTool, ProtocolBinding
 from src.models.gateway_instance import GatewayInstance, GatewayInstanceStatus, GatewayType
+from src.routers import contracts
 from src.services import outbound_url, uac_transformer
 
 KEY = "acme:payments"
@@ -145,6 +146,33 @@ async def test_regression_contract_not_sent_still_generates_mcp_tools(client, ga
     assert (await _binding(client, contract_id, "mcp"))["generation_error"] == REASON
     tools = (await client.get(f"{URL}/{contract_id}/mcp-tools")).json()["tools"]
     assert [tool["tool_name"] for tool in tools] == ["acme:payments:listpayments"]
+
+
+@pytest.mark.parametrize(("allowed_tenant", "expected_error"), [("other", None), ("acme", REASON)])
+async def test_regression_shared_gateway_dispatch_respects_visibility(
+    client: httpx.AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    allowed_tenant: str,
+    expected_error: str | None,
+) -> None:
+    async with sessions.begin() as session:
+        await session.execute(
+            update(GatewayInstance).values(tenant_id=None, visibility={"tenant_ids": [allowed_tenant]})
+        )
+    create_adapter = AsyncMock(wraps=contracts.create_adapter_with_credentials)
+    monkeypatch.setattr(contracts, "create_adapter_with_credentials", create_adapter)
+
+    contract_id = await _create(client)
+    enabled = await client.post(f"{URL}/{contract_id}/bindings", json={"protocol": "rest"})
+    assert enabled.status_code == 200
+    assert (await _binding(client, contract_id, "rest"))["generation_error"] == expected_error
+    if expected_error is None:
+        create_adapter.assert_not_called()
+        assert "test-stoa" not in caplog.text
+    else:
+        create_adapter.assert_awaited_once()
 
 
 async def test_regression_self_registered_gateway_reports_nothing(client, gateway, sessions) -> None:

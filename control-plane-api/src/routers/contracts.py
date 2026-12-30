@@ -7,7 +7,7 @@ The Protocol Switcher UI uses these endpoints to enable/disable bindings.
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -56,6 +56,7 @@ from src.services.credential_resolver import (
     AgentManagedGatewayError,
     create_adapter_with_credentials,
 )
+from src.services.gateway_overview_service import GatewayOverviewService
 from src.services.uac_tool_generator import ToolNameError, UacToolGenerator
 from src.services.uac_transformer import fetch_contract_spec
 
@@ -804,8 +805,8 @@ async def enable_binding(
     await db.flush()
 
     # --- Best-effort UAC gateway dispatch ---
-    # Deploy the contract to all online STOA gateways.  Failures are non-blocking:
-    # the binding is already committed to the DB; generation_error stores the reason.
+    # Only dispatch to online STOA gateways visible to the contract's tenant.
+    # Dispatch failures leave the binding enabled and populate generation_error.
     # The gateway replaces the whole contract, so sending one without endpoints would
     # erase those it already serves, for example a contract published with stoactl.
     _stoa_types = [
@@ -841,6 +842,8 @@ async def enable_binding(
 
     dispatch_errors: list[str] = []
     for gw in gateways:
+        if not GatewayOverviewService.visible_to_tenant(gw, cast(str, contract.tenant_id)):
+            continue
         try:
             adapter = await create_adapter_with_credentials(
                 gw.gateway_type.value,

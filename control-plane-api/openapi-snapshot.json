@@ -25595,7 +25595,7 @@
         "description": "Response when creating a service account (includes secret ONCE)",
         "example": {
           "client_id": "sa-acme-john-claude-desktop",
-          "client_secret": "very-secret-value",
+          "client_secret": "<YOUR_CLIENT_SECRET>",
           "id": "abc123",
           "message": "Service account created. Save the client_secret - it won't be shown again!",
           "name": "claude-desktop"

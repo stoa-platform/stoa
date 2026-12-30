@@ -52,6 +52,7 @@ def _mock_deployment(**kwargs):
 
 def _mock_gateway(**kwargs):
     from src.models.gateway_instance import GatewayInstanceStatus
+
     g = MagicMock()
     g.id = kwargs.get("id", uuid4())
     g.name = kwargs.get("name", "test-gw")
@@ -73,8 +74,11 @@ def _mock_policy_repo(*policy_names: str) -> AsyncMock:
 
 async def _run_policy_sync(deployment: MagicMock, adapter: AsyncMock, policy_repo: AsyncMock) -> None:
     session = _mock_session()
+    repo = AsyncMock()
+    repo.get_by_id.return_value = deployment
     with patch("src.repositories.gateway_policy.GatewayPolicyRepository", return_value=policy_repo):
-        await SyncEngine()._handle_sync(deployment, adapter, AsyncMock(), session, SyncStepTracker())
+        await SyncEngine()._handle_sync(deployment, adapter, repo, session, SyncStepTracker())
+    repo.get_by_id.assert_awaited_once_with(deployment.id, for_update=True)
 
 
 # ── Constants ──
@@ -121,6 +125,7 @@ class TestCreateConsumer:
     def test_kafka_error_returns_none(self):
         engine = SyncEngine()
         from kafka.errors import KafkaError
+
         with patch("src.workers.sync_engine.KafkaConsumer", side_effect=KafkaError("refused")):
             result = engine._create_consumer()
             assert result is None
@@ -380,7 +385,7 @@ class TestHandleSync:
 
         dep = _mock_deployment()
         repo = AsyncMock()
-        repo.update = AsyncMock()
+        repo.get_by_id.return_value = dep
 
         adapter = AsyncMock()
         mock_result = MagicMock(success=True, data={"synced": True}, resource_id="res-1", error=None)
@@ -405,7 +410,7 @@ class TestHandleSync:
 
         dep = _mock_deployment()
         repo = AsyncMock()
-        repo.update = AsyncMock()
+        repo.get_by_id.return_value = dep
 
         adapter = AsyncMock()
         mock_result = MagicMock(success=False, data=None, resource_id=None, error="Gateway refused")

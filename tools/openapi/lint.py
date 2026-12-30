@@ -125,7 +125,6 @@ def validate(actual, allowed, previous):
     public = {key for key, reason in reasons.items() if key.startswith("security-defined ") and reason}
     required = {key for key, reason in previous.items() if reason} if isinstance(previous, dict) else set()
     rejected = (set(allowed) - set(previous) | required.intersection(allowed)) - public
-    rejected.update(key for key, reason in reasons.items() if reason and key not in public)
     groups = [
         ("New findings — fix the operation", actual - set(allowed)),
         ("Rejected additions — remove these lines", rejected),

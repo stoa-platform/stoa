@@ -13,3 +13,6 @@ After committing, run `git fetch origin main`, `npm ci --prefix tools/openapi --
 The lint compares HEAD with its merge base with origin/main. Remove resolved entries from `tools/openapi/debt.txt`.
 Fix new findings in the API. Only deliberate public access can add a line, for example
 `security-defined GET /v1/example # public: Users need this form before signing in.`
+
+CI judges a pull request with the rules of its merge base. To relax a rule, change `redocly.yaml` or `lint.py` alone,
+then remove the stale debt in a second pull request. To tighten one, fix the operations first.

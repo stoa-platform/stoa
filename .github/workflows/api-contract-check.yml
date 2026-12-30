@@ -51,10 +51,24 @@ jobs:
         with:
           node-version: '22.24.0'
           package-manager-cache: false
+      # The rules that decide come from the merge base with main, never from the pull
+      # request, which could relax them. A new file has no base version yet.
       - name: Lint OpenAPI
+        env:
+          GIT_DIR: ${{ github.workspace }}/.git
+        run: |
+          base=$(git merge-base origin/main HEAD)
+          rules=$(mktemp -d)
+          mkdir -p "$rules/tools/openapi"
+          for file in redocly.yaml tools/openapi/{lint.py,package.json,package-lock.json}; do
+            found=$(git ls-tree "$base" "$file")
+            git cat-file blob "$([ -z "$found" ] && echo HEAD || echo "$base"):$file" > "$rules/$file"
+          done
+          npm ci --prefix "$rules/tools/openapi" --ignore-scripts --no-audit --no-fund
+          cd "$rules" && python3 tools/openapi/lint.py HEAD
+      - name: Test the OpenAPI tools
         run: |
           npm ci --prefix tools/openapi --ignore-scripts --no-audit --no-fund
-          python3 tools/openapi/lint.py HEAD
           python3 -m unittest discover -s tools/openapi/tests
       - name: Install shared deps (lockfile-enforced)
         working-directory: shared

@@ -48210,6 +48210,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Search Analytics",
         "tags": [
           "Search",
@@ -48361,6 +48366,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Search Tools",
         "tags": [
           "Search",
@@ -48384,6 +48394,11 @@
             "description": "Successful Response"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Tool Facets",
         "tags": [
           "Search",
@@ -48445,6 +48460,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Suggest Tools",
         "tags": [
           "Search",

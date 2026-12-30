@@ -219,7 +219,7 @@ class PIIMasker:
             labels = [value for key, value in body.items() if key.lower() in ("name", "key", "field", "label")]
             labelled = any(isinstance(label, str) and self.is_secret_name(label) for label in labels)
             for key, value in body.items():
-                current_path = f"{path}.{key}" if path else key
+                current_path = (f"{path}.{key}" if path else key)[:MAX_MASKED_PATHS]
 
                 # Check if key matches sensitive paths
                 if self._is_secret_field(key, value) or (labelled and key.lower() == "value"):
@@ -239,7 +239,7 @@ class PIIMasker:
         elif isinstance(body, list):
             masked_list: list[Any] = []
             for i, item in enumerate(body):
-                current_path = f"{path}[{i}]"
+                current_path = f"{path}[{i}]"[:MAX_MASKED_PATHS]
                 masked_item, nested_paths = self.mask_body(item, current_path, depth + 1)
                 masked_list.append(masked_item)
                 masked_paths.extend(nested_paths)

@@ -5,6 +5,7 @@
 import asyncio
 import json
 import time
+import tracemalloc
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
@@ -96,7 +97,7 @@ async def client(request, monkeypatch, storage) -> AsyncIterator[AsyncClient]:
         await request.body()
         raise HTTPException(status_code=503, detail=f"unavailable for {user.username}")
 
-    for path in ("/v1/tenants/acme/chat", "/v1/tenants/acme/chat/conversations"):
+    for path in ("/v1/tenants/acme/chat", "/v1/tenants/acme/chat/conversations", "/v1/tenants/chat/apis"):
         app.add_api_route(path, unavailable, methods=["POST"])
 
     @app.post("/sync")
@@ -235,7 +236,7 @@ async def test_regression_snapshot_changes_keep_their_owner(client, storage, rol
     kept = ErrorSnapshot(
         tenant_id=owner,
         trigger=SnapshotTrigger.ERROR_5XX,
-        request=RequestSnapshot(method="POST", path="/orders"),
+        request=RequestSnapshot(method="POST", path="/orders", headers={"host": "test"}),
         response=ResponseSnapshot(status=503, duration_ms=5),
     )
     storage.get.return_value = kept
@@ -250,6 +251,17 @@ async def test_regression_snapshot_changes_keep_their_owner(client, storage, rol
     assert {user["tenant_id"] for user in client.seen} == {"acme" if role == "tenant-admin" else None}
     assert {user["sub"] for user in client.seen} == {"u1"}
     assert _tenants_read(storage) == {owner}
+
+
+async def test_regression_snapshot_without_contents_cannot_be_replayed(client, storage):
+    """Replaying a purge without its retention parameter would delete more than asked."""
+    path = "/v1/tenants/acme/chat/conversations"
+    call = {"headers": _headers("tenant-admin", tenant_id="acme")}
+    assert (await client.post(path, params={"retention_days": "365"}, **call)).status_code == 503
+    storage.get.return_value = await _saved(storage)
+    answer = await client.post(f"{SNAPSHOT}/replay", **call)
+    assert answer.status_code == 409
+    assert "curl" not in answer.text
 
 
 @pytest.mark.parametrize(("method", "path"), [("POST", "/unavailable"), ("GET", "/slow")])
@@ -396,6 +408,21 @@ def test_regression_snapshot_keeps_counters_in_forms():
     assert PIIMasker().mask_query_params({"total_tokens": "12"}) == ({"total_tokens": "12"}, [])
     assert PIIMasker().mask_query_params({"signing_key": "12"})[0] == {"signing_key": "[REDACTED]"}
     assert PIIMasker().mask_body({"cost_per_input_token": "1e-6", "cost_per_output_token": "1e+2"})[1] == []
+
+
+async def test_regression_snapshot_keeps_the_errors_of_a_tenant_named_chat(client, storage):
+    answer = await client.post("/v1/tenants/chat/apis", headers=_headers(tenant_id="chat"), json={"name": "billing"})
+    assert answer.status_code == 503
+    assert (await _saved(storage)).request.body == {"name": "billing"}
+
+
+def test_regression_snapshot_bounds_paths_while_masking():
+    form = "&".join(f"key{i}=x" for i in range(3000))
+    tracemalloc.start()
+    PIIMasker().mask_body({"p" * 32_000: form})
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 10_000_000
 
 
 def test_regression_snapshot_keeps_counters_in_headers():

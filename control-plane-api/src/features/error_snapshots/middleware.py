@@ -35,7 +35,7 @@ def _authenticated_tenant(scope: Scope) -> str:
     return user.get("tenant_id") or UNATTRIBUTED_TENANT_ID
 
 
-_CONVERSATION = re.compile(r"/chat(?:/|$)")
+_CONVERSATION = re.compile(r"^/v1/tenants/[^/]+/chat(?:/|$)", re.IGNORECASE)
 
 
 def _recordable(
@@ -47,7 +47,7 @@ def _recordable(
     tenant's administrators can see. A conversation belongs to its author alone. Both
     keep the method, path, status and duration only, not even the caller's trace ID.
     """
-    if status >= 400 and not _CONVERSATION.search(request.url.path):
+    if status >= 400 and not _CONVERSATION.match(request.url.path):
         return request, headers, sent, received
     return Request({**request.scope, "headers": [], "query_string": b"", "client": None}), {}, b"", b""
 

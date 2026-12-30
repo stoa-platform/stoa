@@ -289,6 +289,13 @@ async def generate_replay(
             detail=f"Snapshot {snapshot_id} not found",
         )
 
+    # Every real request has a Host header. Without its query and body, a replay is another request.
+    if not snapshot.request.headers:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This snapshot was recorded without its contents and cannot be replayed",
+        )
+
     curl_command = svc.generate_replay_curl(snapshot)
 
     return ReplayResponse(

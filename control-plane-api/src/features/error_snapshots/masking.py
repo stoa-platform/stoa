@@ -22,7 +22,7 @@ _DESCRIPTIVE_WORDS = frozenset(
     ["algorithm", "at", "count", "endpoint", "id", "length", "name", "prefix", "ref", "size", "type", "uri", "url"]
 )
 _WORD_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[^A-Za-z0-9]+")
-_INTEGER = re.compile(r"-?\d{1,9}")
+_NUMBER = re.compile(r"-?\d{1,9}(?:\.\d{1,9})?")
 _FORM = re.compile(r"[^\s=&]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*")
 # Names in other raw text: a multipart part, or JSON that does not parse.
 _RAW_NAME = re.compile(r"""name\s*=\s*["']([^"']+)["']|(?<![\w.\[\]-])([\w.\[\]-]++)(?:=|["']\s*:)""")
@@ -141,7 +141,8 @@ class PIIMasker:
         words = _secret_words(key)
         if value is None or isinstance(value, bool):  # has_credentials
             return False
-        if isinstance(value, int | float):  # user_tokens_today and cost_per_token count, client_secret does not
+        # user_tokens_today and cost_per_token count, client_secret does not. Forms and URLs carry text.
+        if isinstance(value, int | float) or (isinstance(value, str) and _NUMBER.fullmatch(value)):
             return "_per_" not in key.lower() and any(not word.endswith("s") for word in words)
         return bool(words)
 
@@ -150,8 +151,7 @@ class PIIMasker:
         masked_paths = []
         pairs = []
         for name, value in parse_qsl(body, keep_blank_values=True):
-            typed = int(value) if _INTEGER.fullmatch(value) else value
-            if self._is_secret_field(name, typed) or self.mask_body(value, name, depth + 1)[1]:
+            if self._is_secret_field(name, value) or self.mask_body(value, name, depth + 1)[1]:
                 masked_paths.append(f"body.{path}.{name}" if path else f"body.{name}")
                 value = self.config.redacted_value
             pairs.append((name, value))
@@ -197,7 +197,7 @@ class PIIMasker:
             return None, []
 
         # Prevent stack overflow on deeply nested structures
-        if depth > self.config.max_depth:
+        if depth > self.config.max_depth or (depth == self.config.max_depth and isinstance(body, dict | list)):
             return self.config.redacted_value, [f"body.{path}"]
 
         masked_paths: list[str] = []

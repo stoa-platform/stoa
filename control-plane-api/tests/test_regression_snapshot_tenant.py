@@ -201,35 +201,39 @@ async def test_regression_snapshot_only_platform_admins_choose_a_tenant(
         params={"tenant_id": asked} if asked else None,
         json={"resolution_status": "resolved"} if method == "PATCH" else None,
     )
+    if role == "cpi-admin" and read == "beta" and method in ("PATCH", "DELETE"):
+        status, read = 403, None  # Only a tenant changes its own snapshots.
     assert answer.status_code == status if status else answer.status_code in (200, 404)
+    if role == "cpi-admin":
+        assert [user["tenant_id"] for user in client.seen] == [None], "audited as the platform, even when refused"
     if status == 422:
         assert answer.json()["detail"][0]["loc"] == ["query", "tenant_id"]
     assert _tenants_read(storage) == ({read} if read else set())
 
 
 @pytest.mark.parametrize(
-    ("role", "own", "asked", "audited"), [("tenant-admin", "acme", None, "acme"), ("cpi-admin", "beta", "acme", None)]
+    ("role", "own", "owner"), [("tenant-admin", "acme", "acme"), ("cpi-admin", "beta", UNATTRIBUTED_TENANT_ID)]
 )
-async def test_regression_snapshot_changes_keep_their_owner(client, storage, role, own, asked, audited):
-    """The snapshot stays with its tenant, and the audit trail does not blame the administrator's."""
+async def test_regression_snapshot_changes_keep_their_owner(client, storage, role, own, owner):
+    """The snapshot stays where it was, and the audit trail does not blame the administrator's tenant."""
     kept = ErrorSnapshot(
-        tenant_id="acme",
+        tenant_id=owner,
         trigger=SnapshotTrigger.ERROR_5XX,
         request=RequestSnapshot(method="POST", path="/orders"),
         response=ResponseSnapshot(status=503, duration_ms=5),
     )
     storage.get.return_value = kept
     storage.delete.return_value = True
-    call = {"headers": _headers(role, tenant_id=own), "params": {"tenant_id": asked} if asked else None}
+    call = {"headers": _headers(role, tenant_id=own)}
     answer = await client.patch(SNAPSHOT, json={"resolution_status": "resolved"}, **call)
     assert answer.status_code == 200
     saved = storage.save.await_args.args[0]
-    assert (saved.tenant_id, saved.resolution_status.value) == ("acme", "resolved")
+    assert (saved.tenant_id, saved.resolution_status.value) == (owner, "resolved")
     assert "/orders" in (await client.post(f"{SNAPSHOT}/replay", **call)).text
     assert (await client.delete(SNAPSHOT, **call)).status_code == 204
-    assert {user["tenant_id"] for user in client.seen} == {audited}
+    assert {user["tenant_id"] for user in client.seen} == {"acme" if role == "tenant-admin" else None}
     assert {user["sub"] for user in client.seen} == {"u1"}
-    assert _tenants_read(storage) == {"acme"}
+    assert _tenants_read(storage) == {owner}
 
 
 @pytest.mark.parametrize(("method", "path"), [("POST", "/unavailable"), ("GET", "/slow")])
@@ -333,8 +337,10 @@ def test_regression_snapshot_masks_nested_forms_without_recursing_forever(text):
 
 
 def test_regression_snapshot_keeps_counters_in_forms():
-    form = "total_tokens=12&tokens_delta=-1&page=2"
+    form = "total_tokens=12&tokens_delta=-1&cost_per_input_token=0.5&page=2"
     assert PIIMasker().mask_body(form) == (form, [])
+    assert PIIMasker().mask_query_params({"total_tokens": "12"}) == ({"total_tokens": "12"}, [])
+    assert PIIMasker().mask_query_params({"signing_key": "12"})[0] == {"signing_key": "[REDACTED]"}
     assert PIIMasker().mask_body("signing_key=1234")[0] == "signing_key=[REDACTED]"
 
 
@@ -351,6 +357,15 @@ def test_regression_snapshot_masks_what_is_too_deep():
     for _ in range(25):
         body = {"level": body}
     assert CANARY not in json.dumps(PIIMasker().mask_body(body)[0])
+
+
+def test_regression_snapshot_reports_a_deep_list_once():
+    body: dict | list = [7] * 2000
+    for _ in range(20):
+        body = {"long_parent_name" * 10: body}
+    masked, paths = PIIMasker().mask_body(body)
+    assert len(paths) == 1
+    assert "[REDACTED]" in json.dumps(masked)
 
 
 @pytest.mark.parametrize(

@@ -67,12 +67,12 @@ async def get_readable_tenant(
     Unattributed snapshots can hold any tenant's data: administrators only.
     """
     if "cpi-admin" in user.roles:
+        # The audit trail uses the caller's tenant, but this work is done for the platform.
+        request.state.user = {**(getattr(request.state, "user", None) or {}), "tenant_id": None}
         tenant_id = tenant_id or UNATTRIBUTED_TENANT_ID
         if tenant_id != UNATTRIBUTED_TENANT_ID and not is_valid_tenant_id(tenant_id):
             error = {"type": "value_error", "loc": ("query", "tenant_id"), "msg": "Invalid tenant"}
             raise RequestValidationError([error])
-        # The audit trail uses the caller's tenant, but this work is done for the platform.
-        request.state.user = {**(getattr(request.state, "user", None) or {}), "tenant_id": None}
         return tenant_id
     if not user.tenant_id or tenant_id not in (None, user.tenant_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tenant context required")
@@ -80,13 +80,17 @@ async def get_readable_tenant(
 
 
 async def get_administered_tenant(
+    request: Request,
     tenant_id: str = Depends(get_readable_tenant),
-    _: User = Depends(require_role(["cpi-admin", "tenant-admin"])),
+    user: User = Depends(require_role(["cpi-admin", "tenant-admin"])),
 ) -> str:
     """Return the tenant for a caller who may open, change, delete or replay a snapshot.
 
     Masking cannot recognise every secret, so full contents are for administrators.
+    Only a tenant changes its own snapshots: the audit trail would not name it otherwise.
     """
+    if request.method in ("PATCH", "DELETE") and "cpi-admin" in user.roles and tenant_id != UNATTRIBUTED_TENANT_ID:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Reserved for the tenant's administrators")
     return tenant_id
 
 

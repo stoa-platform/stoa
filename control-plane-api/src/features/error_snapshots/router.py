@@ -13,10 +13,14 @@ import logging
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.exceptions import RequestValidationError
 
 from ...auth.dependencies import User, get_current_user
+from ...auth.rbac import require_role
+from ...tenant_id import UNATTRIBUTED_TENANT_ID, is_valid_tenant_id
 from .models import (
+    WITHHELD_CONTENTS,
     ErrorSnapshot,
     ReplayResponse,
     ResolutionStatus,
@@ -51,6 +55,46 @@ def get_snapshot_service() -> SnapshotService | None:
     return _snapshot_service
 
 
+async def get_readable_tenant(
+    request: Request,
+    tenant_id: Annotated[
+        str | None,
+        Query(description="Tenant to read, for platform administrators. Unattributed snapshots by default."),
+    ] = None,
+    user: User = Depends(get_current_user),
+) -> str:
+    """Return the tenant whose snapshots the caller may use.
+
+    Unattributed snapshots can hold any tenant's data: administrators only.
+    """
+    if "cpi-admin" in user.roles:
+        # The audit trail uses the caller's tenant, but this work is done for the platform.
+        request.state.user = {**(getattr(request.state, "user", None) or {}), "tenant_id": None}
+        tenant_id = UNATTRIBUTED_TENANT_ID if tenant_id is None else tenant_id
+        if tenant_id != UNATTRIBUTED_TENANT_ID and not is_valid_tenant_id(tenant_id):
+            error = {"type": "value_error", "loc": ("query", "tenant_id"), "msg": "Invalid tenant"}
+            raise RequestValidationError([error])
+        return tenant_id
+    if not user.tenant_id or tenant_id not in (None, user.tenant_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tenant context required")
+    return user.tenant_id
+
+
+async def get_administered_tenant(
+    request: Request,
+    tenant_id: str = Depends(get_readable_tenant),
+    user: User = Depends(require_role(["cpi-admin", "tenant-admin"])),
+) -> str:
+    """Return the tenant for a caller who may open, change, delete or replay a snapshot.
+
+    Masking cannot recognise every secret, so full contents are for administrators.
+    Only a tenant changes its own snapshots: the audit trail would not name it otherwise.
+    """
+    if request.method in ("PATCH", "DELETE") and "cpi-admin" in user.roles and tenant_id != UNATTRIBUTED_TENANT_ID:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Reserved for the tenant's administrators")
+    return tenant_id
+
+
 # ── Fixed-path routes (MUST come before /{snapshot_id}) ──────────────
 
 
@@ -65,7 +109,7 @@ async def list_snapshots(
     path_contains: Annotated[str | None, Query(description="Filter: path contains string")] = None,
     source: Annotated[str | None, Query(description="Filter: gateway source")] = None,
     resolution_status: Annotated[ResolutionStatus | None, Query(description="Filter: resolution status")] = None,
-    user: User = Depends(get_current_user),
+    tenant_id: str = Depends(get_readable_tenant),
     service: SnapshotService | None = Depends(get_snapshot_service),
 ) -> SnapshotListResponse:
     """List error snapshots for the user's tenant.
@@ -75,7 +119,6 @@ async def list_snapshots(
     if service is None:
         return _empty_list_response(page, page_size)
 
-    tenant_id = user.tenant_id or "unknown"
 
     filters = SnapshotFilters(
         start_date=start_date,
@@ -103,27 +146,27 @@ async def list_snapshots(
 async def get_snapshot_stats_summary(
     start_date: Annotated[datetime | None, Query(description="Start date for stats")] = None,
     end_date: Annotated[datetime | None, Query(description="End date for stats")] = None,
-    user: User = Depends(get_current_user),
+    tenant_id: str = Depends(get_readable_tenant),
     service: SnapshotService | None = Depends(get_snapshot_service),
 ) -> dict:
     """Get snapshot statistics summary."""
-    return await _compute_stats(start_date, end_date, user, service)
+    return await _compute_stats(start_date, end_date, tenant_id, service)
 
 
 @router.get("/stats")
 async def get_snapshot_stats(
     start_date: Annotated[datetime | None, Query(description="Start date for stats")] = None,
     end_date: Annotated[datetime | None, Query(description="End date for stats")] = None,
-    user: User = Depends(get_current_user),
+    tenant_id: str = Depends(get_readable_tenant),
     service: SnapshotService | None = Depends(get_snapshot_service),
 ) -> dict:
     """Get snapshot statistics (alias for /stats/summary)."""
-    return await _compute_stats(start_date, end_date, user, service)
+    return await _compute_stats(start_date, end_date, tenant_id, service)
 
 
 @router.get("/filters", response_model=SnapshotFiltersResponse)
 async def get_available_filters(
-    user: User = Depends(get_current_user),
+    tenant_id: str = Depends(get_readable_tenant),
     service: SnapshotService | None = Depends(get_snapshot_service),
 ) -> SnapshotFiltersResponse:
     """Get available filter values for the UI.
@@ -133,7 +176,6 @@ async def get_available_filters(
     if service is None:
         return _empty_filters_response()
 
-    tenant_id = user.tenant_id or "unknown"
 
     try:
         filters = SnapshotFilters()
@@ -171,13 +213,12 @@ async def get_available_filters(
 @router.get("/{snapshot_id}", response_model=ErrorSnapshot)
 async def get_snapshot(
     snapshot_id: str,
-    user: User = Depends(get_current_user),
+    tenant_id: str = Depends(get_administered_tenant),
     service: SnapshotService | None = Depends(get_snapshot_service),
 ) -> ErrorSnapshot:
     """Get detailed error snapshot by ID."""
     svc = _require_service(service)
 
-    tenant_id = user.tenant_id or "unknown"
     snapshot = await svc.get(snapshot_id, tenant_id)
 
     if not snapshot:
@@ -192,13 +233,12 @@ async def get_snapshot(
 async def update_snapshot_resolution(
     snapshot_id: str,
     body: ResolutionUpdate,
-    user: User = Depends(get_current_user),
+    tenant_id: str = Depends(get_administered_tenant),
     service: SnapshotService | None = Depends(get_snapshot_service),
 ) -> ErrorSnapshot:
     """Update the resolution status of an error snapshot."""
     svc = _require_service(service)
 
-    tenant_id = user.tenant_id or "unknown"
     snapshot = await svc.get(snapshot_id, tenant_id)
 
     if not snapshot:
@@ -218,13 +258,12 @@ async def update_snapshot_resolution(
 @router.delete("/{snapshot_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_snapshot(
     snapshot_id: str,
-    user: User = Depends(get_current_user),
+    tenant_id: str = Depends(get_administered_tenant),
     service: SnapshotService | None = Depends(get_snapshot_service),
 ) -> None:
     """Delete an error snapshot."""
     svc = _require_service(service)
 
-    tenant_id = user.tenant_id or "unknown"
     deleted = await svc.delete(snapshot_id, tenant_id)
 
     if not deleted:
@@ -234,22 +273,32 @@ async def delete_snapshot(
         )
 
 
-@router.post("/{snapshot_id}/replay", response_model=ReplayResponse)
+@router.post(
+    "/{snapshot_id}/replay",
+    response_model=ReplayResponse,
+    responses={409: {"description": "The snapshot was recorded without its contents"}},
+)
 async def generate_replay(
     snapshot_id: str,
-    user: User = Depends(get_current_user),
+    tenant_id: str = Depends(get_administered_tenant),
     service: SnapshotService | None = Depends(get_snapshot_service),
 ) -> ReplayResponse:
     """Generate cURL command to replay the captured request."""
     svc = _require_service(service)
 
-    tenant_id = user.tenant_id or "unknown"
     snapshot = await svc.get(snapshot_id, tenant_id)
 
     if not snapshot:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Snapshot {snapshot_id} not found",
+        )
+
+    # Without its query and body, a replay is another request: a purge could delete more.
+    if WITHHELD_CONTENTS in snapshot.masked_fields:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This snapshot was recorded without its contents and cannot be replayed",
         )
 
     curl_command = svc.generate_replay_curl(snapshot)
@@ -312,14 +361,13 @@ def _empty_filters_response() -> SnapshotFiltersResponse:
 async def _compute_stats(
     start_date: datetime | None,
     end_date: datetime | None,
-    user: User,
+    tenant_id: str,
     service: SnapshotService | None,
 ) -> dict:
     """Shared stats computation for /stats and /stats/summary."""
     if service is None:
         return _empty_stats()
 
-    tenant_id = user.tenant_id or "unknown"
 
     try:
         filters = SnapshotFilters(start_date=start_date, end_date=end_date)

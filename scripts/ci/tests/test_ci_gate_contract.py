@@ -24,6 +24,7 @@ COMPONENTS = (
     "stoa-operator",
     "helm",
     "gate-contract",
+    "api-contract",
 )
 JOBS = ("changes", *COMPONENTS, "security")
 
@@ -243,7 +244,7 @@ def test_detect_addition(tmp_path: Path) -> None:
     repo, base = _repo(tmp_path)
     (repo / "control-plane-api" / "src" / "new.py").write_text("add\n", encoding="utf-8")
     head = _commit(repo, "add")
-    _assert_selected(_detect(repo, base, head), "control-plane-api")
+    _assert_selected(_detect(repo, base, head), "control-plane-api", "api-contract")
 
 
 def test_detect_deletion(tmp_path: Path) -> None:
@@ -375,17 +376,20 @@ def test_gate_script_or_contract_test_selects_contract_job(tmp_path: Path, rel: 
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("contract\n", encoding="utf-8")
     head = _commit(repo, "contract")
-    _assert_selected(_detect(repo, base, head), "gate-contract")
+    expected = ["gate-contract"]
+    if rel.startswith(".github/scripts/ci-gate-") or rel.endswith("test_ci_gate_contract.py"):
+        expected.append("api-contract")
+    _assert_selected(_detect(repo, base, head), *expected)
 
 
 @pytest.mark.parametrize(
     ("rel", "selected"),
     (
-        ("control-plane-api/requirements.txt", ("control-plane-api", "gate-contract")),
-        ("control-plane-api/requirements-lock.txt", ("control-plane-api", "gate-contract")),
-        ("control-plane-api/requirements-lock.in", ("control-plane-api", "gate-contract")),
-        ("control-plane-api/requirements-bench.in", ("control-plane-api", "gate-contract")),
-        ("control-plane-api/Dockerfile", ("control-plane-api", "gate-contract")),
+        ("control-plane-api/requirements.txt", ("control-plane-api", "gate-contract", "api-contract")),
+        ("control-plane-api/requirements-lock.txt", ("control-plane-api", "gate-contract", "api-contract")),
+        ("control-plane-api/requirements-lock.in", ("control-plane-api", "gate-contract", "api-contract")),
+        ("control-plane-api/requirements-bench.in", ("control-plane-api", "gate-contract", "api-contract")),
+        ("control-plane-api/Dockerfile", ("control-plane-api", "gate-contract", "api-contract")),
         ("scripts/ci/tests/test_regression_requirements_lock.py", ("gate-contract",)),
         # Changes on either side can break parity between the deployed agent and its example.
         ("deploy/poc-roles-agents/requirements-agent.txt", ("gate-contract",)),
@@ -735,3 +739,52 @@ def test_companion_image_cache_scope_is_not_shared() -> None:
         if f"scope={COMPANION_SCOPE}" in path.read_text(encoding="utf-8")
     }
     assert users == {"stoa-gateway-ci.yml"}
+
+
+@pytest.mark.parametrize("state", ["failure", "cancelled", "skipped"])
+def test_regression_cab_3362_required_contract(state):
+    results, outputs = _baseline({"api-contract"})
+    results["api-contract"] = state
+    proc = _aggregate(_needs(results, outputs))
+    assert proc.returncode != 0 and "api-contract" in proc.stdout
+
+
+@pytest.mark.parametrize("rel", [
+    "control-plane-api/openapi-snapshot.json", "apis/control-plane-api/openapi.json",
+    "shared/api-types/generated.ts", "shared/package-lock.json", "redocly.yaml",
+    "tools/openapi/debt.txt", "tools/openapi/breaking.txt", "tools/openapi/lint.py",
+    "tools/openapi/install-oasdiff.sh", ".github/workflows/api-contract-check.yml",
+    ".github/workflows/ci-gate.yml",
+])
+def test_regression_cab_3362_contract_inputs(tmp_path, rel):
+    repo, base = _repo(tmp_path)
+    path = repo / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("changed")
+    assert _detect(repo, base, _commit(repo, "change"))["api-contract"] == "true"
+
+
+def test_regression_cab_3362_contract_wiring():
+    workflows = ROOT / ".github/workflows"
+    caller = _load_workflow((workflows / "ci-gate.yml").read_text())
+    text = (workflows / "api-contract-check.yml").read_text()
+    callee = _load_workflow(text)
+    assert "workflow_call" in callee[True]
+    assert {"merge_group", "pull_request"} <= caller[True].keys()
+    jobs = caller["jobs"]
+    assert "api-contract" in jobs["ci-gate"]["needs"]
+    assert jobs["changes"]["outputs"]["api-contract"] == "${{ steps.diff.outputs.api-contract }}"
+    assert jobs["api-contract"]["if"] == "needs.changes.outputs.api-contract == 'true'"
+    assert jobs["api-contract"]["uses"] == "./.github/workflows/api-contract-check.yml"
+    assert callee["permissions"] == jobs["api-contract"]["permissions"] == {"contents": "read"}
+    assert callee["jobs"]["check-drift"]["name"] == "API Type Drift"
+    for pair in ("pull_request.base.sha || github.event.merge_group.base_sha",
+                 "pull_request.head.sha || github.event.merge_group.head_sha"):
+        assert pair in text
+    assert "pull_request_target" not in text and "secrets." not in text
+    for job in callee["jobs"].values():
+        assert "continue-on-error" not in job
+        for step in job["steps"]:
+            assert "continue-on-error" not in step
+            if "uses" in step:
+                assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", step["uses"])

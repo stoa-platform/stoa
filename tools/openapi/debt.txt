@@ -75,7 +75,7 @@ security-defined GET /v1/search/search/tools
 security-defined GET /v1/search/search/tools/facets
 security-defined GET /v1/search/search/tools/suggest
 security-defined GET /v1/self-service/tenants/{tenant_id}/status # public
-security-defined GET /v1/system/info
+security-defined GET /v1/system/info # public
 security-defined GET /webhooks/gitlab/health # public
 security-defined POST /internal/telemetry/ingest
 security-defined POST /v1/access-requests # public

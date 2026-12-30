@@ -1,6 +1,8 @@
 name: API Contract Check
 
 on:
+  workflow_call:
+  # Preserve the standalone API Type Drift check name for existing branch rules.
   pull_request:
     paths:
       - 'control-plane-api/**'
@@ -22,13 +24,16 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: '22'
+          node-version: '22.24.0'
           package-manager-cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.11.18'
       - name: Install verified tools
         run: |
           npm ci --prefix tools/openapi --ignore-scripts --no-audit --no-fund
@@ -36,11 +41,14 @@ jobs:
           bash tools/openapi/install-oasdiff.sh "$RUNNER_TEMP"
       - name: Check governance and breaking changes
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
           export PATH="$RUNNER_TEMP:$PATH"
-          python3 tools/openapi/lint.py "$HEAD_SHA"
-          python3 -m tools.openapi.breaking "$HEAD_SHA"
+          # The scripts also intersect with origin/main for stacked pull requests.
+          fork=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          python3 tools/openapi/lint.py "$fork"
+          python3 -m tools.openapi.breaking "$fork"
           python3 -m unittest discover -s tools/openapi/tests
       - name: Verify generated types
         working-directory: shared
@@ -53,11 +61,11 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
-          python-version: '3.11'
+          python-version: '3.11.18'
       - name: Regenerate both contracts from code
         working-directory: control-plane-api
         run: |

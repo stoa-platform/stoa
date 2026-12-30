@@ -32,7 +32,7 @@ class CredentialMappingCreate(BaseModel):
                 "api_id": "weather-api-v1",
                 "auth_type": "api_key",
                 "header_name": "X-API-Key",
-                "credential_value": "sk-live-abc123...",
+                "credential_value": "credential_EXAMPLE_ONLY",
                 "description": "ACME Corp production API key",
             }
         }

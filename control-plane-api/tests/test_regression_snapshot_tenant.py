@@ -337,7 +337,7 @@ def test_regression_snapshot_masks_nested_forms_without_recursing_forever(text):
 
 
 def test_regression_snapshot_keeps_counters_in_forms():
-    form = "total_tokens=12&tokens_delta=-1&cost_per_input_token=0.5&page=2"
+    form = "total_tokens=1000000000&tokens_delta=-1&cost_per_input_token=0.5&page=2"
     assert PIIMasker().mask_body(form) == (form, [])
     assert PIIMasker().mask_query_params({"total_tokens": "12"}) == ({"total_tokens": "12"}, [])
     assert PIIMasker().mask_query_params({"signing_key": "12"})[0] == {"signing_key": "[REDACTED]"}
@@ -357,6 +357,13 @@ def test_regression_snapshot_masks_what_is_too_deep():
     for _ in range(25):
         body = {"level": body}
     assert CANARY not in json.dumps(PIIMasker().mask_body(body)[0])
+
+
+@pytest.mark.parametrize("value", ["key=x&" * 1000 + "a=1", [{"pin": 1}] * 900])
+def test_regression_snapshot_bounds_the_list_of_masked_fields(value):
+    _, body, _, paths = PIIMasker().mask_snapshot_data({}, {"long_parent_name" * 300: value})
+    assert "[REDACTED]" in json.dumps(body)
+    assert 0 < len(json.dumps(paths)) < 60_000
 
 
 def test_regression_snapshot_reports_a_deep_list_once():

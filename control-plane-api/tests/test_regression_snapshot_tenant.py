@@ -19,8 +19,9 @@ from httpx import ASGITransport, AsyncClient
 from src.auth import dependencies
 from src.auth.dependencies import User, get_current_user
 from src.features.error_snapshots.config import SnapshotSettings
-from src.features.error_snapshots.masking import PIIMasker, names_a_secret
+from src.features.error_snapshots.masking import _RAW_NAME, PIIMasker
 from src.features.error_snapshots.middleware import ErrorSnapshotMiddleware, SimpleErrorSnapshotMiddleware
+from src.features.error_snapshots.models import ErrorSnapshot, RequestSnapshot, ResponseSnapshot, SnapshotTrigger
 from src.features.error_snapshots.router import get_snapshot_service, router
 from src.features.error_snapshots.service import SnapshotService
 from src.features.error_snapshots.storage import SnapshotStorage
@@ -191,7 +192,29 @@ async def test_regression_snapshot_only_platform_admins_choose_a_tenant(
         json={"resolution_status": "resolved"} if method == "PATCH" else None,
     )
     assert answer.status_code == status if status else answer.status_code in (200, 404)
+    if status == 422:
+        assert answer.json()["detail"][0]["loc"] == ["query", "tenant_id"]
     assert _tenants_read(storage) == ({read} if read else set())
+
+
+@pytest.mark.parametrize(("role", "asked"), [("tenant-admin", None), ("cpi-admin", "acme")])
+async def test_regression_snapshot_changes_keep_their_owner(client, storage, role, asked):
+    kept = ErrorSnapshot(
+        tenant_id="acme",
+        trigger=SnapshotTrigger.ERROR_5XX,
+        request=RequestSnapshot(method="POST", path="/orders"),
+        response=ResponseSnapshot(status=503, duration_ms=5),
+    )
+    storage.get.return_value = kept
+    storage.delete.return_value = True
+    call = {"headers": _headers(role, tenant_id="acme"), "params": {"tenant_id": asked} if asked else None}
+    answer = await client.patch(SNAPSHOT, json={"resolution_status": "resolved"}, **call)
+    assert answer.status_code == 200
+    saved = storage.save.await_args.args[0]
+    assert (saved.tenant_id, saved.resolution_status.value) == ("acme", "resolved")
+    assert "/orders" in (await client.post(f"{SNAPSHOT}/replay", **call)).text
+    assert (await client.delete(SNAPSHOT, **call)).status_code == 204
+    assert _tenants_read(storage) == {"acme"}
 
 
 @pytest.mark.parametrize(("method", "path"), [("POST", "/unavailable"), ("GET", "/slow")])
@@ -224,7 +247,7 @@ async def test_regression_snapshot_never_keeps_a_secret(client, storage):
         "name": "billing",
         "credentials": {"scheme": secret},
         "auth_config": {"header_name": "X-Backend", "header_value": secret},
-        "settings": [{"name": "client_secret", "value": secret}, {"name": "region", "value": "eu"}],
+        "settings": [{"name": "prod", "key": "client_secret", "value": secret}, {"field": "otp", "value": secret}],
         "auth": {
             "bearer_token": secret,
             "storage_secret_key": secret,
@@ -258,6 +281,10 @@ async def test_regression_snapshot_never_keeps_a_new_key(client, storage):
     [
         f"grant_type=x&client_secret={CANARY}",
         f"clientSecret={CANARY}",
+        f"credentials%5Bpassword%5D={CANARY}&page=2",
+        f"pass%77ord={CANARY}",
+        f"cvv={CANARY}",
+        f"--b\r\nContent-Disposition: form-data; name = 'access_key'\r\n\r\n{CANARY}\r\n--b--",
         f'--b\r\nContent-Disposition: form-data; name="access_key"\r\n\r\n{CANARY}\r\n--b--',
         "broken " + json.dumps({"api_key": CANARY})[:-1],
         f"refresh_token={CANARY}",
@@ -267,10 +294,21 @@ def test_regression_snapshot_masks_raw_text(text):
     assert CANARY not in json.dumps(PIIMasker().mask_body(text)[0])
 
 
-def test_regression_snapshot_masks_raw_text_in_linear_time():
+def test_regression_snapshot_masks_forms_field_by_field():
+    masked, paths = PIIMasker().mask_body(f"grant_type=x&signing_key={CANARY}&page=2")
+    assert masked == {"grant_type": "x", "signing_key": "[REDACTED]", "page": "2"}
+    assert paths == ["body.signing_key"]
+
+
+def test_regression_snapshot_does_not_keep_a_bare_token_as_a_field_name():
+    token = "Canary" * 7 + "="
+    assert PIIMasker().mask_body(token) == ("[REDACTED]", [])
+
+
+def test_regression_snapshot_reads_raw_text_in_linear_time():
     start = time.perf_counter()
-    PIIMasker().mask_body("a." * 5000)
-    assert time.perf_counter() - start < 0.5
+    _RAW_NAME.findall("a." * 50_000)  # A quadratic search would take minutes.
+    assert time.perf_counter() - start < 10
 
 
 def test_regression_snapshot_masks_what_is_too_deep():
@@ -283,18 +321,24 @@ def test_regression_snapshot_masks_what_is_too_deep():
 @pytest.mark.parametrize(
     ("name", "secret"),
     [
-        *((n, True) for n in ("key", "secret_key", "accessKey", "apikey", "APIToken", "X-STOAKey", "api_key_hash")),
+        *(
+            (n, True)
+            for n in ("key", "secret_key", "accessKey", "apikey", "APIToken", "X-STOAKey", "api_key_hash", "apiKey2")
+        ),
         *((n, True) for n in ("X-Token-Value", "X-Auth-Token-V2", "X-Hub-Signature-256", "Set-Cookie", "header_value")),
-        *((n, False) for n in ("token_url", "tokenType", "api_key_prefix", "credential_ref", "secret_name", "key_id")),
+        *(
+            (n, False)
+            for n in ("token_url", "tokenType", "api_key_prefix", "credential_ref", "secret_name", "key_id", "key_size")
+        ),
         *((n, False) for n in ("status", "detail", "author", "X-Request-Id", "Content-Type", "tenant_id", "")),
     ],
 )
 def test_regression_snapshot_recognises_secret_names(name, secret):
-    assert names_a_secret(name) is secret
+    assert PIIMasker().is_secret_name(name) is secret
 
 
 def test_regression_snapshot_masks_numbers_but_not_counters():
-    counters = {"total_tokens": 12, "has_credentials": True, "status": 503}
+    counters = {"total_tokens": 12, "user_tokens_today": 3, "tokens_delta": -1, "has_credentials": True, "status": 503}
     masked, paths = PIIMasker().mask_body({"signing_key": 7, **counters})
     assert masked == {"signing_key": "[REDACTED]", **counters}
     assert paths == ["body.signing_key"]

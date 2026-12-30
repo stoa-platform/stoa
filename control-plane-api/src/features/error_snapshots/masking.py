@@ -7,6 +7,7 @@ Tracks masked fields for audit purposes.
 import copy
 import re
 from typing import Any
+from urllib.parse import parse_qsl
 
 from pydantic import BaseModel, Field
 
@@ -17,18 +18,24 @@ _SECRET_ENDINGS = (
     *("password", "passwords", "secret", "secrets", "signature", "token", "tokens"),
 )
 # Unless its last word only describes the secret: token_url, api_key_prefix, credential_ref.
-_DESCRIPTIVE_WORDS = frozenset(["at", "count", "endpoint", "id", "name", "prefix", "ref", "type", "uri", "url"])
+_DESCRIPTIVE_WORDS = frozenset(
+    ["algorithm", "at", "count", "endpoint", "id", "length", "name", "prefix", "ref", "size", "type", "uri", "url"]
+)
 _WORD_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[^A-Za-z0-9]+")
-# Names in raw text: a form, a multipart part, or JSON that does not parse.
-_RAW_NAME = re.compile(r"""name="([^"]+)"|(?<![\w.\[\]-])([\w.\[\]-]++)(?:=|["']\s*:)""")
+_FORM = re.compile(r"[^\s=&]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*")
+# Names in other raw text: a multipart part, or JSON that does not parse.
+_RAW_NAME = re.compile(r"""name\s*=\s*["']([^"']+)["']|(?<![\w.\[\]-])([\w.\[\]-]++)(?:=|["']\s*:)""")
 
 
-def names_a_secret(name: str) -> bool:
-    """Tell whether a field, parameter or header name designates a secret value."""
-    words = [word.lower() for word in _WORD_BOUNDARY.split(name) if word]
+def _secret_words(name: str) -> list[str]:
+    """Return the words of a field, parameter or header name that designate a secret."""
+    words = [word.lower().rstrip("0123456789") for word in _WORD_BOUNDARY.split(name)]
+    words = [word for word in words if word]
     if not words or words[-1] in _DESCRIPTIVE_WORDS:
-        return False
-    return words[-2:] == ["header", "value"] or any(word.endswith(_SECRET_ENDINGS) for word in words)
+        return []
+    if words[-2:] == ["header", "value"]:
+        return words[-1:]
+    return [word for word in words if word.endswith(_SECRET_ENDINGS)]
 
 
 class MaskingConfig(BaseModel):
@@ -123,14 +130,18 @@ class PIIMasker:
         self._headers_lower = {h.lower() for h in self.config.headers}
         self._body_paths_lower = {p.lower() for p in self.config.body_paths}
 
+    def is_secret_name(self, name: str) -> bool:
+        return name.lower() in self._body_paths_lower or bool(_secret_words(name))
+
     def _is_secret_field(self, key: str, value: Any) -> bool:
         if key.lower() in self._body_paths_lower:
             return True
+        words = _secret_words(key)
         if value is None or isinstance(value, bool):  # has_credentials
             return False
-        if isinstance(value, int | float) and key.lower().endswith("s"):  # total_tokens
-            return False
-        return names_a_secret(key)
+        if isinstance(value, int | float):  # user_tokens_today counts, client_secret does not
+            return any(not word.endswith("s") for word in words)
+        return bool(words)
 
     def mask_headers(
         self, headers: dict[str, str]
@@ -147,7 +158,7 @@ class PIIMasker:
         masked_keys = []
 
         for key, value in headers.items():
-            if key.lower() in self._headers_lower or names_a_secret(key):
+            if key.lower() in self._headers_lower or _secret_words(key):
                 masked[key] = self.config.redacted_value
                 masked_keys.append(f"headers.{key}")
             else:
@@ -180,8 +191,8 @@ class PIIMasker:
         if isinstance(body, dict):
             masked = {}
             # {"name": "client_secret", "value": "..."} describes a secret in two fields.
-            label = body.get("name") or body.get("key")
-            labelled = isinstance(label, str) and names_a_secret(label)
+            labels = [body.get(field) for field in ("name", "key", "field", "label")]
+            labelled = any(isinstance(label, str) and self.is_secret_name(label) for label in labels)
             for key, value in body.items():
                 current_path = f"{path}.{key}" if path else key
 
@@ -212,7 +223,12 @@ class PIIMasker:
 
         elif isinstance(body, str):
             # Check regex patterns for sensitive values
-            if any(names_a_secret(quoted or bare) for quoted, bare in _RAW_NAME.findall(body)):
+            form = dict(parse_qsl(body, keep_blank_values=True)) if not path and _FORM.fullmatch(body) else {}
+            # A bare token such as "c2VjcmV0...=" also looks like a form: never keep it as a name.
+            if form and not any(pattern.search(name) for pattern in self._compiled_patterns for name in form):
+                fields, names = self.mask_query_params(form)
+                return fields, [name.replace("query.", "body.", 1) for name in names]
+            if any(self.is_secret_name(quoted or bare) for quoted, bare in _RAW_NAME.findall(body)):
                 return self.config.redacted_value, [f"body.{path}" if path else "body"]
             masked_value = body
             for pattern in self._compiled_patterns:

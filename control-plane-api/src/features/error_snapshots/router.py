@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.exceptions import RequestValidationError
 
 from ...auth.dependencies import User, get_current_user
 from ...auth.rbac import require_role
@@ -68,7 +69,8 @@ async def get_readable_tenant(
         if tenant_id in (None, UNATTRIBUTED_TENANT_ID):
             return UNATTRIBUTED_TENANT_ID
         if not is_valid_tenant_id(tenant_id):
-            raise HTTPException(status_code=422, detail="Invalid tenant")
+            error = {"type": "value_error", "loc": ("query", "tenant_id"), "msg": "Invalid tenant"}
+            raise RequestValidationError([error])
         return tenant_id
     if not user.tenant_id or tenant_id not in (None, user.tenant_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tenant context required")
